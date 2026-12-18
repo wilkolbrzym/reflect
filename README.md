@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://en.cppreference.com/w/cpp/26">
-    <img src="https://isocpp.org/files/img/cpp_logo.png" alt="C++" height="96">
+    <img src="assets/cpp-logo.png" alt="C++" height="96">
   </a>
 </p>
 
