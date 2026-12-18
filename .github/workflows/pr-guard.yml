@@ -1,0 +1,49 @@
+name: Pull request policy
+
+# This workflow deliberately uses pull_request_target so that it can comment on
+# and close pull requests opened from forks. It never checks out pull request
+# code. Keep it that way.
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  close-external-pr:
+    name: Close external pull request
+    if: github.event.pull_request.author_association != 'OWNER'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment and close
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const issue_number = context.issue.number;
+            const { owner, repo } = context.repo;
+            const body = [
+              "Pull requests are currently limited to the repository maintainer.",
+              "",
+              "Issues and Discussions are open to everyone. If you want to propose",
+              "a code change, please open an issue first so the design can be",
+              "discussed before implementation.",
+              "",
+              "This pull request has been closed automatically.",
+            ].join("\n");
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number,
+              body,
+            });
+
+            await github.rest.pulls.update({
+              owner,
+              repo,
+              pull_number: issue_number,
+              state: "closed",
+            });

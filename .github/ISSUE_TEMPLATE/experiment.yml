@@ -1,0 +1,73 @@
+name: Experiment proposal
+description: Propose a C++26 feature or design experiment for Reflect.
+labels: ["type: experiment", "status: needs design", "RFC"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reflect exists to test C++26 features before they are proposed or ported
+        to production libraries such as Glaze and simdjson.
+
+        An experiment needs a question, a design, and a way to decide whether it
+        worked. Implementation is not the first step.
+  - type: input
+    id: feature
+    attributes:
+      label: Feature or area
+      description: Which C++26 feature, library facility, or design area should be tested?
+      placeholder: Pack indexing, reflection, std::expected, modules, SIMD code generation
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: What problem does this experiment address? Why not do it directly in Glaze or simdjson?
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Design sketch
+      description: Show the smallest useful prototype. Include code, API sketches, or a pipeline.
+      render: cpp
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: Risks and portability
+      description: Compiler support, standard library gaps, ABI concerns, build complexity, or maintenance cost.
+    validations:
+      required: true
+  - type: textarea
+    id: success
+    attributes:
+      label: Success criteria
+      description: What evidence would show that the experiment worked? What would make you abandon it?
+    validations:
+      required: true
+  - type: textarea
+    id: affected
+    attributes:
+      label: Affected libraries
+      description: Where could a successful result be used or proposed?
+      placeholder: Glaze, simdjson, both, neither yet
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing approaches, simpler designs, or reasons to wait.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and discussions.
+          required: true
+        - label: This proposal targets C++26 only.
+          required: true
+        - label: The experiment has a falsifiable success criterion.
+          required: true
+        - label: I understand that a rejected experiment is a valid outcome.
+          required: true
