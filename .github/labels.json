@@ -1,0 +1,377 @@
+[
+  {
+    "name": "type: bug",
+    "color": "d73a4a",
+    "description": "Defect or incorrect behavior."
+  },
+  {
+    "name": "type: feature",
+    "color": "0e8a16",
+    "description": "New capability or user-facing improvement."
+  },
+  {
+    "name": "type: performance",
+    "color": "fbca04",
+    "description": "Performance, latency, throughput, or memory work."
+  },
+  {
+    "name": "type: refactor",
+    "color": "1d76db",
+    "description": "Internal restructuring without behavior changes."
+  },
+  {
+    "name": "type: docs",
+    "color": "0075ca",
+    "description": "Documentation, comments, or examples."
+  },
+  {
+    "name": "type: tests",
+    "color": "5319e7",
+    "description": "Test coverage, fixtures, or test infrastructure."
+  },
+  {
+    "name": "type: build",
+    "color": "bfd4f2",
+    "description": "CMake, presets, packaging, or compiler support."
+  },
+  {
+    "name": "type: ci",
+    "color": "c5def5",
+    "description": "Continuous integration and repository automation."
+  },
+  {
+    "name": "type: security",
+    "color": "b60205",
+    "description": "Security work. Report vulnerabilities through SECURITY.md."
+  },
+  {
+    "name": "type: chore",
+    "color": "ededed",
+    "description": "Maintenance that does not fit another type."
+  },
+  {
+    "name": "type: experiment",
+    "color": "6f42c1",
+    "description": "Exploration of a C++26 feature or design."
+  },
+  {
+    "name": "type: breaking",
+    "color": "b60205",
+    "description": "Intentional breaking change to an API or project policy."
+  },
+  {
+    "name": "type: dependencies",
+    "color": "0366d6",
+    "description": "Third-party dependency or toolchain update."
+  },
+  {
+    "name": "type: revert",
+    "color": "e4e669",
+    "description": "Revert of an earlier change."
+  },
+  {
+    "name": "area: json",
+    "color": "1d76db",
+    "description": "JSON parser and related components."
+  },
+  {
+    "name": "area: lexer",
+    "color": "1d76db",
+    "description": "Tokenization and input handling."
+  },
+  {
+    "name": "area: parser",
+    "color": "1d76db",
+    "description": "Grammar, parsing, and value construction."
+  },
+  {
+    "name": "area: serializer",
+    "color": "1d76db",
+    "description": "JSON writing and formatting."
+  },
+  {
+    "name": "area: diagnostics",
+    "color": "1d76db",
+    "description": "Errors, source locations, and messages."
+  },
+  {
+    "name": "area: reflection",
+    "color": "6f42c1",
+    "description": "C++26 reflection experiments."
+  },
+  {
+    "name": "area: api",
+    "color": "0075ca",
+    "description": "Public headers, naming, and compatibility."
+  },
+  {
+    "name": "area: performance",
+    "color": "fbca04",
+    "description": "Benchmarks and optimization work."
+  },
+  {
+    "name": "area: simd",
+    "color": "fbca04",
+    "description": "SIMD-specific experiments and code generation."
+  },
+  {
+    "name": "area: unicode",
+    "color": "d4c5f9",
+    "description": "UTF-8 validation, escapes, and string handling."
+  },
+  {
+    "name": "area: numbers",
+    "color": "d4c5f9",
+    "description": "Integer and floating-point parsing."
+  },
+  {
+    "name": "area: build",
+    "color": "bfd4f2",
+    "description": "Build system and compiler integration."
+  },
+  {
+    "name": "area: docs",
+    "color": "0075ca",
+    "description": "Documentation and examples."
+  },
+  {
+    "name": "area: tests",
+    "color": "5319e7",
+    "description": "Test suite and conformance corpus."
+  },
+  {
+    "name": "area: ci",
+    "color": "c5def5",
+    "description": "CI workflows and runner configuration."
+  },
+  {
+    "name": "area: tooling",
+    "color": "c5def5",
+    "description": "Scripts, formatting, and developer tooling."
+  },
+  {
+    "name": "area: repo",
+    "color": "ededed",
+    "description": "Repository layout, templates, and labels."
+  },
+  {
+    "name": "status: needs triage",
+    "color": "fbca04",
+    "description": "Not reviewed by a maintainer yet."
+  },
+  {
+    "name": "status: needs info",
+    "color": "d876e3",
+    "description": "Waiting for more information from the reporter."
+  },
+  {
+    "name": "status: needs reproduction",
+    "color": "d876e3",
+    "description": "Waiting for a minimal reproduction."
+  },
+  {
+    "name": "status: needs design",
+    "color": "c5def5",
+    "description": "Direction or API design is not settled."
+  },
+  {
+    "name": "status: ready",
+    "color": "0e8a16",
+    "description": "Ready to be implemented."
+  },
+  {
+    "name": "status: in progress",
+    "color": "1d76db",
+    "description": "Implementation is underway."
+  },
+  {
+    "name": "status: blocked",
+    "color": "d73a4a",
+    "description": "Blocked by another issue, decision, or dependency."
+  },
+  {
+    "name": "status: stale",
+    "color": "ededed",
+    "description": "No recent activity; may be closed soon."
+  },
+  {
+    "name": "status: wontfix",
+    "color": "ffffff",
+    "description": "Will not be addressed."
+  },
+  {
+    "name": "status: duplicate",
+    "color": "cfd3d7",
+    "description": "Duplicate of another issue."
+  },
+  {
+    "name": "status: invalid",
+    "color": "e4e669",
+    "description": "Not actionable or outside the project scope."
+  },
+  {
+    "name": "priority: critical",
+    "color": "b60205",
+    "description": "Must be resolved before the next milestone."
+  },
+  {
+    "name": "priority: high",
+    "color": "d93f0b",
+    "description": "Should be addressed soon."
+  },
+  {
+    "name": "priority: medium",
+    "color": "fbca04",
+    "description": "Normal scheduling priority."
+  },
+  {
+    "name": "priority: low",
+    "color": "0e8a16",
+    "description": "Nice to have; no near-term commitment."
+  },
+  {
+    "name": "priority: backlog",
+    "color": "ededed",
+    "description": "Not planned for the current milestone."
+  },
+  {
+    "name": "review: needs review",
+    "color": "fbca04",
+    "description": "Awaiting a maintainer review."
+  },
+  {
+    "name": "review: changes requested",
+    "color": "d93f0b",
+    "description": "Review found issues that must be addressed."
+  },
+  {
+    "name": "review: approved",
+    "color": "0e8a16",
+    "description": "Approved by a maintainer."
+  },
+  {
+    "name": "merge when green",
+    "color": "0e8a16",
+    "description": "Merge once required checks pass and the branch is current."
+  },
+  {
+    "name": "merge: squash",
+    "color": "5319e7",
+    "description": "Squash all commits into one on merge."
+  },
+  {
+    "name": "merge: rebase",
+    "color": "5319e7",
+    "description": "Rebase commits onto main on merge."
+  },
+  {
+    "name": "merge: merge commit",
+    "color": "5319e7",
+    "description": "Create a merge commit."
+  },
+  {
+    "name": "do not merge",
+    "color": "b60205",
+    "description": "Hold the pull request even if checks pass."
+  },
+  {
+    "name": "good first issue",
+    "color": "7057ff",
+    "description": "Small, well-scoped task for a first contribution."
+  },
+  {
+    "name": "help wanted",
+    "color": "008672",
+    "description": "Maintainer would welcome outside help."
+  },
+  {
+    "name": "discussion",
+    "color": "d4c5f9",
+    "description": "Needs broader discussion before action."
+  },
+  {
+    "name": "question",
+    "color": "d876e3",
+    "description": "A usage or design question."
+  },
+  {
+    "name": "RFC",
+    "color": "6f42c1",
+    "description": "Request for comments on a proposal."
+  },
+  {
+    "name": "design",
+    "color": "c5def5",
+    "description": "Design work or review."
+  },
+  {
+    "name": "idea",
+    "color": "fef2c0",
+    "description": "Early idea; not yet a committed plan."
+  },
+  {
+    "name": "needs tests",
+    "color": "5319e7",
+    "description": "Test coverage is required before merge."
+  },
+  {
+    "name": "needs benchmark",
+    "color": "fbca04",
+    "description": "A performance claim needs a benchmark before acceptance."
+  },
+  {
+    "name": "needs fuzzing",
+    "color": "5319e7",
+    "description": "Input-handling change needs fuzz coverage."
+  },
+  {
+    "name": "needs docs",
+    "color": "0075ca",
+    "description": "A documentation update is required."
+  },
+  {
+    "name": "compiler: gcc",
+    "color": "0052cc",
+    "description": "GCC-specific issue or support."
+  },
+  {
+    "name": "compiler: clang",
+    "color": "0052cc",
+    "description": "Clang-specific issue or support."
+  },
+  {
+    "name": "compiler: msvc",
+    "color": "0052cc",
+    "description": "MSVC-specific issue or support."
+  },
+  {
+    "name": "platform: linux",
+    "color": "bfdadc",
+    "description": "Linux-specific issue or support."
+  },
+  {
+    "name": "platform: macos",
+    "color": "bfdadc",
+    "description": "macOS-specific issue or support."
+  },
+  {
+    "name": "platform: windows",
+    "color": "bfdadc",
+    "description": "Windows-specific issue or support."
+  },
+  {
+    "name": "c++26",
+    "color": "0052cc",
+    "description": "C++26 language or library feature."
+  },
+  {
+    "name": "blocked upstream",
+    "color": "b60205",
+    "description": "Blocked by a compiler, standard library, or dependency issue."
+  },
+  {
+    "name": "regression",
+    "color": "b60205",
+    "description": "A previously working behavior has regressed."
+  }
+]
