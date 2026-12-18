@@ -1,0 +1,28 @@
+# Build output
+/build/
+/out/
+/cmake-build-*/
+/CMakeUserPresets.json
+
+# Build metadata and caches
+compile_commands.json
+.cache/
+.ccache/
+.clangd/
+
+# Local code style. This file is intentionally not published.
+.clang-format
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+
+# Local dependencies and toolchains
+/toolchains/
+/vcpkg_installed/
+
