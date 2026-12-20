@@ -90,10 +90,17 @@ inline constexpr std::array<utf8_info, 256> make_utf8_table() {
 
 inline constexpr std::array<utf8_info, 256> utf8_table = make_utf8_table();
 
-inline bool is_plain_ascii(unsigned char value) noexcept {
-  return value >= 0x20U && value <= 0x7FU && value != 0x22U &&
-         value != 0x5CU;
+inline constexpr std::array<std::uint8_t, 256> make_plain_table() {
+  std::array<std::uint8_t, 256> table{};
+  for (std::size_t byte = 0x20; byte <= 0x7FU; ++byte) {
+    if (byte != 0x22U && byte != 0x5CU) {
+      table[byte] = 1;
+    }
+  }
+  return table;
 }
+
+inline constexpr std::array<std::uint8_t, 256> plain_table = make_plain_table();
 
 inline bool is_digit(unsigned char value) noexcept {
   return digit_table[value] != 0xFFU;
@@ -105,36 +112,68 @@ inline void set_error(engine::error& err, std::size_t offset,
   err.message = message;
 }
 
-// Returns the index of the first byte that is not a plain ASCII string byte:
-// a byte in [0x20, 0x7F] other than '"' and '\'. Uses an 8-byte SWAR loop.
+// Returns true if the 8-byte word contains a byte that is not a plain ASCII
+// string byte: a byte in [0x20, 0x7F] other than '"' and '\'. Carries from one
+// lane into the next may add extra set bits only when the word really does
+// contain such a byte, so the caller can safely fall back to a scalar scan.
+inline bool has_non_plain_byte(std::uint64_t word) noexcept {
+  const std::uint64_t high = word & swar_high_bits;
+  const std::uint64_t control =
+      (word - swar_space_bytes) & ~word & swar_high_bits;
+
+  const std::uint64_t quoted = word ^ swar_quote_bytes;
+  const std::uint64_t quote =
+      (quoted - swar_low_bits) & ~quoted & swar_high_bits;
+
+  const std::uint64_t slashed = word ^ swar_backslash_bytes;
+  const std::uint64_t backslash =
+      (slashed - swar_low_bits) & ~slashed & swar_high_bits;
+
+  return (high | control | quote | backslash) != 0;
+}
+
+// Returns the index of the first byte that is not a plain ASCII string byte.
+// Processes 16 bytes per iteration, then 8, then a scalar tail.
 inline std::size_t scan_plain_run(std::string_view text,
                                   std::size_t index) noexcept {
   const std::size_t size = text.size();
   const char* const data = text.data();
-  while (index + 8 <= size) {
+
+  // Scan the first few bytes scalar-wise. Short ASCII runs and runs that are
+  // immediately followed by non-ASCII or escapes are common in mixed text and
+  // do not amortize the SWAR setup.
+  const std::size_t scalar_limit =
+      size - index < 8 ? size : index + 8;
+  while (index < scalar_limit &&
+         plain_table[static_cast<unsigned char>(data[index])] != 0U) {
+    ++index;
+  }
+  if (index < scalar_limit) {
+    return index;
+  }
+
+  while (size - index >= 16) {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    std::memcpy(&first, data + index, sizeof(first));
+    std::memcpy(&second, data + index + 8, sizeof(second));
+    if (has_non_plain_byte(first) || has_non_plain_byte(second)) {
+      break;
+    }
+    index += 16;
+  }
+
+  while (size - index >= 8) {
     std::uint64_t word = 0;
     std::memcpy(&word, data + index, sizeof(word));
-
-    const std::uint64_t high = word & swar_high_bits;
-    const std::uint64_t control =
-        (word - swar_space_bytes) & ~word & swar_high_bits;
-
-    const std::uint64_t quoted = word ^ swar_quote_bytes;
-    const std::uint64_t quote =
-        (quoted - swar_low_bits) & ~quoted & swar_high_bits;
-
-    const std::uint64_t slashed = word ^ swar_backslash_bytes;
-    const std::uint64_t backslash =
-        (slashed - swar_low_bits) & ~slashed & swar_high_bits;
-
-    if ((high | control | quote | backslash) != 0) {
+    if (has_non_plain_byte(word)) {
       break;
     }
     index += 8;
   }
 
   while (index < size &&
-         is_plain_ascii(static_cast<unsigned char>(data[index]))) {
+         plain_table[static_cast<unsigned char>(data[index])] != 0U) {
     ++index;
   }
   return index;
@@ -237,8 +276,12 @@ void cursor::skip_whitespace() noexcept {
 }
 
 bool cursor::consume_literal(std::string_view literal) noexcept {
-  if (pos > input.size() || input.size() - pos < literal.size()) {
+  const std::size_t size = input.size();
+  if (pos > size || size - pos < literal.size()) {
     return false;
+  }
+  if (literal.empty()) {
+    return true;
   }
   if (input.compare(pos, literal.size(), literal) != 0) {
     return false;
@@ -264,13 +307,13 @@ bool cursor::scan_string(std::string& out, engine::error& err) {
     return false;
   };
 
-  std::size_t index = begin + 1;
+  // Unescaped bytes (plain ASCII and validated UTF-8) are copied verbatim.
+  // Delay the append until the closing quote or the next escape so strings
+  // that mix ASCII and UTF-8 still produce a single copy per segment.
+  std::size_t segment_start = begin + 1;
+  std::size_t index = segment_start;
   while (true) {
-    const std::size_t run_start = index;
     index = detail::scan_plain_run(input, index);
-    if (index > run_start) {
-      out.append(data + run_start, index - run_start);
-    }
 
     if (index >= size) {
       return fail(size, "unterminated string");
@@ -278,11 +321,17 @@ bool cursor::scan_string(std::string& out, engine::error& err) {
 
     const unsigned char byte = static_cast<unsigned char>(data[index]);
     if (byte == 0x22U) {
+      if (index > segment_start) {
+        out.append(data + segment_start, index - segment_start);
+      }
       pos = index + 1;
       return true;
     }
 
     if (byte == 0x5CU) {
+      if (index > segment_start) {
+        out.append(data + segment_start, index - segment_start);
+      }
       const std::size_t escape_start = index;
       ++index;
       if (index >= size) {
@@ -345,6 +394,7 @@ bool cursor::scan_string(std::string& out, engine::error& err) {
         default:
           return fail(index - 1, "invalid escape sequence");
       }
+      segment_start = index;
       continue;
     }
 
@@ -352,8 +402,9 @@ bool cursor::scan_string(std::string& out, engine::error& err) {
       return fail(index, "control character in string");
     }
 
-    // byte >= 0x80: validate and append a contiguous run of UTF-8 sequences.
-    const std::size_t utf8_start = index;
+    // byte >= 0x80: validate a contiguous run of UTF-8 sequences. The bytes
+    // stay in the pending unescaped segment and are copied when the segment
+    // ends.
     while (index < size &&
            static_cast<unsigned char>(data[index]) >= 0x80U) {
       const unsigned char lead = static_cast<unsigned char>(data[index]);
@@ -367,26 +418,33 @@ bool cursor::scan_string(std::string& out, engine::error& err) {
       }
       const unsigned char second =
           static_cast<unsigned char>(data[index + 1]);
-      if (second < info.second_min || second > info.second_max) {
+      if (static_cast<unsigned>(second - info.second_min) >
+          static_cast<unsigned>(info.second_max - info.second_min)) {
         return fail(index + 1, "invalid UTF-8");
       }
-      for (std::size_t offset = 2; offset < length; ++offset) {
-        const unsigned char continuation =
-            static_cast<unsigned char>(data[index + offset]);
-        if ((continuation & 0xC0U) != 0x80U) {
-          return fail(index + offset, "invalid UTF-8");
+      if (length > 2U) {
+        const unsigned char third =
+            static_cast<unsigned char>(data[index + 2]);
+        if ((third & 0xC0U) != 0x80U) {
+          return fail(index + 2, "invalid UTF-8");
+        }
+        if (length > 3U) {
+          const unsigned char fourth =
+              static_cast<unsigned char>(data[index + 3]);
+          if ((fourth & 0xC0U) != 0x80U) {
+            return fail(index + 3, "invalid UTF-8");
+          }
         }
       }
       index += length;
     }
-    out.append(data + utf8_start, index - utf8_start);
   }
 }
 
 bool cursor::scan_number(std::string_view& raw, engine::error& err) {
   const std::size_t size = input.size();
   const char* const data = input.data();
-  const std::size_t start = pos;
+  const std::size_t start = pos < size ? pos : size;
   std::size_t index = start;
 
   if (index < size && data[index] == '-') {
