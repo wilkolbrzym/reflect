@@ -1,8 +1,7 @@
 # Contributing to Reflect
 
-Reflect is a fully experimental C++26 project sketch. There is no code in the
-repository yet: only the planned folder structure, preliminary documentation,
-and GitHub project policy.
+Reflect is a fully experimental C++26 project. The first MVP is implemented,
+but the API and layout may still change.
 
 ## Issues and discussions
 
@@ -10,49 +9,67 @@ Issues and Discussions are open to everyone.
 
 Use an issue for:
 
-- A concrete documentation or structure problem.
-- A feature request for the project skeleton.
+- A concrete bug or documentation problem.
+- A feature request.
 - An experiment proposal.
 
-Use Discussions for early ideas, architecture questions, and C++26 module
-observations.
+Use Discussions for early ideas, architecture questions, and C++26 module or
+reflection observations.
 
 ## Pull requests
 
-Pull requests are limited to the maintainer while the structure and engine API
-are unsettled. Pull requests from other accounts are closed automatically by
+Pull requests are limited to the maintainer while the architecture is
+unsettled. Pull requests from other accounts are closed automatically by
 `.github/workflows/pr-guard.yml`.
 
-If you want to propose code, open an issue first. Do not implement a large
-change before the design is accepted.
-
-## Current scope
-
-The current phase is documentation and structure only.
-
-Not in scope yet:
-
-- JSON parser or lexer.
-- Engine implementation.
-- C++ modules and build files.
-- Tests, examples, or benchmarks.
-- Releases or compatibility promises.
+If you want to propose code, open an issue first.
 
 ## Architecture rules
 
-These rules apply to future code:
-
 - C++26 only. No C++20 or C++23 compatibility path.
-- C++ named modules only. No project headers and no header-only public API.
-- One format-agnostic engine.
+- C++ named modules only. No project headers.
+- One format-agnostic engine: `reflect.engine`.
 - Formats depend on the engine; the engine never imports a format.
-- JSON is the first format, not the architecture.
-- Target the latest stable GCC, Clang, and MSVC toolchains.
+- JSON is a format module, not part of the engine.
+- Stable reflection uses ADL `reflect_fields(const T&)`; see
+  [README.md](README.md).
 - No third-party runtime dependency without a design discussion.
 - No emoji in source, documentation, commits, issues, or pull requests.
 
-The engine and format boundary is documented in
-[docs/architecture.md](docs/architecture.md).
+## Build and test
+
+Requirements: CMake 4.0+, Ninja, GCC 16+ or Clang 23+.
+
+```sh
+cmake --preset gcc-debug
+cmake --build --preset gcc-debug
+ctest --preset gcc-debug
+```
+
+```sh
+cmake --preset clang-debug
+cmake --build --preset clang-debug
+ctest --preset clang-debug
+```
+
+The presets use `g++-16` and `clang++-23` from `PATH`. Warnings are errors in
+the presets.
+
+## Tests
+
+Tests are intentionally large and focused.
+
+- Every behavior needs a named test with a `// @test <name>` marker.
+- Test names use `<labelled-area>.<subject>.<case>`, for example
+  `parser.string.escaped_quote`.
+- Test code must stay at least 2x the library code LOC.
+- Do not test only what cannot change. Test boundaries, errors, exact offsets,
+  roundtrips, and regressions.
+- CI selects tests by changed paths; labels include `engine`, `lexer`,
+  `parser`, `serializer`, `reflection`, `style`, and `architecture`.
+
+The style and architecture checks live in `scripts/ci/style_check.py`; smart
+test selection lives in `scripts/ci/select_tests.py`.
 
 ## Labels
 
@@ -61,8 +78,9 @@ labels:
 
 | Label | Meaning |
 | --- | --- |
-| `type: experiment` | A C++26 or architecture experiment. |
-| `area: json`, `area: reflection` | The affected area. |
+| `type: bug`, `type: feature`, `type: experiment` | The kind of work. |
+| `area: json`, `area: parser`, `area: reflection` | The affected part. |
+| `status: needs triage` | Not reviewed by a maintainer yet. |
 | `status: needs design` | The approach is not settled. |
 | `status: ready` | The work is scoped and can start. |
 | `review: needs review`, `review: approved` | Review state. |
@@ -71,13 +89,15 @@ labels:
 
 ## Commits
 
-When code starts, commits should be small and follow
+Commits should be small, focused, and follow
 [Conventional Commits](https://www.conventionalcommits.org/):
 
 ```text
-docs: clarify the engine boundary
-docs: add JSON format scope
-chore: add folder placeholders
+feat(json): add string escape decoder
+fix(json): reject unpaired surrogates
+docs: explain engine boundary
+test(parser): cover trailing commas
+ci: select tests by changed paths
 ```
 
 No emoji in commit messages.

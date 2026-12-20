@@ -1,15 +1,27 @@
 # Engine
 
-This directory is a placeholder. No engine code exists yet.
+`reflect.engine` is the single format-agnostic engine.
 
-The future `reflect.engine` module will hold the single, format-agnostic
-engine. It will not know which formats exist and will not import a format
-module.
+- `engine.cppm`: flat arena-backed `document`, lightweight `value` views, and
+  bottom-up `builder`.
+- `reflection.cppm`: ADL `reflect_fields` descriptors plus `to_document` and
+  `from_document` for scalars, strings, vectors, optionals, and nested
+  reflectable structs.
 
-Open questions:
+The engine contains no JSON code and imports no format module. Errors are
+values with byte offsets; parsing and reflection never throw for malformed
+input.
 
-- Which concepts are format-neutral?
-- Does the engine own a document model, a cursor, or both?
-- How do formats connect to the engine without a reverse dependency?
+The stable reflection customization is a function in the user's namespace:
 
-These questions are documented before any implementation starts.
+```cpp
+auto reflect_fields(const person&) {
+  return std::tuple{
+      reflect::engine::field{"name", &person::name},
+      reflect::engine::field{"age", &person::age},
+  };
+}
+```
+
+GCC 16 and GCC 17 implement P2996 `std::meta` with `-freflection`; Clang 23
+does not yet. The ADL layer is the portable cross-compiler interface.

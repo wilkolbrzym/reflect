@@ -8,23 +8,29 @@
 
 ## Scope
 
+- [ ] Engine
+- [ ] Lexer
+- [ ] Parser
+- [ ] Serializer
+- [ ] Reflection
+- [ ] Tests
+- [ ] CI
 - [ ] Documentation
-- [ ] Folder structure
-- [ ] GitHub policy or templates
 - [ ] Other
 
-## Current-phase checklist
+## Verification
 
-The repository currently contains no code.
-
-- [ ] This change adds no parser, engine, build, or test code.
-- [ ] Documentation still describes one engine and many formats.
-- [ ] Documentation still states that future code uses C++26 modules only.
-- [ ] No emoji in text or commit messages.
-- [ ] Links and relative paths are valid.
+- [ ] Builds with GCC 16
+- [ ] Builds with Clang 23
+- [ ] Selected CTest labels pass
+- [ ] New behavior has named tests
+- [ ] Style and architecture checks pass
+- [ ] Test code stays at least 2x library LOC
+- [ ] No emoji in text or commit messages
+- [ ] Documentation matches the engine/format boundary
 
 ## Merge policy
 
 The maintainer applies `merge when green` when the pull request is approved and
-all required checks pass. The `do not merge` label overrides
-`merge when green`.
+all required checks pass. The default merge strategy is squash. The
+`do not merge` label overrides `merge when green`.
