@@ -1,41 +1,42 @@
 # Roadmap
 
-Reflect is a fully experimental project sketch. The current repository contains
-no code. This roadmap describes the order in which the project may grow.
+Reflect is fully experimental. The first engine and JSON format are now
+implemented. This roadmap records what exists and what comes next.
 
 ## Phase 0: structure and documentation
 
 - [x] Define the folder structure.
 - [x] Define one engine and many formats.
-- [x] Decide that all future code uses C++26 named modules.
-- [x] Add preliminary architecture documentation.
-- [x] Add issue forms, labels, and the pull request policy.
+- [x] Decide that all code uses C++26 named modules.
+- [x] Add issue forms, labels, and pull request policy.
 
-## Phase 1: engine sketch
+## Phase 1: engine
 
-- [ ] Define the format-neutral engine boundary.
-- [ ] Decide how formats are connected to the engine.
-- [ ] Write the engine module interface sketch.
-- [ ] Document what the engine does not own.
+- [x] Flat arena document, value views, and builder.
+- [x] Error values with byte offsets.
+- [x] ADL reflection descriptors and generic `to_document` / `from_document`.
+- [x] Move-only document ownership.
+- [ ] Allocator customization for large documents.
+- [ ] Zero-copy string views for unescaped input.
 
-No parser work starts in this phase.
+## Phase 2: JSON format
 
-## Phase 2: JSON format sketch
+- [x] SWAR/table lexer with UTF-8 validation.
+- [x] Recursive-descent parser with depth limit.
+- [x] Compact serializer.
+- [x] Typed `parse<T>` and `stringify<T>`.
+- [ ] Expanded conformance corpus.
+- [ ] Fuzzing.
+- [ ] Benchmark numbers against Glaze and simdjson.
 
-- [ ] Define the first format module boundary.
-- [ ] Document JSON scope and non-goals.
-- [ ] Decide where format-specific types live.
-- [ ] Add the first module skeleton and build system.
+## Phase 3: test and CI hardening
 
-The parser itself remains a later milestone.
-
-## Phase 3: first implementation
-
-- [ ] Add the JSON lexer.
-- [ ] Add the parser.
-- [ ] Add a value model.
-- [ ] Add diagnostics.
-- [ ] Add conformance and regression tests.
+- [x] Named CTest tests for every component.
+- [x] Test LOC at least 2x library LOC.
+- [x] Style and architecture checks.
+- [x] Smart path-based test selection in CI.
+- [ ] GCC 17 snapshot job with P2996 reflection experimenting.
+- [ ] MSVC CI job once the module build is verified on Windows.
 
 ## Phase 4: more formats
 
@@ -43,15 +44,13 @@ The parser itself remains a later milestone.
 - [ ] Prove that the engine stays format-agnostic.
 - [ ] Document the format extension points.
 
-## Phase 5: quality work
+## Phase 5: advanced experiments
 
-- [ ] Add fuzzing.
-- [ ] Add benchmarks.
-- [ ] Publish a scalar baseline.
-- [ ] Evaluate SIMD only if measurements justify it.
-- [ ] Evaluate reflection-based mapping.
+- [ ] Evaluate P2996 compiler reflection as a GCC backend.
+- [ ] Evaluate SIMD scanning only if measurements justify it.
+- [ ] Publish reproducible benchmark methodology.
 
 ## Rule
 
-No phase is skipped because the architecture looks obvious. The engine and
-format boundary is agreed on before implementation starts.
+The engine boundary is agreed on before a format is added. The JSON format is
+the reference implementation for future formats.

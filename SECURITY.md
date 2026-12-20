@@ -22,14 +22,14 @@ to arrange a private channel before sharing details.
 
 Relevant reports include:
 
-- Memory safety defects and undefined behavior.
+- Memory safety defects and undefined behavior in the engine or JSON modules.
 - Parser denial of service through pathological input.
 - Incorrect validation that accepts or rejects input unsafely.
 - Build or CI supply-chain weaknesses.
 - Accidental disclosure of credentials or private data.
 
-There is no JSON parser or other code yet, so most current reports will
-concern the repository configuration or documentation.
+The parser is experimental and has not been fuzzed yet. Reports about
+malformed input handling are welcome.
 
 ## Response
 

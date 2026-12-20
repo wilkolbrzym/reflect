@@ -1,17 +1,26 @@
 # Source layout
 
-This directory is a placeholder. No source code exists yet.
-
-All future project C++ code will be written as C++26 named modules with the
-`.cppm` extension. There will be no project headers and no header-only public
-API.
+All project C++ code is written as C++26 named modules with the `.cppm`
+extension. There are no project headers.
 
 ```text
 src/
-├── engine/          one format-agnostic engine
+├── reflect.cppm              project umbrella module
+├── engine/
+│   ├── engine.cppm           reflect.engine: flat document, value, builder
+│   └── reflection.cppm       reflect.engine.reflection: ADL descriptors
 └── formats/
-    └── json/        the first format
+    └── json/
+        ├── lexer.cppm        reflect.json.lexer
+        ├── parser.cppm       reflect.json.parser
+        ├── serializer.cppm   reflect.json.serializer
+        ├── reflect.cppm      reflect.json.reflect
+        └── json.cppm         reflect.json umbrella
 ```
 
-Future formats are added under `src/formats/<format>/`. Formats depend on the
-engine; the engine never imports a format.
+Dependency rules:
+
+- `engine/` contains no JSON code and imports no format.
+- `formats/json/` may import the engine; the engine never imports a format.
+- Future formats live under `src/formats/<format>/` and follow the same
+  boundary.

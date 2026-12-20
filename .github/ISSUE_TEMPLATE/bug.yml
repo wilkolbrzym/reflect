@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem with the repository structure, documentation, or automation.
+description: Report reproducible incorrect behavior in Reflect.
 labels: ["type: bug", "status: needs triage"]
 body:
   - type: markdown
@@ -14,7 +14,7 @@ body:
     attributes:
       label: Summary
       description: What is wrong?
-      placeholder: A link is broken, or the documentation contradicts the modules-only rule.
+      placeholder: The parser rejects a document that RFC 8259 permits.
     validations:
       required: true
   - type: textarea

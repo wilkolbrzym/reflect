@@ -1,16 +1,18 @@
 # JSON format
 
-This directory is a placeholder. There is no JSON parser, lexer, or value
-model in this repository.
+The first format is built on top of `reflect.engine`.
 
-JSON will be the first format module. It will depend on the engine and will be
-the reference implementation for future formats.
+| Module | Role |
+| --- | --- |
+| `reflect.json.lexer` | Cursor, SWAR ASCII scanning, escapes, UTF-8, number grammar |
+| `reflect.json.parser` | Recursive descent, depth limit 512, byte-offset errors |
+| `reflect.json.serializer` | Compact output, escaping, `std::to_chars` |
+| `reflect.json.reflect` | Typed `parse<T>` and `stringify<T>` |
+| `reflect.json` | Umbrella exporting the JSON modules |
 
-Scope for the future format:
+Public entry points live in `reflect.json`: `parse`, `parse<T>`, `stringify`,
+and `stringify<T>`.
 
-- Strict RFC 8259 JSON.
-- UTF-8 input and escape handling.
-- Clear diagnostics.
-- No JSON5, comments, trailing commas, or other extensions.
-
-The public module name, API, and build integration are not defined yet.
+Current policies: strict RFC 8259 syntax, UTF-8 validation, duplicate keys use
+last-value-wins, and malformed input returns an error value instead of
+throwing.
