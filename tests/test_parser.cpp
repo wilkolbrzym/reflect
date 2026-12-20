@@ -1,0 +1,1680 @@
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <limits>
+#include <source_location>
+#include <string>
+#include <string_view>
+#include <utility>
+
+import reflect;
+import reflect.test.harness;
+
+using reflect::engine::document;
+using reflect::engine::value;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::describe;
+using reflect::test::fail;
+using reflect::test::quote;
+using reflect::test::registrar;
+
+namespace {
+
+std::string bytes(std::initializer_list<unsigned char> values) {
+  std::string result;
+  for (const unsigned char byte : values) {
+    result.push_back(static_cast<char>(byte));
+  }
+  return result;
+}
+
+document parse_ok(std::string_view input,
+                  std::source_location location =
+                      std::source_location::current()) {
+  auto result = reflect::json::parse(input);
+  if (!result) {
+    fail("expected parse to succeed for " + quote(input) + " but got " +
+             describe(result.error()),
+         location);
+  }
+  return std::move(*result);
+}
+
+void expect_error(std::string_view input, std::size_t expected_offset,
+                  std::string_view expected_message,
+                  std::source_location location =
+                      std::source_location::current()) {
+  auto result = reflect::json::parse(input);
+  if (result) {
+    fail("expected parse to fail for " + quote(input) +
+             " but it succeeded with root kind " +
+             describe(result->root().type()),
+         location);
+  }
+  const auto& failure = result.error();
+  if (failure.offset != expected_offset) {
+    fail("error offset mismatch for " + quote(input) + ": actual " +
+             describe(failure.offset) + " " + describe(failure) +
+             ", expected offset " + describe(expected_offset) + " and message " +
+             quote(expected_message),
+         location);
+  }
+  if (std::string_view{failure.message} != expected_message) {
+    fail("error message mismatch for " + quote(input) + ": actual " +
+             quote(failure.message) + ", expected " + quote(expected_message),
+         location);
+  }
+}
+
+// @test parser.scalar.null
+[[maybe_unused]] static const registrar test_parser_scalar_null{
+    "parser.scalar.null", [] {
+      const document doc = parse_ok("null");
+      check(doc.root().is_null(), "root is null");
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test parser.scalar.true
+[[maybe_unused]] static const registrar test_parser_scalar_true{
+    "parser.scalar.true", [] {
+      const document doc = parse_ok("true");
+      check(doc.root().is_bool(), "root is bool");
+      check_eq(doc.root().as_bool(), true);
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test parser.scalar.false
+[[maybe_unused]] static const registrar test_parser_scalar_false{
+    "parser.scalar.false", [] {
+      const document doc = parse_ok("false");
+      check(doc.root().is_bool(), "root is bool");
+      check_eq(doc.root().as_bool(), false);
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test parser.scalar.whitespace_around_null
+[[maybe_unused]] static const registrar test_parser_scalar_whitespace_around_null{
+    "parser.scalar.whitespace_around_null", [] {
+      const document doc = parse_ok(" \t\r\nnull\n\r\t ");
+      check(doc.root().is_null(), "whitespace-wrapped null");
+    }};
+
+// @test parser.scalar.whitespace_around_true
+[[maybe_unused]] static const registrar test_parser_scalar_whitespace_around_true{
+    "parser.scalar.whitespace_around_true", [] {
+      const document doc = parse_ok("  true  ");
+      check_eq(doc.root().as_bool(), true);
+      check(doc.root().is_bool(), "whitespace-wrapped true");
+    }};
+
+// @test parser.scalar.whitespace_around_false
+[[maybe_unused]] static const registrar test_parser_scalar_whitespace_around_false{
+    "parser.scalar.whitespace_around_false", [] {
+      const document doc = parse_ok("\tfalse\n");
+      check_eq(doc.root().as_bool(), false);
+      check(doc.root().is_bool(), "whitespace-wrapped false");
+    }};
+
+// @test parser.scalar.string_empty
+[[maybe_unused]] static const registrar test_parser_scalar_string_empty{
+    "parser.scalar.string_empty", [] {
+      const document doc = parse_ok(R"("")");
+      check(doc.root().is_string(), "root string");
+      check_eq(doc.root().as_string(), std::string_view{});
+      check_eq(doc.root().size(), std::size_t{0});
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test parser.scalar.string_basic
+[[maybe_unused]] static const registrar test_parser_scalar_string_basic{
+    "parser.scalar.string_basic", [] {
+      const document doc = parse_ok(R"("hello world")");
+      check(doc.root().is_string(), "root string");
+      check_eq(doc.root().as_string(), std::string_view{"hello world"});
+    }};
+
+// @test parser.scalar.string_escapes
+[[maybe_unused]] static const registrar test_parser_scalar_string_escapes{
+    "parser.scalar.string_escapes", [] {
+      const document doc = parse_ok(R"("a\"b\\c\/d\be\ff\ng\rh\ti")");
+      check_eq(doc.root().as_string(),
+               std::string_view{"a\"b\\c/d\be\ff\ng\rh\ti"});
+    }};
+
+// @test parser.scalar.string_unicode_escape
+[[maybe_unused]] static const registrar test_parser_scalar_string_unicode_escape{
+    "parser.scalar.string_unicode_escape", [] {
+      const document doc = parse_ok(R"("\u0041\u20ac")");
+      const std::string expected =
+          std::string{"A"} + bytes({0xE2, 0x82, 0xAC});
+      check_eq(doc.root().as_string(), std::string_view{expected});
+    }};
+
+// @test parser.scalar.string_surrogate_pair
+[[maybe_unused]] static const registrar test_parser_scalar_string_surrogate_pair{
+    "parser.scalar.string_surrogate_pair", [] {
+      const document doc = parse_ok(R"("\uD83D\uDE00")");
+      const std::string expected = bytes({0xF0, 0x9F, 0x98, 0x80});
+      check_eq(doc.root().as_string(), std::string_view{expected});
+    }};
+
+// @test parser.scalar.string_raw_utf8
+[[maybe_unused]] static const registrar test_parser_scalar_string_raw_utf8{
+    "parser.scalar.string_raw_utf8", [] {
+      const std::string utf8 = bytes({0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80});
+      const std::string input = "\"" + utf8 + "\"";
+      const document doc = parse_ok(input);
+      check_eq(doc.root().as_string(), std::string_view{utf8});
+    }};
+
+// @test parser.scalar.string_embedded_nul
+[[maybe_unused]] static const registrar test_parser_scalar_string_embedded_nul{
+    "parser.scalar.string_embedded_nul", [] {
+      const document doc = parse_ok(R"("a\u0000b")");
+      const std::string expected{"a\0b", 3};
+      check_eq(doc.root().as_string(), std::string_view{expected});
+      check_eq(doc.root().size(), std::size_t{3});
+    }};
+
+// @test parser.scalar.string_long
+[[maybe_unused]] static const registrar test_parser_scalar_string_long{
+    "parser.scalar.string_long", [] {
+      std::string content(5000, 'x');
+      content[0] = 'A';
+      content[content.size() - 1] = 'Z';
+      const std::string input = "\"" + content + "\"";
+      const document doc = parse_ok(input);
+      check_eq(doc.root().as_string(), std::string_view{content});
+      check_eq(doc.root().size(), std::size_t{5000});
+    }};
+
+// @test parser.scalar.string_whitespace_preserved
+[[maybe_unused]] static const registrar test_parser_scalar_string_whitespace_preserved{
+    "parser.scalar.string_whitespace_preserved", [] {
+      const document doc = parse_ok(R"("  \t text \n ")");
+      check_eq(doc.root().as_string(), std::string_view{"  \t text \n "});
+    }};
+
+// @test parser.scalar.string_whitespace_inner_raw_tab
+[[maybe_unused]] static const registrar test_parser_scalar_string_whitespace_inner_raw_tab{
+    "parser.scalar.string_whitespace_inner_raw_tab", [] {
+      std::string input{"\""};
+      input.push_back('\t');
+      input += "\"";
+      expect_error(input, 1, "control character in string");
+    }};
+
+// @test parser.number.zero
+[[maybe_unused]] static const registrar test_parser_number_zero{
+    "parser.number.zero", [] {
+      const document doc = parse_ok("0");
+      check(doc.root().is_int64(), "zero is integer");
+      check_eq(doc.root().as_int64(), std::int64_t{0});
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test parser.number.negative_zero_int
+[[maybe_unused]] static const registrar test_parser_number_negative_zero_int{
+    "parser.number.negative_zero_int", [] {
+      const document doc = parse_ok("-0");
+      check(doc.root().is_int64(), "minus zero is integer");
+      check_eq(doc.root().as_int64(), std::int64_t{0});
+    }};
+
+// @test parser.number.positive_int
+[[maybe_unused]] static const registrar test_parser_number_positive_int{
+    "parser.number.positive_int", [] {
+      check_eq(parse_ok("42").root().as_int64(), std::int64_t{42});
+      check_eq(parse_ok("123456789").root().as_int64(),
+               std::int64_t{123456789});
+    }};
+
+// @test parser.number.negative_int
+[[maybe_unused]] static const registrar test_parser_number_negative_int{
+    "parser.number.negative_int", [] {
+      check_eq(parse_ok("-42").root().as_int64(), std::int64_t{-42});
+      check_eq(parse_ok("-123456789").root().as_int64(),
+               std::int64_t{-123456789});
+    }};
+
+// @test parser.number.int64_max
+[[maybe_unused]] static const registrar test_parser_number_int64_max{
+    "parser.number.int64_max", [] {
+      const document doc = parse_ok("9223372036854775807");
+      check(doc.root().is_int64(), "int64 max is integer");
+      check_eq(doc.root().as_int64(),
+               std::numeric_limits<std::int64_t>::max());
+    }};
+
+// @test parser.number.int64_min
+[[maybe_unused]] static const registrar test_parser_number_int64_min{
+    "parser.number.int64_min", [] {
+      const document doc = parse_ok("-9223372036854775808");
+      check(doc.root().is_int64(), "int64 min is integer");
+      check_eq(doc.root().as_int64(),
+               std::numeric_limits<std::int64_t>::min());
+    }};
+
+// @test parser.number.float_simple
+[[maybe_unused]] static const registrar test_parser_number_float_simple{
+    "parser.number.float_simple", [] {
+      const document doc = parse_ok("1.5");
+      check(doc.root().is_double(), "1.5 is double");
+      check_eq(doc.root().as_double(), 1.5);
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test parser.number.float_negative
+[[maybe_unused]] static const registrar test_parser_number_float_negative{
+    "parser.number.float_negative", [] {
+      const document doc = parse_ok("-1.5");
+      check(doc.root().is_double(), "-1.5 is double");
+      check_eq(doc.root().as_double(), -1.5);
+    }};
+
+// @test parser.number.float_tenth
+[[maybe_unused]] static const registrar test_parser_number_float_tenth{
+    "parser.number.float_tenth", [] {
+      const document doc = parse_ok("0.1");
+      check(doc.root().is_double(), "0.1 is double");
+      check_eq(doc.root().as_double(), 0.1);
+    }};
+
+// @test parser.number.float_negative_zero_sign
+[[maybe_unused]] static const registrar test_parser_number_float_negative_zero_sign{
+    "parser.number.float_negative_zero_sign", [] {
+      const document doc = parse_ok("-0.0");
+      check(doc.root().is_double(), "negative zero is double");
+      check_eq(doc.root().as_double(), 0.0);
+      check(std::signbit(doc.root().as_double()), "negative zero sign");
+    }};
+
+// @test parser.number.float_exponents
+[[maybe_unused]] static const registrar test_parser_number_float_exponents{
+    "parser.number.float_exponents", [] {
+      check_eq(parse_ok("1e2").root().as_double(), 100.0);
+      check_eq(parse_ok("1E2").root().as_double(), 100.0);
+      check_eq(parse_ok("2.5e3").root().as_double(), 2500.0);
+      check_eq(parse_ok("-1.25e-2").root().as_double(), -0.0125);
+      check(parse_ok("1e2").root().is_double(), "exponent without fraction is double");
+    }};
+
+// @test parser.number.float_exponent_signs
+[[maybe_unused]] static const registrar test_parser_number_float_exponent_signs{
+    "parser.number.float_exponent_signs", [] {
+      check_eq(parse_ok("1e+2").root().as_double(), 100.0);
+      check_eq(parse_ok("1e-2").root().as_double(), 1e-2);
+      check_eq(parse_ok("1E+2").root().as_double(), 100.0);
+      check_eq(parse_ok("1E-2").root().as_double(), 1e-2);
+      check_eq(parse_ok("0e0").root().as_double(), 0.0);
+    }};
+
+// @test parser.number.float_fraction_and_exponent
+[[maybe_unused]] static const registrar test_parser_number_float_fraction_and_exponent{
+    "parser.number.float_fraction_and_exponent", [] {
+      check_eq(parse_ok("1.5e-3").root().as_double(), 1.5e-3);
+      check_eq(parse_ok("-2.5E+7").root().as_double(), -2.5e7);
+      check_eq(parse_ok("0.0e0").root().as_double(), 0.0);
+      check_eq(parse_ok("12.25e10").root().as_double(), 12.25e10);
+    }};
+
+// @test parser.number.float_integral_forms_are_double
+[[maybe_unused]] static const registrar test_parser_number_float_integral_forms_are_double{
+    "parser.number.float_integral_forms_are_double", [] {
+      const document dot = parse_ok("1.0");
+      check(dot.root().is_double(), "1.0 is double");
+      check_eq(dot.root().as_double(), 1.0);
+      const document zero = parse_ok("0.0");
+      check(zero.root().is_double(), "0.0 is double");
+      const document padded = parse_ok("100.00");
+      check(padded.root().is_double(), "100.00 is double");
+      check_eq(padded.root().as_double(), 100.0);
+    }};
+
+// @test parser.number.float_large_finite
+[[maybe_unused]] static const registrar test_parser_number_float_large_finite{
+    "parser.number.float_large_finite", [] {
+      check_eq(parse_ok("1e308").root().as_double(), 1e308);
+      check_eq(parse_ok("1e-308").root().as_double(), 1e-308);
+    }};
+
+// @test parser.number.float_max_double
+[[maybe_unused]] static const registrar test_parser_number_float_max_double{
+    "parser.number.float_max_double", [] {
+      const document doc = parse_ok("1.7976931348623157e308");
+      check(doc.root().is_double(), "max double is double");
+      check_eq(doc.root().as_double(), std::numeric_limits<double>::max());
+    }};
+
+// @test parser.number.integer_overflow_to_double_positive
+[[maybe_unused]] static const registrar test_parser_number_integer_overflow_to_double_positive{
+    "parser.number.integer_overflow_to_double_positive", [] {
+      const document doc = parse_ok("9223372036854775808");
+      check(doc.root().is_double(), "int64 overflow becomes double");
+      check_eq(doc.root().as_double(), 9223372036854775808.0);
+    }};
+
+// @test parser.number.integer_overflow_to_double_negative
+[[maybe_unused]] static const registrar test_parser_number_integer_overflow_to_double_negative{
+    "parser.number.integer_overflow_to_double_negative", [] {
+      const document doc = parse_ok("-9223372036854775809");
+      check(doc.root().is_double(), "negative int64 overflow becomes double");
+      check_eq(doc.root().as_double(), -9223372036854775808.0);
+    }};
+
+// @test parser.number.long_integer_to_double
+[[maybe_unused]] static const registrar test_parser_number_long_integer_to_double{
+    "parser.number.long_integer_to_double", [] {
+      const document doc = parse_ok("123456789012345678901234567890");
+      check(doc.root().is_double(), "very long integer becomes double");
+      check(doc.root().as_double() > 1e29, "long integer magnitude lower bound");
+      check(doc.root().as_double() < 1e30, "long integer magnitude upper bound");
+    }};
+
+// @test parser.number.huge_integer_out_of_range
+[[maybe_unused]] static const registrar test_parser_number_huge_integer_out_of_range{
+    "parser.number.huge_integer_out_of_range", [] {
+      const std::string input(400, '9');
+      expect_error(input, 0, "number out of range");
+    }};
+
+// @test parser.number.error_overflow_exponent
+[[maybe_unused]] static const registrar test_parser_number_error_overflow_exponent{
+    "parser.number.error_overflow_exponent", [] {
+      expect_error("1e309", 0, "number out of range");
+      expect_error("1e400", 0, "number out of range");
+    }};
+
+// @test parser.number.error_underflow_exponent
+[[maybe_unused]] static const registrar test_parser_number_error_underflow_exponent{
+    "parser.number.error_underflow_exponent", [] {
+      expect_error("1e-400", 0, "number out of range");
+    }};
+
+// @test parser.number.error_overflow_negative
+[[maybe_unused]] static const registrar test_parser_number_error_overflow_negative{
+    "parser.number.error_overflow_negative", [] {
+      expect_error("-1e309", 0, "number out of range");
+    }};
+
+// @test parser.number.error_overflow_with_whitespace
+[[maybe_unused]] static const registrar test_parser_number_error_overflow_with_whitespace{
+    "parser.number.error_overflow_with_whitespace", [] {
+      expect_error("   1e999", 3, "number out of range");
+      expect_error("  -1e999", 2, "number out of range");
+    }};
+
+// @test parser.number.error_leading_zero
+[[maybe_unused]] static const registrar test_parser_number_error_leading_zero{
+    "parser.number.error_leading_zero", [] {
+      expect_error("01", 1, "leading zero in number");
+      expect_error("00", 1, "leading zero in number");
+      expect_error("01.5", 1, "leading zero in number");
+      expect_error("01e2", 1, "leading zero in number");
+    }};
+
+// @test parser.number.error_leading_zero_negative
+[[maybe_unused]] static const registrar test_parser_number_error_leading_zero_negative{
+    "parser.number.error_leading_zero_negative", [] {
+      expect_error("-01", 2, "leading zero in number");
+      expect_error("-00", 2, "leading zero in number");
+    }};
+
+// @test parser.number.error_fraction_no_digit
+[[maybe_unused]] static const registrar test_parser_number_error_fraction_no_digit{
+    "parser.number.error_fraction_no_digit", [] {
+      expect_error("1.", 2, "expected digit in fraction");
+      expect_error("1.x", 2, "expected digit in fraction");
+      expect_error("-2.e3", 3, "expected digit in fraction");
+      expect_error("1..2", 2, "expected digit in fraction");
+    }};
+
+// @test parser.number.error_exponent_no_digit
+[[maybe_unused]] static const registrar test_parser_number_error_exponent_no_digit{
+    "parser.number.error_exponent_no_digit", [] {
+      expect_error("1e", 2, "expected digit in exponent");
+      expect_error("1ex", 2, "expected digit in exponent");
+      expect_error("1.5e", 4, "expected digit in exponent");
+      expect_error("1e+", 3, "expected digit in exponent");
+      expect_error("1e-", 3, "expected digit in exponent");
+      expect_error("1e+x", 3, "expected digit in exponent");
+    }};
+
+// @test parser.number.error_minus_only
+[[maybe_unused]] static const registrar test_parser_number_error_minus_only{
+    "parser.number.error_minus_only", [] {
+      expect_error("-", 1, "invalid number");
+    }};
+
+// @test parser.number.error_minus_invalid_char
+[[maybe_unused]] static const registrar test_parser_number_error_minus_invalid_char{
+    "parser.number.error_minus_invalid_char", [] {
+      expect_error("-x", 1, "invalid number");
+      expect_error("- 1", 1, "invalid number");
+      expect_error("--1", 1, "invalid number");
+      expect_error("-Infinity", 1, "invalid number");
+    }};
+
+// @test parser.number.error_plus_sign
+[[maybe_unused]] static const registrar test_parser_number_error_plus_sign{
+    "parser.number.error_plus_sign", [] {
+      expect_error("+1", 0, "expected value");
+    }};
+
+// @test parser.number.error_leading_dot
+[[maybe_unused]] static const registrar test_parser_number_error_leading_dot{
+    "parser.number.error_leading_dot", [] {
+      expect_error(".5", 0, "expected value");
+    }};
+
+// @test parser.number.error_nan_and_infinity
+[[maybe_unused]] static const registrar test_parser_number_error_nan_and_infinity{
+    "parser.number.error_nan_and_infinity", [] {
+      expect_error("NaN", 0, "expected value");
+      expect_error("Infinity", 0, "expected value");
+      expect_error("-NaN", 1, "invalid number");
+    }};
+
+// @test parser.number.node_counts
+[[maybe_unused]] static const registrar test_parser_number_node_counts{
+    "parser.number.node_counts", [] {
+      check_eq(parse_ok("1.5").node_count(), std::size_t{2});
+      check_eq(parse_ok("-99").node_count(), std::size_t{2});
+      check_eq(parse_ok("[1,2,3]").node_count(), std::size_t{5});
+    }};
+
+// @test parser.array.empty
+[[maybe_unused]] static const registrar test_parser_array_empty{
+    "parser.array.empty", [] {
+      const document doc = parse_ok("[]");
+      check(doc.root().is_array(), "root array");
+      check_eq(doc.root().size(), std::size_t{0});
+      check(doc.root().empty(), "empty array");
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test parser.array.empty_with_whitespace
+[[maybe_unused]] static const registrar test_parser_array_empty_with_whitespace{
+    "parser.array.empty_with_whitespace", [] {
+      const document doc = parse_ok("[ \t\r\n ]");
+      check(doc.root().is_array(), "root array");
+      check(doc.root().empty(), "empty array with whitespace");
+    }};
+
+// @test parser.array.single_int
+[[maybe_unused]] static const registrar test_parser_array_single_int{
+    "parser.array.single_int", [] {
+      const document doc = parse_ok("[42]");
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.root()[0].as_int64(), std::int64_t{42});
+    }};
+
+// @test parser.array.multiple_ints
+[[maybe_unused]] static const registrar test_parser_array_multiple_ints{
+    "parser.array.multiple_ints", [] {
+      const document doc = parse_ok("[1, 2, 3, 4, 5]");
+      check_eq(doc.root().size(), std::size_t{5});
+      for (int index = 0; index < 5; ++index) {
+        check_eq(doc.root()[static_cast<std::size_t>(index)].as_int64(),
+                 static_cast<std::int64_t>(index + 1));
+      }
+    }};
+
+// @test parser.array.mixed_scalars
+[[maybe_unused]] static const registrar test_parser_array_mixed_scalars{
+    "parser.array.mixed_scalars", [] {
+      const document doc = parse_ok(R"([null,true,false,1,-2,3.5,"text"])");
+      check_eq(doc.root().size(), std::size_t{7});
+      check(doc.root()[0].is_null(), "element 0 null");
+      check_eq(doc.root()[1].as_bool(), true);
+      check_eq(doc.root()[2].as_bool(), false);
+      check_eq(doc.root()[3].as_int64(), std::int64_t{1});
+      check_eq(doc.root()[4].as_int64(), std::int64_t{-2});
+      check_eq(doc.root()[5].as_double(), 3.5);
+      check_eq(doc.root()[6].as_string(), std::string_view{"text"});
+    }};
+
+// @test parser.array.nested
+[[maybe_unused]] static const registrar test_parser_array_nested{
+    "parser.array.nested", [] {
+      const document doc = parse_ok("[[1,2],[3,4]]");
+      check_eq(doc.root().size(), std::size_t{2});
+      check(doc.root()[0].is_array(), "first nested array");
+      check_eq(doc.root()[0].size(), std::size_t{2});
+      check_eq(doc.root()[0][0].as_int64(), std::int64_t{1});
+      check_eq(doc.root()[0][1].as_int64(), std::int64_t{2});
+      check_eq(doc.root()[1][0].as_int64(), std::int64_t{3});
+      check_eq(doc.root()[1][1].as_int64(), std::int64_t{4});
+    }};
+
+// @test parser.array.deep_nested_three
+[[maybe_unused]] static const registrar test_parser_array_deep_nested_three{
+    "parser.array.deep_nested_three", [] {
+      const document doc = parse_ok("[[[1]]]");
+      check_eq(doc.root()[0][0][0].as_int64(), std::int64_t{1});
+      check_eq(doc.root()[0][0].size(), std::size_t{1});
+    }};
+
+// @test parser.array.objects
+[[maybe_unused]] static const registrar test_parser_array_objects{
+    "parser.array.objects", [] {
+      const document doc =
+          parse_ok(R"([{"id":1,"name":"a"},{"id":2,"name":"b"}])");
+      check_eq(doc.root().size(), std::size_t{2});
+      check(doc.root()[0].is_object(), "first item object");
+      check_eq(doc.root()[0]["id"].as_int64(), std::int64_t{1});
+      check_eq(doc.root()[0]["name"].as_string(), std::string_view{"a"});
+      check_eq(doc.root()[1]["id"].as_int64(), std::int64_t{2});
+      check_eq(doc.root()[1]["name"].as_string(), std::string_view{"b"});
+    }};
+
+// @test parser.array.of_nested_arrays
+[[maybe_unused]] static const registrar test_parser_array_of_nested_arrays{
+    "parser.array.of_nested_arrays", [] {
+      const document doc = parse_ok("[[[]],[[],[1]],[]]");
+      check_eq(doc.root().size(), std::size_t{3});
+      check(doc.root()[0].size() == 1, "first branch size");
+      check(doc.root()[0][0].empty(), "inner empty array");
+      check_eq(doc.root()[1].size(), std::size_t{2});
+      check(doc.root()[1][0].empty(), "second branch empty array");
+      check_eq(doc.root()[1][1][0].as_int64(), std::int64_t{1});
+      check(doc.root()[2].empty(), "third branch empty");
+    }};
+
+// @test parser.array.whitespace_everywhere
+[[maybe_unused]] static const registrar test_parser_array_whitespace_everywhere{
+    "parser.array.whitespace_everywhere", [] {
+      const document doc = parse_ok(" [ 1 , 2 , 3 ] ");
+      check_eq(doc.root().size(), std::size_t{3});
+      check_eq(doc.root()[2].as_int64(), std::int64_t{3});
+    }};
+
+// @test parser.array.tabs_newlines_inside
+[[maybe_unused]] static const registrar test_parser_array_tabs_newlines_inside{
+    "parser.array.tabs_newlines_inside", [] {
+      const document doc = parse_ok("[\n\t1,\r\n\t2\n]");
+      check_eq(doc.root().size(), std::size_t{2});
+      check_eq(doc.root()[1].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.array.node_count
+[[maybe_unused]] static const registrar test_parser_array_node_count{
+    "parser.array.node_count", [] {
+      check_eq(parse_ok("[1,2]").node_count(), std::size_t{4});
+      check_eq(parse_ok("[1,[2]]").node_count(), std::size_t{5});
+    }};
+
+// @test parser.array.error.unterminated_open
+[[maybe_unused]] static const registrar test_parser_array_error_unterminated_open{
+    "parser.array.error.unterminated_open", [] {
+      expect_error("[", 1, "unterminated array");
+    }};
+
+// @test parser.array.error.unterminated_open_whitespace
+[[maybe_unused]] static const registrar test_parser_array_error_unterminated_open_whitespace{
+    "parser.array.error.unterminated_open_whitespace", [] {
+      expect_error("[   ", 4, "unterminated array");
+      expect_error("[\n\t", 3, "unterminated array");
+    }};
+
+// @test parser.array.error.unterminated_after_element
+[[maybe_unused]] static const registrar test_parser_array_error_unterminated_after_element{
+    "parser.array.error.unterminated_after_element", [] {
+      expect_error("[1", 2, "expected ',' or ']'");
+      expect_error("[1,2", 4, "expected ',' or ']'");
+      expect_error("[1,2,3 ", 7, "expected ',' or ']'");
+    }};
+
+// @test parser.array.error.unterminated_after_comma
+[[maybe_unused]] static const registrar test_parser_array_error_unterminated_after_comma{
+    "parser.array.error.unterminated_after_comma", [] {
+      expect_error("[1,", 3, "unexpected end of input");
+      expect_error("[1, ", 4, "unexpected end of input");
+    }};
+
+// @test parser.array.error.trailing_comma_bracket
+[[maybe_unused]] static const registrar test_parser_array_error_trailing_comma_bracket{
+    "parser.array.error.trailing_comma_bracket", [] {
+      expect_error("[1,]", 3, "expected value");
+      expect_error("[1,2,]", 5, "expected value");
+      expect_error("[true,]", 6, "expected value");
+    }};
+
+// @test parser.array.error.trailing_comma_with_space
+[[maybe_unused]] static const registrar test_parser_array_error_trailing_comma_with_space{
+    "parser.array.error.trailing_comma_with_space", [] {
+      expect_error("[1, ]", 4, "expected value");
+      expect_error("[1, \n ]", 6, "expected value");
+    }};
+
+// @test parser.array.error.leading_comma
+[[maybe_unused]] static const registrar test_parser_array_error_leading_comma{
+    "parser.array.error.leading_comma", [] {
+      expect_error("[,]", 1, "expected value");
+      expect_error("[,1]", 1, "expected value");
+    }};
+
+// @test parser.array.error.double_comma
+[[maybe_unused]] static const registrar test_parser_array_error_double_comma{
+    "parser.array.error.double_comma", [] {
+      expect_error("[1,,2]", 3, "expected value");
+    }};
+
+// @test parser.array.error.missing_comma
+[[maybe_unused]] static const registrar test_parser_array_error_missing_comma{
+    "parser.array.error.missing_comma", [] {
+      expect_error("[1 2]", 3, "expected ',' or ']'");
+      expect_error("[true false]", 6, "expected ',' or ']'");
+    }};
+
+// @test parser.array.error.semicolon_separator
+[[maybe_unused]] static const registrar test_parser_array_error_semicolon_separator{
+    "parser.array.error.semicolon_separator", [] {
+      expect_error("[1;2]", 2, "expected ',' or ']'");
+    }};
+
+// @test parser.array.error.bad_token
+[[maybe_unused]] static const registrar test_parser_array_error_bad_token{
+    "parser.array.error.bad_token", [] {
+      expect_error("[x]", 1, "expected value");
+      expect_error("[1,x]", 3, "expected value");
+    }};
+
+// @test parser.array.error.trailing_data_extra_bracket
+[[maybe_unused]] static const registrar test_parser_array_error_trailing_data_extra_bracket{
+    "parser.array.error.trailing_data_extra_bracket", [] {
+      expect_error("[]]", 2, "unexpected trailing data");
+      expect_error("[1,2]]", 5, "unexpected trailing data");
+    }};
+
+// @test parser.array.error.nested_inner_trailing_comma
+[[maybe_unused]] static const registrar test_parser_array_error_nested_inner_trailing_comma{
+    "parser.array.error.nested_inner_trailing_comma", [] {
+      expect_error("[[1,]", 4, "expected value");
+      expect_error("[[1],]", 5, "expected value");
+    }};
+
+// @test parser.array.error.nested_unterminated
+[[maybe_unused]] static const registrar test_parser_array_error_nested_unterminated{
+    "parser.array.error.nested_unterminated", [] {
+      expect_error("[[1]", 4, "expected ',' or ']'");
+      expect_error("[[1", 3, "expected ',' or ']'");
+    }};
+
+// @test parser.object.empty
+[[maybe_unused]] static const registrar test_parser_object_empty{
+    "parser.object.empty", [] {
+      const document doc = parse_ok("{}");
+      check(doc.root().is_object(), "root object");
+      check_eq(doc.root().size(), std::size_t{0});
+      check(doc.root().empty(), "empty object");
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test parser.object.empty_with_whitespace
+[[maybe_unused]] static const registrar test_parser_object_empty_with_whitespace{
+    "parser.object.empty_with_whitespace", [] {
+      const document doc = parse_ok("{ \t\n\r }");
+      check(doc.root().is_object(), "root object");
+      check(doc.root().empty(), "empty object with whitespace");
+    }};
+
+// @test parser.object.single_pair
+[[maybe_unused]] static const registrar test_parser_object_single_pair{
+    "parser.object.single_pair", [] {
+      const document doc = parse_ok(R"({"a":1})");
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.root()["a"].as_int64(), std::int64_t{1});
+      check_eq(doc.node_count(), std::size_t{3});
+    }};
+
+// @test parser.object.multiple_pairs
+[[maybe_unused]] static const registrar test_parser_object_multiple_pairs{
+    "parser.object.multiple_pairs", [] {
+      const document doc = parse_ok(R"({"a":1,"b":2,"c":3})");
+      check_eq(doc.root().size(), std::size_t{3});
+      check_eq(doc.root()["a"].as_int64(), std::int64_t{1});
+      check_eq(doc.root()["b"].as_int64(), std::int64_t{2});
+      check_eq(doc.root()["c"].as_int64(), std::int64_t{3});
+    }};
+
+// @test parser.object.nested
+[[maybe_unused]] static const registrar test_parser_object_nested{
+    "parser.object.nested", [] {
+      const document doc =
+          parse_ok(R"({"user":{"name":"ada","tags":["x","y"]}})");
+      check(doc.root()["user"].is_object(), "nested user object");
+      check_eq(doc.root()["user"]["name"].as_string(),
+               std::string_view{"ada"});
+      check_eq(doc.root()["user"]["tags"].size(), std::size_t{2});
+      check_eq(doc.root()["user"]["tags"][1].as_string(),
+               std::string_view{"y"});
+    }};
+
+// @test parser.object.with_array_value
+[[maybe_unused]] static const registrar test_parser_object_with_array_value{
+    "parser.object.with_array_value", [] {
+      const document doc = parse_ok(R"({"items":[1,2,3]})");
+      check(doc.root()["items"].is_array(), "array value");
+      check_eq(doc.root()["items"].size(), std::size_t{3});
+      check_eq(doc.root()["items"][2].as_int64(), std::int64_t{3});
+    }};
+
+// @test parser.object.mixed_values
+[[maybe_unused]] static const registrar test_parser_object_mixed_values{
+    "parser.object.mixed_values", [] {
+      const document doc =
+          parse_ok(R"({"n":null,"t":true,"f":false,"i":7,"d":1.25,"s":"x"})");
+      check(doc.root()["n"].is_null(), "null member");
+      check_eq(doc.root()["t"].as_bool(), true);
+      check_eq(doc.root()["f"].as_bool(), false);
+      check_eq(doc.root()["i"].as_int64(), std::int64_t{7});
+      check_eq(doc.root()["d"].as_double(), 1.25);
+      check_eq(doc.root()["s"].as_string(), std::string_view{"x"});
+    }};
+
+// @test parser.object.empty_key
+[[maybe_unused]] static const registrar test_parser_object_empty_key{
+    "parser.object.empty_key", [] {
+      const document doc = parse_ok(R"({"":42})");
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.root().key_at(0), std::string_view{});
+      check(doc.root().contains(""), "empty key present");
+      check_eq(doc.root()[""].as_int64(), std::int64_t{42});
+    }};
+
+// @test parser.object.escaped_key
+[[maybe_unused]] static const registrar test_parser_object_escaped_key{
+    "parser.object.escaped_key", [] {
+      const document doc = parse_ok(R"({"a\"b\nc":1})");
+      check_eq(doc.root().key_at(0), std::string_view{"a\"b\nc"});
+      check_eq(doc.root()["a\"b\nc"].as_int64(), std::int64_t{1});
+    }};
+
+// @test parser.object.unicode_key
+[[maybe_unused]] static const registrar test_parser_object_unicode_key{
+    "parser.object.unicode_key", [] {
+      const document doc = parse_ok(R"({"\u20ac":1})");
+      const std::string key = bytes({0xE2, 0x82, 0xAC});
+      check_eq(doc.root().key_at(0), std::string_view{key});
+      check_eq(doc.root()[key].as_int64(), std::int64_t{1});
+    }};
+
+// @test parser.object.unicode_surrogate_key
+[[maybe_unused]] static const registrar test_parser_object_unicode_surrogate_key{
+    "parser.object.unicode_surrogate_key", [] {
+      const document doc = parse_ok(R"({"\uD83D\uDE00":1})");
+      const std::string key = bytes({0xF0, 0x9F, 0x98, 0x80});
+      check_eq(doc.root().key_at(0), std::string_view{key});
+      check(doc.root().contains(key), "surrogate key present");
+    }};
+
+// @test parser.object.whitespace_everywhere
+[[maybe_unused]] static const registrar test_parser_object_whitespace_everywhere{
+    "parser.object.whitespace_everywhere", [] {
+      const document doc = parse_ok("  { \n \"a\" \t : \r 1 , \n \"b\" : 2 \t } ");
+      check_eq(doc.root().size(), std::size_t{2});
+      check_eq(doc.root()["a"].as_int64(), std::int64_t{1});
+      check_eq(doc.root()["b"].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.object.key_order_preserved
+[[maybe_unused]] static const registrar test_parser_object_key_order_preserved{
+    "parser.object.key_order_preserved", [] {
+      const document doc = parse_ok(R"({"z":1,"a":2,"m":3,"b":4})");
+      check_eq(doc.root().key_at(0), std::string_view{"z"});
+      check_eq(doc.root().key_at(1), std::string_view{"a"});
+      check_eq(doc.root().key_at(2), std::string_view{"m"});
+      check_eq(doc.root().key_at(3), std::string_view{"b"});
+    }};
+
+// @test parser.object.error.unterminated_open
+[[maybe_unused]] static const registrar test_parser_object_error_unterminated_open{
+    "parser.object.error.unterminated_open", [] {
+      expect_error("{", 1, "unterminated object");
+    }};
+
+// @test parser.object.error.unterminated_open_whitespace
+[[maybe_unused]] static const registrar test_parser_object_error_unterminated_open_whitespace{
+    "parser.object.error.unterminated_open_whitespace", [] {
+      expect_error("{   ", 4, "unterminated object");
+    }};
+
+// @test parser.object.error.missing_colon_eof
+[[maybe_unused]] static const registrar test_parser_object_error_missing_colon_eof{
+    "parser.object.error.missing_colon_eof", [] {
+      expect_error(R"({"a")", 4, "expected ':' after object key");
+      expect_error(R"({"a" )", 5, "expected ':' after object key");
+    }};
+
+// @test parser.object.error.missing_colon_value
+[[maybe_unused]] static const registrar test_parser_object_error_missing_colon_value{
+    "parser.object.error.missing_colon_value", [] {
+      expect_error(R"({"a" 1})", 5, "expected ':' after object key");
+      expect_error(R"({"a" "b"})", 5, "expected ':' after object key");
+    }};
+
+// @test parser.object.error.missing_value
+[[maybe_unused]] static const registrar test_parser_object_error_missing_value{
+    "parser.object.error.missing_value", [] {
+      expect_error(R"({"a":})", 5, "expected value");
+      expect_error(R"({"a": })", 6, "expected value");
+    }};
+
+// @test parser.object.error.missing_value_eof
+[[maybe_unused]] static const registrar test_parser_object_error_missing_value_eof{
+    "parser.object.error.missing_value_eof", [] {
+      expect_error(R"({"a":)", 5, "unexpected end of input");
+      expect_error(R"({"a": )", 6, "unexpected end of input");
+    }};
+
+// @test parser.object.error.missing_comma_or_brace_eof
+[[maybe_unused]] static const registrar test_parser_object_error_missing_comma_or_brace_eof{
+    "parser.object.error.missing_comma_or_brace_eof", [] {
+      expect_error(R"({"a":1)", 6, "expected ',' or '}'");
+      expect_error(R"({"a":1 )", 7, "expected ',' or '}'");
+    }};
+
+// @test parser.object.error.missing_comma
+[[maybe_unused]] static const registrar test_parser_object_error_missing_comma{
+    "parser.object.error.missing_comma", [] {
+      expect_error(R"({"a":1 "b":2})", 7, "expected ',' or '}'");
+    }};
+
+// @test parser.object.error.trailing_comma_eof
+[[maybe_unused]] static const registrar test_parser_object_error_trailing_comma_eof{
+    "parser.object.error.trailing_comma_eof", [] {
+      expect_error(R"({"a":1,)", 7, "unterminated object");
+    }};
+
+// @test parser.object.error.trailing_comma_brace
+[[maybe_unused]] static const registrar test_parser_object_error_trailing_comma_brace{
+    "parser.object.error.trailing_comma_brace", [] {
+      expect_error(R"({"a":1,})", 7, "expected string key");
+    }};
+
+// @test parser.object.error.trailing_comma_space_brace
+[[maybe_unused]] static const registrar test_parser_object_error_trailing_comma_space_brace{
+    "parser.object.error.trailing_comma_space_brace", [] {
+      expect_error(R"({"a":1, })", 8, "expected string key");
+    }};
+
+// @test parser.object.error.double_comma
+[[maybe_unused]] static const registrar test_parser_object_error_double_comma{
+    "parser.object.error.double_comma", [] {
+      expect_error(R"({"a":1,,"b":2})", 7, "expected string key");
+    }};
+
+// @test parser.object.error.non_string_key_number
+[[maybe_unused]] static const registrar test_parser_object_error_non_string_key_number{
+    "parser.object.error.non_string_key_number", [] {
+      expect_error("{1:2}", 1, "expected string key");
+      expect_error(R"({"a":1, 2:3})", 8, "expected string key");
+    }};
+
+// @test parser.object.error.non_string_key_ident
+[[maybe_unused]] static const registrar test_parser_object_error_non_string_key_ident{
+    "parser.object.error.non_string_key_ident", [] {
+      expect_error("{a:1}", 1, "expected string key");
+      expect_error("{true:1}", 1, "expected string key");
+    }};
+
+// @test parser.object.error.leading_comma_key
+[[maybe_unused]] static const registrar test_parser_object_error_leading_comma_key{
+    "parser.object.error.leading_comma_key", [] {
+      expect_error("{,}", 1, "expected string key");
+      expect_error(R"({,"a":1})", 1, "expected string key");
+    }};
+
+// @test parser.object.error.string_key_unterminated
+[[maybe_unused]] static const registrar test_parser_object_error_string_key_unterminated{
+    "parser.object.error.string_key_unterminated", [] {
+      expect_error(R"({"abc})", 6, "unterminated string");
+      expect_error(R"({"abc)", 5, "unterminated string");
+    }};
+
+// @test parser.object.error.key_escape_error
+[[maybe_unused]] static const registrar test_parser_object_error_key_escape_error{
+    "parser.object.error.key_escape_error", [] {
+      expect_error(R"({"\q":1})", 3, "invalid escape sequence");
+    }};
+
+// @test parser.object.error.key_control_char
+[[maybe_unused]] static const registrar test_parser_object_error_key_control_char{
+    "parser.object.error.key_control_char", [] {
+      std::string input{"{\"a"};
+      input.push_back('\x01');
+      input += R"(b":1})";
+      expect_error(input, 3, "control character in string");
+    }};
+
+// @test parser.object.error.key_invalid_utf8
+[[maybe_unused]] static const registrar test_parser_object_error_key_invalid_utf8{
+    "parser.object.error.key_invalid_utf8", [] {
+      std::string input{"{\""};
+      input.push_back(static_cast<char>(0x80));
+      input += R"(":1})";
+      expect_error(input, 2, "invalid UTF-8");
+    }};
+
+// @test parser.object.error.nested_value_error_propagates
+[[maybe_unused]] static const registrar test_parser_object_error_nested_value_error_propagates{
+    "parser.object.error.nested_value_error_propagates", [] {
+      expect_error(R"({"a":})", 5, "expected value");
+      expect_error(R"({"a":[1,]})", 8, "expected value");
+      expect_error(R"({"a":{"b":}})", 10, "expected value");
+    }};
+
+// @test parser.object.error.nested_value_string_error
+[[maybe_unused]] static const registrar test_parser_object_error_nested_value_string_error{
+    "parser.object.error.nested_value_string_error", [] {
+      expect_error(R"({"a":"\q"})", 7, "invalid escape sequence");
+      expect_error(R"({"a":"abc})", 10, "unterminated string");
+      expect_error(R"({"a":"\u12G4"})", 10, "invalid unicode escape");
+    }};
+
+// @test parser.object.error.after_key_missing_colon_closed
+[[maybe_unused]] static const registrar test_parser_object_error_after_key_missing_colon_closed{
+    "parser.object.error.after_key_missing_colon_closed", [] {
+      expect_error(R"({"a",1})", 4, "expected ':' after object key");
+      expect_error(R"({"a"})", 4, "expected ':' after object key");
+    }};
+
+// @test parser.object.error.double_colon
+[[maybe_unused]] static const registrar test_parser_object_error_double_colon{
+    "parser.object.error.double_colon", [] {
+      expect_error(R"({"a"::1})", 5, "expected value");
+    }};
+
+// @test parser.object.node_count
+[[maybe_unused]] static const registrar test_parser_object_node_count{
+    "parser.object.node_count", [] {
+      check_eq(parse_ok(R"({"a":1})").node_count(), std::size_t{3});
+      check_eq(parse_ok(R"({"a":1,"b":2})").node_count(), std::size_t{4});
+      check_eq(parse_ok(R"({"a":{}})").node_count(), std::size_t{3});
+    }};
+
+// @test parser.duplicate_keys.last_wins
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_last_wins{
+    "parser.duplicate_keys.last_wins", [] {
+      const document doc = parse_ok(R"({"a":1,"a":2})");
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.root()["a"].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.duplicate_keys.first_position_kept
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_first_position_kept{
+    "parser.duplicate_keys.first_position_kept", [] {
+      const document doc = parse_ok(R"({"a":1,"b":2,"a":3})");
+      check_eq(doc.root().size(), std::size_t{2});
+      check_eq(doc.root().key_at(0), std::string_view{"a"});
+      check_eq(doc.root().key_at(1), std::string_view{"b"});
+      check_eq(doc.root()["a"].as_int64(), std::int64_t{3});
+      check_eq(doc.root()["b"].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.duplicate_keys.middle_duplicate
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_middle_duplicate{
+    "parser.duplicate_keys.middle_duplicate", [] {
+      const document doc = parse_ok(R"({"a":1,"b":2,"c":3,"b":4})");
+      check_eq(doc.root().size(), std::size_t{3});
+      check_eq(doc.root().key_at(0), std::string_view{"a"});
+      check_eq(doc.root().key_at(1), std::string_view{"b"});
+      check_eq(doc.root().key_at(2), std::string_view{"c"});
+      check_eq(doc.root()["b"].as_int64(), std::int64_t{4});
+    }};
+
+// @test parser.duplicate_keys.different_types
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_different_types{
+    "parser.duplicate_keys.different_types", [] {
+      const document doc = parse_ok(R"({"a":"text","a":[1,2]})");
+      check_eq(doc.root().size(), std::size_t{1});
+      check(doc.root()["a"].is_array(), "last value type wins");
+      check_eq(doc.root()["a"][1].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.duplicate_keys.null_overwrites_value
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_null_overwrites_value{
+    "parser.duplicate_keys.null_overwrites_value", [] {
+      const document doc = parse_ok(R"({"a":1,"a":null})");
+      check(doc.root().contains("a"), "key still present");
+      check(doc.root()["a"].is_null(), "last null wins");
+    }};
+
+// @test parser.duplicate_keys.three_duplicates
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_three_duplicates{
+    "parser.duplicate_keys.three_duplicates", [] {
+      const document doc = parse_ok(R"({"k":1,"k":2,"k":3})");
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.root()["k"].as_int64(), std::int64_t{3});
+    }};
+
+// @test parser.duplicate_keys.nested_independent
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_nested_independent{
+    "parser.duplicate_keys.nested_independent", [] {
+      const document doc =
+          parse_ok(R"({"x":{"a":1,"a":2},"y":{"a":3,"a":4}})");
+      check_eq(doc.root()["x"].size(), std::size_t{1});
+      check_eq(doc.root()["y"].size(), std::size_t{1});
+      check_eq(doc.root()["x"]["a"].as_int64(), std::int64_t{2});
+      check_eq(doc.root()["y"]["a"].as_int64(), std::int64_t{4});
+    }};
+
+// @test parser.duplicate_keys.escaped_equivalent
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_escaped_equivalent{
+    "parser.duplicate_keys.escaped_equivalent", [] {
+      const document doc = parse_ok(R"({"a":1,"\u0061":2})");
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.root().key_at(0), std::string_view{"a"});
+      check_eq(doc.root()["a"].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.duplicate_keys.unicode_equivalent
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_unicode_equivalent{
+    "parser.duplicate_keys.unicode_equivalent", [] {
+      const document doc = parse_ok(R"({"\u20ac":1,"€":2})");
+      const std::string key = bytes({0xE2, 0x82, 0xAC});
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.root()[key].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.duplicate_keys.empty_key_duplicate
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_empty_key_duplicate{
+    "parser.duplicate_keys.empty_key_duplicate", [] {
+      const document doc = parse_ok(R"({"":1,"":2})");
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.root()[""].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.duplicate_keys.node_count_includes_overwritten
+[[maybe_unused]] static const registrar test_parser_duplicate_keys_node_count_includes_overwritten{
+    "parser.duplicate_keys.node_count_includes_overwritten", [] {
+      const document doc = parse_ok(R"({"a":1,"a":2})");
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.node_count(), std::size_t{4});
+    }};
+
+// @test parser.trailing.null_then_null
+[[maybe_unused]] static const registrar test_parser_trailing_null_then_null{
+    "parser.trailing.null_then_null", [] {
+      expect_error("null null", 5, "unexpected trailing data");
+    }};
+
+// @test parser.trailing.number_then_number
+[[maybe_unused]] static const registrar test_parser_trailing_number_then_number{
+    "parser.trailing.number_then_number", [] {
+      expect_error("1 2", 2, "unexpected trailing data");
+    }};
+
+// @test parser.trailing.string_then_string
+[[maybe_unused]] static const registrar test_parser_trailing_string_then_string{
+    "parser.trailing.string_then_string", [] {
+      expect_error(R"("a" "b")", 4, "unexpected trailing data");
+    }};
+
+// @test parser.trailing.true_false
+[[maybe_unused]] static const registrar test_parser_trailing_true_false{
+    "parser.trailing.true_false", [] {
+      expect_error("truefalse", 4, "unexpected trailing data");
+    }};
+
+// @test parser.trailing.array_then_object
+[[maybe_unused]] static const registrar test_parser_trailing_array_then_object{
+    "parser.trailing.array_then_object", [] {
+      expect_error("[] {}", 3, "unexpected trailing data");
+    }};
+
+// @test parser.trailing.object_then_array
+[[maybe_unused]] static const registrar test_parser_trailing_object_then_array{
+    "parser.trailing.object_then_array", [] {
+      expect_error("{} []", 3, "unexpected trailing data");
+    }};
+
+// @test parser.trailing.zero_x
+[[maybe_unused]] static const registrar test_parser_trailing_zero_x{
+    "parser.trailing.zero_x", [] {
+      expect_error("0x10", 1, "unexpected trailing data");
+    }};
+
+// @test parser.trailing.second_dot
+[[maybe_unused]] static const registrar test_parser_trailing_second_dot{
+    "parser.trailing.second_dot", [] {
+      expect_error("1.2.3", 3, "unexpected trailing data");
+      expect_error("1e2e3", 3, "unexpected trailing data");
+    }};
+
+// @test parser.trailing.nul_byte
+[[maybe_unused]] static const registrar test_parser_trailing_nul_byte{
+    "parser.trailing.nul_byte", [] {
+      const std::string input{"null\0", 5};
+      expect_error(input, 4, "unexpected trailing data");
+    }};
+
+// @test parser.trailing.bom_rejected_at_start
+[[maybe_unused]] static const registrar test_parser_trailing_bom_rejected_at_start{
+    "parser.trailing.bom_rejected_at_start", [] {
+      const std::string input =
+          bytes({0xEF, 0xBB, 0xBF}) + std::string{"null"};
+      expect_error(input, 0, "expected value");
+    }};
+
+// @test parser.literal.error_nul_prefix
+[[maybe_unused]] static const registrar test_parser_literal_error_nul_prefix{
+    "parser.literal.error_nul_prefix", [] {
+      expect_error("n", 1, "invalid literal");
+      expect_error("nu", 2, "invalid literal");
+      expect_error("nul", 3, "invalid literal");
+      expect_error("nulx", 3, "invalid literal");
+    }};
+
+// @test parser.literal.error_true_prefix
+[[maybe_unused]] static const registrar test_parser_literal_error_true_prefix{
+    "parser.literal.error_true_prefix", [] {
+      expect_error("t", 1, "invalid literal");
+      expect_error("tr", 2, "invalid literal");
+      expect_error("tru", 3, "invalid literal");
+      expect_error("trux", 3, "invalid literal");
+    }};
+
+// @test parser.literal.error_false_prefix
+[[maybe_unused]] static const registrar test_parser_literal_error_false_prefix{
+    "parser.literal.error_false_prefix", [] {
+      expect_error("f", 1, "invalid literal");
+      expect_error("fa", 2, "invalid literal");
+      expect_error("fal", 3, "invalid literal");
+      expect_error("fals", 4, "invalid literal");
+      expect_error("falsx", 4, "invalid literal");
+    }};
+
+// @test parser.literal.error_trailing_garbage
+[[maybe_unused]] static const registrar test_parser_literal_error_trailing_garbage{
+    "parser.literal.error_trailing_garbage", [] {
+      expect_error("nullx", 4, "unexpected trailing data");
+      expect_error("truex", 4, "unexpected trailing data");
+      expect_error("falsex", 5, "unexpected trailing data");
+    }};
+
+// @test parser.literal.error_case_sensitive
+[[maybe_unused]] static const registrar test_parser_literal_error_case_sensitive{
+    "parser.literal.error_case_sensitive", [] {
+      expect_error("True", 0, "expected value");
+      expect_error("False", 0, "expected value");
+      expect_error("NULL", 0, "expected value");
+      expect_error("nULL", 1, "invalid literal");
+    }};
+
+// @test parser.literal.error_in_array
+[[maybe_unused]] static const registrar test_parser_literal_error_in_array{
+    "parser.literal.error_in_array", [] {
+      expect_error("[nul]", 4, "invalid literal");
+      expect_error("[tru]", 4, "invalid literal");
+      expect_error("[fals]", 5, "invalid literal");
+    }};
+
+// @test parser.literal.error_in_object
+[[maybe_unused]] static const registrar test_parser_literal_error_in_object{
+    "parser.literal.error_in_object", [] {
+      expect_error(R"({"a":tru})", 8, "invalid literal");
+      expect_error(R"({"a":nul})", 8, "invalid literal");
+    }};
+
+// @test parser.literal.error_in_nested_array
+[[maybe_unused]] static const registrar test_parser_literal_error_in_nested_array{
+    "parser.literal.error_in_nested_array", [] {
+      expect_error("[[tru]]", 5, "invalid literal");
+    }};
+
+// @test parser.string.error.unterminated_open
+[[maybe_unused]] static const registrar test_parser_string_error_unterminated_open{
+    "parser.string.error.unterminated_open", [] {
+      expect_error(R"(")", 1, "unterminated string");
+    }};
+
+// @test parser.string.error.unterminated_content
+[[maybe_unused]] static const registrar test_parser_string_error_unterminated_content{
+    "parser.string.error.unterminated_content", [] {
+      expect_error(R"("abc)", 4, "unterminated string");
+      expect_error(R"("abc\")", 6, "unterminated string");
+    }};
+
+// @test parser.string.error.unterminated_in_array
+[[maybe_unused]] static const registrar test_parser_string_error_unterminated_in_array{
+    "parser.string.error.unterminated_in_array", [] {
+      expect_error(R"(["abc)", 5, "unterminated string");
+    }};
+
+// @test parser.string.error.unterminated_in_object
+[[maybe_unused]] static const registrar test_parser_string_error_unterminated_in_object{
+    "parser.string.error.unterminated_in_object", [] {
+      expect_error(R"({"k":"abc)", 9, "unterminated string");
+    }};
+
+// @test parser.string.error.invalid_escape
+[[maybe_unused]] static const registrar test_parser_string_error_invalid_escape{
+    "parser.string.error.invalid_escape", [] {
+      expect_error(R"("\q")", 2, "invalid escape sequence");
+      expect_error(R"("\x")", 2, "invalid escape sequence");
+      expect_error(R"("\a")", 2, "invalid escape sequence");
+    }};
+
+// @test parser.string.error.invalid_escape_in_array
+[[maybe_unused]] static const registrar test_parser_string_error_invalid_escape_in_array{
+    "parser.string.error.invalid_escape_in_array", [] {
+      expect_error(R"(["a\q"])", 4, "invalid escape sequence");
+    }};
+
+// @test parser.string.error.invalid_unicode_escape
+[[maybe_unused]] static const registrar test_parser_string_error_invalid_unicode_escape{
+    "parser.string.error.invalid_unicode_escape", [] {
+      expect_error(R"("\u12G4")", 5, "invalid unicode escape");
+      expect_error(R"("\uZZZZ")", 3, "invalid unicode escape");
+      expect_error(R"("\u123")", 6, "invalid unicode escape");
+    }};
+
+// @test parser.string.error.unpaired_high_surrogate
+[[maybe_unused]] static const registrar test_parser_string_error_unpaired_high_surrogate{
+    "parser.string.error.unpaired_high_surrogate", [] {
+      expect_error(R"("\uD800")", 1, "unpaired high surrogate");
+      expect_error(R"("\uD800\uD800")", 1, "unpaired high surrogate");
+      expect_error(R"("\uD800x")", 1, "unpaired high surrogate");
+    }};
+
+// @test parser.string.error.unpaired_low_surrogate
+[[maybe_unused]] static const registrar test_parser_string_error_unpaired_low_surrogate{
+    "parser.string.error.unpaired_low_surrogate", [] {
+      expect_error(R"("\uDC00")", 1, "unpaired low surrogate");
+      expect_error(R"("\uDFFF")", 1, "unpaired low surrogate");
+    }};
+
+// @test parser.string.error.control_character
+[[maybe_unused]] static const registrar test_parser_string_error_control_character{
+    "parser.string.error.control_character", [] {
+      std::string input{"\"a"};
+      input.push_back('\x01');
+      input += "b\"";
+      expect_error(input, 2, "control character in string");
+    }};
+
+// @test parser.string.error.control_in_object_value
+[[maybe_unused]] static const registrar test_parser_string_error_control_in_object_value{
+    "parser.string.error.control_in_object_value", [] {
+      std::string input{R"({"k":"a)"};
+      input.pop_back();
+      input.push_back('\x1F');
+      input += R"("})";
+      expect_error(input, 6, "control character in string");
+    }};
+
+// @test parser.string.error.invalid_utf8
+[[maybe_unused]] static const registrar test_parser_string_error_invalid_utf8{
+    "parser.string.error.invalid_utf8", [] {
+      std::string input{"\"a"};
+      input.push_back(static_cast<char>(0xFF));
+      input += "\"";
+      expect_error(input, 2, "invalid UTF-8");
+    }};
+
+// @test parser.string.error.utf8_overlong
+[[maybe_unused]] static const registrar test_parser_string_error_utf8_overlong{
+    "parser.string.error.utf8_overlong", [] {
+      std::string input{"\""};
+      input.push_back(static_cast<char>(0xC0));
+      input.push_back(static_cast<char>(0x80));
+      input += "\"";
+      expect_error(input, 1, "invalid UTF-8");
+    }};
+
+// @test parser.string.error.utf8_truncated
+[[maybe_unused]] static const registrar test_parser_string_error_utf8_truncated{
+    "parser.string.error.utf8_truncated", [] {
+      std::string input{"\""};
+      input.push_back(static_cast<char>(0xE2));
+      input.push_back(static_cast<char>(0x82));
+      input += "\"";
+      expect_error(input, 3, "invalid UTF-8");
+    }};
+
+// @test parser.string.error.offset_after_prefix
+[[maybe_unused]] static const registrar test_parser_string_error_offset_after_prefix{
+    "parser.string.error.offset_after_prefix", [] {
+      expect_error(R"("ab\q")", 4, "invalid escape sequence");
+      expect_error(R"("ab\u12G4")", 7, "invalid unicode escape");
+    }};
+
+// @test parser.empty.input_empty
+[[maybe_unused]] static const registrar test_parser_empty_input_empty{
+    "parser.empty.input_empty", [] {
+      expect_error("", 0, "unexpected end of input");
+    }};
+
+// @test parser.empty.input_space
+[[maybe_unused]] static const registrar test_parser_empty_input_space{
+    "parser.empty.input_space", [] {
+      expect_error(" ", 1, "unexpected end of input");
+    }};
+
+// @test parser.empty.input_all_whitespace
+[[maybe_unused]] static const registrar test_parser_empty_input_all_whitespace{
+    "parser.empty.input_all_whitespace", [] {
+      expect_error("\t\r\n ", 4, "unexpected end of input");
+    }};
+
+// @test parser.empty.input_comment_slash
+[[maybe_unused]] static const registrar test_parser_empty_input_comment_slash{
+    "parser.empty.input_comment_slash", [] {
+      expect_error("// comment", 0, "expected value");
+    }};
+
+// @test parser.empty.input_comment_slash_star
+[[maybe_unused]] static const registrar test_parser_empty_input_comment_slash_star{
+    "parser.empty.input_comment_slash_star", [] {
+      expect_error("/* comment */", 0, "expected value");
+    }};
+
+// @test parser.empty.input_single_quote
+[[maybe_unused]] static const registrar test_parser_empty_input_single_quote{
+    "parser.empty.input_single_quote", [] {
+      expect_error("'a'", 0, "expected value");
+    }};
+
+// @test parser.empty.input_unquoted_ident
+[[maybe_unused]] static const registrar test_parser_empty_input_unquoted_ident{
+    "parser.empty.input_unquoted_ident", [] {
+      expect_error("undefined", 0, "expected value");
+      expect_error("None", 0, "expected value");
+    }};
+
+// @test parser.empty.input_invalid_utf8_at_root
+[[maybe_unused]] static const registrar test_parser_empty_input_invalid_utf8_at_root{
+    "parser.empty.input_invalid_utf8_at_root", [] {
+      const std::string input = bytes({0x80});
+      expect_error(input, 0, "expected value");
+    }};
+
+// @test parser.whitespace.between_all_tokens
+[[maybe_unused]] static const registrar test_parser_whitespace_between_all_tokens{
+    "parser.whitespace.between_all_tokens", [] {
+      const document doc = parse_ok(
+          " \t\n\r { \t\n\r \"a\" \t\n\r : \t\n\r [ \t\n\r 1 \t\n\r , \t\n\r 2 "
+          "\t\n\r ] \t\n\r } \t\n\r ");
+      check_eq(doc.root()["a"][1].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.whitespace.compact_document
+[[maybe_unused]] static const registrar test_parser_whitespace_compact_document{
+    "parser.whitespace.compact_document", [] {
+      const document doc = parse_ok(R"({"a":[1,2,{"b":true}],"c":null})");
+      check_eq(doc.root()["a"][2]["b"].as_bool(), true);
+      check(doc.root()["c"].is_null(), "null member");
+    }};
+
+// @test parser.depth.arrays_512_valid
+[[maybe_unused]] static const registrar test_parser_depth_arrays_512_valid{
+    "parser.depth.arrays_512_valid", [] {
+      const std::string input =
+          std::string(512, '[') + "0" + std::string(512, ']');
+      const document doc = parse_ok(input);
+      value current = doc.root();
+      for (int level = 0; level < 512; ++level) {
+        check(current.is_array(), "each level is an array");
+        check_eq(current.size(), std::size_t{1});
+        current = current[0];
+      }
+      check(current.is_int64(), "innermost value is integer");
+      check_eq(current.as_int64(), std::int64_t{0});
+    }};
+
+// @test parser.depth.objects_512_valid
+[[maybe_unused]] static const registrar test_parser_depth_objects_512_valid{
+    "parser.depth.objects_512_valid", [] {
+      std::string input;
+      for (int level = 0; level < 512; ++level) {
+        input += "{\"a\":";
+      }
+      input += "0";
+      input += std::string(512, '}');
+      const document doc = parse_ok(input);
+      value current = doc.root();
+      for (int level = 0; level < 512; ++level) {
+        check(current.is_object(), "each level is an object");
+        current = current["a"];
+      }
+      check_eq(current.as_int64(), std::int64_t{0});
+    }};
+
+// @test parser.depth.mixed_512_valid
+[[maybe_unused]] static const registrar test_parser_depth_mixed_512_valid{
+    "parser.depth.mixed_512_valid", [] {
+      std::string input(256, '[');
+      for (int level = 0; level < 256; ++level) {
+        input += "{\"a\":";
+      }
+      input += "7";
+      input += std::string(256, '}');
+      input += std::string(256, ']');
+      const document doc = parse_ok(input);
+      value current = doc.root();
+      for (int level = 0; level < 256; ++level) {
+        current = current[0];
+      }
+      for (int level = 0; level < 256; ++level) {
+        current = current["a"];
+      }
+      check_eq(current.as_int64(), std::int64_t{7});
+    }};
+
+// @test parser.depth.arrays_513_fails
+[[maybe_unused]] static const registrar test_parser_depth_arrays_513_fails{
+    "parser.depth.arrays_513_fails", [] {
+      const std::string input =
+          std::string(513, '[') + "0" + std::string(513, ']');
+      expect_error(input, 512, "maximum nesting depth exceeded");
+    }};
+
+// @test parser.depth.objects_513_fails
+[[maybe_unused]] static const registrar test_parser_depth_objects_513_fails{
+    "parser.depth.objects_513_fails", [] {
+      std::string input;
+      for (int level = 0; level < 513; ++level) {
+        input += "{\"a\":";
+      }
+      input += "0";
+      input += std::string(513, '}');
+      expect_error(input, 2560, "maximum nesting depth exceeded");
+    }};
+
+// @test parser.depth.mixed_513_fails
+[[maybe_unused]] static const registrar test_parser_depth_mixed_513_fails{
+    "parser.depth.mixed_513_fails", [] {
+      std::string input(256, '[');
+      for (int level = 0; level < 257; ++level) {
+        input += "{\"a\":";
+      }
+      input += "0";
+      input += std::string(257, '}');
+      input += std::string(256, ']');
+      expect_error(input, 1536, "maximum nesting depth exceeded");
+    }};
+
+// @test parser.depth.arrays_513_with_leading_space
+[[maybe_unused]] static const registrar test_parser_depth_arrays_513_with_leading_space{
+    "parser.depth.arrays_513_with_leading_space", [] {
+      const std::string input =
+          "   " + std::string(513, '[') + "0" + std::string(513, ']');
+      expect_error(input, 515, "maximum nesting depth exceeded");
+    }};
+
+// @test parser.depth.arrays_512_missing_close
+[[maybe_unused]] static const registrar test_parser_depth_arrays_512_missing_close{
+    "parser.depth.arrays_512_missing_close", [] {
+      const std::string input =
+          std::string(512, '[') + "0" + std::string(511, ']');
+      expect_error(input, input.size(), "expected ',' or ']'");
+    }};
+
+// @test parser.depth.error_offset_with_whitespace
+[[maybe_unused]] static const registrar test_parser_depth_error_offset_with_whitespace{
+    "parser.depth.error_offset_with_whitespace", [] {
+      std::string input;
+      for (int level = 0; level < 512; ++level) {
+        input += "[ ";
+      }
+      input += '[';
+      input += "0";
+      for (int level = 0; level < 513; ++level) {
+        input += ']';
+      }
+      expect_error(input, 1024, "maximum nesting depth exceeded");
+    }};
+
+// @test parser.structure.complex_document
+[[maybe_unused]] static const registrar test_parser_structure_complex_document{
+    "parser.structure.complex_document", [] {
+      const document doc = parse_ok(R"({
+        "name": "reflect",
+        "version": 1,
+        "active": true,
+        "score": 98.5,
+        "tags": ["c++", "modules", "json"],
+        "meta": {
+          "nested": [1, 2, {"deep": null}],
+          "empty_array": [],
+          "empty_object": {}
+        }
+      })");
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{6});
+      check_eq(root["name"].as_string(), std::string_view{"reflect"});
+      check_eq(root["version"].as_int64(), std::int64_t{1});
+      check_eq(root["active"].as_bool(), true);
+      check_eq(root["score"].as_double(), 98.5);
+      check_eq(root["tags"].size(), std::size_t{3});
+      check_eq(root["tags"][1].as_string(), std::string_view{"modules"});
+      check_eq(root["meta"]["nested"][2]["deep"].is_null(), true);
+      check(root["meta"]["empty_array"].empty(), "empty nested array");
+      check(root["meta"]["empty_object"].empty(), "empty nested object");
+    }};
+
+// @test parser.structure.array_of_objects_node_count
+[[maybe_unused]] static const registrar test_parser_structure_array_of_objects_node_count{
+    "parser.structure.array_of_objects_node_count", [] {
+      const document doc = parse_ok(R"([{"a":1},{"a":2}])");
+      check_eq(doc.node_count(), std::size_t{6});
+      check_eq(doc.root().size(), std::size_t{2});
+    }};
+
+// @test parser.structure.object_with_nested_arrays
+[[maybe_unused]] static const registrar test_parser_structure_object_with_nested_arrays{
+    "parser.structure.object_with_nested_arrays", [] {
+      const document doc = parse_ok(R"({"matrix":[[1,2],[3,4]],"empty":[[]]})");
+      check_eq(doc.root()["matrix"][1][0].as_int64(), std::int64_t{3});
+      check(doc.root()["empty"][0].is_array(), "nested empty array");
+      check(doc.root()["empty"][0].empty(), "inner empty");
+    }};
+
+// @test parser.structure.repeated_lookup_after_parse
+[[maybe_unused]] static const registrar test_parser_structure_repeated_lookup_after_parse{
+    "parser.structure.repeated_lookup_after_parse", [] {
+      const document doc = parse_ok(R"({"key":"value","num":123})");
+      for (int iteration = 0; iteration < 20; ++iteration) {
+        check_eq(doc.root()["key"].as_string(), std::string_view{"value"});
+        check_eq(doc.root()["num"].as_int64(), std::int64_t{123});
+        check(doc.root().contains("key"), "key present");
+        check_eq(doc.root().key_at(1), std::string_view{"num"});
+      }
+    }};
+
+// @test parser.misc.document_move_after_parse
+[[maybe_unused]] static const registrar test_parser_misc_document_move_after_parse{
+    "parser.misc.document_move_after_parse", [] {
+      document doc = parse_ok(R"({"a":1})");
+      document moved{std::move(doc)};
+      check_eq(moved.root()["a"].as_int64(), std::int64_t{1});
+    }};
+
+// @test parser.misc.parse_independent_documents
+[[maybe_unused]] static const registrar test_parser_misc_parse_independent_documents{
+    "parser.misc.parse_independent_documents", [] {
+      const document first = parse_ok(R"({"a":1})");
+      const document second = parse_ok(R"({"a":2})");
+      check_eq(first.root()["a"].as_int64(), std::int64_t{1});
+      check_eq(second.root()["a"].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.misc.escaped_slash_string
+[[maybe_unused]] static const registrar test_parser_misc_escaped_slash_string{
+    "parser.misc.escaped_slash_string", [] {
+      const document doc = parse_ok(R"("a\/b")");
+      check_eq(doc.root().as_string(), std::string_view{"a/b"});
+    }};
+
+// @test parser.misc.escaped_object_key_lookup
+[[maybe_unused]] static const registrar test_parser_misc_escaped_object_key_lookup{
+    "parser.misc.escaped_object_key_lookup", [] {
+      const document doc = parse_ok(R"({"a\nb":1})");
+      check_eq(doc.root()["a\nb"].as_int64(), std::int64_t{1});
+    }};
+
+// @test parser.misc.number_array_mixed
+[[maybe_unused]] static const registrar test_parser_misc_number_array_mixed{
+    "parser.misc.number_array_mixed", [] {
+      const document doc = parse_ok("[0,-1,2.5,3e2,-4.5e-1]");
+      check_eq(doc.root().size(), std::size_t{5});
+      check(doc.root()[0].is_int64(), "first is int");
+      check_eq(doc.root()[0].as_int64(), std::int64_t{0});
+      check_eq(doc.root()[1].as_int64(), std::int64_t{-1});
+      check_eq(doc.root()[2].as_double(), 2.5);
+      check_eq(doc.root()[3].as_double(), 300.0);
+      check_eq(doc.root()[4].as_double(), -0.45);
+    }};
+
+// @test parser.misc.nested_empty_containers
+[[maybe_unused]] static const registrar test_parser_misc_nested_empty_containers{
+    "parser.misc.nested_empty_containers", [] {
+      const document doc = parse_ok(R"({"a":[[]],"b":[{},{}],"c":{"d":{}}})");
+      check(doc.root()["a"][0].empty(), "nested empty array");
+      check(doc.root()["b"][0].empty(), "first empty object");
+      check(doc.root()["b"][1].empty(), "second empty object");
+      check(doc.root()["c"]["d"].empty(), "double nested empty object");
+    }};
+
+// @test parser.misc.malformed_returns_value_not_throw
+[[maybe_unused]] static const registrar test_parser_misc_malformed_returns_value_not_throw{
+    "parser.misc.malformed_returns_value_not_throw", [] {
+      bool returned = false;
+      try {
+        const auto result = reflect::json::parse(R"({"broken": [1, 2})");
+        returned = true;
+        check(!result.has_value(), "malformed input returns error");
+        check_eq(result.error().offset, std::size_t{16});
+        check_eq(std::string_view{result.error().message},
+                 std::string_view{"expected ',' or ']'"});
+      } catch (...) {
+        fail("parse threw an exception on malformed input");
+      }
+      check(returned, "parse returned normally");
+    }};
+
+// @test parser.misc.json_parse_non_template_wrapper
+[[maybe_unused]] static const registrar test_parser_misc_json_parse_non_template_wrapper{
+    "parser.misc.json_parse_non_template_wrapper", [] {
+      const auto result = reflect::json::parse("123");
+      check(result.has_value(), "non-template parse wrapper succeeds");
+      check_eq(result->root().as_int64(), std::int64_t{123});
+    }};
+
+// @test parser.misc.kind_matches_value
+[[maybe_unused]] static const registrar test_parser_misc_kind_matches_value{
+    "parser.misc.kind_matches_value", [] {
+      check(parse_ok("null").root().is_null(), "null kind");
+      check(parse_ok("true").root().is_bool(), "bool kind");
+      check(parse_ok("1").root().is_int64(), "int kind");
+      check(parse_ok("1.5").root().is_double(), "double kind");
+      check(parse_ok(R"("s")").root().is_string(), "string kind");
+      check(parse_ok("[]").root().is_array(), "array kind");
+      check(parse_ok("{}").root().is_object(), "object kind");
+    }};
+
+}  // namespace

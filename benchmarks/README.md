@@ -1,10 +1,8 @@
 # Benchmarks
 
-This directory is a placeholder. No benchmarks exist yet.
+`bench_parse.cpp` measures parsing throughput on a generated JSON payload and
+reports MB/s and nanoseconds per operation with warmup and repeated runs.
 
-Performance work starts only after the engine boundary and the first JSON
-format work. A performance claim will need a reproducible benchmark in this
-directory.
-
-The project does not promise SIMD support. SIMD work starts only when a scalar
-baseline exists and a measured bottleneck justifies it.
+The project does not make an unmeasured claim of being faster than Glaze or
+simdjson. A comparison requires running the same payload against those
+libraries with recorded compiler flags and hardware.

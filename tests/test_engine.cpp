@@ -1,0 +1,1177 @@
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+import reflect.engine;
+import reflect.test.harness;
+
+using reflect::engine::builder;
+using reflect::engine::document;
+using reflect::engine::kind;
+using reflect::engine::value;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::registrar;
+
+namespace {
+
+std::string bytes(std::initializer_list<unsigned char> values) {
+  std::string result;
+  for (const unsigned char byte : values) {
+    result.push_back(static_cast<char>(byte));
+  }
+  return result;
+}
+
+std::string_view view(std::string_view text) { return text; }
+
+// @test engine.document.type_traits
+[[maybe_unused]] static const registrar test_engine_document_type_traits{
+    "engine.document.type_traits", [] {
+      static_assert(!std::is_copy_constructible_v<document>);
+      static_assert(!std::is_copy_assignable_v<document>);
+      static_assert(std::is_nothrow_move_constructible_v<document>);
+      static_assert(std::is_nothrow_move_assignable_v<document>);
+      static_assert(std::is_default_constructible_v<document>);
+      check(true, "document type traits");
+    }};
+
+// @test engine.document.default_root_null
+[[maybe_unused]] static const registrar test_engine_document_default_root_null{
+    "engine.document.default_root_null", [] {
+      const document doc;
+      check(doc.root().is_null(), "default document root is null");
+      check(!doc.root().is_bool(), "default root is not bool");
+      check(!doc.root().is_int64(), "default root is not integer");
+      check(!doc.root().is_double(), "default root is not double");
+      check(!doc.root().is_number(), "default root is not number");
+      check(!doc.root().is_string(), "default root is not string");
+      check(!doc.root().is_array(), "default root is not array");
+      check(!doc.root().is_object(), "default root is not object");
+      check_eq(doc.root().type(), kind::null_value);
+    }};
+
+// @test engine.document.default_node_count_zero
+[[maybe_unused]] static const registrar test_engine_document_default_node_count_zero{
+    "engine.document.default_node_count_zero", [] {
+      const document doc;
+      check_eq(doc.node_count(), std::size_t{0});
+    }};
+
+// @test engine.document.default_root_conversions_zero
+[[maybe_unused]] static const registrar test_engine_document_default_root_conversions_zero{
+    "engine.document.default_root_conversions_zero", [] {
+      const value root = document{}.root();
+      check_eq(root.as_bool(), false);
+      check_eq(root.as_int64(), std::int64_t{0});
+      check_eq(root.as_double(), 0.0);
+      check_eq(root.as_string(), std::string_view{});
+      check_eq(root.size(), std::size_t{0});
+      check(root.empty(), "null value is empty");
+      check(!root.contains("anything"), "null contains no keys");
+      check(root["anything"].is_null(), "null key lookup returns null");
+      check(root[std::size_t{0}].is_null(), "null index lookup returns null");
+      check_eq(root.key_at(0), std::string_view{});
+    }};
+
+// @test engine.document.move_construct_transfers_root
+[[maybe_unused]] static const registrar test_engine_document_move_construct_transfers_root{
+    "engine.document.move_construct_transfers_root", [] {
+      builder b;
+      const auto number = b.make_int64(4321);
+      document original = b.finish(number);
+      document moved{std::move(original)};
+      check(moved.root().is_int64(), "moved document has integer root");
+      check_eq(moved.root().as_int64(), std::int64_t{4321});
+      check_eq(moved.node_count(), std::size_t{2});
+      document restored;
+      restored = std::move(moved);
+      check_eq(restored.root().as_int64(), std::int64_t{4321});
+    }};
+
+// @test engine.document.move_assign_transfers_root
+[[maybe_unused]] static const registrar test_engine_document_move_assign_transfers_root{
+    "engine.document.move_assign_transfers_root", [] {
+      builder first_builder;
+      const auto first_value = first_builder.make_string("first");
+      document source = first_builder.finish(first_value);
+
+      builder second_builder;
+      const auto second_value = second_builder.make_bool(true);
+      document target = second_builder.finish(second_value);
+
+      target = std::move(source);
+      check(target.root().is_string(), "target now holds moved string");
+      check_eq(target.root().as_string(), std::string_view{"first"});
+      check_eq(target.node_count(), std::size_t{2});
+    }};
+
+// @test engine.document.reuse_after_move
+[[maybe_unused]] static const registrar test_engine_document_reuse_after_move{
+    "engine.document.reuse_after_move", [] {
+      builder original_builder;
+      const auto original_value = original_builder.make_int64(10);
+      document original = original_builder.finish(original_value);
+      document moved{std::move(original)};
+
+      builder replacement_builder;
+      const auto replacement_value = replacement_builder.make_bool(false);
+      original = replacement_builder.finish(replacement_value);
+
+      check(original.root().is_bool(), "moved-from document reusable by move");
+      check_eq(original.root().as_bool(), false);
+      check_eq(moved.root().as_int64(), std::int64_t{10});
+    }};
+
+// @test engine.builder.first_node_is_null
+[[maybe_unused]] static const registrar test_engine_builder_first_node_is_null{
+    "engine.builder.first_node_is_null", [] {
+      builder b;
+      document doc = b.finish(0);
+      check(doc.root().is_null(), "root index zero is null");
+      check_eq(doc.node_count(), std::size_t{1});
+      check_eq(doc.root().type(), kind::null_value);
+    }};
+
+// @test engine.builder.make_null_index_and_kind
+[[maybe_unused]] static const registrar test_engine_builder_make_null_index_and_kind{
+    "engine.builder.make_null_index_and_kind", [] {
+      builder b;
+      const std::uint32_t index = b.make_null();
+      check_eq(index, std::uint32_t{1});
+      document doc = b.finish(index);
+      check(doc.root().is_null(), "explicit null is null");
+      check_eq(doc.node_count(), std::size_t{2});
+      check_eq(doc.root().type(), kind::null_value);
+    }};
+
+// @test engine.builder.node_count_tracks_nodes
+[[maybe_unused]] static const registrar test_engine_builder_node_count_tracks_nodes{
+    "engine.builder.node_count_tracks_nodes", [] {
+      builder b;
+      document empty_doc = b.finish(0);
+      check_eq(empty_doc.node_count(), std::size_t{1});
+
+      builder counted;
+      const auto a = counted.make_null();
+      const auto c = counted.make_bool(true);
+      const auto d = counted.make_int64(5);
+      const auto e = counted.make_double(1.5);
+      const auto f = counted.make_string("text");
+      check_eq(a, std::uint32_t{1});
+      check_eq(c, std::uint32_t{2});
+      check_eq(d, std::uint32_t{3});
+      check_eq(e, std::uint32_t{4});
+      check_eq(f, std::uint32_t{5});
+      document doc = counted.finish(f);
+      check_eq(doc.node_count(), std::size_t{6});
+    }};
+
+// @test engine.builder.finish_invalid_root_becomes_null
+[[maybe_unused]] static const registrar test_engine_builder_finish_invalid_root_becomes_null{
+    "engine.builder.finish_invalid_root_becomes_null", [] {
+      builder b;
+      static_cast<void>(b.make_bool(true));
+      document doc = b.finish(9999);
+      check(doc.root().is_null(), "invalid root index falls back to null");
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test engine.builder.finish_root_zero_with_nodes
+[[maybe_unused]] static const registrar test_engine_builder_finish_root_zero_with_nodes{
+    "engine.builder.finish_root_zero_with_nodes", [] {
+      builder b;
+      static_cast<void>(b.make_string("not the root"));
+      document doc = b.finish(0);
+      check(doc.root().is_null(), "explicit root zero is null");
+      check_eq(doc.node_count(), std::size_t{2});
+    }};
+
+// @test engine.builder.finish_keeps_unreachable_nodes
+[[maybe_unused]] static const registrar test_engine_builder_finish_keeps_unreachable_nodes{
+    "engine.builder.finish_keeps_unreachable_nodes", [] {
+      builder b;
+      static_cast<void>(b.make_string("orphan"));
+      const auto root_index = b.make_int64(7);
+      static_cast<void>(b.make_bool(true));
+      document doc = b.finish(root_index);
+      check_eq(doc.root().as_int64(), std::int64_t{7});
+      check_eq(doc.node_count(), std::size_t{4});
+    }};
+
+// @test engine.value.default_constructed_is_null
+[[maybe_unused]] static const registrar test_engine_value_default_constructed_is_null{
+    "engine.value.default_constructed_is_null", [] {
+      const value item;
+      check(item.is_null(), "default value is null");
+      check_eq(item.type(), kind::null_value);
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_int64(), std::int64_t{0});
+      check_eq(item.as_double(), 0.0);
+      check_eq(item.as_string(), std::string_view{});
+      check_eq(item.size(), std::size_t{0});
+      check(item.empty(), "default value empty");
+      check(!item.contains("x"), "default value contains nothing");
+      check(item["x"].is_null(), "default lookup null");
+      check(item[std::size_t{3}].is_null(), "default index lookup null");
+      check_eq(item.key_at(0), std::string_view{});
+    }};
+
+// @test engine.value.bool_true
+[[maybe_unused]] static const registrar test_engine_value_bool_true{
+    "engine.value.bool_true", [] {
+      builder b;
+      const auto index = b.make_bool(true);
+      document doc = b.finish(index);
+      const value item = doc.root();
+      check(item.is_bool(), "true value is bool");
+      check_eq(item.type(), kind::boolean);
+      check_eq(item.as_bool(), true);
+      check(!item.is_null(), "bool is not null");
+      check(!item.is_int64(), "bool is not int");
+      check(!item.is_double(), "bool is not double");
+      check(!item.is_number(), "bool is not number");
+      check(!item.is_string(), "bool is not string");
+      check(!item.is_array(), "bool is not array");
+      check(!item.is_object(), "bool is not object");
+    }};
+
+// @test engine.value.bool_false
+[[maybe_unused]] static const registrar test_engine_value_bool_false{
+    "engine.value.bool_false", [] {
+      builder b;
+      const auto index = b.make_bool(false);
+      document doc = b.finish(index);
+      const value item = doc.root();
+      check(item.is_bool(), "false value is bool");
+      check_eq(item.as_bool(), false);
+      check_eq(item.type(), kind::boolean);
+    }};
+
+// @test engine.value.bool_wrong_conversions
+[[maybe_unused]] static const registrar test_engine_value_bool_wrong_conversions{
+    "engine.value.bool_wrong_conversions", [] {
+      builder b;
+      const auto true_index = b.make_bool(true);
+      const auto false_index = b.make_bool(false);
+      builder root_builder;
+      document doc_true = [&] {
+        builder local;
+        const auto t = local.make_bool(true);
+        return local.finish(t);
+      }();
+      document doc_false = [&] {
+        builder local;
+        const auto f = local.make_bool(false);
+        return local.finish(f);
+      }();
+      static_cast<void>(true_index);
+      static_cast<void>(false_index);
+      check_eq(doc_true.root().as_int64(), std::int64_t{0});
+      check_eq(doc_true.root().as_double(), 0.0);
+      check_eq(doc_true.root().as_string(), std::string_view{});
+      check_eq(doc_true.root().size(), std::size_t{0});
+      check_eq(doc_false.root().as_int64(), std::int64_t{0});
+      check_eq(doc_false.root().as_double(), 0.0);
+      check_eq(doc_false.root().as_string(), std::string_view{});
+      static_cast<void>(root_builder);
+    }};
+
+// @test engine.value.int64_zero
+[[maybe_unused]] static const registrar test_engine_value_int64_zero{
+    "engine.value.int64_zero", [] {
+      builder b;
+      document doc = b.finish(b.make_int64(0));
+      const value item = doc.root();
+      check(item.is_int64(), "zero is int64");
+      check_eq(item.type(), kind::integer);
+      check_eq(item.as_int64(), std::int64_t{0});
+      check(item.is_number(), "integer is number");
+      check(!item.is_double(), "integer is not double");
+      check(!item.is_bool(), "integer is not bool");
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_string(), std::string_view{});
+    }};
+
+// @test engine.value.int64_positive
+[[maybe_unused]] static const registrar test_engine_value_int64_positive{
+    "engine.value.int64_positive", [] {
+      builder b;
+      document doc = b.finish(b.make_int64(123456789));
+      check_eq(doc.root().as_int64(), std::int64_t{123456789});
+      check_eq(doc.root().type(), kind::integer);
+    }};
+
+// @test engine.value.int64_negative
+[[maybe_unused]] static const registrar test_engine_value_int64_negative{
+    "engine.value.int64_negative", [] {
+      builder b;
+      document doc = b.finish(b.make_int64(-42));
+      check_eq(doc.root().as_int64(), std::int64_t{-42});
+      check_eq(doc.root().type(), kind::integer);
+    }};
+
+// @test engine.value.int64_min
+[[maybe_unused]] static const registrar test_engine_value_int64_min{
+    "engine.value.int64_min", [] {
+      builder b;
+      constexpr std::int64_t minimum = std::numeric_limits<std::int64_t>::min();
+      document doc = b.finish(b.make_int64(minimum));
+      check_eq(doc.root().as_int64(), minimum);
+      check(doc.root().is_int64(), "int64 min preserved");
+    }};
+
+// @test engine.value.int64_max
+[[maybe_unused]] static const registrar test_engine_value_int64_max{
+    "engine.value.int64_max", [] {
+      builder b;
+      constexpr std::int64_t maximum = std::numeric_limits<std::int64_t>::max();
+      document doc = b.finish(b.make_int64(maximum));
+      check_eq(doc.root().as_int64(), maximum);
+      check(doc.root().is_int64(), "int64 max preserved");
+    }};
+
+// @test engine.value.int64_wrong_conversions
+[[maybe_unused]] static const registrar test_engine_value_int64_wrong_conversions{
+    "engine.value.int64_wrong_conversions", [] {
+      builder b;
+      document doc = b.finish(b.make_int64(1));
+      const value item = doc.root();
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_string(), std::string_view{});
+      check_eq(item.size(), std::size_t{0});
+      check(item.empty(), "scalar integer size is zero");
+    }};
+
+// @test engine.value.double_basic
+[[maybe_unused]] static const registrar test_engine_value_double_basic{
+    "engine.value.double_basic", [] {
+      builder b;
+      document doc = b.finish(b.make_double(1.5));
+      const value item = doc.root();
+      check(item.is_double(), "1.5 is double");
+      check_eq(item.type(), kind::floating);
+      check_eq(item.as_double(), 1.5);
+      check(item.is_number(), "double is number");
+      check(!item.is_int64(), "double is not int");
+      check(!item.is_bool(), "double is not bool");
+      check_eq(item.as_int64(), std::int64_t{0});
+      check_eq(item.as_string(), std::string_view{});
+    }};
+
+// @test engine.value.double_negative_zero_sign
+[[maybe_unused]] static const registrar test_engine_value_double_negative_zero_sign{
+    "engine.value.double_negative_zero_sign", [] {
+      builder b;
+      document doc = b.finish(b.make_double(-0.0));
+      const double result = doc.root().as_double();
+      check_eq(result, 0.0);
+      check(std::signbit(result), "negative zero sign preserved");
+    }};
+
+// @test engine.value.double_fraction
+[[maybe_unused]] static const registrar test_engine_value_double_fraction{
+    "engine.value.double_fraction", [] {
+      builder b;
+      document doc = b.finish(b.make_double(0.125));
+      check_eq(doc.root().as_double(), 0.125);
+      check_eq(doc.root().type(), kind::floating);
+    }};
+
+// @test engine.value.double_limits_and_nonfinite
+[[maybe_unused]] static const registrar test_engine_value_double_limits_and_nonfinite{
+    "engine.value.double_limits_and_nonfinite", [] {
+      const double infinity = std::numeric_limits<double>::infinity();
+      builder a;
+      document inf_doc = a.finish(a.make_double(infinity));
+      check(inf_doc.root().is_double(), "infinity stored as double");
+      check(std::isinf(inf_doc.root().as_double()), "infinity preserved");
+
+      const double quiet_nan = std::numeric_limits<double>::quiet_NaN();
+      builder b;
+      document nan_doc = b.finish(b.make_double(quiet_nan));
+      check(nan_doc.root().is_double(), "nan stored as double");
+      check(std::isnan(nan_doc.root().as_double()), "nan preserved");
+
+      const double max = std::numeric_limits<double>::max();
+      builder c;
+      document max_doc = c.finish(c.make_double(max));
+      check_eq(max_doc.root().as_double(), max);
+      const double lowest = std::numeric_limits<double>::lowest();
+      builder d;
+      document low_doc = d.finish(d.make_double(lowest));
+      check_eq(low_doc.root().as_double(), lowest);
+    }};
+
+// @test engine.value.double_from_integer
+[[maybe_unused]] static const registrar test_engine_value_double_from_integer{
+    "engine.value.double_from_integer", [] {
+      builder b;
+      const auto wide = b.make_int64(9007199254740993);
+      document doc = b.finish(wide);
+      check_eq(doc.root().as_double(), 9007199254740992.0);
+      check(doc.root().is_int64(), "source node remains integer");
+    }};
+
+// @test engine.value.double_wrong_conversions
+[[maybe_unused]] static const registrar test_engine_value_double_wrong_conversions{
+    "engine.value.double_wrong_conversions", [] {
+      builder b;
+      document doc = b.finish(b.make_double(2.5));
+      const value item = doc.root();
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_string(), std::string_view{});
+      check_eq(item.size(), std::size_t{0});
+    }};
+
+// @test engine.value.string_empty
+[[maybe_unused]] static const registrar test_engine_value_string_empty{
+    "engine.value.string_empty", [] {
+      builder b;
+      document doc = b.finish(b.make_string(""));
+      const value item = doc.root();
+      check(item.is_string(), "empty string is string");
+      check_eq(item.type(), kind::string);
+      check_eq(item.as_string(), std::string_view{});
+      check_eq(item.size(), std::size_t{0});
+      check(item.empty(), "empty string has empty size");
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_int64(), std::int64_t{0});
+      check_eq(item.as_double(), 0.0);
+    }};
+
+// @test engine.value.string_ascii
+[[maybe_unused]] static const registrar test_engine_value_string_ascii{
+    "engine.value.string_ascii", [] {
+      builder b;
+      document doc = b.finish(b.make_string("hello world"));
+      const value item = doc.root();
+      check(item.is_string(), "ascii text is string");
+      check_eq(item.as_string(), std::string_view{"hello world"});
+      check_eq(item.size(), std::size_t{11});
+      check(!item.empty(), "non-empty string");
+      check(!item.is_number(), "string is not number");
+      check(!item.is_array(), "string is not array");
+      check(!item.is_object(), "string is not object");
+    }};
+
+// @test engine.value.string_embedded_nul
+[[maybe_unused]] static const registrar test_engine_value_string_embedded_nul{
+    "engine.value.string_embedded_nul", [] {
+      const std::string_view source{"a\0b", 3};
+      builder b;
+      document doc = b.finish(b.make_string(source));
+      const value item = doc.root();
+      check_eq(item.as_string(), source);
+      check_eq(item.size(), std::size_t{3});
+      check_eq(item.as_string().data()[1], '\0');
+    }};
+
+// @test engine.value.string_quotes_and_backslash
+[[maybe_unused]] static const registrar test_engine_value_string_quotes_and_backslash{
+    "engine.value.string_quotes_and_backslash", [] {
+      const std::string_view source{"quote \" and slash \\ and slash /"};
+      builder b;
+      document doc = b.finish(b.make_string(source));
+      check_eq(doc.root().as_string(), source);
+      check_eq(doc.root().size(), source.size());
+    }};
+
+// @test engine.value.string_utf8_bytes
+[[maybe_unused]] static const registrar test_engine_value_string_utf8_bytes{
+    "engine.value.string_utf8_bytes", [] {
+      const std::string source = bytes({0xE2, 0x82, 0xAC, 0x20, 0xF0, 0x9F, 0x98, 0x80});
+      builder b;
+      document doc = b.finish(b.make_string(source));
+      check_eq(doc.root().as_string(), std::string_view{source});
+      check_eq(doc.root().size(), source.size());
+      check_eq(doc.root().as_string(), view(source));
+    }};
+
+// @test engine.value.string_embedded_zero_byte_in_middle
+[[maybe_unused]] static const registrar test_engine_value_string_embedded_zero_byte_in_middle{
+    "engine.value.string_embedded_zero_byte_in_middle", [] {
+      std::string source;
+      source.push_back('x');
+      source.push_back('\0');
+      source.push_back('y');
+      source.push_back('\0');
+      builder b;
+      document doc = b.finish(b.make_string(source));
+      const std::string_view result = doc.root().as_string();
+      check_eq(result.size(), std::size_t{4});
+      check_eq(result, std::string_view{source});
+      check_eq(result[0], 'x');
+      check_eq(result[1], '\0');
+      check_eq(result[2], 'y');
+      check_eq(result[3], '\0');
+    }};
+
+// @test engine.value.string_wrong_conversions
+[[maybe_unused]] static const registrar test_engine_value_string_wrong_conversions{
+    "engine.value.string_wrong_conversions", [] {
+      builder b;
+      document doc = b.finish(b.make_string("123"));
+      const value item = doc.root();
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_int64(), std::int64_t{0});
+      check_eq(item.as_double(), 0.0);
+      check_eq(item.contains("1"), false);
+      check(item["1"].is_null(), "string key lookup is null");
+      check(item[std::size_t{0}].is_null(), "string index lookup is null");
+      check_eq(item.key_at(0), std::string_view{});
+    }};
+
+// @test engine.value.string_copies_source_memory
+[[maybe_unused]] static const registrar test_engine_value_string_copies_source_memory{
+    "engine.value.string_copies_source_memory", [] {
+      std::string source = "original";
+      builder b;
+      const auto index = b.make_string(source);
+      source[0] = 'X';
+      source += " mutated";
+      document doc = b.finish(index);
+      check_eq(doc.root().as_string(), std::string_view{"original"});
+    }};
+
+// @test engine.value.string_views_stable_after_more_nodes
+[[maybe_unused]] static const registrar test_engine_value_string_views_stable_after_more_nodes{
+    "engine.value.string_views_stable_after_more_nodes", [] {
+      builder b;
+      const auto first_index = b.make_string("stable text");
+      for (int iteration = 0; iteration < 200; ++iteration) {
+        static_cast<void>(b.make_string("padding string that grows the arena"));
+      }
+      const auto last_index = b.make_string("last text");
+      document doc = b.finish(first_index);
+      check_eq(doc.root().as_string(), std::string_view{"stable text"});
+      check_eq(doc.root().as_string(), view("stable text"));
+      static_cast<void>(last_index);
+    }};
+
+// @test engine.value.string_large_content
+[[maybe_unused]] static const registrar test_engine_value_string_large_content{
+    "engine.value.string_large_content", [] {
+      std::string large(10000, 'q');
+      large[0] = 'A';
+      large[large.size() - 1] = 'Z';
+      builder b;
+      document doc = b.finish(b.make_string(large));
+      check_eq(doc.root().size(), std::size_t{10000});
+      check_eq(doc.root().as_string(), std::string_view{large});
+      check_eq(doc.root().as_string().front(), 'A');
+      check_eq(doc.root().as_string().back(), 'Z');
+    }};
+
+// @test engine.value.array_empty
+[[maybe_unused]] static const registrar test_engine_value_array_empty{
+    "engine.value.array_empty", [] {
+      builder b;
+      document doc = b.finish(b.make_array({}));
+      const value item = doc.root();
+      check(item.is_array(), "empty array is array");
+      check_eq(item.type(), kind::array);
+      check_eq(item.size(), std::size_t{0});
+      check(item.empty(), "empty array is empty");
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_int64(), std::int64_t{0});
+      check_eq(item.as_double(), 0.0);
+      check_eq(item.as_string(), std::string_view{});
+      check_eq(item.contains("x"), false);
+      check_eq(item.key_at(0), std::string_view{});
+    }};
+
+// @test engine.value.array_sizes
+[[maybe_unused]] static const registrar test_engine_value_array_sizes{
+    "engine.value.array_sizes", [] {
+      builder b;
+      const auto one = b.make_int64(1);
+      const auto two = b.make_int64(2);
+      const auto three = b.make_int64(3);
+      const auto one_element = b.make_array({one});
+      const auto three_elements = b.make_array({one, two, three});
+      document doc = b.finish(three_elements);
+      check_eq(doc.root().size(), std::size_t{3});
+      check(!doc.root().empty(), "three element array is not empty");
+      check_eq(doc.root()[0].as_int64(), std::int64_t{1});
+      check_eq(doc.root()[1].as_int64(), std::int64_t{2});
+      check_eq(doc.root()[2].as_int64(), std::int64_t{3});
+      static_cast<void>(one_element);
+    }};
+
+// @test engine.value.array_index_access
+[[maybe_unused]] static const registrar test_engine_value_array_index_access{
+    "engine.value.array_index_access", [] {
+      builder b;
+      const auto a = b.make_int64(10);
+      const auto s = b.make_string("middle");
+      const auto t = b.make_bool(true);
+      document doc = b.finish(b.make_array({a, s, t}));
+      const value root = doc.root();
+      check(root[0].is_int64(), "index 0 integer");
+      check_eq(root[0].as_int64(), std::int64_t{10});
+      check(root[1].is_string(), "index 1 string");
+      check_eq(root[1].as_string(), std::string_view{"middle"});
+      check(root[2].is_bool(), "index 2 bool");
+      check_eq(root[2].as_bool(), true);
+    }};
+
+// @test engine.value.array_out_of_range_is_null
+[[maybe_unused]] static const registrar test_engine_value_array_out_of_range_is_null{
+    "engine.value.array_out_of_range_is_null", [] {
+      builder b;
+      const auto a = b.make_int64(1);
+      document doc = b.finish(b.make_array({a}));
+      const value root = doc.root();
+      check(root[1].is_null(), "index at size is null");
+      check(root[std::size_t{100}].is_null(), "far out of range is null");
+      check(root[std::numeric_limits<std::size_t>::max()].is_null(),
+            "size_t max index is null");
+    }};
+
+// @test engine.value.array_key_lookup_is_null
+[[maybe_unused]] static const registrar test_engine_value_array_key_lookup_is_null{
+    "engine.value.array_key_lookup_is_null", [] {
+      builder b;
+      const auto a = b.make_bool(true);
+      document doc = b.finish(b.make_array({a}));
+      const value root = doc.root();
+      check(root["0"].is_null(), "string lookup on array is null");
+      check(!root.contains("0"), "array contains no keys");
+      check_eq(root.key_at(0), std::string_view{});
+    }};
+
+// @test engine.value.array_wrong_conversions
+[[maybe_unused]] static const registrar test_engine_value_array_wrong_conversions{
+    "engine.value.array_wrong_conversions", [] {
+      builder b;
+      document doc = b.finish(b.make_array({}));
+      const value item = doc.root();
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_int64(), std::int64_t{0});
+      check_eq(item.as_double(), 0.0);
+      check_eq(item.as_string(), std::string_view{});
+      check(!item.is_number(), "array is not number");
+    }};
+
+// @test engine.value.array_nested
+[[maybe_unused]] static const registrar test_engine_value_array_nested{
+    "engine.value.array_nested", [] {
+      builder b;
+      const auto inner_a = b.make_int64(1);
+      const auto inner_b = b.make_int64(2);
+      const auto inner = b.make_array({inner_a, inner_b});
+      const auto singleton = b.make_array({inner});
+      const auto outer = b.make_array({singleton, inner});
+      document doc = b.finish(outer);
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{2});
+      check(root[0].is_array(), "first nested item is array");
+      check_eq(root[0].size(), std::size_t{1});
+      check_eq(root[0][0].size(), std::size_t{2});
+      check_eq(root[0][0][0].as_int64(), std::int64_t{1});
+      check_eq(root[0][0][1].as_int64(), std::int64_t{2});
+      check_eq(root[1][1].as_int64(), std::int64_t{2});
+      check(root[1][2].is_null(), "nested out of range null");
+    }};
+
+// @test engine.value.array_mixed_kinds
+[[maybe_unused]] static const registrar test_engine_value_array_mixed_kinds{
+    "engine.value.array_mixed_kinds", [] {
+      builder b;
+      const auto n = b.make_null();
+      const auto t = b.make_bool(true);
+      const auto i = b.make_int64(-5);
+      const auto d = b.make_double(2.25);
+      const auto s = b.make_string("text");
+      const auto o = b.make_object({{"k", i}});
+      document doc = b.finish(b.make_array({n, t, i, d, s, o}));
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{6});
+      check(root[0].is_null(), "mixed array element 0 null");
+      check(root[1].is_bool(), "mixed array element 1 bool");
+      check(root[2].is_int64(), "mixed array element 2 int");
+      check(root[3].is_double(), "mixed array element 3 double");
+      check(root[4].is_string(), "mixed array element 4 string");
+      check(root[5].is_object(), "mixed array element 5 object");
+      check_eq(root[5]["k"].as_int64(), std::int64_t{-5});
+    }};
+
+// @test engine.value.array_many_elements
+[[maybe_unused]] static const registrar test_engine_value_array_many_elements{
+    "engine.value.array_many_elements", [] {
+      builder b;
+      std::vector<std::uint32_t> indices;
+      indices.reserve(120);
+      for (int value_index = 0; value_index < 120; ++value_index) {
+        indices.push_back(b.make_int64(value_index));
+      }
+      document doc = b.finish(b.make_array(std::move(indices)));
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{120});
+      for (int value_index = 0; value_index < 120; ++value_index) {
+        check_eq(root[static_cast<std::size_t>(value_index)].as_int64(),
+                 static_cast<std::int64_t>(value_index));
+      }
+    }};
+
+// @test engine.value.object_empty
+[[maybe_unused]] static const registrar test_engine_value_object_empty{
+    "engine.value.object_empty", [] {
+      builder b;
+      document doc = b.finish(b.make_object({}));
+      const value item = doc.root();
+      check(item.is_object(), "empty object is object");
+      check_eq(item.type(), kind::object);
+      check_eq(item.size(), std::size_t{0});
+      check(item.empty(), "empty object empty");
+      check(!item.contains("any"), "empty object contains nothing");
+      check(item["any"].is_null(), "empty object missing key null");
+      check_eq(item.key_at(0), std::string_view{});
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_int64(), std::int64_t{0});
+      check_eq(item.as_double(), 0.0);
+      check_eq(item.as_string(), std::string_view{});
+    }};
+
+// @test engine.value.object_key_order
+[[maybe_unused]] static const registrar test_engine_value_object_key_order{
+    "engine.value.object_key_order", [] {
+      builder b;
+      const auto a = b.make_int64(1);
+      const auto c = b.make_int64(2);
+      const auto d = b.make_int64(3);
+      document doc =
+          b.finish(b.make_object({{"alpha", a}, {"beta", c}, {"gamma", d}}));
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{3});
+      check_eq(root.key_at(0), std::string_view{"alpha"});
+      check_eq(root.key_at(1), std::string_view{"beta"});
+      check_eq(root.key_at(2), std::string_view{"gamma"});
+      check_eq(root["alpha"].as_int64(), std::int64_t{1});
+      check_eq(root["beta"].as_int64(), std::int64_t{2});
+      check_eq(root["gamma"].as_int64(), std::int64_t{3});
+      check_eq(root.key_at(3), std::string_view{});
+    }};
+
+// @test engine.value.object_lookup
+[[maybe_unused]] static const registrar test_engine_value_object_lookup{
+    "engine.value.object_lookup", [] {
+      builder b;
+      const auto i = b.make_int64(77);
+      const auto s = b.make_string("value");
+      const auto t = b.make_bool(false);
+      document doc = b.finish(
+          b.make_object({{"number", i}, {"string", s}, {"flag", t}}));
+      const value root = doc.root();
+      check(root["number"].is_int64(), "number field type");
+      check_eq(root["number"].as_int64(), std::int64_t{77});
+      check(root["string"].is_string(), "string field type");
+      check_eq(root["string"].as_string(), std::string_view{"value"});
+      check(root["flag"].is_bool(), "flag field type");
+      check_eq(root["flag"].as_bool(), false);
+      check(root["missing"].is_null(), "missing key null");
+    }};
+
+// @test engine.value.object_contains
+[[maybe_unused]] static const registrar test_engine_value_object_contains{
+    "engine.value.object_contains", [] {
+      builder b;
+      const auto i = b.make_int64(1);
+      document doc = b.finish(b.make_object({{"present", i}, {"", i}}));
+      const value root = doc.root();
+      check(root.contains("present"), "contains present key");
+      check(root.contains(""), "contains empty key");
+      check(!root.contains("absent"), "absent key not found");
+      check(!root.contains("Present"), "lookup is case-sensitive");
+      check(!root.contains("present "), "lookup does not trim");
+      check(!root.contains("pre"), "lookup does not prefix-match");
+    }};
+
+// @test engine.value.object_contains_non_object_false
+[[maybe_unused]] static const registrar test_engine_value_object_contains_non_object_false{
+    "engine.value.object_contains_non_object_false", [] {
+      builder b;
+      const auto i = b.make_int64(1);
+      const auto arr = b.make_array({i});
+      const auto str = b.make_string("key");
+      const auto null_index = b.make_null();
+      builder root_builder;
+      static_cast<void>(root_builder);
+      document doc = [&] {
+        builder local;
+        const auto inner = local.make_int64(1);
+        const auto array = local.make_array({inner});
+        return local.finish(array);
+      }();
+      check(!doc.root().contains("0"), "array contains is false");
+      builder second;
+      const auto null_node = second.make_null();
+      document null_doc = second.finish(null_node);
+      check(!null_doc.root().contains(""), "null contains is false");
+      static_cast<void>(arr);
+      static_cast<void>(str);
+      static_cast<void>(null_index);
+      static_cast<void>(i);
+    }};
+
+// @test engine.value.object_empty_key
+[[maybe_unused]] static const registrar test_engine_value_object_empty_key{
+    "engine.value.object_empty_key", [] {
+      builder b;
+      const auto value_index = b.make_int64(9);
+      document doc = b.finish(b.make_object({{"", value_index}}));
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{1});
+      check_eq(root.key_at(0), std::string_view{});
+      check(root.contains(""), "empty key present");
+      check(root[""].is_int64(), "empty key lookup works");
+      check_eq(root[""].as_int64(), std::int64_t{9});
+    }};
+
+// @test engine.value.object_embedded_nul_key
+[[maybe_unused]] static const registrar test_engine_value_object_embedded_nul_key{
+    "engine.value.object_embedded_nul_key", [] {
+      const std::string_view key{"a\0b", 3};
+      builder b;
+      const auto value_index = b.make_int64(5);
+      document doc = b.finish(b.make_object({{key, value_index}}));
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{1});
+      check_eq(root.key_at(0), key);
+      check(root.contains(key), "embedded nul key found");
+      check(!root.contains("a"), "prefix key not found");
+      check_eq(root[key].as_int64(), std::int64_t{5});
+    }};
+
+// @test engine.value.object_utf8_key
+[[maybe_unused]] static const registrar test_engine_value_object_utf8_key{
+    "engine.value.object_utf8_key", [] {
+      const std::string key = bytes({0xE2, 0x82, 0xAC, 0x20, 0x6B, 0x65, 0x79});
+      builder b;
+      const auto value_index = b.make_string("euro");
+      document doc = b.finish(b.make_object({{key, value_index}}));
+      const value root = doc.root();
+      check_eq(root.key_at(0), std::string_view{key});
+      check(root.contains(key), "utf8 key present");
+      check_eq(root[key].as_string(), std::string_view{"euro"});
+    }};
+
+// @test engine.value.object_key_copies_source_memory
+[[maybe_unused]] static const registrar test_engine_value_object_key_copies_source_memory{
+    "engine.value.object_key_copies_source_memory", [] {
+      std::string key = "key";
+      builder b;
+      const auto value_index = b.make_int64(1);
+      std::vector<builder::object_entry> entries;
+      entries.push_back(builder::object_entry{key, value_index});
+      const auto object_index = b.make_object(std::move(entries));
+      key[0] = 'X';
+      key += " changed";
+      document doc = b.finish(object_index);
+      check_eq(doc.root().key_at(0), std::string_view{"key"});
+      check(doc.root().contains("key"), "original key copied");
+      check(!doc.root().contains("Xey"), "mutated key absent");
+    }};
+
+// @test engine.value.object_wrong_conversions
+[[maybe_unused]] static const registrar test_engine_value_object_wrong_conversions{
+    "engine.value.object_wrong_conversions", [] {
+      builder b;
+      document doc = b.finish(b.make_object({}));
+      const value item = doc.root();
+      check_eq(item.as_bool(), false);
+      check_eq(item.as_int64(), std::int64_t{0});
+      check_eq(item.as_double(), 0.0);
+      check_eq(item.as_string(), std::string_view{});
+      check(item[std::size_t{0}].is_null(), "object index lookup is null");
+      check(!item.is_number(), "object is not number");
+    }};
+
+// @test engine.value.object_many_members
+[[maybe_unused]] static const registrar test_engine_value_object_many_members{
+    "engine.value.object_many_members", [] {
+      builder b;
+      std::vector<std::string> keys;
+      keys.reserve(64);
+      std::vector<std::uint32_t> value_indices;
+      value_indices.reserve(64);
+      for (int member_index = 0; member_index < 64; ++member_index) {
+        keys.push_back("key_" + std::to_string(member_index));
+        value_indices.push_back(b.make_int64(member_index * 2));
+      }
+      std::vector<builder::object_entry> entries;
+      entries.reserve(64);
+      for (std::size_t member_index = 0; member_index < keys.size(); ++member_index) {
+        entries.push_back(builder::object_entry{keys[member_index],
+                                                value_indices[member_index]});
+      }
+      document doc = b.finish(b.make_object(std::move(entries)));
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{64});
+      for (int member_index = 0; member_index < 64; ++member_index) {
+        const std::string key = "key_" + std::to_string(member_index);
+        check(root.contains(key), "many-member key present");
+        check_eq(root[key].as_int64(), static_cast<std::int64_t>(member_index * 2));
+      }
+      check_eq(root.key_at(0), std::string_view{"key_0"});
+      check_eq(root.key_at(63), std::string_view{"key_63"});
+    }};
+
+// @test engine.value.object_duplicate_keys_first_wins
+[[maybe_unused]] static const registrar test_engine_value_object_duplicate_keys_first_wins{
+    "engine.value.object_duplicate_keys_first_wins", [] {
+      builder b;
+      const auto first = b.make_int64(1);
+      const auto second = b.make_int64(2);
+      document doc =
+          b.finish(b.make_object({{"same", first}, {"other", first}, {"same", second}}));
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{3});
+      check_eq(root.key_at(0), std::string_view{"same"});
+      check_eq(root.key_at(1), std::string_view{"other"});
+      check_eq(root.key_at(2), std::string_view{"same"});
+      check_eq(root["same"].as_int64(), std::int64_t{1});
+    }};
+
+// @test engine.value.object_nested_lookup
+[[maybe_unused]] static const registrar test_engine_value_object_nested_lookup{
+    "engine.value.object_nested_lookup", [] {
+      builder b;
+      const auto port = b.make_int64(8080);
+      const auto host = b.make_string("localhost");
+      const auto server = b.make_object({{"host", host}, {"port", port}});
+      const auto enabled = b.make_bool(true);
+      const auto root_index =
+          b.make_object({{"server", server}, {"enabled", enabled}});
+      document doc = b.finish(root_index);
+      const value root = doc.root();
+      check(root.is_object(), "root object");
+      check_eq(root.size(), std::size_t{2});
+      check(root["server"].is_object(), "nested object");
+      check_eq(root["server"]["host"].as_string(), std::string_view{"localhost"});
+      check_eq(root["server"]["port"].as_int64(), std::int64_t{8080});
+      check_eq(root["enabled"].as_bool(), true);
+      check(root["server"]["missing"].is_null(), "nested missing key null");
+      check(root["server"]["host"].as_int64() == 0, "wrong type reads zero");
+    }};
+
+// @test engine.value.nested_mixed_document
+[[maybe_unused]] static const registrar test_engine_value_nested_mixed_document{
+    "engine.value.nested_mixed_document", [] {
+      builder b;
+      const auto one = b.make_int64(1);
+      const auto two = b.make_int64(2);
+      const auto name = b.make_string("widget");
+      const auto tags = b.make_array({name, one});
+      const auto inner = b.make_object({{"tags", tags}, {"count", two}});
+      const auto empty = b.make_object({});
+      const auto root_index = b.make_object({{"item", inner}, {"empty", empty}});
+      document doc = b.finish(root_index);
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{2});
+      check(root["item"].is_object(), "nested item object");
+      check(root["item"]["tags"].is_array(), "nested tags array");
+      check_eq(root["item"]["tags"].size(), std::size_t{2});
+      check_eq(root["item"]["tags"][0].as_string(), std::string_view{"widget"});
+      check_eq(root["item"]["tags"][1].as_int64(), std::int64_t{1});
+      check_eq(root["item"]["count"].as_int64(), std::int64_t{2});
+      check(root["empty"].is_object(), "empty nested object");
+      check(root["empty"].empty(), "empty nested object empty");
+    }};
+
+// @test engine.value.nested_size_and_key_at
+[[maybe_unused]] static const registrar test_engine_value_nested_size_and_key_at{
+    "engine.value.nested_size_and_key_at", [] {
+      builder b;
+      const auto n = b.make_int64(1);
+      const auto inner = b.make_object({{"a", n}, {"b", n}});
+      const auto outer = b.make_object({{"x", inner}, {"y", n}});
+      document doc = b.finish(outer);
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{2});
+      check_eq(root["x"].size(), std::size_t{2});
+      check_eq(root["x"].key_at(0), std::string_view{"a"});
+      check_eq(root["x"].key_at(1), std::string_view{"b"});
+      check_eq(root["x"].key_at(2), std::string_view{});
+      check_eq(root["y"].size(), std::size_t{0});
+    }};
+
+// @test engine.value.scalar_sizes_zero
+[[maybe_unused]] static const registrar test_engine_value_scalar_sizes_zero{
+    "engine.value.scalar_sizes_zero", [] {
+      builder b;
+      const auto null_index = b.make_null();
+      const auto bool_index = b.make_bool(true);
+      const auto int_index = b.make_int64(42);
+      const auto double_index = b.make_double(4.5);
+      builder array_builder;
+      document null_doc = [&] {
+        builder local;
+        return local.finish(local.make_null());
+      }();
+      document bool_doc = [&] {
+        builder local;
+        return local.finish(local.make_bool(true));
+      }();
+      document int_doc = [&] {
+        builder local;
+        return local.finish(local.make_int64(42));
+      }();
+      document double_doc = [&] {
+        builder local;
+        return local.finish(local.make_double(4.5));
+      }();
+      check_eq(null_doc.root().size(), std::size_t{0});
+      check_eq(bool_doc.root().size(), std::size_t{0});
+      check_eq(int_doc.root().size(), std::size_t{0});
+      check_eq(double_doc.root().size(), std::size_t{0});
+      check(null_doc.root().empty(), "null empty");
+      check(bool_doc.root().empty(), "bool empty");
+      check(int_doc.root().empty(), "int empty");
+      check(double_doc.root().empty(), "double empty");
+      static_cast<void>(null_index);
+      static_cast<void>(bool_index);
+      static_cast<void>(int_index);
+      static_cast<void>(double_index);
+      static_cast<void>(array_builder);
+    }};
+
+// @test engine.builder.make_array_copies_elements
+[[maybe_unused]] static const registrar test_engine_builder_make_array_copies_elements{
+    "engine.builder.make_array_copies_elements", [] {
+      builder b;
+      const auto first = b.make_int64(1);
+      const auto second = b.make_int64(2);
+      std::vector<std::uint32_t> elements{first, second};
+      const auto array_index = b.make_array(elements);
+      elements.clear();
+      elements.push_back(first);
+      document doc = b.finish(array_index);
+      check_eq(doc.root().size(), std::size_t{2});
+      check_eq(doc.root()[0].as_int64(), std::int64_t{1});
+      check_eq(doc.root()[1].as_int64(), std::int64_t{2});
+    }};
+
+// @test engine.builder.make_object_copies_entries
+[[maybe_unused]] static const registrar test_engine_builder_make_object_copies_entries{
+    "engine.builder.make_object_copies_entries", [] {
+      builder b;
+      const auto value_index = b.make_int64(3);
+      std::vector<builder::object_entry> entries;
+      entries.push_back(builder::object_entry{"first", value_index});
+      entries.push_back(builder::object_entry{"second", value_index});
+      const auto object_index = b.make_object(entries);
+      entries.clear();
+      document doc = b.finish(object_index);
+      check_eq(doc.root().size(), std::size_t{2});
+      check_eq(doc.root().key_at(0), std::string_view{"first"});
+      check_eq(doc.root().key_at(1), std::string_view{"second"});
+      check_eq(doc.root()["second"].as_int64(), std::int64_t{3});
+    }};
+
+// @test engine.builder.large_document_many_nodes
+[[maybe_unused]] static const registrar test_engine_builder_large_document_many_nodes{
+    "engine.builder.large_document_many_nodes", [] {
+      builder b;
+      std::vector<std::uint32_t> roots;
+      roots.reserve(500);
+      for (int entry_index = 0; entry_index < 500; ++entry_index) {
+        roots.push_back(b.make_int64(entry_index));
+      }
+      const auto array_index = b.make_array(std::move(roots));
+      document doc = b.finish(array_index);
+      check_eq(doc.node_count(), std::size_t{502});
+      check_eq(doc.root().size(), std::size_t{500});
+      check_eq(doc.root()[0].as_int64(), std::int64_t{0});
+      check_eq(doc.root()[499].as_int64(), std::int64_t{499});
+    }};
+
+// @test engine.value.value_copy_is_independent_view
+[[maybe_unused]] static const registrar test_engine_value_value_copy_is_independent_view{
+    "engine.value.value_copy_is_independent_view", [] {
+      builder b;
+      const auto key_value = b.make_string("abc");
+      const auto object_index = b.make_object({{"key", key_value}});
+      document doc = b.finish(object_index);
+      const value first_view = doc.root();
+      const value second_view = first_view;
+      check_eq(first_view["key"].as_string(), std::string_view{"abc"});
+      check_eq(second_view["key"].as_string(), std::string_view{"abc"});
+      const value missing = first_view["absent"];
+      check(missing.is_null(), "copy default null view");
+    }};
+
+// @test engine.value.object_with_all_kinds
+[[maybe_unused]] static const registrar test_engine_value_object_with_all_kinds{
+    "engine.value.object_with_all_kinds", [] {
+      builder b;
+      const auto n = b.make_null();
+      const auto t = b.make_bool(true);
+      const auto i = b.make_int64(-3);
+      const auto d = b.make_double(1.75);
+      const auto s = b.make_string("str");
+      const auto inner = b.make_array({n, i});
+      const auto o = b.make_object({{"inner", inner}});
+      const auto root_index = b.make_object({{"null", n},
+                                             {"bool", t},
+                                             {"int", i},
+                                             {"double", d},
+                                             {"string", s},
+                                             {"object", o}});
+      document doc = b.finish(root_index);
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{6});
+      check(root["null"].is_null(), "object null field");
+      check(root["bool"].is_bool(), "object bool field");
+      check(root["int"].is_int64(), "object int field");
+      check(root["double"].is_double(), "object double field");
+      check(root["string"].is_string(), "object string field");
+      check(root["object"].is_object(), "object object field");
+      check_eq(root["double"].as_double(), 1.75);
+      check_eq(root["object"]["inner"][1].as_int64(), std::int64_t{-3});
+    }};
+
+// @test engine.value.chained_array_of_objects
+[[maybe_unused]] static const registrar test_engine_value_chained_array_of_objects{
+    "engine.value.chained_array_of_objects", [] {
+      builder b;
+      const auto x1 = b.make_int64(1);
+      const auto y1 = b.make_int64(2);
+      const auto first = b.make_object({{"x", x1}, {"y", y1}});
+      const auto x2 = b.make_int64(3);
+      const auto y2 = b.make_int64(4);
+      const auto second = b.make_object({{"x", x2}, {"y", y2}});
+      document doc = b.finish(b.make_array({first, second}));
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{2});
+      check_eq(root[0]["x"].as_int64(), std::int64_t{1});
+      check_eq(root[0]["y"].as_int64(), std::int64_t{2});
+      check_eq(root[1]["x"].as_int64(), std::int64_t{3});
+      check_eq(root[1]["y"].as_int64(), std::int64_t{4});
+    }};
+
+// @test engine.value.repeated_lookups_are_consistent
+[[maybe_unused]] static const registrar test_engine_value_repeated_lookups_are_consistent{
+    "engine.value.repeated_lookups_are_consistent", [] {
+      builder b;
+      const auto number = b.make_int64(99);
+      const auto text = b.make_string("repeat");
+      const auto object_index = b.make_object({{"number", number}, {"text", text}});
+      document doc = b.finish(object_index);
+      for (int iteration = 0; iteration < 50; ++iteration) {
+        check(doc.root().contains("text"), "text key still present");
+        check_eq(doc.root()["text"].as_string(), std::string_view{"repeat"});
+        check_eq(doc.root()["number"].as_int64(), std::int64_t{99});
+        check_eq(doc.root().key_at(1), std::string_view{"text"});
+      }
+    }};
+
+}  // namespace

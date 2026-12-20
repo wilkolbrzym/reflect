@@ -1,6 +1,8 @@
 # Examples
 
-This directory is a placeholder. No examples exist yet.
+Buildable examples of the public modules.
 
-Future examples will show how to import the engine and format modules. They
-will be small enough to build and read in one sitting.
+- `basic.cpp`: parse a JSON document, access values, and serialize it back.
+- `reflective.cpp`: serialize and parse a struct through ADL `reflect_fields`.
+
+Examples link `reflect::reflect` and import `reflect`.

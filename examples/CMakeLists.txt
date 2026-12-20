@@ -1,0 +1,5 @@
+add_executable(reflect_example_basic basic.cpp)
+target_link_libraries(reflect_example_basic PRIVATE reflect::reflect)
+
+add_executable(reflect_example_reflective reflective.cpp)
+target_link_libraries(reflect_example_reflective PRIVATE reflect::reflect)

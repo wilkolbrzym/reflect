@@ -1,0 +1,2 @@
+add_executable(reflect_bench_parse bench_parse.cpp)
+target_link_libraries(reflect_bench_parse PRIVATE reflect::reflect)
