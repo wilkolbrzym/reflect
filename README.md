@@ -254,4 +254,5 @@ opened as public issues.
 
 ## License
 
-Reflect is available under the [MIT License](LICENSE).
+Reflect is available under the [Apache License 2.0](LICENSE). See
+[NOTICE](NOTICE) for copyright information.

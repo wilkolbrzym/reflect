@@ -110,4 +110,4 @@ Do not open a public issue for a suspected vulnerability. Follow
 ## License
 
 By contributing, you agree that your contribution is licensed under the
-[MIT License](LICENSE).
+[Apache License 2.0](LICENSE).
