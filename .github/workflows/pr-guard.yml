@@ -15,13 +15,16 @@ permissions:
 jobs:
   close-external-pr:
     name: Close external pull request
-    if: github.event.pull_request.author_association != 'OWNER'
     runs-on: ubuntu-latest
     steps:
       - name: Comment and close
         uses: actions/github-script@v9
         with:
           script: |
+            if (context.payload.pull_request.author_association === "OWNER") {
+              return;
+            }
+
             const issue_number = context.issue.number;
             const { owner, repo } = context.repo;
             const body = [
