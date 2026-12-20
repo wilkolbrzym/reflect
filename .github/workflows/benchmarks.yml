@@ -1,0 +1,386 @@
+name: Benchmarks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "benchmarks/**"
+      - "scripts/ci/bench_*.py"
+      - "scripts/ci/bench_*.sh"
+      - "scripts/ci/run_benchmarks.sh"
+      - "scripts/ci/run_emulated_benchmarks.sh"
+      - "scripts/ci/install_sde.sh"
+      - "cmake/toolchains/**"
+      - ".github/workflows/benchmarks.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "benchmarks/**"
+      - "scripts/ci/bench_*.py"
+      - "scripts/ci/bench_*.sh"
+      - "scripts/ci/run_benchmarks.sh"
+      - "scripts/ci/run_emulated_benchmarks.sh"
+      - "scripts/ci/install_sde.sh"
+      - "cmake/toolchains/**"
+      - ".github/workflows/benchmarks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REFLECT_BENCH_CONFIGURE: >-
+    -DREFLECT_BUILD_TESTS=OFF
+    -DREFLECT_BUILD_EXAMPLES=OFF
+    -DREFLECT_BUILD_BENCHMARKS=ON
+    -DREFLECT_WARNINGS_AS_ERRORS=ON
+
+jobs:
+  x86-native:
+    name: x86 native (GCC 16)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install GCC 16
+        shell: bash
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-16
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build/bench-x86 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-16 \
+            $REFLECT_BENCH_CONFIGURE
+
+      - name: Build benchmarks
+        run: cmake --build build/bench-x86 --parallel
+
+      - name: Run native benchmark matrix
+        shell: bash
+        run: |
+          RUN_LABEL=native_x86_gcc16 \
+          PAYLOADS="records strings numbers nested" \
+          BENCH_ARGS="--iterations 20" \
+          bash scripts/ci/run_benchmarks.sh build/bench-x86 bench-results/native
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-x86-native
+          path: bench-results/native
+          if-no-files-found: ignore
+
+  x86-avx512-sde:
+    name: x86 AVX-512 (Intel SDE)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install GCC 16
+        shell: bash
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-16
+
+      - name: Cache Intel SDE
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sde
+          key: sde-10.17.0-2026-12-02-linux
+
+      - name: Install Intel SDE
+        shell: bash
+        run: bash scripts/ci/install_sde.sh
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build/bench-x86 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-16 \
+            $REFLECT_BENCH_CONFIGURE
+
+      - name: Build benchmarks
+        run: cmake --build build/bench-x86 --parallel
+
+      - name: Run AVX-512 benchmark under Intel SDE
+        shell: bash
+        run: |
+          mkdir -p bench-results/sde
+          REFLECT_BENCH_LABEL=sde_direct \
+            "$SDE64" -spr -- build/bench-x86/benchmarks/reflect_bench_parse \
+            --isa avx512 --iterations 5 --json \
+            > bench-results/sde/direct_parse_records_avx512.json
+          REFLECT_BENCH_LABEL=sde_direct \
+            "$SDE64" -spr -- build/bench-x86/benchmarks/reflect_bench_simd \
+            --isa avx512 --iterations 5 --json \
+            > bench-results/sde/direct_simd_records_avx512.json
+          grep -q '"isa":"avx512"' bench-results/sde/direct_parse_records_avx512.json
+          grep -q '"isa":"avx512"' bench-results/sde/direct_simd_records_avx512.json
+
+      - name: Run emulated ISA matrix under Intel SDE
+        shell: bash
+        run: |
+          RUN_LABEL=sde_spr \
+          EMULATOR="$SDE64 -spr --" \
+          BENCH_ARGS="--iterations 5" \
+          PAYLOADS="records" \
+          bash scripts/ci/run_benchmarks.sh build/bench-x86 bench-results/sde
+          test -s bench-results/sde/sde_spr_reflect_bench_parse_records_avx512.json
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-x86-sde
+          path: bench-results/sde
+          if-no-files-found: ignore
+
+  x86-qemu-cpu-models:
+    name: x86 QEMU CPU models
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install GCC 16 and QEMU
+        shell: bash
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-16 qemu-user
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build/bench-x86 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-16 \
+            $REFLECT_BENCH_CONFIGURE
+
+      - name: Build benchmarks
+        run: cmake --build build/bench-x86 --parallel
+
+      - name: Run QEMU CPU model matrix
+        shell: bash
+        run: |
+          BENCH_ARGS="--iterations 5" \
+          PAYLOADS="records" \
+          bash scripts/ci/run_emulated_benchmarks.sh \
+            build/bench-x86 bench-results/qemu \
+            --no-sde \
+            --qemu-cpus "qemu64 max Skylake-Server Nehalem"
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-x86-qemu
+          path: bench-results/qemu
+          if-no-files-found: ignore
+
+  arm64-neon-native:
+    name: arm64 NEON native (GCC 16)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install GCC 16
+        shell: bash
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-16
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build/bench-arm -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-16 \
+            $REFLECT_BENCH_CONFIGURE
+
+      - name: Build benchmarks
+        run: cmake --build build/bench-arm --parallel
+
+      - name: Run native NEON benchmark matrix
+        shell: bash
+        run: |
+          RUN_LABEL=arm64_neon_gcc16 \
+          PAYLOADS="records strings numbers nested" \
+          BENCH_ARGS="--iterations 20" \
+          bash scripts/ci/run_benchmarks.sh build/bench-arm bench-results/arm
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-arm64-native
+          path: bench-results/arm
+          if-no-files-found: ignore
+
+  arm64-qemu-neon:
+    name: arm64 NEON cross (QEMU, experimental)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install aarch64 cross compiler and QEMU
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user \
+            g++-14-aarch64-linux-gnu \
+            libstdc++-14-dev-arm64-cross \
+            libc6-dev-arm64-cross
+
+      - name: Configure cross build
+        shell: bash
+        run: |
+          cmake -S . -B build/bench-arm-cross -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-linux-gnu.cmake \
+            -DCMAKE_BUILD_TYPE=Release \
+            $REFLECT_BENCH_CONFIGURE
+
+      - name: Build benchmarks
+        run: cmake --build build/bench-arm-cross --parallel
+
+      - name: Run NEON benchmarks under qemu-aarch64
+        shell: bash
+        run: |
+          RUN_LABEL=arm64_qemu_gcc14 \
+          EMULATOR="qemu-aarch64 -L /usr/aarch64-linux-gnu" \
+          BENCH_ARGS="--iterations 5" \
+          PAYLOADS="records" \
+          bash scripts/ci/run_benchmarks.sh build/bench-arm-cross bench-results/arm-qemu
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-arm64-qemu
+          path: bench-results/arm-qemu
+          if-no-files-found: ignore
+
+  aggregate:
+    name: Benchmark summary
+    if: always()
+    needs:
+      - x86-native
+      - x86-avx512-sde
+      - x86-qemu-cpu-models
+      - arm64-neon-native
+      - arm64-qemu-neon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Download benchmark artifacts
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: bench-results
+          merge-multiple: true
+
+      - name: Aggregate benchmark table
+        shell: bash
+        run: |
+          mkdir -p bench-results
+          python3 scripts/ci/bench_compare.py \
+            --current bench-results \
+            --title "Benchmark matrix summary" \
+            --output bench-results/summary.md
+
+      - name: Verify required benchmark jobs
+        shell: bash
+        run: |
+          echo "x86-native=${{ needs['x86-native'].result }}"
+          echo "x86-avx512-sde=${{ needs['x86-avx512-sde'].result }}"
+          echo "x86-qemu-cpu-models=${{ needs['x86-qemu-cpu-models'].result }}"
+          echo "arm64-neon-native=${{ needs['arm64-neon-native'].result }}"
+          echo "arm64-qemu-neon=${{ needs['arm64-qemu-neon'].result }}"
+          failed=0
+          for job in x86-native x86-avx512-sde x86-qemu-cpu-models arm64-neon-native; do
+            case "$job" in
+              x86-native) result="${{ needs['x86-native'].result }}" ;;
+              x86-avx512-sde) result="${{ needs['x86-avx512-sde'].result }}" ;;
+              x86-qemu-cpu-models) result="${{ needs['x86-qemu-cpu-models'].result }}" ;;
+              arm64-neon-native) result="${{ needs['arm64-neon-native'].result }}" ;;
+            esac
+            if [[ "$result" != "success" ]]; then
+              echo "required benchmark job failed: $job ($result)" >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
