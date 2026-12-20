@@ -9,6 +9,13 @@ target_compile_definitions(
 function(reflect_add_benchmark name source)
   add_executable(${name} ${source})
   target_link_libraries(${name} PRIVATE reflect_bench_support reflect::reflect)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # GCC 16 snapshot builds (PPA 16-20260315) ICE in nonnull_arg_p during
+    # ealias when optimizing synthesized memcpy calls in these benchmark TUs.
+    # Disabling the memcpy builtin avoids the compiler bug without affecting
+    # the Reflect library targets.
+    target_compile_options(${name} PRIVATE -fno-builtin-memcpy)
+  endif()
 endfunction()
 
 reflect_add_benchmark(reflect_bench_parse bench_parse.cpp)
