@@ -1,35 +1,65 @@
 # Architecture
 
-This document describes the implemented MVP and its boundaries. Reflect is
-still an experimental sketch, but the first engine and JSON format exist.
+This document describes the implemented architecture and its boundaries.
+Reflect is still experimental, but the engine, reflection layer, format
+contract, SIMD layer, and JSON format exist.
 
 ## One engine, many formats
 
 ```mermaid
 flowchart LR
+  simd["reflect.simd"]
   engine["reflect.engine"]
+  reflection["reflect.engine.reflection"]
+  contract["reflect.engine.format"]
   json["reflect.json"]
   future["reflect.&lt;format&gt;"]
 
+  reflection --> engine
+  contract --> engine
+  contract --> reflection
+  json --> simd
   json --> engine
+  future --> simd
   future --> engine
+  future --> contract
 ```
 
-- `reflect.engine` owns the format-neutral document model.
+- `reflect.engine` owns the format-neutral flat document model, value views,
+  builder, and error values.
 - `reflect.engine.reflection` owns stable ADL reflection descriptors and
   conversion between C++ types and engine documents.
-- JSON lives in `src/formats/json/` and depends on the engine.
-- The engine never imports a format module and contains no JSON code.
-- Future formats are added under `src/formats/<name>/` as new modules.
+- `reflect.engine.format` owns the small format frontend contract, parse
+  options, and generic `parse` / `parse_typed` / `stringify` adapters.
+- `reflect.simd` owns portable and ISA-specific structural scanning primitives
+  plus runtime dispatch.
+- JSON lives in `src/formats/json/` and depends on the engine and SIMD layer.
+- The engine and SIMD layers never import a format module and contain no
+  format-specific syntax or names.
+- Future formats are added under `src/formats/<name>/` as new modules and
+  register with the format contract without changing the engine. See
+  [format-guide.md](format-guide.md).
 
 ## Modules only
 
 All project C++ code is a C++26 named module. There are no project headers.
+Standard library headers appear only in the global module fragment.
 
 | Module | File |
 | --- | --- |
+| `reflect.simd:common` | `src/simd/common.cppm` |
+| `reflect.simd:swar` | `src/simd/swar.cppm` |
+| `reflect.simd:sse2` | `src/simd/sse2.cppm` |
+| `reflect.simd:sse42` | `src/simd/sse42.cppm` |
+| `reflect.simd:avx2` | `src/simd/avx2.cppm` |
+| `reflect.simd:avx512` | `src/simd/avx512.cppm` |
+| `reflect.simd:neon` | `src/simd/neon.cppm` |
+| `reflect.simd` | `src/simd/simd.cppm` |
 | `reflect.engine` | `src/engine/engine.cppm` |
 | `reflect.engine.reflection` | `src/engine/reflection.cppm` |
+| `reflect.engine.format` | `src/engine/format.cppm` |
+| `reflect.json.scanner` | `src/formats/json/scanner.cppm` |
+| `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` |
 | `reflect.json.lexer` | `src/formats/json/lexer.cppm` |
 | `reflect.json.parser` | `src/formats/json/parser.cppm` |
 | `reflect.json.serializer` | `src/formats/json/serializer.cppm` |
@@ -37,7 +67,10 @@ All project C++ code is a C++26 named module. There are no project headers.
 | `reflect.json` | `src/formats/json/json.cppm` |
 | `reflect` | `src/reflect.cppm` |
 
-Standard library headers are included only in the global module fragment.
+The project umbrella `reflect` exports `reflect.simd`, `reflect.engine`,
+`reflect.engine.reflection`, `reflect.engine.format`, and `reflect.json`. The
+JSON umbrella exports scanner, on-demand, parser, serializer, and reflection
+modules.
 
 ## Engine document model
 
@@ -82,37 +115,74 @@ out-of-range integers return errors.
 
 GCC 16 and GCC 17 implement P2996 `std::meta` reflection with `-freflection`.
 Clang 23 does not. The ADL layer keeps the public API portable; a GCC
-compiler-reflection backend can be added without changing JSON modules.
+compiler-reflection backend can be added without changing format modules.
+
+## Format contract
+
+`reflect.engine.format` defines `parse_options` and the `format_frontend`
+concept. A format provides a default-constructible tag type and three ADL
+hooks in the tag's namespace:
+
+```cpp
+std::string_view format_name(const FormatTag&);
+engine::result<engine::document> format_parse(
+    const FormatTag&, std::string_view, format::parse_options);
+std::string format_stringify(const FormatTag&, const engine::document&);
+```
+
+Generic adapters call those hooks:
+
+- `parse<Format>(input, options)`
+- `parse_typed<Format, T>(input, options)`
+- `stringify_document<Format>(document)`
+- `stringify<Format, T>(value)`
+- `format_name<Format>()`
+
+The contract is format-agnostic: it imports only the engine and engine
+reflection, and contains no concrete format code. New formats depend on the
+contract and engine; engine modules never depend on a format. `tests/test_format.cpp`
+proves the path with an in-test key=value format and checks concept rejection
+for missing or malformed hooks.
+
+## SIMD layer
+
+`reflect.simd` provides a small scanning toolkit shared by format frontends:
+
+- `block_masks` holds 64-bit masks for whitespace, structural bytes, quotes,
+  backslashes, control bytes, non-ASCII bytes, and digits.
+- `classify_block` / `classify_tail` produce masks for a 64-byte block or a
+  short tail.
+- `scan_plain_run`, `skip_whitespace`, `parse_u64_digits`, and
+  `parse_i64_fast` cover common structural and integer scanning.
+- `active_isa`, `best_isa`, `is_isa_supported`, and `isa_name` expose runtime
+  dispatch state; `set_isa_override` and `clear_isa_override` support tests and
+  benchmarks, and `REFLECT_ISA` provides an environment override.
+
+The portable SWAR partition is always available. x86 partitions cover SSE2,
+SSE4.2, AVX2, and AVX-512; aarch64 provides a NEON partition. Runtime
+dispatch selects the best supported implementation, and unsupported ISA names
+are rejected. `src/simd/README.md` documents partition and compiler strategy.
 
 ## JSON format
 
-`reflect.json.lexer`:
+The JSON frontend is split into focused modules:
 
-- cursor over a `std::string_view`
-- SWAR scan for plain ASCII string runs
-- lookup tables for whitespace, digits, hex digits, and UTF-8
-- validates escapes, surrogate pairs, control characters, UTF-8, and number
-  grammar
-- reports byte offsets
+- `reflect.json.scanner`: SIMD-assisted structural scan, tape/token
+  construction, and UTF-8 validation.
+- `reflect.json.ondemand`: lazy document and value views, key lookup, string
+  decoding, and deferred number parsing over scanned tape.
+- `reflect.json.lexer`: scalar cursor and lookup-table reference lexer used by
+  differential tests and the DOM parser.
+- `reflect.json.parser`: recursive descent and DOM materialization using the
+  engine builder, with a nesting depth limit of 512 and byte-offset errors.
+- `reflect.json.serializer`: compact output, escaping, and `std::to_chars`.
+- `reflect.json.reflect`: typed `parse<T>` and `stringify<T>` wrappers.
 
-`reflect.json.parser`:
-
-- recursive descent with a nesting depth limit of 512
-- uses `std::from_chars`
-- stores integers as `int64` when possible, otherwise as `double`
-- duplicate object keys use last-value-wins and keep the first position
-- rejects trailing data and malformed syntax with byte-offset errors
-
-`reflect.json.serializer`:
-
-- compact output
-- escapes quotes, backslashes, and control characters
-- preserves UTF-8
-- uses `std::to_chars`
-- writes non-finite doubles as `null`
-
-`reflect.json.reflect` exposes `parse<T>` and `stringify<T>` on top of the
-parser, serializer, and engine reflection.
+Parser semantics include strict RFC 8259 syntax, UTF-8 validation,
+last-value-wins for duplicate object keys with first-position retention, and
+non-throwing error values. The scanner and on-demand modules import the engine
+and SIMD layers but do not import the parser or serializer; the parser builds
+on the scanner.
 
 ## Performance and compile time
 
@@ -120,34 +190,47 @@ Design choices aimed at throughput:
 
 - flat arena instead of per-value heap allocation
 - value views instead of owning variant trees
-- SWAR/lookup-based lexing
+- SWAR and per-ISA SIMD structural scanning with runtime dispatch
+- lazy on-demand access for selective key reads and deferred decoding
 - `std::from_chars` / `std::to_chars`
 - reserved serializer output
 
 Design choices aimed at compile time:
 
 - modules instead of textual headers
-- shallow templates
+- shallow templates and a tag-based format contract
 - format logic isolated in small modules
+- SIMD intrinsics confined to scanner/SIMD partitions
 
-Measured numbers and comparisons belong in `benchmarks/`. No unmeasured claim
-of being faster than Glaze or simdjson is made.
+Measured numbers and comparisons belong in `benchmarks/` and the benchmark
+workflow matrix. No unmeasured claim of being faster than Glaze or simdjson is
+made.
 
 ## Tests and CI
 
-- Each behavior has a named test registered with CTest.
+- Each behavior has a named test registered with CTest via a `// @test` marker.
 - Test code must be at least 2x library code LOC; the style check enforces it.
-- Test labels match areas such as `engine`, `lexer`, `parser`, `serializer`,
-  `reflection`, `style`, and `architecture`.
-- `scripts/ci/select_tests.py` maps changed paths to labels.
-- `scripts/ci/style_check.py` runs the style and architecture checks.
-- Documentation-only changes run the style check; code changes run only the
-  affected labels plus style/architecture; pushes to `main` run everything.
+- Test labels match suite names such as `engine`, `simd`, `scanner`,
+  `ondemand`, `lexer`, `parser`, `serializer`, `reflection`, `format`,
+  `style`, and `architecture`.
+- `scripts/ci/select_tests.py` maps changed paths to labels and expands
+  dependencies (for example, SIMD changes select scanner/on-demand/parser
+  tests; format contract changes select format and reflection tests).
+- `scripts/ci/style_check.py` enforces no emoji, modules-only source, ASCII
+  and formatting rules, format-agnostic engine/SIMD layers, umbrella exports,
+  and the test LOC ratio.
+- Documentation-only changes run the style check; code changes run selected
+  labels plus style/architecture; pushes to `main` run everything.
+- Benchmark builds and ISA configurations are covered by the benchmark matrix
+  and recorded in `benchmarks/`; see the repository workflow and benchmark
+  README for the current command matrix.
 
 ## Open questions
 
-- How should a second format connect without adding engine branches?
+- How should a second production format connect and share the format contract
+  beyond the in-test toy format?
 - Which parts of P2996 should become the GCC backend?
 - Should strings become zero-copy views into an owned input buffer?
 - What is the right allocator strategy for very large documents?
-- How should benchmark comparisons against Glaze and simdjson be vendored?
+- How should fuzzing and benchmark comparisons against Glaze and simdjson be
+  vendored and reproduced?

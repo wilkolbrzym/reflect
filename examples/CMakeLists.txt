@@ -3,3 +3,6 @@ target_link_libraries(reflect_example_basic PRIVATE reflect::reflect)
 
 add_executable(reflect_example_reflective reflective.cpp)
 target_link_libraries(reflect_example_reflective PRIVATE reflect::reflect)
+
+add_executable(reflect_example_ondemand ondemand.cpp)
+target_link_libraries(reflect_example_ondemand PRIVATE reflect::reflect)

@@ -296,4 +296,47 @@ void expect_roundtrip(std::string_view input) {
       expect_roundtrip("2.2250738585072014e-308");
     }};
 
+// @test serializer.c3.long_plain_and_control_strings
+[[maybe_unused]] static const registrar test_serializer_c3_long_plain_and_control_strings{
+    "serializer.c3.long_plain_and_control_strings", [] {
+      std::string plain = "\"";
+      plain.append(200, 'z');
+      plain.push_back('"');
+      const document plain_doc = parse_ok(plain);
+      check_eq(reflect::json::stringify(plain_doc), plain);
+      std::string control = "\"";
+      for (int i = 0; i < 16; ++i) {
+        control.push_back('a');
+        control += "\\u0001\\b\\f";
+      }
+      control.push_back('"');
+      const document control_doc = parse_ok(control);
+      const std::string out = reflect::json::stringify(control_doc);
+      check_eq(out, control);
+    }};
+
+// @test serializer.c3.large_mixed_document_roundtrip
+[[maybe_unused]] static const registrar test_serializer_c3_large_mixed_document_roundtrip{
+    "serializer.c3.large_mixed_document_roundtrip", [] {
+      std::string input = "{\"items\":[";
+      for (int i = 0; i < 120; ++i) {
+        if (i != 0) {
+          input.push_back(',');
+        }
+        input += "{\"id\":" + std::to_string(i) +
+                 ",\"v\":" + std::to_string(i * 3) + ".25}";
+      }
+      input += "],\"ok\":true,\"none\":null}";
+      const document doc = parse_ok(input);
+      const std::string out = reflect::json::stringify(doc);
+      auto roundtrip = reflect::json::parse(out);
+      check(roundtrip.has_value(), "large mixed document roundtrips");
+      if (roundtrip) {
+        check_eq(roundtrip->node_count(), doc.node_count());
+        check_eq(roundtrip->root()["items"].size(), std::size_t{120});
+        check_eq(roundtrip->root()["items"][119]["id"].as_int64(),
+                 std::int64_t{119});
+      }
+    }};
+
 }  // namespace

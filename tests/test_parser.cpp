@@ -1677,4 +1677,238 @@ void expect_error(std::string_view input, std::size_t expected_offset,
       check(parse_ok("{}").root().is_object(), "object kind");
     }};
 
+// @test parser.c3.long_plain_string_boundaries
+[[maybe_unused]] static const registrar test_parser_c3_long_plain_string_boundaries{
+    "parser.c3.long_plain_string_boundaries", [] {
+      for (const std::size_t length : {31U, 32U, 63U, 64U, 65U, 127U, 128U,
+                                       129U, 300U}) {
+        std::string input;
+        input.reserve(length + 2);
+        input.push_back('"');
+        input.append(length, 'x');
+        input.push_back('"');
+        const document doc = parse_ok(input);
+        check(doc.root().is_string(), "long plain string type");
+        check_eq(doc.root().as_string().size(), length);
+        check_eq(doc.root().as_string().front(), 'x');
+        check_eq(doc.root().as_string().back(), 'x');
+      }
+    }};
+
+// @test parser.c3.string_escapes_and_utf8_large
+[[maybe_unused]] static const registrar test_parser_c3_string_escapes_and_utf8_large{
+    "parser.c3.string_escapes_and_utf8_large", [] {
+      std::string input = "\"";
+      for (int i = 0; i < 40; ++i) {
+        input += "abc\\n\\t\\\"\\\\";
+      }
+      input += "caf\xC3\xA9-\xE2\x82\xAC-\xF0\x9F\x98\x80";
+      input += "\"";
+      const document doc = parse_ok(input);
+      check_eq(doc.root().as_string().size(),
+               std::size_t{40 * 7 + 14});
+      const auto out = reflect::json::stringify(doc);
+      auto roundtrip = reflect::json::parse(out);
+      check(roundtrip.has_value(), "escaped utf8 roundtrip parses");
+      if (roundtrip) {
+        check_eq(roundtrip->root().as_string(), doc.root().as_string());
+      }
+    }};
+
+// @test parser.c3.number_fast_path_edges
+[[maybe_unused]] static const registrar test_parser_c3_number_fast_path_edges{
+    "parser.c3.number_fast_path_edges", [] {
+      const document min_doc = parse_ok("-9223372036854775808");
+      check(min_doc.root().is_int64(), "int64 min is integer");
+      check_eq(min_doc.root().as_int64(),
+               std::numeric_limits<std::int64_t>::min());
+      const document max_doc = parse_ok("9223372036854775807");
+      check_eq(max_doc.root().as_int64(),
+               std::numeric_limits<std::int64_t>::max());
+      const document zero_doc = parse_ok("-0");
+      check(zero_doc.root().is_int64(), "negative zero is integer zero");
+      check_eq(zero_doc.root().as_int64(), std::int64_t{0});
+      const document overflow = parse_ok("9223372036854775808");
+      check(overflow.root().is_double(), "positive int64 overflow is double");
+      const document underflow = parse_ok("-9223372036854775809");
+      check(underflow.root().is_double(), "negative int64 overflow is double");
+      const document fraction = parse_ok("0.125");
+      check_eq(fraction.root().as_double(), 0.125);
+      const document exponent = parse_ok("1.5e3");
+      check_eq(exponent.root().as_double(), 1500.0);
+      const auto bad_zero = reflect::json::parse("01");
+      check(!bad_zero.has_value(), "leading zero rejected");
+      check_eq(bad_zero.error().offset, std::size_t{1});
+      const auto huge = reflect::json::parse("1e400");
+      check(!huge.has_value(), "overflowing double rejected");
+      check_eq(std::string_view{huge.error().message},
+               std::string_view{"number out of range"});
+    }};
+
+// @test parser.c3.large_arrays_and_objects_scratch
+[[maybe_unused]] static const registrar test_parser_c3_large_arrays_and_objects_scratch{
+    "parser.c3.large_arrays_and_objects_scratch", [] {
+      std::string input = "[";
+      for (int i = 0; i < 600; ++i) {
+        if (i != 0) {
+          input.push_back(',');
+        }
+        input += "[";
+        for (int j = 0; j < 3; ++j) {
+          if (j != 0) {
+            input.push_back(',');
+          }
+          input += std::to_string(i * 10 + j);
+        }
+        input += "]";
+      }
+      input += "]";
+      const document array_doc = parse_ok(input);
+      check_eq(array_doc.root().size(), std::size_t{600});
+      check_eq(array_doc.root()[499][2].as_int64(), std::int64_t{4992});
+
+      std::string object = "{";
+      for (int i = 0; i < 200; ++i) {
+        if (i != 0) {
+          object.push_back(',');
+        }
+        object += "\"k" + std::to_string(i) + "\":" + std::to_string(i);
+      }
+      object.push_back('}');
+      const document object_doc = parse_ok(object);
+      check_eq(object_doc.root().size(), std::size_t{200});
+      check_eq(object_doc.root()["k199"].as_int64(), std::int64_t{199});
+    }};
+
+// @test parser.c3.long_whitespace_runs
+[[maybe_unused]] static const registrar test_parser_c3_long_whitespace_runs{
+    "parser.c3.long_whitespace_runs", [] {
+      std::string input;
+      input.append(30, ' ');
+      input += "[";
+      input.append(64, '\n');
+      input += "1";
+      input.append(70, '\t');
+      input += ",";
+      input.append(130, '\r');
+      input += "2";
+      input.append(20, ' ');
+      input += "]";
+      input.append(90, '\n');
+      const document doc = parse_ok(input);
+      check_eq(doc.root().size(), std::size_t{2});
+      check_eq(doc.root()[1].as_int64(), std::int64_t{2});
+    }};
+
+// @test parser.c3.duplicate_keys_escaped_and_positions
+[[maybe_unused]] static const registrar test_parser_c3_duplicate_keys_escaped_and_positions{
+    "parser.c3.duplicate_keys_escaped_and_positions", [] {
+      const document doc =
+          parse_ok(R"({"a":1,"b":2,"a":3,"x\u0061":4,"\u0061":5})");
+      check_eq(doc.root().size(), std::size_t{3});
+      check_eq(doc.root().key_at(0), std::string_view{"a"});
+      check_eq(doc.root().key_at(1), std::string_view{"b"});
+      check_eq(doc.root().key_at(2), std::string_view{"xa"});
+      check_eq(doc.root()["a"].as_int64(), std::int64_t{5});
+      check_eq(doc.root()["b"].as_int64(), std::int64_t{2});
+      check_eq(doc.root()["xa"].as_int64(), std::int64_t{4});
+    }};
+
+// @test parser.c3.error_offsets_fast_path
+[[maybe_unused]] static const registrar test_parser_c3_error_offsets_fast_path{
+    "parser.c3.error_offsets_fast_path", [] {
+      const auto trailing = reflect::json::parse("1 2");
+      check(!trailing.has_value(), "trailing data rejected");
+      check_eq(trailing.error().offset, std::size_t{2});
+      const auto word = reflect::json::parse("1x");
+      check(!word.has_value(), "number followed by letter rejected");
+      check_eq(word.error().offset, std::size_t{1});
+      const auto minus = reflect::json::parse("-");
+      check(!minus.has_value(), "lone minus rejected");
+      check_eq(std::string_view{minus.error().message},
+               std::string_view{"invalid number"});
+      const auto broken = reflect::json::parse("[1,2,]");
+      check(!broken.has_value(), "trailing array comma rejected");
+      check_eq(broken.error().offset, std::size_t{5});
+    }};
+
+// @test parser.c3.integer_corpus
+[[maybe_unused]] static const registrar test_parser_c3_integer_corpus{
+    "parser.c3.integer_corpus", [] {
+      const std::pair<std::string_view, std::int64_t> cases[] = {
+          {"0", 0},
+          {"-0", 0},
+          {"1", 1},
+          {"-1", -1},
+          {"2147483647", 2147483647},
+          {"-2147483648", -2147483648},
+          {"9007199254740993", 9007199254740993LL},
+          {"1000000000000000000", 1000000000000000000LL},
+          {"123456789012345678", 123456789012345678LL},
+      };
+      for (const auto& [text, expected] : cases) {
+        const document doc = parse_ok(text);
+        check(doc.root().is_int64(), "integer corpus stays integer");
+        check_eq(doc.root().as_int64(), expected);
+      }
+    }};
+
+// @test parser.c3.unicode_escape_corpus
+[[maybe_unused]] static const registrar test_parser_c3_unicode_escape_corpus{
+    "parser.c3.unicode_escape_corpus", [] {
+      const document zero = parse_ok(R"("\u0000ab")");
+      check_eq(zero.root().as_string().size(), std::size_t{3});
+      check_eq(zero.root().as_string().front(), '\0');
+      const document smile = parse_ok(R"("\uD83D\uDE00")");
+      check_eq(smile.root().as_string(), std::string_view{"\xF0\x9F\x98\x80"});
+      const document slash = parse_ok(R"("\/\b\f\n\r\t")");
+      check_eq(slash.root().as_string(), std::string_view{"/\b\f\n\r\t"});
+      const auto high = reflect::json::parse(R"("\uD83Dx")");
+      check(!high.has_value(), "unpaired high surrogate rejected");
+      const auto low = reflect::json::parse(R"("\uDE00")");
+      check(!low.has_value(), "unpaired low surrogate rejected");
+    }};
+
+// @test parser.c3.whitespace_and_separator_errors
+[[maybe_unused]] static const registrar test_parser_c3_whitespace_and_separator_errors{
+    "parser.c3.whitespace_and_separator_errors", [] {
+      const auto missing_colon = reflect::json::parse(R"({"a" 1})");
+      check(!missing_colon.has_value(), "missing colon rejected");
+      check_eq(missing_colon.error().offset, std::size_t{5});
+      const auto missing_key = reflect::json::parse("{1:2}");
+      check(!missing_key.has_value(), "integer key rejected");
+      check_eq(missing_key.error().offset, std::size_t{1});
+      const auto array_sep = reflect::json::parse("[1 2]");
+      check(!array_sep.has_value(), "missing array comma rejected");
+      check_eq(array_sep.error().offset, std::size_t{3});
+      const document spaced = parse_ok(" { \"a\" : [ 1 , 2 ] } ");
+      check_eq(spaced.root()["a"].size(), std::size_t{2});
+    }};
+
+// @test parser.c3.nested_depth_accepts_limit
+[[maybe_unused]] static const registrar test_parser_c3_nested_depth_accepts_limit{
+    "parser.c3.nested_depth_accepts_limit", [] {
+      std::string input;
+      input.reserve(1100);
+      for (int i = 0; i < 512; ++i) {
+        input.push_back('[');
+      }
+      input.push_back('1');
+      for (int i = 0; i < 512; ++i) {
+        input.push_back(']');
+      }
+      const document doc = parse_ok(input);
+      value current = doc.root();
+      for (int i = 0; i < 512; ++i) {
+        check(current.is_array(), "nested levels are arrays");
+        current = current[0];
+      }
+      check_eq(current.as_int64(), std::int64_t{1});
+      input.insert(input.begin(), '[');
+      const auto too_deep = reflect::json::parse(input);
+      check(!too_deep.has_value(), "depth above limit rejected");
+      check_eq(std::string_view{too_deep.error().message},
+               std::string_view{"maximum nesting depth exceeded"});
+    }};
+
 }  // namespace

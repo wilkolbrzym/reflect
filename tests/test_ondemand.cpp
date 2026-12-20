@@ -1,0 +1,1082 @@
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <limits>
+#include <optional>
+#include <source_location>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+import reflect.engine;
+import reflect.engine.reflection;
+import reflect.json.ondemand;
+import reflect.simd;
+import reflect.test.harness;
+
+using reflect::engine::error;
+using reflect::engine::kind;
+using reflect::json::ondemand::document;
+using reflect::json::ondemand::field;
+using reflect::json::ondemand::owning_document;
+using reflect::json::ondemand::value;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::fail;
+using reflect::test::quote;
+using reflect::test::registrar;
+
+namespace {
+
+std::string bytes(std::initializer_list<unsigned char> values) {
+  std::string out;
+  out.reserve(values.size());
+  for (const unsigned char byte : values) {
+    out.push_back(static_cast<char>(byte));
+  }
+  return out;
+}
+
+document parse_doc(std::string_view input,
+                   std::source_location location =
+                       std::source_location::current()) {
+  auto parsed = reflect::json::ondemand::parse(input);
+  if (!parsed) {
+    fail("expected ondemand parse success for " + quote(input) +
+             " but got " + reflect::test::describe(parsed.error()),
+         location);
+  }
+  return std::move(*parsed);
+}
+
+template <class T>
+T parse_typed(std::string_view input,
+              std::source_location location =
+                  std::source_location::current()) {
+  auto parsed = reflect::json::ondemand::parse<T>(input);
+  if (!parsed) {
+    fail("expected typed parse success for " + quote(input) + " but got " +
+             reflect::test::describe(parsed.error()),
+         location);
+  }
+  return std::move(*parsed);
+}
+
+void expect_parse_error(std::string_view input, std::size_t offset,
+                        std::string_view message,
+                        std::source_location location =
+                            std::source_location::current()) {
+  auto parsed = reflect::json::ondemand::parse(input);
+  if (parsed) {
+    fail("expected parse failure for " + quote(input), location);
+  }
+  const error got = parsed.error();
+  if (got.offset != offset || got.message != message) {
+    fail("for " + quote(input) + " expected error{offset=" +
+             std::to_string(offset) + ", message=" + quote(message) +
+             "} but got " + reflect::test::describe(got),
+         location);
+  }
+}
+
+template <class T>
+void expect_typed_error(std::string_view input, std::size_t offset,
+                        std::string_view message,
+                        std::source_location location =
+                            std::source_location::current()) {
+  auto parsed = reflect::json::ondemand::parse<T>(input);
+  if (parsed) {
+    fail("expected typed parse failure for " + quote(input), location);
+  }
+  const error got = parsed.error();
+  if (got.offset != offset || got.message != message) {
+    fail("for " + quote(input) + " as typed value expected error{offset=" +
+             std::to_string(offset) + ", message=" + quote(message) +
+             "} but got " + reflect::test::describe(got),
+         location);
+  }
+}
+
+struct od_address_t {
+  std::string city;
+  int zip = 0;
+};
+
+auto reflect_fields(const od_address_t&) {
+  return std::tuple{
+      field{"city", &od_address_t::city},
+      field{"zip", &od_address_t::zip},
+  };
+}
+
+struct od_person_t {
+  std::string name;
+  int age = 0;
+  double score = 0.0;
+  bool active = false;
+  std::vector<int> scores;
+  std::optional<std::string> nickname;
+  od_address_t address;
+};
+
+auto reflect_fields(const od_person_t&) {
+  return std::tuple{
+      field{"name", &od_person_t::name},
+      field{"age", &od_person_t::age},
+      field{"score", &od_person_t::score},
+      field{"active", &od_person_t::active},
+      field{"scores", &od_person_t::scores},
+      field{"nickname", &od_person_t::nickname},
+      field{"address", &od_person_t::address},
+  };
+}
+
+struct od_unsigned_t {
+  unsigned int count = 0;
+  unsigned int limit = 0;
+};
+
+auto reflect_fields(const od_unsigned_t&) {
+  return std::tuple{
+      field{"count", &od_unsigned_t::count},
+      field{"limit", &od_unsigned_t::limit},
+  };
+}
+
+struct od_empty_t {};
+
+auto reflect_fields(const od_empty_t&) { return std::tuple<>{}; }
+
+struct od_nested_optional_t {
+  std::optional<od_address_t> address;
+};
+
+auto reflect_fields(const od_nested_optional_t&) {
+  return std::tuple{
+      field{"address", &od_nested_optional_t::address},
+  };
+}
+
+struct od_item_t {
+  int id = 0;
+  std::string name;
+  bool flag = false;
+  std::vector<int> vals;
+};
+
+auto reflect_fields(const od_item_t&) {
+  return std::tuple{
+      field{"id", &od_item_t::id},
+      field{"name", &od_item_t::name},
+      field{"flag", &od_item_t::flag},
+      field{"vals", &od_item_t::vals},
+  };
+}
+
+// @test ondemand.parse_root_types
+[[maybe_unused]] static const registrar test_ondemand_parse_root_types{
+    "ondemand.parse_root_types", [] {
+      document null_doc = parse_doc("null");
+      check(null_doc.valid(), "document valid");
+      check_eq(null_doc.size(), std::size_t{4});
+      check_eq(null_doc.input().size(), std::size_t{4});
+      value null_value = null_doc.root();
+      check(null_value.valid(), "root valid");
+      check(null_value.is_null(), "root is null");
+      check(!null_value.is_bool(), "null is not bool");
+      check_eq(static_cast<int>(null_value.type()),
+               static_cast<int>(kind::null_value));
+      check_eq(null_value.raw(), std::string_view{"null"});
+      check_eq(null_value.as_bool(), false);
+      check_eq(null_value.as_int64(), std::int64_t{0});
+      check_eq(null_value.as_string(), std::string_view{});
+      check_eq(null_value.size(), std::size_t{0});
+      check(null_value.empty(), "scalar empty");
+      check_eq(static_cast<int>(null_doc.type()),
+               static_cast<int>(kind::null_value));
+      check_eq(null_doc.raw(), std::string_view{"null"});
+
+      document true_doc = parse_doc("true");
+      check(true_doc.root().is_bool(), "true is bool");
+      check(true_doc.root().as_bool(), "true value");
+      check_eq(static_cast<int>(true_doc.root().type()),
+               static_cast<int>(kind::boolean));
+      document false_doc = parse_doc("false");
+      check(!false_doc.root().as_bool(), "false value");
+
+      document int_doc = parse_doc("42");
+      value int_value = int_doc.root();
+      check(int_value.is_int64(), "42 is int64");
+      check(int_value.is_number(), "42 is number");
+      check(!int_value.is_double(), "42 is not double");
+      check_eq(static_cast<int>(int_value.type()),
+               static_cast<int>(kind::integer));
+      check_eq(int_value.as_int64(), std::int64_t{42});
+      check_eq(int_value.as_double(), 42.0);
+      check(int_value.get_int64().has_value(), "get_int64 succeeds");
+      check_eq(*int_value.get_int64(), std::int64_t{42});
+      check_eq(*int_value.get_double(), 42.0);
+
+      document negative_doc = parse_doc("-42");
+      check_eq(negative_doc.root().as_int64(), std::int64_t{-42});
+
+      document double_doc = parse_doc("3.5");
+      value double_value = double_doc.root();
+      check(double_value.is_double(), "3.5 is double");
+      check(double_value.is_number(), "3.5 is number");
+      check(!double_value.is_int64(), "3.5 not int64");
+      check_eq(static_cast<int>(double_value.type()),
+               static_cast<int>(kind::floating));
+      check_eq(double_value.as_double(), 3.5);
+      check_eq(double_value.as_int64(), std::int64_t{0});
+
+      document exponent_doc = parse_doc("1e2");
+      check(exponent_doc.root().is_double(), "1e2 is floating kind");
+      check(exponent_doc.root().is_number(), "1e2 is number");
+      check_eq(exponent_doc.root().as_double(), 100.0);
+      check_eq(exponent_doc.root().as_int64(), std::int64_t{0});
+
+      document huge_int_doc = parse_doc("999999999999999999999999");
+      check(huge_int_doc.root().is_number(), "huge integer is number");
+      check(huge_int_doc.root().is_double(), "huge integer classifies double");
+      check_eq(huge_int_doc.root().as_int64(), std::int64_t{0});
+      check(huge_int_doc.root().as_double() > 9.9e22, "huge double value");
+
+      document string_doc = parse_doc("\"hello\"");
+      value string_value = string_doc.root();
+      check(string_value.is_string(), "string type");
+      check_eq(static_cast<int>(string_value.type()),
+               static_cast<int>(kind::string));
+      check_eq(string_value.as_string(), std::string_view{"hello"});
+      check_eq(string_value.raw(), std::string_view{"\"hello\""});
+      check_eq(string_value.raw_string(), std::string_view{"hello"});
+      check_eq(*string_value.get_string(), std::string_view{"hello"});
+      check_eq(string_doc.to<std::string>(), std::string{"hello"});
+
+      document array_doc = parse_doc("[1,2]");
+      check(array_doc.root().is_array(), "array type");
+      check_eq(static_cast<int>(array_doc.root().type()),
+               static_cast<int>(kind::array));
+      check_eq(array_doc.root().size(), std::size_t{2});
+
+      document object_doc = parse_doc("{\"a\":1}");
+      check(object_doc.root().is_object(), "object type");
+      check_eq(static_cast<int>(object_doc.root().type()),
+               static_cast<int>(kind::object));
+      check_eq(object_doc.root().size(), std::size_t{1});
+    }};
+
+// @test ondemand.zero_copy_strings
+[[maybe_unused]] static const registrar test_ondemand_zero_copy_strings{
+    "ondemand.zero_copy_strings", [] {
+      const std::string input =
+          "{\"a\":\"hello world\",\"b\":[\"nested\"],\"c\":{\"d\":\"deep\"}}";
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+      const value a = root["a"];
+      check(a.is_string(), "a is string");
+      const std::string_view a_text = a.as_string();
+      check_eq(a_text, std::string_view{"hello world"});
+      check(a_text.data() == input.data() + input.find("hello world"),
+            "unescaped string points into input");
+      const std::string_view a_typed = *a.get<std::string_view>();
+      check(a_typed.data() == a_text.data(), "typed string_view zero-copy");
+      check_eq(a_typed.size(), std::size_t{11});
+      check(root.key_at(0).data() == input.data() + input.find("\"a\"") + 1,
+            "unescaped key points into input");
+      check(root.key_at(0) == std::string_view{"a"}, "key_at zero-copy");
+
+      const value b0 = root["b"][0];
+      check(b0.as_string().data() == input.data() + input.find("nested"),
+            "nested array string zero-copy");
+      check_eq(b0.as_string(), std::string_view{"nested"});
+
+      const value deep = root["c"]["d"];
+      check(deep.as_string().data() == input.data() + input.find("deep"),
+            "deep object string zero-copy");
+      check_eq(deep.as_string(), std::string_view{"deep"});
+
+      const std::string root_input = "\"standalone\"";
+      const document root_doc = parse_doc(root_input);
+      const std::string_view standalone = root_doc.root().as_string();
+      check(standalone.data() == root_input.data() + 1,
+            "root string starts after opening quote");
+      check_eq(standalone, std::string_view{"standalone"});
+      check_eq(root_doc.root().raw(), std::string_view{"\"standalone\""});
+      check_eq(root_doc.root().raw_string(), std::string_view{"standalone"});
+    }};
+
+// @test ondemand.escaped_strings
+[[maybe_unused]] static const registrar test_ondemand_escaped_strings{
+    "ondemand.escaped_strings", [] {
+      const std::string input = R"json({
+        "a": "line\n\"quote\"\\slash\/\b\f\r\t",
+        "b": "\u0041\u00e9\u20ac",
+        "emoji": "\uD83D\uDE00",
+        "nul": "a\u0000b",
+        "k\u0065y": "escaped-key",
+        "num": 7
+      })json";
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+      const value a = root["a"];
+      check(a.is_string(), "escaped string is string");
+      check_eq(a.as_string(),
+               std::string_view{"line\n\"quote\"\\slash/\b\f\r\t"});
+      check_eq(*a.get_string(),
+               std::string_view{"line\n\"quote\"\\slash/\b\f\r\t"});
+      check_eq(a.raw(),
+               std::string_view{R"json("line\n\"quote\"\\slash\/\b\f\r\t")json"});
+      check_eq(a.raw_string(),
+               std::string_view{R"json(line\n\"quote\"\\slash\/\b\f\r\t)json"});
+      check_eq(*a.get<std::string>(),
+               std::string{"line\n\"quote\"\\slash/\b\f\r\t"});
+
+      const value b = root["b"];
+      check_eq(b.as_string(),
+               std::string{"A"} + bytes({0xC3, 0xA9}) +
+                   bytes({0xE2, 0x82, 0xAC}));
+      check_eq(root["emoji"].as_string(), bytes({0xF0, 0x9F, 0x98, 0x80}));
+
+      const std::string_view nul = root["nul"].as_string();
+      check_eq(nul.size(), std::size_t{3});
+      check_eq(nul[0], 'a');
+      check_eq(nul[1], '\0');
+      check_eq(nul[2], 'b');
+
+      const value escaped_key = root["key"];
+      check(escaped_key.valid(), "escaped key lookup works");
+      check_eq(escaped_key.as_string(), std::string_view{"escaped-key"});
+      check(root.contains("key"), "contains escaped key");
+      check_eq(root.key_at(0), std::string_view{"a"});
+      check_eq(root.key_at(4), std::string_view{"key"});
+
+      const value decoded_first = root["a"];
+      const std::string_view first_view = decoded_first.as_string();
+      const std::string_view second_view = root["b"].as_string();
+      check_eq(first_view,
+               std::string_view{"line\n\"quote\"\\slash/\b\f\r\t"});
+      check_eq(second_view,
+               std::string{"A"} + bytes({0xC3, 0xA9}) +
+                   bytes({0xE2, 0x82, 0xAC}));
+
+      const auto error = root["num"].get_string();
+      check(!error.has_value(), "get_string rejects number");
+      check_eq(error.error().offset, input.find("7"));
+      check_eq(error.error().message, std::string{"expected string"});
+    }};
+
+// @test ondemand.arrays_iteration
+[[maybe_unused]] static const registrar test_ondemand_arrays_iteration{
+    "ondemand.arrays_iteration", [] {
+      const document doc =
+          parse_doc("[1,\"two\",[3,4],{\"five\":5},null,true,[],{}]");
+      const value root = doc.root();
+      check(root.is_array(), "root array");
+      check_eq(root.size(), std::size_t{8});
+      check(!root.empty(), "non-empty array");
+      check_eq(root[0].as_int64(), std::int64_t{1});
+      check_eq(root[1].as_string(), std::string_view{"two"});
+      check(root[2].is_array(), "nested array");
+      check_eq(root[2].size(), std::size_t{2});
+      check_eq(root[2][1].as_int64(), std::int64_t{4});
+      check_eq(root[3]["five"].as_int64(), std::int64_t{5});
+      check(root[4].is_null(), "array null");
+      check(root[5].as_bool(), "array true");
+      check(root[6].empty(), "array empty nested");
+      check(root[7].empty(), "object empty nested");
+      check(!root[8].valid(), "out of range invalid");
+      check(!root[0][0].valid(), "scalar subscript invalid");
+
+      const auto elements = root.elements();
+      check_eq(elements.size(), std::size_t{8});
+      check(!elements.empty(), "elements not empty");
+      std::size_t index = 0;
+      for (value element : elements) {
+        if (index == 0) {
+          check_eq(element.as_int64(), std::int64_t{1});
+        } else if (index == 1) {
+          check_eq(element.as_string(), std::string_view{"two"});
+        } else if (index == 2) {
+          check_eq(element.size(), std::size_t{2});
+        } else if (index == 3) {
+          check_eq(element["five"].as_int64(), std::int64_t{5});
+        } else if (index == 4) {
+          check(element.is_null(), "iter null");
+        } else if (index == 5) {
+          check(element.as_bool(), "iter true");
+        } else if (index == 6 || index == 7) {
+          check(element.empty(), "iter empty container");
+        }
+        ++index;
+      }
+      check_eq(index, std::size_t{8});
+
+      const document nested_doc = parse_doc("[[1,2],[3,[4,5]],[]]");
+      const value nested = nested_doc.root();
+      check_eq(nested[0][0].as_int64(), std::int64_t{1});
+      check_eq(nested[0][1].as_int64(), std::int64_t{2});
+      check_eq(nested[1][0].as_int64(), std::int64_t{3});
+      check_eq(nested[1][1][1].as_int64(), std::int64_t{5});
+      check(nested[2].empty(), "empty nested array");
+      std::vector<std::int64_t> collected;
+      for (value pair : nested[0].elements()) {
+        collected.push_back(pair.as_int64());
+      }
+      check_eq(collected.size(), std::size_t{2});
+      check_eq(collected[0], std::int64_t{1});
+      check_eq(collected[1], std::int64_t{2});
+
+      const value earlier = nested[1];
+      const value later = nested[0];
+      check_eq(later[0].as_int64(), std::int64_t{1});
+      check_eq(earlier[1][0].as_int64(), std::int64_t{4});
+
+      const document empty_doc = parse_doc("[]");
+      check(empty_doc.root().empty(), "empty array");
+      check_eq(empty_doc.root().size(), std::size_t{0});
+      std::size_t count = 0;
+      for (value ignored : empty_doc.root().elements()) {
+        (void)ignored;
+        ++count;
+      }
+      check_eq(count, std::size_t{0});
+    }};
+
+// @test ondemand.objects_iteration
+[[maybe_unused]] static const registrar test_ondemand_objects_iteration{
+    "ondemand.objects_iteration", [] {
+      const document doc = parse_doc(
+          "{\"a\":1,\"b\":{\"c\":2},\"d\":[3,4],\"e\":null,\"f\":false}");
+      const value root = doc.root();
+      check(root.is_object(), "root object");
+      check_eq(root.size(), std::size_t{5});
+      check(root.contains("a"), "contains a");
+      check(root.contains("b"), "contains b");
+      check(root.contains("e"), "contains null member");
+      check(!root.contains("missing"), "missing key");
+      check(root.find("a").has_value(), "find present");
+      check(!root.find("missing").has_value(), "find absent");
+
+      const value found_e = root.find("e").value();
+      check(found_e.valid(), "present null value valid");
+      check(found_e.is_null(), "present null is null");
+      check(!root["missing"].valid(), "missing value invalid");
+      check(!root["missing"].is_null(), "missing value is not valid null");
+
+      check_eq(root.key_at(0), std::string_view{"a"});
+      check_eq(root.key_at(1), std::string_view{"b"});
+      check_eq(root.key_at(2), std::string_view{"d"});
+      check_eq(root.key_at(3), std::string_view{"e"});
+      check_eq(root.key_at(4), std::string_view{"f"});
+      check_eq(root.key_at(5), std::string_view{});
+
+      const auto members = root.members();
+      check_eq(members.size(), std::size_t{5});
+      check(!members.empty(), "members not empty");
+      std::vector<std::string> keys;
+      std::vector<std::string> kinds;
+      for (auto [key, item] : root.items()) {
+        keys.emplace_back(key);
+        if (item.is_number()) {
+          kinds.emplace_back("number:" + std::to_string(item.as_int64()));
+        } else if (item.is_object()) {
+          kinds.emplace_back("object:" +
+                             std::to_string(item["c"].as_int64()));
+        } else if (item.is_array()) {
+          kinds.emplace_back("array:" +
+                             std::to_string(item[1].as_int64()));
+        } else if (item.is_null()) {
+          kinds.emplace_back("null");
+        } else if (item.is_bool()) {
+          kinds.emplace_back(item.as_bool() ? "true" : "false");
+        } else {
+          kinds.emplace_back("other");
+        }
+      }
+      check_eq(keys.size(), std::size_t{5});
+      check_eq(keys[0], std::string{"a"});
+      check_eq(keys[1], std::string{"b"});
+      check_eq(keys[2], std::string{"d"});
+      check_eq(keys[3], std::string{"e"});
+      check_eq(keys[4], std::string{"f"});
+      check_eq(kinds[0], std::string{"number:1"});
+      check_eq(kinds[1], std::string{"object:2"});
+      check_eq(kinds[2], std::string{"array:4"});
+      check_eq(kinds[3], std::string{"null"});
+      check_eq(kinds[4], std::string{"false"});
+
+      for (const auto& member : root.members()) {
+        check(!member.key.empty(), "member key not empty");
+        check(member.value.valid(), "member value valid");
+      }
+      for (auto [key, item] : root["b"].items()) {
+        check_eq(key, std::string_view{"c"});
+        check_eq(item.as_int64(), std::int64_t{2});
+      }
+
+      const document escaped_doc = parse_doc("{\"a\\u0062\":true}");
+      check(escaped_doc.root().contains("ab"), "escaped key contains");
+      check(escaped_doc.root()["ab"].as_bool(), "escaped key access");
+      check_eq(escaped_doc.root().key_at(0), std::string_view{"ab"});
+      for (auto [key, item] : escaped_doc.root().items()) {
+        check_eq(key, std::string_view{"ab"});
+        check(item.as_bool(), "escaped key member value");
+      }
+
+      const document empty_doc = parse_doc("{}");
+      check(empty_doc.root().empty(), "empty object");
+      check_eq(empty_doc.root().size(), std::size_t{0});
+      std::size_t count = 0;
+      for (auto [key, item] : empty_doc.root().members()) {
+        (void)key;
+        (void)item;
+        ++count;
+      }
+      check_eq(count, std::size_t{0});
+      check(!empty_doc.root().contains("x"), "empty contains false");
+      check(!empty_doc.root()["x"].valid(), "empty lookup invalid");
+    }};
+
+// @test ondemand.json_pointer
+[[maybe_unused]] static const registrar test_ondemand_json_pointer{
+    "ondemand.json_pointer", [] {
+      const document doc = parse_doc(
+          "{\"a\":[10,{\"b\":true}],\"m~n\":{\"slash/key\":[1,2]},"
+          "\"\":{\"x\":null},\"arr\":[[5]],\"01\":\"key\"}");
+      const value root = doc.root();
+
+      check(root.at("").valid(), "empty pointer is root");
+      check_eq(root.at("/a/0").as_int64(), std::int64_t{10});
+      check(root.at("/a/1/b").as_bool(), "pointer bool");
+      check_eq(root.at("/m~0n/slash~1key/1").as_int64(), std::int64_t{2});
+      check(root.at("//x").valid(), "empty key pointer");
+      check(root.at("//x").is_null(), "empty key pointer null");
+      check_eq(root.at("/arr/0/0").as_int64(), std::int64_t{5});
+      check_eq(root.at("/01").as_string(), std::string_view{"key"});
+      check_eq(root.at("/a/0").offset(), std::size_t{6});
+
+      check(!root.at("a/0").valid(), "pointer needs leading slash");
+      check(!root.at("/a/01").valid(), "array index leading zero invalid");
+      check(!root.at("/a/5").valid(), "array index out of range");
+      check(!root.at("/missing").valid(), "missing pointer key");
+      check(!root.at("/m~2n").valid(), "bad tilde escape");
+      check(!root.at("/m~").valid(), "trailing tilde");
+      check(!root.at("/a/-").valid(), "non-numeric array index");
+      check(!root.at("/a/0/x").valid(), "descend into scalar");
+      check(!root.at("/a/999999999999999999999999999999").valid(),
+            "overflowing index invalid");
+    }};
+
+// @test ondemand.owning_and_moves
+[[maybe_unused]] static const registrar test_ondemand_owning_and_moves{
+    "ondemand.owning_and_moves", [] {
+      std::string source =
+          "{\"id\":123,\"name\":\"a-long-owning-document-with-enough-bytes-"
+          "to-avoid-short-string-optimization\",\"escaped\":\"line\\nnext\","
+          "\"nested\":[1,2,3]}";
+      auto owned_result =
+          reflect::json::ondemand::parse_owning(std::string{source});
+      check(owned_result.has_value(), "parse_owning succeeds");
+      owning_document owned = std::move(*owned_result);
+      check_eq(owned.input().size(), source.size());
+      check_eq(owned.size(), source.size());
+      check(!owned.empty(), "owning doc not empty");
+      check_eq(owned.type() == kind::object, true);
+      check(owned.raw() == source, "owning raw root");
+      check_eq(owned["id"].as_int64(), std::int64_t{123});
+      const value owned_name = owned["name"];
+      check_eq(owned_name.as_string(),
+               std::string_view{"a-long-owning-document-with-enough-bytes-"
+                                "to-avoid-short-string-optimization"});
+      check(owned_name.as_string().data() >= owned.input().data() &&
+                owned_name.as_string().data() <
+                    owned.input().data() + owned.input().size(),
+            "owning string points into owned storage");
+      check_eq(owned["escaped"].as_string(), std::string_view{"line\nnext"});
+      check_eq(owned["nested"][1].as_int64(), std::int64_t{2});
+      check_eq(owned.to<od_address_t>().has_value(), false);
+
+      owning_document moved = std::move(owned);
+      check_eq(moved["id"].as_int64(), std::int64_t{123});
+      const value moved_name = moved["name"];
+      check(moved_name.as_string().data() >= moved.input().data(),
+            "moved owning string points into new storage");
+      check_eq(moved_name.as_string(),
+               std::string_view{"a-long-owning-document-with-enough-bytes-"
+                                "to-avoid-short-string-optimization"});
+      check_eq(moved["escaped"].as_string(), std::string_view{"line\nnext"});
+      check_eq(moved["nested"][2].as_int64(), std::int64_t{3});
+
+      owning_document assigned;
+      assigned = std::move(moved);
+      check_eq(assigned["nested"][0].as_int64(), std::int64_t{1});
+      check_eq(assigned.root().size(), std::size_t{4});
+      check_eq(assigned.as_document().root()["id"].as_int64(),
+               std::int64_t{123});
+
+      const auto bad_owned =
+          reflect::json::ondemand::parse_owning(std::string{"[1,"});
+      check(!bad_owned.has_value(), "parse_owning rejects malformed");
+      check_eq(bad_owned.error().offset, std::size_t{3});
+      check_eq(bad_owned.error().message,
+               std::string{"unexpected end of input in array"});
+
+      const std::string external = "{\"a\":[1,2],\"b\":\"x\"}";
+      document doc = parse_doc(external);
+      check_eq(doc.root()["b"].as_string(), std::string_view{"x"});
+      document moved_doc = std::move(doc);
+      check(moved_doc.valid(), "moved document valid");
+      check_eq(moved_doc.root()["a"][0].as_int64(), std::int64_t{1});
+      check_eq(moved_doc.root()["b"].as_string(), std::string_view{"x"});
+      document assigned_doc;
+      assigned_doc = std::move(moved_doc);
+      check_eq(assigned_doc.root()["a"][1].as_int64(), std::int64_t{2});
+      check_eq(assigned_doc.root()["b"].as_string(), std::string_view{"x"});
+    }};
+
+// @test ondemand.malformed_parse_errors
+[[maybe_unused]] static const registrar test_ondemand_malformed_parse_errors{
+    "ondemand.malformed_parse_errors", [] {
+      expect_parse_error("", 0, "unexpected end of input");
+      expect_parse_error("[1,]", 3, "trailing comma in array");
+      expect_parse_error("{\"a\":1} x", 8, "trailing data after JSON value");
+      expect_parse_error("bad", 0, "invalid literal");
+      expect_parse_error("\"\\x\"", 1, "invalid escape sequence");
+      expect_parse_error("[1 2]", 3, "expected ',' or ']' in array");
+      expect_parse_error("{\"a\" 1}", 5, "expected ':' after object key");
+      expect_parse_error("01", 1, "invalid number: leading zero");
+      expect_typed_error<int>("[1,]", 3, "trailing comma in array");
+      expect_typed_error<int>("\"hi\"", 0, "expected integer");
+      expect_parse_error(bytes({'"', 0xC0, 0xAF, '"'}), 1,
+                         "invalid UTF-8 sequence");
+      const auto embedded = reflect::json::ondemand::parse("\"a\nb\"");
+      check(!embedded.has_value(), "raw newline rejected");
+      check_eq(embedded.error().offset, std::size_t{2});
+      check_eq(embedded.error().message,
+               std::string{"invalid control character in string"});
+    }};
+
+// @test ondemand.typed_scalars
+[[maybe_unused]] static const registrar test_ondemand_typed_scalars{
+    "ondemand.typed_scalars", [] {
+      check_eq(parse_typed<bool>("true"), true);
+      check_eq(parse_typed<bool>("false"), false);
+      expect_typed_error<bool>("1", 0, "expected boolean");
+      expect_typed_error<bool>("null", 0, "expected boolean");
+      expect_typed_error<bool>("\"true\"", 0, "expected boolean");
+
+      check_eq(parse_typed<int>("42"), 42);
+      check_eq(parse_typed<int>("-42"), -42);
+      check_eq(parse_typed<std::int64_t>("9223372036854775807"),
+               std::numeric_limits<std::int64_t>::max());
+      check_eq(parse_typed<std::int64_t>("-9223372036854775808"),
+               std::numeric_limits<std::int64_t>::min());
+      check_eq(parse_typed<std::int8_t>("127"),
+               std::numeric_limits<std::int8_t>::max());
+      check_eq(parse_typed<std::int8_t>("-128"),
+               std::numeric_limits<std::int8_t>::min());
+      check_eq(parse_typed<std::uint8_t>("255"), std::uint8_t{255});
+      check_eq(parse_typed<unsigned int>("4294967295"), 4294967295U);
+      expect_typed_error<std::int8_t>("128", 0, "integer out of range");
+      expect_typed_error<std::int8_t>("-129", 0, "integer out of range");
+      expect_typed_error<std::uint8_t>("-1", 0, "integer out of range");
+      expect_typed_error<std::uint8_t>("256", 0, "integer out of range");
+      expect_typed_error<int>("1.0", 0, "expected integer");
+      expect_typed_error<int>("1e2", 0, "expected integer");
+      expect_typed_error<int>("999999999999999999999999", 0,
+                              "integer out of range");
+      expect_typed_error<int>("true", 0, "expected integer");
+      expect_typed_error<int>("\"7\"", 0, "expected integer");
+
+      check_eq(parse_typed<double>("3.5"), 3.5);
+      check_eq(parse_typed<double>("-1.25e2"), -125.0);
+      check_eq(parse_typed<double>("42"), 42.0);
+      check_eq(parse_typed<float>("2.5"), 2.5F);
+      expect_typed_error<double>("1e400", 0, "number out of range");
+      expect_typed_error<float>("1e40", 0, "number out of range");
+      expect_typed_error<double>("true", 0, "expected number");
+      expect_typed_error<double>("\"1.5\"", 0, "expected number");
+
+      check_eq(parse_typed<std::string>("\"hi\""), std::string{"hi"});
+      check_eq(parse_typed<std::string>("\"a\\nb\""), std::string{"a\nb"});
+      expect_typed_error<std::string>("42", 0, "expected string");
+      expect_typed_error<std::string>("null", 0, "expected string");
+
+      const std::string input = "\"view\"";
+      const std::string_view view = parse_typed<std::string_view>(input);
+      check_eq(view, std::string_view{"view"});
+      check(view.data() == input.data() + 1, "typed string_view zero-copy");
+      expect_typed_error<std::string_view>("[]", 0, "expected string");
+
+      const auto null_optional = parse_typed<std::optional<int>>("null");
+      check(!null_optional.has_value(), "optional null becomes nullopt");
+      check_eq(parse_typed<std::optional<int>>("5"), 5);
+      check_eq(*parse_typed<std::optional<std::string>>("\"x\""),
+               std::string{"x"});
+      expect_typed_error<std::optional<int>>("\"x\"", 0,
+                                             "expected integer");
+
+      const std::vector<int> numbers =
+          parse_typed<std::vector<int>>("[1,-2,3]");
+      check_eq(numbers.size(), std::size_t{3});
+      check_eq(numbers[0], 1);
+      check_eq(numbers[1], -2);
+      check_eq(numbers[2], 3);
+      check(parse_typed<std::vector<int>>("[]").empty(),
+            "empty vector parsed");
+      const std::vector<std::string> words =
+          parse_typed<std::vector<std::string>>("[\"a\",\"b\\nc\"]");
+      check_eq(words.size(), std::size_t{2});
+      check_eq(words[0], std::string{"a"});
+      check_eq(words[1], std::string{"b\nc"});
+      const std::vector<std::vector<int>> matrix =
+          parse_typed<std::vector<std::vector<int>>>("[[1,2],[],[3]]");
+      check_eq(matrix.size(), std::size_t{3});
+      check_eq(matrix[0][1], 2);
+      check(matrix[1].empty(), "nested empty vector");
+      check_eq(matrix[2][0], 3);
+      expect_typed_error<std::vector<int>>("{}", 0, "expected array");
+      expect_typed_error<std::vector<int>>("[1,true]", 3,
+                                           "expected integer");
+      expect_typed_error<std::vector<std::string>>("[\"a\",2]", 5,
+                                                   "expected string");
+    }};
+
+// @test ondemand.typed_structs
+[[maybe_unused]] static const registrar test_ondemand_typed_structs{
+    "ondemand.typed_structs", [] {
+      const std::string person_text = R"json({
+        "name": "Ada",
+        "age": 36,
+        "score": 98.5,
+        "active": true,
+        "scores": [100, 95, 97],
+        "nickname": null,
+        "address": {"city": "London", "zip": 12345}
+      })json";
+      const od_person_t person = parse_typed<od_person_t>(person_text);
+      check_eq(person.name, std::string{"Ada"});
+      check_eq(person.age, 36);
+      check_eq(person.score, 98.5);
+      check_eq(person.active, true);
+      check_eq(person.scores.size(), std::size_t{3});
+      check_eq(person.scores[1], 95);
+      check(!person.nickname.has_value(), "null nickname -> nullopt");
+      check_eq(person.address.city, std::string{"London"});
+      check_eq(person.address.zip, 12345);
+
+      const auto without_nickname = parse_typed<od_person_t>(
+          "{\"name\":\"B\",\"age\":1,\"score\":2,\"active\":false,"
+          "\"scores\":[],\"address\":{\"city\":\"X\",\"zip\":0}}");
+      check(!without_nickname.nickname.has_value(),
+            "missing optional field allowed");
+
+      const auto with_nickname = parse_typed<od_person_t>(
+          "{\"name\":\"B\\nC\",\"age\":2,\"score\":3.5,\"active\":true,"
+          "\"scores\":[1],\"nickname\":\"Bee\","
+          "\"address\":{\"city\":\"Y\",\"zip\":9}}");
+      check_eq(with_nickname.name, std::string{"B\nC"});
+      check(with_nickname.nickname.has_value(), "nickname parsed");
+      check_eq(*with_nickname.nickname, std::string{"Bee"});
+
+      const od_empty_t empty = parse_typed<od_empty_t>("{}");
+      (void)empty;
+
+      const od_unsigned_t unsigned_values =
+          parse_typed<od_unsigned_t>("{\"count\":42,\"limit\":4000000000}");
+      check_eq(unsigned_values.count, 42U);
+      check_eq(unsigned_values.limit, 4000000000U);
+
+      const auto missing_address = parse_typed<od_nested_optional_t>("{}");
+      check(!missing_address.address.has_value(),
+            "missing nested optional allowed");
+      const auto present_address = parse_typed<od_nested_optional_t>(
+          "{\"address\":{\"city\":\"Z\",\"zip\":7}}");
+      check(present_address.address.has_value(), "present nested optional");
+      check_eq(present_address.address->city, std::string{"Z"});
+      check_eq(present_address.address->zip, 7);
+
+      const std::vector<od_address_t> addresses = parse_typed<
+          std::vector<od_address_t>>(
+          "[{\"city\":\"A\",\"zip\":1},{\"city\":\"B\",\"zip\":2}]");
+      check_eq(addresses.size(), std::size_t{2});
+      check_eq(addresses[0].city, std::string{"A"});
+      check_eq(addresses[1].zip, 2);
+
+      const document doc = parse_doc(person_text);
+      const auto from_root = doc.root().to<od_person_t>();
+      check(from_root.has_value(), "value.to<T> works");
+      check_eq(from_root->name, std::string{"Ada"});
+      const auto from_doc = doc.get<od_person_t>();
+      check(from_doc.has_value(), "document.get<T> works");
+      check_eq(from_doc->address.zip, 12345);
+      const value address_value = doc["address"];
+      const auto address_from_value = address_value.get<od_address_t>();
+      check(address_from_value.has_value(), "nested value get<T>");
+      check_eq(address_from_value->city, std::string{"London"});
+    }};
+
+// @test ondemand.typed_struct_errors
+[[maybe_unused]] static const registrar test_ondemand_typed_struct_errors{
+    "ondemand.typed_struct_errors", [] {
+      expect_typed_error<od_person_t>(
+          "{\"age\":1,\"score\":2,\"active\":true,\"scores\":[],"
+          "\"address\":{\"city\":\"X\",\"zip\":0}}",
+          0, "missing field 'name'");
+      expect_typed_error<od_person_t>(
+          "{\"name\":\"n\",\"score\":2,\"active\":true,\"scores\":[],"
+          "\"address\":{\"city\":\"X\",\"zip\":0}}",
+          0, "missing field 'age'");
+      const std::string missing_zip =
+          "{\"name\":\"n\",\"age\":1,\"score\":2,\"active\":true,"
+          "\"scores\":[],\"address\":{\"city\":\"X\"}}";
+      expect_typed_error<od_person_t>(
+          missing_zip, missing_zip.find("{\"city\":\"X\"}"),
+          "field 'address': missing field 'zip'");
+
+      const std::string wrong_name =
+          "{\"name\":42,\"age\":1,\"score\":2,\"active\":true,"
+          "\"scores\":[],\"address\":{\"city\":\"X\",\"zip\":0}}";
+      expect_typed_error<od_person_t>(wrong_name,
+                                      wrong_name.find("42"),
+                                      "field 'name': expected string");
+      const std::string wrong_age =
+          "{\"name\":\"n\",\"age\":\"old\",\"score\":2,\"active\":true,"
+          "\"scores\":[],\"address\":{\"city\":\"X\",\"zip\":0}}";
+      expect_typed_error<od_person_t>(wrong_age, wrong_age.find("\"old\""),
+                                      "field 'age': expected integer");
+      const std::string fractional_age =
+          "{\"name\":\"n\",\"age\":1.5,\"score\":2,\"active\":true,"
+          "\"scores\":[],\"address\":{\"city\":\"X\",\"zip\":0}}";
+      expect_typed_error<od_person_t>(fractional_age,
+                                      fractional_age.find("1.5"),
+                                      "field 'age': expected integer");
+      const std::string wrong_score =
+          "{\"name\":\"n\",\"age\":1,\"score\":\"high\",\"active\":true,"
+          "\"scores\":[],\"address\":{\"city\":\"X\",\"zip\":0}}";
+      expect_typed_error<od_person_t>(wrong_score,
+                                      wrong_score.find("\"high\""),
+                                      "field 'score': expected number");
+      const std::string huge_score =
+          "{\"name\":\"n\",\"age\":1,\"score\":1e400,\"active\":true,"
+          "\"scores\":[],\"address\":{\"city\":\"X\",\"zip\":0}}";
+      expect_typed_error<od_person_t>(huge_score, huge_score.find("1e400"),
+                                      "field 'score': number out of range");
+      const std::string wrong_active =
+          "{\"name\":\"n\",\"age\":1,\"score\":2,\"active\":\"yes\","
+          "\"scores\":[],\"address\":{\"city\":\"X\",\"zip\":0}}";
+      expect_typed_error<od_person_t>(wrong_active,
+                                      wrong_active.find("\"yes\""),
+                                      "field 'active': expected boolean");
+      const std::string bad_scores =
+          "{\"name\":\"n\",\"age\":1,\"score\":2,\"active\":true,"
+          "\"scores\":[1,false],\"address\":{\"city\":\"X\",\"zip\":0}}";
+      expect_typed_error<od_person_t>(bad_scores,
+                                      bad_scores.find("false"),
+                                      "field 'scores': expected integer");
+      const std::string bad_nickname =
+          "{\"name\":\"n\",\"age\":1,\"score\":2,\"active\":true,"
+          "\"scores\":[],\"nickname\":5,"
+          "\"address\":{\"city\":\"X\",\"zip\":0}}";
+      expect_typed_error<od_person_t>(bad_nickname,
+                                      bad_nickname.find("5"),
+                                      "field 'nickname': expected string");
+      const std::string wrong_address =
+          "{\"name\":\"n\",\"age\":1,\"score\":2,\"active\":true,"
+          "\"scores\":[],\"address\":[]}";
+      expect_typed_error<od_person_t>(wrong_address,
+                                      wrong_address.rfind("[]"),
+                                      "field 'address': expected object");
+
+      expect_typed_error<od_empty_t>("[]", 0, "expected object");
+      const std::string zip_fraction =
+          "{\"city\":\"X\",\"zip\":1.5}";
+      expect_typed_error<od_address_t>(
+          zip_fraction, zip_fraction.find("1.5"),
+          "field 'zip': expected integer");
+      const std::string zip_huge =
+          "{\"city\":\"X\",\"zip\":99999999999999999999}";
+      expect_typed_error<od_address_t>(
+          zip_huge, zip_huge.find("999"),
+          "field 'zip': integer out of range");
+      const std::string second_address_missing_zip =
+          "[{\"city\":\"A\",\"zip\":1},{\"city\":\"B\"}]";
+      expect_typed_error<std::vector<od_address_t>>(
+          second_address_missing_zip,
+          second_address_missing_zip.find("{\"city\":\"B\"}"),
+          "missing field 'zip'");
+    }};
+
+// @test ondemand.raw_and_offsets
+[[maybe_unused]] static const registrar test_ondemand_raw_and_offsets{
+    "ondemand.raw_and_offsets", [] {
+      const std::string input =
+          "{\"n\":12.5,\"s\":\"a\\nb\",\"a\":[1,true],\"o\":{}}";
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+      check_eq(root.raw(), std::string_view{input});
+      check_eq(root["n"].raw(), std::string_view{"12.5"});
+      check_eq(root["s"].raw(), std::string_view{"\"a\\nb\""});
+      check_eq(root["s"].raw_string(), std::string_view{"a\\nb"});
+      check_eq(root["a"].raw(), std::string_view{"[1,true]"});
+      check_eq(root["o"].raw(), std::string_view{"{}"});
+      check_eq(root["a"][1].raw(), std::string_view{"true"});
+      check_eq(root["n"].offset(), input.find("12.5"));
+      check_eq(root["a"][0].offset(), input.find("[1,true]") + 1);
+      check_eq(root["s"].offset(), input.find("\"a\\nb\""));
+
+      const document numbers = parse_doc("[1.5,99999999999999999999,\"x\"]");
+      const value array = numbers.root();
+      check_eq(*array[0].get_double(), 1.5);
+      const auto fraction_int = array[0].get_int64();
+      check(!fraction_int.has_value(), "fraction rejected as integer");
+      check_eq(fraction_int.error().offset, std::size_t{1});
+      check_eq(fraction_int.error().message, std::string{"expected integer"});
+      const auto overflow_int = array[1].get_int64();
+      check(!overflow_int.has_value(), "overflow rejected as integer");
+      check_eq(overflow_int.error().offset, std::size_t{5});
+      check_eq(overflow_int.error().message,
+               std::string{"integer out of range"});
+      const auto string_int = array[2].get_int64();
+      check(!string_int.has_value(), "string rejected as integer");
+      check_eq(string_int.error().offset, std::size_t{26});
+      check_eq(string_int.error().message, std::string{"expected integer"});
+      const auto string_double = array[2].get_double();
+      check(!string_double.has_value(), "string rejected as double");
+      check_eq(string_double.error().offset, std::size_t{26});
+      check_eq(string_double.error().message, std::string{"expected number"});
+
+      value invalid;
+      check(!invalid.valid(), "default value invalid");
+      check(invalid.failed(), "default value failed");
+      check_eq(invalid.offset(), std::size_t{0});
+      check_eq(static_cast<int>(invalid.type()),
+               static_cast<int>(kind::null_value));
+      check_eq(invalid.size(), std::size_t{0});
+      check(invalid.empty(), "invalid empty");
+      check_eq(invalid.raw(), std::string_view{});
+      check_eq(invalid.as_string(), std::string_view{});
+      check(!invalid["x"].valid(), "invalid subscript stays invalid");
+      check(!invalid[0].valid(), "invalid index stays invalid");
+      check(!invalid.at("/a").valid(), "invalid pointer stays invalid");
+      check(invalid.elements().begin() == invalid.elements().end(),
+            "invalid elements empty");
+    }};
+
+// @test ondemand.block_boundary_payload
+[[maybe_unused]] static const registrar test_ondemand_block_boundary_payload{
+    "ondemand.block_boundary_payload", [] {
+      std::string input = "{\"pad\":\"";
+      input.append(70, 'p');
+      input += "\",\"esc\":\"";
+      input.append(61, 'a');
+      input += "\\\\\\\"";
+      input += "\",\"num\":12345678901234567890}";
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+      check_eq(root["pad"].as_string().size(), std::size_t{70});
+      check(root["pad"].as_string().data() == input.data() + 8,
+            "padded string zero-copy");
+      check_eq(root["esc"].as_string(), std::string(61, 'a') + "\\\"");
+      check_eq(root["num"].as_string(), std::string_view{});
+      check(root["num"].is_number(), "cross-block number is number");
+      check(root["num"].as_double() > 1e19, "cross-block number value");
+
+      std::string many = "[";
+      for (int i = 0; i < 40; ++i) {
+        if (i != 0) {
+          many += ',';
+        }
+        many += "{\"id\":";
+        many += std::to_string(i);
+        many += ",\"name\":\"item-";
+        many += std::to_string(i);
+        many += "-with-some-length\",\"flag\":";
+        many += (i % 2 == 0) ? "true" : "false";
+        many += ",\"vals\":[";
+        many += std::to_string(i);
+        many += ',';
+        many += std::to_string(i + 1);
+        many += ',';
+        many += std::to_string(i + 2);
+        many += "]}";
+      }
+      many += "]";
+      check(many.size() > 2048, "large on-demand payload");
+      const document many_doc = parse_doc(many);
+      const value many_root = many_doc.root();
+      check_eq(many_root.size(), std::size_t{40});
+      std::size_t count = 0;
+      for (value element : many_root.elements()) {
+        const int expected_id = static_cast<int>(count);
+        check_eq(element["id"].as_int64(),
+                 static_cast<std::int64_t>(expected_id));
+        const std::string name = "item-" + std::to_string(expected_id) +
+                                 "-with-some-length";
+        check_eq(element["name"].as_string(), std::string_view{name});
+        check(element["name"].as_string().data() >= many.data() &&
+                  element["name"].as_string().data() <
+                      many.data() + many.size(),
+              "large payload zero-copy");
+        check_eq(element["flag"].as_bool(), expected_id % 2 == 0);
+        check_eq(element["vals"].size(), std::size_t{3});
+        check_eq(element["vals"][2].as_int64(),
+                 static_cast<std::int64_t>(expected_id + 2));
+        ++count;
+      }
+      check_eq(count, std::size_t{40});
+      const std::vector<od_item_t> typed = parse_typed<std::vector<od_item_t>>(
+          many);
+      check_eq(typed.size(), std::size_t{40});
+      check_eq(typed[17].id, 17);
+      check_eq(typed[17].name, std::string{"item-17-with-some-length"});
+      check_eq(typed[17].flag, false);
+      check_eq(typed[17].vals.size(), std::size_t{3});
+      check_eq(typed[17].vals[0], 17);
+      check_eq(typed[17].vals[2], 19);
+    }};
+
+// @test ondemand.string_escapes_and_unicode
+[[maybe_unused]] static const registrar test_ondemand_string_escapes_and_unicode{
+    "ondemand.string_escapes_and_unicode", [] {
+      const std::string input =
+          R"json(["\"\\\/\b\f\n\r\t","\u0000","\u0041","\u00E9","\u20AC","\uD83D\uDE00","plain"])json";
+      const document doc = parse_doc(input);
+      const value array = doc.root();
+      check_eq(array.size(), std::size_t{7});
+      check_eq(array[0].as_string(), std::string_view{"\"\\/\b\f\n\r\t"});
+      check_eq(array[1].as_string().size(), std::size_t{1});
+      check_eq(array[1].as_string()[0], '\0');
+      check_eq(array[2].as_string(), std::string_view{"A"});
+      check_eq(array[3].as_string(), bytes({0xC3, 0xA9}));
+      check_eq(array[4].as_string(), bytes({0xE2, 0x82, 0xAC}));
+      check_eq(array[5].as_string(), bytes({0xF0, 0x9F, 0x98, 0x80}));
+      check_eq(array[6].as_string(), std::string_view{"plain"});
+      check(array[6].as_string().data() == input.data() + input.find("plain"),
+            "plain string zero-copy even after escaped siblings");
+    }};
+
+// @test ondemand.deep_nested_iteration
+[[maybe_unused]] static const registrar test_ondemand_deep_nested_iteration{
+    "ondemand.deep_nested_iteration", [] {
+      const document doc = parse_doc(
+          "{\"level1\":{\"level2\":[{\"k\":\"v1\"},{\"k\":\"v2\"},"
+          "{\"k\":\"v3\"}]},\"count\":3}");
+      const value root = doc.root();
+      const value items = root["level1"]["level2"];
+      check_eq(items.size(), std::size_t{3});
+      std::string joined;
+      for (value item : items.elements()) {
+        joined += item["k"].as_string();
+        joined += ';';
+      }
+      check_eq(joined, std::string{"v1;v2;v3;"});
+      const value third = items[2];
+      check_eq(third["k"].as_string(), std::string_view{"v3"});
+      check_eq(third.key_at(0), std::string_view{"k"});
+    }};
+
+}  // namespace

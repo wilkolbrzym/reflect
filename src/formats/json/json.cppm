@@ -2,6 +2,8 @@ module;
 
 export module reflect.json;
 
+export import reflect.json.scanner;
+export import reflect.json.ondemand;
 export import reflect.json.parser;
 export import reflect.json.serializer;
 export import reflect.json.reflect;
