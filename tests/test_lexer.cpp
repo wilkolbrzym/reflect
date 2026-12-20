@@ -1,0 +1,1546 @@
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <source_location>
+#include <string>
+#include <string_view>
+#include <vector>
+
+import reflect.engine;
+import reflect.json.lexer;
+import reflect.test.harness;
+
+using reflect::engine::error;
+using reflect::json::lexer::cursor;
+using reflect::json::lexer::token_kind;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::describe;
+using reflect::test::fail;
+using reflect::test::quote;
+using reflect::test::registrar;
+
+namespace {
+
+std::string bytes(std::initializer_list<unsigned char> values) {
+  std::string result;
+  for (const unsigned char byte : values) {
+    result.push_back(static_cast<char>(byte));
+  }
+  return result;
+}
+
+std::string quoted_bytes(std::initializer_list<unsigned char> content,
+                         bool closing_quote = true) {
+  std::string result;
+  result.push_back('"');
+  for (const unsigned char byte : content) {
+    result.push_back(static_cast<char>(byte));
+  }
+  if (closing_quote) {
+    result.push_back('"');
+  }
+  return result;
+}
+
+void expect_string_ok(std::string_view input, std::string expected_output,
+                      std::size_t expected_pos, std::size_t start_pos = 0,
+                      std::string initial_output = "",
+                      std::source_location location =
+                          std::source_location::current()) {
+  cursor state{input, start_pos};
+  std::string output = std::move(initial_output);
+  error failure;
+  if (!state.scan_string(output, failure)) {
+    fail("expected scan_string to succeed for " + quote(input) +
+             " but failed with " + describe(failure),
+         location);
+  }
+  check_eq(output, expected_output, location);
+  check_eq(state.pos, expected_pos, location);
+}
+
+void expect_string_failure(std::string_view input,
+                           std::size_t expected_offset,
+                           std::string_view expected_message,
+                           std::size_t start_pos = 0,
+                           std::string initial_output = "",
+                           std::source_location location =
+                               std::source_location::current()) {
+  cursor state{input, start_pos};
+  std::string output = std::move(initial_output);
+  const std::string original_output = output;
+  error failure;
+  if (state.scan_string(output, failure)) {
+    fail("expected scan_string to fail for " + quote(input), location);
+  }
+  check_eq(failure.offset, expected_offset, location);
+  check_eq(std::string_view{failure.message}, expected_message, location);
+  check_eq(output, original_output, location);
+  check_eq(state.pos, start_pos, location);
+}
+
+void expect_number_ok(std::string_view input, std::string_view expected_raw,
+                      std::size_t expected_pos, std::size_t start_pos = 0,
+                      std::source_location location =
+                          std::source_location::current()) {
+  cursor state{input, start_pos};
+  std::string_view raw{"sentinel"};
+  error failure;
+  if (!state.scan_number(raw, failure)) {
+    fail("expected scan_number to succeed for " + quote(input) +
+             " but failed with " + describe(failure),
+         location);
+  }
+  check_eq(raw, expected_raw, location);
+  check_eq(state.pos, expected_pos, location);
+}
+
+void expect_number_failure(std::string_view input,
+                           std::size_t expected_offset,
+                           std::string_view expected_message,
+                           std::size_t start_pos = 0,
+                           std::source_location location =
+                               std::source_location::current()) {
+  cursor state{input, start_pos};
+  std::string_view raw{"sentinel"};
+  error failure;
+  if (state.scan_number(raw, failure)) {
+    fail("expected scan_number to fail for " + quote(input), location);
+  }
+  check_eq(failure.offset, expected_offset, location);
+  check_eq(std::string_view{failure.message}, expected_message, location);
+  check_eq(raw, std::string_view{"sentinel"}, location);
+  check_eq(state.pos, start_pos, location);
+}
+
+// @test lexer.cursor.default_state
+[[maybe_unused]] static const registrar test_lexer_cursor_default_state{
+    "lexer.cursor.default_state", [] {
+      const cursor state{};
+      check(state.input.empty(), "default input empty");
+      check_eq(state.pos, std::size_t{0});
+      check(state.eof(), "default cursor at eof");
+      check_eq(state.peek(), '\0');
+    }};
+
+// @test lexer.cursor.eof_empty
+[[maybe_unused]] static const registrar test_lexer_cursor_eof_empty{
+    "lexer.cursor.eof_empty", [] {
+      const cursor state{"", 0};
+      check(state.eof(), "empty input is eof");
+      check_eq(state.peek(), '\0');
+    }};
+
+// @test lexer.cursor.eof_mid
+[[maybe_unused]] static const registrar test_lexer_cursor_eof_mid{
+    "lexer.cursor.eof_mid", [] {
+      const cursor state{"abc", 1};
+      check(!state.eof(), "middle is not eof");
+      check_eq(state.peek(), 'b');
+    }};
+
+// @test lexer.cursor.eof_at_end
+[[maybe_unused]] static const registrar test_lexer_cursor_eof_at_end{
+    "lexer.cursor.eof_at_end", [] {
+      const cursor state{"abc", 3};
+      check(state.eof(), "pos == size is eof");
+      check_eq(state.peek(), '\0');
+    }};
+
+// @test lexer.cursor.eof_beyond_end
+[[maybe_unused]] static const registrar test_lexer_cursor_eof_beyond_end{
+    "lexer.cursor.eof_beyond_end", [] {
+      const cursor state{"abc", 9};
+      check(state.eof(), "pos > size is eof");
+      check_eq(state.peek(), '\0');
+    }};
+
+// @test lexer.cursor.peek_at_positions
+[[maybe_unused]] static const registrar test_lexer_cursor_peek_at_positions{
+    "lexer.cursor.peek_at_positions", [] {
+      const std::string_view input{"hello"};
+      for (std::size_t index = 0; index < input.size(); ++index) {
+        const cursor state{input, index};
+        check_eq(state.peek(), input[index]);
+      }
+    }};
+
+// @test lexer.whitespace.skip_empty
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_empty{
+    "lexer.whitespace.skip_empty", [] {
+      cursor state{"", 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{0});
+      check(state.eof(), "still eof");
+    }};
+
+// @test lexer.whitespace.skip_all_four
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_all_four{
+    "lexer.whitespace.skip_all_four", [] {
+      for (const char whitespace : std::string_view{" \t\n\r"}) {
+        cursor state{std::string_view{&whitespace, 1}, 0};
+        state.skip_whitespace();
+        check_eq(state.pos, std::size_t{1});
+        check(state.eof(), "single whitespace consumed");
+      }
+    }};
+
+// @test lexer.whitespace.skip_mixed_sequence
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_mixed_sequence{
+    "lexer.whitespace.skip_mixed_sequence", [] {
+      cursor state{std::string_view{" \t\r\n \t xyz"}, 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{7});
+      check_eq(state.peek(), 'x');
+    }};
+
+// @test lexer.whitespace.skip_stops_at_text
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_stops_at_text{
+    "lexer.whitespace.skip_stops_at_text", [] {
+      cursor state{std::string_view{"  abc"}, 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{2});
+      check_eq(state.peek(), 'a');
+    }};
+
+// @test lexer.whitespace.skip_from_middle
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_from_middle{
+    "lexer.whitespace.skip_from_middle", [] {
+      cursor state{std::string_view{"abc   def"}, 3};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{6});
+      check_eq(state.peek(), 'd');
+    }};
+
+// @test lexer.whitespace.skip_at_end_no_change
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_at_end_no_change{
+    "lexer.whitespace.skip_at_end_no_change", [] {
+      cursor state{std::string_view{"abc"}, 3};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{3});
+    }};
+
+// @test lexer.whitespace.skip_only_whitespace_reaches_eof
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_only_whitespace_reaches_eof{
+    "lexer.whitespace.skip_only_whitespace_reaches_eof", [] {
+      cursor state{std::string_view{"\n\r\t "}, 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{4});
+      check(state.eof(), "whitespace-only input at eof");
+    }};
+
+// @test lexer.whitespace.skip_idempotent
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_idempotent{
+    "lexer.whitespace.skip_idempotent", [] {
+      cursor state{std::string_view{"  abc"}, 0};
+      state.skip_whitespace();
+      const std::size_t first = state.pos;
+      state.skip_whitespace();
+      check_eq(state.pos, first);
+    }};
+
+// @test lexer.whitespace.skip_rejects_vertical_tab
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_rejects_vertical_tab{
+    "lexer.whitespace.skip_rejects_vertical_tab", [] {
+      cursor state{std::string_view{"\vabc"}, 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{0});
+      check_eq(state.peek(), '\v');
+    }};
+
+// @test lexer.whitespace.skip_rejects_form_feed
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_rejects_form_feed{
+    "lexer.whitespace.skip_rejects_form_feed", [] {
+      cursor state{std::string_view{"\fabc"}, 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{0});
+      check_eq(state.peek(), '\f');
+    }};
+
+// @test lexer.whitespace.skip_rejects_nul
+[[maybe_unused]] static const registrar test_lexer_whitespace_skip_rejects_nul{
+    "lexer.whitespace.skip_rejects_nul", [] {
+      const std::string input{"\0abc", 4};
+      cursor state{input, 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{0});
+    }};
+
+// @test lexer.literal.exact_match_advances
+[[maybe_unused]] static const registrar test_lexer_literal_exact_match_advances{
+    "lexer.literal.exact_match_advances", [] {
+      cursor state{std::string_view{"true"}, 0};
+      check(state.consume_literal("true"), "literal consumed");
+      check_eq(state.pos, std::size_t{4});
+      check(state.eof(), "at eof after literal");
+    }};
+
+// @test lexer.literal.match_at_offset
+[[maybe_unused]] static const registrar test_lexer_literal_match_at_offset{
+    "lexer.literal.match_at_offset", [] {
+      cursor state{std::string_view{"xxfalse"}, 2};
+      check(state.consume_literal("false"), "literal consumed from offset");
+      check_eq(state.pos, std::size_t{7});
+    }};
+
+// @test lexer.literal.partial_prefix_no_advance
+[[maybe_unused]] static const registrar test_lexer_literal_partial_prefix_no_advance{
+    "lexer.literal.partial_prefix_no_advance", [] {
+      cursor state{std::string_view{"truX"}, 0};
+      check(!state.consume_literal("true"), "mismatch fails");
+      check_eq(state.pos, std::size_t{0});
+    }};
+
+// @test lexer.literal.prefix_too_short_no_advance
+[[maybe_unused]] static const registrar test_lexer_literal_prefix_too_short_no_advance{
+    "lexer.literal.prefix_too_short_no_advance", [] {
+      cursor state{std::string_view{"tru"}, 0};
+      check(!state.consume_literal("true"), "short input fails");
+      check_eq(state.pos, std::size_t{0});
+    }};
+
+// @test lexer.literal.empty_literal_succeeds
+[[maybe_unused]] static const registrar test_lexer_literal_empty_literal_succeeds{
+    "lexer.literal.empty_literal_succeeds", [] {
+      cursor state{std::string_view{"abc"}, 1};
+      check(state.consume_literal(""), "empty literal matches");
+      check_eq(state.pos, std::size_t{1});
+    }};
+
+// @test lexer.literal.empty_literal_beyond_end_fails
+[[maybe_unused]] static const registrar test_lexer_literal_empty_literal_beyond_end_fails{
+    "lexer.literal.empty_literal_beyond_end_fails", [] {
+      cursor state{std::string_view{"abc"}, 5};
+      check(!state.consume_literal(""), "empty literal beyond end fails");
+      check_eq(state.pos, std::size_t{5});
+    }};
+
+// @test lexer.literal.extra_input_left_untouched
+[[maybe_unused]] static const registrar test_lexer_literal_extra_input_left_untouched{
+    "lexer.literal.extra_input_left_untouched", [] {
+      cursor state{std::string_view{"trueish"}, 0};
+      check(state.consume_literal("true"), "prefix literal consumed");
+      check_eq(state.pos, std::size_t{4});
+      check_eq(state.peek(), 'i');
+    }};
+
+// @test lexer.literal.multiple_consumes
+[[maybe_unused]] static const registrar test_lexer_literal_multiple_consumes{
+    "lexer.literal.multiple_consumes", [] {
+      cursor state{std::string_view{"false true"}, 0};
+      check(state.consume_literal("false"), "first literal");
+      check_eq(state.pos, std::size_t{5});
+      state.skip_whitespace();
+      check(state.consume_literal("true"), "second literal");
+      check_eq(state.pos, std::size_t{10});
+      check(state.eof(), "both consumed");
+    }};
+
+// @test lexer.literal.no_match_at_nonzero_pos
+[[maybe_unused]] static const registrar test_lexer_literal_no_match_at_nonzero_pos{
+    "lexer.literal.no_match_at_nonzero_pos", [] {
+      cursor state{std::string_view{"truefalse"}, 4};
+      check(!state.consume_literal("true"), "true does not match at offset 4");
+      check_eq(state.pos, std::size_t{4});
+      cursor second{std::string_view{"truefalse"}, 4};
+      check(second.consume_literal("false"), "false matches at offset 4");
+      check_eq(second.pos, std::size_t{9});
+    }};
+
+// @test lexer.string.basic_ascii
+[[maybe_unused]] static const registrar test_lexer_string_basic_ascii{
+    "lexer.string.basic_ascii", [] {
+      expect_string_ok(std::string_view{"\"hello\""}, "hello", 7);
+    }};
+
+// @test lexer.string.empty
+[[maybe_unused]] static const registrar test_lexer_string_empty{
+    "lexer.string.empty", [] {
+      expect_string_ok(std::string_view{"\"\""}, "", 2);
+    }};
+
+// @test lexer.string.keeps_existing_output_prefix
+[[maybe_unused]] static const registrar test_lexer_string_keeps_existing_output_prefix{
+    "lexer.string.keeps_existing_output_prefix", [] {
+      expect_string_ok(std::string_view{"\"world\""}, "prefixworld", 7, 0,
+                       "prefix");
+    }};
+
+// @test lexer.string.advances_past_closing_quote
+[[maybe_unused]] static const registrar test_lexer_string_advances_past_closing_quote{
+    "lexer.string.advances_past_closing_quote", [] {
+      cursor state{std::string_view{"\"a\" tail"}, 0};
+      std::string output;
+      error failure;
+      check(state.scan_string(output, failure), "scan succeeds");
+      check_eq(state.pos, std::size_t{3});
+      check_eq(state.peek(), ' ');
+      check(state.consume_literal(" tail"), "remainder readable");
+    }};
+
+// @test lexer.string.starts_at_nonzero_position
+[[maybe_unused]] static const registrar test_lexer_string_starts_at_nonzero_position{
+    "lexer.string.starts_at_nonzero_position", [] {
+      expect_string_ok(std::string_view{"xx\"abc\"yy"}, "abc", 7, 2);
+    }};
+
+// @test lexer.string.ascii_punctuation
+[[maybe_unused]] static const registrar test_lexer_string_ascii_punctuation{
+    "lexer.string.ascii_punctuation", [] {
+      expect_string_ok(std::string_view{"\"!@#$%^&*()_+-=[]{}|;:',.<>?/~`\""},
+                       "!@#$%^&*()_+-=[]{}|;:',.<>?/~`", 32);
+    }};
+
+// @test lexer.string.escaped_quote
+[[maybe_unused]] static const registrar test_lexer_string_escaped_quote{
+    "lexer.string.escaped_quote", [] {
+      expect_string_ok(std::string_view{R"json("a\"b")json"}, "a\"b", 6);
+    }};
+
+// @test lexer.string.escaped_backslash
+[[maybe_unused]] static const registrar test_lexer_string_escaped_backslash{
+    "lexer.string.escaped_backslash", [] {
+      expect_string_ok(std::string_view{R"json("a\\b")json"}, "a\\b", 6);
+    }};
+
+// @test lexer.string.escaped_slash
+[[maybe_unused]] static const registrar test_lexer_string_escaped_slash{
+    "lexer.string.escaped_slash", [] {
+      expect_string_ok(std::string_view{R"json("a\/b")json"}, "a/b", 6);
+    }};
+
+// @test lexer.string.escaped_backspace
+[[maybe_unused]] static const registrar test_lexer_string_escaped_backspace{
+    "lexer.string.escaped_backspace", [] {
+      expect_string_ok(std::string_view{R"json("a\bb")json"}, "a\bb", 6);
+    }};
+
+// @test lexer.string.escaped_form_feed
+[[maybe_unused]] static const registrar test_lexer_string_escaped_form_feed{
+    "lexer.string.escaped_form_feed", [] {
+      expect_string_ok(std::string_view{R"json("a\fb")json"}, "a\fb", 6);
+    }};
+
+// @test lexer.string.escaped_newline
+[[maybe_unused]] static const registrar test_lexer_string_escaped_newline{
+    "lexer.string.escaped_newline", [] {
+      expect_string_ok(std::string_view{R"json("a\nb")json"}, "a\nb", 6);
+    }};
+
+// @test lexer.string.escaped_carriage_return
+[[maybe_unused]] static const registrar test_lexer_string_escaped_carriage_return{
+    "lexer.string.escaped_carriage_return", [] {
+      expect_string_ok(std::string_view{R"json("a\rb")json"}, "a\rb", 6);
+    }};
+
+// @test lexer.string.escaped_tab
+[[maybe_unused]] static const registrar test_lexer_string_escaped_tab{
+    "lexer.string.escaped_tab", [] {
+      expect_string_ok(std::string_view{R"json("a\tb")json"}, "a\tb", 6);
+    }};
+
+// @test lexer.string.all_simple_escapes_combined
+[[maybe_unused]] static const registrar test_lexer_string_all_simple_escapes_combined{
+    "lexer.string.all_simple_escapes_combined", [] {
+      const std::string_view input{R"json("\"\\\/\b\f\n\r\t")json"};
+      const std::string expected = "\"\\/\b\f\n\r\t";
+      expect_string_ok(input, expected, input.size());
+    }};
+
+// @test lexer.string.escape_unicode_ascii_letter
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_ascii_letter{
+    "lexer.string.escape_unicode_ascii_letter", [] {
+      expect_string_ok(std::string_view{R"json("\u0041")json"}, "A", 8);
+    }};
+
+// @test lexer.string.escape_unicode_nul
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_nul{
+    "lexer.string.escape_unicode_nul", [] {
+      const std::string expected{"\0", 1};
+      expect_string_ok(std::string_view{R"json("\u0000")json"}, expected, 8);
+    }};
+
+// @test lexer.string.escape_unicode_007f
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_007f{
+    "lexer.string.escape_unicode_007f", [] {
+      expect_string_ok(std::string_view{R"json("\u007f")json"}, "\x7f", 8);
+    }};
+
+// @test lexer.string.escape_unicode_0080
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_0080{
+    "lexer.string.escape_unicode_0080", [] {
+      const std::string expected = bytes({0xC2, 0x80});
+      expect_string_ok(std::string_view{R"json("\u0080")json"}, expected, 8);
+    }};
+
+// @test lexer.string.escape_unicode_07ff
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_07ff{
+    "lexer.string.escape_unicode_07ff", [] {
+      const std::string expected = bytes({0xDF, 0xBF});
+      expect_string_ok(std::string_view{R"json("\u07ff")json"}, expected, 8);
+    }};
+
+// @test lexer.string.escape_unicode_0800
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_0800{
+    "lexer.string.escape_unicode_0800", [] {
+      const std::string expected = bytes({0xE0, 0xA0, 0x80});
+      expect_string_ok(std::string_view{R"json("\u0800")json"}, expected, 8);
+    }};
+
+// @test lexer.string.escape_unicode_20ac
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_20ac{
+    "lexer.string.escape_unicode_20ac", [] {
+      const std::string expected = bytes({0xE2, 0x82, 0xAC});
+      expect_string_ok(std::string_view{R"json("\u20ac")json"}, expected, 8);
+    }};
+
+// @test lexer.string.escape_unicode_ffff
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_ffff{
+    "lexer.string.escape_unicode_ffff", [] {
+      const std::string expected = bytes({0xEF, 0xBF, 0xBF});
+      expect_string_ok(std::string_view{R"json("\uffff")json"}, expected, 8);
+    }};
+
+// @test lexer.string.escape_unicode_uppercase_hex
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_uppercase_hex{
+    "lexer.string.escape_unicode_uppercase_hex", [] {
+      const std::string expected = bytes({0xE2, 0x82, 0xAC});
+      expect_string_ok(std::string_view{R"json("\u20AC")json"}, expected, 8);
+    }};
+
+// @test lexer.string.escape_unicode_mixed_hex
+[[maybe_unused]] static const registrar test_lexer_string_escape_unicode_mixed_hex{
+    "lexer.string.escape_unicode_mixed_hex", [] {
+      const std::string expected = bytes({0xE2, 0x82, 0xAC});
+      expect_string_ok(std::string_view{R"json("\u20aC")json"}, expected, 8);
+    }};
+
+// @test lexer.string.unicode_boundary_d7ff
+[[maybe_unused]] static const registrar test_lexer_string_unicode_boundary_d7ff{
+    "lexer.string.unicode_boundary_d7ff", [] {
+      const std::string expected = bytes({0xED, 0x9F, 0xBF});
+      expect_string_ok(std::string_view{R"json("\ud7ff")json"}, expected, 8);
+    }};
+
+// @test lexer.string.unicode_boundary_e000
+[[maybe_unused]] static const registrar test_lexer_string_unicode_boundary_e000{
+    "lexer.string.unicode_boundary_e000", [] {
+      const std::string expected = bytes({0xEE, 0x80, 0x80});
+      expect_string_ok(std::string_view{R"json("\ue000")json"}, expected, 8);
+    }};
+
+// @test lexer.string.surrogate_pair_basic
+[[maybe_unused]] static const registrar test_lexer_string_surrogate_pair_basic{
+    "lexer.string.surrogate_pair_basic", [] {
+      const std::string expected = bytes({0xF0, 0x9F, 0x98, 0x80});
+      expect_string_ok(std::string_view{R"json("\uD83D\uDE00")json"}, expected,
+                       14);
+    }};
+
+// @test lexer.string.surrogate_pair_10000
+[[maybe_unused]] static const registrar test_lexer_string_surrogate_pair_10000{
+    "lexer.string.surrogate_pair_10000", [] {
+      const std::string expected = bytes({0xF0, 0x90, 0x80, 0x80});
+      expect_string_ok(std::string_view{R"json("\uD800\uDC00")json"}, expected,
+                       14);
+    }};
+
+// @test lexer.string.surrogate_pair_10ffff
+[[maybe_unused]] static const registrar test_lexer_string_surrogate_pair_10ffff{
+    "lexer.string.surrogate_pair_10ffff", [] {
+      const std::string expected = bytes({0xF4, 0x8F, 0xBF, 0xBF});
+      expect_string_ok(std::string_view{R"json("\uDBFF\uDFFF")json"}, expected,
+                       14);
+    }};
+
+// @test lexer.string.surrogate_pairs_multiple
+[[maybe_unused]] static const registrar test_lexer_string_surrogate_pairs_multiple{
+    "lexer.string.surrogate_pairs_multiple", [] {
+      const std::string expected = bytes(
+          {0xF0, 0x9F, 0x98, 0x80, ' ', 0xF0, 0x90, 0x80, 0x80});
+      expect_string_ok(std::string_view{R"json("\uD83D\uDE00 \uD800\uDC00")json"},
+                       expected, 27);
+    }};
+
+// @test lexer.string.raw_utf8_two_byte
+[[maybe_unused]] static const registrar test_lexer_string_raw_utf8_two_byte{
+    "lexer.string.raw_utf8_two_byte", [] {
+      const std::string input = quoted_bytes({0xC2, 0xA9});
+      expect_string_ok(input, bytes({0xC2, 0xA9}), input.size());
+    }};
+
+// @test lexer.string.raw_utf8_three_byte
+[[maybe_unused]] static const registrar test_lexer_string_raw_utf8_three_byte{
+    "lexer.string.raw_utf8_three_byte", [] {
+      const std::string input = quoted_bytes({0xE2, 0x82, 0xAC});
+      expect_string_ok(input, bytes({0xE2, 0x82, 0xAC}), input.size());
+    }};
+
+// @test lexer.string.raw_utf8_four_byte
+[[maybe_unused]] static const registrar test_lexer_string_raw_utf8_four_byte{
+    "lexer.string.raw_utf8_four_byte", [] {
+      const std::string input = quoted_bytes({0xF0, 0x9F, 0x98, 0x80});
+      expect_string_ok(input, bytes({0xF0, 0x9F, 0x98, 0x80}), input.size());
+    }};
+
+// @test lexer.string.raw_utf8_mixed_with_ascii
+[[maybe_unused]] static const registrar test_lexer_string_raw_utf8_mixed_with_ascii{
+    "lexer.string.raw_utf8_mixed_with_ascii", [] {
+      std::string input{"\"a"};
+      input += bytes({0xE2, 0x82, 0xAC});
+      input += "b";
+      input += bytes({0xF0, 0x9F, 0x98, 0x80});
+      input += "c\"";
+      std::string expected{"a"};
+      expected += bytes({0xE2, 0x82, 0xAC});
+      expected += "b";
+      expected += bytes({0xF0, 0x9F, 0x98, 0x80});
+      expected += "c";
+      expect_string_ok(input, expected, input.size());
+    }};
+
+// @test lexer.string.raw_utf8_mixed_with_escapes
+[[maybe_unused]] static const registrar test_lexer_string_raw_utf8_mixed_with_escapes{
+    "lexer.string.raw_utf8_mixed_with_escapes", [] {
+      std::string input{"\""};
+      input += bytes({0xC2, 0xA9});
+      input += R"json(\n\u20ac)json";
+      input += bytes({0xE2, 0x82, 0xAC});
+      input += "\"";
+      std::string expected = bytes({0xC2, 0xA9});
+      expected += "\n";
+      expected += bytes({0xE2, 0x82, 0xAC});
+      expected += bytes({0xE2, 0x82, 0xAC});
+      expect_string_ok(input, expected, input.size());
+    }};
+
+// @test lexer.string.raw_utf8_all_two_byte_leads
+[[maybe_unused]] static const registrar test_lexer_string_raw_utf8_all_two_byte_leads{
+    "lexer.string.raw_utf8_all_two_byte_leads", [] {
+      for (std::uint32_t lead = 0xC2U; lead <= 0xDFU; ++lead) {
+        const std::string input = quoted_bytes(
+            {static_cast<unsigned char>(lead), 0x80});
+        expect_string_ok(input, input.substr(1, 2), input.size());
+        const std::string upper = quoted_bytes(
+            {static_cast<unsigned char>(lead), 0xBF});
+        expect_string_ok(upper, upper.substr(1, 2), upper.size());
+      }
+    }};
+
+// @test lexer.string.raw_utf8_all_three_byte_boundaries
+[[maybe_unused]] static const registrar test_lexer_string_raw_utf8_all_three_byte_boundaries{
+    "lexer.string.raw_utf8_all_three_byte_boundaries", [] {
+      const std::vector<std::string> contents{
+          bytes({0xE0, 0xA0, 0x80}), bytes({0xE0, 0xBF, 0xBF}),
+          bytes({0xE1, 0x80, 0x80}), bytes({0xEC, 0xBF, 0xBF}),
+          bytes({0xED, 0x80, 0x80}), bytes({0xED, 0x9F, 0xBF}),
+          bytes({0xEE, 0x80, 0x80}), bytes({0xEF, 0xBF, 0xBF})};
+      for (const auto& content : contents) {
+        std::string input = "\"";
+        input += content;
+        input += "\"";
+        expect_string_ok(input, content, input.size());
+      }
+    }};
+
+// @test lexer.string.raw_utf8_all_four_byte_boundaries
+[[maybe_unused]] static const registrar test_lexer_string_raw_utf8_all_four_byte_boundaries{
+    "lexer.string.raw_utf8_all_four_byte_boundaries", [] {
+      const std::vector<std::string> contents{
+          bytes({0xF0, 0x90, 0x80, 0x80}),
+          bytes({0xF0, 0xBF, 0xBF, 0xBF}),
+          bytes({0xF1, 0x80, 0x80, 0x80}),
+          bytes({0xF3, 0xBF, 0xBF, 0xBF}),
+          bytes({0xF4, 0x80, 0x80, 0x80}),
+          bytes({0xF4, 0x8F, 0xBF, 0xBF})};
+      for (const auto& content : contents) {
+        std::string input = "\"";
+        input += content;
+        input += "\"";
+        expect_string_ok(input, content, input.size());
+      }
+    }};
+
+// @test lexer.string.raw_utf8_repeated_sequences
+[[maybe_unused]] static const registrar test_lexer_string_raw_utf8_repeated_sequences{
+    "lexer.string.raw_utf8_repeated_sequences", [] {
+      std::string content;
+      for (int iteration = 0; iteration < 32; ++iteration) {
+        content += bytes({0xE2, 0x82, 0xAC});
+      }
+      std::string input = "\"";
+      input += content;
+      input += "\"";
+      expect_string_ok(input, content, input.size());
+    }};
+
+// @test lexer.string.raw_del_byte_allowed
+[[maybe_unused]] static const registrar test_lexer_string_raw_del_byte_allowed{
+    "lexer.string.raw_del_byte_allowed", [] {
+      const std::string input = quoted_bytes({0x7F});
+      expect_string_ok(input, bytes({0x7F}), input.size());
+    }};
+
+// @test lexer.string.embedded_nul_via_escape
+[[maybe_unused]] static const registrar test_lexer_string_embedded_nul_via_escape{
+    "lexer.string.embedded_nul_via_escape", [] {
+      const std::string expected{"a\0b", 3};
+      expect_string_ok(std::string_view{R"json("a\u0000b")json"}, expected, 10);
+    }};
+
+// @test lexer.string.long_ascii
+[[maybe_unused]] static const registrar test_lexer_string_long_ascii{
+    "lexer.string.long_ascii", [] {
+      std::string content(10000, 'z');
+      content[0] = 'a';
+      content[content.size() - 1] = 'b';
+      std::string input = "\"";
+      input += content;
+      input += "\"";
+      expect_string_ok(input, content, input.size());
+    }};
+
+// @test lexer.string.swar_boundary_lengths
+[[maybe_unused]] static const registrar test_lexer_string_swar_boundary_lengths{
+    "lexer.string.swar_boundary_lengths", [] {
+      for (std::size_t length = 0; length <= 40; ++length) {
+        const std::string content(length, 'a');
+        std::string input = "\"";
+        input += content;
+        input += "\"";
+        expect_string_ok(input, content, input.size());
+      }
+    }};
+
+// @test lexer.string.swar_escape_positions
+[[maybe_unused]] static const registrar test_lexer_string_swar_escape_positions{
+    "lexer.string.swar_escape_positions", [] {
+      for (std::size_t position = 0; position <= 24; ++position) {
+        std::string content(position, 'a');
+        content += "\\\"";
+        content.append(3, 'b');
+        std::string input = "\"";
+        input += content;
+        input += "\"";
+        std::string expected(position, 'a');
+        expected += '"';
+        expected.append(3, 'b');
+        expect_string_ok(input, expected, input.size());
+      }
+    }};
+
+// @test lexer.string.swar_high_bit_positions
+[[maybe_unused]] static const registrar test_lexer_string_swar_high_bit_positions{
+    "lexer.string.swar_high_bit_positions", [] {
+      for (std::size_t position = 0; position <= 24; ++position) {
+        const std::string utf8 = bytes({0xC2, 0xA9});
+        std::string input = "\"";
+        input.append(position, 'a');
+        input += utf8;
+        input.append(2, 'b');
+        input += "\"";
+        std::string expected(position, 'a');
+        expected += utf8;
+        expected.append(2, 'b');
+        expect_string_ok(input, expected, input.size());
+      }
+    }};
+
+// @test lexer.string.swar_control_error_positions
+[[maybe_unused]] static const registrar test_lexer_string_swar_control_error_positions{
+    "lexer.string.swar_control_error_positions", [] {
+      for (std::size_t position = 0; position <= 16; ++position) {
+        std::string input = "\"";
+        input.append(position, 'a');
+        input.push_back('\n');
+        input += "tail\"";
+        expect_string_failure(input, position + 1,
+                              "control character in string");
+      }
+    }};
+
+// @test lexer.string.adjacent_strings_scan_twice
+[[maybe_unused]] static const registrar test_lexer_string_adjacent_strings_scan_twice{
+    "lexer.string.adjacent_strings_scan_twice", [] {
+      cursor state{std::string_view{"\"one\"\"two\""}, 0};
+      std::string first;
+      error failure;
+      check(state.scan_string(first, failure), "first string scanned");
+      check_eq(first, std::string{"one"});
+      check_eq(state.pos, std::size_t{5});
+      std::string second;
+      check(state.scan_string(second, failure), "second string scanned");
+      check_eq(second, std::string{"two"});
+      check_eq(state.pos, std::size_t{10});
+    }};
+
+// @test lexer.string.error.empty_input
+[[maybe_unused]] static const registrar test_lexer_string_error_empty_input{
+    "lexer.string.error.empty_input", [] {
+      expect_string_failure(std::string_view{""}, 0, "expected string");
+    }};
+
+// @test lexer.string.error.not_quote_at_start
+[[maybe_unused]] static const registrar test_lexer_string_error_not_quote_at_start{
+    "lexer.string.error.not_quote_at_start", [] {
+      expect_string_failure(std::string_view{"abc"}, 0, "expected string");
+    }};
+
+// @test lexer.string.error.not_quote_at_offset
+[[maybe_unused]] static const registrar test_lexer_string_error_not_quote_at_offset{
+    "lexer.string.error.not_quote_at_offset", [] {
+      expect_string_failure(std::string_view{"xxabc"}, 2, "expected string", 2);
+    }};
+
+// @test lexer.string.error.pos_at_end
+[[maybe_unused]] static const registrar test_lexer_string_error_pos_at_end{
+    "lexer.string.error.pos_at_end", [] {
+      expect_string_failure(std::string_view{"\"x\""}, 3, "expected string", 3);
+    }};
+
+// @test lexer.string.error.pos_beyond_end
+[[maybe_unused]] static const registrar test_lexer_string_error_pos_beyond_end{
+    "lexer.string.error.pos_beyond_end", [] {
+      expect_string_failure(std::string_view{"\"x\""}, 3, "expected string", 9);
+    }};
+
+// @test lexer.string.error.unterminated_open_quote
+[[maybe_unused]] static const registrar test_lexer_string_error_unterminated_open_quote{
+    "lexer.string.error.unterminated_open_quote", [] {
+      expect_string_failure(std::string_view{"\""}, 1, "unterminated string");
+    }};
+
+// @test lexer.string.error.unterminated_ascii
+[[maybe_unused]] static const registrar test_lexer_string_error_unterminated_ascii{
+    "lexer.string.error.unterminated_ascii", [] {
+      expect_string_failure(std::string_view{"\"abc"}, 4, "unterminated string");
+    }};
+
+// @test lexer.string.error.unterminated_backslash_at_end
+[[maybe_unused]] static const registrar test_lexer_string_error_unterminated_backslash_at_end{
+    "lexer.string.error.unterminated_backslash_at_end", [] {
+      expect_string_failure(std::string_view{"\"\\"}, 2, "unterminated string");
+    }};
+
+// @test lexer.string.error.unterminated_after_escape
+[[maybe_unused]] static const registrar test_lexer_string_error_unterminated_after_escape{
+    "lexer.string.error.unterminated_after_escape", [] {
+      expect_string_failure(std::string_view{R"json("abc\n)json"}, 6,
+                            "unterminated string");
+    }};
+
+// @test lexer.string.error.unterminated_after_unicode
+[[maybe_unused]] static const registrar test_lexer_string_error_unterminated_after_unicode{
+    "lexer.string.error.unterminated_after_unicode", [] {
+      expect_string_failure(std::string_view{R"json("abc\u0041)json"}, 10,
+                            "unterminated string");
+    }};
+
+// @test lexer.string.error.control_nul
+[[maybe_unused]] static const registrar test_lexer_string_error_control_nul{
+    "lexer.string.error.control_nul", [] {
+      const std::string input = quoted_bytes({0x00});
+      expect_string_failure(input, 1, "control character in string");
+    }};
+
+// @test lexer.string.error.control_all_raw_controls
+[[maybe_unused]] static const registrar test_lexer_string_error_control_all_raw_controls{
+    "lexer.string.error.control_all_raw_controls", [] {
+      for (std::uint32_t control = 0; control < 0x20U; ++control) {
+        const std::string input =
+            quoted_bytes({static_cast<unsigned char>(control)});
+        expect_string_failure(input, 1, "control character in string");
+      }
+    }};
+
+// @test lexer.string.error.control_after_prefix
+[[maybe_unused]] static const registrar test_lexer_string_error_control_after_prefix{
+    "lexer.string.error.control_after_prefix", [] {
+      std::string input{"\"ab"};
+      input.push_back('\t');
+      input += "cd\"";
+      expect_string_failure(input, 3, "control character in string");
+    }};
+
+// @test lexer.string.error.control_restores_output_prefix
+[[maybe_unused]] static const registrar test_lexer_string_error_control_restores_output_prefix{
+    "lexer.string.error.control_restores_output_prefix", [] {
+      std::string input{"\"ok"};
+      input.push_back('\x01');
+      input += "\"";
+      expect_string_failure(input, 3, "control character in string", 0,
+                            "prefix");
+    }};
+
+// @test lexer.string.error.invalid_escape_x
+[[maybe_unused]] static const registrar test_lexer_string_error_invalid_escape_x{
+    "lexer.string.error.invalid_escape_x", [] {
+      expect_string_failure(std::string_view{R"json("\x")json"}, 2,
+                            "invalid escape sequence");
+    }};
+
+// @test lexer.string.error.invalid_escape_single_quote
+[[maybe_unused]] static const registrar test_lexer_string_error_invalid_escape_single_quote{
+    "lexer.string.error.invalid_escape_single_quote", [] {
+      expect_string_failure(std::string_view{R"json("\'")json"}, 2,
+                            "invalid escape sequence");
+    }};
+
+// @test lexer.string.error.invalid_escape_a
+[[maybe_unused]] static const registrar test_lexer_string_error_invalid_escape_a{
+    "lexer.string.error.invalid_escape_a", [] {
+      expect_string_failure(std::string_view{R"json("\a")json"}, 2,
+                            "invalid escape sequence");
+    }};
+
+// @test lexer.string.error.invalid_escape_zero
+[[maybe_unused]] static const registrar test_lexer_string_error_invalid_escape_zero{
+    "lexer.string.error.invalid_escape_zero", [] {
+      expect_string_failure(std::string_view{R"json("\0")json"}, 2,
+                            "invalid escape sequence");
+    }};
+
+// @test lexer.string.error.invalid_escape_space
+[[maybe_unused]] static const registrar test_lexer_string_error_invalid_escape_space{
+    "lexer.string.error.invalid_escape_space", [] {
+      expect_string_failure(std::string_view{R"json("\ ")json"}, 2,
+                            "invalid escape sequence");
+    }};
+
+// @test lexer.string.error.invalid_escape_uppercase_u
+[[maybe_unused]] static const registrar test_lexer_string_error_invalid_escape_uppercase_u{
+    "lexer.string.error.invalid_escape_uppercase_u", [] {
+      expect_string_failure(std::string_view{R"json("\U0041")json"}, 2,
+                            "invalid escape sequence");
+    }};
+
+// @test lexer.string.error.invalid_escape_after_prefix
+[[maybe_unused]] static const registrar test_lexer_string_error_invalid_escape_after_prefix{
+    "lexer.string.error.invalid_escape_after_prefix", [] {
+      expect_string_failure(std::string_view{R"json("ab\q")json"}, 4,
+                            "invalid escape sequence");
+    }};
+
+// @test lexer.string.error.unicode_escape_missing_digits
+[[maybe_unused]] static const registrar test_lexer_string_error_unicode_escape_missing_digits{
+    "lexer.string.error.unicode_escape_missing_digits", [] {
+      expect_string_failure(std::string_view{R"json("\u")json"}, 3,
+                            "invalid unicode escape");
+    }};
+
+// @test lexer.string.error.unicode_escape_one_digit
+[[maybe_unused]] static const registrar test_lexer_string_error_unicode_escape_one_digit{
+    "lexer.string.error.unicode_escape_one_digit", [] {
+      expect_string_failure(std::string_view{R"json("\u1")json"}, 4,
+                            "invalid unicode escape");
+    }};
+
+// @test lexer.string.error.unicode_escape_two_digits
+[[maybe_unused]] static const registrar test_lexer_string_error_unicode_escape_two_digits{
+    "lexer.string.error.unicode_escape_two_digits", [] {
+      expect_string_failure(std::string_view{R"json("\u12")json"}, 5,
+                            "invalid unicode escape");
+    }};
+
+// @test lexer.string.error.unicode_escape_three_digits
+[[maybe_unused]] static const registrar test_lexer_string_error_unicode_escape_three_digits{
+    "lexer.string.error.unicode_escape_three_digits", [] {
+      expect_string_failure(std::string_view{R"json("\u123")json"}, 6,
+                            "invalid unicode escape");
+    }};
+
+// @test lexer.string.error.unicode_escape_non_hex_first
+[[maybe_unused]] static const registrar test_lexer_string_error_unicode_escape_non_hex_first{
+    "lexer.string.error.unicode_escape_non_hex_first", [] {
+      expect_string_failure(std::string_view{R"json("\uZZZZ")json"}, 3,
+                            "invalid unicode escape");
+    }};
+
+// @test lexer.string.error.unicode_escape_non_hex_last
+[[maybe_unused]] static const registrar test_lexer_string_error_unicode_escape_non_hex_last{
+    "lexer.string.error.unicode_escape_non_hex_last", [] {
+      expect_string_failure(std::string_view{R"json("\u12G4")json"}, 5,
+                            "invalid unicode escape");
+    }};
+
+// @test lexer.string.error.unicode_escape_truncated_at_eof
+[[maybe_unused]] static const registrar test_lexer_string_error_unicode_escape_truncated_at_eof{
+    "lexer.string.error.unicode_escape_truncated_at_eof", [] {
+      expect_string_failure(std::string_view{R"json("\u123)json"}, 6,
+                            "invalid unicode escape");
+    }};
+
+// @test lexer.string.error.high_surrogate_at_end
+[[maybe_unused]] static const registrar test_lexer_string_error_high_surrogate_at_end{
+    "lexer.string.error.high_surrogate_at_end", [] {
+      expect_string_failure(std::string_view{R"json("\uD800)json"}, 1,
+                            "unpaired high surrogate");
+    }};
+
+// @test lexer.string.error.high_surrogate_followed_by_quote
+[[maybe_unused]] static const registrar test_lexer_string_error_high_surrogate_followed_by_quote{
+    "lexer.string.error.high_surrogate_followed_by_quote", [] {
+      expect_string_failure(std::string_view{R"json("\uD800")json"}, 1,
+                            "unpaired high surrogate");
+    }};
+
+// @test lexer.string.error.high_surrogate_followed_by_ascii
+[[maybe_unused]] static const registrar test_lexer_string_error_high_surrogate_followed_by_ascii{
+    "lexer.string.error.high_surrogate_followed_by_ascii", [] {
+      expect_string_failure(std::string_view{R"json("\uD800x")json"}, 1,
+                            "unpaired high surrogate");
+    }};
+
+// @test lexer.string.error.high_surrogate_followed_by_escape
+[[maybe_unused]] static const registrar test_lexer_string_error_high_surrogate_followed_by_escape{
+    "lexer.string.error.high_surrogate_followed_by_escape", [] {
+      expect_string_failure(std::string_view{R"json("\uD800\\")json"}, 1,
+                            "unpaired high surrogate");
+      expect_string_failure(std::string_view{R"json("\uD800\")json"}, 1,
+                            "unpaired high surrogate");
+    }};
+
+// @test lexer.string.error.high_surrogate_followed_by_high_surrogate
+[[maybe_unused]] static const registrar test_lexer_string_error_high_surrogate_followed_by_high_surrogate{
+    "lexer.string.error.high_surrogate_followed_by_high_surrogate", [] {
+      expect_string_failure(std::string_view{R"json("\uD800\uD800")json"}, 1,
+                            "unpaired high surrogate");
+    }};
+
+// @test lexer.string.error.high_surrogate_low_invalid_hex
+[[maybe_unused]] static const registrar test_lexer_string_error_high_surrogate_low_invalid_hex{
+    "lexer.string.error.high_surrogate_low_invalid_hex", [] {
+      expect_string_failure(std::string_view{R"json("\uD800\uZZZZ")json"}, 9,
+                            "invalid unicode escape");
+    }};
+
+// @test lexer.string.error.high_surrogate_low_short
+[[maybe_unused]] static const registrar test_lexer_string_error_high_surrogate_low_short{
+    "lexer.string.error.high_surrogate_low_short", [] {
+      expect_string_failure(std::string_view{R"json("\uD800\u123")json"}, 12,
+                            "invalid unicode escape");
+    }};
+
+// @test lexer.string.error.low_surrogate_dc00
+[[maybe_unused]] static const registrar test_lexer_string_error_low_surrogate_dc00{
+    "lexer.string.error.low_surrogate_dc00", [] {
+      expect_string_failure(std::string_view{R"json("\uDC00")json"}, 1,
+                            "unpaired low surrogate");
+    }};
+
+// @test lexer.string.error.low_surrogate_dfff
+[[maybe_unused]] static const registrar test_lexer_string_error_low_surrogate_dfff{
+    "lexer.string.error.low_surrogate_dfff", [] {
+      expect_string_failure(std::string_view{R"json("\uDFFF")json"}, 1,
+                            "unpaired low surrogate");
+    }};
+
+// @test lexer.string.error.low_surrogate_after_prefix
+[[maybe_unused]] static const registrar test_lexer_string_error_low_surrogate_after_prefix{
+    "lexer.string.error.low_surrogate_after_prefix", [] {
+      expect_string_failure(std::string_view{R"json("ab\uDC00")json"}, 3,
+                            "unpaired low surrogate", 0, "keep");
+    }};
+
+// @test lexer.string.error.utf8_continuation_alone
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_continuation_alone{
+    "lexer.string.error.utf8_continuation_alone", [] {
+      const std::string input = quoted_bytes({0x80});
+      expect_string_failure(input, 1, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_invalid_leads
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_invalid_leads{
+    "lexer.string.error.utf8_invalid_leads", [] {
+      const unsigned char leads[] = {
+          static_cast<unsigned char>(0x80), static_cast<unsigned char>(0x9F),
+          static_cast<unsigned char>(0xBF), static_cast<unsigned char>(0xC0),
+          static_cast<unsigned char>(0xC1), static_cast<unsigned char>(0xF5),
+          static_cast<unsigned char>(0xFE), static_cast<unsigned char>(0xFF)};
+      for (const unsigned char lead : leads) {
+        const std::string input = quoted_bytes({lead, 0x80});
+        expect_string_failure(input, 1, "invalid UTF-8");
+      }
+    }};
+
+// @test lexer.string.error.utf8_two_byte_followed_by_ascii
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_two_byte_followed_by_ascii{
+    "lexer.string.error.utf8_two_byte_followed_by_ascii", [] {
+      const std::string input = quoted_bytes({0xC2, 'x'});
+      expect_string_failure(input, 2, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_two_byte_followed_by_quote
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_two_byte_followed_by_quote{
+    "lexer.string.error.utf8_two_byte_followed_by_quote", [] {
+      const std::string input = quoted_bytes({0xC2});
+      expect_string_failure(input, 2, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_two_byte_bad_continuation
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_two_byte_bad_continuation{
+    "lexer.string.error.utf8_two_byte_bad_continuation", [] {
+      const std::string input = quoted_bytes({0xC2, 0x7F});
+      expect_string_failure(input, 2, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_three_byte_overlong
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_three_byte_overlong{
+    "lexer.string.error.utf8_three_byte_overlong", [] {
+      const std::string lower = quoted_bytes({0xE0, 0x80, 0x80});
+      expect_string_failure(lower, 2, "invalid UTF-8");
+      const std::string upper = quoted_bytes({0xE0, 0x9F, 0xBF});
+      expect_string_failure(upper, 2, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_three_byte_surrogate
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_three_byte_surrogate{
+    "lexer.string.error.utf8_three_byte_surrogate", [] {
+      const std::string lower = quoted_bytes({0xED, 0xA0, 0x80});
+      expect_string_failure(lower, 2, "invalid UTF-8");
+      const std::string upper = quoted_bytes({0xED, 0xBF, 0xBF});
+      expect_string_failure(upper, 2, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_three_byte_bad_third
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_three_byte_bad_third{
+    "lexer.string.error.utf8_three_byte_bad_third", [] {
+      const std::string input = quoted_bytes({0xE1, 0x80, 'x'});
+      expect_string_failure(input, 3, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_three_byte_truncated_before_quote
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_three_byte_truncated_before_quote{
+    "lexer.string.error.utf8_three_byte_truncated_before_quote", [] {
+      const std::string input = quoted_bytes({0xE2, 0x82});
+      expect_string_failure(input, 3, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_three_byte_truncated_at_eof
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_three_byte_truncated_at_eof{
+    "lexer.string.error.utf8_three_byte_truncated_at_eof", [] {
+      const std::string input = quoted_bytes({0xE2, 0x82}, false);
+      expect_string_failure(input, 3, "unterminated string");
+    }};
+
+// @test lexer.string.error.utf8_three_byte_lead_then_quote
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_three_byte_lead_then_quote{
+    "lexer.string.error.utf8_three_byte_lead_then_quote", [] {
+      const std::string input = quoted_bytes({0xE2});
+      expect_string_failure(input, 3, "unterminated string");
+    }};
+
+// @test lexer.string.error.utf8_four_byte_out_of_range
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_four_byte_out_of_range{
+    "lexer.string.error.utf8_four_byte_out_of_range", [] {
+      const std::string input = quoted_bytes({0xF4, 0x90, 0x80, 0x80});
+      expect_string_failure(input, 2, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_four_byte_bad_third
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_four_byte_bad_third{
+    "lexer.string.error.utf8_four_byte_bad_third", [] {
+      const std::string input = quoted_bytes({0xF1, 0x80, 'x', 0x80});
+      expect_string_failure(input, 3, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_four_byte_bad_fourth
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_four_byte_bad_fourth{
+    "lexer.string.error.utf8_four_byte_bad_fourth", [] {
+      const std::string input = quoted_bytes({0xF1, 0x80, 0x80, 'x'});
+      expect_string_failure(input, 4, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_four_byte_truncated_before_quote
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_four_byte_truncated_before_quote{
+    "lexer.string.error.utf8_four_byte_truncated_before_quote", [] {
+      const std::string input = quoted_bytes({0xF0, 0x90, 0x80});
+      expect_string_failure(input, 4, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_four_byte_truncated_at_eof
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_four_byte_truncated_at_eof{
+    "lexer.string.error.utf8_four_byte_truncated_at_eof", [] {
+      const std::string input = quoted_bytes({0xF0, 0x90, 0x80}, false);
+      expect_string_failure(input, 4, "unterminated string");
+    }};
+
+// @test lexer.string.error.utf8_four_byte_lead_then_quote
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_four_byte_lead_then_quote{
+    "lexer.string.error.utf8_four_byte_lead_then_quote", [] {
+      const std::string input = quoted_bytes({0xF0});
+      expect_string_failure(input, 3, "unterminated string");
+    }};
+
+// @test lexer.string.error.utf8_invalid_after_ascii_prefix
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_invalid_after_ascii_prefix{
+    "lexer.string.error.utf8_invalid_after_ascii_prefix", [] {
+      std::string input{"\"ok"};
+      input.push_back(static_cast<char>(0x80));
+      input += "\"";
+      expect_string_failure(input, 3, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_invalid_after_valid_sequence
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_invalid_after_valid_sequence{
+    "lexer.string.error.utf8_invalid_after_valid_sequence", [] {
+      const std::string input = quoted_bytes({0xC2, 0xA9, 0x80});
+      expect_string_failure(input, 3, "invalid UTF-8");
+    }};
+
+// @test lexer.string.error.utf8_restores_output_prefix
+[[maybe_unused]] static const registrar test_lexer_string_error_utf8_restores_output_prefix{
+    "lexer.string.error.utf8_restores_output_prefix", [] {
+      const std::string input = quoted_bytes({0xC2, 0x20});
+      expect_string_failure(input, 2, "invalid UTF-8", 0, "keep");
+    }};
+
+// @test lexer.number.zero
+[[maybe_unused]] static const registrar test_lexer_number_zero{
+    "lexer.number.zero", [] {
+      expect_number_ok(std::string_view{"0"}, "0", 1);
+    }};
+
+// @test lexer.number.positive_integers
+[[maybe_unused]] static const registrar test_lexer_number_positive_integers{
+    "lexer.number.positive_integers", [] {
+      expect_number_ok(std::string_view{"1"}, "1", 1);
+      expect_number_ok(std::string_view{"9"}, "9", 1);
+      expect_number_ok(std::string_view{"10"}, "10", 2);
+      expect_number_ok(std::string_view{"1234567890"}, "1234567890", 10);
+    }};
+
+// @test lexer.number.negative_integers
+[[maybe_unused]] static const registrar test_lexer_number_negative_integers{
+    "lexer.number.negative_integers", [] {
+      expect_number_ok(std::string_view{"-1"}, "-1", 2);
+      expect_number_ok(std::string_view{"-42"}, "-42", 3);
+      expect_number_ok(std::string_view{"-9876543210"}, "-9876543210", 11);
+    }};
+
+// @test lexer.number.int64_bounds_lexical
+[[maybe_unused]] static const registrar test_lexer_number_int64_bounds_lexical{
+    "lexer.number.int64_bounds_lexical", [] {
+      const std::string_view maximum{"9223372036854775807"};
+      expect_number_ok(maximum, maximum, maximum.size());
+      const std::string_view minimum{"-9223372036854775808"};
+      expect_number_ok(minimum, minimum, minimum.size());
+    }};
+
+// @test lexer.number.long_digits_lexical
+[[maybe_unused]] static const registrar test_lexer_number_long_digits_lexical{
+    "lexer.number.long_digits_lexical", [] {
+      const std::string input(1000, '7');
+      expect_number_ok(input, input, input.size());
+    }};
+
+// @test lexer.number.fractions
+[[maybe_unused]] static const registrar test_lexer_number_fractions{
+    "lexer.number.fractions", [] {
+      expect_number_ok(std::string_view{"0.5"}, "0.5", 3);
+      expect_number_ok(std::string_view{"-0.5"}, "-0.5", 4);
+      expect_number_ok(std::string_view{"123.456"}, "123.456", 7);
+      expect_number_ok(std::string_view{"0.000"}, "0.000", 5);
+      expect_number_ok(std::string_view{"999999.1"}, "999999.1", 8);
+    }};
+
+// @test lexer.number.exponents
+[[maybe_unused]] static const registrar test_lexer_number_exponents{
+    "lexer.number.exponents", [] {
+      expect_number_ok(std::string_view{"1e0"}, "1e0", 3);
+      expect_number_ok(std::string_view{"1E0"}, "1E0", 3);
+      expect_number_ok(std::string_view{"1e10"}, "1e10", 4);
+      expect_number_ok(std::string_view{"1E10"}, "1E10", 4);
+      expect_number_ok(std::string_view{"0e0"}, "0e0", 3);
+    }};
+
+// @test lexer.number.exponent_signs
+[[maybe_unused]] static const registrar test_lexer_number_exponent_signs{
+    "lexer.number.exponent_signs", [] {
+      expect_number_ok(std::string_view{"1e+10"}, "1e+10", 5);
+      expect_number_ok(std::string_view{"1e-10"}, "1e-10", 5);
+      expect_number_ok(std::string_view{"1E+2"}, "1E+2", 4);
+      expect_number_ok(std::string_view{"1E-2"}, "1E-2", 4);
+    }};
+
+// @test lexer.number.fraction_and_exponent
+[[maybe_unused]] static const registrar test_lexer_number_fraction_and_exponent{
+    "lexer.number.fraction_and_exponent", [] {
+      expect_number_ok(std::string_view{"1.5e-3"}, "1.5e-3", 6);
+      expect_number_ok(std::string_view{"-2.5E+7"}, "-2.5E+7", 7);
+      expect_number_ok(std::string_view{"0.0e0"}, "0.0e0", 5);
+      expect_number_ok(std::string_view{"12.25e10"}, "12.25e10", 8);
+    }};
+
+// @test lexer.number.negative_zero
+[[maybe_unused]] static const registrar test_lexer_number_negative_zero{
+    "lexer.number.negative_zero", [] {
+      expect_number_ok(std::string_view{"-0"}, "-0", 2);
+      expect_number_ok(std::string_view{"-0.0"}, "-0.0", 4);
+      expect_number_ok(std::string_view{"-0e0"}, "-0e0", 4);
+    }};
+
+// @test lexer.number.starts_at_offset
+[[maybe_unused]] static const registrar test_lexer_number_starts_at_offset{
+    "lexer.number.starts_at_offset", [] {
+      cursor state{std::string_view{"   12.5x"}, 3};
+      std::string_view raw;
+      error failure;
+      check(state.scan_number(raw, failure), "number scanned at offset");
+      check_eq(raw, std::string_view{"12.5"});
+      check_eq(state.pos, std::size_t{7});
+      check(raw.data() == state.input.data() + 3, "raw points into input");
+    }};
+
+// @test lexer.number.stops_before_alpha
+[[maybe_unused]] static const registrar test_lexer_number_stops_before_alpha{
+    "lexer.number.stops_before_alpha", [] {
+      expect_number_ok(std::string_view{"123abc"}, "123", 3);
+      expect_number_ok(std::string_view{"1.5x"}, "1.5", 3);
+      expect_number_ok(std::string_view{"0x10"}, "0", 1);
+    }};
+
+// @test lexer.number.stops_before_second_dot
+[[maybe_unused]] static const registrar test_lexer_number_stops_before_second_dot{
+    "lexer.number.stops_before_second_dot", [] {
+      expect_number_ok(std::string_view{"1.2.3"}, "1.2", 3);
+      expect_number_ok(std::string_view{"1.2e3.4"}, "1.2e3", 5);
+    }};
+
+// @test lexer.number.stops_before_second_exponent
+[[maybe_unused]] static const registrar test_lexer_number_stops_before_second_exponent{
+    "lexer.number.stops_before_second_exponent", [] {
+      expect_number_ok(std::string_view{"1e2e3"}, "1e2", 3);
+      expect_number_ok(std::string_view{"1e2+"}, "1e2", 3);
+      expect_number_ok(std::string_view{"1e2-"}, "1e2", 3);
+    }};
+
+// @test lexer.number.followed_by_delimiters
+[[maybe_unused]] static const registrar test_lexer_number_followed_by_delimiters{
+    "lexer.number.followed_by_delimiters", [] {
+      expect_number_ok(std::string_view{"12,"}, "12", 2);
+      expect_number_ok(std::string_view{"12]"}, "12", 2);
+      expect_number_ok(std::string_view{"12}"}, "12", 2);
+      expect_number_ok(std::string_view{"12 "}, "12", 2);
+      expect_number_ok(std::string_view{"12\n"}, "12", 2);
+    }};
+
+// @test lexer.number.error.empty_input
+[[maybe_unused]] static const registrar test_lexer_number_error_empty_input{
+    "lexer.number.error.empty_input", [] {
+      expect_number_failure(std::string_view{""}, 0, "invalid number");
+    }};
+
+// @test lexer.number.error.single_minus
+[[maybe_unused]] static const registrar test_lexer_number_error_single_minus{
+    "lexer.number.error.single_minus", [] {
+      expect_number_failure(std::string_view{"-"}, 1, "invalid number");
+    }};
+
+// @test lexer.number.error.minus_then_letter
+[[maybe_unused]] static const registrar test_lexer_number_error_minus_then_letter{
+    "lexer.number.error.minus_then_letter", [] {
+      expect_number_failure(std::string_view{"-a"}, 1, "invalid number");
+    }};
+
+// @test lexer.number.error.minus_then_space
+[[maybe_unused]] static const registrar test_lexer_number_error_minus_then_space{
+    "lexer.number.error.minus_then_space", [] {
+      expect_number_failure(std::string_view{"- 1"}, 1, "invalid number");
+    }};
+
+// @test lexer.number.error.double_minus
+[[maybe_unused]] static const registrar test_lexer_number_error_double_minus{
+    "lexer.number.error.double_minus", [] {
+      expect_number_failure(std::string_view{"--1"}, 1, "invalid number");
+    }};
+
+// @test lexer.number.error.plus_sign
+[[maybe_unused]] static const registrar test_lexer_number_error_plus_sign{
+    "lexer.number.error.plus_sign", [] {
+      expect_number_failure(std::string_view{"+1"}, 0, "invalid number");
+    }};
+
+// @test lexer.number.error.starting_letter
+[[maybe_unused]] static const registrar test_lexer_number_error_starting_letter{
+    "lexer.number.error.starting_letter", [] {
+      expect_number_failure(std::string_view{"x"}, 0, "invalid number");
+    }};
+
+// @test lexer.number.error.starting_dot
+[[maybe_unused]] static const registrar test_lexer_number_error_starting_dot{
+    "lexer.number.error.starting_dot", [] {
+      expect_number_failure(std::string_view{".5"}, 0, "invalid number");
+    }};
+
+// @test lexer.number.error.leading_zero_zero_one
+[[maybe_unused]] static const registrar test_lexer_number_error_leading_zero_zero_one{
+    "lexer.number.error.leading_zero_zero_one", [] {
+      expect_number_failure(std::string_view{"01"}, 1,
+                            "leading zero in number");
+    }};
+
+// @test lexer.number.error.leading_zero_double_zero
+[[maybe_unused]] static const registrar test_lexer_number_error_leading_zero_double_zero{
+    "lexer.number.error.leading_zero_double_zero", [] {
+      expect_number_failure(std::string_view{"00"}, 1,
+                            "leading zero in number");
+    }};
+
+// @test lexer.number.error.leading_zero_negative
+[[maybe_unused]] static const registrar test_lexer_number_error_leading_zero_negative{
+    "lexer.number.error.leading_zero_negative", [] {
+      expect_number_failure(std::string_view{"-01"}, 2,
+                            "leading zero in number");
+    }};
+
+// @test lexer.number.error.leading_zero_fraction
+[[maybe_unused]] static const registrar test_lexer_number_error_leading_zero_fraction{
+    "lexer.number.error.leading_zero_fraction", [] {
+      expect_number_failure(std::string_view{"01.5"}, 1,
+                            "leading zero in number");
+    }};
+
+// @test lexer.number.error.leading_zero_exponent
+[[maybe_unused]] static const registrar test_lexer_number_error_leading_zero_exponent{
+    "lexer.number.error.leading_zero_exponent", [] {
+      expect_number_failure(std::string_view{"01e2"}, 1,
+                            "leading zero in number");
+    }};
+
+// @test lexer.number.error.fraction_no_digit_eof
+[[maybe_unused]] static const registrar test_lexer_number_error_fraction_no_digit_eof{
+    "lexer.number.error.fraction_no_digit_eof", [] {
+      expect_number_failure(std::string_view{"1."}, 2,
+                            "expected digit in fraction");
+    }};
+
+// @test lexer.number.error.fraction_no_digit_letter
+[[maybe_unused]] static const registrar test_lexer_number_error_fraction_no_digit_letter{
+    "lexer.number.error.fraction_no_digit_letter", [] {
+      expect_number_failure(std::string_view{"1.x"}, 2,
+                            "expected digit in fraction");
+    }};
+
+// @test lexer.number.error.fraction_no_digit_dot
+[[maybe_unused]] static const registrar test_lexer_number_error_fraction_no_digit_dot{
+    "lexer.number.error.fraction_no_digit_dot", [] {
+      expect_number_failure(std::string_view{"1.."}, 2,
+                            "expected digit in fraction");
+    }};
+
+// @test lexer.number.error.fraction_no_digit_bracket
+[[maybe_unused]] static const registrar test_lexer_number_error_fraction_no_digit_bracket{
+    "lexer.number.error.fraction_no_digit_bracket", [] {
+      expect_number_failure(std::string_view{"1.]"}, 2,
+                            "expected digit in fraction");
+    }};
+
+// @test lexer.number.error.exponent_no_digit_eof
+[[maybe_unused]] static const registrar test_lexer_number_error_exponent_no_digit_eof{
+    "lexer.number.error.exponent_no_digit_eof", [] {
+      expect_number_failure(std::string_view{"1e"}, 2,
+                            "expected digit in exponent");
+      expect_number_failure(std::string_view{"1E"}, 2,
+                            "expected digit in exponent");
+    }};
+
+// @test lexer.number.error.exponent_no_digit_letter
+[[maybe_unused]] static const registrar test_lexer_number_error_exponent_no_digit_letter{
+    "lexer.number.error.exponent_no_digit_letter", [] {
+      expect_number_failure(std::string_view{"1ex"}, 2,
+                            "expected digit in exponent");
+    }};
+
+// @test lexer.number.error.exponent_plus_no_digit
+[[maybe_unused]] static const registrar test_lexer_number_error_exponent_plus_no_digit{
+    "lexer.number.error.exponent_plus_no_digit", [] {
+      expect_number_failure(std::string_view{"1e+"}, 3,
+                            "expected digit in exponent");
+      expect_number_failure(std::string_view{"1e+x"}, 3,
+                            "expected digit in exponent");
+      expect_number_failure(std::string_view{"1e++1"}, 3,
+                            "expected digit in exponent");
+    }};
+
+// @test lexer.number.error.exponent_minus_no_digit
+[[maybe_unused]] static const registrar test_lexer_number_error_exponent_minus_no_digit{
+    "lexer.number.error.exponent_minus_no_digit", [] {
+      expect_number_failure(std::string_view{"1e-"}, 3,
+                            "expected digit in exponent");
+      expect_number_failure(std::string_view{"1E-"}, 3,
+                            "expected digit in exponent");
+      expect_number_failure(std::string_view{"1E-x"}, 3,
+                            "expected digit in exponent");
+    }};
+
+// @test lexer.number.error.offset_with_prefix
+[[maybe_unused]] static const registrar test_lexer_number_error_offset_with_prefix{
+    "lexer.number.error.offset_with_prefix", [] {
+      expect_number_failure(std::string_view{" 01"}, 2,
+                            "leading zero in number", 1);
+      expect_number_failure(std::string_view{"  1."}, 4,
+                            "expected digit in fraction", 2);
+      expect_number_failure(std::string_view{"  1e+"}, 5,
+                            "expected digit in exponent", 2);
+    }};
+
+// @test lexer.number.error.keeps_pos_and_raw_on_failure
+[[maybe_unused]] static const registrar test_lexer_number_error_keeps_pos_and_raw_on_failure{
+    "lexer.number.error.keeps_pos_and_raw_on_failure", [] {
+      cursor state{std::string_view{"  1.x"}, 2};
+      std::string_view raw{"sentinel"};
+      error failure;
+      check(!state.scan_number(raw, failure), "scan fails");
+      check_eq(state.pos, std::size_t{2});
+      check_eq(raw, std::string_view{"sentinel"});
+      check_eq(failure.offset, std::size_t{4});
+      check_eq(std::string_view{failure.message},
+               std::string_view{"expected digit in fraction"});
+    }};
+
+// @test lexer.integration.skip_then_scan_string
+[[maybe_unused]] static const registrar test_lexer_integration_skip_then_scan_string{
+    "lexer.integration.skip_then_scan_string", [] {
+      cursor state{std::string_view{" \t \"abc\""}, 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{3});
+      std::string output;
+      error failure;
+      check(state.scan_string(output, failure), "string after whitespace");
+      check_eq(output, std::string{"abc"});
+      check_eq(state.pos, std::size_t{8});
+    }};
+
+// @test lexer.integration.skip_then_scan_number
+[[maybe_unused]] static const registrar test_lexer_integration_skip_then_scan_number{
+    "lexer.integration.skip_then_scan_number", [] {
+      cursor state{std::string_view{"\n\t-12.5e2 "}, 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{2});
+      std::string_view raw;
+      error failure;
+      check(state.scan_number(raw, failure), "number after whitespace");
+      check_eq(raw, std::string_view{"-12.5e2"});
+      check_eq(state.pos, std::size_t{9});
+      check_eq(state.peek(), ' ');
+    }};
+
+// @test lexer.token_kind.values_distinct
+[[maybe_unused]] static const registrar test_lexer_token_kind_values_distinct{
+    "lexer.token_kind.values_distinct", [] {
+      const std::vector<token_kind> kinds{
+          token_kind::end_of_input, token_kind::null_value,
+          token_kind::boolean,       token_kind::number,
+          token_kind::string,        token_kind::array_begin,
+          token_kind::array_end,     token_kind::object_begin,
+          token_kind::object_end};
+      for (std::size_t first = 0; first < kinds.size(); ++first) {
+        for (std::size_t second = first + 1; second < kinds.size(); ++second) {
+          check(kinds[first] != kinds[second], "token kinds distinct");
+        }
+      }
+    }};
+
+}  // namespace
