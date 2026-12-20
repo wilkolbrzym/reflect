@@ -1,0 +1,262 @@
+# Format extension guide
+
+This guide explains how to add a new format on top of the format-agnostic
+engine. The contract lives in `src/engine/format.cppm` (`reflect.engine.format`)
+and is exported by the `reflect` umbrella module.
+
+## Contract
+
+A format frontend is a default-constructible tag type in the format's own
+namespace. Three functions are found by argument-dependent lookup (ADL) in that
+namespace:
+
+```cpp
+std::string_view format_name(const Tag&);
+
+reflect::engine::result<reflect::engine::document> format_parse(
+    const Tag& tag,
+    std::string_view input,
+    reflect::engine::format::parse_options options);
+
+std::string format_stringify(
+    const Tag& tag,
+    const reflect::engine::document& doc);
+```
+
+`format_frontend<Format>` checks these hooks at compile time. The tag is passed
+explicitly, so no engine template needs a format-specific specialization and
+the hooks can live in another module. The same ADL pattern is used by
+`reflect_fields` in `reflect.engine.reflection`.
+
+`parse_options` is a small value type:
+
+```cpp
+struct parse_options {
+  std::size_t max_depth = 512;
+  bool allow_trailing = false;
+  bool validate_utf8 = true;
+};
+```
+
+A format decides which options apply to its syntax and forwards or reports
+them consistently. The adapter always passes the options value unchanged.
+
+The generic adapters in `reflect::engine::format` are:
+
+```cpp
+template <class Format>
+engine::result<engine::document> parse(
+    std::string_view input, parse_options options = {});
+
+template <class Format, class T>
+engine::result<T> parse_typed(
+    std::string_view input, parse_options options = {});
+
+template <class Format>
+std::string stringify_document(const engine::document& doc);
+
+template <class Format, class T>
+std::string stringify(const T& value);
+
+template <class Format>
+constexpr std::string_view format_name();
+```
+
+`parse_typed` converts the parsed document with `engine::from_document<T>`.
+Parse errors keep their byte offset; conversion errors come from the engine
+reflection layer. `stringify` converts a C++ value with `engine::to_document`
+before calling the format serializer. All parse failures are returned as
+`reflect::engine::error{offset, message}` values, never exceptions.
+
+`tests/test_format.cpp` contains a complete in-test key=value format that
+implements these hooks and exercises parse, stringify, typed roundtrips, option
+forwarding, offsets, and concept rejection.
+
+## Module layout for a new format
+
+Use one directory per format, for example `ini`:
+
+```text
+src/formats/ini/
+  scanner.cppm       reflect.ini.scanner    structural scan, SIMD reuse
+  ondemand.cppm      reflect.ini.ondemand   lazy view and key lookup
+  parser.cppm        reflect.ini.parser     DOM materialization
+  serializer.cppm    reflect.ini.serializer document output
+  reflect.cppm       reflect.ini.reflect    typed adapters if needed
+  ini.cppm           reflect.ini            umbrella and format tag/hooks
+  README.md          format notes and policies
+```
+
+Each module is a C++26 named module with standard headers only in the global
+module fragment. No project headers are allowed.
+
+Recommended module dependencies:
+
+```text
+reflect.simd -> reflect.ini.scanner -> reflect.ini.ondemand
+reflect.engine + reflect.ini.scanner -> reflect.ini.parser
+reflect.engine -> reflect.ini.serializer
+reflect.engine + reflect.ini.serializer -> reflect.ini.reflect
+all of the above -> reflect.ini umbrella
+```
+
+The engine must never import a format module. A format module may import
+`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`, and
+`reflect.simd`. One format must not import another format's modules.
+
+### Tag and ADL hooks
+
+Put the tag and hooks in the format's exported namespace, normally in the
+umbrella module so users only need one import:
+
+```cpp
+// src/formats/ini/ini.cppm
+module;
+
+#include <string>
+#include <string_view>
+
+export module reflect.ini;
+
+import reflect.engine;
+import reflect.engine.format;
+import reflect.engine.reflection;
+import reflect.ini.ondemand;
+import reflect.ini.parser;
+import reflect.ini.scanner;
+import reflect.ini.serializer;
+
+export import reflect.ini.scanner;
+export import reflect.ini.ondemand;
+export import reflect.ini.parser;
+export import reflect.ini.serializer;
+export import reflect.ini.reflect;
+
+export namespace reflect::ini {
+
+struct tag {};
+
+inline constexpr tag frontend{};
+
+inline std::string_view format_name(const tag&) { return "ini"; }
+
+inline engine::result<engine::document> format_parse(
+    const tag&, std::string_view input,
+    engine::format::parse_options options) {
+  return parser::parse(input, options);
+}
+
+inline std::string format_stringify(const tag&, const engine::document& doc) {
+  return serializer::stringify(doc);
+}
+
+}  // namespace reflect::ini
+```
+
+The parser and serializer names above are illustrative; match the actual
+exported API of those modules. The important part is that `format_name`,
+`format_parse`, and `format_stringify` are visible in the tag's associated
+namespace `reflect::ini` and have the exact contract signatures.
+
+### Umbrella and CMake registration
+
+Export the format from the project umbrella:
+
+```cpp
+// src/reflect.cppm
+export import reflect.simd;
+export import reflect.engine;
+export import reflect.engine.reflection;
+export import reflect.engine.format;
+export import reflect.ini;
+export import reflect.json;
+```
+
+Add every module unit to the module source list in the root `CMakeLists.txt`
+and keep architecture-specific scanner partitions next to the portable ones.
+Do not add a target per format unless a partition needs special compiler
+flags; the single `reflect` library keeps module scanning predictable. If a
+partition needs ISA flags, follow the `src/simd` pattern of per-file compile
+options for GCC.
+
+## Reusing SIMD and the engine
+
+A new format does not need a branch in the engine:
+
+- **Structural scanning**: import `reflect.simd` in `reflect.<name>.scanner`.
+  `classify_block` returns 64-byte `block_masks` for whitespace, structural,
+  quote, escape, control, non-ASCII, and digit bytes. `scan_plain_run`,
+  `skip_whitespace`, `parse_u64_digits`, and `parse_i64_fast` cover common
+  scalar work. The dispatcher chooses SSE2, SSE4.2, AVX2, AVX-512, NEON, or
+  SWAR at runtime.
+- **Document construction**: use `reflect::engine::builder` in the parser.
+  Append nodes bottom-up with `make_*`, then call `finish(root)`.
+- **Typed conversion**: rely on `reflect.engine.reflection` and ADL
+  `reflect_fields`; `parse_typed` and `stringify` already generic over the
+  format tag.
+- **On-demand access**: build a lazy view in `reflect.<name>.ondemand` on top
+  of the scanner if random access matters; the DOM parser can share the same
+  stage-one masks and tape.
+- **Binding**: the format-specific parser must still validate its grammar,
+  reject malformed input with byte offsets, and keep the engine document
+  format-neutral.
+
+If a SIMD helper belongs to a reusable primitive, add it to `reflect.simd`
+instead of duplicating it in a format scanner. Keep format syntax out of
+`src/simd` and `src/engine`.
+
+## Tests and benchmarks
+
+Add `tests/test_<name>.cpp` with unique test markers:
+
+```cpp
+// @test ini.parse.basic
+// @test ini.parse.typed_roundtrip
+// @test ini.errors.offsets
+// @test ini.stringify.canonical
+```
+
+CMake discovers `tests/test_*.cpp` and registers every `// @test` marker as a
+CTest test with the suite label from the first name component. The style check
+requires total test code to stay at least 2x library code.
+
+Also add benchmark coverage under `benchmarks/` using the shared benchmark
+support, and record any new ISA or allocation path in the benchmark matrix.
+Do not claim performance numbers without a reproducible benchmark run.
+
+## Checklist
+
+1. Create `src/formats/<name>/` with scanner, on-demand, parser, serializer,
+   reflect, umbrella, and README module units as needed.
+2. Define a default-constructible tag in namespace `reflect::<name>` and
+   provide the three ADL hooks with the exact signatures.
+3. Keep the engine untouched; add only generic primitives to
+   `reflect.engine` / `reflect.simd` if every format benefits.
+4. Export the umbrella from `src/reflect.cppm` and add modules to
+   `CMakeLists.txt`.
+5. Add focused tests with `<name>.*` markers, including malformed input,
+   offsets, typed roundtrips, options, and boundary behavior.
+6. Add benchmarks and update the format README.
+7. Update `scripts/ci/select_tests.py` path mappings and labels if a new test
+   suite or build file is introduced.
+8. Run the style/architecture checks and the new tests:
+
+```sh
+python3 scripts/ci/style_check.py
+cmake --build build/agent-c6 --parallel 4
+ctest --test-dir build/agent-c6 -L '<name>|style|architecture' --output-on-failure
+```
+
+## Boundary rules
+
+- `src/engine/` and `src/simd/` must not mention a concrete format name and
+  must not import a format module.
+- A format may import `reflect.engine`, `reflect.engine.reflection`,
+  `reflect.engine.format`, and `reflect.simd`.
+- Scanner and on-demand modules must not create import cycles through the
+  parser or serializer.
+- Umbrella modules export format modules; they do not own format syntax.
+- Errors are values with byte offsets; parsing and reflection do not throw
+  for malformed input.
+- All project C++ is C++26 named modules with ASCII source and no project
+  headers.

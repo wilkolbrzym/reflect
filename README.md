@@ -19,58 +19,70 @@
 > notice. There are no releases and no compatibility promises.
 
 Reflect is an experimental C++26 project for one format-agnostic engine with
-many format frontends. JSON is the first format. Future formats will be added
-as separate modules on top of the same engine.
-
-The first implementation milestone is available: a modules-only engine, a
-strict JSON parser and compact serializer, and a reflection adapter.
+many format frontends. JSON is the first format, with both a DOM mode and an
+on-demand mode. The engine provides a shared SIMD/SWAR layer, a compact arena
+document, typed reflection, and a small format extension contract. Future
+formats are added as modules on top of the same engine.
 
 ## Status
 
 | Area | State |
 | --- | --- |
-| `reflect.engine` flat document and value model | Implemented |
+| `reflect.simd` runtime dispatch | SWAR, SSE2, SSE4.2, AVX2, AVX-512BW, NEON |
+| `reflect.simd` kernels | Classification, plain scan, whitespace, SWAR numbers |
+| `reflect.engine` compact DOM | 16-byte nodes, reserved builder, typed views |
 | Engine reflection (`reflect_fields` via ADL) | Implemented |
-| JSON lexer with SWAR scanning and UTF-8 validation | Implemented |
-| JSON recursive-descent parser | Implemented |
-| JSON compact serializer | Implemented |
-| Focused CTest suite | 508 tests, passing on GCC 16 and Clang 23 |
+| Format extension contract (`reflect.engine.format`) | Implemented |
+| JSON DOM lexer, parser, serializer | Implemented and optimized |
+| JSON SIMD scanner and structural tape | Implemented |
+| JSON on-demand API and typed on-demand parser | Implemented |
+| Focused CTest suite | 621 tests, passing on GCC 16, Clang 23, ARM64 NEON |
 | Smart CI (path-selected tests) | Implemented |
-| Additional formats | Planned |
+| Multi-ISA benchmark CI (SDE, QEMU, ARM64) | Implemented |
+| Additional formats | Planned (see `docs/format-guide.md`) |
 
 ## One engine, many formats
 
 ```mermaid
 flowchart LR
-  engine["reflect.engine<br/>format-agnostic engine"]
-  json["reflect.json<br/>first format"]
+  simd["reflect.simd<br/>SWAR/SSE2/SSE4.2/AVX2/AVX-512/NEON"]
+  engine["reflect.engine<br/>format-agnostic DOM + format contract"]
+  json["reflect.json<br/>DOM + on-demand + scanner"]
   future["reflect.&lt;format&gt;<br/>future formats"]
 
   json --> engine
+  json --> simd
   future --> engine
+  future --> simd
 ```
 
-The engine never imports a format module and contains no JSON code. JSON
-lives in modules under `src/formats/json/` and depends only on
-`reflect.engine` and `reflect.engine.reflection`.
+The engine never imports a format or mentions JSON. JSON lives under
+`src/formats/json/` and depends on `reflect.engine` and `reflect.simd`.
+`docs/format-guide.md` documents the extension checklist.
 
 ## Module map
 
 | Module | Responsibility |
 | --- | --- |
-| `reflect.engine` | Flat arena document, `value` views, `builder`, errors |
+| `reflect.simd` | ISA detection, runtime dispatch, override, SIMD/SWAR kernels |
+| `reflect.engine` | Flat arena document, compact nodes, `value`, `builder`, errors |
 | `reflect.engine.reflection` | ADL `reflect_fields` descriptors and `to_document` / `from_document` |
+| `reflect.engine.format` | Format frontend concept, ADL hooks, generic parse/stringify adapters |
+| `reflect.json.scanner` | SIMD structural pass, validation, compact token tape |
+| `reflect.json.ondemand` | Lazy zero-copy document/value, paths, iteration, typed parse |
 | `reflect.json.lexer` | JSON scanning, escapes, UTF-8 validation, number grammar |
-| `reflect.json.parser` | Recursive-descent JSON parser |
+| `reflect.json.parser` | Fast recursive-descent DOM parser |
 | `reflect.json.serializer` | Compact JSON output |
 | `reflect.json.reflect` | Typed `parse<T>` and `stringify<T>` on top of reflection |
 | `reflect.json` | JSON umbrella module |
 | `reflect` | Project umbrella module |
 
 All project C++ code is written as C++26 named modules. There are no project
-headers.
+headers. SIMD intrinsic headers appear only in module partitions.
 
 ## Usage
+
+### DOM mode
 
 ```cpp
 import reflect;
@@ -92,15 +104,42 @@ int main() {
 }
 ```
 
-Value access is a lightweight view into the document: `is_null`, `is_bool`,
-`is_int64`, `is_double`, `is_number`, `is_string`, `is_array`, `is_object`,
-`as_bool`, `as_int64`, `as_double`, `as_string`, `size`, `empty`, `contains`,
-`operator[]`, and `key_at`. A document is move-only and owns its storage.
+### On-demand mode
 
-Malformed JSON returns `std::expected` with a byte offset and message. The
-parser does not throw on invalid input.
+No padding is required and unescaped strings are zero-copy views into the
+input. `parse` validates the full document and builds a compact structural
+tape without materializing DOM nodes.
 
-## Reflection
+```cpp
+import reflect;
+
+int main() {
+  const std::string text = R"({"user":{"name":"Alice","tags":["c++","simd"]}})";
+  auto doc = reflect::json::ondemand::parse(text);
+  if (!doc) {
+    return 1;
+  }
+
+  auto name = doc->root()["user"]["name"].as_string();
+  auto tag = doc->root()["user"]["tags"][1].as_string();
+
+  for (auto item : doc->root()["user"]["tags"].elements()) {
+    // iterate lazily
+  }
+  auto value = doc->at("/user/tags/0");
+  return name == "Alice" && tag == "simd" && value.is_string() ? 0 : 1;
+}
+```
+
+On-demand supports object/array iteration (including structured bindings via
+`items()`), JSON Pointer lookup with `at`, raw token access with `raw()`,
+owning documents via `parse_owning`, and direct typed conversion:
+
+```cpp
+auto user = reflect::json::ondemand::parse<person>(text);
+```
+
+### Reflection
 
 The stable reflection layer works across compilers through ADL customization:
 
@@ -125,46 +164,102 @@ auto reflect_fields(const person&) {
   };
 }
 
-// Serialize a struct:
+// Serialize and parse a struct:
 auto text = reflect::json::stringify(person{"Alice", 30, {1, 2, 3}});
-
-// Parse a struct:
 auto parsed = reflect::json::parse<person>(text);
 ```
 
 GCC 16 and GCC 17 snapshots implement C++26 reflection (`std::meta`) with
 `-std=c++26 -freflection`. Clang 23 does not implement P2996 yet, so the
-portable ADL descriptor is the stable cross-compiler layer. Compiler
-reflection remains available for GCC-only experiments.
+portable ADL descriptor is the stable cross-compiler layer.
 
-## Design constraints
+## SIMD and ISA dispatch
 
-- C++26 only. No C++20 or C++23 compatibility layer.
-- C++ named modules only. No project headers.
-- One format-agnostic engine. Formats depend on the engine; the engine never
-  imports a format.
-- JSON is a format on the engine, not part of the engine.
-- Parse errors are values, not exceptions.
-- Standard library only in the core. No third-party runtime dependency.
-- No emoji in repository text.
+`reflect.simd` compiles per-ISA classifier partitions:
 
-## Performance direction
+- x86-64: SSE2 baseline, SSE4.2, AVX2, AVX-512BW
+- AArch64: NEON
+- portable fallback: SWAR word-at-a-time kernels
 
-The implementation is designed for throughput and low compile time:
+Dispatch selects the best supported ISA at runtime and can be forced with
+`REFLECT_ISA=swar|sse2|sse42|avx2|avx512|neon` or `set_isa_override`. On GCC,
+ISA partitions are compiled with per-source flags; on Clang they use function
+target attributes. The AVX-512 path is verified in CI under Intel SDE; NEON is
+verified both on a native ARM64 runner and under `qemu-aarch64`.
 
-- flat arena storage for document nodes, array elements, object members, and
-  string bytes
-- lightweight `value` views instead of per-value allocations
-- SWAR scanning for plain ASCII string runs
-- lookup tables for whitespace, digits, hex digits, and UTF-8
-- `std::from_chars` for number conversion
+## Performance direction and measurements
+
+The implementation is designed for throughput:
+
+- 64-byte SIMD block classification with mask-to-tape structural scanning
+- flat arena storage and 16-byte document nodes
+- reserved builder arenas and reusable parser scratch buffers
+- SWAR number parsing and `std::from_chars` fallback
+- zero-copy unescaped strings in on-demand mode
 - compact serializer with reserved output and `std::to_chars`
 
-Benchmarks live in `benchmarks/` and report MB/s and ns/op. A preliminary GCC
-16 release benchmark on a 262 KB generated payload measured 73.86 MiB/s
-(3.39 ms per parse). This is a baseline for optimization, not a claim of
-beating Glaze or simdjson; comparisons require measured runs against those
-libraries.
+Measured on an Intel i5-6500T (2.5 GHz), GCC 16.2 Release, 262,150-byte
+generated `records` payload, median of 20 runs:
+
+| Benchmark | ISA | Throughput |
+| --- | --- | --- |
+| DOM parse | SWAR | 85.5 MiB/s |
+| DOM parse | SSE2 | 123.5 MiB/s |
+| DOM parse | SSE4.2 | 127.8 MiB/s |
+| DOM parse | AVX2 | 134.6 MiB/s |
+| DOM parse | auto (AVX2) | 136.9 MiB/s |
+| On-demand parse (index) | SWAR | 111.1 MiB/s |
+| On-demand parse (index) | AVX2 | 149.1 MiB/s |
+| On-demand field traversal | AVX2 | 96.0 MiB/s |
+| Typed `parse<T>` | AVX2 | 105.0 MiB/s |
+| SIMD classify kernel | AVX2 | 2730 MiB/s |
+
+The original baseline was 73.86 MiB/s for DOM parse. These are experimental
+numbers on one machine. Emulated SDE/QEMU throughput is useful for functional
+and relative ISA checks, not as a native performance claim.
+
+### Fair comparison with Glaze and simdjson
+
+A reproducible head-to-head benchmark against pinned Glaze `v9.1.0` and
+simdjson `v5.5.0` uses identical payloads, compiler, flags
+(`-O3 -DNDEBUG -march=native`), iteration count, and a checksum scheme verified
+to produce identical results across all three libraries. On the 256 KiB
+`records` payload (GCC 16.2, i5-6500T, median of 100 runs):
+
+| Operation | Reflect | Glaze | simdjson |
+| --- | ---: | ---: | ---: |
+| Generic DOM parse | 140.8 MiB/s | 181.8 MiB/s | 767.1 MiB/s |
+| DOM parse + full checksum | 115.2 MiB/s | 129.8 MiB/s | 325.9 MiB/s |
+| Typed `vector<record>` parse + checksum | 81.9 MiB/s | 435.6 MiB/s | 501.1 MiB/s |
+
+Reflect is currently slower than both mature libraries, especially in typed
+extraction. Full methodology, all payload shapes (`records`, `strings`,
+`numbers`, `nested`), and reproduction instructions are in
+[benchmarks/COMPARISON.md](benchmarks/COMPARISON.md):
+
+```bash
+bash scripts/ci/run_external_compare.sh --iterations 100
+```
+
+Benchmarks live in `benchmarks/` and emit machine-readable JSON. The
+`Benchmarks` GitHub Actions workflow runs native x86 forced-ISA benchmarks,
+AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`, `max`,
+`Skylake-Server`, `Nehalem`), native ARM64 NEON benchmarks, and an
+experimental cross-compiled `qemu-aarch64` NEON job.
+
+## Documentation
+
+- [docs/usage.md](docs/usage.md): detailed usage for DOM, on-demand, typed
+  reflection, SIMD controls, formats, benchmarks, and tests.
+- [docs/api-reference.md](docs/api-reference.md): complete API reference with
+  original/experimental versus standard/non-original classification.
+- [docs/architecture.md](docs/architecture.md): engine, SIMD, scanner,
+  on-demand, reflection, and format boundaries.
+- [docs/format-guide.md](docs/format-guide.md): how to add a new format.
+- [docs/results.md](docs/results.md) and
+  [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md): measured results and
+  fair comparison against Glaze and simdjson.
+- [CHANGELOG.md](CHANGELOG.md): release notes for the 2026-12-20 update.
 
 ## Build and test
 
@@ -188,41 +283,39 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 
 ## Tests and CI
 
-The test suite is intentionally large and rigorous:
-
-- currently 508 named tests, all passing on GCC 16 and Clang 23
-- test code is 3.27x the library code LOC; at least 2x is enforced by the
-  style check
+- 621 named tests, passing on GCC 16 and Clang 23
+- also passing on AArch64 under `qemu-aarch64` with the NEON partition
+- test code is 2.01x the library code LOC; at least 2x is enforced
 - every behavior has a named focused test registered with CTest
-- tests are labelled by area: `engine`, `lexer`, `parser`, `serializer`,
-  `reflection`, `style`, `architecture`
+- labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `parser`,
+  `serializer`, `reflection`, `format`, `style`, and `architecture`
 
 CI is smart about what it runs:
 
-- a style and architecture check runs on every pull request, including
-  documentation-only changes
-- code changes select only the affected test labels; a PR can run one check or
-  hundreds of tests depending on its paths
+- style and architecture checks run on every pull request
+- code changes select only the affected test labels
 - pushes to `main` run the full suite
-- both GCC 16 and Clang 23 build the project with warnings as errors
+- both GCC 16 and Clang 23 build with warnings as errors
+- benchmark workflow runs the ISA/emulation matrix separately
 
-The selection logic lives in `scripts/ci/select_tests.py`; the lightweight
-style and architecture rules live in `scripts/ci/style_check.py`.
+The selection logic lives in `scripts/ci/select_tests.py`; style and
+architecture rules live in `scripts/ci/style_check.py`.
 
 ## Repository layout
 
 ```text
 .
-├── .github/                CI, issue forms, PR policy, labels
+├── .github/                CI, benchmark matrix, issue forms, PR policy
 ├── assets/                 C++ logo used in this README
-├── benchmarks/             throughput benchmark harness
-├── docs/                   architecture, roadmap, MVP contract
+├── benchmarks/             JSON, on-demand, typed, SIMD benchmark harnesses
+├── cmake/toolchains/       aarch64 cross-compilation toolchain file
+├── docs/                   architecture, roadmap, format guide, design docs
 ├── examples/               buildable usage examples
-├── scripts/ci/             smart test selection and style checks
+├── scripts/ci/             test selection, style checks, benchmark runners
 ├── src/
-│   ├── engine/             reflect.engine and reflect.engine.reflection
-│   ├── formats/
-│   │   └── json/           lexer, parser, serializer, reflection modules
+│   ├── simd/               reflect.simd and ISA partitions
+│   ├── engine/             DOM engine, reflection, format contract
+│   ├── formats/json/       scanner, on-demand, lexer, parser, serializer
 │   └── reflect.cppm        project umbrella module
 ├── tests/                  focused CTest suite
 ├── CMakeLists.txt
@@ -234,13 +327,17 @@ style and architecture rules live in `scripts/ci/style_check.py`.
 
 ## Roadmap
 
-- [x] One format-agnostic engine with a flat document model
+- [x] One format-agnostic engine with a compact flat document model
 - [x] C++26 modules-only layout
-- [x] JSON lexer, parser, serializer, and reflection adapter
+- [x] JSON DOM lexer, parser, serializer, and reflection adapter
+- [x] SIMD/SWAR layer with SSE2, SSE4.2, AVX2, AVX-512BW, and NEON
+- [x] JSON SIMD scanner and on-demand mode with typed extraction
+- [x] Format extension contract and guide
+- [x] Multi-ISA benchmark CI with SDE, QEMU, and ARM64 NEON
 - [x] Focused test suite, style checks, and smart CI
-- [ ] Published benchmark numbers against Glaze and simdjson
+- [ ] Second format module to exercise the format guide end to end
+- [ ] Further DOM/on-demand throughput work against Glaze and simdjson baselines
 - [ ] P2996 compiler-reflection backend for GCC where available
-- [ ] Second format module to prove the engine boundary
 - [ ] Fuzzing and long-running conformance corpus
 
 ## Contributing

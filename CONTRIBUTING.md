@@ -29,7 +29,10 @@ If you want to propose code, open an issue first.
 - C++26 only. No C++20 or C++23 compatibility path.
 - C++ named modules only. No project headers.
 - One format-agnostic engine: `reflect.engine`.
-- Formats depend on the engine; the engine never imports a format.
+- Formats depend on the engine, engine reflection, format contract, and SIMD;
+  the engine and SIMD layers never import a format.
+- New formats implement the ADL contract in `reflect.engine.format`; see
+  [docs/format-guide.md](docs/format-guide.md).
 - JSON is a format module, not part of the engine.
 - Stable reflection uses ADL `reflect_fields(const T&)`; see
   [README.md](README.md).
@@ -65,8 +68,9 @@ Tests are intentionally large and focused.
 - Test code must stay at least 2x the library code LOC.
 - Do not test only what cannot change. Test boundaries, errors, exact offsets,
   roundtrips, and regressions.
-- CI selects tests by changed paths; labels include `engine`, `lexer`,
-  `parser`, `serializer`, `reflection`, `style`, and `architecture`.
+- CI selects tests by changed paths; labels include `engine`, `simd`,
+  `scanner`, `ondemand`, `lexer`, `parser`, `serializer`, `reflection`,
+  `format`, `style`, and `architecture`.
 
 The style and architecture checks live in `scripts/ci/style_check.py`; smart
 test selection lives in `scripts/ci/select_tests.py`.
@@ -80,6 +84,7 @@ labels:
 | --- | --- |
 | `type: bug`, `type: feature`, `type: experiment` | The kind of work. |
 | `area: json`, `area: parser`, `area: reflection` | The affected part. |
+| `area: simd`, `area: scanner`, `area: ondemand`, `area: format` | New engine and format areas. |
 | `status: needs triage` | Not reviewed by a maintainer yet. |
 | `status: needs design` | The approach is not settled. |
 | `status: ready` | The work is scoped and can start. |
