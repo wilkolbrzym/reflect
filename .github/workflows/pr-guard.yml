@@ -18,35 +18,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Comment and close
-        uses: actions/github-script@v9
-        with:
-          script: |
-            if (context.payload.pull_request.author_association === "OWNER") {
-              return;
-            }
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ASSOCIATION: ${{ github.event.pull_request.author_association }}
+        run: |
+          if [ "${ASSOCIATION}" = "OWNER" ]; then
+            echo "Owner pull request; policy does not close it."
+            exit 0
+          fi
 
-            const issue_number = context.issue.number;
-            const { owner, repo } = context.repo;
-            const body = [
-              "Pull requests are currently limited to the repository maintainer.",
-              "",
-              "Issues and Discussions are open to everyone. If you want to propose",
-              "a code change, please open an issue first so the design can be",
-              "discussed before implementation.",
-              "",
-              "This pull request has been closed automatically.",
-            ].join("\n");
+          gh pr comment "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --body "Pull requests are currently limited to the repository maintainer.
 
-            await github.rest.issues.createComment({
-              owner,
-              repo,
-              issue_number,
-              body,
-            });
+          Issues and Discussions are open to everyone. If you want to propose a code change, please open an issue first so the design can be discussed before implementation.
 
-            await github.rest.pulls.update({
-              owner,
-              repo,
-              pull_number: issue_number,
-              state: "closed",
-            });
+          This pull request has been closed automatically."
+
+          gh pr close "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}"
