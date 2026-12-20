@@ -83,7 +83,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-venv
           python3 -m venv .cmake-venv
-          .cmake-venv/bin/pip install --quiet cmake
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
           echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
 
       - name: Install GCC 16
