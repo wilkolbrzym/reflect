@@ -129,3 +129,23 @@ jobs:
           echo "### ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
           echo "${{ needs.plan.outputs.summary }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Labels: \`${{ needs.plan.outputs.labels }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  required:
+    name: CI gate
+    if: always()
+    needs: [plan, style, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required jobs
+        shell: bash
+        run: |
+          echo "plan=${{ needs.plan.result }} style=${{ needs.style.result }} test=${{ needs.test.result }}"
+          if [[ "${{ needs.plan.result }}" != "success" ]]; then
+            exit 1
+          fi
+          if [[ "${{ needs.style.result }}" != "success" ]]; then
+            exit 1
+          fi
+          if [[ "${{ needs.test.result }}" != "success" && "${{ needs.test.result }}" != "skipped" ]]; then
+            exit 1
+          fi
