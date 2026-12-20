@@ -1,0 +1,749 @@
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <source_location>
+#include <string>
+#include <string_view>
+#include <utility>
+
+import reflect.engine;
+import reflect.json.scanner;
+import reflect.simd;
+import reflect.test.harness;
+
+using reflect::engine::error;
+using reflect::json::scanner::build;
+using reflect::json::scanner::decode_string;
+using reflect::json::scanner::max_depth;
+using reflect::json::scanner::scan_only;
+using reflect::json::scanner::structural_index;
+using reflect::json::scanner::token_kind;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::fail;
+using reflect::test::quote;
+using reflect::test::registrar;
+
+namespace {
+
+std::string bytes(std::initializer_list<unsigned char> values) {
+  std::string out;
+  out.reserve(values.size());
+  for (const unsigned char value : values) {
+    out.push_back(static_cast<char>(value));
+  }
+  return out;
+}
+
+structural_index parse_ok(std::string_view input,
+                          std::source_location location =
+                              std::source_location::current()) {
+  auto parsed = build(input);
+  if (!parsed) {
+    fail("expected scanner success for " + quote(input) + " but got " +
+             reflect::test::describe(parsed.error()),
+         location);
+  }
+  return std::move(*parsed);
+}
+
+void expect_error(std::string_view input, std::size_t offset,
+                  std::string_view message,
+                  std::source_location location =
+                      std::source_location::current()) {
+  auto parsed = build(input);
+  if (parsed) {
+    fail("expected scanner failure for " + quote(input), location);
+  }
+  const error got = parsed.error();
+  if (got.offset != offset || got.message != message) {
+    fail("for " + quote(input) + " expected error{offset=" +
+             std::to_string(offset) + ", message=" + quote(message) +
+             "} but got " + reflect::test::describe(got),
+         location);
+  }
+}
+
+void expect_kind(const structural_index& index, std::size_t position,
+                 token_kind kind,
+                 std::source_location location =
+                     std::source_location::current()) {
+  check(position < index.size(), "token position in range", location);
+  check_eq(static_cast<int>(index.at(position).kind),
+           static_cast<int>(kind), location);
+}
+
+std::string_view scanned_slice(std::string_view input,
+                               const structural_index& index,
+                               std::size_t position) {
+  const auto& item = index.at(position);
+  return input.substr(item.begin, item.end - item.begin);
+}
+
+
+// @test scanner.empty_and_whitespace
+[[maybe_unused]] static const registrar test_scanner_empty_and_whitespace{
+    "scanner.empty_and_whitespace", [] {
+      expect_error("", 0, "unexpected end of input");
+      expect_error(" ", 1, "unexpected end of input");
+      expect_error(" \t\r\n", 4, "unexpected end of input");
+      const structural_index spaced = parse_ok(" \t\r\n  null \r\n\t ");
+      check_eq(spaced.size(), std::size_t{1});
+      expect_kind(spaced, 0, token_kind::null_value);
+      check_eq(spaced.at(0).begin, std::uint32_t{6});
+      check_eq(spaced.at(0).end, std::uint32_t{10});
+    }};
+
+// @test scanner.scalars
+[[maybe_unused]] static const registrar test_scanner_scalars{
+    "scanner.scalars", [] {
+      const structural_index truth = parse_ok("true");
+      check_eq(truth.size(), std::size_t{1});
+      expect_kind(truth, 0, token_kind::true_value);
+      check_eq(truth.at(0).begin, std::uint32_t{0});
+      check_eq(truth.at(0).end, std::uint32_t{4});
+
+      expect_kind(parse_ok("false"), 0, token_kind::false_value);
+      expect_kind(parse_ok("null"), 0, token_kind::null_value);
+      const structural_index number = parse_ok("-123.5e+2");
+      expect_kind(number, 0, token_kind::number);
+      check_eq(number.at(0).begin, std::uint32_t{0});
+      check_eq(number.at(0).end, std::uint32_t{9});
+
+      const structural_index plain = parse_ok("\"hello\"");
+      check_eq(plain.size(), std::size_t{1});
+      expect_kind(plain, 0, token_kind::string);
+      check_eq(plain.at(0).begin, std::uint32_t{0});
+      check_eq(plain.at(0).end, std::uint32_t{7});
+
+      const structural_index escaped = parse_ok("\"he\\\"llo\"");
+      expect_kind(escaped, 0, token_kind::string_escaped);
+      check_eq(escaped.at(0).begin, std::uint32_t{0});
+      check_eq(escaped.at(0).end, std::uint32_t{9});
+
+      const structural_index empty_string = parse_ok("\"\"");
+      expect_kind(empty_string, 0, token_kind::string);
+      check_eq(empty_string.at(0).begin, std::uint32_t{0});
+      check_eq(empty_string.at(0).end, std::uint32_t{2});
+    }};
+
+// @test scanner.containers
+[[maybe_unused]] static const registrar test_scanner_containers{
+    "scanner.containers", [] {
+      const std::string input = R"({"a":[1,true,null],"b":{"c":"x"}})";
+      const structural_index index = parse_ok(input);
+      check_eq(index.size(), std::size_t{10});
+
+      const auto& root = index.at(0);
+      expect_kind(index, 0, token_kind::object);
+      check_eq(root.begin, std::uint32_t{0});
+      check_eq(root.end, static_cast<std::uint32_t>(input.size()));
+      check_eq(root.subtree_end, std::uint32_t{10});
+      check_eq(root.count, std::uint32_t{2});
+
+      expect_kind(index, 1, token_kind::string);
+      check_eq(index.at(1).begin, std::uint32_t{1});
+      check_eq(index.at(1).end, std::uint32_t{4});
+
+      const auto& items = index.at(2);
+      expect_kind(index, 2, token_kind::array);
+      check_eq(items.begin, std::uint32_t{5});
+      check_eq(items.end, std::uint32_t{18});
+      check_eq(items.subtree_end, std::uint32_t{6});
+      check_eq(items.count, std::uint32_t{3});
+
+      expect_kind(index, 3, token_kind::number);
+      check_eq(index.at(3).begin, std::uint32_t{6});
+      check_eq(index.at(3).end, std::uint32_t{7});
+      expect_kind(index, 4, token_kind::true_value);
+      check_eq(index.at(4).begin, std::uint32_t{8});
+      check_eq(index.at(4).end, std::uint32_t{12});
+      expect_kind(index, 5, token_kind::null_value);
+      check_eq(index.at(5).begin, std::uint32_t{13});
+      check_eq(index.at(5).end, std::uint32_t{17});
+
+      expect_kind(index, 6, token_kind::string);
+      check_eq(index.at(6).begin, std::uint32_t{19});
+      check_eq(index.at(6).end, std::uint32_t{22});
+
+      const auto& nested = index.at(7);
+      expect_kind(index, 7, token_kind::object);
+      check_eq(nested.begin, std::uint32_t{23});
+      check_eq(nested.end, std::uint32_t{32});
+      check_eq(nested.subtree_end, std::uint32_t{10});
+      check_eq(nested.count, std::uint32_t{1});
+
+      expect_kind(index, 8, token_kind::string);
+      expect_kind(index, 9, token_kind::string);
+      check_eq(index.at(8).begin, std::uint32_t{24});
+      check_eq(index.at(8).end, std::uint32_t{27});
+      check_eq(index.at(9).begin, std::uint32_t{28});
+      check_eq(index.at(9).end, std::uint32_t{31});
+    }};
+
+// @test scanner.empty_containers
+[[maybe_unused]] static const registrar test_scanner_empty_containers{
+    "scanner.empty_containers", [] {
+      const structural_index empty_array = parse_ok("[ ]");
+      check_eq(empty_array.size(), std::size_t{1});
+      expect_kind(empty_array, 0, token_kind::array);
+      check_eq(empty_array.at(0).begin, std::uint32_t{0});
+      check_eq(empty_array.at(0).end, std::uint32_t{3});
+      check_eq(empty_array.at(0).subtree_end, std::uint32_t{1});
+      check_eq(empty_array.at(0).count, std::uint32_t{0});
+
+      const structural_index empty_object = parse_ok("{\n\t}");
+      check_eq(empty_object.size(), std::size_t{1});
+      expect_kind(empty_object, 0, token_kind::object);
+      check_eq(empty_object.at(0).begin, std::uint32_t{0});
+      check_eq(empty_object.at(0).end, std::uint32_t{4});
+      check_eq(empty_object.at(0).subtree_end, std::uint32_t{1});
+      check_eq(empty_object.at(0).count, std::uint32_t{0});
+
+      const structural_index nested = parse_ok("[[],{}]");
+      check_eq(nested.size(), std::size_t{3});
+      check_eq(nested.at(0).count, std::uint32_t{2});
+      check_eq(nested.at(1).count, std::uint32_t{0});
+      check_eq(nested.at(2).count, std::uint32_t{0});
+      check_eq(nested.at(0).subtree_end, std::uint32_t{3});
+    }};
+
+// @test scanner.whitespace_between_tokens
+[[maybe_unused]] static const registrar test_scanner_whitespace_between_tokens{
+    "scanner.whitespace_between_tokens", [] {
+      const std::string_view spaced_input =
+          " \t{ \r\n \"a\" \t : \n [ \r 1 , \t 2 ] \n } \t";
+      const structural_index spaced = parse_ok(spaced_input);
+      check_eq(spaced.size(), std::size_t{5});
+      expect_kind(spaced, 0, token_kind::object);
+      expect_kind(spaced, 1, token_kind::string);
+      expect_kind(spaced, 2, token_kind::array);
+      expect_kind(spaced, 3, token_kind::number);
+      expect_kind(spaced, 4, token_kind::number);
+      check_eq(spaced.at(0).count, std::uint32_t{1});
+      check_eq(spaced.at(2).count, std::uint32_t{2});
+      check_eq(scanned_slice(spaced_input, spaced, 1),
+               std::string_view{"\"a\""});
+    }};
+
+// @test scanner.raw_spans
+[[maybe_unused]] static const registrar test_scanner_raw_spans{
+    "scanner.raw_spans", [] {
+      const std::string input = " { \"key\" : [ -1.5e2 , \"v\" ] } ";
+      const structural_index index = parse_ok(input);
+      check_eq(index.size(), std::size_t{5});
+      check_eq(scanned_slice(input, index, 0), "{ \"key\" : [ -1.5e2 , \"v\" ] }");
+      check_eq(scanned_slice(input, index, 1), "\"key\"");
+      check_eq(scanned_slice(input, index, 2), "[ -1.5e2 , \"v\" ]");
+      check_eq(scanned_slice(input, index, 3), "-1.5e2");
+      check_eq(scanned_slice(input, index, 4), "\"v\"");
+    }};
+
+// @test scanner.block_boundary_quotes
+[[maybe_unused]] static const registrar test_scanner_block_boundary_quotes{
+    "scanner.block_boundary_quotes", [] {
+      // Closing quote lands exactly on byte 64 (first byte of block 2).
+      {
+        std::string input;
+        input.push_back('"');
+        input.append(63, 'a');
+        input.push_back('"');
+        const structural_index index = parse_ok(input);
+        check_eq(index.size(), std::size_t{1});
+        expect_kind(index, 0, token_kind::string);
+        check_eq(index.at(0).begin, std::uint32_t{0});
+        check_eq(index.at(0).end, std::uint32_t{65});
+      }
+      // Escaped quote straddles the boundary: backslash at 63, quote at 64.
+      {
+        std::string input;
+        input.push_back('"');
+        input.append(62, 'a');
+        input.push_back('\\');
+        input.push_back('"');
+        input.push_back('"');
+        const structural_index index = parse_ok(input);
+        check_eq(index.size(), std::size_t{1});
+        expect_kind(index, 0, token_kind::string_escaped);
+        check_eq(index.at(0).begin, std::uint32_t{0});
+        check_eq(index.at(0).end, std::uint32_t{66});
+        std::string decoded;
+        error failure;
+        check(decode_string(std::string_view{input}.substr(1, 64), 1, decoded,
+                            failure),
+              "decode escaped quote at boundary");
+        check_eq(decoded, std::string(62, 'a') + "\"");
+      }
+      // Two trailing backslashes at 62..63 then closing quote at 64.
+      {
+        std::string input;
+        input.push_back('"');
+        input.append(61, 'a');
+        input.push_back('\\');
+        input.push_back('\\');
+        input.push_back('"');
+        const structural_index index = parse_ok(input);
+        expect_kind(index, 0, token_kind::string_escaped);
+        std::string decoded;
+        error failure;
+        check(decode_string(std::string_view{input}.substr(1, 63), 1, decoded,
+                            failure),
+              "decode escaped backslash at boundary");
+        check_eq(decoded, std::string(61, 'a') + "\\");
+      }
+      // Three trailing backslashes (odd) then escaped quote at 64.
+      {
+        std::string input;
+        input.push_back('"');
+        input.append(60, 'a');
+        input.push_back('\\');
+        input.push_back('\\');
+        input.push_back('\\');
+        input.push_back('"');
+        input.push_back('"');
+        const structural_index index = parse_ok(input);
+        expect_kind(index, 0, token_kind::string_escaped);
+        std::string decoded;
+        error failure;
+        check(decode_string(std::string_view{input}.substr(1, 64), 1, decoded,
+                            failure),
+              "decode three backslashes and escaped quote");
+        check_eq(decoded, std::string(60, 'a') + "\\\"");
+      }
+      // Odd backslash run crosses the boundary: backslash at 63, backslash at
+      // 64, quote at 65 becomes unescaped.
+      {
+        std::string input;
+        input.push_back('"');
+        input.append(62, 'a');
+        input.push_back('\\');
+        input.push_back('\\');
+        input.push_back('"');
+        const structural_index index = parse_ok(input);
+        expect_kind(index, 0, token_kind::string_escaped);
+        std::string decoded;
+        error failure;
+        check(decode_string(std::string_view{input}.substr(1, 64), 1, decoded,
+                            failure),
+              "decode cross-block backslash pair");
+        check_eq(decoded, std::string(62, 'a') + "\\");
+      }
+    }};
+
+// @test scanner.block_boundary_tails
+[[maybe_unused]] static const registrar test_scanner_block_boundary_tails{
+    "scanner.block_boundary_tails", [] {
+      for (std::size_t length = 0; length <= 70; ++length) {
+        std::string text(length, 'x');
+        const std::string input = "[\"" + text + "\"]";
+        const structural_index index = parse_ok(input);
+        check_eq(index.size(), std::size_t{2});
+        expect_kind(index, 0, token_kind::array);
+        expect_kind(index, 1, token_kind::string);
+        check_eq(index.at(1).begin, std::uint32_t{1});
+        check_eq(index.at(1).end,
+                 static_cast<std::uint32_t>(input.size() - 1));
+      }
+      // Scalar token spanning the 64-byte boundary.
+      {
+        std::string input(60, ' ');
+        input += "1234567890";
+        const structural_index index = parse_ok(input);
+        check_eq(index.size(), std::size_t{1});
+        expect_kind(index, 0, token_kind::number);
+        check_eq(index.at(0).begin, std::uint32_t{60});
+        check_eq(index.at(0).end, std::uint32_t{70});
+      }
+      // Whitespace-only block followed by a token in the next block.
+      {
+        std::string input(128, ' ');
+        input += "\"tail\"";
+        const structural_index index = parse_ok(input);
+        check_eq(index.size(), std::size_t{1});
+        expect_kind(index, 0, token_kind::string);
+        check_eq(index.at(0).begin, std::uint32_t{128});
+        check_eq(index.at(0).end, std::uint32_t{134});
+      }
+      // Literal spanning blocks.
+      {
+        std::string input(62, ' ');
+        input += "false";
+        const structural_index index = parse_ok(input);
+        check_eq(index.size(), std::size_t{1});
+        expect_kind(index, 0, token_kind::false_value);
+        check_eq(index.at(0).begin, std::uint32_t{62});
+        check_eq(index.at(0).end, std::uint32_t{67});
+      }
+    }};
+
+// @test scanner.decode_escapes
+[[maybe_unused]] static const registrar test_scanner_decode_escapes{
+    "scanner.decode_escapes", [] {
+      auto decode = [](std::string_view body, std::uint32_t offset = 1) {
+        std::string out;
+        error failure;
+        const bool ok = decode_string(body, offset, out, failure);
+        if (!ok) {
+          fail("decode failed: " + reflect::test::describe(failure));
+        }
+        return out;
+      };
+      check_eq(decode(R"(\"\\\/\b\f\n\r\t)"),
+               std::string{"\"\\/\b\f\n\r\t"});
+      check_eq(decode("plain"), std::string{"plain"});
+      check_eq(decode(R"(\u0041)"), std::string{"A"});
+      check_eq(decode(R"(\u00e9)"), bytes({0xC3, 0xA9}));
+      check_eq(decode(R"(\u20AC)"), bytes({0xE2, 0x82, 0xAC}));
+      check_eq(decode(R"(\uD83D\uDE00)"),
+               bytes({0xF0, 0x9F, 0x98, 0x80}));
+      check_eq(decode(R"(\uD800\uDC00)"),
+               bytes({0xF0, 0x90, 0x80, 0x80}));
+      const std::string nul = decode(R"(\u0000)");
+      check_eq(nul.size(), std::size_t{1});
+      check_eq(static_cast<unsigned char>(nul[0]), static_cast<unsigned char>(0));
+
+      std::string appended = "prefix:";
+      error failure;
+      check(decode_string(R"(a\nb)", 10, appended, failure),
+            "decode appends to existing string");
+      check_eq(appended, std::string{"prefix:a\nb"});
+
+      error validation;
+      check(reflect::json::scanner::validate_string(R"(ok\u0041)", 1,
+                                                    validation),
+            "validate_string accepts valid escape");
+    }};
+
+// @test scanner.invalid_escapes
+[[maybe_unused]] static const registrar test_scanner_invalid_escapes{
+    "scanner.invalid_escapes", [] {
+      expect_error(R"("\x")", 1, "invalid escape sequence");
+      expect_error(R"("\q")", 1, "invalid escape sequence");
+      expect_error(R"("\u12")", 3, "incomplete \\u escape");
+      expect_error(R"("\u12G4")", 5, "invalid hex digit in \\u escape");
+      expect_error(R"("\uDC00")", 1,
+                   "unexpected low surrogate in \\u escape");
+      expect_error(R"("\uD800")", 1,
+                   "missing low surrogate in \\u escape");
+      expect_error(R"("\uD800\u0041")", 1,
+                   "invalid low surrogate in \\u escape");
+      expect_error(R"("\uD800xx")", 1,
+                   "missing low surrogate in \\u escape");
+      expect_error("\"abc\\", 0, "unterminated string");
+      expect_error("\"abc", 0, "unterminated string");
+    }};
+
+// @test scanner.utf8_validation
+[[maybe_unused]] static const registrar test_scanner_utf8_validation{
+    "scanner.utf8_validation", [] {
+      const std::string valid2 = bytes({'"', 0xC3, 0xA9, '"'});
+      expect_kind(parse_ok(valid2), 0, token_kind::string);
+      const std::string valid3 = bytes({'"', 0xE2, 0x82, 0xAC, '"'});
+      expect_kind(parse_ok(valid3), 0, token_kind::string);
+      const std::string valid4 =
+          bytes({'"', 0xF0, 0x9F, 0x98, 0x80, '"'});
+      expect_kind(parse_ok(valid4), 0, token_kind::string);
+      const std::string mixed =
+          bytes({'"', 'a', 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 'b', '"'});
+      const structural_index mixed_index = parse_ok(mixed);
+      expect_kind(mixed_index, 0, token_kind::string);
+      check_eq(mixed_index.at(0).end, static_cast<std::uint32_t>(mixed.size()));
+
+      expect_error(bytes({'"', 0xC0, 0xAF, '"'}), 1, "invalid UTF-8 sequence");
+      expect_error(bytes({'"', 0xE0, 0x80, 0xAF, '"'}), 1,
+                   "invalid UTF-8 sequence");
+      expect_error(bytes({'"', 0xED, 0xA0, 0x80, '"'}), 1,
+                   "invalid UTF-8 sequence");
+      expect_error(bytes({'"', 0xF4, 0x90, 0x80, 0x80, '"'}), 1,
+                   "invalid UTF-8 sequence");
+      expect_error(bytes({'"', 0xC3, '"'}), 1, "invalid UTF-8 sequence");
+      expect_error(bytes({'"', 0xC3, 0x28, '"'}), 1, "invalid UTF-8 sequence");
+      expect_error(bytes({'"', 0x80, '"'}), 1, "invalid UTF-8 sequence");
+      expect_error(bytes({'"', 0xFF, '"'}), 1, "invalid UTF-8 sequence");
+      expect_error(bytes({'1', 0xC3, 0xA9}), 1,
+                   "unexpected non-ASCII byte outside string");
+      expect_error(bytes({0xE2, 0x82, 0xAC}), 0,
+                   "unexpected non-ASCII byte outside string");
+      expect_error(bytes({'"', 'a', 0xE2, 0x82, '"'}), 2,
+                   "invalid UTF-8 sequence");
+    }};
+
+// @test scanner.control_characters
+[[maybe_unused]] static const registrar test_scanner_control_characters{
+    "scanner.control_characters", [] {
+      expect_error(bytes({'"', 'a', '\n', 'b', '"'}), 2,
+                   "invalid control character in string");
+      expect_error(bytes({'"', 'a', '\t', 'b', '"'}), 2,
+                   "invalid control character in string");
+      expect_error(bytes({'"', 'a', 0x00, 'b', '"'}), 2,
+                   "invalid control character in string");
+      expect_error(bytes({'"', 'a', 0x1F, 'b', '"'}), 2,
+                   "invalid control character in string");
+      expect_error(bytes({'1', 0x01}), 1, "invalid control character");
+      expect_error(bytes({0x00}), 0, "invalid control character");
+      expect_error(bytes({'"', '\\', '\n', '"'}), 2,
+                   "invalid control character in string");
+      const structural_index allowed =
+          parse_ok(bytes({' ', '\t', '\r', '\n', '1', ' ', '\n'}));
+      check_eq(allowed.size(), std::size_t{1});
+      expect_kind(allowed, 0, token_kind::number);
+    }};
+
+// @test scanner.numbers
+[[maybe_unused]] static const registrar test_scanner_numbers{
+    "scanner.numbers", [] {
+      const char* valid[] = {
+          "0",
+          "-0",
+          "1",
+          "-1",
+          "10",
+          "1234567890",
+          "0.0",
+          "-0.0",
+          "0.5",
+          "1.25",
+          "-1.25",
+          "1e0",
+          "1E0",
+          "1e+10",
+          "1e-10",
+          "1E+10",
+          "1.25e+3",
+          "1.25E-3",
+          "-123.456e-78",
+          "18446744073709551615",
+          "999999999999999999999999999999999999999999",
+      };
+      for (const char* text : valid) {
+        const structural_index index = parse_ok(text);
+        check_eq(index.size(), std::size_t{1});
+        expect_kind(index, 0, token_kind::number);
+        check_eq(index.at(0).begin, std::uint32_t{0});
+        check_eq(index.at(0).end, static_cast<std::uint32_t>(
+                                      std::string_view{text}.size()));
+      }
+
+      expect_error("01", 1, "invalid number: leading zero");
+      expect_error("-01", 2, "invalid number: leading zero");
+      expect_error("00", 1, "invalid number: leading zero");
+      expect_error(".5", 0, "invalid number");
+      expect_error("-", 1, "invalid number");
+      expect_error("--1", 1, "invalid number");
+      expect_error("1.", 2, "invalid number: expected fraction digit");
+      expect_error("1.e2", 2, "invalid number: expected fraction digit");
+      expect_error("1e", 2, "invalid number: expected exponent digit");
+      expect_error("1e+", 3, "invalid number: expected exponent digit");
+      expect_error("1e-", 3, "invalid number: expected exponent digit");
+      expect_error("1e1e1", 3, "invalid number");
+      expect_error("1.2.3", 3, "invalid number");
+      expect_error("1x", 1, "invalid number");
+      expect_error("0x10", 1, "invalid number");
+      expect_error("1e1.5", 3, "invalid number");
+      expect_error("+1", 0, "invalid number");
+      expect_error("NaN", 0, "invalid literal");
+      expect_error("Infinity", 0, "invalid literal");
+    }};
+
+// @test scanner.literals
+[[maybe_unused]] static const registrar test_scanner_literals{
+    "scanner.literals", [] {
+      expect_kind(parse_ok("true"), 0, token_kind::true_value);
+      expect_kind(parse_ok("false"), 0, token_kind::false_value);
+      expect_kind(parse_ok("null"), 0, token_kind::null_value);
+      expect_error("True", 0, "invalid literal");
+      expect_error("FALSE", 0, "invalid literal");
+      expect_error("tru", 0, "invalid literal");
+      expect_error("truee", 0, "invalid literal");
+      expect_error("nul", 0, "invalid literal");
+      expect_error("nil", 0, "invalid literal");
+      expect_error("falsee", 0, "invalid literal");
+      expect_error("true false", 5, "trailing data after JSON value");
+      expect_error("null null", 5, "trailing data after JSON value");
+      expect_error("truefalse", 0, "invalid literal");
+    }};
+
+// @test scanner.syntax_errors
+[[maybe_unused]] static const registrar test_scanner_syntax_errors{
+    "scanner.syntax_errors", [] {
+      expect_error("]", 0, "unexpected token");
+      expect_error("}", 0, "unexpected token");
+      expect_error(",", 0, "unexpected token");
+      expect_error(":", 0, "unexpected token");
+      expect_error("[1,]", 3, "trailing comma in array");
+      expect_error("[,]", 1, "unexpected token");
+      expect_error("[1,,2]", 3, "unexpected token");
+      expect_error("[1 2]", 3, "expected ',' or ']' in array");
+      expect_error("[1}", 2, "expected ',' or ']' in array");
+      expect_error("[1", 2, "unexpected end of input in array");
+      expect_error("[", 1, "unexpected end of input in array");
+      expect_error("{\"a\":1,}", 7, "trailing comma in object");
+      expect_error("{\"a\" 1}", 5, "expected ':' after object key");
+      expect_error("{\"a\":1 \"b\":2}", 7, "expected ',' or '}' in object");
+      expect_error("{\"a\":1]", 6, "expected ',' or '}' in object");
+      expect_error("{\"a\":1", 6, "unexpected end of input in object");
+      expect_error("{\"a\":", 5, "unexpected end of input in object");
+      expect_error("{", 1, "unexpected end of input in object");
+      expect_error("{\"a\"}", 4, "expected ':' after object key");
+      expect_error("{\"a\":}", 5, "unexpected token");
+      expect_error("{1:2}", 1, "expected object key string");
+      expect_error("{,\"a\":1}", 1, "expected object key string");
+      expect_error("[,]", 1, "unexpected token");
+      expect_error("[1,,2]", 3, "unexpected token");
+      expect_error("\"a\" \"b\"", 4, "trailing data after JSON value");
+      expect_error("1 2", 2, "trailing data after JSON value");
+      expect_error("[1] x", 4, "trailing data after JSON value");
+      expect_error("{} {}", 3, "trailing data after JSON value");
+      expect_error("\"a\"x", 3, "trailing data after JSON value");
+      expect_error("123\"x\"", 3, "trailing data after JSON value");
+      expect_error("[1] [2]", 4, "trailing data after JSON value");
+    }};
+
+// @test scanner.valid_complex
+[[maybe_unused]] static const registrar test_scanner_valid_complex{
+    "scanner.valid_complex", [] {
+      const std::string input = R"json({
+        "name": "reflect",
+        "version": 26,
+        "tags": ["json", "simd", "on-demand"],
+        "meta": {
+          "active": true,
+          "score": -12.5e2,
+          "extra": null,
+          "nested": [[1, 2], [3, [4, 5]], []]
+        }
+      })json";
+      const structural_index index = parse_ok(input);
+      check(index.size() > 20, "complex document has many tokens");
+      check_eq(index.at(0).kind == token_kind::object, true);
+      check_eq(index.at(0).count, std::uint32_t{4});
+      check_eq(index.at(0).begin, static_cast<std::uint32_t>(input.find('{')));
+      check_eq(index.at(0).end,
+               static_cast<std::uint32_t>(input.find_last_of('}') + 1));
+    }};
+
+// @test scanner.depth_limit
+[[maybe_unused]] static const registrar test_scanner_depth_limit{
+    "scanner.depth_limit", [] {
+      std::string allowed(max_depth, '[');
+      allowed.append(max_depth, ']');
+      const structural_index deep = parse_ok(allowed);
+      check_eq(deep.size(), max_depth);
+      expect_kind(deep, 0, token_kind::array);
+      expect_kind(deep, max_depth - 1, token_kind::array);
+      check_eq(deep.at(max_depth - 1).count, std::uint32_t{0});
+      check_eq(deep.at(max_depth - 1).subtree_end,
+               static_cast<std::uint32_t>(max_depth));
+
+      std::string too_deep(max_depth + 1, '[');
+      too_deep.append(max_depth + 1, ']');
+      expect_error(too_deep, max_depth, "maximum nesting depth exceeded");
+
+      std::string objects;
+      for (std::size_t i = 0; i < max_depth; ++i) {
+        objects += "{\"a\":";
+      }
+      objects += "1";
+      objects.append(max_depth, '}');
+      const structural_index object_index = parse_ok(objects);
+      check_eq(object_index.at(0).count, std::uint32_t{1});
+
+      std::string too_many_objects;
+      for (std::size_t i = 0; i <= max_depth; ++i) {
+        too_many_objects += "{\"a\":";
+      }
+      too_many_objects += "1";
+      too_many_objects.append(max_depth + 1, '}');
+      expect_error(too_many_objects, max_depth * 5,
+                   "maximum nesting depth exceeded");
+    }};
+
+// @test scanner.large_payload
+[[maybe_unused]] static const registrar test_scanner_large_payload{
+    "scanner.large_payload", [] {
+      std::string input = "[";
+      for (int i = 0; i < 200; ++i) {
+        if (i != 0) {
+          input += ',';
+        }
+        input += "{\"id\":";
+        input += std::to_string(i);
+        input += ",\"text\":\"item-";
+        input += std::to_string(i);
+        input += "\"}";
+      }
+      input += "]";
+      check(input.size() > 4096, "payload spans many SIMD blocks");
+      const structural_index index = parse_ok(input);
+      check_eq(index.at(0).kind, token_kind::array);
+      check_eq(index.at(0).count, std::uint32_t{200});
+      check_eq(index.at(0).subtree_end,
+               static_cast<std::uint32_t>(index.size()));
+      check_eq(index.at(0).begin, std::uint32_t{0});
+      check_eq(index.at(0).end, static_cast<std::uint32_t>(input.size()));
+
+      std::size_t position = 1;
+      for (int i = 0; i < 200; ++i) {
+        expect_kind(index, position, token_kind::object);
+        check_eq(index.at(position).count, std::uint32_t{2});
+        expect_kind(index, position + 1, token_kind::string);
+        expect_kind(index, position + 2, token_kind::number);
+        expect_kind(index, position + 3, token_kind::string);
+        expect_kind(index, position + 4, token_kind::string);
+        position = index.at(position).subtree_end;
+      }
+      check_eq(position, index.size());
+    }};
+
+// @test scanner.api_and_moves
+[[maybe_unused]] static const registrar test_scanner_api_and_moves{
+    "scanner.api_and_moves", [] {
+      auto first = scan_only("[1,2,3]");
+      check(first.has_value(), "scan_only succeeds");
+      structural_index moved = std::move(*first);
+      check_eq(moved.size(), std::size_t{4});
+      check_eq(moved.tokens().size(), std::size_t{4});
+      check(!moved.empty(), "moved index not empty");
+      check_eq(moved.at(0).count, std::uint32_t{3});
+
+      structural_index assigned;
+      assigned = std::move(moved);
+      check_eq(assigned.size(), std::size_t{4});
+      check_eq(assigned.at(0).kind, token_kind::array);
+
+      auto bad = build("[1,");
+      check(!bad.has_value(), "malformed input fails");
+      check_eq(bad.error().offset, std::size_t{3});
+      check_eq(bad.error().message,
+               std::string{"unexpected end of input in array"});
+    }};
+
+// @test scanner.isa_consistency
+[[maybe_unused]] static const registrar test_scanner_isa_consistency{
+    "scanner.isa_consistency", [] {
+      const std::string input =
+          "{\"a\":[1,true,null,\"x\\\\y\\\"z\"],\"b\":-12.5e2,"
+          "\"c\":\"01234567890123456789012345678901234567890123456789"
+          "012345678901234567890123456789\"}";
+      auto baseline = build(input);
+      check(baseline.has_value(), "baseline parse succeeds");
+
+      const bool overridden = reflect::simd::set_isa_override(
+          reflect::simd::isa::swar);
+      if (overridden) {
+        auto swar = build(input);
+        check(swar.has_value(), "swar override parse succeeds");
+        check_eq(swar->size(), baseline->size());
+        for (std::size_t i = 0; i < baseline->size(); ++i) {
+          check_eq(static_cast<int>(swar->at(i).kind),
+                   static_cast<int>(baseline->at(i).kind));
+          check_eq(swar->at(i).begin, baseline->at(i).begin);
+          check_eq(swar->at(i).end, baseline->at(i).end);
+          check_eq(swar->at(i).subtree_end, baseline->at(i).subtree_end);
+          check_eq(swar->at(i).count, baseline->at(i).count);
+        }
+        reflect::simd::clear_isa_override();
+      }
+    }};
+
+}  // namespace

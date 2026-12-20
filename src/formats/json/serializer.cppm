@@ -1,9 +1,11 @@
 module;
 
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -16,42 +18,98 @@ namespace reflect::json::detail {
 
 inline constexpr char hex_digits[] = "0123456789abcdef";
 
+// Returns a mask with bit 7 set in every byte that must be escaped: control
+// bytes (< 0x20), '"' or '\\'. Bits are only used to locate the first byte.
+inline std::uint64_t escape_mask(std::uint64_t word) noexcept {
+  constexpr std::uint64_t high_bits = 0x8080808080808080ULL;
+  constexpr std::uint64_t low_bits = 0x0101010101010101ULL;
+  constexpr std::uint64_t space_bytes = 0x2020202020202020ULL;
+  constexpr std::uint64_t quote_bytes = 0x2222222222222222ULL;
+  constexpr std::uint64_t backslash_bytes = 0x5C5C5C5C5C5C5C5CULL;
+
+  const std::uint64_t control =
+      (word - space_bytes) & ~word & high_bits;
+  const std::uint64_t quoted = word ^ quote_bytes;
+  const std::uint64_t quote =
+      (quoted - low_bits) & ~quoted & high_bits;
+  const std::uint64_t slashed = word ^ backslash_bytes;
+  const std::uint64_t backslash =
+      (slashed - low_bits) & ~slashed & high_bits;
+  return control | quote | backslash;
+}
+
+inline void append_escaped_byte(std::string& out, unsigned char byte) {
+  switch (byte) {
+    case 0x22U:
+      out += "\\\"";
+      return;
+    case 0x5CU:
+      out += "\\\\";
+      return;
+    case 0x08U:
+      out += "\\b";
+      return;
+    case 0x0CU:
+      out += "\\f";
+      return;
+    case 0x0AU:
+      out += "\\n";
+      return;
+    case 0x0DU:
+      out += "\\r";
+      return;
+    case 0x09U:
+      out += "\\t";
+      return;
+    default:
+      if (byte < 0x20U) {
+        out += "\\u00";
+        out.push_back(hex_digits[static_cast<std::size_t>((byte >> 4U) & 0x0FU)]);
+        out.push_back(hex_digits[static_cast<std::size_t>(byte & 0x0FU)]);
+      } else {
+        out.push_back(static_cast<char>(byte));
+      }
+      return;
+  }
+}
+
 inline void append_escaped(std::string& out, std::string_view text) {
   out.push_back('"');
-  for (const char character : text) {
-    const unsigned char byte = static_cast<unsigned char>(character);
-    switch (byte) {
-      case 0x22U:
-        out += "\\\"";
-        break;
-      case 0x5CU:
-        out += "\\\\";
-        break;
-      case 0x08U:
-        out += "\\b";
-        break;
-      case 0x0CU:
-        out += "\\f";
-        break;
-      case 0x0AU:
-        out += "\\n";
-        break;
-      case 0x0DU:
-        out += "\\r";
-        break;
-      case 0x09U:
-        out += "\\t";
-        break;
-      default:
-        if (byte < 0x20U) {
-          out += "\\u00";
-          out.push_back(hex_digits[static_cast<std::size_t>((byte >> 4U) & 0x0FU)]);
-          out.push_back(hex_digits[static_cast<std::size_t>(byte & 0x0FU)]);
-        } else {
-          out.push_back(character);
-        }
-        break;
+  const char* const data = text.data();
+  const std::size_t size = text.size();
+  std::size_t run = 0;
+  std::size_t pos = 0;
+  while (size - pos >= 8) {
+    std::uint64_t word = 0;
+    std::memcpy(&word, data + pos, sizeof(word));
+    const std::uint64_t special = escape_mask(word);
+    if (special == 0) {
+      pos += 8;
+      continue;
     }
+    const std::size_t offset =
+        static_cast<std::size_t>(std::countr_zero(special)) >> 3;
+    const std::size_t hit = pos + offset;
+    if (hit > run) {
+      out.append(data + run, hit - run);
+    }
+    append_escaped_byte(out, static_cast<unsigned char>(data[hit]));
+    run = hit + 1;
+    pos = run;
+  }
+  while (pos < size) {
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
+      if (pos > run) {
+        out.append(data + run, pos - run);
+      }
+      append_escaped_byte(out, byte);
+      run = pos + 1;
+    }
+    ++pos;
+  }
+  if (run < size) {
+    out.append(data + run, size - run);
   }
   out.push_back('"');
 }

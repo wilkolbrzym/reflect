@@ -19,6 +19,10 @@ target_sources(
     test_serializer.cpp
     test_reflection.cpp
     test_architecture.cpp
+    test_format.cpp
+    test_simd.cpp
+    test_scanner.cpp
+    test_ondemand.cpp
 )
 
 target_link_libraries(reflect_tests PRIVATE reflect::reflect)

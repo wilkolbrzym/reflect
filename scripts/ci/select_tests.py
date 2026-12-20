@@ -54,11 +54,34 @@ def read_changed(path: str | None) -> list[str]:
 
 def dependencies(label: str) -> set[str]:
     graph = {
-        "engine": {"engine", "lexer", "parser", "serializer", "reflection"},
+        "engine": {
+            "engine",
+            "format",
+            "lexer",
+            "ondemand",
+            "parser",
+            "reflection",
+            "scanner",
+            "serializer",
+            "simd",
+        },
+        "simd": {
+            "format",
+            "lexer",
+            "ondemand",
+            "parser",
+            "reflection",
+            "scanner",
+            "serializer",
+            "simd",
+        },
+        "format": {"format", "reflection"},
+        "scanner": {"ondemand", "parser", "reflection", "scanner"},
+        "ondemand": {"ondemand"},
         "lexer": {"lexer", "parser", "reflection"},
         "parser": {"parser", "reflection"},
         "serializer": {"serializer", "reflection"},
-        "reflection": {"reflection", "serializer", "parser"},
+        "reflection": {"format", "parser", "reflection", "serializer"},
         "style": {"style"},
         "architecture": {"architecture"},
     }
@@ -75,8 +98,16 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return False, set()
     if path.startswith("src/engine/engine.cppm"):
         return True, {FULL}
+    if path.startswith("src/engine/format.cppm"):
+        return True, {"format", "reflection"}
     if path.startswith("src/engine/reflection.cppm"):
-        return True, {"reflection", "serializer", "parser"}
+        return True, {"format", "reflection", "serializer", "parser"}
+    if path.startswith("src/simd/"):
+        return True, {"simd"}
+    if path.startswith("src/formats/json/scanner.cppm"):
+        return True, {"scanner", "ondemand", "parser", "reflection"}
+    if path.startswith("src/formats/json/ondemand.cppm"):
+        return True, {"ondemand"}
     if path.startswith("src/formats/json/lexer.cppm"):
         return True, {"lexer", "parser", "reflection"}
     if path.startswith("src/formats/json/parser.cppm"):
@@ -86,9 +117,17 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
     if path.startswith("src/formats/json/reflect.cppm"):
         return True, {"reflection"}
     if path.startswith("src/formats/json/json.cppm"):
-        return True, {"parser", "serializer", "reflection"}
+        return True, {"scanner", "ondemand", "parser", "serializer", "reflection"}
     if path.startswith("tests/test_engine.cpp"):
         return True, {"engine"}
+    if path.startswith("tests/test_simd"):
+        return True, {"simd"}
+    if path.startswith("tests/test_scanner"):
+        return True, {"scanner"}
+    if path.startswith("tests/test_ondemand"):
+        return True, {"ondemand"}
+    if path.startswith("tests/test_format"):
+        return True, {"format"}
     if path.startswith("tests/test_lexer.cpp"):
         return True, {"lexer"}
     if path.startswith("tests/test_parser.cpp"):

@@ -104,19 +104,22 @@ def main() -> int:
             if '#include "' in text:
                 errors.append(f"project header include in module: {path.relative_to(ROOT)}")
 
-    # 3. Engine must not know JSON.
-    for engine_file in sorted((ROOT / "src" / "engine").glob("*.cppm")):
-        text = engine_file.read_text(encoding="utf-8").lower()
-        if "import reflect.json" in text or "reflect::json" in text or "json" in text:
-            errors.append(
-                f"engine module mentions JSON: {engine_file.relative_to(ROOT)}"
-            )
+    # 3. Engine and SIMD layers must not know any format.
+    for layer in ("engine", "simd"):
+        for module_file in sorted((ROOT / "src" / layer).glob("*.cppm")):
+            text = module_file.read_text(encoding="utf-8").lower()
+            if "import reflect.json" in text or "reflect::json" in text or "json" in text:
+                errors.append(
+                    f"{layer} module mentions JSON: {module_file.relative_to(ROOT)}"
+                )
 
     # 4. Umbrella and format module boundaries.
     reflect_umbrella = (ROOT / "src" / "reflect.cppm").read_text(encoding="utf-8")
     for required in (
+        "export import reflect.simd;",
         "export import reflect.engine;",
         "export import reflect.engine.reflection;",
+        "export import reflect.engine.format;",
         "export import reflect.json;",
     ):
         if required not in reflect_umbrella:
@@ -126,6 +129,8 @@ def main() -> int:
         encoding="utf-8"
     )
     for required in (
+        "export import reflect.json.scanner;",
+        "export import reflect.json.ondemand;",
         "export import reflect.json.parser;",
         "export import reflect.json.serializer;",
         "export import reflect.json.reflect;",

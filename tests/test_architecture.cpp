@@ -110,11 +110,22 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
       const std::vector<fs::path> required{
           source_root / "src/engine/engine.cppm",
           source_root / "src/engine/reflection.cppm",
+          source_root / "src/engine/format.cppm",
+          source_root / "src/formats/json/scanner.cppm",
+          source_root / "src/formats/json/ondemand.cppm",
           source_root / "src/formats/json/lexer.cppm",
           source_root / "src/formats/json/parser.cppm",
           source_root / "src/formats/json/serializer.cppm",
           source_root / "src/formats/json/reflect.cppm",
           source_root / "src/formats/json/json.cppm",
+          source_root / "src/simd/common.cppm",
+          source_root / "src/simd/swar.cppm",
+          source_root / "src/simd/simd.cppm",
+          source_root / "src/simd/sse2.cppm",
+          source_root / "src/simd/sse42.cppm",
+          source_root / "src/simd/avx2.cppm",
+          source_root / "src/simd/avx512.cppm",
+          source_root / "src/simd/neon.cppm",
           source_root / "src/reflect.cppm",
       };
       for (const fs::path& path : required) {
@@ -149,11 +160,16 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
           read_file(source_root / "src/reflect.cppm");
       check(text.find("export module reflect;") != std::string::npos,
             "reflect module name");
+      check(text.find("export import reflect.simd;") != std::string::npos,
+            "reflect exports simd");
       check(text.find("export import reflect.engine;") != std::string::npos,
             "reflect exports engine");
       check(text.find("export import reflect.engine.reflection;") !=
                 std::string::npos,
             "reflect exports engine reflection");
+      check(text.find("export import reflect.engine.format;") !=
+                std::string::npos,
+            "reflect exports engine format contract");
       check(text.find("export import reflect.json;") != std::string::npos,
             "reflect exports json");
     }};
@@ -165,6 +181,12 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
           read_file(source_root / "src/formats/json/json.cppm");
       check(text.find("export module reflect.json;") != std::string::npos,
             "json module name");
+      check(text.find("export import reflect.json.scanner;") !=
+                std::string::npos,
+            "json exports scanner");
+      check(text.find("export import reflect.json.ondemand;") !=
+                std::string::npos,
+            "json exports on-demand view");
       check(text.find("export import reflect.json.parser;") !=
                 std::string::npos,
             "json exports parser");
@@ -328,6 +350,127 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
             "serializer does not import parser");
       check(lexer.find("import reflect.json.serializer") == std::string::npos,
             "lexer does not import serializer");
+    }};
+
+// @test architecture.simd.has_no_format_knowledge
+[[maybe_unused]] static const registrar test_architecture_simd_has_no_format_knowledge{
+    "architecture.simd.has_no_format_knowledge", [] {
+      const auto simd_modules =
+          files_with_extension(source_root / "src/simd", ".cppm");
+      check(!simd_modules.empty(), "simd modules found");
+      for (const fs::path& path : simd_modules) {
+        std::string text = read_file(path);
+        for (char& character : text) {
+          character = static_cast<char>(
+              std::tolower(static_cast<unsigned char>(character)));
+        }
+        check(text.find("json") == std::string::npos,
+              "simd must not mention JSON: " + path.string());
+        check(text.find("import reflect.json") == std::string::npos,
+              "simd must not import a format: " + path.string());
+      }
+    }};
+
+// @test architecture.format_contract.depends_only_on_engine
+[[maybe_unused]] static const registrar test_architecture_format_contract_depends_only_on_engine{
+    "architecture.format_contract.depends_only_on_engine", [] {
+      const std::string text =
+          read_file(source_root / "src/engine/format.cppm");
+      check(text.find("export module reflect.engine.format;") !=
+                std::string::npos,
+            "format contract module name");
+      check(text.find("import reflect.engine;") != std::string::npos,
+            "format contract imports engine");
+      check(text.find("import reflect.engine.reflection;") !=
+                std::string::npos,
+            "format contract imports engine reflection");
+      check(text.find("import reflect.json") == std::string::npos,
+            "format contract does not import a format");
+    }};
+
+// @test architecture.json.scanner_and_ondemand_boundaries
+[[maybe_unused]] static const registrar test_architecture_json_scanner_and_ondemand_boundaries{
+    "architecture.json.scanner_and_ondemand_boundaries", [] {
+      const std::string scanner =
+          read_file(source_root / "src/formats/json/scanner.cppm");
+      check(scanner.find("export module reflect.json.scanner;") !=
+                std::string::npos,
+            "scanner module name");
+      check(scanner.find("import reflect.simd") != std::string::npos,
+            "scanner imports simd");
+      check(scanner.find("import reflect.engine") != std::string::npos,
+            "scanner imports engine");
+      check(scanner.find("import reflect.json.parser") == std::string::npos,
+            "scanner does not import parser");
+      check(scanner.find("import reflect.json.serializer") ==
+                std::string::npos,
+            "scanner does not import serializer");
+      check(scanner.find("import reflect.json.ondemand") == std::string::npos,
+            "scanner does not import on-demand view");
+      check(scanner.find("import reflect.json.reflect") == std::string::npos,
+            "scanner does not import reflection adapter");
+
+      const std::string ondemand =
+          read_file(source_root / "src/formats/json/ondemand.cppm");
+      check(ondemand.find("export module reflect.json.ondemand;") !=
+                std::string::npos,
+            "on-demand module name");
+      check(ondemand.find("import reflect.json.scanner") != std::string::npos,
+            "on-demand imports scanner");
+      check(ondemand.find("import reflect.engine") != std::string::npos,
+            "on-demand imports engine");
+      check(ondemand.find("import reflect.engine.reflection") !=
+                std::string::npos,
+            "on-demand imports engine reflection");
+      check(ondemand.find("import reflect.json.parser") == std::string::npos,
+            "on-demand does not import parser");
+      check(ondemand.find("import reflect.json.serializer") ==
+                std::string::npos,
+            "on-demand does not import serializer");
+      check(ondemand.find("import reflect.json.reflect") == std::string::npos,
+            "on-demand does not import reflection adapter");
+    }};
+
+// @test architecture.formats.are_isolated
+[[maybe_unused]] static const registrar test_architecture_formats_are_isolated{
+    "architecture.formats.are_isolated", [] {
+      std::vector<fs::path> format_dirs;
+      std::vector<std::string> format_names;
+      std::error_code error;
+      const fs::path formats_root = source_root / "src/formats";
+      for (fs::directory_iterator it(formats_root, error), end;
+           !error && it != end; it.increment(error)) {
+        if (!it->is_directory(error)) {
+          continue;
+        }
+        format_dirs.push_back(it->path());
+        format_names.push_back(it->path().filename().string());
+      }
+      check(!format_dirs.empty(), "format directories found");
+      for (std::size_t index = 0; index < format_dirs.size(); ++index) {
+        const auto modules = files_with_extension(format_dirs[index], ".cppm");
+        check(!modules.empty(),
+              "format has module units: " + format_dirs[index].string());
+        for (const fs::path& path : modules) {
+          const std::string text = read_file(path);
+          for (std::size_t other = 0; other < format_names.size(); ++other) {
+            if (other == index) {
+              continue;
+            }
+            check(text.find("import reflect." + format_names[other]) ==
+                      std::string::npos,
+                  "format module imports another format: " + path.string());
+          }
+        }
+      }
+      for (const fs::path& path :
+           files_with_extension(source_root / "src/engine", ".cppm")) {
+        const std::string text = read_file(path);
+        for (const std::string& name : format_names) {
+          check(text.find("import reflect." + name) == std::string::npos,
+                "engine module imports a format: " + path.string());
+        }
+      }
     }};
 
 }  // namespace

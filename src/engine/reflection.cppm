@@ -66,6 +66,77 @@ inline std::unexpected<error> failure(std::string message) {
   return std::unexpected<error>{error{0, std::move(message)}};
 }
 
+struct build_stats {
+  std::size_t nodes = 0;
+  std::size_t text_bytes = 0;
+  std::size_t elements = 0;
+  std::size_t members = 0;
+};
+
+inline void merge_stats(build_stats& total, const build_stats& part) noexcept {
+  total.nodes += part.nodes;
+  total.text_bytes += part.text_bytes;
+  total.elements += part.elements;
+  total.members += part.members;
+}
+
+template <class T>
+build_stats measure_node(const T& input);
+
+template <class T, class Descriptor>
+build_stats measure_field(const T& input, const Descriptor& descriptor) {
+  build_stats stats = measure_node(input.*(descriptor.member));
+  stats.text_bytes += descriptor.name.size();
+  stats.members += 1;
+  return stats;
+}
+
+template <class T>
+build_stats measure_node(const T& input) {
+  using bare = bare_t<T>;
+  build_stats stats;
+  if constexpr (std::is_same_v<bare, bool>) {
+    stats.nodes = 1;
+  } else if constexpr (std::is_integral_v<bare>) {
+    stats.nodes = 1;
+  } else if constexpr (std::is_floating_point_v<bare>) {
+    stats.nodes = 1;
+  } else if constexpr (std::is_same_v<bare, std::string> ||
+                       std::is_same_v<bare, std::string_view>) {
+    stats.nodes = 1;
+    stats.text_bytes = std::string_view{input}.size();
+  } else if constexpr (is_optional_v<bare>) {
+    if (!input.has_value()) {
+      stats.nodes = 1;
+    } else {
+      stats = measure_node(*input);
+    }
+  } else if constexpr (is_vector_v<bare>) {
+    using element_type = typename vector_traits<bare>::value_type;
+    stats.nodes = 1;
+    stats.elements = input.size();
+    if constexpr (std::is_same_v<element_type, bool>) {
+      stats.nodes += input.size();
+    } else {
+      for (const auto& item : input) {
+        const build_stats child = measure_node(item);
+        merge_stats(stats, child);
+      }
+    }
+  } else if constexpr (reflectable<bare>) {
+    stats.nodes = 1;
+    const auto& descriptors = reflect_fields(input);
+    std::apply(
+        [&input, &stats](const auto&... descriptor) {
+          (merge_stats(stats, measure_field(input, descriptor)), ...);
+        },
+        descriptors);
+  } else {
+    static_assert(unsupported<bare>, "type is not supported by reflection");
+  }
+  return stats;
+}
+
 template <class T>
 std::uint32_t build_node(builder& out, const T& input) {
   using bare = bare_t<T>;
@@ -215,7 +286,8 @@ result<T> read_node(const value& input) {
             }
             using member_type =
                 std::remove_cvref_t<decltype(out.*(item.member))>;
-            if (!input.contains(item.name)) {
+            const std::optional<value> found = input.find(item.name);
+            if (!found) {
               if constexpr (!is_optional_v<member_type>) {
                 current.offset = 0;
                 current.message = "missing field '";
@@ -225,8 +297,7 @@ result<T> read_node(const value& input) {
               }
               return;
             }
-            result<member_type> parsed =
-                read_node<member_type>(input[item.name]);
+            result<member_type> parsed = read_node<member_type>(*found);
             if (!parsed) {
               current.offset = parsed.error().offset;
               current.message = "field '";
@@ -255,7 +326,9 @@ result<T> read_node(const value& input) {
 
 template <class T>
 document to_document(const T& input) {
+  const detail::build_stats stats = detail::measure_node(input);
   builder out;
+  out.reserve(stats.nodes + 1, stats.text_bytes, stats.elements, stats.members);
   const std::uint32_t root = detail::build_node(out, input);
   return out.finish(root);
 }

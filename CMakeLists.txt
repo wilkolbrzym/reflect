@@ -19,19 +19,55 @@ option(REFLECT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 add_library(reflect)
 add_library(reflect::reflect ALIAS reflect)
 
+set(REFLECT_MODULE_SOURCES
+  src/simd/common.cppm
+  src/simd/swar.cppm
+  src/simd/simd.cppm
+  src/engine/engine.cppm
+  src/engine/reflection.cppm
+  src/engine/format.cppm
+  src/formats/json/scanner.cppm
+  src/formats/json/ondemand.cppm
+  src/formats/json/lexer.cppm
+  src/formats/json/parser.cppm
+  src/formats/json/serializer.cppm
+  src/formats/json/reflect.cppm
+  src/formats/json/json.cppm
+  src/reflect.cppm
+)
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|X86)$")
+  list(
+    APPEND
+    REFLECT_MODULE_SOURCES
+    src/simd/sse2.cppm
+    src/simd/sse42.cppm
+    src/simd/avx2.cppm
+    src/simd/avx512.cppm
+  )
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(
+      src/simd/sse42.cppm
+      PROPERTIES COMPILE_OPTIONS "-msse4.2"
+    )
+    set_source_files_properties(
+      src/simd/avx2.cppm
+      PROPERTIES COMPILE_OPTIONS "-mavx2"
+    )
+    set_source_files_properties(
+      src/simd/avx512.cppm
+      PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw"
+    )
+  endif()
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64|armv8.*)$")
+  list(APPEND REFLECT_MODULE_SOURCES src/simd/neon.cppm)
+endif()
+
 target_sources(
   reflect
   PUBLIC
     FILE_SET CXX_MODULES
-    FILES
-      src/engine/engine.cppm
-      src/engine/reflection.cppm
-      src/formats/json/lexer.cppm
-      src/formats/json/parser.cppm
-      src/formats/json/serializer.cppm
-      src/formats/json/reflect.cppm
-      src/formats/json/json.cppm
-      src/reflect.cppm
+    FILES ${REFLECT_MODULE_SOURCES}
 )
 
 target_compile_features(reflect PUBLIC cxx_std_26)

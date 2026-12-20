@@ -1,6 +1,7 @@
 module;
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -10,14 +11,9 @@ module;
 export module reflect.json.lexer;
 
 import reflect.engine;
+import reflect.simd;
 
 namespace reflect::json::lexer::detail {
-
-inline constexpr std::uint64_t swar_high_bits = 0x8080808080808080ULL;
-inline constexpr std::uint64_t swar_low_bits = 0x0101010101010101ULL;
-inline constexpr std::uint64_t swar_space_bytes = 0x2020202020202020ULL;
-inline constexpr std::uint64_t swar_quote_bytes = 0x2222222222222222ULL;
-inline constexpr std::uint64_t swar_backslash_bytes = 0x5C5C5C5C5C5C5C5CULL;
 
 inline constexpr std::array<std::uint8_t, 256> make_whitespace_table() {
   std::array<std::uint8_t, 256> table{};
@@ -112,68 +108,48 @@ inline void set_error(engine::error& err, std::size_t offset,
   err.message = message;
 }
 
-// Returns true if the 8-byte word contains a byte that is not a plain ASCII
-// string byte: a byte in [0x20, 0x7F] other than '"' and '\'. Carries from one
-// lane into the next may add extra set bits only when the word really does
-// contain such a byte, so the caller can safely fall back to a scalar scan.
-inline bool has_non_plain_byte(std::uint64_t word) noexcept {
-  const std::uint64_t high = word & swar_high_bits;
-  const std::uint64_t control =
-      (word - swar_space_bytes) & ~word & swar_high_bits;
-
-  const std::uint64_t quoted = word ^ swar_quote_bytes;
-  const std::uint64_t quote =
-      (quoted - swar_low_bits) & ~quoted & swar_high_bits;
-
-  const std::uint64_t slashed = word ^ swar_backslash_bytes;
-  const std::uint64_t backslash =
-      (slashed - swar_low_bits) & ~slashed & swar_high_bits;
-
-  return (high | control | quote | backslash) != 0;
-}
-
 // Returns the index of the first byte that is not a plain ASCII string byte.
-// Processes 16 bytes per iteration, then 8, then a scalar tail.
+// Very short runs use a scalar table scan; longer runs delegate to
+// reflect::simd::scan_plain_run so the active SIMD kernel is used.
 inline std::size_t scan_plain_run(std::string_view text,
                                   std::size_t index) noexcept {
   const std::size_t size = text.size();
+  if (index >= size) {
+    return size;
+  }
   const char* const data = text.data();
-
-  // Scan the first few bytes scalar-wise. Short ASCII runs and runs that are
-  // immediately followed by non-ASCII or escapes are common in mixed text and
-  // do not amortize the SWAR setup.
-  const std::size_t scalar_limit =
-      size - index < 8 ? size : index + 8;
+  const std::size_t scalar_limit = size - index < 32 ? size : index + 32;
   while (index < scalar_limit &&
          plain_table[static_cast<unsigned char>(data[index])] != 0U) {
     ++index;
   }
-  if (index < scalar_limit) {
+  if (index < scalar_limit || index >= size) {
     return index;
   }
+  return reflect::simd::scan_plain_run(text, index);
+}
 
-  while (size - index >= 16) {
-    std::uint64_t first = 0;
-    std::uint64_t second = 0;
-    std::memcpy(&first, data + index, sizeof(first));
-    std::memcpy(&second, data + index + 8, sizeof(second));
-    if (has_non_plain_byte(first) || has_non_plain_byte(second)) {
+// Scans a run of ASCII digits starting at index. Long runs use the digit mask
+// from the active SIMD classifier; short tails use a range check.
+inline std::size_t scan_digit_run(std::string_view text,
+                                  std::size_t index) noexcept {
+  const std::size_t size = text.size();
+  const char* const data = text.data();
+  while (size - index >= 64) {
+    const reflect::simd::block_masks masks =
+        reflect::simd::classify_block(data + index);
+    const std::uint64_t not_digits = ~masks.digits;
+    if (not_digits != 0) {
+      return index +
+             static_cast<std::size_t>(std::countr_zero(not_digits));
+    }
+    index += 64;
+  }
+  while (index < size) {
+    const unsigned char byte = static_cast<unsigned char>(data[index]);
+    if (byte < 0x30U || byte > 0x39U) {
       break;
     }
-    index += 16;
-  }
-
-  while (size - index >= 8) {
-    std::uint64_t word = 0;
-    std::memcpy(&word, data + index, sizeof(word));
-    if (has_non_plain_byte(word)) {
-      break;
-    }
-    index += 8;
-  }
-
-  while (index < size &&
-         plain_table[static_cast<unsigned char>(data[index])] != 0U) {
     ++index;
   }
   return index;
@@ -263,19 +239,24 @@ struct cursor {
   bool scan_number(std::string_view& raw, engine::error& err);
 };
 
-void cursor::skip_whitespace() noexcept {
+inline void cursor::skip_whitespace() noexcept {
   const std::size_t size = input.size();
   const char* const data = input.data();
   std::size_t index = pos;
-  while (index < size &&
+  std::size_t steps = 0;
+  while (index < size && steps < 16 &&
          detail::whitespace_table[static_cast<unsigned char>(data[index])] !=
              0U) {
     ++index;
+    ++steps;
+  }
+  if (index < size && steps >= 16) {
+    index = reflect::simd::skip_whitespace(input, index);
   }
   pos = index;
 }
 
-bool cursor::consume_literal(std::string_view literal) noexcept {
+inline bool cursor::consume_literal(std::string_view literal) noexcept {
   const std::size_t size = input.size();
   if (pos > size || size - pos < literal.size()) {
     return false;
@@ -290,7 +271,7 @@ bool cursor::consume_literal(std::string_view literal) noexcept {
   return true;
 }
 
-bool cursor::scan_string(std::string& out, engine::error& err) {
+inline bool cursor::scan_string(std::string& out, engine::error& err) {
   const std::size_t size = input.size();
   const char* const data = input.data();
   const std::size_t begin = pos;
@@ -441,7 +422,7 @@ bool cursor::scan_string(std::string& out, engine::error& err) {
   }
 }
 
-bool cursor::scan_number(std::string_view& raw, engine::error& err) {
+inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
   const std::size_t size = input.size();
   const char* const data = input.data();
   const std::size_t start = pos < size ? pos : size;
@@ -465,11 +446,7 @@ bool cursor::scan_number(std::string_view& raw, engine::error& err) {
       return false;
     }
   } else if (detail::is_digit(first)) {
-    ++index;
-    while (index < size &&
-           detail::is_digit(static_cast<unsigned char>(data[index]))) {
-      ++index;
-    }
+    index = detail::scan_digit_run(input, index + 1);
   } else {
     detail::set_error(err, index, "invalid number");
     return false;
@@ -478,10 +455,7 @@ bool cursor::scan_number(std::string_view& raw, engine::error& err) {
   if (index < size && data[index] == '.') {
     ++index;
     const std::size_t fraction_start = index;
-    while (index < size &&
-           detail::is_digit(static_cast<unsigned char>(data[index]))) {
-      ++index;
-    }
+    index = detail::scan_digit_run(input, index);
     if (index == fraction_start) {
       detail::set_error(err, index, "expected digit in fraction");
       return false;
@@ -494,10 +468,7 @@ bool cursor::scan_number(std::string_view& raw, engine::error& err) {
       ++index;
     }
     const std::size_t exponent_start = index;
-    while (index < size &&
-           detail::is_digit(static_cast<unsigned char>(data[index]))) {
-      ++index;
-    }
+    index = detail::scan_digit_run(input, index);
     if (index == exponent_start) {
       detail::set_error(err, index, "expected digit in exponent");
       return false;

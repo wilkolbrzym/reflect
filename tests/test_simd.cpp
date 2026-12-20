@@ -1,0 +1,1138 @@
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <sstream>
+#include <source_location>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+import reflect.simd;
+import reflect.test.harness;
+
+using reflect::simd::best_isa;
+using reflect::simd::block_masks;
+using reflect::simd::classify_block;
+using reflect::simd::classify_block_reference;
+using reflect::simd::classify_tail;
+using reflect::simd::clear_isa_override;
+using reflect::simd::isa;
+using reflect::simd::isa_name;
+using reflect::simd::is_isa_supported;
+using reflect::simd::parse_i64_fast;
+using reflect::simd::parse_isa_name;
+using reflect::simd::parse_u64_digits;
+using reflect::simd::scan_plain_run;
+using reflect::simd::set_isa_override;
+using reflect::simd::skip_whitespace;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::fail;
+using reflect::test::registrar;
+
+namespace {
+
+constexpr std::array<isa, 6> kAllIsas{isa::swar, isa::sse2,  isa::sse42,
+                                       isa::avx2, isa::avx512, isa::neon};
+
+std::uint64_t prefix_bits(std::size_t count) noexcept {
+  if (count >= 64) {
+    return ~std::uint64_t{0};
+  }
+  if (count == 0) {
+    return 0;
+  }
+  return (std::uint64_t{1} << count) - 1;
+}
+
+// Independent byte-at-a-time reference. Every bit in the result corresponds
+// to a byte in the first min(size, 64) bytes of data.
+block_masks reference_prefix(const char* data, std::size_t size) noexcept {
+  block_masks masks;
+  const std::size_t limit = size < 64 ? size : 64;
+  for (std::size_t i = 0; i < limit; ++i) {
+    const unsigned char byte = static_cast<unsigned char>(data[i]);
+    const std::uint64_t bit = std::uint64_t{1} << i;
+    if (byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r') {
+      masks.whitespace |= bit;
+    }
+    if (byte == ',' || byte == ':' || byte == '[' || byte == ']' ||
+        byte == '{' || byte == '}') {
+      masks.structural |= bit;
+    }
+    if (byte == '"') {
+      masks.quote |= bit;
+    }
+    if (byte == '\\') {
+      masks.backslash |= bit;
+    }
+    if (byte < 0x20U) {
+      masks.control |= bit;
+    }
+    if (byte >= 0x80U) {
+      masks.non_ascii |= bit;
+    }
+    if (byte >= '0' && byte <= '9') {
+      masks.digits |= bit;
+    }
+  }
+  return masks;
+}
+
+void check_masks(const block_masks& actual, const block_masks& expected,
+                 const char* context,
+                 std::source_location location =
+                     std::source_location::current()) {
+  const auto check_one = [&](std::uint64_t got, std::uint64_t want,
+                             const char* field) {
+    if (got != want) {
+      std::ostringstream out;
+      out << context << ": " << field << " actual=0x" << std::hex << got
+          << " expected=0x" << want;
+      fail(out.str(), location);
+    }
+  };
+  check_one(actual.whitespace, expected.whitespace, "whitespace");
+  check_one(actual.structural, expected.structural, "structural");
+  check_one(actual.quote, expected.quote, "quote");
+  check_one(actual.backslash, expected.backslash, "backslash");
+  check_one(actual.control, expected.control, "control");
+  check_one(actual.non_ascii, expected.non_ascii, "non_ascii");
+  check_one(actual.digits, expected.digits, "digits");
+}
+
+block_masks direct_classify(isa selected, const char* data) noexcept {
+  switch (selected) {
+    case isa::swar:
+      return reflect::simd::detail::classify_block_swar(data);
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
+    defined(_M_IX86)
+    case isa::sse2:
+      return reflect::simd::detail::classify_block_sse2(data);
+    case isa::sse42:
+      return reflect::simd::detail::classify_block_sse42(data);
+    case isa::avx2:
+      return reflect::simd::detail::classify_block_avx2(data);
+    case isa::avx512:
+      return reflect::simd::detail::classify_block_avx512(data);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    case isa::neon:
+      return reflect::simd::detail::classify_block_neon(data);
+#endif
+    default:
+      return classify_block_reference(data);
+  }
+}
+
+std::string bytes_string() {
+  std::string result(256, '\0');
+  for (std::size_t i = 0; i < 256; ++i) {
+    result[i] = static_cast<char>(static_cast<unsigned char>(i));
+  }
+  return result;
+}
+
+std::string repeated_block(char value) {
+  return std::string(64, value);
+}
+
+std::string random_block(std::uint64_t seed) {
+  std::string result(64, '\0');
+  std::uint64_t state = seed;
+  for (std::size_t i = 0; i < 64; ++i) {
+    state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+    result[i] =
+        static_cast<char>(static_cast<unsigned char>((state >> 32) & 0xFFU));
+  }
+  return result;
+}
+
+std::string special_mix_block() {
+  std::string block;
+  block.reserve(64);
+  block += " \t\n\r,:[]{}";
+  block.push_back('"');
+  block.push_back('\\');
+  block += "0123456789";
+  block.push_back('\0');
+  block.push_back('\x1f');
+  block.push_back('\x7f');
+  block.push_back('\x80');
+  block.push_back('\xff');
+  while (block.size() < 64) {
+    block.push_back('a');
+  }
+  block.resize(64);
+  return block;
+}
+
+struct override_scope {
+  override_scope() { clear_isa_override(); }
+  ~override_scope() { clear_isa_override(); }
+  override_scope(const override_scope&) = delete;
+  override_scope& operator=(const override_scope&) = delete;
+};
+
+class guarded_buffer {
+ public:
+  explicit guarded_buffer(std::string_view payload, std::size_t pre = 32,
+                          std::size_t post = 32)
+      : storage_(pre + payload.size() + post, static_cast<char>(0xA5)),
+        pre_(pre),
+        size_(payload.size()) {
+    if (!payload.empty()) {
+      std::memcpy(storage_.data() + pre_, payload.data(), payload.size());
+    }
+  }
+
+  const char* data() const noexcept { return storage_.data() + pre_; }
+  std::size_t size() const noexcept { return size_; }
+
+  bool guards_intact() const noexcept {
+    for (std::size_t i = 0; i < pre_; ++i) {
+      if (static_cast<unsigned char>(storage_[i]) != 0xA5U) {
+        return false;
+      }
+    }
+    for (std::size_t i = pre_ + size_; i < storage_.size(); ++i) {
+      if (static_cast<unsigned char>(storage_[i]) != 0xA5U) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+ private:
+  std::vector<char> storage_;
+  std::size_t pre_;
+  std::size_t size_;
+};
+
+#if defined(__unix__) || defined(__APPLE__)
+// Places the payload at the very end of a readable page followed by a
+// PROT_NONE page so any read past the payload faults.
+class page_guard_buffer {
+ public:
+  explicit page_guard_buffer(std::string_view payload) {
+    const long raw_page = ::sysconf(_SC_PAGESIZE);
+    if (raw_page <= 0) {
+      return;
+    }
+    page_size_ = static_cast<std::size_t>(raw_page);
+    if (payload.size() > page_size_) {
+      return;
+    }
+    void* mapping = ::mmap(nullptr, page_size_ * 2, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mapping == MAP_FAILED) {
+      return;
+    }
+    mapping_ = mapping;
+    char* base = static_cast<char*>(mapping_);
+    if (::mprotect(base + page_size_, page_size_, PROT_NONE) != 0) {
+      close_mapping();
+      return;
+    }
+    data_ = base + page_size_ - payload.size();
+    if (!payload.empty()) {
+      std::memcpy(data_, payload.data(), payload.size());
+    }
+  }
+
+  ~page_guard_buffer() { close_mapping(); }
+  page_guard_buffer(const page_guard_buffer&) = delete;
+  page_guard_buffer& operator=(const page_guard_buffer&) = delete;
+
+  bool valid() const noexcept { return mapping_ != nullptr; }
+  const char* data() const noexcept { return data_; }
+
+ private:
+  void close_mapping() noexcept {
+    if (mapping_ != nullptr) {
+      ::munmap(mapping_, page_size_ * 2);
+      mapping_ = nullptr;
+    }
+  }
+
+  void* mapping_ = nullptr;
+  std::size_t page_size_ = 0;
+  char* data_ = nullptr;
+};
+#endif
+
+struct isa_alias {
+  std::string_view alias;
+  isa expected;
+};
+
+void check_parse_u64_case(std::string_view text, bool expected_ok,
+                          std::uint64_t expected_value,
+                          std::source_location location =
+                              std::source_location::current()) {
+  std::uint64_t value = 0x5A5A5A5A5A5A5A5AULL;
+  const bool ok = parse_u64_digits(text.data(), text.size(), value);
+  check_eq(ok, expected_ok, location);
+  if (expected_ok) {
+    check_eq(value, expected_value, location);
+  } else {
+    check_eq(value, 0x5A5A5A5A5A5A5A5AULL, location);
+  }
+}
+
+void check_parse_i64_case(std::string_view text, bool expected_ok,
+                          std::int64_t expected_value,
+                          std::source_location location =
+                              std::source_location::current()) {
+  std::int64_t value = -0x123456789ABCDEFLL;
+  const bool ok = parse_i64_fast(text.data(), text.size(), value);
+  check_eq(ok, expected_ok, location);
+  if (expected_ok) {
+    check_eq(value, expected_value, location);
+  } else {
+    check_eq(value, -0x123456789ABCDEFLL, location);
+  }
+}
+
+}  // namespace
+
+// @test simd.isa.names
+[[maybe_unused]] static const registrar test_simd_isa_names{
+    "simd.isa.names", [] {
+      check_eq(isa_name(isa::swar), std::string_view{"swar"});
+      check_eq(isa_name(isa::sse2), std::string_view{"sse2"});
+      check_eq(isa_name(isa::sse42), std::string_view{"sse42"});
+      check_eq(isa_name(isa::avx2), std::string_view{"avx2"});
+      check_eq(isa_name(isa::avx512), std::string_view{"avx512"});
+      check_eq(isa_name(isa::neon), std::string_view{"neon"});
+      check_eq(isa_name(static_cast<isa>(200)), std::string_view{"unknown"});
+
+      constexpr std::array<isa_alias, 8> aliases{{
+          {"swar", isa::swar},
+          {"sse2", isa::sse2},
+          {"sse42", isa::sse42},
+          {"sse4.2", isa::sse42},
+          {"avx2", isa::avx2},
+          {"avx512", isa::avx512},
+          {"avx512bw", isa::avx512},
+          {"neon", isa::neon},
+      }};
+      for (const isa_alias& alias : aliases) {
+        isa parsed = isa::sse2;
+        check(parse_isa_name(alias.alias, parsed), "known alias parses");
+        check_eq(parsed, alias.expected);
+        isa roundtrip = isa::swar;
+        check(parse_isa_name(isa_name(parsed), roundtrip),
+              "canonical name roundtrips");
+        check_eq(roundtrip, alias.expected);
+      }
+
+      constexpr std::array<std::string_view, 13> invalid{
+          "",       "SWAR",  "sse",    "sse4",  "sse41", "avx", "avx512vbmi",
+          "neon ",  " neon", "x86",    "0",     "ssse3", "sse4.2."};
+      for (std::string_view text : invalid) {
+        isa parsed = isa::avx2;
+        check(!parse_isa_name(text, parsed), "unknown name rejected");
+        check_eq(parsed, isa::avx2);
+      }
+    }};
+
+// @test simd.dispatch.supported
+[[maybe_unused]] static const registrar test_simd_dispatch_supported{
+    "simd.dispatch.supported", [] {
+      override_scope scope;
+      const isa best = best_isa();
+      check(is_isa_supported(best), "best_isa is supported");
+      check(is_isa_supported(isa::swar), "swar always supported");
+      check(is_isa_supported(reflect::simd::active_isa()),
+            "active isa supported");
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
+    defined(_M_IX86)
+      check(reflect::simd::is_x86, "compiled as x86");
+      check(is_isa_supported(isa::sse2), "sse2 baseline on x86");
+      check(!is_isa_supported(isa::neon), "neon unavailable on x86");
+      check(best != isa::neon, "x86 best is not neon");
+      check(static_cast<int>(best) >= static_cast<int>(isa::sse2),
+            "x86 best is at least sse2");
+      if (best == isa::avx512) {
+        check(is_isa_supported(isa::avx512), "avx512 best supported");
+      }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+      check(reflect::simd::is_arm64, "compiled as arm64");
+      check(is_isa_supported(isa::neon), "neon baseline on arm64");
+      check(!is_isa_supported(isa::sse2), "sse2 unavailable on arm64");
+      check(!is_isa_supported(isa::avx2), "avx2 unavailable on arm64");
+      check_eq(best, isa::neon);
+#else
+      check_eq(best, isa::swar);
+#endif
+    }};
+
+// @test simd.isa.override
+[[maybe_unused]] static const registrar test_simd_isa_override{
+    "simd.isa.override", [] {
+      override_scope scope;
+      clear_isa_override();
+      const isa saved = reflect::simd::active_isa();
+      check(is_isa_supported(saved), "saved active isa supported");
+
+      isa previous = saved;
+      const std::string block = special_mix_block();
+      for (isa candidate : kAllIsas) {
+        const bool supported = is_isa_supported(candidate);
+        const bool applied = set_isa_override(candidate);
+        check_eq(applied, supported);
+        const isa now = reflect::simd::active_isa();
+        if (supported) {
+          check_eq(now, candidate);
+          check_masks(classify_block(block.data()),
+                      reference_prefix(block.data(), 64),
+                      "override dispatch classification");
+        } else {
+          check_eq(now, previous);
+        }
+        previous = now;
+      }
+
+      check(set_isa_override(saved), "restore saved isa");
+      check_eq(reflect::simd::active_isa(), saved);
+      clear_isa_override();
+      check_eq(reflect::simd::active_isa(), saved);
+
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "switch to supported isa");
+        check_eq(reflect::simd::active_isa(), candidate);
+        check(set_isa_override(saved), "switch back to saved isa");
+        check_eq(reflect::simd::active_isa(), saved);
+      }
+      clear_isa_override();
+      check_eq(reflect::simd::active_isa(), saved);
+    }};
+
+// @test simd.swar.reference
+[[maybe_unused]] static const registrar test_simd_swar_reference{
+    "simd.swar.reference", [] {
+      override_scope scope;
+      check(set_isa_override(isa::swar), "set swar");
+
+      const std::string all = bytes_string();
+      const std::string mix = special_mix_block();
+      std::vector<std::string> blocks;
+      for (std::size_t i = 0; i < 4; ++i) {
+        blocks.push_back(all.substr(i * 64, 64));
+      }
+      blocks.push_back(mix);
+      blocks.push_back(random_block(1));
+      blocks.push_back(random_block(0xDEADBEEF12345678ULL));
+      for (unsigned int byte = 0; byte < 256; ++byte) {
+        blocks.push_back(repeated_block(
+            static_cast<char>(static_cast<unsigned char>(byte))));
+      }
+
+      std::size_t index = 0;
+      for (const std::string& block : blocks) {
+        const block_masks expected = reference_prefix(block.data(), 64);
+        check_masks(classify_block_reference(block.data()), expected,
+                    "scalar reference");
+        check_masks(reflect::simd::detail::classify_block_swar(block.data()),
+                    expected, "swar partition");
+        check_masks(classify_block(block.data()), expected,
+                    "swar dispatch");
+        ++index;
+      }
+      check_eq(index, blocks.size());
+    }};
+
+// @test simd.classify.all_bytes
+[[maybe_unused]] static const registrar test_simd_classify_all_bytes{
+    "simd.classify.all_bytes", [] {
+      override_scope scope;
+      const std::string all = bytes_string();
+      std::vector<std::string> blocks;
+      for (std::size_t i = 0; i < 4; ++i) {
+        blocks.push_back(all.substr(i * 64, 64));
+      }
+      std::string reversed = all;
+      for (std::size_t i = 0; i < 128; ++i) {
+        std::swap(reversed[i], reversed[255 - i]);
+      }
+      for (std::size_t i = 0; i < 4; ++i) {
+        blocks.push_back(reversed.substr(i * 64, 64));
+      }
+      for (std::uint64_t seed = 0; seed < 8; ++seed) {
+        blocks.push_back(random_block(seed * 977ULL + 13ULL));
+      }
+      blocks.push_back(special_mix_block());
+
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (const std::string& block : blocks) {
+          const block_masks expected = reference_prefix(block.data(), 64);
+          check_masks(classify_block(block.data()), expected,
+                      "dispatched classification");
+          check_masks(direct_classify(candidate, block.data()), expected,
+                      "direct partition classification");
+        }
+      }
+    }};
+
+// @test simd.classify.blocks
+[[maybe_unused]] static const registrar test_simd_classify_blocks{
+    "simd.classify.blocks", [] {
+      override_scope scope;
+      std::vector<std::string> blocks;
+      blocks.push_back(repeated_block(' '));
+      blocks.push_back(repeated_block('\t'));
+      blocks.push_back(repeated_block('\n'));
+      blocks.push_back(repeated_block('\r'));
+      blocks.push_back(repeated_block(','));
+      blocks.push_back(repeated_block(':'));
+      blocks.push_back(repeated_block('['));
+      blocks.push_back(repeated_block(']'));
+      blocks.push_back(repeated_block('{'));
+      blocks.push_back(repeated_block('}'));
+      blocks.push_back(repeated_block('"'));
+      blocks.push_back(repeated_block('\\'));
+      blocks.push_back(repeated_block('0'));
+      blocks.push_back(repeated_block('9'));
+      blocks.push_back(repeated_block('a'));
+      blocks.push_back(repeated_block('\0'));
+      blocks.push_back(repeated_block('\x1f'));
+      blocks.push_back(repeated_block('\x20'));
+      blocks.push_back(repeated_block('\x7f'));
+      blocks.push_back(repeated_block('\x80'));
+      blocks.push_back(repeated_block('\xff'));
+      blocks.push_back(special_mix_block());
+      blocks.push_back("0123456789012345678901234567890123456789"
+                       "01234567890123456789ab!!");
+      {
+        std::string spaces(65, ' ');
+        spaces += "\"\\, :[]{}\x01\x7f\x80";
+        blocks.push_back(spaces.substr(0, 64));
+      }
+
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (const std::string& block : blocks) {
+          check_eq(block.size(), std::size_t{64});
+          const block_masks expected = reference_prefix(block.data(), 64);
+          check_masks(classify_block(block.data()), expected,
+                      "block classification");
+          check_masks(direct_classify(candidate, block.data()), expected,
+                      "block direct classification");
+        }
+      }
+    }};
+
+// @test simd.classify.positions
+[[maybe_unused]] static const registrar test_simd_classify_positions{
+    "simd.classify.positions", [] {
+      override_scope scope;
+      struct marker {
+        char byte;
+        std::uint64_t block_masks::*field;
+      };
+      constexpr std::array<marker, 7> markers{{
+          {' ', &block_masks::whitespace},
+          {',', &block_masks::structural},
+          {'"', &block_masks::quote},
+          {'\\', &block_masks::backslash},
+          {'\0', &block_masks::control},
+          {'\xff', &block_masks::non_ascii},
+          {'7', &block_masks::digits},
+      }};
+
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (const marker& item : markers) {
+          for (std::size_t position = 0; position < 64; ++position) {
+            std::string block(64, 'a');
+            block[position] = item.byte;
+            const block_masks expected = reference_prefix(block.data(), 64);
+            const std::uint64_t bit = std::uint64_t{1} << position;
+            check_eq(expected.*(item.field), bit);
+            check_masks(classify_block(block.data()), expected,
+                        "single marker classification");
+            check_masks(direct_classify(candidate, block.data()), expected,
+                        "single marker direct classification");
+          }
+        }
+      }
+    }};
+
+// @test simd.tail.sizes
+[[maybe_unused]] static const registrar test_simd_tail_sizes{
+    "simd.tail.sizes", [] {
+      override_scope scope;
+      std::string payload;
+      for (std::size_t i = 0; i < 64; ++i) {
+        static constexpr std::string_view cycle =
+            "a \t\n\r,:[]{}0123\"\\\x01\x7f\x80\xff";
+        payload.push_back(cycle[i % cycle.size()]);
+      }
+
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (std::size_t size = 0; size <= 64; ++size) {
+          const std::string prefix = payload.substr(0, size);
+          guarded_buffer buffer(prefix);
+          const block_masks actual = classify_tail(buffer.data(), size);
+          const block_masks expected =
+              reference_prefix(payload.data(), size);
+          check_masks(actual, expected, "tail classification");
+          check(buffer.guards_intact(), "tail guard bytes intact");
+          const std::uint64_t keep = prefix_bits(size);
+          check_eq(actual.whitespace & ~keep, std::uint64_t{0});
+          check_eq(actual.structural & ~keep, std::uint64_t{0});
+          check_eq(actual.quote & ~keep, std::uint64_t{0});
+          check_eq(actual.backslash & ~keep, std::uint64_t{0});
+          check_eq(actual.control & ~keep, std::uint64_t{0});
+          check_eq(actual.non_ascii & ~keep, std::uint64_t{0});
+          check_eq(actual.digits & ~keep, std::uint64_t{0});
+        }
+      }
+    }};
+
+// @test simd.classify_tail.masking
+[[maybe_unused]] static const registrar test_simd_classify_tail_masking{
+    "simd.classify_tail.masking", [] {
+      override_scope scope;
+      const block_masks empty = classify_tail(nullptr, 0);
+      const block_masks zero{};
+      check_masks(empty, zero, "tail empty");
+
+      const std::string full = special_mix_block();
+      const std::string all = bytes_string();
+      const std::string block = all.substr(64, 64);
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (std::size_t size = 0; size < 64; ++size) {
+          const block_masks masks = classify_tail(full.data(), size);
+          const std::uint64_t keep = prefix_bits(size);
+          const std::uint64_t beyond = ~keep;
+          check_eq(masks.whitespace & beyond, std::uint64_t{0});
+          check_eq(masks.structural & beyond, std::uint64_t{0});
+          check_eq(masks.quote & beyond, std::uint64_t{0});
+          check_eq(masks.backslash & beyond, std::uint64_t{0});
+          check_eq(masks.control & beyond, std::uint64_t{0});
+          check_eq(masks.non_ascii & beyond, std::uint64_t{0});
+          check_eq(masks.digits & beyond, std::uint64_t{0});
+          check_masks(masks, reference_prefix(full.data(), size),
+                      "tail bit masking");
+        }
+        check_masks(classify_tail(block.data(), 64),
+                    reference_prefix(block.data(), 64), "tail exact 64");
+        check_masks(classify_tail(block.data(), 64),
+                    classify_block(block.data()), "tail equals block");
+        check_masks(classify_tail(block.data(), 65),
+                    classify_block(block.data()), "tail beyond 64");
+      }
+    }};
+
+std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
+
+// @test simd.scan_plain.runs
+[[maybe_unused]] static const registrar test_simd_scan_plain_runs{
+    "simd.scan_plain.runs", [] {
+      override_scope scope;
+      const std::string empty;
+      check_eq(scan_plain_run(empty, 0), std::size_t{0});
+      check_eq(scan_plain_run(empty, 5), std::size_t{0});
+
+      const std::string plain = "hello plain text";
+      check_eq(scan_plain_run(plain, 0), plain.size());
+      check_eq(scan_plain_run(plain, 3), plain.size());
+      check_eq(scan_plain_run(plain, plain.size()), plain.size());
+      check_eq(scan_plain_run(plain, plain.size() + 10), plain.size());
+
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+
+        static constexpr std::array<char, 6> specials{
+            '"', '\\', '\0', '\x1f', static_cast<char>(0x80),
+            static_cast<char>(0xff)};
+        for (char special : specials) {
+          for (std::size_t index = 0; index < 24; ++index) {
+            std::string text = "abcdefghijklmnopqrstuvwx";
+            text[index] = special;
+            check_eq(scan_plain_run(text, 0), index);
+            if (index > 0) {
+              check_eq(scan_plain_run(text, 1), index);
+            }
+            check_eq(scan_plain_run(text, index + 1), text.size());
+          }
+        }
+
+        for (std::size_t length : {63U, 64U, 65U, 127U, 128U, 129U, 200U}) {
+          const std::string plain_long(length, 'a');
+          check_eq(scan_plain_run(plain_long, 0), length);
+          if (length > 5) {
+            check_eq(scan_plain_run(plain_long, 5), length);
+            check_eq(scan_plain_run(plain_long, length), length);
+            check_eq(scan_plain_run(plain_long, length + 3), length);
+          }
+          for (std::size_t cut : {std::size_t{0}, std::size_t{1}, length - 1,
+                                  length / 2}) {
+            std::string text(plain_long);
+            text[cut] = '"';
+            check_eq(scan_plain_run(text, 0), cut);
+            if (cut > 0) {
+              check_eq(scan_plain_run(text, 1), cut);
+              check_eq(scan_plain_run(text, cut), cut);
+              check_eq(scan_plain_run(text, cut + 1), length);
+            }
+          }
+          std::string mixed = plain_long;
+          mixed[cut_boundary(length)] = '\\';
+          check_eq(scan_plain_run(mixed, 0), cut_boundary(length));
+        }
+      }
+    }};
+
+// @test simd.scan_plain.bytes
+[[maybe_unused]] static const registrar test_simd_scan_plain_bytes{
+    "simd.scan_plain.bytes", [] {
+      override_scope scope;
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (unsigned int byte = 0; byte < 256; ++byte) {
+          const char ch = static_cast<char>(static_cast<unsigned char>(byte));
+          const std::string text(1, ch);
+          const bool special = byte < 0x20U || byte >= 0x80U || byte == '"' ||
+                               byte == '\\';
+          check_eq(scan_plain_run(text, 0), special ? std::size_t{0}
+                                                    : std::size_t{1});
+        }
+        std::string boundary(150, 'a');
+        boundary[63] = static_cast<char>(0x7f);
+        check_eq(scan_plain_run(boundary, 0), std::size_t{150});
+        boundary[64] = static_cast<char>(0x20);
+        check_eq(scan_plain_run(boundary, 0), std::size_t{150});
+      }
+    }};
+
+// @test simd.whitespace.runs
+[[maybe_unused]] static const registrar test_simd_whitespace_runs{
+    "simd.whitespace.runs", [] {
+      override_scope scope;
+      const std::string empty;
+      check_eq(skip_whitespace(empty, 0), std::size_t{0});
+      check_eq(skip_whitespace(empty, 7), std::size_t{0});
+
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (std::size_t length : {0U, 1U, 4U, 63U, 64U, 65U, 127U, 128U,
+                                   129U, 200U}) {
+          std::string whitespace(length, '\0');
+          for (std::size_t i = 0; i < length; ++i) {
+            static constexpr std::array<char, 4> values{' ', '\t', '\n',
+                                                        '\r'};
+            whitespace[i] = values[i % values.size()];
+          }
+          check_eq(skip_whitespace(whitespace, 0), length);
+          if (length > 2) {
+            check_eq(skip_whitespace(whitespace, 1), length);
+            check_eq(skip_whitespace(whitespace, length), length);
+            check_eq(skip_whitespace(whitespace, length + 4), length);
+          }
+          std::string stopped = whitespace;
+          stopped.push_back('x');
+          check_eq(skip_whitespace(stopped, 0), length);
+          check_eq(skip_whitespace(stopped, length), length);
+          if (length > 0) {
+            stopped[length - 1] = 'x';
+            check_eq(skip_whitespace(stopped, 0), length - 1);
+            if (length > 1) {
+              check_eq(skip_whitespace(stopped, 1), length - 1);
+            }
+          }
+        }
+        std::string mixed = " \t\n\r   \t\n\r    ";
+        const std::size_t prefix_length = mixed.size();
+        mixed += "xyz";
+        check_eq(prefix_length, std::size_t{14});
+        check_eq(skip_whitespace(mixed, 0), prefix_length);
+        check_eq(skip_whitespace(mixed, 1), prefix_length);
+        check_eq(skip_whitespace(mixed, prefix_length), prefix_length);
+        check_eq(skip_whitespace(mixed, prefix_length + 1),
+                 prefix_length + 1);
+        const std::string leading = "x    ";
+        check_eq(skip_whitespace(leading, 0), std::size_t{0});
+      }
+    }};
+
+// @test simd.whitespace.bytes
+[[maybe_unused]] static const registrar test_simd_whitespace_bytes{
+    "simd.whitespace.bytes", [] {
+      override_scope scope;
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (unsigned int byte = 0; byte < 256; ++byte) {
+          const char ch = static_cast<char>(static_cast<unsigned char>(byte));
+          const std::string text(1, ch);
+          const bool is_space =
+              byte == static_cast<unsigned int>(' ') ||
+              byte == static_cast<unsigned int>('\t') ||
+              byte == static_cast<unsigned int>('\n') ||
+              byte == static_cast<unsigned int>('\r');
+          check_eq(skip_whitespace(text, 0), is_space ? std::size_t{1}
+                                                      : std::size_t{0});
+        }
+        const std::string form_feed_and_vtab("\f\v", 2);
+        check_eq(skip_whitespace(form_feed_and_vtab, 0), std::size_t{0});
+      }
+    }};
+
+// @test simd.parse_u64.edges
+[[maybe_unused]] static const registrar test_simd_parse_u64_edges{
+    "simd.parse_u64.edges", [] {
+      struct valid_case {
+        std::string_view text;
+        std::uint64_t expected;
+      };
+      constexpr std::array<valid_case, 19> valid{{
+          {"0", 0ULL},
+          {"9", 9ULL},
+          {"00", 0ULL},
+          {"0000000000000000000", 0ULL},
+          {"1", 1ULL},
+          {"12", 12ULL},
+          {"1234567", 1234567ULL},
+          {"12345678", 12345678ULL},
+          {"123456789", 123456789ULL},
+          {"1234567890123456", 1234567890123456ULL},
+          {"99999999999999999", 99999999999999999ULL},
+          {"999999999999999999", 999999999999999999ULL},
+          {"9999999999999999999", 9999999999999999999ULL},
+          {"0000000000000000001", 1ULL},
+          {"0000000000000000009", 9ULL},
+          {"1000000000000000000", 1000000000000000000ULL},
+          {"1234567890123456789", 1234567890123456789ULL},
+          {"9000000000000000000", 9000000000000000000ULL},
+          {"1234567800000000000", 1234567800000000000ULL},
+      }};
+      for (const valid_case& item : valid) {
+        check_parse_u64_case(item.text, true, item.expected);
+      }
+
+      std::uint64_t value = 123;
+      check(!parse_u64_digits(nullptr, 0, value), "null with size zero");
+      check_eq(value, std::uint64_t{123});
+
+      for (std::size_t length = 1; length <= 19; ++length) {
+        std::string digits(length, '9');
+        std::uint64_t expected = 0;
+        for (std::size_t i = 0; i < length; ++i) {
+          expected = expected * 10U + 9U;
+        }
+        check_parse_u64_case(digits, true, expected);
+        std::string leading_zeros(length, '0');
+        leading_zeros.push_back('7');
+        if (length == 18) {
+          check_parse_u64_case(leading_zeros, true, 7);
+        }
+      }
+    }};
+
+// @test simd.parse_u64.invalid
+[[maybe_unused]] static const registrar test_simd_parse_u64_invalid{
+    "simd.parse_u64.invalid", [] {
+      check_parse_u64_case("", false, 0);
+      check_parse_u64_case("00000000000000000000", false, 0);
+      check_parse_u64_case("99999999999999999999", false, 0);
+      check_parse_u64_case("10000000000000000000", false, 0);
+      check_parse_u64_case("18446744073709551615", false, 0);
+      check_parse_u64_case("18446744073709551614", false, 0);
+      check_parse_u64_case("+1", false, 0);
+      check_parse_u64_case("-1", false, 0);
+      check_parse_u64_case(" 1", false, 0);
+      check_parse_u64_case("1 ", false, 0);
+      check_parse_u64_case("1.0", false, 0);
+      check_parse_u64_case("0x10", false, 0);
+      check_parse_u64_case("12a4", false, 0);
+      check_parse_u64_case("abc", false, 0);
+      check_parse_u64_case(std::string_view{"1\0", 2}, false, 0);
+
+      constexpr std::array<char, 11> bad_chars{
+          '/', ':', 'a', 'Z', ' ', '+',
+          '-', '.', '\0', static_cast<char>(0x80), static_cast<char>(0xff)};
+      for (std::size_t length : {1U, 2U, 7U, 8U, 9U, 15U, 16U, 17U, 18U,
+                                 19U}) {
+        const std::string base(length, '1');
+        for (std::size_t position = 0; position < length; ++position) {
+          for (char bad : bad_chars) {
+            std::string text(base);
+            text[position] = bad;
+            check_parse_u64_case(text, false, 0);
+          }
+        }
+      }
+    }};
+
+// @test simd.parse_i64.edges
+[[maybe_unused]] static const registrar test_simd_parse_i64_edges{
+    "simd.parse_i64.edges", [] {
+      struct valid_case {
+        std::string_view text;
+        std::int64_t expected;
+      };
+      constexpr std::array<valid_case, 14> valid{{
+          {"0", 0},
+          {"-0", 0},
+          {"1", 1},
+          {"-1", -1},
+          {"9", 9},
+          {"-9", -9},
+          {"123456789012345678", 123456789012345678LL},
+          {"-123456789012345678", -123456789012345678LL},
+          {"9223372036854775807",
+           std::numeric_limits<std::int64_t>::max()},
+          {"-9223372036854775808",
+           std::numeric_limits<std::int64_t>::min()},
+          {"9223372036854775806", 9223372036854775806LL},
+          {"-9223372036854775807", -9223372036854775807LL},
+          {"0000000000000000001", 1},
+          {"-0000000000000000001", -1},
+      }};
+      for (const valid_case& item : valid) {
+        check_parse_i64_case(item.text, true, item.expected);
+      }
+
+      for (std::size_t length = 1; length <= 18; ++length) {
+        const std::string digits(length, '9');
+        std::int64_t expected = 0;
+        for (std::size_t i = 0; i < length; ++i) {
+          expected = expected * 10 + 9;
+        }
+        check_parse_i64_case(digits, true, expected);
+        const std::string negative = "-" + digits;
+        check_parse_i64_case(negative, true, -expected);
+      }
+      check_parse_i64_case("9999999999999999999", false, 0);
+      check_parse_i64_case("-9999999999999999999", false, 0);
+      check_parse_i64_case("9223372036854775808", false, 0);
+      check_parse_i64_case("-9223372036854775809", false, 0);
+    }};
+
+// @test simd.parse_i64.invalid
+[[maybe_unused]] static const registrar test_simd_parse_i64_invalid{
+    "simd.parse_i64.invalid", [] {
+      check_parse_i64_case("", false, 0);
+      check_parse_i64_case("-", false, 0);
+      check_parse_i64_case("--1", false, 0);
+      check_parse_i64_case("-+1", false, 0);
+      check_parse_i64_case("+1", false, 0);
+      check_parse_i64_case("+0", false, 0);
+      check_parse_i64_case(" 1", false, 0);
+      check_parse_i64_case("1 ", false, 0);
+      check_parse_i64_case("- 1", false, 0);
+      check_parse_i64_case("1a", false, 0);
+      check_parse_i64_case("a1", false, 0);
+      check_parse_i64_case("0x10", false, 0);
+      check_parse_i64_case("9223372036854775808", false, 0);
+      check_parse_i64_case("-9223372036854775809", false, 0);
+      check_parse_i64_case("92233720368547758070", false, 0);
+      check_parse_i64_case("-92233720368547758080", false, 0);
+      check_parse_i64_case("18446744073709551615", false, 0);
+      check_parse_i64_case("-18446744073709551615", false, 0);
+      check_parse_i64_case("-18446744073709551616", false, 0);
+      check_parse_i64_case(std::string_view{"1\0", 2}, false, 0);
+      check_parse_i64_case(std::string_view{"-\0", 2}, false, 0);
+
+      const std::string base = "-1234567890123456789";
+      for (std::size_t position = 0; position < base.size(); ++position) {
+        for (char bad : {'a', ' ', '+', '.', '\0'}) {
+          std::string text(base);
+          text[position] = bad;
+          if (position == 0 && bad == '+') {
+            // A leading plus is still invalid for parse_i64_fast.
+          }
+          check_parse_i64_case(text, false, 0);
+        }
+      }
+    }};
+
+// @test simd.guards.around_buffers
+[[maybe_unused]] static const registrar test_simd_guards_around_buffers{
+    "simd.guards.around_buffers", [] {
+      override_scope scope;
+      const std::string mix = special_mix_block();
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        {
+          guarded_buffer block(mix);
+          check_masks(classify_block(block.data()),
+                      reference_prefix(mix.data(), 64), "guarded block");
+          check(block.guards_intact(), "classify_block guard bytes");
+        }
+        for (std::size_t size : {0U, 1U, 7U, 8U, 15U, 16U, 31U, 32U, 33U,
+                                 63U, 64U}) {
+          const std::string payload = mix.substr(0, size);
+          guarded_buffer tail(payload, 16, 16);
+          check_masks(classify_tail(tail.data(), size),
+                      reference_prefix(mix.data(), size), "guarded tail");
+          check(tail.guards_intact(), "classify_tail guard bytes");
+        }
+        for (std::size_t size : {0U, 1U, 5U, 63U, 64U, 65U, 127U, 128U,
+                                 129U, 260U}) {
+          std::string plain(size, 'a');
+          if (size > 10) {
+            plain[7] = '"';
+            plain[size - 3] = '\\';
+          }
+          guarded_buffer plain_buffer(plain, 16, 16);
+          const std::size_t expected_plain =
+              size > 10 ? std::size_t{7} : size;
+          check_eq(scan_plain_run(
+                       std::string_view{plain_buffer.data(), plain_buffer.size()},
+                       0),
+                   expected_plain);
+          check(plain_buffer.guards_intact(), "scan_plain_run guard bytes");
+
+          std::string whitespace(size, ' ');
+          if (size > 10) {
+            whitespace[9] = 'x';
+          }
+          guarded_buffer ws_buffer(whitespace, 16, 16);
+          const std::size_t expected_ws =
+              size > 10 ? std::size_t{9} : size;
+          check_eq(skip_whitespace(
+                       std::string_view{ws_buffer.data(), ws_buffer.size()}, 0),
+                   expected_ws);
+          check(ws_buffer.guards_intact(), "skip_whitespace guard bytes");
+        }
+      }
+    }};
+
+// @test simd.guards.page_boundary
+[[maybe_unused]] static const registrar test_simd_guards_page_boundary{
+    "simd.guards.page_boundary", [] {
+#if defined(__unix__) || defined(__APPLE__)
+      override_scope scope;
+      const std::string all = bytes_string();
+      const std::string mix = special_mix_block();
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        {
+          page_guard_buffer block(all.substr(0, 64));
+          if (!block.valid()) {
+            return;
+          }
+          check_masks(classify_block(block.data()),
+                      reference_prefix(all.data(), 64), "page guarded block");
+        }
+        for (std::size_t size = 0; size <= 64; ++size) {
+          const std::string payload = mix.substr(0, size);
+          page_guard_buffer tail(payload);
+          if (!tail.valid()) {
+            return;
+          }
+          check_masks(classify_tail(tail.data(), size),
+                      reference_prefix(payload.data(), size),
+                      "page guarded tail");
+          const std::string_view view{tail.data(), size};
+          const std::size_t plain_expected = [&] {
+            for (std::size_t i = 0; i < size; ++i) {
+              const unsigned char byte =
+                  static_cast<unsigned char>(payload[i]);
+              if (byte < 0x20U || byte >= 0x80U || byte == '"' ||
+                  byte == '\\') {
+                return i;
+              }
+            }
+            return size;
+          }();
+          check_eq(scan_plain_run(view, 0), plain_expected);
+          std::size_t ws_expected = 0;
+          while (ws_expected < size) {
+            const char ch = payload[ws_expected];
+            if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+              break;
+            }
+            ++ws_expected;
+          }
+          check_eq(skip_whitespace(view, 0), ws_expected);
+        }
+      }
+#else
+      check(true, "page guard unavailable on this platform");
+#endif
+    }};
+
+// @test simd.dispatch.random_differential
+[[maybe_unused]] static const registrar test_simd_dispatch_random_differential{
+    "simd.dispatch.random_differential", [] {
+      override_scope scope;
+      std::vector<std::string> blocks;
+      for (std::uint64_t seed = 0; seed < 64; ++seed) {
+        blocks.push_back(random_block(seed * 0x9E3779B97F4A7C15ULL + 7ULL));
+      }
+      for (std::size_t tail_size = 0; tail_size <= 64; ++tail_size) {
+        const std::string source = random_block(0xABCDEF0123456789ULL);
+        const std::string prefix = source.substr(0, tail_size);
+        const block_masks expected = reference_prefix(source.data(), tail_size);
+        for (isa candidate : kAllIsas) {
+          if (!is_isa_supported(candidate)) {
+            continue;
+          }
+          check(set_isa_override(candidate), "set supported isa");
+          check_masks(classify_tail(prefix.data(), tail_size), expected,
+                      "random tail");
+        }
+      }
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (const std::string& block : blocks) {
+          const block_masks expected = reference_prefix(block.data(), 64);
+          check_masks(classify_block(block.data()), expected,
+                      "random block");
+          check_masks(direct_classify(candidate, block.data()), expected,
+                      "random direct");
+        }
+      }
+    }};

@@ -6,21 +6,38 @@ extension. There are no project headers.
 ```text
 src/
 ├── reflect.cppm              project umbrella module
+├── simd/
+│   ├── common.cppm           reflect.simd:common
+│   ├── swar.cppm             reflect.simd:swar
+│   ├── sse2.cppm             reflect.simd:sse2
+│   ├── sse42.cppm            reflect.simd:sse42
+│   ├── avx2.cppm             reflect.simd:avx2
+│   ├── avx512.cppm           reflect.simd:avx512
+│   ├── neon.cppm             reflect.simd:neon
+│   ├── simd.cppm             reflect.simd umbrella and runtime dispatch
+│   └── README.md             ISA and compiler strategy
 ├── engine/
 │   ├── engine.cppm           reflect.engine: flat document, value, builder
-│   └── reflection.cppm       reflect.engine.reflection: ADL descriptors
+│   ├── reflection.cppm       reflect.engine.reflection: ADL descriptors
+│   ├── format.cppm           reflect.engine.format: format contract
+│   └── README.md
 └── formats/
     └── json/
+        ├── scanner.cppm      reflect.json.scanner
+        ├── ondemand.cppm     reflect.json.ondemand
         ├── lexer.cppm        reflect.json.lexer
         ├── parser.cppm       reflect.json.parser
         ├── serializer.cppm   reflect.json.serializer
         ├── reflect.cppm      reflect.json.reflect
-        └── json.cppm         reflect.json umbrella
+        ├── json.cppm         reflect.json umbrella
+        └── README.md
 ```
 
 Dependency rules:
 
-- `engine/` contains no JSON code and imports no format.
-- `formats/json/` may import the engine; the engine never imports a format.
+- `engine/` and `simd/` contain no format-specific code and import no format.
+- Formats may import the engine, engine reflection, format contract, and SIMD
+  modules; the engine never imports a format.
+- A format module must not import another format's modules.
 - Future formats live under `src/formats/<format>/` and follow the same
-  boundary.
+  boundary; see `docs/format-guide.md`.

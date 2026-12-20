@@ -1543,4 +1543,60 @@ void expect_number_failure(std::string_view input,
       }
     }};
 
+// @test lexer.c3.long_plain_string_simd_boundaries
+[[maybe_unused]] static const registrar test_lexer_c3_long_plain_string_simd_boundaries{
+    "lexer.c3.long_plain_string_simd_boundaries", [] {
+      for (const std::size_t length : {31U, 32U, 63U, 64U, 65U, 129U}) {
+        std::string input;
+        input.reserve(length + 2);
+        input.push_back('"');
+        input.append(length, 'a');
+        input.push_back('"');
+        cursor state{input, 0};
+        std::string out;
+        error failure;
+        check(state.scan_string(out, failure), "long string scanned");
+        check_eq(out.size(), length);
+        check_eq(state.pos, length + 2);
+      }
+    }};
+
+// @test lexer.c3.long_whitespace_runs
+[[maybe_unused]] static const registrar test_lexer_c3_long_whitespace_runs{
+    "lexer.c3.long_whitespace_runs", [] {
+      std::string input;
+      input.append(16, ' ');
+      input.append(48, '\n');
+      input += "x";
+      cursor state{input, 0};
+      state.skip_whitespace();
+      check_eq(state.pos, std::size_t{64});
+      check_eq(state.peek(), 'x');
+      const std::string end_input{"   "};
+      cursor end_state{end_input, 0};
+      end_state.skip_whitespace();
+      check_eq(end_state.pos, std::size_t{3});
+    }};
+
+// @test lexer.c3.long_number_and_escaped_string
+[[maybe_unused]] static const registrar test_lexer_c3_long_number_and_escaped_string{
+    "lexer.c3.long_number_and_escaped_string", [] {
+      std::string digits(72, '7');
+      const std::string number_input = digits + " ";
+      cursor number_state{number_input, 0};
+      std::string_view raw;
+      error failure;
+      check(number_state.scan_number(raw, failure), "long digit run scanned");
+      check_eq(raw.size(), std::size_t{72});
+      check_eq(number_state.pos, std::size_t{72});
+      std::string escaped = "\"";
+      escaped.append(40, 'a');
+      escaped += "\\n\"";
+      cursor string_state{escaped, 0};
+      std::string out;
+      check(string_state.scan_string(out, failure), "long escaped string");
+      check_eq(out.size(), std::size_t{41});
+      check_eq(out.back(), '\n');
+    }};
+
 }  // namespace
