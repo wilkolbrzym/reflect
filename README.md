@@ -244,8 +244,7 @@ bash scripts/ci/run_external_compare.sh --iterations 100
 Benchmarks live in `benchmarks/` and emit machine-readable JSON. The
 `Benchmarks` GitHub Actions workflow runs native x86 forced-ISA benchmarks,
 AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`, `max`,
-`Skylake-Server`, `Nehalem`), native ARM64 NEON benchmarks, and an
-experimental cross-compiled `qemu-aarch64` NEON job.
+`Skylake-Server`, `Nehalem`), and native ARM64 NEON benchmarks.
 
 ## Documentation
 

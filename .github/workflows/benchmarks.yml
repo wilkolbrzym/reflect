@@ -274,62 +274,6 @@ jobs:
           path: bench-results/arm
           if-no-files-found: ignore
 
-  arm64-qemu-neon:
-    name: arm64 NEON cross (QEMU, experimental)
-    runs-on: ubuntu-24.04
-    continue-on-error: true
-    timeout-minutes: 40
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-
-      - name: Install CMake
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
-          python3 -m venv .cmake-venv
-          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
-          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
-
-      - name: Install aarch64 cross compiler and QEMU
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            qemu-user \
-            g++-14-aarch64-linux-gnu \
-            libstdc++-14-dev-arm64-cross \
-            libc6-dev-arm64-cross
-
-      - name: Configure cross build
-        shell: bash
-        run: |
-          cmake -S . -B build/bench-arm-cross -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-linux-gnu.cmake \
-            -DCMAKE_BUILD_TYPE=Release \
-            $REFLECT_BENCH_CONFIGURE
-
-      - name: Build benchmarks
-        run: cmake --build build/bench-arm-cross --parallel
-
-      - name: Run NEON benchmarks under qemu-aarch64
-        shell: bash
-        run: |
-          RUN_LABEL=arm64_qemu_gcc14 \
-          EMULATOR="qemu-aarch64 -L /usr/aarch64-linux-gnu" \
-          BENCH_ARGS="--iterations 5" \
-          PAYLOADS="records" \
-          bash scripts/ci/run_benchmarks.sh build/bench-arm-cross bench-results/arm-qemu
-
-      - name: Upload benchmark results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bench-arm64-qemu
-          path: bench-results/arm-qemu
-          if-no-files-found: ignore
-
   aggregate:
     name: Benchmark summary
     if: always()
@@ -338,7 +282,6 @@ jobs:
       - x86-avx512-sde
       - x86-qemu-cpu-models
       - arm64-neon-native
-      - arm64-qemu-neon
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -369,7 +312,6 @@ jobs:
           echo "x86-avx512-sde=${{ needs['x86-avx512-sde'].result }}"
           echo "x86-qemu-cpu-models=${{ needs['x86-qemu-cpu-models'].result }}"
           echo "arm64-neon-native=${{ needs['arm64-neon-native'].result }}"
-          echo "arm64-qemu-neon=${{ needs['arm64-qemu-neon'].result }}"
           failed=0
           for job in x86-native x86-avx512-sde x86-qemu-cpu-models arm64-neon-native; do
             case "$job" in

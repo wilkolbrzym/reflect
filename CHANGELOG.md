@@ -23,8 +23,8 @@ All notable changes to Reflect are recorded here. Dates are UTC.
   `v9.1.0` and simdjson `v5.5.0`.
 - Multi-ISA benchmark CI workflow `.github/workflows/benchmarks.yml`:
   native x86 forced ISA matrix, AVX-512 via Intel SDE 10.17, QEMU x86 CPU
-  models, native ARM64 NEON (`ubuntu-24.04-arm`), experimental cross-compiled
-  QEMU NEON, JSON artifacts, and aggregate summary.
+  models, native ARM64 NEON (`ubuntu-24.04-arm`), JSON artifacts, and
+  aggregate summary.
 - Documentation: `docs/usage.md`, `docs/api-reference.md`, `docs/results.md`,
   `docs/format-guide.md`, design proposals in `docs/design/`, architecture
   and roadmap updates.

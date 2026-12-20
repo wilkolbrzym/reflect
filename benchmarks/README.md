@@ -144,9 +144,10 @@ ISA discovery list under QEMU excludes AVX-512 automatically.
 ### aarch64 NEON
 
 Native ARM64 runs use the `ubuntu-24.04-arm` GitHub runner with GCC 16
-(`arm64-neon-native` job). For an emulated cross build, install
-`qemu-user`, `g++-14-aarch64-linux-gnu`, `libstdc++-14-dev-arm64-cross`, and
-`libc6-dev-arm64-cross`, then configure with the provided toolchain:
+(`arm64-neon-native` job). For a local emulated cross build, install
+`qemu-user` and the GCC 16 aarch64 cross toolchain
+(`g++-16-aarch64-linux-gnu`, `libstdc++-16-dev-arm64-cross`,
+`libc6-dev-arm64-cross`), then configure with the provided toolchain:
 
 ```bash
 cmake -S . -B build/bench-arm-cross -G Ninja \
@@ -161,9 +162,10 @@ BENCH_ARGS="--iterations 5" \
 bash scripts/ci/run_benchmarks.sh build/bench-arm-cross bench-results/arm-qemu
 ```
 
-The `arm64-qemu-neon` Actions job is marked experimental
-(`continue-on-error: true`) because module cross-compilation depends on the
-cross libstdc++ version available in the runner image.
+Use a GCC 16 cross compiler for module cross-builds. The GCC 14 cross compiler
+available in the ubuntu-24.04 archive has a named-module TLS guard linking bug
+on this codebase, so the Actions workflow benchmarks NEON natively on the
+ARM64 runner instead.
 
 ## CI matrix
 
@@ -176,7 +178,6 @@ cross libstdc++ version available in the runner image.
 - `x86-qemu-cpu-models`: QEMU user-mode with `qemu64`, `max`, `Skylake-Server`,
   and `Nehalem` CPU models.
 - `arm64-neon-native`: native ubuntu-24.04-arm runner, GCC 16, neon plus auto.
-- `arm64-qemu-neon`: experimental cross + qemu-aarch64 run.
 - `aggregate`: downloads artifacts and prints a combined Markdown table to the
   workflow summary, then checks that required jobs passed.
 

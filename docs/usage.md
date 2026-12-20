@@ -354,11 +354,11 @@ CI workflows:
 - `.github/workflows/ci.yml`: style/architecture, GCC 16 and Clang 23 builds,
   selected or full 621-test suite, aggregate required gate.
 - `.github/workflows/benchmarks.yml`: native x86 ISA matrix, AVX-512 under
-  Intel SDE 10.17, QEMU x86 CPU models, native ARM64 NEON, experimental
-  cross-compiled QEMU NEON, and aggregate benchmark summary.
+  Intel SDE 10.17, QEMU x86 CPU models, native ARM64 NEON, and aggregate
+  benchmark summary.
 
-Cross-compiling for AArch64 NEON locally (if aarch64 cross compiler is
-installed):
+Cross-compiling for AArch64 NEON locally (requires a GCC 16 aarch64 cross
+toolchain such as `g++-16-aarch64-linux-gnu` and `qemu-user`):
 
 ```bash
 cmake -S . -B build/arm -G Ninja \

@@ -88,4 +88,4 @@ is dominated by emulator overhead and is not a native performance claim.
   enforces at least 2.0x.
 - AVX-512 SIMD tests pass under Intel SDE (`-spr`).
 - Benchmark matrix covers native x86 forced ISAs, SDE AVX-512, QEMU x86 CPU
-  models, native ARM64 NEON, and experimental cross-compiled QEMU NEON.
+  models, and native ARM64 NEON.
