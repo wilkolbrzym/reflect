@@ -1,0 +1,1293 @@
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+import reflect;
+import reflect.test.harness;
+
+using reflect::engine::error_code;
+using reflect::json::clean::canonical;
+using reflect::json::clean::conflict_policy;
+using reflect::json::clean::digest;
+using reflect::json::clean::fingerprint;
+using reflect::json::clean::merge;
+using reflect::json::clean::minify;
+using reflect::json::clean::pretty;
+using reflect::json::clean::prune;
+using reflect::json::clean::shape;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::check_ne;
+using reflect::test::fail;
+using reflect::test::quote;
+using reflect::test::registrar;
+
+namespace {
+
+std::string clean_ok(reflect::engine::result<std::string> value,
+                     std::string_view what) {
+  if (!value) {
+    fail(std::string{what} + " failed: " +
+         reflect::test::describe(value.error()));
+  }
+  return std::move(*value);
+}
+
+void expect_failure(const reflect::engine::result<std::string>& value,
+                    std::size_t offset, error_code code,
+                    std::string_view what) {
+  if (value) {
+    fail(std::string{what} + " unexpectedly succeeded with " +
+         quote(*value));
+  }
+  const auto& error = value.error();
+  if (error.offset != offset || error.code != code) {
+    fail(std::string{what} + " wrong failure: got " +
+         reflect::test::describe(error) + " code " +
+         std::to_string(static_cast<unsigned int>(error.code)) +
+         " expected offset " + std::to_string(offset) + " code " +
+         std::to_string(static_cast<unsigned int>(code)));
+  }
+}
+
+void expect_failure_message(const reflect::engine::result<std::string>& value,
+                            std::size_t offset, error_code code,
+                            std::string_view message,
+                            std::string_view what) {
+  if (value) {
+    fail(std::string{what} + " unexpectedly succeeded with " +
+         quote(*value));
+  }
+  const auto& error = value.error();
+  if (error.offset != offset || error.code != code ||
+      std::string_view{error.message} != message) {
+    fail(std::string{what} + " wrong failure: got " +
+         reflect::test::describe(error) + " code " +
+         std::to_string(static_cast<unsigned int>(error.code)) +
+         " expected offset " + std::to_string(offset) + " code " +
+         std::to_string(static_cast<unsigned int>(code)) + " message " +
+         quote(message));
+  }
+}
+
+void expect_failure_line(const reflect::engine::result<std::string>& value,
+                         std::size_t offset, error_code code,
+                         std::uint32_t line, std::uint32_t column,
+                         std::string_view what) {
+  if (value) {
+    fail(std::string{what} + " unexpectedly succeeded with " +
+         quote(*value));
+  }
+  const auto& error = value.error();
+  if (error.offset != offset || error.code != code ||
+      error.line != line || error.column != column) {
+    fail(std::string{what} + " wrong failure: got " +
+         reflect::test::describe(error) + " code " +
+         std::to_string(static_cast<unsigned int>(error.code)) +
+         " offset " + std::to_string(error.offset) + " line " +
+         std::to_string(error.line) + " column " +
+         std::to_string(error.column) + " expected offset " +
+         std::to_string(offset) + " code " +
+         std::to_string(static_cast<unsigned int>(code)) + " line " +
+         std::to_string(line) + " column " + std::to_string(column));
+  }
+}
+
+void expect_error_line(const reflect::engine::error& error,
+                       std::size_t offset, error_code code,
+                       std::uint32_t line, std::uint32_t column,
+                       std::string_view what) {
+  if (error.offset != offset || error.code != code ||
+      error.line != line || error.column != column) {
+    fail(std::string{what} + " wrong failure: got " +
+         reflect::test::describe(error) + " code " +
+         std::to_string(static_cast<unsigned int>(error.code)) +
+         " offset " + std::to_string(error.offset) + " line " +
+         std::to_string(error.line) + " column " +
+         std::to_string(error.column) + " expected offset " +
+         std::to_string(offset) + " code " +
+         std::to_string(static_cast<unsigned int>(code)) + " line " +
+         std::to_string(line) + " column " + std::to_string(column));
+  }
+}
+
+std::uint64_t fnv1a64(std::string_view text) {
+  std::uint64_t hash = 14695981039346656037ULL;
+  for (const char c : text) {
+    hash ^= static_cast<unsigned char>(c);
+    hash *= 1099511628211ULL;
+  }
+  return hash;
+}
+
+std::string hex64(std::uint64_t value) {
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string out(16, '0');
+  for (std::size_t i = 0; i < 16; ++i) {
+    const std::size_t shift = (15 - i) * 4;
+    out[i] = digits[static_cast<std::size_t>((value >> shift) & 0x0FU)];
+  }
+  return out;
+}
+
+// @test clean.edge.minify_whitespace_forms
+[[maybe_unused]] static const registrar test_clean_edge_minify_whitespace{
+    "clean.edge.minify_whitespace_forms", [] {
+      check_eq(clean_ok(minify("\r\n\t { \"a\" : [ 1 , 2 ] }\n\r\t"),
+                        "crlf form"),
+               std::string{"{\"a\":[1,2]}"});
+      check_eq(clean_ok(minify(" [\n1\r,\t2 ] "), "mixed whitespace"),
+               std::string{"[1,2]"});
+      check_eq(clean_ok(minify("\r{\r\"k\"\r:\r\"v\"\r}\r"), "cr only"),
+               std::string{"{\"k\":\"v\"}"});
+      check_eq(clean_ok(minify("\n\n\ntrue\n\n"), "newlines scalar"),
+               std::string{"true"});
+      check_eq(clean_ok(minify("\t\"v\"\t"), "tabs scalar"),
+               std::string{"\"v\""});
+      check_eq(clean_ok(minify("[]"), "empty array"), std::string{"[]"});
+      check_eq(clean_ok(minify("{}"), "empty object"), std::string{"{}"});
+    }};
+
+// @test clean.edge.minify.string_escapes
+[[maybe_unused]] static const registrar test_clean_edge_minify_escapes{
+    "clean.edge.minify.string_escapes", [] {
+      check_eq(clean_ok(minify(R"("a\"b")"), "escaped quote"),
+               std::string{R"("a\"b")"});
+      check_eq(clean_ok(minify(R"("a\\ b")"), "escaped backslash"),
+               std::string{R"("a\\ b")"});
+      check_eq(clean_ok(minify(R"("a\\\"b")"), "backslash quote"),
+               std::string{R"("a\\\"b")"});
+      check_eq(clean_ok(minify(" [ \"x y\" , \"z\" ] "), "spaces in string"),
+               std::string{"[\"x y\",\"z\"]"});
+      check_eq(clean_ok(minify(R"("\u0020")"), "unicode space"),
+               std::string{R"("\u0020")"});
+      check_eq(clean_ok(minify(R"("a\/b")"), "escaped slash"),
+               std::string{R"("a\/b")"});
+      check_eq(clean_ok(minify(" \"\xc3\xa9\" "), "utf8"),
+               std::string{"\"\xc3\xa9\""});
+      check_eq(clean_ok(minify(" \"a\\tb\\nc\" "), "short escapes"),
+               std::string{R"("a\tb\nc")"});
+    }};
+
+// @test clean.edge.minify.duplicate_keys_preserved
+[[maybe_unused]] static const registrar test_clean_edge_minify_duplicates{
+    "clean.edge.minify.duplicate_keys_preserved", [] {
+      check_eq(clean_ok(minify(R"( { "b" : 1 , "a" : 2 , "b" : 3 , "a" : 4 } )"),
+                        "duplicates"),
+               std::string{R"({"b":1,"a":2,"b":3,"a":4})"});
+      check_eq(clean_ok(minify(R"({"x":{"k":1,"k":2},"x":3})"), "nested"),
+               std::string{R"({"x":{"k":1,"k":2},"x":3})"});
+      check_eq(clean_ok(minify(R"({"a":1,"\u0061":2})"), "escaped duplicate"),
+               std::string{R"({"a":1,"\u0061":2})"});
+    }};
+
+// @test clean.edge.minify.errors
+[[maybe_unused]] static const registrar test_clean_edge_minify_errors{
+    "clean.edge.minify.errors", [] {
+      expect_failure_message(minify("   "), 3, error_code::unexpected_eof,
+                             "unexpected end of input", "whitespace only");
+      expect_failure_message(minify("{\"a\":1,}"), 7, error_code::syntax,
+                             "trailing comma in object", "trailing object ");
+      expect_failure_message(minify("{\"a\" 1}"), 5, error_code::syntax,
+                             "expected ':' after object key", "missing colon");
+      expect_failure_message(minify("tru"), 0, error_code::invalid_literal,
+                             "invalid literal", "bad literal");
+      expect_failure_message(minify("\"abc"), 0, error_code::invalid_string,
+                             "unterminated string", "unterminated");
+      expect_failure_message(minify("1 2"), 2, error_code::trailing_data,
+                             "trailing data after JSON value", "trailing");
+      auto scan_exp = reflect::json::scanner::build("1e");
+      check(!scan_exp.has_value(), "scanner rejects bad exponent");
+      if (!scan_exp) {
+        check_eq(scan_exp.error().code, error_code::invalid_number);
+        check_eq(scan_exp.error().offset, std::size_t{2});
+      }
+      expect_failure(minify("1e"), 2, error_code::invalid_number,
+                     "bad exponent");
+      expect_failure(minify("\"a\x01\""), 2, error_code::invalid_string,
+                     "control in string");
+      expect_failure(minify("\xc3"), 0, error_code::syntax,
+                     "raw non ascii");
+      expect_failure(minify("[1,]"), 3, error_code::syntax,
+                     "array trailing comma");
+    }};
+
+// @test clean.edge.minify.diagnostics_location
+[[maybe_unused]] static const registrar test_clean_edge_minify_location{
+    "clean.edge.minify.diagnostics_location", [] {
+      const std::string input = "{\n  \"a\": 1,\n  \"b\": ]\n}";
+      auto parsed = minify(input);
+      check(!parsed, "malformed multiline minify fails");
+      if (!parsed) {
+        check_eq(parsed.error().line, std::uint32_t{3});
+        check_eq(parsed.error().column, std::uint32_t{8});
+        check_eq(parsed.error().offset, input.find(']'));
+        const std::string formatted =
+            reflect::engine::format_error(input, parsed.error());
+        check(formatted.find("line 3, column 8") != std::string::npos,
+              "minify diagnostic line");
+        check(formatted.find("  \"b\": ]") != std::string::npos,
+              "minify diagnostic snippet");
+        check(formatted.find("^") != std::string::npos, "minify caret");
+      }
+    }};
+
+// @test clean.edge.pretty.empty_and_scalars
+[[maybe_unused]] static const registrar test_clean_edge_pretty_scalars{
+    "clean.edge.pretty.empty_and_scalars", [] {
+      check_eq(clean_ok(pretty(" { } "), "empty object"), std::string{"{}"});
+      check_eq(clean_ok(pretty(" [ ] "), "empty array"), std::string{"[]"});
+      check_eq(clean_ok(pretty("null"), "null"), std::string{"null"});
+      check_eq(clean_ok(pretty(" -12 "), "negative"), std::string{"-12"});
+      check_eq(clean_ok(pretty(" 1.50e+2 "), "lexeme number"),
+               std::string{"1.50e+2"});
+      check_eq(clean_ok(pretty(" \"a\\tb\" "), "string lexeme"),
+               std::string{"\"a\\tb\""});
+      check_eq(clean_ok(pretty(" \"\xc3\xa9\" "), "utf8 string"),
+               std::string{"\"\xc3\xa9\""});
+      check_eq(clean_ok(pretty("false"), "false"), std::string{"false"});
+    }};
+
+// @test clean.edge.pretty.deep_indentation
+[[maybe_unused]] static const registrar test_clean_edge_pretty_deep_indent{
+    "clean.edge.pretty.deep_indentation", [] {
+      reflect::json::clean::pretty_options options;
+      options.indent = 3;
+      check_eq(clean_ok(pretty(R"({"a":{"b":[1]}})", options), "indent 3"),
+               std::string{"{\n   \"a\": {\n      \"b\": [\n         "
+                           "1\n      ]\n   }\n}"});
+      options.indent = 4;
+      check_eq(clean_ok(pretty(R"([{"x":[true]}])", options), "indent 4"),
+               std::string{"[\n    {\n        \"x\": [\n            true\n"
+                           "        ]\n    }\n]"});
+      options.indent = 1;
+      options.trailing_newline = true;
+      check_eq(clean_ok(pretty(R"({"a":[]})", options), "indent 1 newline"),
+               std::string{"{\n \"a\": []\n}\n"});
+      options.indent = 8;
+      options.trailing_newline = false;
+      check_eq(clean_ok(pretty("[[]]", options), "indent 8"),
+               std::string{"[\n        []\n]"});
+    }};
+
+// @test clean.edge.pretty.sort_nested_arrays
+[[maybe_unused]] static const registrar test_clean_edge_pretty_sort_arrays{
+    "clean.edge.pretty.sort_nested_arrays", [] {
+      reflect::json::clean::pretty_options options;
+      options.sort_keys = true;
+      check_eq(clean_ok(pretty(R"({"b":[{"z":1,"a":2},{"y":3,"b":4}],"a":0})",
+                              options),
+                        "array of objects"),
+               std::string{"{\n  \"a\": 0,\n  \"b\": [\n    {\n      \"a\": "
+                           "2,\n      \"z\": 1\n    },\n    {\n      \"b\": "
+                           "4,\n      \"y\": 3\n    }\n  ]\n}"});
+      check_eq(clean_ok(pretty(R"({"10":1,"2":2,"1":3})", options),
+                        "numeric keys"),
+               std::string{"{\n  \"1\": 3,\n  \"10\": 1,\n  \"2\": 2\n}"});
+      check_eq(clean_ok(pretty(std::string{"{\"z\":1,\"\xc3\xa9\":2,\"Z\":3}"},
+                               options),
+                        "unicode byte order"),
+               std::string{"{\n  \"Z\": 3,\n  \"z\": 1,\n  \"\xc3\xa9\": 2\n}"});
+      check_eq(clean_ok(pretty(R"({"b":{"d":1,"c":2},"a":[3,1,2]})", options),
+                        "nested sort"),
+               std::string{"{\n  \"a\": [\n    3,\n    1,\n    2\n  ],\n  "
+                           "\"b\": {\n    \"c\": 2,\n    \"d\": 1\n  }\n}"});
+    }};
+
+// @test clean.edge.pretty.sort_decoded_and_escaped
+[[maybe_unused]] static const registrar test_clean_edge_pretty_sort_escaped{
+    "clean.edge.pretty.sort_decoded_and_escaped", [] {
+      reflect::json::clean::pretty_options options;
+      options.sort_keys = true;
+      check_eq(clean_ok(pretty(R"({"\u0062":1,"a":2})", options),
+                        "decoded sort keeps lexeme"),
+               std::string{"{\n  \"a\": 2,\n  \"\\u0062\": 1\n}"});
+      check_eq(clean_ok(pretty(R"({"\u0062":1,"b":2})", options),
+                        "stable equal decoded keys"),
+               std::string{"{\n  \"\\u0062\": 1,\n  \"b\": 2\n}"});
+      check_eq(clean_ok(pretty(R"({"b":1,"\u0061":2})", options),
+                        "escaped before b"),
+               std::string{"{\n  \"\\u0061\": 2,\n  \"b\": 1\n}"});
+      check_eq(clean_ok(pretty(R"({"a\/b":1,"a~b":2})", options),
+                        "distinct escaped keys"),
+               std::string{"{\n  \"a\\/b\": 1,\n  \"a~b\": 2\n}"});
+    }};
+
+// @test clean.edge.pretty.duplicates_preserved
+[[maybe_unused]] static const registrar test_clean_edge_pretty_duplicates{
+    "clean.edge.pretty.duplicates_preserved", [] {
+      check_eq(clean_ok(pretty(R"({"a":1,"a":2})"), "top duplicate"),
+               std::string{"{\n  \"a\": 1,\n  \"a\": 2\n}"});
+      check_eq(clean_ok(pretty(R"([{"k":1,"k":2},{"k":3}])"), "nested"),
+               std::string{"[\n  {\n    \"k\": 1,\n    \"k\": 2\n  },\n  "
+                           "{\n    \"k\": 3\n  }\n]"});
+      reflect::json::clean::pretty_options options;
+      options.sort_keys = true;
+      check_eq(clean_ok(pretty(R"({"z":1,"a":2,"z":3})", options),
+                        "stable sorted duplicates"),
+               std::string{"{\n  \"a\": 2,\n  \"z\": 1,\n  \"z\": 3\n}"});
+    }};
+
+// @test clean.edge.pretty.errors
+[[maybe_unused]] static const registrar test_clean_edge_pretty_errors{
+    "clean.edge.pretty.errors", [] {
+      expect_failure_message(pretty("["), 1, error_code::unexpected_eof,
+                             "unexpected end of input in array",
+                             "unterminated array");
+      expect_failure_message(pretty("{\"a\":1,}"), 7, error_code::syntax,
+                             "trailing comma in object", "trailing object");
+      expect_failure_message(pretty("{\"a\" 1}"), 5, error_code::syntax,
+                             "expected ':' after object key", "colon");
+      expect_failure_message(pretty("01"), 1, error_code::invalid_number,
+                             "invalid number: leading zero", "leading zero");
+      expect_failure_message(pretty("1 2"), 2, error_code::trailing_data,
+                             "trailing data after JSON value", "trailing");
+      expect_failure(pretty("\"a\xff\""), 2, error_code::invalid_utf8,
+                     "bad utf8 pretty");
+      expect_failure(pretty("\"\\ud800\""), 1, error_code::invalid_escape,
+                     "surrogate pretty");
+    }};
+
+// @test clean.edge.canonical.number_forms
+[[maybe_unused]] static const registrar test_clean_edge_canonical_numbers{
+    "clean.edge.canonical.number_forms", [] {
+      check_eq(clean_ok(canonical("0"), "zero"), std::string{"0"});
+      check_eq(clean_ok(canonical("-0"), "neg zero"), std::string{"0"});
+      check_eq(clean_ok(canonical("0.0"), "zero float"), std::string{"0"});
+      check_eq(clean_ok(canonical("-0.0"), "neg zero float"),
+               std::string{"0"});
+      check_eq(clean_ok(canonical("1e0"), "1e0"), std::string{"1"});
+      check_eq(clean_ok(canonical("1E2"), "1E2"), std::string{"100"});
+      check_eq(clean_ok(canonical("1e+2"), "1e+2"), std::string{"100"});
+      check_eq(clean_ok(canonical("2.5e1"), "2.5e1"), std::string{"25"});
+      check_eq(clean_ok(canonical("-2.5e-1"), "-2.5e-1"),
+               std::string{"-0.25"});
+      check_eq(clean_ok(canonical("100.0"), "100.0"), std::string{"100"});
+      check_eq(clean_ok(canonical("0.1"), "0.1"), std::string{"0.1"});
+      check_eq(clean_ok(canonical("0.30000000000000004"), "precision"),
+               std::string{"0.30000000000000004"});
+      check_eq(clean_ok(canonical("9007199254740993"), "above 2^53"),
+               std::string{"9007199254740993"});
+    }};
+
+// @test clean.edge.canonical.number_ranges
+[[maybe_unused]] static const registrar test_clean_edge_canonical_ranges{
+    "clean.edge.canonical.number_ranges", [] {
+      const std::string huge_int = "9223372036854775808";
+      const std::string huge_float = "9223372036854775808.0";
+      const std::string huge = clean_ok(canonical(huge_int), "int overflow");
+      check_eq(huge, clean_ok(canonical(huge_float), "float equivalent"));
+      check_eq(clean_ok(canonical(huge), "idempotent huge"), huge);
+      const std::string small_exp = clean_ok(canonical("1e-5"), "tiny exp");
+      check_eq(clean_ok(canonical("0.00001"), "tiny decimal"), small_exp);
+      check_eq(clean_ok(canonical(small_exp), "idempotent tiny"), small_exp);
+      const std::string tiny_decimal = "0." + std::string(400, '0') + "1";
+      auto tiny = canonical(tiny_decimal);
+      check(tiny.has_value(), "decimal underflow normalizes");
+      if (tiny) {
+        check_eq(*tiny, std::string{"0"});
+      }
+      check(clean_ok(canonical("1.5e-400"), "exp underflow") == "0",
+            "negative exponent underflow");
+      expect_failure_message(canonical("1e309"), 0,
+                             error_code::number_out_of_range,
+                             "number out of range", "overflow 1e309");
+      expect_failure_message(canonical("-1e309"), 0,
+                             error_code::number_out_of_range,
+                             "number out of range", "negative overflow");
+      expect_failure_message(canonical("[0, 1e999]"), 4,
+                             error_code::number_out_of_range,
+                             "number out of range", "nested overflow");
+      check(canonical("1.7976931348623157e308").has_value(),
+            "max double accepted");
+    }};
+
+// @test clean.edge.canonical.unicode_escapes
+[[maybe_unused]] static const registrar test_clean_edge_canonical_unicode{
+    "clean.edge.canonical.unicode_escapes", [] {
+      const std::string pair = std::string{"\"\\ud83d\\ude00\""};
+      check_eq(clean_ok(canonical(pair), "surrogate pair"),
+               std::string{"\"\xf0\x9f\x98\x80\""});
+      reflect::json::clean::canonical_options options;
+      options.ascii_only = true;
+      check_eq(clean_ok(canonical(pair, options), "surrogate ascii"),
+               std::string{"\"\\ud83d\\ude00\""});
+      check_eq(clean_ok(canonical(std::string{"\"\xc2\x80\""}, options),
+                        "c1 control"),
+               std::string{"\"\\u0080\""});
+      check_eq(clean_ok(canonical(std::string{"\"\x7f\""}, options),
+                        "del raw"),
+               std::string{"\"\x7f\""});
+      check_eq(clean_ok(canonical(std::string{"\"A\xc3\xa9\xe2\x82\xac\xf0"
+                                              "\x9f\x98\x80\""},
+                                  options),
+                        "mixed ascii"),
+               std::string{"\"A\\u00e9\\u20ac\\ud83d\\ude00\""});
+      check_eq(clean_ok(canonical("{\"\xc3\xa9\":1}", options),
+                        "ascii key"),
+               std::string{"{\"\\u00e9\":1}"});
+      check_eq(clean_ok(canonical("{\"\xc3\xa9\":1,\"z\":2}"), "utf8 order"),
+               std::string{"{\"z\":2,\"\xc3\xa9\":1}"});
+    }};
+
+// @test clean.edge.canonical.control_characters
+[[maybe_unused]] static const registrar test_clean_edge_canonical_controls{
+    "clean.edge.canonical.control_characters", [] {
+      check_eq(clean_ok(canonical(
+                   R"("\u0000\u0007\u0008\u0009\u000a\u000b\u000c\u000d\u000e\u001f")"),
+                   "controls"),
+               std::string{"\"\\u0000\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e"
+                           "\\u001f\""});
+      check_eq(clean_ok(canonical(R"("\u0022\u005c\u002f")"), "escaped set"),
+               std::string{"\"\\\"\\\\/\""});
+      check_eq(clean_ok(canonical(R"("\u0061")"), "ascii escape"),
+               std::string{"\"a\""});
+      check_eq(clean_ok(canonical(R"("\u00a0")"), "nbsp"),
+               std::string{"\"\xc2\xa0\""});
+      reflect::json::clean::canonical_options options;
+      options.ascii_only = true;
+      check_eq(clean_ok(canonical(R"("\u007f")", options), "del via ascii"),
+               std::string{"\"\x7f\""});
+    }};
+
+// @test clean.edge.canonical.duplicates_nested
+[[maybe_unused]] static const registrar test_clean_edge_canonical_dups{
+    "clean.edge.canonical.duplicates_nested", [] {
+      check_eq(clean_ok(canonical(R"({"o":{"k":1,"k":2},"p":{"k":3,"k":4}})"),
+                        "last nested"),
+               std::string{R"({"o":{"k":2},"p":{"k":4}})"});
+      reflect::json::clean::canonical_options first;
+      first.duplicates = reflect::engine::format::duplicate_keys::first_wins;
+      check_eq(clean_ok(canonical(
+                   R"({"o":{"k":1,"k":2},"p":{"k":3,"k":4}})", first),
+                        "nested first"),
+               std::string{R"({"o":{"k":1},"p":{"k":3}})"});
+      check_eq(clean_ok(canonical(R"({"a":1,"\u0061":2,"b":3})", first),
+                        "escaped first"),
+               std::string{R"({"a":1,"b":3})"});
+      reflect::json::clean::canonical_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      expect_failure_message(canonical(R"({"a":1,"\u0061":2})", reject), 7,
+                             error_code::duplicate_key,
+                             "duplicate object key", "escaped duplicate");
+      expect_failure_message(canonical(R"({"o":{"k":1,"k":2}})", reject), 12,
+                             error_code::duplicate_key,
+                             "duplicate object key", "nested duplicate");
+      const std::string multiline = "{\n  \"a\": 1,\n  \"a\": 2\n}";
+      expect_failure_line(canonical(multiline, reject),
+                          multiline.rfind("\"a\""),
+                          error_code::duplicate_key, 3, 3,
+                          "multiline duplicate");
+      check_eq(clean_ok(canonical(R"({"a":1,"b":{"a":2}})", reject),
+                        "distinct scopes"),
+               std::string{R"({"a":1,"b":{"a":2}})"});
+    }};
+
+// @test clean.edge.canonical.nested_sorting
+[[maybe_unused]] static const registrar test_clean_edge_canonical_sorting{
+    "clean.edge.canonical.nested_sorting", [] {
+      check_eq(clean_ok(canonical(
+                   R"({"z":[{"b":1,"a":2},{"d":3,"c":4}],"a":{"y":1,"x":2}})"),
+                   "nested sort"),
+               std::string{"{\"a\":{\"x\":2,\"y\":1},\"z\":[{\"a\":2,"
+                           "\"b\":1},{\"c\":4,\"d\":3}]}"});
+      check_eq(clean_ok(canonical(R"({"10":1,"2":2,"1":3})"), "numeric keys"),
+               std::string{R"({"1":3,"10":1,"2":2})"});
+      check_eq(clean_ok(canonical(R"({"a\/b":1,"a~b":2,"a b":3})"),
+                        "escaped keys"),
+               std::string{"{\"a b\":3,\"a/b\":1,\"a~b\":2}"});
+      check_eq(clean_ok(canonical(R"({"":1,"a":2})"), "empty key"),
+               std::string{R"({"":1,"a":2})"});
+      check_eq(clean_ok(canonical(R"({"B":1,"a":2,"0":3,"_":4})"),
+                        "byte order symbols"),
+               std::string{R"({"0":3,"B":1,"_":4,"a":2})"});
+    }};
+
+// @test clean.edge.canonical.whitespace_insensitive
+[[maybe_unused]] static const registrar test_clean_edge_canonical_space{
+    "clean.edge.canonical.whitespace_insensitive", [] {
+      const std::string samples[] = {
+          R"({"b":[1,2],"a":{"d":true,"c":null}})",
+          R"([1.50,"\u00e9",{"y":0,"x":-0.0}])",
+          R"({"k":"v","k":"w","n":1e2})",
+          R"([[],{},[{"b":1,"a":2}]])",
+      };
+      for (const std::string& sample : samples) {
+        const std::string canon = clean_ok(canonical(sample), "canonical");
+        const std::string spaced = clean_ok(
+            pretty(sample, reflect::json::clean::pretty_options{
+                               .indent = 3, .sort_keys = false,
+                               .trailing_newline = true}),
+            "pretty spaced");
+        check_eq(clean_ok(canonical(spaced), "canonical spaced"), canon);
+        check_eq(clean_ok(canonical(minify(sample).value_or("")),
+                          "canonical minified"),
+                 canon);
+      }
+    }};
+
+// @test clean.edge.canonical.errors
+[[maybe_unused]] static const registrar test_clean_edge_canonical_errors{
+    "clean.edge.canonical.errors", [] {
+      expect_failure_message(canonical(""), 0, error_code::unexpected_eof,
+                             "unexpected end of input", "empty");
+      expect_failure_message(canonical("1 2"), 2, error_code::trailing_data,
+                             "trailing data after JSON value", "trailing");
+      expect_failure_message(canonical("{\"a\":}"), 5, error_code::syntax,
+                             "unexpected token", "missing value");
+      expect_failure_message(canonical("[1,]"), 3, error_code::syntax,
+                             "trailing comma in array", "trailing comma");
+      expect_failure_message(canonical("01"), 1, error_code::invalid_number,
+                             "invalid number: leading zero", "leading zero");
+      expect_failure(canonical("\"\\q\""), 1, error_code::invalid_escape,
+                     "bad escape");
+      expect_failure(canonical("\"a\xff\""), 2, error_code::invalid_utf8,
+                     "bad utf8");
+      expect_failure(canonical("\"\\ud800\""), 1,
+                     error_code::invalid_escape, "lone high surrogate");
+      expect_failure(canonical("\"\\udc00\""), 1,
+                     error_code::invalid_escape, "lone low surrogate");
+      expect_failure(canonical("{\"a\" 1}"), 5, error_code::syntax,
+                     "missing colon");
+      expect_failure(canonical("{\"a\":1,}"), 7, error_code::syntax,
+                     "object trailing comma");
+    }};
+
+// @test clean.edge.canonical.idempotent_more
+[[maybe_unused]] static const registrar test_clean_edge_canonical_idempotent{
+    "clean.edge.canonical.idempotent_more", [] {
+      const std::string samples[] = {
+          R"({"b":1.50,"a":"\u00e9","c":-0.0,"d":1e2})",
+          R"({"x":{"y":{"z":[3,{"b":2,"a":1}]}}})",
+          R"(["\ud83d\ude00","\/","\u000a",true,false,null])",
+          R"({"b":{"a":1},"a":{"b":2},"1":3})",
+          R"({"k":"v","k":"v2"})",
+      };
+      for (const std::string& sample : samples) {
+        const std::string first = clean_ok(canonical(sample), "first");
+        const std::string second = clean_ok(canonical(first), "second");
+        check_eq(second, first);
+        check_eq(clean_ok(canonical(minify(first).value_or("")), "minified"),
+                 first);
+      }
+      reflect::json::clean::canonical_options ascii;
+      ascii.ascii_only = true;
+      const std::string escaped =
+          clean_ok(canonical(R"({"k":"\u00e9\ud83d\ude00"})", ascii), "ascii");
+      check_eq(clean_ok(canonical(escaped, ascii), "ascii second"), escaped);
+    }};
+
+// @test clean.edge.prune.boundaries
+[[maybe_unused]] static const registrar test_clean_edge_prune_boundaries{
+    "clean.edge.prune.boundaries", [] {
+      check_eq(clean_ok(prune("null"), "root null"), std::string{"null"});
+      check_eq(clean_ok(prune("[]"), "root empty array"), std::string{"[]"});
+      check_eq(clean_ok(prune("{}"), "root empty object"), std::string{"{}"});
+      check_eq(clean_ok(prune("[null,[],{},[[null]],{\"a\":{}}]"),
+                        "all removed"),
+               std::string{"[]"});
+      check_eq(clean_ok(prune("{\"a\":{\"b\":{\"c\":null}}}"),
+                        "deep empty object"),
+               std::string{"{}"});
+      check_eq(clean_ok(prune(
+                   R"({"f":false,"z":0,"e":"","n":null,"a":[],"o":{}})"),
+                   "falsy kept"),
+               std::string{R"({"f":false,"z":0,"e":""})"});
+      check_eq(clean_ok(prune(R"({"":null,"k":1})"), "empty key"),
+               std::string{R"({"k":1})"});
+      check_eq(clean_ok(prune(R"({"":1})"), "empty key kept"),
+               std::string{R"({"":1})"});
+    }};
+
+// @test clean.edge.prune.ordering_and_duplicates
+[[maybe_unused]] static const registrar test_clean_edge_prune_order{
+    "clean.edge.prune.ordering_and_duplicates", [] {
+      check_eq(clean_ok(prune(
+                   R"({"z":1,"a":null,"m":[1,null,2,null],"b":{},"c":3})"),
+                   "order"),
+               std::string{R"({"z":1,"m":[1,2],"c":3})"});
+      check_eq(clean_ok(prune(R"({"a":1,"a":null})"), "last null"),
+               std::string{"{}"});
+      check_eq(clean_ok(prune(R"({"a":null,"a":2})"), "last value"),
+               std::string{R"({"a":2})"});
+      check_eq(clean_ok(prune(R"({"b":1,"a":0,"b":null,"a":2})"),
+                        "duplicate order"),
+               std::string{R"({"a":2})"});
+      check_eq(clean_ok(prune(R"([[null,1],[],{}])"), "array shapes"),
+               std::string{"[[1]]"});
+    }};
+
+// @test clean.edge.prune.strings_and_numbers
+[[maybe_unused]] static const registrar test_clean_edge_prune_values{
+    "clean.edge.prune.strings_and_numbers", [] {
+      check_eq(clean_ok(prune(
+                   R"({"s":"line\nbreak","u":"\u00e9","slash":"a\/b"})"),
+                   "strings"),
+               std::string{"{\"s\":\"line\\nbreak\",\"u\":\"\xc3\xa9\","
+                           "\"slash\":\"a/b\"}"});
+      check_eq(clean_ok(prune(R"({"a":1.0,"b":1.50,"c":1e2,"d":-0})"),
+                        "numbers"),
+               std::string{R"({"a":1,"b":1.5,"c":100,"d":0})"});
+      check_eq(clean_ok(prune(R"({"q":"a\"b\\c","t":"\t"})"), "escapes"),
+               std::string{R"({"q":"a\"b\\c","t":"\t"})"});
+      check_eq(clean_ok(prune(R"({"a":9223372036854775807})"), "max"),
+               std::string{R"({"a":9223372036854775807})"});
+      check_eq(clean_ok(prune(R"({"e":" "})"), "space string"),
+               std::string{R"({"e":" "})"});
+    }};
+
+// @test clean.edge.prune.options_nested
+[[maybe_unused]] static const registrar test_clean_edge_prune_options{
+    "clean.edge.prune.options_nested", [] {
+      reflect::json::clean::prune_options options;
+      options.remove_nulls = false;
+      check_eq(clean_ok(prune(
+                   R"({"a":null,"b":{"x":null,"y":[]},"c":[null,{}]})",
+                   options),
+                   "keep null nested"),
+               std::string{R"({"a":null,"b":{"x":null},"c":[null]})"});
+      options = {};
+      options.remove_empty_arrays = false;
+      check_eq(clean_ok(prune(R"({"a":[],"b":[null],"c":{"x":[]}})",
+                              options),
+                        "keep arrays nested"),
+               std::string{R"({"a":[],"b":[],"c":{"x":[]}})"});
+      options = {};
+      options.remove_empty_objects = false;
+      check_eq(clean_ok(prune(R"({"a":{},"b":{"x":null},"c":[{}]})",
+                              options),
+                        "keep objects nested"),
+               std::string{R"({"a":{},"b":{},"c":[{}]})"});
+      options = {};
+      options.remove_nulls = false;
+      options.remove_empty_arrays = false;
+      options.remove_empty_objects = false;
+      const std::string input = R"({"a":null,"b":[],"c":{},"d":[null]})";
+      check_eq(clean_ok(prune(input, options), "keep everything"), input);
+    }};
+
+// @test clean.edge.prune.errors
+[[maybe_unused]] static const registrar test_clean_edge_prune_errors{
+    "clean.edge.prune.errors", [] {
+      expect_failure_message(prune("{"), 1, error_code::unexpected_eof,
+                             "unterminated object", "open object");
+      expect_failure_message(prune("[1,"), 3, error_code::unexpected_eof,
+                             "unexpected end of input", "array eof");
+      expect_failure_message(prune("{\"a\":}"), 5, error_code::syntax,
+                             "expected value", "missing value");
+      expect_failure(prune("\"abc"), 4, error_code::invalid_string,
+                     "unterminated string");
+      expect_failure(prune("tru"), 3, error_code::invalid_literal,
+                     "invalid literal");
+      expect_failure_message(prune("1e999"), 0,
+                             error_code::number_out_of_range,
+                             "number out of range", "overflow");
+      expect_failure(prune("[1 2]"), 3, error_code::syntax,
+                     "array missing comma");
+      expect_failure(prune("{\"a\":1} junk"), 8, error_code::trailing_data,
+                     "trailing data");
+    }};
+
+// @test clean.edge.merge.concat_arrays
+[[maybe_unused]] static const registrar test_clean_edge_merge_concat{
+    "clean.edge.merge.concat_arrays", [] {
+      reflect::json::clean::merge_options options;
+      options.concat_arrays = true;
+      options.policy = conflict_policy::prefer_left;
+      check_eq(clean_ok(merge("[1,2]", "[3]", options), "left concat"),
+               std::string{"[1,2,3]"});
+      options.policy = conflict_policy::prefer_right;
+      check_eq(clean_ok(merge("[1,2]", "[3]", options), "right concat"),
+               std::string{"[1,2,3]"});
+      options.policy = conflict_policy::reject;
+      check_eq(clean_ok(merge("[1]", "[1]", options), "reject concat"),
+               std::string{"[1,1]"});
+      check_eq(clean_ok(merge("[]", "[]", options), "empty concat"),
+               std::string{"[]"});
+      check_eq(clean_ok(merge("[1]", "[]", options), "right empty"),
+               std::string{"[1]"});
+      check_eq(clean_ok(merge(R"({"a":[1],"b":{"c":[2]}})",
+                              R"({"a":[3],"b":{"c":[4]}})", options),
+                        "nested concat"),
+               std::string{R"({"a":[1,3],"b":{"c":[2,4]}})"});
+      check_eq(clean_ok(merge(R"({"a":[{"x":1}]})",
+                              R"({"a":[{"y":2}]})", options),
+                        "objects in arrays"),
+               std::string{R"({"a":[{"x":1},{"y":2}]})"});
+      options.concat_arrays = false;
+      expect_failure(merge("[1]", "[2]", options), 0, error_code::conflict,
+                     "arrays conflict without concat");
+    }};
+
+// @test clean.edge.merge.nested_conflicts
+[[maybe_unused]] static const registrar test_clean_edge_merge_paths{
+    "clean.edge.merge.nested_conflicts", [] {
+      reflect::json::clean::merge_options options;
+      options.policy = conflict_policy::reject;
+      auto deep = merge(R"({"a":{"b":{"c":1}}})",
+                        R"({"a":{"b":{"c":2}}})", options);
+      check(!deep.has_value(), "deep conflict");
+      if (!deep) {
+        check_eq(deep.error().code, error_code::conflict);
+        check_eq(deep.error().path, std::string{"/a/b/c"});
+        check_eq(deep.error().message, std::string{"merge conflict"});
+        check_eq(deep.error().offset, std::size_t{0});
+        check_eq(deep.error().line, std::uint32_t{0});
+        check_eq(deep.error().column, std::uint32_t{0});
+      }
+      auto escaped = merge(R"({"x~y":{"a/b":1}})",
+                           R"({"x~y":{"a/b":2}})", options);
+      check(!escaped.has_value(), "escaped conflict");
+      if (!escaped) {
+        check_eq(escaped.error().path, std::string{"/x~0y/a~1b"});
+      }
+      auto nested_pick = merge(R"({"a":{"b":1},"z":9})",
+                               R"({"a":{"b":2},"z":8})", options);
+      check(!nested_pick.has_value(), "first conflict wins");
+      if (!nested_pick) {
+        check_eq(nested_pick.error().path, std::string{"/a/b"});
+      }
+      options.policy = conflict_policy::prefer_left;
+      auto deep_left = merge(R"({"a":{"b":1}})","{\"a\":{\"b\":2}}",
+                             options);
+      check(deep_left.has_value(), "deep prefer left");
+      if (deep_left) {
+        check_eq(*deep_left, std::string{R"({"a":{"b":1}})"});
+      }
+      options.policy = conflict_policy::prefer_right;
+      auto deep_right = merge(R"({"a":{"b":1}})",
+                              R"({"a":{"b":2}})", options);
+      check(deep_right.has_value(), "deep prefer right");
+      if (deep_right) {
+        check_eq(*deep_right, std::string{R"({"a":{"b":2}})"});
+      }
+    }};
+
+// @test clean.edge.merge.equality_rules
+[[maybe_unused]] static const registrar test_clean_edge_merge_equality{
+    "clean.edge.merge.equality_rules", [] {
+      reflect::json::clean::merge_options options;
+      options.policy = conflict_policy::reject;
+      auto equal_objects = merge(R"({"a":1,"b":{"x":1,"y":[1,2]}})",
+                                 R"({"b":{"y":[1,2],"x":1},"a":1})",
+                                 options);
+      check(equal_objects.has_value(), "objects equal by content");
+      if (equal_objects) {
+        check_eq(*equal_objects,
+                 std::string{R"({"a":1,"b":{"x":1,"y":[1,2]}})"});
+      }
+      auto array_order = merge("[1,2]", "[2,1]", options);
+      check(!array_order.has_value(), "array order matters");
+      auto int_float = merge("1", "1.0", options);
+      check(!int_float.has_value(), "int vs float");
+      auto bool_int = merge("false", "0", options);
+      check(!bool_int.has_value(), "bool vs int");
+      auto string_int = merge("\"1\"", "1", options);
+      check(!string_int.has_value(), "string vs int");
+      auto null_null = merge("null", "null", options);
+      check(null_null.has_value() && *null_null == "null",
+            "null equal");
+      auto bool_equal = merge("true", "true", options);
+      check(bool_equal.has_value() && *bool_equal == "true",
+            "bool equal");
+      auto string_equal = merge("\"x\"", "\"\\u0078\"", options);
+      check(string_equal.has_value() && *string_equal == "\"x\"",
+            "string escape equal");
+      auto arrays_equal = merge(R"([{"a":1},{"b":2}])",
+                                R"([{"a":1},{"b":2}])", options);
+      check(arrays_equal.has_value(), "arrays equal");
+      auto nested_missing = merge(R"({"a":{"x":1}})",
+                                  R"({"a":{"x":1,"y":2}})", options);
+      check(nested_missing.has_value(), "extra key merges");
+      if (nested_missing) {
+        check_eq(*nested_missing,
+                 std::string{R"({"a":{"x":1,"y":2}})"});
+      }
+    }};
+
+// @test clean.edge.merge.ordering_and_new_keys
+[[maybe_unused]] static const registrar test_clean_edge_merge_order{
+    "clean.edge.merge.ordering_and_new_keys", [] {
+      reflect::json::clean::merge_options options;
+      options.policy = conflict_policy::prefer_left;
+      check_eq(clean_ok(merge(R"({"z":1,"a":2})",
+                              R"({"m":3,"a":4,"z":5})", options),
+                        "top order"),
+               std::string{R"({"z":1,"a":2,"m":3})"});
+      check_eq(clean_ok(merge(R"({"a":{"x":1}})",
+                              R"({"a":{"y":2,"x":3}})", options),
+                        "nested key order"),
+               std::string{R"({"a":{"x":1,"y":2}})"});
+      options.policy = conflict_policy::prefer_right;
+      check_eq(clean_ok(merge(R"({"a":{"x":1}})",
+                              R"({"a":{"y":2,"x":3}})", options),
+                        "nested right values"),
+               std::string{R"({"a":{"x":3,"y":2}})"});
+      check_eq(clean_ok(merge("{}", R"({"a":1,"b":2})", options),
+                        "empty left"),
+               std::string{R"({"a":1,"b":2})"});
+      check_eq(clean_ok(merge(R"({"a":1,"b":2})", "{}", options),
+                        "empty right"),
+               std::string{R"({"a":1,"b":2})"});
+      check_eq(clean_ok(merge(R"({"a":1,"a":2})", R"({"b":3})", options),
+                        "duplicate left last wins"),
+               std::string{R"({"a":2,"b":3})"});
+      check_eq(clean_ok(merge(R"({"a":1})", R"({"a":2,"a":3})", options),
+                        "duplicate right last wins"),
+               std::string{R"({"a":3})"});
+    }};
+
+// @test clean.edge.merge.errors
+[[maybe_unused]] static const registrar test_clean_edge_merge_errors{
+    "clean.edge.merge.errors", [] {
+      expect_failure_message(merge("{", "{}"), 1, error_code::unexpected_eof,
+                             "unterminated object", "left malformed");
+      expect_failure_message(merge("{}", "[1,]"), 3, error_code::syntax,
+                             "expected value", "right malformed");
+      expect_failure_message(merge("1e999", "{}"), 0,
+                             error_code::number_out_of_range,
+                             "number out of range", "left overflow");
+      expect_failure_message(merge("{}", "1e999"), 0,
+                             error_code::number_out_of_range,
+                             "number out of range", "right overflow");
+      expect_failure(merge("", "{}"), 0, error_code::unexpected_eof,
+                     "empty left");
+      expect_failure(merge("{}", "\"x"), 2, error_code::invalid_string,
+                     "unterminated right");
+      expect_failure_line(merge("{\n  \"a\": }", "{}"), 9,
+                          error_code::syntax, 2, 8, "left location");
+      reflect::json::clean::merge_options options;
+      options.policy = conflict_policy::reject;
+      expect_failure_message(merge("[]", "{}", options), 0,
+                             error_code::conflict, "merge conflict",
+                             "root conflict");
+    }};
+
+// @test clean.edge.fingerprint.known_vectors_more
+[[maybe_unused]] static const registrar test_clean_edge_fingerprint_vectors{
+    "clean.edge.fingerprint.known_vectors_more", [] {
+      check_eq((*fingerprint("true")).hex(),
+               std::string{"5b5c98ef514dbfa5"});
+      check_eq((*fingerprint("false")).hex(),
+               std::string{"b5fae2c14238b978"});
+      check_eq((*fingerprint("[]")).hex(),
+               std::string{"09612b07b5ecb5a5"});
+      check_eq((*fingerprint("{}")).hex(),
+               std::string{"08f44b07b5901a25"});
+      check_eq((*fingerprint("-1")).hex(),
+               std::string{"07d00b07b497d12b"});
+      check_eq((*fingerprint("[1,2]")).hex(),
+               std::string{"6a12f12d4705a9b6"});
+      check_eq((*fingerprint(R"({"a":1})")).hex(),
+               std::string{"9c3e82dd6fcae8b1"});
+      check_eq((*fingerprint(R"("x")")).hex(),
+               std::string{"d47c1617d80fa71f"});
+      check_eq((*fingerprint(R"("a")")).value,
+               std::uint64_t{0xd4272417d7c77eeaULL});
+      const digest empty;
+      check_eq(empty.value, std::uint64_t{0});
+      check_eq(empty.hex(), std::string{"0000000000000000"});
+      check(empty == digest{}, "default digest equality");
+      check(empty != *fingerprint("null"), "digest inequality");
+    }};
+
+// @test clean.edge.fingerprint.invariances_more
+[[maybe_unused]] static const registrar test_clean_edge_fingerprint_invariance{
+    "clean.edge.fingerprint.invariances_more", [] {
+      check_eq((*fingerprint(R"({"a":1,"a":2})")).value,
+               (*fingerprint(R"({"a":2})")).value);
+      check_eq((*fingerprint("\"\\/\"")).value,
+               (*fingerprint("\"/\"")).value);
+      check_eq((*fingerprint("\"\\u0041\"")).value,
+               (*fingerprint("\"A\"")).value);
+      check_eq((*fingerprint("\"\\u00e9\"")).value,
+               (*fingerprint("\"\xc3\xa9\"")).value);
+      check_eq((*fingerprint("1.0")).value, (*fingerprint("1")).value);
+      check_eq((*fingerprint("1e2")).value, (*fingerprint("100")).value);
+      check_eq((*fingerprint("-0")).value, (*fingerprint("0")).value);
+      check_eq((*fingerprint("-0.0")).value, (*fingerprint("0.0")).value);
+      check_ne((*fingerprint("true")).value, (*fingerprint("false")).value);
+      check_ne((*fingerprint("1")).value, (*fingerprint("\"1\"")).value);
+      check_ne((*fingerprint("[]")).value, (*fingerprint("{}")).value);
+      check_ne((*fingerprint("[1,2]")).value,
+               (*fingerprint("[2,1]")).value);
+      check_ne((*fingerprint(R"({"a":1})")).value,
+               (*fingerprint(R"({"a":2})")).value);
+    }};
+
+// @test clean.edge.fingerprint.errors
+[[maybe_unused]] static const registrar test_clean_edge_fingerprint_errors{
+    "clean.edge.fingerprint.errors", [] {
+      auto empty = fingerprint("");
+      check(!empty.has_value(), "empty fails");
+      if (!empty) {
+        check_eq(empty.error().code, error_code::unexpected_eof);
+        check_eq(empty.error().offset, std::size_t{0});
+      }
+      auto truncated = fingerprint("[1,");
+      check(!truncated.has_value(), "truncated fails");
+      if (!truncated) {
+        check_eq(truncated.error().code, error_code::unexpected_eof);
+        check_eq(truncated.error().offset, std::size_t{3});
+      }
+      auto escape = fingerprint("\"\\q\"");
+      check(!escape.has_value(), "bad escape fails");
+      if (!escape) {
+        check_eq(escape.error().code, error_code::invalid_escape);
+        check_eq(escape.error().offset, std::size_t{1});
+      }
+      auto utf8 = fingerprint("\"a\xff\"");
+      check(!utf8.has_value(), "bad utf8 fails");
+      if (!utf8) {
+        check_eq(utf8.error().code, error_code::invalid_utf8);
+      }
+      auto overflow = fingerprint("1e999");
+      check(!overflow.has_value(), "overflow fails");
+      if (!overflow) {
+        check_eq(overflow.error().code, error_code::number_out_of_range);
+        check_eq(overflow.error().offset, std::size_t{0});
+      }
+      auto trailing = fingerprint("1 2");
+      check(!trailing.has_value(), "trailing fails");
+      if (!trailing) {
+        check_eq(trailing.error().code, error_code::trailing_data);
+        check_eq(trailing.error().offset, std::size_t{2});
+      }
+    }};
+
+// @test clean.edge.shape.merge_rules
+[[maybe_unused]] static const registrar test_clean_edge_shape_merge{
+    "clean.edge.shape.merge_rules", [] {
+      check_eq(clean_ok(shape(R"([{"a":1,"b":2},{"b":3,"a":4.5}])"),
+                        "required intersection"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                           "\"fields\":{\"a\":{\"type\":\"number\"},"
+                           "\"b\":{\"type\":\"integer\"}},"
+                           "\"required\":[\"a\",\"b\"]}}"});
+      check_eq(clean_ok(shape(R"([{"a":1},{"a":"x"}])"), "field mixed"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                           "\"fields\":{\"a\":{\"type\":\"mixed\"}},"
+                           "\"required\":[\"a\"]}}"});
+      check_eq(clean_ok(shape(R"([{"a":{"x":1}},{"a":{"y":2}}])"),
+                        "nested object merge"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                           "\"fields\":{\"a\":{\"type\":\"object\",\"fields\":"
+                           "{\"x\":{\"type\":\"integer\"},"
+                           "\"y\":{\"type\":\"integer\"}},"
+                           "\"required\":[]}},\"required\":[\"a\"]}}"});
+      check_eq(clean_ok(shape(R"([null,null])"), "null items"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"null\"}}"});
+      check_eq(clean_ok(shape(R"([true,"x"])"), "bool string mixed"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"mixed\"}}"});
+      check_eq(clean_ok(shape(R"([1,[2]])"), "int array mixed"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"mixed\"}}"});
+      check_eq(clean_ok(shape(R"([[],[]])"), "empty arrays"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"array\"}}"});
+    }};
+
+// @test clean.edge.shape.all_kinds
+[[maybe_unused]] static const registrar test_clean_edge_shape_all_kinds{
+    "clean.edge.shape.all_kinds", [] {
+      check_eq(clean_ok(shape(
+                   R"({"a":null,"b":1,"c":1.5,"d":true,"e":"s","f":[],"g":{}})"),
+                   "all kinds"),
+               std::string{"{\"type\":\"object\",\"fields\":{\"a\":{\"type\":"
+                           "\"null\"},\"b\":{\"type\":\"integer\"},\"c\":{"
+                           "\"type\":\"number\"},\"d\":{\"type\":\"boolean\"},"
+                           "\"e\":{\"type\":\"string\"},\"f\":{\"type\":"
+                           "\"array\"},\"g\":{\"type\":\"object\",\"fields\":"
+                           "{},\"required\":[]}},\"required\":[\"a\",\"b\","
+                           "\"c\",\"d\",\"e\",\"f\",\"g\"]}"});
+      check_eq(clean_ok(shape(R"([[1],[2.5]])"), "array number"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"array\","
+                           "\"items\":{\"type\":\"number\"}}}"});
+      check_eq(clean_ok(shape(R"([{"a":1},1])"), "object int mixed"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"mixed\"}}"});
+      check_eq(clean_ok(shape(R"({"a":[1,2.5]})"), "array field"),
+               std::string{"{\"type\":\"object\",\"fields\":{\"a\":{\"type\":"
+                           "\"array\",\"items\":{\"type\":\"number\"}}},"
+                           "\"required\":[\"a\"]}"});
+    }};
+
+// @test clean.edge.shape.escaping
+[[maybe_unused]] static const registrar test_clean_edge_shape_escaping{
+    "clean.edge.shape.escaping", [] {
+      const std::string input =
+          R"({"a/b":1,"a~b":2,"q\"z":3,"\n":4,"\u00e9":5})";
+      const std::string output = clean_ok(shape(input), "escaped shape");
+      const std::string expected =
+          "{\"type\":\"object\",\"fields\":{\"\\n\":{\"type\":\"integer\"},"
+          "\"a/b\":{\"type\":\"integer\"},"
+          "\"a~b\":{\"type\":\"integer\"},"
+          "\"q\\\"z\":{\"type\":\"integer\"},"
+          "\"\xc3\xa9\":{\"type\":\"integer\"}},"
+          "\"required\":[\"\\n\",\"a/b\",\"a~b\",\"q\\\"z\","
+          "\"\xc3\xa9\"]}";
+      check_eq(output, expected);
+      auto reparsed = reflect::json::parse(output);
+      check(reparsed.has_value(), "escaped shape parses");
+      check_eq(clean_ok(shape("{\"\":true}"), "empty key shape"),
+               std::string{"{\"type\":\"object\",\"fields\":{\"\":{\"type\":"
+                           "\"boolean\"}},\"required\":[\"\"]}"});
+    }};
+
+// @test clean.edge.shape.errors_and_determinism
+[[maybe_unused]] static const registrar test_clean_edge_shape_errors{
+    "clean.edge.shape.errors_and_determinism", [] {
+      expect_failure_message(shape(""), 0, error_code::unexpected_eof,
+                             "unexpected end of input", "empty");
+      expect_failure_message(shape("[1,"), 3, error_code::unexpected_eof,
+                             "unexpected end of input", "truncated");
+      expect_failure_message(shape("{\"a\":}"), 5, error_code::syntax,
+                             "expected value", "missing value");
+      expect_failure_message(shape("1e999"), 0,
+                             error_code::number_out_of_range,
+                             "number out of range", "overflow");
+      expect_failure(shape("\"a"), 2, error_code::invalid_string,
+                     "unterminated string");
+      const std::string first =
+          clean_ok(shape(R"({"b":[1,{"z":2}],"a":"\u00e9"})"), "first");
+      const std::string second =
+          clean_ok(shape(R"({"a":"\u00e9","b":[1,{"z":2}]})"), "second");
+      check_eq(second, first);
+      auto reparsed = reflect::json::parse(first);
+      check(reparsed.has_value(), "shape output is JSON");
+      check_eq(clean_ok(shape(R"({"a":1,"a":2})"), "duplicate last"),
+               clean_ok(shape(R"({"a":2})"), "duplicate single"));
+    }};
+
+// @test clean.edge.errors_all_located
+[[maybe_unused]] static const registrar test_clean_edge_errors_located{
+    "clean.edge.errors_all_located", [] {
+      const std::string input = "{\n  \"a\": 1,\n  \"b\": tru\n}";
+      const std::size_t bad = input.find("tru");
+      expect_failure_line(minify(input), bad, error_code::invalid_literal,
+                          3, 8, "minify located");
+      expect_failure_line(pretty(input), bad, error_code::invalid_literal,
+                          3, 8, "pretty located");
+      expect_failure_line(canonical(input), bad, error_code::invalid_literal,
+                          3, 8, "canonical located");
+      auto printed = fingerprint(input);
+      check(!printed.has_value(), "fingerprint located fails");
+      if (!printed) {
+        expect_error_line(printed.error(), bad, error_code::invalid_literal,
+                          3, 8, "fingerprint located");
+      }
+      const std::size_t dom_bad = input.find('\n', bad);
+      expect_failure_line(prune(input), dom_bad, error_code::invalid_literal,
+                          3, 11, "prune located");
+      auto merged = merge(input, "{}");
+      check(!merged.has_value(), "merge located fails");
+      if (!merged) {
+        check_eq(merged.error().offset, dom_bad);
+        check_eq(merged.error().line, std::uint32_t{3});
+        check_eq(merged.error().column, std::uint32_t{11});
+      }
+      auto shaped = shape(input);
+      check(!shaped.has_value(), "shape located fails");
+      if (!shaped) {
+        check_eq(shaped.error().offset, dom_bad);
+        check_eq(shaped.error().line, std::uint32_t{3});
+        check_eq(shaped.error().column, std::uint32_t{11});
+      }
+    }};
+
+// @test clean.edge.pipeline_consistency
+[[maybe_unused]] static const registrar test_clean_edge_pipeline{
+    "clean.edge.pipeline_consistency", [] {
+      const std::string samples[] = {
+          R"({"b":{"d":[1,2.5,null],"c":true},"a":"\u00e9","e":[]})",
+          R"({"users":[{"name":"A","tags":[]},{"name":"B","note":null}]})",
+          R"({"z":1e2,"y":-0.0,"x":"a\/b"})",
+      };
+      for (const std::string& sample : samples) {
+        const std::string compact = clean_ok(minify(sample), "minify");
+        const std::string formatted = clean_ok(pretty(sample), "pretty");
+        const std::string canon = clean_ok(canonical(sample), "canonical");
+        const std::string pruned = clean_ok(prune(sample), "prune");
+        const std::string shaped = clean_ok(shape(sample), "shape");
+        check(reflect::json::parse(compact).has_value(), "minify parses");
+        check(reflect::json::parse(formatted).has_value(), "pretty parses");
+        check(reflect::json::parse(canon).has_value(), "canonical parses");
+        check(reflect::json::parse(pruned).has_value(), "prune parses");
+        check(reflect::json::parse(shaped).has_value(), "shape parses");
+        check_eq((*fingerprint(sample)).value,
+                 (*fingerprint(compact)).value);
+        check_eq((*fingerprint(sample)).value,
+                 (*fingerprint(formatted)).value);
+        check_eq((*fingerprint(sample)).value,
+                 (*fingerprint(canon)).value);
+        check_eq(clean_ok(canonical(compact), "canonical compact"), canon);
+        check_eq(clean_ok(canonical(formatted), "canonical formatted"),
+                 canon);
+        check_eq(clean_ok(canonical(pruned), "canonical pruned"),
+                 clean_ok(canonical(pruned), "canonical pruned idempotent"));
+        check_eq((*fingerprint(canon)).hex(),
+                 hex64(fnv1a64(canon)));
+      }
+    }};
+
+// @test clean.edge.merge_roundtrip_canonical
+[[maybe_unused]] static const registrar test_clean_edge_merge_roundtrip{
+    "clean.edge.merge_roundtrip_canonical", [] {
+      const std::string left =
+          R"({"a":{"x":1,"y":"\u00e9"},"list":[1,2],"same":true})";
+      const std::string right =
+          R"({"a":{"y":"z","z":null},"list":[3],"new":"\/"})";
+      const std::string merged =
+          clean_ok(merge(left, right), "merge");
+      check_eq(merged,
+               std::string{"{\"a\":{\"x\":1,\"y\":\"z\",\"z\":null},"
+                           "\"list\":[3],\"same\":true,\"new\":\"/\"}"});
+      const std::string canon = clean_ok(canonical(merged), "canonical");
+      auto reparsed = reflect::json::parse(merged);
+      check(reparsed.has_value(), "merged parses");
+      auto reparsed_canon = reflect::json::parse(canon);
+      check(reparsed_canon.has_value(), "canonical merged parses");
+      if (reparsed_canon) {
+        check_eq(reflect::json::stringify(*reparsed_canon),
+                 std::string{"{\"a\":{\"x\":1,\"y\":\"z\",\"z\":null},"
+                             "\"list\":[3],\"new\":\"/\",\"same\":true}"});
+      }
+      const std::string pruned = clean_ok(prune(merged), "prune merged");
+      check_eq(pruned,
+               std::string{"{\"a\":{\"x\":1,\"y\":\"z\"},\"list\":[3],"
+                           "\"same\":true,\"new\":\"/\"}"});
+    }};
+
+// @test clean.edge.canonical_string_idempotence
+[[maybe_unused]] static const registrar test_clean_edge_canonical_strings{
+    "clean.edge.canonical_string_idempotence", [] {
+      const std::string inputs[] = {
+          R"("")",
+          R"("plain text")",
+          R"("quote \" backslash \\ slash \/")",
+          R"("\b\f\n\r\t")",
+          R"("\u0000\u001f\u0020\u007f")",
+          "\"\xc3\xa9\xe2\x82\xac\"",
+          "\"\xf0\x9f\x98\x80\"",
+          R"("\ud834\udd1e")",
+      };
+      for (const std::string& input : inputs) {
+        const std::string first = clean_ok(canonical(input), "first");
+        const std::string second = clean_ok(canonical(first), "second");
+        check_eq(second, first);
+        auto parsed = reflect::json::parse(first);
+        check(parsed.has_value(), "canonical string parses");
+        if (parsed) {
+          check_eq(parsed->root().as_string(),
+                   reflect::json::parse(input)->root().as_string());
+        }
+      }
+    }};
+
+// @test clean.edge.pretty_minify_roundtrip
+[[maybe_unused]] static const registrar test_clean_edge_pretty_roundtrip{
+    "clean.edge.pretty_minify_roundtrip", [] {
+      const std::string samples[] = {
+          R"({"a":[1,2,{"b":null}],"c":{},"d":[]})",
+          R"([true,false,"x\ny",-1.5,1e+3])",
+          R"({"u":"\u00e9","s":"\"\\\/"})",
+          R"({"a":1,"a":2})",
+      };
+      for (const std::string& sample : samples) {
+        const std::string compact = clean_ok(minify(sample), "minify");
+        const std::string formatted = clean_ok(
+            pretty(sample, reflect::json::clean::pretty_options{
+                               .indent = 2, .sort_keys = false,
+                               .trailing_newline = true}),
+            "pretty");
+        check(compact.back() != '\n', "minify has no newline");
+        check(formatted.back() == '\n', "pretty trailing newline");
+        check_eq(clean_ok(minify(formatted), "minify formatted"), compact);
+        check_eq(clean_ok(minify(compact), "minify compact"), compact);
+        check_eq((*fingerprint(compact)).value,
+                 (*fingerprint(formatted)).value);
+      }
+    }};
+
+// @test clean.edge.shape.shape_shape
+[[maybe_unused]] static const registrar test_clean_edge_shape_shape{
+    "clean.edge.shape.shape_shape", [] {
+      const std::string original =
+          R"([{"a":1,"b":"x"},{"a":2.5,"c":null}])";
+      const std::string first = clean_ok(shape(original), "shape");
+      const std::string second = clean_ok(shape(first), "shape of shape");
+      check_eq(second, clean_ok(shape(first), "shape deterministic"));
+      check(second.find("\"type\":\"object\"") != std::string::npos,
+            "shape of shape has object type");
+      check(second.find("\"required\"") != std::string::npos,
+            "shape of shape has required");
+      auto parsed = reflect::json::parse(second);
+      check(parsed.has_value(), "shape of shape parses");
+      const std::string reordered = clean_ok(
+          canonical(original), "canonical original");
+      check_eq(clean_ok(shape(reordered), "shape canonical"), first);
+    }};
+
+// @test clean.edge.merge.type_matrix
+[[maybe_unused]] static const registrar test_clean_edge_merge_types{
+    "clean.edge.merge.type_matrix", [] {
+      reflect::json::clean::merge_options reject;
+      reject.policy = conflict_policy::reject;
+      const std::string values[] = {
+          "null", "true", "false", "0", "1", "1.5", "\"x\"", "[]", "[1]",
+          "{}", R"({"a":1})",
+      };
+      for (const std::string& left : values) {
+        for (const std::string& right : values) {
+          auto merged = merge(left, right, reject);
+          const bool same = left == right;
+          if (same) {
+            check(merged.has_value(),
+                  "equal values merge: " + left);
+          } else if ((left == "{}" && right.starts_with("{")) ||
+                     (right == "{}" && left.starts_with("{"))) {
+            check(merged.has_value(),
+                  "objects merge with empty: " + left + " " + right);
+          } else {
+            check(!merged.has_value(),
+                  "distinct values conflict: " + left + " vs " + right);
+            if (!merged) {
+              check_eq(merged.error().code, error_code::conflict);
+            }
+          }
+        }
+      }
+    }};
+
+// @test clean.edge.fingerprint_canonical_equivalence
+[[maybe_unused]] static const registrar test_clean_edge_fingerprint_equiv{
+    "clean.edge.fingerprint_canonical_equivalence", [] {
+      const std::string samples[] = {
+          R"({"b":2,"a":1})",
+          R"([true,false,null,1.5,"x"])",
+          R"({"u":"\u00e9","e":1e2,"z":-0})",
+          R"("escaped \u0041 \/ \n")",
+      };
+      for (const std::string& sample : samples) {
+        const std::string canon = clean_ok(canonical(sample), "canonical");
+        auto fp = fingerprint(sample);
+        check(fp.has_value(), "fingerprint succeeds");
+        if (fp) {
+          check_eq(fp->value, fnv1a64(canon));
+          check_eq(fp->hex(), hex64(fnv1a64(canon)));
+          check_eq(fp->hex().size(), std::size_t{16});
+          for (const char c : fp->hex()) {
+            check((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'),
+                  "hex digit lowercase");
+          }
+        }
+      }
+      auto empty_fp = fingerprint("");
+      check(!empty_fp.has_value(), "empty fingerprint fails");
+      if (!empty_fp) {
+        check_eq(empty_fp.error().code, error_code::unexpected_eof);
+      }
+    }};
+
+}  // namespace

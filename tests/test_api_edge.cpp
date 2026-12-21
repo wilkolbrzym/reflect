@@ -29,6 +29,8 @@ using reflect::test::check_ne;
 using reflect::test::fail;
 using reflect::test::quote;
 using reflect::test::registrar;
+import reflect.json.clean;
+using reflect::json::clean::conflict_policy;
 
 namespace {
 // Stage-1 test-local compatibility helpers mirroring the final public
@@ -1727,6 +1729,66 @@ void stringify_to_value(std::string& out, const T& input,
       check_eq(reflect::json::stringify(doc, write_options{.sort_keys = true}),
                std::string{"{\"array\":[null,true,-7],\"double\":1.5,"
                            "\"string\":\"a\\\"b\\n\"}"});
+    }};
+
+// @test api.edge.clean_namespace_api
+[[maybe_unused]] static const registrar test_api_edge_clean_namespace{
+    "api.edge.clean_namespace_api", [] {
+      const reflect::json::clean::pretty_options pretty_options{
+          .indent = 4, .sort_keys = true, .trailing_newline = true};
+      auto formatted = reflect::json::clean::pretty(
+          R"({"b":1,"a":2})", pretty_options);
+      check(formatted.has_value(), "clean pretty options");
+      if (formatted) {
+        check_eq(*formatted,
+                 std::string{"{\n    \"a\": 2,\n    \"b\": 1\n}\n"});
+      }
+      const reflect::json::clean::canonical_options canonical_options{
+          .duplicates = duplicate_keys::first_wins, .ascii_only = true};
+      auto canonical = reflect::json::clean::canonical(
+          std::string{"{\"\xc3\xa9\":1,\"\xc3\xa9\":2}"}, canonical_options);
+      check(canonical.has_value(), "clean canonical options");
+      if (canonical) {
+        check_eq(*canonical, std::string{"{\"\\u00e9\":1}"});
+      }
+      const reflect::json::clean::merge_options merge_opts{
+          .policy = conflict_policy::prefer_left, .concat_arrays = false};
+      auto merged = reflect::json::clean::merge(
+          R"({"a":1})", R"({"a":2})", merge_opts);
+      check(merged.has_value() && *merged == R"({"a":1})",
+            "clean merge options");
+      const reflect::json::clean::prune_options prune_opts{
+          .remove_nulls = false, .remove_empty_arrays = true,
+          .remove_empty_objects = true};
+      auto pruned = reflect::json::clean::prune(
+          R"({"a":null,"b":[]})", prune_opts);
+      check(pruned.has_value() && *pruned == R"({"a":null})",
+            "clean prune options");
+      auto digest = reflect::json::clean::fingerprint(R"({"a":1})");
+      check(digest.has_value(), "clean fingerprint");
+      if (digest) {
+        check_eq(digest->hex().size(), std::size_t{16});
+        check_eq(digest->hex(), std::string{"9c3e82dd6fcae8b1"});
+      }
+      const reflect::json::clean::digest zero;
+      check_eq(zero.hex(), std::string{"0000000000000000"});
+      auto shape = reflect::json::clean::shape(R"({"a":[1,2]})");
+      check(shape.has_value(), "clean shape");
+      if (shape) {
+        check(shape->find("\"type\":\"object\"") != std::string::npos,
+              "shape object output");
+      }
+      auto failure = reflect::json::clean::minify("{\n  \"a\": [1,]\n}");
+      check(!failure.has_value(), "clean failure");
+      if (!failure) {
+        check_eq(failure.error().code, error_code::syntax);
+        check_eq(failure.error().line, std::uint32_t{2});
+        check_eq(failure.error().column, std::uint32_t{11});
+        const std::string diagnostic = reflect::engine::format_error(
+            "{\n  \"a\": [1,]\n}", failure.error());
+        check(diagnostic.find("line 2, column 11") != std::string::npos,
+              "clean diagnostic location");
+      }
     }};
 
 }  // namespace

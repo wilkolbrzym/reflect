@@ -117,6 +117,7 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
           source_root / "src/formats/json/parser.cppm",
           source_root / "src/formats/json/serializer.cppm",
           source_root / "src/formats/json/reflect.cppm",
+          source_root / "src/formats/json/clean.cppm",
           source_root / "src/formats/json/json.cppm",
           source_root / "src/simd/common.cppm",
           source_root / "src/simd/swar.cppm",
@@ -196,6 +197,9 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
       check(text.find("export import reflect.json.reflect;") !=
                 std::string::npos,
             "json exports reflection adapter");
+      check(text.find("export import reflect.json.clean;") !=
+                std::string::npos,
+            "json exports clean module");
     }};
 
 // @test architecture.format.depends_only_on_engine
@@ -471,6 +475,32 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
                 "engine module imports a format: " + path.string());
         }
       }
+    }};
+
+// @test architecture.json.clean_boundaries
+[[maybe_unused]] static const registrar test_architecture_json_clean_boundaries{
+    "architecture.json.clean_boundaries", [] {
+      const std::string clean =
+          read_file(source_root / "src/formats/json/clean.cppm");
+      check(clean.find("export module reflect.json.clean;") !=
+                std::string::npos,
+            "clean module name");
+      check(clean.find("import reflect.engine;") != std::string::npos,
+            "clean imports engine");
+      check(clean.find("import reflect.engine.format;") != std::string::npos,
+            "clean imports format options");
+      check(clean.find("import reflect.json.parser;") != std::string::npos,
+            "clean imports parser");
+      check(clean.find("import reflect.json.scanner;") != std::string::npos,
+            "clean imports scanner");
+      check(clean.find("import reflect.json.serializer;") != std::string::npos,
+            "clean imports serializer");
+      check(clean.find("import reflect.json;") == std::string::npos,
+            "clean does not import the json umbrella");
+      check(clean.find("import reflect.json.ondemand") == std::string::npos,
+            "clean does not depend on on-demand view");
+      check(clean.find("import reflect.json.reflect") == std::string::npos,
+            "clean does not depend on json reflection");
     }};
 
 }  // namespace

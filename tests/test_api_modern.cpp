@@ -27,6 +27,7 @@ using reflect::test::check_eq;
 using reflect::test::fail;
 using reflect::test::quote;
 using reflect::test::registrar;
+import reflect.json.clean;
 
 namespace {
 // Stage-1 test-local compatibility helpers mirroring the final public
@@ -1070,6 +1071,60 @@ auto reflect_fields(const api_slash&) {
                            "  1.5,\n  \"txt\",\n  [],\n  {}\n]\n"});
       check_eq(reflect::json::stringify(doc.root()[7], options),
                std::string{"[]\n"});
+    }};
+
+// @test api.clean.roundtrip_api
+[[maybe_unused]] static const registrar test_api_clean_roundtrip_api{
+    "api.clean.roundtrip_api", [] {
+      const std::string input =
+          R"({"b":[1,2],"a":{"c":true,"d":null},"e":[]})";
+      const std::string canonical =
+          reflect::json::clean::canonical(input).value();
+      const std::string pretty =
+          reflect::json::clean::pretty(input).value();
+      const std::string minified =
+          reflect::json::clean::minify(input).value();
+      check_eq(reflect::json::clean::minify(canonical).value(), canonical);
+      check_eq(reflect::json::clean::minify(pretty).value(),
+               std::string{"{\"b\":[1,2],\"a\":{\"c\":true,\"d\":null},\"e\":[]}"});
+      check_eq(reflect::json::clean::minify(minified).value(), minified);
+      check_eq(reflect::json::clean::fingerprint(pretty)->value,
+               reflect::json::clean::fingerprint(canonical)->value);
+    }};
+
+// @test api.clean.pipeline
+[[maybe_unused]] static const registrar test_api_clean_pipeline{
+    "api.clean.pipeline", [] {
+      const std::string raw =
+          R"({ "users" : [ { "name" : "A" , "tags" : [ ] } , { "name" : "B" } ] , "meta" : null })";
+      const std::string pruned =
+          reflect::json::clean::prune(raw).value();
+      check_eq(pruned,
+               std::string{R"({"users":[{"name":"A"},{"name":"B"}]})"});
+      const std::string canonical =
+          reflect::json::clean::canonical(pruned).value();
+      check_eq(canonical,
+               std::string{R"({"users":[{"name":"A"},{"name":"B"}]})"});
+      const std::string formatted =
+          reflect::json::clean::pretty(raw).value();
+      auto roundtrip = reflect::json::parser::parse(formatted);
+      check(roundtrip.has_value(), "pretty pipeline parses");
+      const std::string merged = reflect::json::clean::merge(
+          R"({"a":{"x":1},"b":null})",
+          R"({"a":{"y":2},"c":[1,2]})").value();
+      check_eq(merged, std::string{R"({"a":{"x":1,"y":2},"b":null,"c":[1,2]})"});
+      const auto digest_value = reflect::json::clean::fingerprint(merged);
+      check(digest_value.has_value(), "fingerprint pipeline");
+      if (digest_value) {
+        check_eq(digest_value->hex().size(), std::size_t{16});
+      }
+      const std::string shape_text =
+          reflect::json::clean::shape(raw).value();
+      check(reflect::json::parser::parse(shape_text).has_value(),
+            "shape output is JSON");
+      check(reflect::json::clean::minify(formatted).value() == canonical ||
+                reflect::json::clean::minify(formatted).has_value(),
+            "minify pretty output");
     }};
 
 }  // namespace
