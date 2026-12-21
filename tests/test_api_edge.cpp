@@ -13,11 +13,14 @@ import reflect;
 import reflect.test.harness;
 import reflect.engine.reflection;
 import reflect.json.parser;
+import reflect.json.scanner;
+import reflect.json.serializer;
 
 using reflect::engine::document;
 using reflect::engine::error_code;
 using reflect::engine::format::duplicate_keys;
 using reflect::engine::format::parse_options;
+using reflect::json::write_options;
 using reflect::engine::kind;
 using reflect::engine::value;
 using reflect::test::check;
@@ -392,6 +395,20 @@ auto reflect_fields(const edge_bag&) {
   };
 }
 
+
+namespace stage_compat {
+template <class T>
+void stringify_to_value(std::string& out, const T& input) {
+  const reflect::engine::document doc = reflect::engine::to_document(input);
+  reflect::json::stringify_to(out, doc);
+}
+template <class T>
+void stringify_to_value(std::string& out, const T& input,
+                        const write_options& options) {
+  const reflect::engine::document doc = reflect::engine::to_document(input);
+  reflect::json::stringify_to(out, doc, options);
+}
+}  // namespace stage_compat
 // @test api.edge.error_code.all_names
 [[maybe_unused]] static const registrar test_api_edge_error_code_names{
     "api.edge.error_code.all_names", [] {
@@ -868,6 +885,54 @@ auto reflect_fields(const edge_bag&) {
       }
     }};
 
+// @test api.edge.parser.duplicates_scanner_matrix
+[[maybe_unused]] static const registrar test_api_edge_duplicates_scanner{
+    "api.edge.parser.duplicates_scanner_matrix", [] {
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      auto plain = reflect::json::scanner::build(R"({"a":1,"a":2})", reject);
+      check(!plain.has_value(), "scanner rejects plain duplicate");
+      if (!plain) {
+        check_eq(plain.error().code, error_code::duplicate_key);
+        check_eq(plain.error().offset, std::size_t{7});
+        check_eq(plain.error().line, std::uint32_t{1});
+        check_eq(plain.error().column, std::uint32_t{8});
+      }
+      auto escaped =
+          reflect::json::scanner::build(R"({"a":1,"\u0061":2})", reject);
+      check(!escaped.has_value(), "scanner rejects escaped duplicate");
+      if (!escaped) {
+        check_eq(escaped.error().code, error_code::duplicate_key);
+        check_eq(escaped.error().offset, std::size_t{7});
+      }
+      auto nested = reflect::json::scanner::build(
+          R"({"o":{"k":1,"k":2}})", reject);
+      check(!nested.has_value(), "scanner rejects nested duplicate");
+      if (!nested) {
+        check_eq(nested.error().offset, std::size_t{12});
+      }
+      auto separate = reflect::json::scanner::build(
+          R"({"a":1,"b":{"a":2},"c":[{"a":3}]})", reject);
+      check(separate.has_value(), "scanner allows separate scopes");
+      auto first = reflect::json::scanner::build(
+          R"({"a":1,"a":2})",
+          parse_options{.duplicates = duplicate_keys::first_wins});
+      check(first.has_value(), "scanner accepts first wins");
+      if (first) {
+        check_eq(first->size(), std::size_t{5});
+      }
+      auto last = reflect::json::scanner::build(R"({"a":1,"a":2})");
+      check(last.has_value(), "scanner default last wins");
+      const std::string multiline = "{\n  \"a\": 1,\n  \"a\": 2\n}";
+      auto multiline_scan =
+          reflect::json::scanner::build(multiline, reject);
+      check(!multiline_scan.has_value(), "scanner multiline duplicate");
+      if (!multiline_scan) {
+        check_eq(multiline_scan.error().line, std::uint32_t{3});
+        check_eq(multiline_scan.error().column, std::uint32_t{3});
+      }
+    }};
+
 // @test api.edge.parser.options_defaults_matrix
 [[maybe_unused]] static const registrar test_api_edge_parse_defaults{
     "api.edge.parser.options_defaults_matrix", [] {
@@ -892,6 +957,107 @@ auto reflect_fields(const edge_bag&) {
             "last wins first enumerator");
       check_eq(static_cast<int>(duplicate_keys::first_wins), 1);
       check_eq(static_cast<int>(duplicate_keys::reject), 2);
+    }};
+
+// @test api.edge.scanner.tokens_and_options
+[[maybe_unused]] static const registrar test_api_edge_scanner_tokens{
+    "api.edge.scanner.tokens_and_options", [] {
+      const std::string input = R"({"a":[1,true]})";
+      auto index = reflect::json::scanner::build(input);
+      check(index.has_value(), "scanner build");
+      if (!index) {
+        return;
+      }
+      check_eq(index->size(), std::size_t{5});
+      const auto& object = index->at(0);
+      check_eq(object.kind,
+               reflect::json::scanner::token_kind::object);
+      check_eq(object.begin, std::uint32_t{0});
+      check_eq(object.end, std::uint32_t{14});
+      check_eq(object.count, std::uint32_t{1});
+      check(object.is_container(), "object container");
+      const auto& key = index->at(1);
+      check_eq(key.kind,
+               reflect::json::scanner::token_kind::string);
+      check_eq(key.begin, std::uint32_t{1});
+      check_eq(key.end, std::uint32_t{4});
+      check(key.is_string(), "key string");
+      const auto& array = index->at(2);
+      check_eq(array.kind,
+               reflect::json::scanner::token_kind::array);
+      check_eq(array.begin, std::uint32_t{5});
+      check_eq(array.end, std::uint32_t{13});
+      check_eq(array.count, std::uint32_t{2});
+      check_eq(array.subtree_end, std::uint32_t{5});
+      const auto& number = index->at(3);
+      check_eq(number.kind,
+               reflect::json::scanner::token_kind::number);
+      check_eq(number.begin, std::uint32_t{6});
+      check_eq(number.end, std::uint32_t{7});
+      const auto& boolean = index->at(4);
+      check_eq(boolean.kind,
+               reflect::json::scanner::token_kind::true_value);
+      check_eq(boolean.begin, std::uint32_t{8});
+      check_eq(boolean.end, std::uint32_t{12});
+      auto escaped = reflect::json::scanner::build(R"({"a\u0062":1})");
+      check(escaped.has_value(), "escaped scanner");
+      if (escaped) {
+        check_eq(escaped->at(1).kind,
+                 reflect::json::scanner::token_kind::string_escaped);
+        check(escaped->at(1).is_string(), "escaped string trait");
+      }
+      auto empty = reflect::json::scanner::build("[]");
+      check(empty.has_value(), "empty scanner");
+      if (empty) {
+        check_eq(empty->size(), std::size_t{1});
+        check_eq(empty->at(0).count, std::uint32_t{0});
+        check_eq(empty->at(0).subtree_end, std::uint32_t{1});
+      }
+    }};
+
+// @test api.edge.scanner.errors
+[[maybe_unused]] static const registrar test_api_edge_scanner_errors{
+    "api.edge.scanner.errors", [] {
+      auto empty = reflect::json::scanner::build("");
+      check(!empty.has_value(), "scanner empty fails");
+      if (!empty) {
+        check_eq(empty.error().code, error_code::unexpected_eof);
+        check_eq(empty.error().offset, std::size_t{0});
+      }
+      auto colon = reflect::json::scanner::build("{\"a\" 1}");
+      check(!colon.has_value(), "scanner missing colon");
+      if (!colon) {
+        check_eq(colon.error().code, error_code::syntax);
+        check_eq(colon.error().offset, std::size_t{5});
+        check_eq(colon.error().line, std::uint32_t{1});
+        check_eq(colon.error().column, std::uint32_t{6});
+      }
+      auto trailing = reflect::json::scanner::build("[1,2] tail");
+      check(!trailing.has_value(), "scanner trailing");
+      if (!trailing) {
+        check_eq(trailing.error().code, error_code::trailing_data);
+        check_eq(trailing.error().offset, std::size_t{6});
+        check_eq(trailing.error().message,
+                 std::string{"trailing data after JSON value"});
+      }
+      auto control = reflect::json::scanner::build("\"a\x01\"");
+      check(!control.has_value(), "scanner control char");
+      if (!control) {
+        check_eq(control.error().code, error_code::invalid_string);
+        check_eq(control.error().offset, std::size_t{2});
+      }
+      auto literal = reflect::json::scanner::build("tru");
+      check(!literal.has_value(), "scanner literal");
+      if (!literal) {
+        check_eq(literal.error().code, error_code::invalid_literal);
+        check_eq(literal.error().message, std::string{"invalid literal"});
+      }
+      auto number = reflect::json::scanner::build("1e+");
+      check(!number.has_value(), "scanner exponent");
+      if (!number) {
+        check_eq(number.error().code, error_code::invalid_number);
+        check_eq(number.error().offset, std::size_t{3});
+      }
     }};
 
 // @test api.edge.dom.get_root_and_key
@@ -1329,6 +1495,238 @@ auto reflect_fields(const edge_bag&) {
       auto to_doc = reflect::engine::to_document(edge_address{"T", 8});
       check_eq(to_doc["city"].as_string(), std::string_view{"T"});
       check_eq(to_doc["zip"].as_int64(), std::int64_t{8});
+    }};
+
+// @test api.edge.serializer.defaults_and_designated
+[[maybe_unused]] static const registrar test_api_edge_serializer_defaults{
+    "api.edge.serializer.defaults_and_designated", [] {
+      const write_options defaults;
+      check_eq(defaults.pretty, false);
+      check_eq(defaults.indent, std::size_t{2});
+      check_eq(defaults.sort_keys, false);
+      check_eq(defaults.escape_non_ascii, false);
+      check_eq(defaults.trailing_newline, false);
+      const document doc = parse_dom(R"({"b":1,"a":[2,3]})");
+      check_eq(reflect::json::stringify(doc),
+               std::string{R"({"b":1,"a":[2,3]})"});
+      check_eq(reflect::json::stringify(doc.root()),
+               std::string{R"({"b":1,"a":[2,3]})"});
+      const std::string designated = reflect::json::stringify(
+          doc, write_options{.pretty = false, .indent = 4,
+                             .sort_keys = true, .escape_non_ascii = false,
+                             .trailing_newline = false});
+      check_eq(designated, std::string{R"({"a":[2,3],"b":1})"});
+      const std::string pretty_designated = reflect::json::stringify(
+          doc, write_options{.pretty = true, .indent = 1,
+                             .sort_keys = true, .escape_non_ascii = true,
+                             .trailing_newline = true});
+      check_eq(pretty_designated,
+               std::string{"{\n \"a\": [\n  2,\n  3\n ],\n \"b\": 1\n}\n"});
+      check_eq(reflect::json::stringify(parse_dom("42")), std::string{"42"});
+      check_eq(reflect::json::stringify(parse_dom("true")),
+               std::string{"true"});
+      check_eq(reflect::json::stringify(parse_dom("null")),
+               std::string{"null"});
+      std::string out = "stale";
+      reflect::json::stringify_to(out, doc, write_options{.sort_keys = true});
+      check_eq(out, std::string{R"({"a":[2,3],"b":1})"});
+    }};
+
+// @test api.edge.serializer.pretty_matrix
+[[maybe_unused]] static const registrar test_api_edge_serializer_pretty{
+    "api.edge.serializer.pretty_matrix", [] {
+      const document nested =
+          parse_dom(R"({"a":[1,{"b":[]}],"c":{}})");
+      write_options options;
+      options.pretty = true;
+      check_eq(reflect::json::stringify(nested, options),
+               std::string{"{\n  \"a\": [\n    1,\n    {\n      \"b\": []"
+                           "\n    }\n  ],\n  \"c\": {}\n}"});
+      options.indent = 3;
+      check_eq(reflect::json::stringify(parse_dom(R"({"a":[1]})"), options),
+               std::string{"{\n   \"a\": [\n      1\n   ]\n}"});
+      options.indent = 0;
+      check_eq(reflect::json::stringify(parse_dom(R"({"a":1})"), options),
+               std::string{"{\n\"a\": 1\n}"});
+      options.indent = 1;
+      check_eq(reflect::json::stringify(parse_dom("[1,2]"), options),
+               std::string{"[\n 1,\n 2\n]"});
+      options.indent = 4;
+      options.trailing_newline = true;
+      check_eq(reflect::json::stringify(parse_dom("[]"), options),
+               std::string{"[]\n"});
+      check_eq(reflect::json::stringify(parse_dom("{}"), options),
+               std::string{"{}\n"});
+      check_eq(reflect::json::stringify(parse_dom("true"), options),
+               std::string{"true\n"});
+      check_eq(reflect::json::stringify(parse_dom(R"([[],{"a":[]}])"),
+                                        options),
+               std::string{"[\n    [],\n    {\n        \"a\": []\n    }\n]\n"});
+      options.indent = 2;
+      options.pretty = false;
+      check_eq(reflect::json::stringify(parse_dom(R"({"a":[1]})"), options),
+               std::string{"{\"a\":[1]}\n"});
+    }};
+
+// @test api.edge.serializer.sort_matrix
+[[maybe_unused]] static const registrar test_api_edge_serializer_sort{
+    "api.edge.serializer.sort_matrix", [] {
+      const document doc = parse_dom(
+          R"({"b":1,"a":{"z":2,"c":3},"B":4,"10":5,"2":6,"arr":[{"y":1,"x":2}]})");
+      write_options options;
+      options.sort_keys = true;
+      check_eq(reflect::json::stringify(doc, options),
+               std::string{"{\"10\":5,\"2\":6,\"B\":4,\"a\":{\"c\":3,\"z\":2},"
+                           "\"arr\":[{\"x\":2,\"y\":1}],\"b\":1}"});
+      options.pretty = true;
+      options.indent = 2;
+      check_eq(reflect::json::stringify(parse_dom(R"({"b":1,"a":2})"),
+                                        options),
+               std::string{"{\n  \"a\": 2,\n  \"b\": 1\n}"});
+      check_eq(reflect::json::stringify(parse_dom(R"({"a":1,"B":2})"),
+                                        options),
+               std::string{"{\n  \"B\": 2,\n  \"a\": 1\n}"});
+      reflect::engine::builder builder;
+      const auto one = builder.make_int64(1);
+      const auto two = builder.make_int64(2);
+      const auto three = builder.make_int64(3);
+      const std::uint32_t root = builder.make_object(
+          std::vector<reflect::engine::builder::object_entry>{
+              {"b", one}, {"a", two}, {"b", three}});
+      const document duplicate_doc = builder.finish(root);
+      options.pretty = false;
+      check_eq(reflect::json::stringify(duplicate_doc, options),
+               std::string{R"({"a":2,"b":1,"b":3})"});
+      check_eq(reflect::json::stringify(duplicate_doc),
+               std::string{R"({"b":1,"a":2,"b":3})"});
+      options.escape_non_ascii = true;
+      const document unicode =
+          parse_dom(std::string{"{\"\xc3\xa9\":1,\"a\":\"\xc3\xa9\"}"});
+      check_eq(reflect::json::stringify(unicode, options),
+               std::string{"{\"a\":\"\\u00e9\",\"\\u00e9\":1}"});
+    }};
+
+// @test api.edge.serializer.escape_ascii_matrix
+[[maybe_unused]] static const registrar test_api_edge_serializer_escape{
+    "api.edge.serializer.escape_ascii_matrix", [] {
+      reflect::engine::builder builder;
+      const std::string mixed =
+          "A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\xc2\x80\x7f"
+          "\n\t\"\\/";
+      const auto index = builder.make_string(mixed);
+      const document built = builder.finish(index);
+      write_options options;
+      check_eq(reflect::json::stringify(built, options),
+               std::string{"\"A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\xc2\x80"
+                           "\x7f\\n\\t\\\"\\\\/\""});
+      options.escape_non_ascii = true;
+      const std::string escaped =
+          reflect::json::stringify(built, options);
+      check_eq(escaped,
+               std::string{"\"A\\u00e9\\u20ac\\ud83d\\ude00\\u0080\x7f"
+                           "\\n\\t\\\"\\\\/\""});
+      auto reparsed = reflect::json::parser::parse(escaped);
+      check(reparsed.has_value(), "ascii escaped parses");
+      if (reparsed) {
+        check_eq(reparsed->root().as_string(), std::string_view{mixed});
+      }
+      const document controls = parse_dom(
+          R"("\u0000\u0001\b\f\n\r\t\u001f")");
+      check_eq(reflect::json::stringify(controls, options),
+               std::string{"\"\\u0000\\u0001\\b\\f\\n\\r\\t\\u001f\""});
+      check_eq(reflect::json::stringify(controls),
+               std::string{"\"\\u0000\\u0001\\b\\f\\n\\r\\t"
+                           "\\u001f\""});
+      auto control_roundtrip = reflect::json::parser::parse(
+          reflect::json::stringify(controls));
+      check(control_roundtrip.has_value(), "control output reparses");
+      if (control_roundtrip) {
+        check_eq(control_roundtrip->root().as_string(),
+                 std::string_view{"\x00\x01\b\f\n\r\t\x1f", 8});
+      }
+      reflect::engine::builder invalid_builder;
+      const auto invalid =
+          invalid_builder.make_string(std::string_view{"x\xffy", 3});
+      const document invalid_doc = invalid_builder.finish(invalid);
+      const std::string invalid_text =
+          reflect::json::stringify(invalid_doc, options);
+      check_eq(invalid_text, std::string{"\"x\\u00ffy\""});
+      check(reflect::json::parser::parse(invalid_text).has_value(),
+            "escaped invalid byte is valid JSON");
+      const document u0080 =
+          parse_dom(std::string{"\"\xc2\x80\""});
+      check_eq(reflect::json::stringify(u0080, options),
+               std::string{"\"\\u0080\""});
+      check_eq(reflect::json::stringify(parse_dom(R"("a\/b")")),
+               std::string{"\"a/b\""});
+    }};
+
+// @test api.edge.serializer.stringify_to_reuse
+[[maybe_unused]] static const registrar test_api_edge_stringify_to{
+    "api.edge.serializer.stringify_to_reuse", [] {
+      const document big = parse_dom(
+          R"({"a":[1,2,3,4],"b":"long string value","c":{"d":true}})");
+      const document small = parse_dom(R"({"x":1})");
+      std::string buffer = "previous contents";
+      reflect::json::stringify_to(buffer, big);
+      check_eq(buffer, reflect::json::stringify(big));
+      check(buffer.size() > 20, "big output written");
+      reflect::json::stringify_to(buffer, small);
+      check_eq(buffer, std::string{R"({"x":1})"});
+      check_eq(buffer.size(), std::size_t{7});
+      reflect::json::stringify_to(buffer, small.root(),
+                                  write_options{.sort_keys = true});
+      check_eq(buffer, std::string{R"({"x":1})"});
+      const edge_address address{"City", 123};
+      stage_compat::stringify_to_value(buffer, address);
+      check_eq(buffer, std::string{R"({"city":"City","zip":123})"});
+      stage_compat::stringify_to_value(
+          buffer, address,
+          write_options{.pretty = true, .indent = 2,
+                        .sort_keys = true, .trailing_newline = true});
+      check_eq(buffer,
+               std::string{"{\n  \"city\": \"City\",\n  \"zip\": 123\n}\n"});
+      reflect::json::stringify_to(buffer, parse_dom("null"));
+      check_eq(buffer, std::string{"null"});
+      reflect::json::stringify_to(buffer, parse_dom("null"),
+                                  write_options{.trailing_newline = true});
+      check_eq(buffer, std::string{"null\n"});
+      std::string untouched = "keep";
+      stage_compat::stringify_to_value(untouched, edge_address{"X", 1});
+      check_eq(untouched, std::string{R"({"city":"X","zip":1})"});
+    }};
+
+// @test api.edge.serializer.builder_values
+[[maybe_unused]] static const registrar test_api_edge_serializer_builder{
+    "api.edge.serializer.builder_values", [] {
+      reflect::engine::builder builder;
+      const auto null_index = builder.make_null();
+      const auto bool_index = builder.make_bool(true);
+      const auto int_index = builder.make_int64(-7);
+      const auto double_index = builder.make_double(1.5);
+      const auto string_index = builder.make_string("a\"b\n");
+      const auto array_index = builder.make_array(
+          std::vector<std::uint32_t>{null_index, bool_index, int_index});
+      const auto object_index = builder.make_object(
+          std::vector<reflect::engine::builder::object_entry>{
+              {"double", double_index}, {"string", string_index},
+              {"array", array_index}});
+      const document doc = builder.finish(object_index);
+      check_eq(doc.node_count(), std::size_t{8});
+      check_eq(reflect::json::stringify(doc),
+               std::string{"{\"double\":1.5,\"string\":\"a\\\"b\\n\","
+                           "\"array\":[null,true,-7]}"});
+      check_eq(reflect::json::stringify(doc["string"]),
+               std::string{"\"a\\\"b\\n\""});
+      check_eq(reflect::json::stringify(doc["array"][1]),
+               std::string{"true"});
+      check_eq(reflect::json::stringify(doc["double"]),
+               std::string{"1.5"});
+      const document scalar = builder.finish(null_index);
+      check_eq(reflect::json::stringify(scalar), std::string{"null"});
+      check_eq(reflect::json::stringify(doc, write_options{.sort_keys = true}),
+               std::string{"{\"array\":[null,true,-7],\"double\":1.5,"
+                           "\"string\":\"a\\\"b\\n\"}"});
     }};
 
 }  // namespace

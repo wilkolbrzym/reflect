@@ -5,13 +5,18 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 import reflect.engine;
+import reflect.engine.format;
 import reflect.json.scanner;
 import reflect.simd;
 import reflect.test.harness;
 
 using reflect::engine::error;
+using reflect::engine::error_code;
+using reflect::engine::format::duplicate_keys;
+using reflect::engine::format::parse_options;
 using reflect::json::scanner::build;
 using reflect::json::scanner::decode_string;
 using reflect::json::scanner::max_depth;
@@ -741,6 +746,433 @@ std::string_view scanned_slice(std::string_view input,
           check_eq(swar->at(i).end, baseline->at(i).end);
           check_eq(swar->at(i).subtree_end, baseline->at(i).subtree_end);
           check_eq(swar->at(i).count, baseline->at(i).count);
+        }
+        reflect::simd::clear_isa_override();
+      }
+    }};
+
+
+struct legacy_outcome {
+  bool ok = false;
+  std::vector<reflect::json::scanner::token> tokens;
+  error failure;
+};
+
+legacy_outcome build_legacy(std::string_view input,
+                            const parse_options& options) {
+  legacy_outcome result;
+  parse_options effective = options;
+  effective.max_depth = reflect::engine::format::effective_max_depth(options);
+  const auto finalize = [&]() {
+    result.failure.code =
+        reflect::json::scanner::detail::classify_message(result.failure.message);
+    reflect::engine::locate_error(input, result.failure);
+    return std::move(result);
+  };
+  std::vector<reflect::json::scanner::detail::raw_token> raw;
+  if (!reflect::json::scanner::detail::tokenize(input, raw, result.failure)) {
+    return finalize();
+  }
+  result.tokens.reserve(raw.size() / 2 + 32);
+  reflect::json::scanner::detail::tape_builder builder{
+      input, raw, result.tokens, result.failure, effective};
+  std::size_t index = 0;
+  if (!builder.parse_value(index, 1)) {
+    return finalize();
+  }
+  if (index != raw.size()) {
+    result.failure.offset = raw[index].begin;
+    result.failure.message = "trailing data after JSON value";
+    return finalize();
+  }
+  result.ok = true;
+  return result;
+}
+
+void expect_same_as_legacy(std::string_view input, const parse_options& options,
+                           std::source_location location =
+                               std::source_location::current()) {
+  auto fast = build(input, options);
+  legacy_outcome legacy = build_legacy(input, options);
+  check(fast.has_value() == legacy.ok,
+        "fast/legacy success mismatch for " + quote(input), location);
+  if (!fast) {
+    const error& got = fast.error();
+    check_eq(got.offset, legacy.failure.offset, location);
+    check_eq(got.message, legacy.failure.message, location);
+    check_eq(static_cast<int>(got.code),
+             static_cast<int>(legacy.failure.code), location);
+    check_eq(got.line, legacy.failure.line, location);
+    check_eq(got.column, legacy.failure.column, location);
+    return;
+  }
+  check_eq(fast->size(), legacy.tokens.size(), location);
+  if (fast->size() != legacy.tokens.size()) {
+    return;
+  }
+  for (std::size_t i = 0; i < fast->size(); ++i) {
+    const auto& a = fast->at(i);
+    const auto& b = legacy.tokens[i];
+    check_eq(a.begin, b.begin, location);
+    check_eq(a.end, b.end, location);
+    check_eq(a.subtree_end, b.subtree_end, location);
+    check_eq(a.count, b.count, location);
+    check_eq(static_cast<int>(a.kind), static_cast<int>(b.kind), location);
+  }
+}
+
+std::size_t verify_subtree(std::string_view input,
+                           const structural_index& index, std::size_t position,
+                           std::source_location location) {
+  const auto& item = index.at(position);
+  check(item.begin <= item.end, "token begin <= end", location);
+  check(item.end <= input.size(), "token end within input", location);
+  if (item.is_container()) {
+    check(item.subtree_end > position && item.subtree_end <= index.size(),
+          "container subtree span", location);
+    const char open = item.kind == token_kind::object ? '{' : '[';
+    const char close = item.kind == token_kind::object ? '}' : ']';
+    check(item.end >= item.begin + 2, "container has two delimiters", location);
+    check(input[item.begin] == open && input[item.end - 1] == close,
+          "container delimiters match", location);
+    std::size_t child = position + 1;
+    std::uint32_t counted = 0;
+    while (child < item.subtree_end) {
+      const auto& first = index.at(child);
+      check(first.begin >= item.begin && first.end <= item.end,
+            "child inside parent", location);
+      if (item.kind == token_kind::object) {
+        check(first.is_string(), "object member starts with string key",
+              location);
+        child = verify_subtree(input, index, child, location);
+        check(child < item.subtree_end, "object key has value", location);
+      }
+      child = verify_subtree(input, index, child, location);
+      ++counted;
+    }
+    check_eq(child, static_cast<std::size_t>(item.subtree_end), location);
+    check_eq(counted, item.count, location);
+    return static_cast<std::size_t>(item.subtree_end);
+  }
+  check_eq(item.subtree_end, std::uint32_t{0}, location);
+  check_eq(item.count, std::uint32_t{0}, location);
+  if (item.is_string()) {
+    check(item.end >= item.begin + 2 && input[item.begin] == '"' &&
+              input[item.end - 1] == '"',
+          "string token spans quotes", location);
+  }
+  return position + 1;
+}
+
+void verify_tape(std::string_view input, const structural_index& index,
+                 std::source_location location =
+                     std::source_location::current()) {
+  check(!index.empty(), "tape has root", location);
+  if (index.empty()) {
+    return;
+  }
+  if (index.at(0).is_container()) {
+    check_eq(index.at(0).subtree_end,
+             static_cast<std::uint32_t>(index.size()), location);
+  }
+  check_eq(verify_subtree(input, index, 0, location), index.size(), location);
+}
+
+std::vector<std::string> differential_corpus() {
+  std::vector<std::string> corpus = {
+      "true", "false", "null", "0", "-0", "1", "123.45e-6", "1E+10",
+      "\"\"", "\"plain\"", "\"esc\\n\\t\\\\\\\"\\/\"",
+      "\"\\u00e9\\u20AC\\uD83D\\uDE00\"", "\"caf\xC3\xA9\"",
+      "{\"a\":[1,2,{\"b\":null}],\"c\":\"x\"}", " [ ] \n\t", "{}", "[]",
+      "[[[[1]]]]", "", " ", "\\", "1\\2", "[\\]", "true\\",
+      "\"unterminated", "\"\\x\"", "\"\\u12\"", "\"\\uD800\"",
+      "\"\\uDC00\"", "\"\\uD800\\u0041\"", "\"a\nb\"", "01", "-01", "1.",
+      "1e", "1e+", "--1", "+1", ".5", "NaN", "tru", "truex", "[1,]", "[,]",
+      "[1 2]", "[1}", "[1", "{", "{\"a\" 1}", "{\"a\":1,}", "{\"a\":1]",
+      "{1:2}", "{\"a\":1} x", "1 2", "\"a\"x",
+      "{\"k\":\"v\",\"k2\":[true,false,null,-1.5e+3]}",
+      " {\n \"a\" : 1 ,\n \"b\" : [ ] \n } "};
+  corpus.push_back(bytes({'1', 0x01}));
+  corpus.push_back(bytes({0xE2, 0x82, 0xAC}));
+  corpus.push_back(bytes({'"', 0xC0, 0xAF, '"'}));
+  corpus.push_back(bytes({'"', 0xFF, '"'}));
+  for (std::size_t len = 0; len <= 130; ++len) {
+    std::string plain = "\"";
+    plain.append(len, 'a');
+    plain.push_back('"');
+    corpus.push_back(plain);
+    std::string escaped = "\"";
+    escaped.append(len, 'a');
+    escaped += "\\n";
+    escaped.append(len % 7, 'b');
+    escaped.push_back('"');
+    corpus.push_back(escaped);
+    std::string utf8 = "\"";
+    utf8.append(len, 'x');
+    utf8 += "\xC3\xA9";
+    utf8.push_back('"');
+    corpus.push_back(utf8);
+  }
+  for (std::size_t pad = 0; pad <= 12; ++pad) {
+    std::string escaped_quote = "[\"";
+    escaped_quote.append(58 + pad, 'a');
+    escaped_quote += "\\\"tail\"]";
+    corpus.push_back(escaped_quote);
+    std::string escaped_backslash = "[\"";
+    escaped_backslash.append(58 + pad, 'a');
+    escaped_backslash += "\\\\\\\\\"]";
+    corpus.push_back(escaped_backslash);
+    std::string unicode_span = "\"";
+    unicode_span.append(58 + pad, 'z');
+    unicode_span += "\xE2\x82\xAC\"";
+    corpus.push_back(unicode_span);
+  }
+  std::string scalar_span(60, ' ');
+  scalar_span += "12345";
+  corpus.push_back(scalar_span);
+  std::string literal_span(62, ' ');
+  literal_span += "false";
+  corpus.push_back(literal_span);
+  return corpus;
+}
+
+// @test scanner.perf_differential_legacy
+[[maybe_unused]] static const registrar test_scanner_perf_differential_legacy{
+    "scanner.perf_differential_legacy", [] {
+      const std::vector<std::string> corpus = differential_corpus();
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      parse_options shallow;
+      shallow.max_depth = 2;
+      const parse_options variants[] = {parse_options{}, lenient, shallow};
+      for (const std::string& input : corpus) {
+        for (const parse_options& options : variants) {
+          expect_same_as_legacy(input, options);
+        }
+      }
+    }};
+
+// @test scanner.perf_token_invariants
+[[maybe_unused]] static const registrar test_scanner_perf_token_invariants{
+    "scanner.perf_token_invariants", [] {
+      std::vector<std::string> inputs = {
+          "[]", "{}", " \n\t [ 1 , true , null , \"x\" ] \t",
+          R"({"a":[1,2,{"b":"c"}],"d":{},"e":[]})",
+          R"("he\\\\llo \"world\" \u00e9")",
+          "{\"n\":-12.5e+2,\"s\":\"plain\",\"t\":true}"};
+      std::string records = "[";
+      for (int i = 0; i < 400; ++i) {
+        if (i != 0) {
+          records.push_back(',');
+        }
+        records += "{\"id\":";
+        records += std::to_string(i);
+        records += ",\"name\":\"user";
+        records += std::to_string(i);
+        records += "\",\"active\":";
+        records += (i % 2 == 0) ? "true" : "false";
+        records += ",\"score\":0.25}";
+      }
+      records += "]";
+      inputs.push_back(records);
+      for (const std::string& input : inputs) {
+        const structural_index index = parse_ok(input);
+        verify_tape(input, index);
+      }
+    }};
+
+// @test scanner.perf_block_boundaries
+[[maybe_unused]] static const registrar test_scanner_perf_block_boundaries{
+    "scanner.perf_block_boundaries", [] {
+      for (std::size_t len = 0; len <= 140; ++len) {
+        std::string text;
+        text.push_back('"');
+        text.append(len, 'a');
+        text.push_back('"');
+        const structural_index index = parse_ok(text);
+        check_eq(index.size(), std::size_t{1});
+        check_eq(index.at(0).kind, token_kind::string);
+        check_eq(index.at(0).end, static_cast<std::uint32_t>(text.size()));
+      }
+      for (std::size_t pad = 0; pad <= 12; ++pad) {
+        std::string with_utf8{"\""};
+        with_utf8.append(58 + pad, 'x');
+        with_utf8 += "\xE2\x82\xAC\"";
+        const structural_index index = parse_ok(with_utf8);
+        check_eq(index.at(0).kind, token_kind::string);
+        check_eq(index.at(0).end,
+                 static_cast<std::uint32_t>(with_utf8.size()));
+        std::string with_escape{"\""};
+        with_escape.append(58 + pad, 'x');
+        with_escape += "\\u20AC\"";
+        const structural_index escaped = parse_ok(with_escape);
+        check_eq(escaped.at(0).kind, token_kind::string_escaped);
+        check_eq(escaped.at(0).end,
+                 static_cast<std::uint32_t>(with_escape.size()));
+      }
+      for (std::size_t length = 0; length <= 70; ++length) {
+        std::string text(length, 'x');
+        const std::string input = "[\"" + text + "\"]";
+        const structural_index index = parse_ok(input);
+        check_eq(index.size(), std::size_t{2});
+        check_eq(index.at(1).begin, std::uint32_t{1});
+        check_eq(index.at(1).end,
+                 static_cast<std::uint32_t>(input.size() - 1));
+      }
+      const std::string span(60, ' ');
+      const structural_index scalar = parse_ok(span + "1234567890");
+      check_eq(scalar.at(0).kind, token_kind::number);
+      check_eq(scalar.at(0).begin, std::uint32_t{60});
+      check_eq(scalar.at(0).end, std::uint32_t{70});
+    }};
+
+// @test scanner.perf_backslash_scalars
+[[maybe_unused]] static const registrar test_scanner_perf_backslash_scalars{
+    "scanner.perf_backslash_scalars", [] {
+      expect_error("\\", 0, "invalid literal");
+      expect_error("1\\2", 1, "invalid number");
+      expect_error("[\\]", 1, "invalid literal");
+      expect_error("true\\", 0, "invalid literal");
+      const structural_index escaped = parse_ok(R"("back\\slash")");
+      check_eq(escaped.at(0).kind, token_kind::string_escaped);
+      std::string decoded;
+      error failure;
+      check(decode_string(R"(back\\slash)", 1, decoded, failure),
+            "decode backslash scalar test");
+      check_eq(decoded, std::string{"back\\slash"});
+    }};
+
+// @test scanner.perf_options_matrix
+[[maybe_unused]] static const registrar test_scanner_perf_options_matrix{
+    "scanner.perf_options_matrix", [] {
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      const char* accepted[] = {"truex", "falsey", "nullz", "1x", "-0x",
+                                "1.2.3", "1e2e3", "0x10", "1 \"unterminated",
+                                "[1] trailing", "{\"a\":1} [garbage,"};
+      for (const char* input : accepted) {
+        check(build(input, trailing).has_value(),
+              std::string{"trailing accepts "} + input);
+        check(!build(input).has_value(),
+              std::string{"strict rejects "} + input);
+      }
+      const char* rejected[] = {"01", "1..2", "1e", "[truex]",
+                                "{\"a\":1x}", "[1,]", "{\"a\":}"};
+      for (const char* input : rejected) {
+        check(!build(input, trailing).has_value(),
+              std::string{"trailing rejects "} + input);
+      }
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const std::string mixed = bytes({'"', 0xFF, '\\', 'n', '"'});
+      check(!build(mixed).has_value(), "strict rejects invalid utf8 mixed");
+      auto lenient_index = build(mixed, lenient);
+      check(lenient_index.has_value(), "lenient accepts invalid utf8 mixed");
+      if (lenient_index) {
+        check_eq(lenient_index->size(), std::size_t{1});
+        check_eq(lenient_index->at(0).kind, token_kind::string_escaped);
+      }
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      auto duplicate = build(R"({"a":1,"a":2})", reject);
+      check(!duplicate.has_value(), "reject duplicate fails");
+      if (!duplicate) {
+        check_eq(duplicate.error().offset, std::size_t{7});
+        check_eq(duplicate.error().message,
+                 std::string{"duplicate object key"});
+        check_eq(duplicate.error().code, error_code::duplicate_key);
+        check_eq(duplicate.error().line, std::uint32_t{1});
+        check_eq(duplicate.error().column, std::uint32_t{8});
+      }
+      auto escaped_dup = build(R"({"a":1,"\u0061":2})", reject);
+      check(!escaped_dup.has_value(), "reject escaped duplicate fails");
+      if (!escaped_dup) {
+        check_eq(escaped_dup.error().offset, std::size_t{7});
+      }
+      check(build(R"({"a":1,"b":{"a":2}})", reject).has_value(),
+            "reject allows separate scopes");
+      parse_options huge;
+      huge.max_depth = 100000;
+      std::string clamped_ok(4096, '[');
+      clamped_ok.append(4096, ']');
+      auto max_index = build(clamped_ok, huge);
+      check(max_index.has_value(), "clamped 4096 depth succeeds");
+      if (max_index) {
+        check_eq(max_index->size(), std::size_t{4096});
+        check_eq(max_index->at(0).subtree_end, std::uint32_t{4096});
+      }
+      std::string clamped_bad(4097, '[');
+      clamped_bad.append(4097, ']');
+      auto too_deep = build(clamped_bad, huge);
+      check(!too_deep.has_value(), "clamped 4097 depth fails");
+      if (!too_deep) {
+        check_eq(too_deep.error().offset,
+                 reflect::engine::format::hard_max_depth);
+        check_eq(too_deep.error().code, error_code::max_depth);
+      }
+      parse_options zero;
+      zero.max_depth = 0;
+      check(build("42", zero).has_value(), "depth zero scalar succeeds");
+      check(!build("[]", zero).has_value(), "depth zero array fails");
+      parse_options depth_one;
+      depth_one.max_depth = 1;
+      check(build("[1]", depth_one).has_value(), "depth one root array");
+      check(!build("[[1]]", depth_one).has_value(),
+            "depth two nested array fails");
+    }};
+
+// @test scanner.perf_isa_matrix
+[[maybe_unused]] static const registrar test_scanner_perf_isa_matrix{
+    "scanner.perf_isa_matrix", [] {
+      std::string input = "{\"a\":[";
+      for (int i = 0; i < 40; ++i) {
+        if (i != 0) {
+          input.push_back(',');
+        }
+        input += "{\"k\":\"v";
+        input += std::to_string(i);
+        input += "\\\\q\\\"\xC3\xA9\",\"n\":-12.5e+2,\"b\":true}";
+      }
+      input += "]}";
+      const auto baseline = build(input);
+      check(baseline.has_value(), "baseline ISA matrix parse");
+      if (baseline) {
+        verify_tape(input, *baseline);
+      }
+      const std::string invalid = "{\"a\":[1,2,";
+      const auto invalid_baseline = build(invalid);
+      const reflect::simd::isa isas[] = {
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512};
+      for (const reflect::simd::isa candidate : isas) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        if (!reflect::simd::set_isa_override(candidate)) {
+          continue;
+        }
+        const auto current = build(input);
+        check(current.has_value(), "ISA override parse succeeds");
+        if (baseline && current) {
+          check_eq(current->size(), baseline->size());
+          for (std::size_t i = 0; i < baseline->size() && i < current->size();
+               ++i) {
+            const auto& a = baseline->at(i);
+            const auto& b = current->at(i);
+            check_eq(b.begin, a.begin);
+            check_eq(b.end, a.end);
+            check_eq(b.subtree_end, a.subtree_end);
+            check_eq(b.count, a.count);
+            check_eq(static_cast<int>(b.kind), static_cast<int>(a.kind));
+          }
+        }
+        const auto bad = build(invalid);
+        check(bad.has_value() == invalid_baseline.has_value(),
+              "ISA override error parity");
+        if (!bad && !invalid_baseline) {
+          check_eq(bad.error().offset, invalid_baseline.error().offset);
+          check_eq(bad.error().message, invalid_baseline.error().message);
         }
         reflect::simd::clear_isa_override();
       }
