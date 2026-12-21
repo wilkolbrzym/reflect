@@ -807,6 +807,10 @@ class direct_reader {
         }
         return false;
       }
+    } else if constexpr (engine::has_reflect_bases_v<bare>) {
+      // Inherited types always take the full scanner path so base fields are
+      // never dropped by this plain-ASCII shortcut.
+      return false;
     } else if constexpr (reflectable<bare>) {
       skip_whitespace();
       if (pos_ >= size_ || data_[pos_] != '{') {
@@ -1915,6 +1919,10 @@ engine::result<T> read_object_legacy(const document* doc,
                                      std::uint32_t token_index);
 
 template <class T>
+engine::result<T> read_inherited_object(const document* doc,
+                                        std::uint32_t token_index);
+
+template <class T>
 engine::result<T> read_token(const document* doc, std::uint32_t token_index) {
   using bare = bare_t<T>;
   const scanner::token* tokens = nullptr;
@@ -2038,6 +2046,12 @@ engine::result<T> read_token(const document* doc, std::uint32_t token_index) {
       current = child->is_container() ? child->subtree_end : current + 1;
     }
     return out;
+  } else if constexpr (engine::has_reflect_bases_v<bare>) {
+    if (token == nullptr || token->kind != scanner::token_kind::object) {
+      return fail_token<T>(doc, token, engine::error_code::type_mismatch,
+                           "expected object");
+    }
+    return read_inherited_object<bare>(doc, token_index);
   } else if constexpr (reflectable<bare>) {
     if (token == nullptr || token->kind != scanner::token_kind::object) {
       return fail_token<T>(doc, token, engine::error_code::type_mismatch,
@@ -2122,6 +2136,69 @@ engine::result<T> read_object_legacy(const document* doc,
       },
       descriptors);
   if (!ok) {
+    return std::unexpected<engine::error>{std::move(current)};
+  }
+  return out;
+}
+
+template <class T>
+engine::result<T> read_inherited_object(const document* doc,
+                                        std::uint32_t token_index) {
+  using bare = bare_t<T>;
+  const value input{doc, token_index};
+  bare out{};
+  engine::error current;
+  std::vector<std::string_view> declared_names;
+  const bool finished = engine::detail::for_each_field_while(
+      out, [&](std::string_view name, auto& member) -> bool {
+        for (const std::string_view existing : declared_names) {
+          if (existing == name) {
+            current = engine::error{};
+            current.offset = input.offset();
+            current.code = engine::error_code::duplicate_key;
+            current.message = "duplicate reflected field name '";
+            current.message.append(name.data(), name.size());
+            current.message += "'";
+            current.path = "/" + escape_pointer_token(name);
+            engine::locate_error(input.source(), current);
+            return false;
+          }
+        }
+        declared_names.push_back(name);
+        using member_type = std::remove_cvref_t<decltype(member)>;
+        std::optional<value> found = input.find(name);
+        if (!found.has_value()) {
+          if constexpr (!is_optional_v<member_type>) {
+            current = engine::error{};
+            current.offset = input.offset();
+            current.code = engine::error_code::missing_field;
+            current.message = "missing field '";
+            current.message.append(name.data(), name.size());
+            current.message += "'";
+            current.path = "/" + escape_pointer_token(name);
+            engine::locate_error(input.source(), current);
+            return false;
+          }
+          return true;
+        }
+        engine::result<member_type> parsed =
+            read_ondemand<member_type>(*found);
+        if (!parsed) {
+          engine::error problem = std::move(parsed.error());
+          std::string detail_message = std::move(problem.message);
+          current = std::move(problem);
+          current.message = "field '";
+          current.message.append(name.data(), name.size());
+          current.message += "': ";
+          current.message += detail_message;
+          current.path =
+              "/" + escape_pointer_token(name) + current.path;
+          return false;
+        }
+        member = std::move(*parsed);
+        return true;
+      });
+  if (!finished) {
     return std::unexpected<engine::error>{std::move(current)};
   }
   return out;

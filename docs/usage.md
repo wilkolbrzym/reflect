@@ -173,6 +173,43 @@ Supported field types: booleans, integrals (range checked), floating point,
 nested reflectable structs. `std::optional` fields may be absent or `null`;
 missing non-optional fields are errors with the field name in the message.
 
+### Inherited and diamond members
+
+Portable ADL cannot enumerate base classes or check access, so inheritance is
+declared explicitly with `reflect_bases` returning `reflect::engine::base<T>`
+descriptors. List every public base in base-clause order; a listed base is
+visited depth first before the derived type's own fields and only once per
+root object, so virtual and non-virtual diamonds emit the shared base fields
+once through the first path. `constexpr` hooks also enable compile-time
+duplicate field-name detection across the hierarchy.
+
+```cpp
+struct entity {
+  int id = 0;
+};
+
+struct named : entity {
+  std::string name;
+};
+
+auto reflect_fields(const entity&) {
+  return std::tuple{reflect::engine::field{"id", &entity::id}};
+}
+auto reflect_fields(const named&) {
+  return std::tuple{reflect::engine::field{"name", &named::name}};
+}
+constexpr auto reflect_bases(const named&) {
+  return std::tuple{reflect::engine::base<entity>{}};
+}
+
+named value;
+value.id = 7;
+value.name = "Ada";
+// {"id":7,"name":"Ada"}
+std::string text = reflect::json::stringify(value);
+auto parsed = reflect::json::parse<named>(text); // DOM or ondemand
+```
+
 ## On-demand mode (`reflect::json.ondemand`)
 
 On-demand validates the input and builds a compact structural tape but does

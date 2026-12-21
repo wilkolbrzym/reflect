@@ -122,6 +122,27 @@ always the initial null node.
 - `[ORIGINAL-EXP]` ADL customization point:
   `auto reflect_fields(const T&) { return std::tuple{field{...}, ...}; }`
   defined in the namespace of `T`.
+- `[ORIGINAL-EXP]` Inheritance ADL customization point (optional):
+  `auto reflect_bases(const T&) { return std::tuple{base<Base>{}, ...}; }`
+  defined in the namespace of `T`, using
+  `template <class Base> struct base { using type = Base; };`
+  (`base_descriptor<Base>` is an alias). List every public base in
+  base-clause order; only listed bases are traversed. Bases are visited
+  depth first before the type's own fields, and each base type is visited
+  once per root object so virtual and non-virtual diamonds serialize the
+  shared base once through the first path. Non-listed (including non-public)
+  bases and other non-virtual diamond subobjects are not part of the typed
+  view.
+- `[ORIGINAL-EXP]` `template <class T> inline constexpr bool has_reflect_bases_v;`
+- `[ORIGINAL-EXP]` `template <class T> inline constexpr bool contains_string_view_v;`
+  (also `has_string_view_members_v`) includes fields inherited from listed
+  bases.
+- `[ORIGINAL-EXP]` `template <class T> inline constexpr bool field_names_unique_v;`
+  and `has_duplicate_field_names_v`. When `reflect_fields`/`reflect_bases` are
+  `constexpr`-evaluable, duplicate field names across bases and the type are
+  detected at compile time and rejected by a `static_assert` during typed
+  serialization/parsing. With non-constexpr hooks, deserialization rejects
+  duplicate declared names at runtime with `error_code::duplicate_key`.
 - `[ORIGINAL-EXP]` `template <class T> document to_document(const T& input);`
 - `[ORIGINAL-EXP]` `template <class T> result<T> from_document(const document& doc);`
 
@@ -129,9 +150,11 @@ Supported value types: `bool`, integral types (unsigned values above
 `INT64_MAX` become `double`), floating point (non-finite values become `null`
 on `to_document` and are rejected on `from_document`), `std::string`,
 `std::string_view` (read as a view into the document), `std::vector<T>`,
-`std::optional<T>`, and nested types with `reflect_fields`. Errors preserve
-the messages `missing field 'x'`, `field 'x': ...`, `expected ...`,
-`integer out of range`, `number out of range`.
+`std::optional<T>`, and nested types with `reflect_fields` (optionally with
+listed bases via `reflect_bases`). Errors preserve the messages
+`missing field 'x'`, `field 'x': ...`, `expected ...`, `integer out of range`,
+`number out of range`. The same inheritance traversal and field ordering apply
+to DOM, on-demand, and `get<T>`/`get_path<T>` typed access.
 
 ## `reflect.engine.format` - original/experimental
 
