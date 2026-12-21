@@ -2,8 +2,10 @@ module;
 
 #include <immintrin.h>
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 export module reflect.simd:sse2;
 
@@ -71,6 +73,96 @@ export namespace reflect::simd::detail {
     masks.digits |= to_u64(digits);
   }
   return masks;
+}
+
+// Scans for the first byte outside the plain ASCII range 0x20..0x7F, except
+// quote and backslash, using four 16-byte lanes per block.
+[[gnu::noinline]] std::size_t scan_plain_run_sse2(std::string_view text,
+                                                  std::size_t pos) noexcept {
+  const std::size_t size = text.size();
+  if (pos >= size) {
+    return size;
+  }
+  const char* const data = text.data();
+  const __m128i low_base = _mm_set1_epi8(0x20);
+  const __m128i range_limit = _mm_set1_epi8(0x5F);
+  const __m128i quote_char = _mm_set1_epi8('"');
+  const __m128i backslash_char = _mm_set1_epi8('\\');
+  const __m128i zero = _mm_setzero_si128();
+
+  while (size - pos >= 64) {
+    std::uint64_t stop = 0;
+    for (std::size_t offset = 0; offset < 64; offset += 16) {
+      const __m128i v = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(data + pos + offset));
+      const __m128i shifted = _mm_sub_epi8(v, low_base);
+      const __m128i excess = _mm_subs_epu8(shifted, range_limit);
+      const __m128i plain = _mm_cmpeq_epi8(excess, zero);
+      const __m128i quote = _mm_cmpeq_epi8(v, quote_char);
+      const __m128i backslash = _mm_cmpeq_epi8(v, backslash_char);
+      const __m128i allowed =
+          _mm_andnot_si128(backslash, _mm_andnot_si128(quote, plain));
+      const std::uint32_t bad =
+          (~static_cast<std::uint32_t>(_mm_movemask_epi8(allowed))) & 0xFFFFU;
+      stop |= static_cast<std::uint64_t>(bad)
+              << static_cast<unsigned int>(offset);
+    }
+    if (stop != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(stop));
+    }
+    pos += 64;
+  }
+  while (pos < size) {
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte < 0x20U || byte >= 0x80U || byte == '"' || byte == '\\') {
+      return pos;
+    }
+    ++pos;
+  }
+  return size;
+}
+
+// Skips the four whitespace bytes using four 16-byte lanes per block.
+[[gnu::noinline]] std::size_t skip_whitespace_sse2(std::string_view text,
+                                                   std::size_t pos) noexcept {
+  const std::size_t size = text.size();
+  if (pos >= size) {
+    return size;
+  }
+  const char* const data = text.data();
+  const __m128i sp_space = _mm_set1_epi8(' ');
+  const __m128i sp_tab = _mm_set1_epi8('\t');
+  const __m128i sp_nl = _mm_set1_epi8('\n');
+  const __m128i sp_cr = _mm_set1_epi8('\r');
+
+  while (size - pos >= 64) {
+    std::uint64_t stop = 0;
+    for (std::size_t offset = 0; offset < 64; offset += 16) {
+      const __m128i v = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(data + pos + offset));
+      __m128i whitespace = _mm_cmpeq_epi8(v, sp_space);
+      whitespace = _mm_or_si128(whitespace, _mm_cmpeq_epi8(v, sp_tab));
+      whitespace = _mm_or_si128(whitespace, _mm_cmpeq_epi8(v, sp_nl));
+      whitespace = _mm_or_si128(whitespace, _mm_cmpeq_epi8(v, sp_cr));
+      const std::uint32_t bad =
+          (~static_cast<std::uint32_t>(_mm_movemask_epi8(whitespace))) &
+          0xFFFFU;
+      stop |= static_cast<std::uint64_t>(bad)
+              << static_cast<unsigned int>(offset);
+    }
+    if (stop != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(stop));
+    }
+    pos += 64;
+  }
+  while (pos < size) {
+    const char ch = data[pos];
+    if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+      break;
+    }
+    ++pos;
+  }
+  return pos;
 }
 
 }  // namespace reflect::simd::detail

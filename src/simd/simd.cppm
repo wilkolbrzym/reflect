@@ -43,13 +43,27 @@ namespace detail {
 
 using classify_fn = block_masks (*)(const char*) noexcept;
 
-struct override_state {
-  std::atomic<int> value{-1};
+inline constexpr std::uint32_t kCodeMask = 0xFFU;
+inline constexpr std::uint32_t kResolvedShift = 8U;
+
+// Low byte: explicit override code (0 none). Next byte: resolved ISA code.
+// Both fields are updated in one atomic store so override updates and lazy
+// default resolution never overwrite each other.
+struct dispatch_state {
+  std::atomic<std::uint32_t> bits{0U};
 };
 
-inline override_state& overrides() noexcept {
-  static override_state state;
+inline dispatch_state& dispatch() noexcept {
+  static dispatch_state state;
   return state;
+}
+
+inline constexpr std::uint32_t encode_isa(isa value) noexcept {
+  return static_cast<std::uint32_t>(value) + 1U;
+}
+
+inline constexpr isa decode_isa(std::uint32_t code) noexcept {
+  return static_cast<isa>(code - 1U);
 }
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
@@ -186,36 +200,137 @@ inline isa environment_isa() noexcept {
   return best_isa();
 }
 
-inline isa active_isa_impl() noexcept {
-  const int forced = overrides().value.load(std::memory_order_relaxed);
-  if (forced >= 0) {
-    return static_cast<isa>(forced);
-  }
+inline isa default_isa() noexcept {
   static const isa from_env = environment_isa();
   return from_env;
 }
 
-inline classify_fn select_classify(isa selected) noexcept {
-  switch (selected) {
-    case isa::swar:
-      return &classify_block_swar;
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    case isa::sse2:
-      return &classify_block_sse2;
-    case isa::sse42:
-      return &classify_block_sse42;
-    case isa::avx2:
-      return &classify_block_avx2;
-    case isa::avx512:
-      return &classify_block_avx512;
-#elif defined(__aarch64__) || defined(_M_ARM64)
-    case isa::neon:
-      return &classify_block_neon;
-#endif
-    default:
-      return &classify_block_swar;
+[[gnu::noinline]] inline isa resolve_isa_slow() noexcept {
+  const isa selected = default_isa();
+  const std::uint32_t selected_code = encode_isa(selected);
+  auto& state = dispatch().bits;
+  std::uint32_t expected = state.load(std::memory_order_relaxed);
+  for (;;) {
+    const std::uint32_t forced = expected & kCodeMask;
+    if (forced != 0U) {
+      return decode_isa(forced);
+    }
+    const std::uint32_t resolved = (expected >> kResolvedShift) & kCodeMask;
+    if (resolved != 0U) {
+      return decode_isa(resolved);
+    }
+    const std::uint32_t desired = selected_code << kResolvedShift;
+    if (state.compare_exchange_weak(expected, desired,
+                                    std::memory_order_release,
+                                    std::memory_order_relaxed)) {
+      return selected;
+    }
   }
 }
+
+inline constexpr classify_fn kClassifyTable[6] = {
+    &classify_block_swar,
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    &classify_block_sse2,
+    &classify_block_sse42,
+    &classify_block_avx2,
+    &classify_block_avx512,
+    &classify_block_swar,
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    &classify_block_swar,
+    &classify_block_swar,
+    &classify_block_swar,
+    &classify_block_swar,
+    &classify_block_neon,
+#else
+    &classify_block_swar,
+    &classify_block_swar,
+    &classify_block_swar,
+    &classify_block_swar,
+    &classify_block_swar,
+#endif
+};
+
+[[gnu::noinline]] inline block_masks classify_block_slow(const char* data) noexcept {
+  const isa selected = resolve_isa_slow();
+  const std::uint32_t index = static_cast<std::uint32_t>(selected);
+  return kClassifyTable[index](data);
+}
+
+inline std::uint32_t resolved_isa_code() noexcept {
+  const std::uint32_t bits =
+      dispatch().bits.load(std::memory_order_relaxed);
+  const std::uint32_t code = (bits >> kResolvedShift) & kCodeMask;
+  if (code != 0U) {
+    return code;
+  }
+  return encode_isa(resolve_isa_slow());
+}
+
+inline std::size_t scan_plain_run_scalar(std::string_view text,
+                                         std::size_t pos) noexcept {
+  const std::size_t size = text.size();
+  if (pos >= size) {
+    return size;
+  }
+  const char* const data = text.data();
+  while (pos < size) {
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte < 0x20U || byte >= 0x80U || byte == '"' || byte == '\\') {
+      return pos;
+    }
+    ++pos;
+  }
+  return size;
+}
+
+using run_fn = std::size_t (*)(std::string_view, std::size_t) noexcept;
+
+inline constexpr run_fn kScanPlainTable[6] = {
+    &scan_plain_run_scalar,
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    &scan_plain_run_sse2,
+    &scan_plain_run_sse2,
+    &scan_plain_run_avx2,
+    &scan_plain_run_avx2,
+    &scan_plain_run_scalar,
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    &scan_plain_run_scalar,
+    &scan_plain_run_scalar,
+    &scan_plain_run_scalar,
+    &scan_plain_run_scalar,
+    &scan_plain_run_scalar,
+#else
+    &scan_plain_run_scalar,
+    &scan_plain_run_scalar,
+    &scan_plain_run_scalar,
+    &scan_plain_run_scalar,
+    &scan_plain_run_scalar,
+#endif
+};
+
+inline constexpr run_fn kWhitespaceTable[6] = {
+    &skip_whitespace_swar,
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    &skip_whitespace_sse2,
+    &skip_whitespace_sse2,
+    &skip_whitespace_avx2,
+    &skip_whitespace_avx2,
+    &skip_whitespace_swar,
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    &skip_whitespace_swar,
+    &skip_whitespace_swar,
+    &skip_whitespace_swar,
+    &skip_whitespace_swar,
+    &skip_whitespace_swar,
+#else
+    &skip_whitespace_swar,
+    &skip_whitespace_swar,
+    &skip_whitespace_swar,
+    &skip_whitespace_swar,
+    &skip_whitespace_swar,
+#endif
+};
 
 inline std::uint64_t prefix_mask(std::size_t count) noexcept {
   if (count >= 64) {
@@ -232,39 +347,68 @@ inline bool all_digits8(std::uint64_t word, std::uint64_t& value) noexcept {
   if (((x | (x + 0x7676767676767676ULL)) & 0x8080808080808080ULL) != 0) {
     return false;
   }
-  const std::uint64_t low = x & 0x00FF00FF00FF00FFULL;
-  const std::uint64_t high = (x >> 8) & 0x00FF00FF00FF00FFULL;
-  const std::uint64_t pairs = low * 10U + high;
-  const std::uint64_t pair_low = pairs & 0x0000FFFF0000FFFFULL;
-  const std::uint64_t pair_high = (pairs >> 16) & 0x0000FFFF0000FFFFULL;
-  const std::uint64_t quads = pair_low * 100U + pair_high;
-  const std::uint64_t first = quads & 0xFFFFFFFFULL;
-  const std::uint64_t second = quads >> 32;
-  value = first * 10000U + second;
+  const std::uint64_t pairs =
+      (x * 10U + (x >> 8)) & 0x00FF00FF00FF00FFULL;
+  const std::uint64_t quads =
+      (pairs * 100U + (pairs >> 16)) & 0x0000FFFF0000FFFFULL;
+  value = static_cast<std::uint32_t>(quads * 10000U + (quads >> 32));
   return true;
 }
 
 }  // namespace detail
 
 inline isa active_isa() noexcept {
-  return detail::active_isa_impl();
+  const std::uint32_t bits =
+      detail::dispatch().bits.load(std::memory_order_relaxed);
+  const std::uint32_t forced = bits & detail::kCodeMask;
+  if (forced != 0U) {
+    return detail::decode_isa(forced);
+  }
+  const std::uint32_t resolved =
+      (bits >> detail::kResolvedShift) & detail::kCodeMask;
+  if (resolved != 0U) {
+    return detail::decode_isa(resolved);
+  }
+  return detail::resolve_isa_slow();
 }
 
 inline bool set_isa_override(isa requested) noexcept {
   if (!is_isa_supported(requested)) {
     return false;
   }
-  detail::overrides().value.store(static_cast<int>(requested),
-                                  std::memory_order_relaxed);
+  const std::uint32_t code = detail::encode_isa(requested);
+  detail::dispatch().bits.store(
+      code | (code << detail::kResolvedShift), std::memory_order_release);
   return true;
 }
 
 inline void clear_isa_override() noexcept {
-  detail::overrides().value.store(-1, std::memory_order_relaxed);
+  detail::dispatch().bits.store(0U, std::memory_order_release);
 }
 
 inline block_masks classify_block(const char* data) noexcept {
-  return detail::select_classify(active_isa())(data);
+  const std::uint32_t bits =
+      detail::dispatch().bits.load(std::memory_order_relaxed);
+  const std::uint32_t code =
+      (bits >> detail::kResolvedShift) & detail::kCodeMask;
+  if (code != 0U) {
+    return detail::kClassifyTable[code - 1U](data);
+  }
+  return detail::classify_block_slow(data);
+}
+
+// Classifies block_count consecutive 64-byte blocks and writes one result per
+// block. The kernel is resolved once for the whole batch.
+inline void classify_blocks(const char* data, std::size_t block_count,
+                            block_masks* out) noexcept {
+  if (block_count == 0 || out == nullptr) {
+    return;
+  }
+  const std::uint32_t code = detail::resolved_isa_code();
+  const detail::classify_fn kernel = detail::kClassifyTable[code - 1U];
+  for (std::size_t index = 0; index < block_count; ++index) {
+    out[index] = kernel(data + index * 64);
+  }
 }
 
 inline block_masks classify_tail(const char* data, std::size_t size) noexcept {
@@ -294,27 +438,8 @@ inline std::size_t scan_plain_run(std::string_view text,
   if (pos >= size) {
     return size;
   }
-  const char* const data = text.data();
-  while (size - pos >= 64) {
-    const block_masks masks = classify_block(data + pos);
-    const std::uint64_t special =
-        masks.quote | masks.backslash | masks.control | masks.non_ascii;
-    if (special != 0) {
-      return pos + static_cast<std::size_t>(std::countr_zero(special));
-    }
-    pos += 64;
-  }
-  const std::size_t remaining = size - pos;
-  if (remaining == 0) {
-    return size;
-  }
-  const block_masks masks = classify_tail(data + pos, remaining);
-  const std::uint64_t special =
-      masks.quote | masks.backslash | masks.control | masks.non_ascii;
-  if (special != 0) {
-    return pos + static_cast<std::size_t>(std::countr_zero(special));
-  }
-  return size;
+  const std::uint32_t code = detail::resolved_isa_code();
+  return detail::kScanPlainTable[code - 1U](text, pos);
 }
 
 inline std::size_t skip_whitespace(std::string_view text,
@@ -323,27 +448,8 @@ inline std::size_t skip_whitespace(std::string_view text,
   if (pos >= size) {
     return size;
   }
-  const char* const data = text.data();
-  while (size - pos >= 64) {
-    const std::uint64_t whitespace =
-        classify_block(data + pos).whitespace;
-    if (whitespace != ~std::uint64_t{0}) {
-      const std::uint64_t stopped = ~whitespace;
-      return pos + static_cast<std::size_t>(std::countr_zero(stopped));
-    }
-    pos += 64;
-  }
-  const std::size_t remaining = size - pos;
-  if (remaining == 0) {
-    return size;
-  }
-  const block_masks masks = classify_tail(data + pos, remaining);
-  const std::uint64_t keep = detail::prefix_mask(remaining);
-  const std::uint64_t not_whitespace = (~masks.whitespace) & keep;
-  if (not_whitespace != 0) {
-    return pos + static_cast<std::size_t>(std::countr_zero(not_whitespace));
-  }
-  return size;
+  const std::uint32_t code = detail::resolved_isa_code();
+  return detail::kWhitespaceTable[code - 1U](text, pos);
 }
 
 inline bool parse_u64_digits(const char* data, std::size_t size,
