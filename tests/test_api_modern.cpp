@@ -12,11 +12,14 @@ import reflect;
 import reflect.test.harness;
 import reflect.engine.reflection;
 import reflect.json.parser;
+import reflect.json.scanner;
+import reflect.json.serializer;
 
 using reflect::engine::document;
 using reflect::engine::error_code;
 using reflect::engine::format::duplicate_keys;
 using reflect::engine::format::parse_options;
+using reflect::json::write_options;
 using reflect::engine::kind;
 using reflect::engine::value;
 using reflect::test::check;
@@ -30,7 +33,7 @@ namespace {
 // convenience API that is introduced with the reflect.json.reflect module.
 namespace stage_compat {
 
-inline std::string escape_token(std::string_view token) {
+[[maybe_unused]] inline std::string escape_token(std::string_view token) {
   std::string out;
   out.reserve(token.size());
   for (const char c : token) {
@@ -41,7 +44,7 @@ inline std::string escape_token(std::string_view token) {
   return out;
 }
 
-inline bool decode_segment(std::string_view raw, std::string& out) {
+[[maybe_unused]] inline bool decode_segment(std::string_view raw, std::string& out) {
   out.clear();
   for (std::size_t i = 0; i < raw.size(); ++i) {
     if (raw[i] != '~') { out.push_back(raw[i]); continue; }
@@ -54,7 +57,7 @@ inline bool decode_segment(std::string_view raw, std::string& out) {
   return true;
 }
 
-inline bool pointer_index(std::string_view seg, std::size_t& out) noexcept {
+[[maybe_unused]] inline bool pointer_index(std::string_view seg, std::size_t& out) noexcept {
   if (seg.empty() || (seg.size() > 1 && seg.front() == '0')) return false;
   std::size_t parsed = 0;
   for (const char c : seg) {
@@ -67,7 +70,7 @@ inline bool pointer_index(std::string_view seg, std::size_t& out) noexcept {
   return true;
 }
 
-inline reflect::engine::error pointer_error(reflect::engine::error_code code,
+[[maybe_unused]] inline reflect::engine::error pointer_error(reflect::engine::error_code code,
                                             std::string message,
                                             std::string path) {
   return reflect::engine::error{0, std::move(message), code, 0, 0,
@@ -124,7 +127,7 @@ reflect::engine::result<T> get(const reflect::engine::document& doc,
   return get<T>(doc.root(), key);
 }
 
-inline reflect::engine::result<reflect::engine::value> find_path(
+[[maybe_unused]] inline reflect::engine::result<reflect::engine::value> find_path(
     const reflect::engine::value& root, std::string_view pointer) {
   if (pointer.empty()) return root;
   if (pointer.front() != '/') {
@@ -175,7 +178,7 @@ inline reflect::engine::result<reflect::engine::value> find_path(
   return current;
 }
 
-inline reflect::engine::result<reflect::engine::value> find_path(
+[[maybe_unused]] inline reflect::engine::result<reflect::engine::value> find_path(
     const reflect::engine::document& doc, std::string_view pointer) {
   return find_path(doc.root(), pointer);
 }
@@ -552,6 +555,25 @@ auto reflect_fields(const api_slash&) {
       check_eq(escaped_ok.root().size(), std::size_t{2});
     }};
 
+// @test api.duplicates.scanner_reject
+[[maybe_unused]] static const registrar test_api_duplicates_scanner_reject{
+    "api.duplicates.scanner_reject", [] {
+      parse_options options;
+      options.duplicates = duplicate_keys::reject;
+      auto bad = reflect::json::scanner::build(
+          R"({"a":1,"\u0061":2})", options);
+      check(!bad, "scanner duplicate reject fails");
+      if (!bad) {
+        check_eq(bad.error().code, error_code::duplicate_key);
+        check_eq(bad.error().offset, std::size_t{7});
+        check_eq(bad.error().line, std::uint32_t{1});
+        check_eq(bad.error().column, std::uint32_t{8});
+      }
+      auto ok = reflect::json::scanner::build(
+          R"([{"a":1},{"a":2}])", options);
+      check(ok.has_value(), "same key different objects allowed");
+    }};
+
 // @test api.document.convenience
 [[maybe_unused]] static const registrar test_api_document_convenience{
     "api.document.convenience", [] {
@@ -577,6 +599,114 @@ auto reflect_fields(const api_slash&) {
       check_eq(list[1].as_int64(), std::int64_t{20});
       check_eq(list[2].type(), kind::null_value);
       check(!list.contains("x"), "array has no keys");
+    }};
+
+// @test api.serializer.write_options_basic
+[[maybe_unused]] static const registrar test_api_serializer_write_basic{
+    "api.serializer.write_options_basic", [] {
+      const document doc = parse_dom(R"({"a":1,"b":[2,3]})");
+      check_eq(reflect::json::stringify(doc),
+               std::string{R"({"a":1,"b":[2,3]})"});
+      write_options options;
+      check_eq(reflect::json::stringify(doc, options),
+               std::string{R"({"a":1,"b":[2,3]})"});
+      std::string buffer = "stale content that must be cleared";
+      reflect::json::stringify_to(buffer, doc, options);
+      check_eq(buffer, std::string{R"({"a":1,"b":[2,3]})"});
+      reflect::json::stringify_to(buffer, doc.root(), options);
+      check_eq(buffer, std::string{R"({"a":1,"b":[2,3]})"});
+      check_eq(reflect::json::stringify(doc.root(), options),
+               std::string{R"({"a":1,"b":[2,3]})"});
+    }};
+
+// @test api.serializer.pretty
+[[maybe_unused]] static const registrar test_api_serializer_pretty{
+    "api.serializer.pretty", [] {
+      const document doc =
+          parse_dom(R"({"a":[1,2],"b":{"c":true},"d":{},"e":[]})");
+      write_options options;
+      options.pretty = true;
+      check_eq(reflect::json::stringify(doc, options),
+               std::string{"{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": {\n"
+                           "    \"c\": true\n  },\n  \"d\": {},\n  \"e\": []"
+                           "\n}"});
+      options.indent = 4;
+      check_eq(reflect::json::stringify(parse_dom("[1]"), options),
+               std::string{"[\n    1\n]"});
+      options.indent = 0;
+      check_eq(reflect::json::stringify(parse_dom(R"({"a":1})"), options),
+               std::string{"{\n\"a\": 1\n}"});
+      options.trailing_newline = true;
+      check_eq(reflect::json::stringify(parse_dom("null"), options),
+               std::string{"null\n"});
+    }};
+
+// @test api.serializer.sort_keys
+[[maybe_unused]] static const registrar test_api_serializer_sort_keys{
+    "api.serializer.sort_keys", [] {
+      const document doc = parse_dom(
+          R"({"b":1,"a":{"z":2,"c":3},"B":4,"arr":[{"y":1,"x":2}]})");
+      write_options options;
+      options.sort_keys = true;
+      check_eq(reflect::json::stringify(doc, options),
+               std::string{R"({"B":4,"a":{"c":3,"z":2},"arr":[{"x":2,"y":1}],"b":1})"});
+      options.pretty = true;
+      check_eq(reflect::json::stringify(parse_dom(R"({"b":1,"a":2})"),
+                                        options),
+               std::string{"{\n  \"a\": 2,\n  \"b\": 1\n}"});
+      check_eq(reflect::json::stringify(parse_dom("[3,1,2]"), options),
+               std::string{"[\n  3,\n  1,\n  2\n]"});
+    }};
+
+// @test api.serializer.escape_non_ascii
+[[maybe_unused]] static const registrar test_api_serializer_escape_ascii{
+    "api.serializer.escape_non_ascii", [] {
+      const document doc =
+          parse_dom("\"A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\"");
+      write_options options;
+      check_eq(reflect::json::stringify(doc),
+               std::string{"\"A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\""});
+      options.escape_non_ascii = true;
+      check_eq(reflect::json::stringify(doc, options),
+               std::string{"\"A\\u00e9\\u20ac\\ud83d\\ude00\""});
+      auto reparsed = reflect::json::parser::parse(
+          reflect::json::stringify(doc, options));
+      check(reparsed.has_value(), "ascii-escaped output parses");
+      if (reparsed) {
+        check_eq(reparsed->root().as_string(),
+                 std::string_view{"A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80"});
+      }
+      reflect::engine::builder builder;
+      const auto string_index =
+          builder.make_string(std::string_view{"x\xffy", 3});
+      const document built = builder.finish(string_index);
+      const std::string escaped =
+          reflect::json::stringify(built, options);
+      check_eq(escaped, std::string{"\"x\\u00ffy\""});
+      check(reflect::json::parser::parse(escaped).has_value(),
+            "invalid byte escaped output is valid JSON");
+    }};
+
+// @test api.serializer.roundtrip_options
+[[maybe_unused]] static const registrar test_api_serializer_roundtrip{
+    "api.serializer.roundtrip_options", [] {
+      const std::string input =
+          R"({"z":[1,2,3],"a":{"s":"\u00e9\n\t\"","n":1.5},"m":null})";
+      const document doc = parse_dom(input);
+      write_options options;
+      options.pretty = true;
+      options.sort_keys = true;
+      options.escape_non_ascii = true;
+      options.trailing_newline = true;
+      const std::string text = reflect::json::stringify(doc, options);
+      auto parsed = reflect::json::parser::parse(text);
+      check(parsed.has_value(), "options output reparses");
+      if (parsed) {
+        write_options compact_sorted;
+        compact_sorted.sort_keys = true;
+        check_eq(reflect::json::stringify(parsed->root(), compact_sorted),
+                 reflect::json::stringify(doc.root(), compact_sorted));
+      }
     }};
 
 // @test api.dom.get_scalars_and_values
@@ -784,6 +914,22 @@ auto reflect_fields(const api_slash&) {
       }
     }};
 
+// @test api.serializer.options_escape_control
+[[maybe_unused]] static const registrar test_api_serializer_escape_control{
+    "api.serializer.options_escape_control", [] {
+      const std::string input = "\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\\"";
+      const document doc = parse_dom(input);
+      write_options options;
+      options.escape_non_ascii = true;
+      check_eq(reflect::json::stringify(doc, options),
+               std::string{"\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\\""});
+      std::string out;
+      reflect::json::stringify_to(out, doc, options);
+      check_eq(out, std::string{"\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\\""});
+      const document empty = parse_dom("\"\"");
+      check_eq(reflect::json::stringify(empty), std::string{"\"\""});
+    }};
+
 // @test api.engine.document_empty_and_find
 [[maybe_unused]] static const registrar test_api_document_find_and_empty{
     "api.engine.document_empty_and_find", [] {
@@ -802,6 +948,58 @@ auto reflect_fields(const api_slash&) {
       check(!obj.root().find("y").has_value(), "find missing");
       check_eq(obj.root().key_at(0), std::string_view{"x"});
       check_eq(obj.root().key_at(1), std::string_view{});
+    }};
+
+// @test api.ergonomics.end_to_end
+[[maybe_unused]] static const registrar test_api_ergonomics_end_to_end{
+    "api.ergonomics.end_to_end", [] {
+      const std::string input =
+          R"({"user":{"name":"Alice","age":30},"scores":[10,20,30]})";
+      auto doc = reflect::json::parser::parse(input);
+      check(doc.has_value(), "parse");
+      if (!doc) {
+        return;
+      }
+      check((*doc)["user"]["name"].as_string() == "Alice",
+            "document operator[] chain");
+      check_eq(doc->contains("scores"), true);
+      check_eq(doc->size(), std::size_t{2});
+      auto name = stage_compat::get<std::string>(*doc, "user");
+      check(!name.has_value(), "struct-shaped field is not string");
+      auto score = stage_compat::get_path<int>(*doc, "/scores/1");
+      check(score.has_value() && *score == 20, "checked path get");
+      auto user = stage_compat::get_path<api_user>(*doc, "/user");
+      check(!user.has_value(), "incomplete struct fails with path");
+      if (!user) {
+        check_eq(user.error().code, error_code::missing_field);
+        check_eq(user.error().path, std::string{"/user/scores"});
+      }
+      write_options options;
+      options.pretty = true;
+      options.sort_keys = true;
+      const std::string formatted = reflect::json::stringify(*doc, options);
+      check(formatted.find("\"scores\": [") != std::string::npos,
+            "pretty sorted output contains scores");
+      check(formatted.find("\"scores\": [") <
+                formatted.find("\"user\": {"),
+            "scores sorted before user");
+      auto reparsed = reflect::json::parser::parse(formatted);
+      check(reparsed.has_value(), "formatted reparses");
+    }};
+
+// @test api.serializer.designated_options
+[[maybe_unused]] static const registrar test_api_serializer_designated{
+    "api.serializer.designated_options", [] {
+      const document doc = parse_dom(R"({"b":1,"a":2})");
+      const std::string text = reflect::json::stringify(
+          doc, write_options{.pretty = false, .indent = 2,
+                             .sort_keys = true, .escape_non_ascii = false,
+                             .trailing_newline = false});
+      check_eq(text, std::string{R"({"a":2,"b":1})"});
+      std::string out = "junk";
+      reflect::json::stringify_to(out, doc,
+                                  write_options{.sort_keys = true});
+      check_eq(out, std::string{R"({"a":2,"b":1})"});
     }};
 
 // @test api.parser.error_utf8_and_escapes
@@ -857,6 +1055,21 @@ auto reflect_fields(const api_slash&) {
       if (!negative) {
         check_eq(negative.error().code, error_code::out_of_range);
       }
+    }};
+
+// @test api.serializer.pretty_scalar_values
+[[maybe_unused]] static const registrar test_api_serializer_pretty_scalars{
+    "api.serializer.pretty_scalar_values", [] {
+      const document doc = parse_dom(
+          R"([true,false,null,0,-1,1.5,"txt",[],{}])");
+      write_options options;
+      options.pretty = true;
+      options.trailing_newline = true;
+      check_eq(reflect::json::stringify(doc, options),
+               std::string{"[\n  true,\n  false,\n  null,\n  0,\n  -1,\n"
+                           "  1.5,\n  \"txt\",\n  [],\n  {}\n]\n"});
+      check_eq(reflect::json::stringify(doc.root()[7], options),
+               std::string{"[]\n"});
     }};
 
 }  // namespace
