@@ -2,6 +2,95 @@
 
 All notable changes to Reflect are recorded here. Dates are UTC.
 
+## 2026-12-20 - API modernization and clean toolkit
+
+### Added
+
+- Error model: `reflect::engine::error_code` with `syntax`, `unexpected_eof`,
+  `invalid_literal`, `invalid_string`, `invalid_escape`, `invalid_utf8`,
+  `invalid_number`, `number_out_of_range`, `max_depth`, `trailing_data`,
+  `type_mismatch`, `missing_key`, `missing_field`, `unknown_field`,
+  `duplicate_key`, `out_of_range`, `invalid_pointer`, `conflict`, and `custom`,
+  plus `error_code_name()`.
+- Diagnostics: `error` now carries `code` (default `syntax`), 1-based `line`
+  and `column`, and an escaped pointer-like `path` (for example `/address/zip`,
+  `/scores/1`); the legacy `error{offset, message}` constructor remains.
+  `locate_error(input, error)` fills line/column from a byte offset, and
+  `format_error(input, error)` renders line/column/byte, message, path, and a
+  caret snippet. Parser, scanner, lexer, on-demand, DOM reflection, and clean
+  errors populate codes and diagnostics.
+- Options and conflict resolution: `reflect::engine::format::duplicate_keys`
+  (`last_wins` default, `first_wins`, `reject`) and `parse_options`
+  (`max_depth = 512`, `allow_trailing = false`, `validate_utf8 = true`,
+  `duplicates = last_wins`). JSON `parse(input, options)`,
+  `parse<T>(input, options)`, on-demand `parse`/`parse<T>`/`parse_owning`/
+  `document::parse`, and `scanner::build(input, options)` accept options; DOM
+  and on-demand lookup resolve duplicates per policy, and `reject` fails with
+  `duplicate_key`. `allow_trailing` and `validate_utf8` are honored (disabling
+  `validate_utf8` skips raw UTF-8 checks; `\u` escapes still validate).
+- Ergonomic API: `engine::document` gained `size`, `empty`, `type`, `contains`,
+  and key/index `operator[]`; integral positional `operator[]` (for example
+  unambiguous `v[0]`) on engine and on-demand document/value/owning document;
+  `reflect::json` aliases `document`, `value`, `parse_options`;
+  `reflect::engine::from_value<T>`; checked DOM access
+  `reflect::json::get<T>(doc/value)`, `get<T>(doc/value, key)`,
+  `find_path(doc/value, pointer)`, and `get_path<T>(doc/value, pointer)`;
+  on-demand `get<T>()`, `get<T>(key)`, and `get_path<T>(pointer)` diagnostics
+  with codes and paths. `get<T>()` and `to<T>()` remain aliases.
+- Serializer options: `reflect::json::write_options` (`pretty`, `indent`,
+  `sort_keys`, `escape_non_ascii`, `trailing_newline`), `stringify` overloads
+  for document/value/typed values with options, and `stringify_to` overloads
+  that clear and reuse the target buffer. Key sorting uses decoded UTF-8 byte
+  order recursively; `escape_non_ascii` emits `\uXXXX`/surrogate pairs and
+  escapes invalid bytes as `\u00XX`.
+- New module `reflect.json.clean` (`src/formats/json/clean.cppm`), exported by
+  the `reflect.json` umbrella:
+  - `minify(input)`: strict validation then whitespace removal outside
+    strings, preserving all token lexemes, order, duplicates, escapes, and
+    number spellings.
+  - `pretty(input, pretty_options)`: validates and reformats from the scanner
+    tape, preserving scalar/key lexemes; optional indentation, stable decoded
+    key sorting, and trailing newline.
+  - `canonical(input, canonical_options)`: deterministic form with no
+    whitespace, sorted/deduplicated decoded keys per policy, minimal escapes
+    (or ASCII `\uXXXX`/surrogate escapes), normalized numbers (exact int64 or
+    shortest round-trip double; overflow is `number_out_of_range`).
+  - `prune(input, prune_options)`: recursively removes nulls and empty
+    arrays/objects while preserving order; root is never dropped.
+  - `merge(left, right, merge_options)`: deep object merge, optional array
+    concatenation, deep-equal values keep left, conflicts resolved with
+    `prefer_left`/`prefer_right`/`reject` (`conflict` code and escaped path).
+  - `fingerprint(input)`: non-cryptographic FNV-1a 64-bit digest over default
+    canonical output, with 16-character lowercase `hex()`.
+  - `shape(input)`: deterministic compact JSON structural summary with merged
+    array item shapes, sorted object fields, and `required` intersections.
+- Tests: new `tests/test_api_modern.cpp` (`api.*`) and `tests/test_clean.cpp`
+  (`clean.*`) suites covering error codes/diagnostics, options and duplicate
+  policies, ergonomic and checked access, serializer options, and all clean
+  contracts.
+- Documentation: updated `README.md`, `docs/api-reference.md`, `docs/usage.md`,
+  `docs/architecture.md`, `docs/format-guide.md`, `docs/design/api-design.md`
+  (implementation reconciliation), `docs/roadmap.md`, and module READMEs.
+
+### Changed
+
+- DOM parser, on-demand parser/lookup, scanner, and lexer propagate structured
+  error codes and duplicate-key policies; parser/scanner/on-demand paths locate
+  line and column on the error path.
+- Serializer supports pretty printing, recursive key sorting, ASCII escaping,
+  trailing newline, and buffer reuse while keeping compact output as default.
+- `reflect.json` exports the new clean module; `reflect` umbrella unchanged in
+  module list because `reflect.json` is already exported.
+
+### Intentionally not included
+
+- No heuristic JSON repair or lenient fixing function was added. `clean`
+  operations are deterministic transforms over strictly validated JSON and
+  return errors for malformed input. `parse_options::validate_utf8 = false`
+  only disables raw UTF-8 validation; it does not repair malformed escapes,
+  structure, or trailing commas.
+- No benchmark throughput claims are made for the new APIs or clean toolkit.
+
 ## 2026-12-20
 
 ### Added
@@ -41,7 +130,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - Reflection: allocation reductions and preserved error messages.
 - Smart CI: labels `simd`, `scanner`, `ondemand`, `format`; updated path
   selection and architecture/style rules for the new modules.
-- Test suite expanded from 508 to 621 tests; test/library LOC ratio 2.01x.
+- Test suite expanded from 508 to 896 tests; test/library LOC ratio 2.21x.
 
 ### Performance
 
@@ -61,8 +150,8 @@ Reflect remains slower than Glaze and simdjson; see `docs/results.md` and
 
 ### Verification
 
-- GCC 16 Debug/Release: 621/621 tests.
-- Clang 23 Debug: 621/621 tests.
-- AArch64 GCC 16 cross + `qemu-aarch64` (NEON): 621/621 tests.
+- GCC 16 Debug/Release: 621/896 tests.
+- Clang 23 Debug: 621/896 tests.
+- AArch64 GCC 16 cross + `qemu-aarch64` (NEON): 621/896 tests.
 - AVX-512 SIMD tests under Intel SDE `-spr`: pass.
-- `scripts/ci/style_check.py`: pass (4682 library LOC / 9413 test LOC, 2.01x).
+- `scripts/ci/style_check.py`: pass (9749 library LOC / 21572 test LOC, 2.21x).

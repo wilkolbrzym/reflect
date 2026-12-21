@@ -2,15 +2,69 @@
 
 `reflect.engine` is the single format-agnostic engine.
 
-- `engine.cppm`: flat arena-backed `document`, lightweight `value` views, and
-  bottom-up `builder`.
-- `reflection.cppm`: ADL `reflect_fields` descriptors plus `to_document` and
-  `from_document` for scalars, strings, vectors, optionals, and nested
-  reflectable structs.
+- `engine.cppm`: flat arena-backed `document`, lightweight `value` views,
+  bottom-up `builder`, `error_code`, `error`, `result`, `locate_error`, and
+  `format_error`.
+- `reflection.cppm`: ADL `reflect_fields` descriptors plus `to_document`,
+  `from_document`, and `from_value` for scalars, strings, vectors, optionals,
+  and nested reflectable structs.
 - `format.cppm`: `reflect.engine.format`, the small format frontend contract.
-  It defines `parse_options`, the `format_frontend` concept, and generic
-  `parse`, `parse_typed`, `stringify_document`, `stringify`, and
+  It defines `duplicate_keys`, `parse_options`, the `format_frontend` concept,
+  and generic `parse`, `parse_typed`, `stringify_document`, `stringify`, and
   `format_name` adapters over ADL hooks.
+
+## Error model
+
+Fallible APIs return `result<T>` (`std::expected<T, error>`). `error` contains:
+
+- `offset`: byte offset in the input
+- `message`: human-readable detail
+- `code`: `error_code` (default `syntax`) with `error_code_name()`
+- `line`, `column`: 1-based location filled on the error path by
+  `locate_error(input, error)`; columns count bytes and 0 means not located
+- `path`: pointer-like field/index path with `~0`/`~1` escaping, for example
+  `/address/zip` or `/scores/1`
+
+`error{offset, message}` is kept for compatibility; the full constructor takes
+`offset, message, code, line, column, path`. `locate_error` clamps the offset
+to the input and preserves existing nonzero line values. `format_error(input,
+error)` renders line/column/byte, message, optional path, and a source-line
+caret. Parser, scanner, lexer, on-demand, clean, and reflection layers populate
+codes; parse-style errors locate line/column, and reflection/checked access
+populate paths.
+
+## Document and checked access
+
+`document` is move-only and owns its node, element, member, and text arenas.
+Node 0 is always null; nodes are 16 bytes or less. `document` provides `root`,
+`node_count`, `capacity`, `size`, `empty`, `type`, `contains`, and key/index
+`operator[]` delegating to the root. `value` is a lightweight view with type
+checks, unchecked `as_*` conversions, structure queries, string/index/key
+lookup, `key_at`, and `find`. Integral `operator[]` overloads (excluding `bool`
+and `char`) select positional access so `v[0]` is unambiguous. Missing keys,
+wrong kinds, and out-of-range indices yield the null view.
+
+Checked access is layered above the DOM using `engine::from_value<T>` (and
+`from_document<T>` for roots). Conversion errors carry codes (`type_mismatch`,
+`missing_field`, `out_of_range`, `number_out_of_range`) and a path built from
+field names and vector indices. DOM conversion errors have offset 0 and no
+line/column because DOM nodes do not retain source offsets.
+
+## Format contract and parse options
+
+`parse_options` in `reflect.engine.format` is forwarded unchanged to format
+frontends:
+
+```cpp
+enum class duplicate_keys : std::uint8_t { last_wins, first_wins, reject };
+
+struct parse_options {
+  std::size_t max_depth = 512;
+  bool allow_trailing = false;
+  bool validate_utf8 = true;
+  duplicate_keys duplicates = duplicate_keys::last_wins;
+};
+```
 
 A format frontend is a default-constructible tag type with ADL customization
 functions in its namespace:
@@ -23,9 +77,12 @@ std::string format_stringify(
     const FormatTag&, const reflect::engine::document&);
 ```
 
-The engine contains no format-specific code and imports no format module.
-Errors are values with byte offsets; parsing and reflection never throw for
-malformed input.
+Formats apply each option that is meaningful to their syntax and report
+`duplicate_key` on `reject`. The engine contains no format-specific code and
+imports no format module. Errors are values; parsing and reflection never throw
+for malformed input.
+
+## Reflection
 
 The stable reflection customization is a function in the user's namespace:
 
@@ -39,4 +96,5 @@ auto reflect_fields(const person&) {
 ```
 
 GCC 16 and GCC 17 implement P2996 `std::meta` with `-freflection`; Clang 23
-does not yet. The ADL layer is the portable cross-compiler interface.
+does not yet. The ADL layer is the portable cross-compiler interface. Unknown
+object keys are currently ignored; `error_code::unknown_field` is reserved.

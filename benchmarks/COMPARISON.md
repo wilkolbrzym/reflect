@@ -86,9 +86,12 @@ On `records` (the common schema payload):
 
 | Operation | Reflect | Glaze | simdjson |
 | --- | ---: | ---: | ---: |
-| Generic DOM parse | 140.8 MiB/s | 181.8 MiB/s | 767.1 MiB/s |
-| DOM parse + full checksum | 115.2 MiB/s | 129.8 MiB/s | 325.9 MiB/s |
-| Typed `vector<record>` parse + checksum | 81.9 MiB/s | 435.6 MiB/s | 501.1 MiB/s |
+| Generic DOM parse | 172.96 MiB/s | 102.59 MiB/s | 792.01 MiB/s |
+| DOM parse + full checksum | 118.68 MiB/s | 83.03 MiB/s | 314.39 MiB/s |
+| Typed `vector<record>` parse + checksum | 251.30 MiB/s (on-demand), 235.40 MiB/s (DOM) | 387.95 MiB/s | 484.68 MiB/s |
+| Stringify (`records`) | 188.09 MiB/s | 228.03 MiB/s | n/a |
+| Stringify to reused buffer (`records`) | 182.10 MiB/s | 240.24 MiB/s | n/a |
+| Typed stringify (`records`) | 140.09 MiB/s | 414.42 MiB/s | n/a |
 
 Reflect is currently behind both mature libraries, most sharply in typed
 extraction (about 5.3x slower than Glaze and 6.1x slower than simdjson on

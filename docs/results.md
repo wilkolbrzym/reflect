@@ -1,7 +1,7 @@
 # Results
 
 All numbers are experimental and hardware/compiler dependent. This page
-records the measurements for the 2026-12-20 update and the methodology used.
+records the measurements for the 2026-12-21 update and the methodology used.
 
 ## Fair comparison: Reflect vs Glaze vs simdjson
 
@@ -20,35 +20,35 @@ Environment:
 - Checksum scheme FNV-1a over all keys, values, and bytes; checksums were
   verified identical across all three libraries for every payload/mode
 
-`records` payload summary (median):
+`records` payload summary (median, 2026-12-21 run; 262,144 bytes, 50 measured
+iterations, checksums verified identical):
 
 | Operation | Reflect | Glaze v9.1.0 | simdjson v5.5.0 |
 | --- | ---: | ---: | ---: |
-| Generic DOM parse | 140.8 MiB/s | 181.8 MiB/s | 767.1 MiB/s |
-| DOM parse + full checksum | 115.2 MiB/s | 129.8 MiB/s | 325.9 MiB/s |
-| Typed `vector<record>` parse + checksum | 81.9 MiB/s | 435.6 MiB/s | 501.1 MiB/s |
+| Generic DOM parse | 172.96 MiB/s | 102.59 MiB/s | 792.01 MiB/s |
+| DOM parse + full checksum | 118.68 MiB/s | 83.03 MiB/s | 314.39 MiB/s |
+| Typed `vector<record>` parse + checksum | 251.30 MiB/s (on-demand), 235.40 MiB/s (DOM) | 387.95 MiB/s | 484.68 MiB/s |
+| Stringify | 188.09 MiB/s | 228.03 MiB/s | n/a |
+| Stringify to reused buffer | 182.10 MiB/s | 240.24 MiB/s | n/a |
+| Typed stringify | 140.09 MiB/s | 414.42 MiB/s | n/a |
 
-Other payloads (`dom_parse` MiB/s, Reflect / Glaze generic / simdjson):
+Other payloads (DOM parse / DOM parse + checksum, MiB/s):
 
-| Payload | Reflect | Glaze generic | simdjson |
-| --- | ---: | ---: | ---: |
-| `strings` | 231.0 | 253.6 | 1353.6 |
-| `numbers` | 133.3 | 219.2 | 467.3 |
-| `nested` | 126.8 | 119.0 | 645.0 |
+| Payload | Reflect parse | Glaze parse | simdjson parse | Reflect checksum | Glaze checksum | simdjson checksum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `records` | 172.96 | 102.59 | 792.01 | 118.68 | 83.03 | 314.39 |
+| `strings` | 347.47 | 192.11 | 1223.52 | 189.04 | 152.90 | 431.94 |
+| `numbers` | 252.53 | 213.28 | 412.96 | 123.51 | 161.17 | 268.54 |
+| `nested` | 216.99 | 116.85 | 661.76 | 118.78 | 86.54 | 262.51 |
 
-Interpretation: Reflect is currently behind both mature libraries, most
-clearly in typed extraction (~5.3x slower than Glaze, ~6.1x slower than
-simdjson on `records`). DOM parse is ~1.3x slower than Glaze generic and
-~5.4x slower than simdjson. The DOM-plus-checksum gap is smaller because the
-checksum traversal is shared work.
+Clean toolkit throughput on `records` (MiB/s): minify 112.77, pretty 113.71,
+canonical 63.22, prune 72.31, merge 48.61, fingerprint 62.79, shape 48.06.
 
-Main optimization targets identified by the comparison:
-
-1. Per-token scalar state-machine work in the SIMD scanner/tape builder.
-2. Linear field lookup and per-record allocations in on-demand typed parsing.
-3. Integration of the SIMD scanner/tape with the optimized DOM parser instead
-   of a separate recursive pass.
-4. Faster number parsing and string handling in hot loops.
+Interpretation: Reflect beats Glaze generic on DOM parse for all four payloads
+(`records`, `strings`, `numbers`, `nested`) and on DOM parse plus checksum for
+`records`, `strings`, and `nested`. It remains behind Glaze on typed extraction,
+stringify, and `numbers` checksum, and behind simdjson on every parse metric.
+The DOM checksum gap is smaller because checksum traversal is shared work.
 
 Reproduce with:
 
@@ -76,15 +76,15 @@ libraries):
 | SIMD classify kernel | AVX2 | 2730 MiB/s |
 
 AVX-512 was verified functionally under Intel SDE 10.17 (`sde64 -spr --`);
-NEON was verified on AArch64 under `qemu-aarch64` (all 621 tests) and is
+NEON was verified on AArch64 under `qemu-aarch64` (all 896 tests) and is
 benchmarked natively on the ARM64 GitHub Actions runner. Emulated throughput
 is dominated by emulator overhead and is not a native performance claim.
 
 ## Test and CI facts
 
-- 621 named tests pass on GCC 16, Clang 23, and AArch64 GCC 16 under
+- 896 named tests pass on GCC 16, Clang 23, and AArch64 GCC 16 under
   `qemu-aarch64`.
-- Test LOC is 2.01x library LOC (9413 / 4682 code lines); the style check
+- Test LOC is 2.21x library LOC (21572 / 9749 code lines); the style check
   enforces at least 2.0x.
 - AVX-512 SIMD tests pass under Intel SDE (`-spr`).
 - Benchmark matrix covers native x86 forced ISAs, SDE AVX-512, QEMU x86 CPU
