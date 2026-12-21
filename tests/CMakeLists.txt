@@ -23,15 +23,15 @@ target_sources(
     test_simd.cpp
     test_scanner.cpp
     test_ondemand.cpp
-    test_perf_dom.cpp
-    test_perf_simd.cpp
-    test_perf_typed.cpp
-    test_stability.cpp
     test_clean.cpp
-    test_clean_edge.cpp
-    test_final_edge.cpp
     test_api_modern.cpp
+    test_clean_edge.cpp
     test_api_edge.cpp
+    test_stability.cpp
+    test_perf_dom.cpp
+    test_perf_typed.cpp
+    test_perf_simd.cpp
+    test_final_edge.cpp
 )
 
 target_link_libraries(reflect_tests PRIVATE reflect::reflect)

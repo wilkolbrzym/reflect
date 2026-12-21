@@ -17,9 +17,14 @@
 #include <vector>
 
 import reflect;
-import reflect.simd;
 import reflect.test.harness;
-import reflect.json.clean;
+
+using reflect::engine::document;
+using reflect::engine::error;
+using reflect::engine::error_code;
+using reflect::engine::format::duplicate_keys;
+using reflect::engine::format::parse_options;
+using reflect::engine::kind;
 using reflect::json::clean::canonical;
 using reflect::json::clean::canonical_options;
 using reflect::json::clean::conflict_policy;
@@ -33,17 +38,6 @@ using reflect::json::clean::pretty_options;
 using reflect::json::clean::prune;
 using reflect::json::clean::prune_options;
 using reflect::json::clean::shape;
-import reflect.json.scanner;
-import reflect.json.serializer;
-import reflect.json.parser;
-import reflect.engine.format;
-
-using reflect::engine::document;
-using reflect::engine::error;
-using reflect::engine::error_code;
-using reflect::engine::format::duplicate_keys;
-using reflect::engine::format::parse_options;
-using reflect::engine::kind;
 using reflect::json::scanner::structural_index;
 using reflect::json::scanner::token;
 using reflect::json::scanner::token_kind;
@@ -76,7 +70,7 @@ T ok(reflect::engine::result<T> value, std::string_view what) {
 }
 
 document dom_ok(std::string_view input, const parse_options& options = {}) {
-  auto parsed = reflect::json::parser::parse(input, options);
+  auto parsed = reflect::json::parse(input, options);
   if (!parsed) {
     fail("expected DOM parse success for " + quote(input) + " but got " +
          reflect::test::describe(parsed.error()));
@@ -135,7 +129,7 @@ void expect_location(const error& got, std::size_t offset, error_code code,
   }
 }
 
-[[maybe_unused]] std::string double_text(std::string_view lexeme) {
+std::string double_text(std::string_view lexeme) {
   double parsed = 0.0;
   const auto [ptr, ec] = std::from_chars(
       lexeme.data(), lexeme.data() + lexeme.size(), parsed,
@@ -151,7 +145,7 @@ void expect_location(const error& got, std::size_t offset, error_code code,
   return std::string(buffer, result.ptr);
 }
 
-[[maybe_unused]] std::uint64_t fnv1a64(std::string_view text) {
+std::uint64_t fnv1a64(std::string_view text) {
   std::uint64_t hash = 14695981039346656037ULL;
   for (const char c : text) {
     hash ^= static_cast<unsigned char>(c);
@@ -160,7 +154,7 @@ void expect_location(const error& got, std::size_t offset, error_code code,
   return hash;
 }
 
-[[maybe_unused]] std::string hex64(std::uint64_t value) {
+std::string hex64(std::uint64_t value) {
   static constexpr char digits[] = "0123456789abcdef";
   std::string out(16, '0');
   for (std::size_t i = 0; i < 16; ++i) {
@@ -240,19 +234,6 @@ void validate_tape(std::string_view input, const structural_index& index,
   }
 }
 
-
-namespace stage_compat {
-template <class T>
-std::string stringify_value(const T& input) {
-  const reflect::engine::document doc = reflect::engine::to_document(input);
-  return reflect::json::stringify(doc);
-}
-template <class T>
-void stringify_to_value(std::string& out, const T& input) {
-  const reflect::engine::document doc = reflect::engine::to_document(input);
-  reflect::json::stringify_to(out, doc);
-}
-}  // namespace stage_compat
 // @test final.scanner.boundary_parity
 [[maybe_unused]] static const registrar test_final_scanner_boundary{
     "final.scanner.boundary_parity", [] {
@@ -358,7 +339,7 @@ void stringify_to_value(std::string& out, const T& input) {
         auto built = reflect::json::scanner::build(item.input);
         expect_error(built, item.offset, error_code::invalid_number,
                      item.message, item.input);
-        auto dom = reflect::json::parser::parse(item.input);
+        auto dom = reflect::json::parse(item.input);
         check(!dom.has_value(), "DOM rejects " + std::string{item.input});
         const std::string_view number_input{item.input};
         auto trailing = reflect::json::scanner::build(
@@ -395,7 +376,7 @@ void stringify_to_value(std::string& out, const T& input) {
         auto built = reflect::json::scanner::build(item.input);
         expect_error(built, item.offset, error_code::invalid_literal,
                      "invalid literal", item.input);
-        auto dom = reflect::json::parser::parse(item.input);
+        auto dom = reflect::json::parse(item.input);
         check(!dom.has_value(), "DOM rejects literal " +
                                     std::string{item.input});
         auto trailing = reflect::json::scanner::build(
@@ -624,226 +605,87 @@ void stringify_to_value(std::string& out, const T& input) {
       compare_tapes(doc, index, alias, "scan_only");
     }};
 
-// @test final.api.serializer_options_and_invalid_bytes
-[[maybe_unused]] static const registrar test_final_api_serializer{
-    "final.api.serializer_options_and_invalid_bytes", [] {
-      const std::string input =
-          R"({"b":1,"a":{"d":"\u00e9","c":[true,null]}})";
-      const document doc = dom_ok(input);
-      const std::string utf8 = bytes({0xC3, 0xA9});
-      check_eq(reflect::json::stringify(doc),
-               "{\"b\":1,\"a\":{\"d\":\"" + utf8 +
-                   "\",\"c\":[true,null]}}");
-      write_options full;
-      full.pretty = true;
-      full.indent = 2;
-      full.sort_keys = true;
-      full.escape_non_ascii = true;
-      full.trailing_newline = true;
-      check_eq(reflect::json::stringify(doc, full),
-               std::string{"{\n  \"a\": {\n    \"c\": [\n      true,\n"
-                           "      null\n    ],\n    \"d\": \"\\u00e9\"\n"
-                           "  },\n  \"b\": 1\n}\n"});
-      write_options compact_ascii;
-      compact_ascii.sort_keys = true;
-      compact_ascii.escape_non_ascii = true;
-      check_eq(reflect::json::stringify(doc.root(), compact_ascii),
-               std::string{"{\"a\":{\"c\":[true,null],\"d\":\"\\u00e9\"},"
-                           "\"b\":1}"});
-      write_options zero_indent;
-      zero_indent.pretty = true;
-      zero_indent.indent = 0;
-      const document plain = dom_ok("[1,2]");
-      check_eq(reflect::json::stringify(plain, zero_indent),
-               std::string{"[\n1,\n2\n]"});
-      write_options trailing_only;
-      trailing_only.trailing_newline = true;
-      check_eq(reflect::json::stringify(dom_ok("{}"), trailing_only),
-               std::string{"{}\n"});
-      check_eq(reflect::json::stringify(dom_ok("[]")),
-               std::string{"[]"});
-      reflect::engine::builder invalid_builder;
-      const std::string invalid = bytes({0xFF, 'a', 0x80, 0xC3, 0xF5});
-      const std::uint32_t invalid_node = invalid_builder.make_string(invalid);
-      const document invalid_doc = invalid_builder.finish(invalid_node);
-      write_options escape_ascii;
-      escape_ascii.escape_non_ascii = true;
-      check_eq(reflect::json::stringify(invalid_doc, escape_ascii),
-               std::string{"\"\\u00ffa\\u0080\\u00c3\\u00f5\""});
-      check_eq(reflect::json::stringify(invalid_doc),
-               "\"" + invalid + "\"");
-      reflect::engine::builder partial_builder;
-      const std::string partial = bytes({0xC3, 0xA9, 0xE2, 0x82});
-      const std::uint32_t partial_node = partial_builder.make_string(partial);
-      const document partial_doc = partial_builder.finish(partial_node);
-      check_eq(reflect::json::stringify(partial_doc, escape_ascii),
-               std::string{"\"\\u00e9\\u00e2\\u0082\""});
+// @test final.scanner.lenient_utf8_escaped_parity
+[[maybe_unused]] static const registrar test_final_scanner_lenient{
+    "final.scanner.lenient_utf8_escaped_parity", [] {
       parse_options lenient;
       lenient.validate_utf8 = false;
-      const std::string raw_invalid =
-          bytes({'{', '"', 'k', '"', ':', '"', 0xFF, '"', '}'});
-      const document raw_doc = dom_ok(raw_invalid, lenient);
-      check_eq(reflect::json::stringify(raw_doc, escape_ascii),
-               std::string{"{\"k\":\"\\u00ff\"}"});
-      check_eq(reflect::json::stringify(raw_doc),
-               raw_invalid);
-      auto reparsed = reflect::json::parser::parse(
-          reflect::json::stringify(raw_doc, escape_ascii));
-      check(reparsed.has_value(), "escaped invalid bytes reparse");
-      if (reparsed) {
-        check_eq(reparsed->root()["k"].as_string(),
-                 std::string_view{bytes({0xC3, 0xBF})});
+      parse_options fallback = lenient;
+      fallback.allow_trailing = true;
+      struct utf8_case {
+        std::string raw;
+        std::string decoded;
+        std::size_t error_offset;
+      };
+      std::vector<utf8_case> cases;
+      cases.push_back({bytes({'"', 'a', 0xFF, 'b', '"'}),
+                       bytes({'a', 0xFF, 'b'}), 2});
+      cases.push_back({bytes({'"', 0xC3, '"'}), bytes({0xC3}), 1});
+      cases.push_back({bytes({'"', 0xC0, 0xAF, '"'}),
+                       bytes({0xC0, 0xAF}), 1});
+      cases.push_back({bytes({'"', 0x80, '"'}), bytes({0x80}), 1});
+      cases.push_back({bytes({'"', 0xED, 0xA0, 0x80, '"'}),
+                       bytes({0xED, 0xA0, 0x80}), 1});
+      cases.push_back({bytes({'"', 'x', 0xFF, '\\', 'n', '\\', 'u', '0', '0',
+                              'e', '9', '"'}),
+                       bytes({'x', 0xFF, '\n', 0xC3, 0xA9}), 2});
+      cases.push_back({bytes({'"', 0xF4, 0x90, 0x80, 0x80, '\\', 't', '"'}),
+                       bytes({0xF4, 0x90, 0x80, 0x80, '\t'}), 1});
+      for (const utf8_case& item : cases) {
+        auto strict = reflect::json::scanner::build(item.raw);
+        check(!strict.has_value(), "strict rejects " + quote(item.raw));
+        if (!strict) {
+          check_eq(strict.error().code, error_code::invalid_utf8);
+          check_eq(strict.error().offset, item.error_offset);
+        }
+        const structural_index fast =
+            scan_ok(item.raw, lenient, "lenient fast utf8");
+        const structural_index slow =
+            scan_ok(item.raw, fallback, "lenient fallback utf8");
+        compare_tapes(item.raw, fast, slow, "lenient utf8");
+        check_eq(fast.size(), std::size_t{1});
+        check_eq(fast.at(0).kind,
+                 item.raw.find('\\') != std::string::npos
+                     ? token_kind::string_escaped
+                     : token_kind::string);
+        const document dom = dom_ok(item.raw, lenient);
+        check_eq(dom.root().as_string(), std::string_view{item.decoded});
+        auto ondemand = reflect::json::ondemand::parse(item.raw, lenient);
+        check(ondemand.has_value(), "ondemand lenient utf8");
+        if (ondemand) {
+          check_eq(ondemand->root().as_string(),
+                   std::string_view{item.decoded});
+        }
+        auto strict_dom = reflect::json::parse(item.raw);
+        check(!strict_dom.has_value(), "strict DOM rejects invalid utf8");
       }
-      reflect::engine::builder dup_builder;
-      const std::uint32_t one = dup_builder.make_int64(1);
-      const std::uint32_t two = dup_builder.make_int64(2);
-      const std::uint32_t three = dup_builder.make_int64(3);
-      const std::uint32_t nested_dup = dup_builder.make_object(
-          {{"b", one}, {"a", two}, {"b", three}});
-      const std::uint32_t outer_dup = dup_builder.make_object(
-          {{"z", nested_dup}, {"y", dup_builder.make_int64(9)}});
-      const document dup_doc = dup_builder.finish(outer_dup);
-      check_eq(reflect::json::stringify(dup_doc, compact_ascii),
-               std::string{"{\"y\":9,\"z\":{\"a\":2,\"b\":1,\"b\":3}}"});
-      std::string buffer(20000, 'X');
-      reflect::json::stringify_to(buffer, dup_doc, compact_ascii);
-      check_eq(buffer, reflect::json::stringify(dup_doc, compact_ascii));
-      reflect::json::stringify_to(buffer, dup_doc.root(), full);
-      check_eq(buffer, reflect::json::stringify(dup_doc.root(), full));
-      std::string small = "prefix";
-      reflect::json::stringify_to(small, plain.root(), zero_indent);
-      check_eq(small, std::string{"[\n1,\n2\n]"});
-      reflect::engine::builder special_builder;
-      const std::uint32_t inf = special_builder.make_double(
-          std::numeric_limits<double>::infinity());
-      const document inf_doc = special_builder.finish(inf);
-      check_eq(reflect::json::stringify(inf_doc), std::string{"null"});
-      reflect::engine::builder nan_builder;
-      const std::uint32_t nan = nan_builder.make_double(
-          std::numeric_limits<double>::quiet_NaN());
-      const document nan_doc = nan_builder.finish(nan);
-      check_eq(reflect::json::stringify(nan_doc), std::string{"null"});
-      reflect::engine::builder zero_builder;
-      const std::uint32_t neg_zero = zero_builder.make_double(-0.0);
-      const document zero_doc = zero_builder.finish(neg_zero);
-      check_eq(reflect::json::stringify(zero_doc), std::string{"-0"});
-      check_eq(stage_compat::stringify_value(std::vector<int>{1, 2, 3}),
-               std::string{"[1,2,3]"});
-      std::string typed_out;
-      stage_compat::stringify_to_value(typed_out, std::vector<int>{4, 5});
-      check_eq(typed_out, std::string{"[4,5]"});
-      check_eq(stage_compat::stringify_value(std::optional<int>{}),
-               std::string{"null"});
-      check_eq(stage_compat::stringify_value(std::optional<int>{7}),
-               std::string{"7"});
-      check_eq(stage_compat::stringify_value(std::string_view{"view"}),
-               std::string{"\"view\""});
+      const std::string key_input =
+          bytes({'{', '"', 0xFF, '"', ':', '"', '\\', 'u', '0', '0', 'e',
+                 '9', '"', '}'});
+      const document key_dom = dom_ok(key_input, lenient);
+      const std::string key_bytes = bytes({0xFF});
+      const document checked = dom_ok(
+          bytes({'{', '"', 0xFF, '"', ':', '7', '}'}), lenient);
+      check_eq(checked.root()[key_bytes].as_int64(), std::int64_t{7});
+      check_eq(key_dom.root()[key_bytes].as_string(),
+               std::string_view{bytes({0xC3, 0xA9})});
+      auto esc_key = reflect::json::scanner::build(key_input, lenient);
+      check(esc_key.has_value(), "lenient key with escaped value");
+      const std::string control = bytes({'"', 'a', 0x01, '"'});
+      auto control_strict = reflect::json::scanner::build(control);
+      expect_error(control_strict, 2, error_code::invalid_string,
+                   "invalid control character in string", "raw control");
+      auto control_lenient = reflect::json::scanner::build(control, lenient);
+      expect_error(control_lenient, 2, error_code::invalid_string,
+                   "invalid control character in string",
+                   "raw control lenient");
+      auto lone = reflect::json::scanner::build(R"("\ud800")", lenient);
+      expect_error(lone, 1, error_code::invalid_escape,
+                   "missing low surrogate in \\u escape", "lone surrogate");
+      auto bad_escape = reflect::json::scanner::build(R"("\q")", lenient);
+      expect_error(bad_escape, 1, error_code::invalid_escape,
+                   "invalid escape sequence", "escape still rejected");
     }};
-
-struct final_meta_t {
-  std::string label;
-  std::optional<int> rank;
-  std::vector<std::string> tags;
-};
-
-[[maybe_unused]] auto reflect_fields(const final_meta_t&) {
-  return std::tuple{
-      reflect::engine::field{"label", &final_meta_t::label},
-      reflect::engine::field{"rank", &final_meta_t::rank},
-      reflect::engine::field{"tags", &final_meta_t::tags},
-  };
-}
-
-struct final_record_t {
-  std::int64_t id = 0;
-  std::string name;
-  double score = 0.0;
-  bool active = false;
-  final_meta_t meta;
-};
-
-[[maybe_unused]] auto reflect_fields(const final_record_t&) {
-  return std::tuple{
-      reflect::engine::field{"id", &final_record_t::id},
-      reflect::engine::field{"name", &final_record_t::name},
-      reflect::engine::field{"score", &final_record_t::score},
-      reflect::engine::field{"active", &final_record_t::active},
-      reflect::engine::field{"meta", &final_record_t::meta},
-  };
-}
-
-struct final_float_t {
-  float value = 0.0F;
-};
-
-[[maybe_unused]] auto reflect_fields(const final_float_t&) {
-  return std::tuple{
-      reflect::engine::field{"value", &final_float_t::value},
-  };
-}
-
-struct final_plain_t {
-  int value = 0;
-};
-
-[[maybe_unused]] auto reflect_fields(const final_plain_t&) {
-  return std::tuple{
-      reflect::engine::field{"value", &final_plain_t::value},
-  };
-}
-
-struct final_sv_holder {
-  std::string_view name;
-  int id = 0;
-};
-
-[[maybe_unused]] auto reflect_fields(const final_sv_holder&) {
-  return std::tuple{
-      reflect::engine::field{"name", &final_sv_holder::name},
-      reflect::engine::field{"id", &final_sv_holder::id},
-  };
-}
-
-struct final_sv_nested {
-  std::optional<std::vector<final_sv_holder>> items;
-};
-
-[[maybe_unused]] auto reflect_fields(const final_sv_nested&) {
-  return std::tuple{
-      reflect::engine::field{"items", &final_sv_nested::items},
-  };
-}
-
-static_assert(!reflect::engine::contains_string_view_v<int>);
-static_assert(!reflect::engine::contains_string_view_v<std::string>);
-static_assert(!reflect::engine::contains_string_view_v<final_plain_t>);
-static_assert(reflect::engine::contains_string_view_v<std::string_view>);
-static_assert(reflect::engine::contains_string_view_v<
-              std::optional<std::string_view>>);
-static_assert(reflect::engine::contains_string_view_v<
-              std::vector<std::string_view>>);
-static_assert(reflect::engine::contains_string_view_v<final_sv_holder>);
-static_assert(reflect::engine::contains_string_view_v<final_sv_nested>);
-static_assert(reflect::engine::contains_string_view_v<final_sv_holder&>);
-
-[[maybe_unused]] void check_record_equal(const final_record_t& left,
-                        const final_record_t& right) {
-  check_eq(left.id, right.id);
-  check_eq(left.name, right.name);
-  check_eq(std::bit_cast<std::uint64_t>(left.score),
-           std::bit_cast<std::uint64_t>(right.score));
-  check_eq(left.active, right.active);
-  check_eq(left.meta.label, right.meta.label);
-  check_eq(left.meta.rank, right.meta.rank);
-  check_eq(left.meta.tags, right.meta.tags);
-}
-
-[[maybe_unused]] std::string error_key(const error& value) {
-  return std::to_string(value.offset) + "|" +
-         std::to_string(static_cast<unsigned int>(value.code)) + "|" +
-         value.message + "|" + std::to_string(value.line) + "|" +
-         std::to_string(value.column) + "|" + value.path;
-}
 
 // @test final.clean.canonical_number_extremes
 [[maybe_unused]] static const registrar test_final_canonical_numbers{
@@ -933,140 +775,6 @@ static_assert(reflect::engine::contains_string_view_v<final_sv_holder&>);
       auto huge_pos = canonical("1e999999999999999999999999");
       expect_error(huge_pos, 0, error_code::number_out_of_range,
                    "number out of range", "huge positive exponent");
-    }};
-
-// @test final.clean.fingerprint_and_shape_edges
-[[maybe_unused]] static const registrar test_final_fingerprint_shape{
-    "final.clean.fingerprint_and_shape_edges", [] {
-      const digest null_digest = ok(fingerprint("null"), "fingerprint null");
-      check_eq(null_digest.value, fnv1a64("null"));
-      check_eq(null_digest.hex(), hex64(fnv1a64("null")));
-      check_eq(null_digest.hex().size(), std::size_t{16});
-      check_eq(null_digest, digest{fnv1a64("null")});
-      check_ne(null_digest, digest{fnv1a64("false")});
-      check_eq(ok(fingerprint(" 0 \n"), "fingerprint spaced zero").value,
-               fnv1a64("0"));
-      const std::string raw_key_value =
-          "{\"a\":1,\"k\":\"" + bytes({0xC3, 0xA9}) + "\"}";
-      const std::string escaped_key_value =
-          R"({"a":1,"k":"\u00e9"})";
-      const std::vector<std::pair<std::string, std::string>> equivalents = {
-          {R"({"b":2,"a":1})", R"({"a":1,"b":2})"},
-          {R"({"a":1,"a":2})", R"({"a":2})"},
-          {raw_key_value, escaped_key_value},
-          {R"([1.0,1e0,1])", "[1,1,1]"},
-          {"1e-400", "0"},
-          {"-0", "0"},
-          {"  \t{\n\"x\" : 1}\r\n", R"({"x":1})"},
-          {R"("\u0041")", R"("A")"},
-      };
-      for (const auto& pair : equivalents) {
-        const digest left = ok(fingerprint(pair.first), "left digest");
-        const digest right = ok(fingerprint(pair.second), "right digest");
-        check_eq(left.value, right.value);
-        check_eq(left.hex(), right.hex());
-        const std::string canon = ok(canonical(pair.first), "canonical");
-        check_eq(left.value, fnv1a64(canon));
-        check_eq(left.hex(), hex64(left.value));
-      }
-      const std::vector<std::pair<std::string, std::string>> distinct = {
-          {R"({"a":1})", R"({"a":2})"},
-          {"[true]", "[false]"},
-          {R"("a")", R"("b")"},
-          {R"({"ab":1})", R"({"a":1})"},
-          {"[]", "{}"},
-          {"0", "0.1"},
-      };
-      for (const auto& pair : distinct) {
-        auto left = fingerprint(pair.first);
-        auto right = fingerprint(pair.second);
-        check(left.has_value() == right.has_value(),
-              "distinct fingerprint parse parity");
-        if (left && right) {
-          check_ne(left->value, right->value);
-          check_ne(left->hex(), right->hex());
-        }
-      }
-      expect_error(fingerprint(""), 0, error_code::unexpected_eof,
-                   "unexpected end of input", "fingerprint empty");
-      expect_error(fingerprint("1e400"), 0,
-                   error_code::number_out_of_range, "number out of range",
-                   "fingerprint overflow");
-      expect_error(fingerprint("[1,]"), 3, error_code::syntax,
-                   "trailing comma in array", "fingerprint trailing comma");
-      expect_error(fingerprint("\"a\xff\""), 2, error_code::invalid_utf8,
-                   "invalid UTF-8 sequence", "fingerprint bad utf8");
-
-      check_eq(ok(shape("null"), "shape null"),
-               std::string{R"({"type":"null"})"});
-      check_eq(ok(shape("true"), "shape bool"),
-               std::string{R"({"type":"boolean"})"});
-      check_eq(ok(shape("1"), "shape int"),
-               std::string{R"({"type":"integer"})"});
-      check_eq(ok(shape("1.5"), "shape number"),
-               std::string{R"({"type":"number"})"});
-      check_eq(ok(shape(R"("s")"), "shape string"),
-               std::string{R"({"type":"string"})"});
-      check_eq(ok(shape("[]"), "shape empty array"),
-               std::string{R"({"type":"array"})"});
-      check_eq(ok(shape("[1,2]"), "shape int array"),
-               std::string{R"({"type":"array","items":{"type":"integer"}})"});
-      check_eq(ok(shape("[1,2.5]"), "shape number array"),
-               std::string{R"({"type":"array","items":{"type":"number"}})"});
-      check_eq(ok(shape(R"([1,"x"])"), "shape mixed array"),
-               std::string{R"({"type":"array","items":{"type":"mixed"}})"});
-      check_eq(ok(shape("[[1],[2.5]]"), "shape nested numbers"),
-               std::string{R"({"type":"array","items":{"type":"array",)"
-                           R"("items":{"type":"number"}}})"});
-      check_eq(ok(shape("[[],[1]]"), "shape empty then int"),
-               std::string{R"({"type":"array","items":{"type":"array",)"
-                           R"("items":{"type":"integer"}}})"});
-      check_eq(ok(shape(R"({"b":1,"a":"x"})"), "shape object sorted"),
-               std::string{R"({"type":"object","fields":{"a":{"type":"string"},)"
-                           R"("b":{"type":"integer"}},"required":["a","b"]})"});
-      check_eq(ok(shape(R"([{"a":1,"b":2},{"a":3,"c":4}])"),
-                  "shape required intersection"),
-               std::string{R"({"type":"array","items":{"type":"object",)"
-                           R"("fields":{"a":{"type":"integer"},)"
-                           R"("b":{"type":"integer"},"c":{"type":"integer"}},)"
-                           R"("required":["a"]}})"});
-      check_eq(ok(shape(R"([{"a":1},{"a":2.5}])"), "shape int number merge"),
-               std::string{R"({"type":"array","items":{"type":"object",)"
-                           R"("fields":{"a":{"type":"number"}},)"
-                           R"("required":["a"]}})"});
-      check_eq(ok(shape(R"([{"a":1},{"a":true}])"), "shape mixed field"),
-               std::string{R"({"type":"array","items":{"type":"object",)"
-                           R"("fields":{"a":{"type":"mixed"}},)"
-                           R"("required":["a"]}})"});
-      check_eq(ok(shape(R"({"x":[{"y":[1,true]}]})"), "shape deep"),
-               std::string{R"({"type":"object","fields":{"x":{"type":"array",)"
-                           R"("items":{"type":"object","fields":{"y":)"
-                           R"({"type":"array","items":{"type":"mixed"}}},)"
-                           R"("required":["y"]}}},"required":["x"]})"});
-      const std::string escaped_shape_input =
-          "{\"a\\nb\":1,\"\\u00e9\":2}";
-      const std::string escaped_key_output =
-          "{\"type\":\"object\",\"fields\":{\"a\\nb\":{\"type\":\"integer\"},"
-          "\"" + bytes({0xC3, 0xA9}) +
-          "\":{\"type\":\"integer\"}},\"required\":[\"a\\nb\",\"" +
-          bytes({0xC3, 0xA9}) + "\"]}";
-      check_eq(ok(shape(escaped_shape_input), "shape escaped keys"),
-               escaped_key_output);
-      const std::string spaced_shape =
-          "{\n  \"b\" : [ 1, 2 ],\n  \"a\" : null\n}";
-      check_eq(ok(shape(spaced_shape), "shape whitespace invariant"),
-               ok(shape(R"({"a":null,"b":[1,2]})"), "shape compact"));
-      expect_error(shape(""), 0, error_code::unexpected_eof,
-                   "unexpected end of input", "shape empty");
-      expect_error(shape("["), 1, error_code::unexpected_eof,
-                   "unterminated array", "shape open array");
-      expect_error(shape("{\"a\":1,}"), 7, error_code::syntax,
-                   "expected string key", "shape trailing comma");
-      expect_error(shape("1 2"), 2, error_code::trailing_data,
-                   "unexpected trailing data", "shape trailing");
-      expect_error(shape("[1e400]"), 1,
-                   error_code::number_out_of_range, "number out of range",
-                   "shape overflow");
     }};
 
 // @test final.clean.canonical_strings_and_unsigned_order
@@ -1573,6 +1281,140 @@ static_assert(reflect::engine::contains_string_view_v<final_sv_holder&>);
                    "merge right overflow");
     }};
 
+// @test final.clean.fingerprint_and_shape_edges
+[[maybe_unused]] static const registrar test_final_fingerprint_shape{
+    "final.clean.fingerprint_and_shape_edges", [] {
+      const digest null_digest = ok(fingerprint("null"), "fingerprint null");
+      check_eq(null_digest.value, fnv1a64("null"));
+      check_eq(null_digest.hex(), hex64(fnv1a64("null")));
+      check_eq(null_digest.hex().size(), std::size_t{16});
+      check_eq(null_digest, digest{fnv1a64("null")});
+      check_ne(null_digest, digest{fnv1a64("false")});
+      check_eq(ok(fingerprint(" 0 \n"), "fingerprint spaced zero").value,
+               fnv1a64("0"));
+      const std::string raw_key_value =
+          "{\"a\":1,\"k\":\"" + bytes({0xC3, 0xA9}) + "\"}";
+      const std::string escaped_key_value =
+          R"({"a":1,"k":"\u00e9"})";
+      const std::vector<std::pair<std::string, std::string>> equivalents = {
+          {R"({"b":2,"a":1})", R"({"a":1,"b":2})"},
+          {R"({"a":1,"a":2})", R"({"a":2})"},
+          {raw_key_value, escaped_key_value},
+          {R"([1.0,1e0,1])", "[1,1,1]"},
+          {"1e-400", "0"},
+          {"-0", "0"},
+          {"  \t{\n\"x\" : 1}\r\n", R"({"x":1})"},
+          {R"("\u0041")", R"("A")"},
+      };
+      for (const auto& pair : equivalents) {
+        const digest left = ok(fingerprint(pair.first), "left digest");
+        const digest right = ok(fingerprint(pair.second), "right digest");
+        check_eq(left.value, right.value);
+        check_eq(left.hex(), right.hex());
+        const std::string canon = ok(canonical(pair.first), "canonical");
+        check_eq(left.value, fnv1a64(canon));
+        check_eq(left.hex(), hex64(left.value));
+      }
+      const std::vector<std::pair<std::string, std::string>> distinct = {
+          {R"({"a":1})", R"({"a":2})"},
+          {"[true]", "[false]"},
+          {R"("a")", R"("b")"},
+          {R"({"ab":1})", R"({"a":1})"},
+          {"[]", "{}"},
+          {"0", "0.1"},
+      };
+      for (const auto& pair : distinct) {
+        auto left = fingerprint(pair.first);
+        auto right = fingerprint(pair.second);
+        check(left.has_value() == right.has_value(),
+              "distinct fingerprint parse parity");
+        if (left && right) {
+          check_ne(left->value, right->value);
+          check_ne(left->hex(), right->hex());
+        }
+      }
+      expect_error(fingerprint(""), 0, error_code::unexpected_eof,
+                   "unexpected end of input", "fingerprint empty");
+      expect_error(fingerprint("1e400"), 0,
+                   error_code::number_out_of_range, "number out of range",
+                   "fingerprint overflow");
+      expect_error(fingerprint("[1,]"), 3, error_code::syntax,
+                   "trailing comma in array", "fingerprint trailing comma");
+      expect_error(fingerprint("\"a\xff\""), 2, error_code::invalid_utf8,
+                   "invalid UTF-8 sequence", "fingerprint bad utf8");
+
+      check_eq(ok(shape("null"), "shape null"),
+               std::string{R"({"type":"null"})"});
+      check_eq(ok(shape("true"), "shape bool"),
+               std::string{R"({"type":"boolean"})"});
+      check_eq(ok(shape("1"), "shape int"),
+               std::string{R"({"type":"integer"})"});
+      check_eq(ok(shape("1.5"), "shape number"),
+               std::string{R"({"type":"number"})"});
+      check_eq(ok(shape(R"("s")"), "shape string"),
+               std::string{R"({"type":"string"})"});
+      check_eq(ok(shape("[]"), "shape empty array"),
+               std::string{R"({"type":"array"})"});
+      check_eq(ok(shape("[1,2]"), "shape int array"),
+               std::string{R"({"type":"array","items":{"type":"integer"}})"});
+      check_eq(ok(shape("[1,2.5]"), "shape number array"),
+               std::string{R"({"type":"array","items":{"type":"number"}})"});
+      check_eq(ok(shape(R"([1,"x"])"), "shape mixed array"),
+               std::string{R"({"type":"array","items":{"type":"mixed"}})"});
+      check_eq(ok(shape("[[1],[2.5]]"), "shape nested numbers"),
+               std::string{R"({"type":"array","items":{"type":"array",)"
+                           R"("items":{"type":"number"}}})"});
+      check_eq(ok(shape("[[],[1]]"), "shape empty then int"),
+               std::string{R"({"type":"array","items":{"type":"array",)"
+                           R"("items":{"type":"integer"}}})"});
+      check_eq(ok(shape(R"({"b":1,"a":"x"})"), "shape object sorted"),
+               std::string{R"({"type":"object","fields":{"a":{"type":"string"},)"
+                           R"("b":{"type":"integer"}},"required":["a","b"]})"});
+      check_eq(ok(shape(R"([{"a":1,"b":2},{"a":3,"c":4}])"),
+                  "shape required intersection"),
+               std::string{R"({"type":"array","items":{"type":"object",)"
+                           R"("fields":{"a":{"type":"integer"},)"
+                           R"("b":{"type":"integer"},"c":{"type":"integer"}},)"
+                           R"("required":["a"]}})"});
+      check_eq(ok(shape(R"([{"a":1},{"a":2.5}])"), "shape int number merge"),
+               std::string{R"({"type":"array","items":{"type":"object",)"
+                           R"("fields":{"a":{"type":"number"}},)"
+                           R"("required":["a"]}})"});
+      check_eq(ok(shape(R"([{"a":1},{"a":true}])"), "shape mixed field"),
+               std::string{R"({"type":"array","items":{"type":"object",)"
+                           R"("fields":{"a":{"type":"mixed"}},)"
+                           R"("required":["a"]}})"});
+      check_eq(ok(shape(R"({"x":[{"y":[1,true]}]})"), "shape deep"),
+               std::string{R"({"type":"object","fields":{"x":{"type":"array",)"
+                           R"("items":{"type":"object","fields":{"y":)"
+                           R"({"type":"array","items":{"type":"mixed"}}},)"
+                           R"("required":["y"]}}},"required":["x"]})"});
+      const std::string escaped_shape_input =
+          "{\"a\\nb\":1,\"\\u00e9\":2}";
+      const std::string escaped_key_output =
+          "{\"type\":\"object\",\"fields\":{\"a\\nb\":{\"type\":\"integer\"},"
+          "\"" + bytes({0xC3, 0xA9}) +
+          "\":{\"type\":\"integer\"}},\"required\":[\"a\\nb\",\"" +
+          bytes({0xC3, 0xA9}) + "\"]}";
+      check_eq(ok(shape(escaped_shape_input), "shape escaped keys"),
+               escaped_key_output);
+      const std::string spaced_shape =
+          "{\n  \"b\" : [ 1, 2 ],\n  \"a\" : null\n}";
+      check_eq(ok(shape(spaced_shape), "shape whitespace invariant"),
+               ok(shape(R"({"a":null,"b":[1,2]})"), "shape compact"));
+      expect_error(shape(""), 0, error_code::unexpected_eof,
+                   "unexpected end of input", "shape empty");
+      expect_error(shape("["), 1, error_code::unexpected_eof,
+                   "unterminated array", "shape open array");
+      expect_error(shape("{\"a\":1,}"), 7, error_code::syntax,
+                   "expected string key", "shape trailing comma");
+      expect_error(shape("1 2"), 2, error_code::trailing_data,
+                   "unexpected trailing data", "shape trailing");
+      expect_error(shape("[1e400]"), 1,
+                   error_code::number_out_of_range, "number out of range",
+                   "shape overflow");
+    }};
+
 // @test final.clean.error_code_location_consistency
 [[maybe_unused]] static const registrar test_final_error_consistency{
     "final.clean.error_code_location_consistency", [] {
@@ -1662,88 +1504,6 @@ static_assert(reflect::engine::contains_string_view_v<final_sv_holder&>);
                          "unexpected trailing data", 1, 3);
       check_parser_group("[1e400]", 1, error_code::number_out_of_range,
                          "number out of range", 1, 2);
-    }};
-
-// @test final.scanner.lenient_utf8_escaped_parity
-[[maybe_unused]] static const registrar test_final_scanner_lenient{
-    "final.scanner.lenient_utf8_escaped_parity", [] {
-      parse_options lenient;
-      lenient.validate_utf8 = false;
-      parse_options fallback = lenient;
-      fallback.allow_trailing = true;
-      struct utf8_case {
-        std::string raw;
-        std::string decoded;
-        std::size_t error_offset;
-      };
-      std::vector<utf8_case> cases;
-      cases.push_back({bytes({'"', 'a', 0xFF, 'b', '"'}),
-                       bytes({'a', 0xFF, 'b'}), 2});
-      cases.push_back({bytes({'"', 0xC3, '"'}), bytes({0xC3}), 1});
-      cases.push_back({bytes({'"', 0xC0, 0xAF, '"'}),
-                       bytes({0xC0, 0xAF}), 1});
-      cases.push_back({bytes({'"', 0x80, '"'}), bytes({0x80}), 1});
-      cases.push_back({bytes({'"', 0xED, 0xA0, 0x80, '"'}),
-                       bytes({0xED, 0xA0, 0x80}), 1});
-      cases.push_back({bytes({'"', 'x', 0xFF, '\\', 'n', '\\', 'u', '0', '0',
-                              'e', '9', '"'}),
-                       bytes({'x', 0xFF, '\n', 0xC3, 0xA9}), 2});
-      cases.push_back({bytes({'"', 0xF4, 0x90, 0x80, 0x80, '\\', 't', '"'}),
-                       bytes({0xF4, 0x90, 0x80, 0x80, '\t'}), 1});
-      for (const utf8_case& item : cases) {
-        auto strict = reflect::json::scanner::build(item.raw);
-        check(!strict.has_value(), "strict rejects " + quote(item.raw));
-        if (!strict) {
-          check_eq(strict.error().code, error_code::invalid_utf8);
-          check_eq(strict.error().offset, item.error_offset);
-        }
-        const structural_index fast =
-            scan_ok(item.raw, lenient, "lenient fast utf8");
-        const structural_index slow =
-            scan_ok(item.raw, fallback, "lenient fallback utf8");
-        compare_tapes(item.raw, fast, slow, "lenient utf8");
-        check_eq(fast.size(), std::size_t{1});
-        check_eq(fast.at(0).kind,
-                 item.raw.find('\\') != std::string::npos
-                     ? token_kind::string_escaped
-                     : token_kind::string);
-        const document dom = dom_ok(item.raw, lenient);
-        check_eq(dom.root().as_string(), std::string_view{item.decoded});
-        auto ondemand = reflect::json::ondemand::parse(item.raw, lenient);
-        check(ondemand.has_value(), "ondemand lenient utf8");
-        if (ondemand) {
-          check_eq(ondemand->root().as_string(),
-                   std::string_view{item.decoded});
-        }
-        auto strict_dom = reflect::json::parse(item.raw);
-        check(!strict_dom.has_value(), "strict DOM rejects invalid utf8");
-      }
-      const std::string key_input =
-          bytes({'{', '"', 0xFF, '"', ':', '"', '\\', 'u', '0', '0', 'e',
-                 '9', '"', '}'});
-      const document key_dom = dom_ok(key_input, lenient);
-      const std::string key_bytes = bytes({0xFF});
-      const document checked = dom_ok(
-          bytes({'{', '"', 0xFF, '"', ':', '7', '}'}), lenient);
-      check_eq(checked.root()[key_bytes].as_int64(), std::int64_t{7});
-      check_eq(key_dom.root()[key_bytes].as_string(),
-               std::string_view{bytes({0xC3, 0xA9})});
-      auto esc_key = reflect::json::scanner::build(key_input, lenient);
-      check(esc_key.has_value(), "lenient key with escaped value");
-      const std::string control = bytes({'"', 'a', 0x01, '"'});
-      auto control_strict = reflect::json::scanner::build(control);
-      expect_error(control_strict, 2, error_code::invalid_string,
-                   "invalid control character in string", "raw control");
-      auto control_lenient = reflect::json::scanner::build(control, lenient);
-      expect_error(control_lenient, 2, error_code::invalid_string,
-                   "invalid control character in string",
-                   "raw control lenient");
-      auto lone = reflect::json::scanner::build(R"("\ud800")", lenient);
-      expect_error(lone, 1, error_code::invalid_escape,
-                   "missing low surrogate in \\u escape", "lone surrogate");
-      auto bad_escape = reflect::json::scanner::build(R"("\q")", lenient);
-      expect_error(bad_escape, 1, error_code::invalid_escape,
-                   "invalid escape sequence", "escape still rejected");
     }};
 
 // @test final.api.dom_pointer_find_and_errors
@@ -2121,6 +1881,227 @@ static_assert(reflect::engine::contains_string_view_v<final_sv_holder&>);
                std::string{"line 1, column 3 (byte 99): clamped\n  xy\n"
                            "    ^"});
     }};
+
+// @test final.api.serializer_options_and_invalid_bytes
+[[maybe_unused]] static const registrar test_final_api_serializer{
+    "final.api.serializer_options_and_invalid_bytes", [] {
+      const std::string input =
+          R"({"b":1,"a":{"d":"\u00e9","c":[true,null]}})";
+      const document doc = dom_ok(input);
+      const std::string utf8 = bytes({0xC3, 0xA9});
+      check_eq(reflect::json::stringify(doc),
+               "{\"b\":1,\"a\":{\"d\":\"" + utf8 +
+                   "\",\"c\":[true,null]}}");
+      write_options full;
+      full.pretty = true;
+      full.indent = 2;
+      full.sort_keys = true;
+      full.escape_non_ascii = true;
+      full.trailing_newline = true;
+      check_eq(reflect::json::stringify(doc, full),
+               std::string{"{\n  \"a\": {\n    \"c\": [\n      true,\n"
+                           "      null\n    ],\n    \"d\": \"\\u00e9\"\n"
+                           "  },\n  \"b\": 1\n}\n"});
+      write_options compact_ascii;
+      compact_ascii.sort_keys = true;
+      compact_ascii.escape_non_ascii = true;
+      check_eq(reflect::json::stringify(doc.root(), compact_ascii),
+               std::string{"{\"a\":{\"c\":[true,null],\"d\":\"\\u00e9\"},"
+                           "\"b\":1}"});
+      write_options zero_indent;
+      zero_indent.pretty = true;
+      zero_indent.indent = 0;
+      const document plain = dom_ok("[1,2]");
+      check_eq(reflect::json::stringify(plain, zero_indent),
+               std::string{"[\n1,\n2\n]"});
+      write_options trailing_only;
+      trailing_only.trailing_newline = true;
+      check_eq(reflect::json::stringify(dom_ok("{}"), trailing_only),
+               std::string{"{}\n"});
+      check_eq(reflect::json::stringify(dom_ok("[]")),
+               std::string{"[]"});
+      reflect::engine::builder invalid_builder;
+      const std::string invalid = bytes({0xFF, 'a', 0x80, 0xC3, 0xF5});
+      const std::uint32_t invalid_node = invalid_builder.make_string(invalid);
+      const document invalid_doc = invalid_builder.finish(invalid_node);
+      write_options escape_ascii;
+      escape_ascii.escape_non_ascii = true;
+      check_eq(reflect::json::stringify(invalid_doc, escape_ascii),
+               std::string{"\"\\u00ffa\\u0080\\u00c3\\u00f5\""});
+      check_eq(reflect::json::stringify(invalid_doc),
+               "\"" + invalid + "\"");
+      reflect::engine::builder partial_builder;
+      const std::string partial = bytes({0xC3, 0xA9, 0xE2, 0x82});
+      const std::uint32_t partial_node = partial_builder.make_string(partial);
+      const document partial_doc = partial_builder.finish(partial_node);
+      check_eq(reflect::json::stringify(partial_doc, escape_ascii),
+               std::string{"\"\\u00e9\\u00e2\\u0082\""});
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const std::string raw_invalid =
+          bytes({'{', '"', 'k', '"', ':', '"', 0xFF, '"', '}'});
+      const document raw_doc = dom_ok(raw_invalid, lenient);
+      check_eq(reflect::json::stringify(raw_doc, escape_ascii),
+               std::string{"{\"k\":\"\\u00ff\"}"});
+      check_eq(reflect::json::stringify(raw_doc),
+               raw_invalid);
+      auto reparsed = reflect::json::parse(
+          reflect::json::stringify(raw_doc, escape_ascii));
+      check(reparsed.has_value(), "escaped invalid bytes reparse");
+      if (reparsed) {
+        check_eq(reparsed->root()["k"].as_string(),
+                 std::string_view{bytes({0xC3, 0xBF})});
+      }
+      reflect::engine::builder dup_builder;
+      const std::uint32_t one = dup_builder.make_int64(1);
+      const std::uint32_t two = dup_builder.make_int64(2);
+      const std::uint32_t three = dup_builder.make_int64(3);
+      const std::uint32_t nested_dup = dup_builder.make_object(
+          {{"b", one}, {"a", two}, {"b", three}});
+      const std::uint32_t outer_dup = dup_builder.make_object(
+          {{"z", nested_dup}, {"y", dup_builder.make_int64(9)}});
+      const document dup_doc = dup_builder.finish(outer_dup);
+      check_eq(reflect::json::stringify(dup_doc, compact_ascii),
+               std::string{"{\"y\":9,\"z\":{\"a\":2,\"b\":1,\"b\":3}}"});
+      std::string buffer(20000, 'X');
+      reflect::json::stringify_to(buffer, dup_doc, compact_ascii);
+      check_eq(buffer, reflect::json::stringify(dup_doc, compact_ascii));
+      reflect::json::stringify_to(buffer, dup_doc.root(), full);
+      check_eq(buffer, reflect::json::stringify(dup_doc.root(), full));
+      std::string small = "prefix";
+      reflect::json::stringify_to(small, plain.root(), zero_indent);
+      check_eq(small, std::string{"[\n1,\n2\n]"});
+      reflect::engine::builder special_builder;
+      const std::uint32_t inf = special_builder.make_double(
+          std::numeric_limits<double>::infinity());
+      const document inf_doc = special_builder.finish(inf);
+      check_eq(reflect::json::stringify(inf_doc), std::string{"null"});
+      reflect::engine::builder nan_builder;
+      const std::uint32_t nan = nan_builder.make_double(
+          std::numeric_limits<double>::quiet_NaN());
+      const document nan_doc = nan_builder.finish(nan);
+      check_eq(reflect::json::stringify(nan_doc), std::string{"null"});
+      reflect::engine::builder zero_builder;
+      const std::uint32_t neg_zero = zero_builder.make_double(-0.0);
+      const document zero_doc = zero_builder.finish(neg_zero);
+      check_eq(reflect::json::stringify(zero_doc), std::string{"-0"});
+      check_eq(reflect::json::stringify(std::vector<int>{1, 2, 3}),
+               std::string{"[1,2,3]"});
+      std::string typed_out;
+      reflect::json::stringify_to(typed_out, std::vector<int>{4, 5});
+      check_eq(typed_out, std::string{"[4,5]"});
+      check_eq(reflect::json::stringify(std::optional<int>{}),
+               std::string{"null"});
+      check_eq(reflect::json::stringify(std::optional<int>{7}),
+               std::string{"7"});
+      check_eq(reflect::json::stringify(std::string_view{"view"}),
+               std::string{"\"view\""});
+    }};
+
+struct final_meta_t {
+  std::string label;
+  std::optional<int> rank;
+  std::vector<std::string> tags;
+};
+
+auto reflect_fields(const final_meta_t&) {
+  return std::tuple{
+      reflect::engine::field{"label", &final_meta_t::label},
+      reflect::engine::field{"rank", &final_meta_t::rank},
+      reflect::engine::field{"tags", &final_meta_t::tags},
+  };
+}
+
+struct final_record_t {
+  std::int64_t id = 0;
+  std::string name;
+  double score = 0.0;
+  bool active = false;
+  final_meta_t meta;
+};
+
+auto reflect_fields(const final_record_t&) {
+  return std::tuple{
+      reflect::engine::field{"id", &final_record_t::id},
+      reflect::engine::field{"name", &final_record_t::name},
+      reflect::engine::field{"score", &final_record_t::score},
+      reflect::engine::field{"active", &final_record_t::active},
+      reflect::engine::field{"meta", &final_record_t::meta},
+  };
+}
+
+struct final_float_t {
+  float value = 0.0F;
+};
+
+auto reflect_fields(const final_float_t&) {
+  return std::tuple{
+      reflect::engine::field{"value", &final_float_t::value},
+  };
+}
+
+struct final_plain_t {
+  int value = 0;
+};
+
+auto reflect_fields(const final_plain_t&) {
+  return std::tuple{
+      reflect::engine::field{"value", &final_plain_t::value},
+  };
+}
+
+struct final_sv_holder {
+  std::string_view name;
+  int id = 0;
+};
+
+auto reflect_fields(const final_sv_holder&) {
+  return std::tuple{
+      reflect::engine::field{"name", &final_sv_holder::name},
+      reflect::engine::field{"id", &final_sv_holder::id},
+  };
+}
+
+struct final_sv_nested {
+  std::optional<std::vector<final_sv_holder>> items;
+};
+
+auto reflect_fields(const final_sv_nested&) {
+  return std::tuple{
+      reflect::engine::field{"items", &final_sv_nested::items},
+  };
+}
+
+static_assert(!reflect::engine::contains_string_view_v<int>);
+static_assert(!reflect::engine::contains_string_view_v<std::string>);
+static_assert(!reflect::engine::contains_string_view_v<final_plain_t>);
+static_assert(reflect::engine::contains_string_view_v<std::string_view>);
+static_assert(reflect::engine::contains_string_view_v<
+              std::optional<std::string_view>>);
+static_assert(reflect::engine::contains_string_view_v<
+              std::vector<std::string_view>>);
+static_assert(reflect::engine::contains_string_view_v<final_sv_holder>);
+static_assert(reflect::engine::contains_string_view_v<final_sv_nested>);
+static_assert(reflect::engine::contains_string_view_v<final_sv_holder&>);
+
+void check_record_equal(const final_record_t& left,
+                        const final_record_t& right) {
+  check_eq(left.id, right.id);
+  check_eq(left.name, right.name);
+  check_eq(std::bit_cast<std::uint64_t>(left.score),
+           std::bit_cast<std::uint64_t>(right.score));
+  check_eq(left.active, right.active);
+  check_eq(left.meta.label, right.meta.label);
+  check_eq(left.meta.rank, right.meta.rank);
+  check_eq(left.meta.tags, right.meta.tags);
+}
+
+std::string error_key(const error& value) {
+  return std::to_string(value.offset) + "|" +
+         std::to_string(static_cast<unsigned int>(value.code)) + "|" +
+         value.message + "|" + std::to_string(value.line) + "|" +
+         std::to_string(value.column) + "|" + value.path;
+}
 
 // @test final.api.typed_direct_fallback_and_float
 [[maybe_unused]] static const registrar test_final_api_typed{
@@ -3404,5 +3385,10 @@ std::string shortest_double(double value) {
         }
       }
     }};
+
+// __APPEND7__
+
+
+
 
 }  // namespace
