@@ -1,9 +1,11 @@
 # Usage guide
 
 This guide covers building Reflect and using every public mode: DOM, on-demand,
-typed reflection, SIMD controls, format adapters, benchmarks, and CI. All
-Reflect-specific APIs are experimental; see `docs/api-reference.md` for the
-full function list and the original/standard classification.
+typed reflection, modern diagnostics and options, checked access, serializer
+options, the deterministic `reflect.json.clean` toolkit, SIMD controls, format
+adapters, benchmarks, and CI. All Reflect-specific APIs are experimental; see
+`docs/api-reference.md` for the full function list, exact clean contracts, and
+the original/standard classification.
 
 ## Requirements and build
 
@@ -44,19 +46,86 @@ Fallible operations return `reflect::engine::result<T>`, an alias for
 
 - `offset`: byte offset in the original input
 - `message`: human-readable diagnostic
+- `code`: `reflect::engine::error_code` (default `syntax`), with
+  `error_code_name(code)` returning its name
+- `line`, `column`: 1-based location filled on the error path by
+  `reflect::engine::locate_error` (0 when not located; columns count bytes)
+- `path`: pointer-like field/index path such as `/address/zip` or `/scores/1`,
+  with `~0` escaping `~` and `~1` escaping `/`
 
 ```cpp
+#include <print>
+import reflect;
+
 auto parsed = reflect::json::parse(input);
 if (!parsed) {
-  std::println(stderr, "error at byte {}: {}", parsed.error().offset,
-               parsed.error().message);
+  std::println(stderr, "{}",
+               reflect::engine::format_error(input, parsed.error()));
   return 1;
 }
 ```
 
-Malformed input never throws. Checked accessors (`get<T>()`, `get_int64()`,
-...) return `result`; unchecked convenience accessors (`as_int64()`,
-`as_string()`, ...) return zero/empty on mismatch.
+`format_error` renders `line L, column C (byte B): message`, appends
+` at <path>` when a path is known, and adds the source line with a caret. If
+line/column were not located (for example a DOM conversion error with
+`offset == 0`), it falls back to `byte B: message` and still shows the path.
+
+The error codes are `syntax`, `unexpected_eof`, `invalid_literal`,
+`invalid_string`, `invalid_escape`, `invalid_utf8`, `invalid_number`,
+`number_out_of_range`, `max_depth`, `trailing_data`, `type_mismatch`,
+`missing_key`, `missing_field`, `unknown_field`, `duplicate_key`,
+`out_of_range`, `invalid_pointer`, `conflict`, and `custom`. Parser, scanner,
+lexer, on-demand, clean, and reflection paths populate codes; parser, scanner,
+on-demand, and clean errors locate line and column against the input, while
+DOM reflection and DOM checked getters populate paths with offset 0 and
+line/column 0 because DOM nodes do not retain source offsets.
+
+The legacy `error{offset, message}` constructor still works; it leaves `code`
+as `syntax` and `path` empty. Malformed input never throws. Checked accessors
+(`get<T>()`, `get<int64_t>()`, `get_path<T>()`, ...) return `result`; unchecked
+convenience accessors (`as_int64()`, `as_string()`, ...) return zero/empty on
+mismatch.
+
+## Parse options and duplicate policies
+
+`reflect::json::parse_options` is an alias for
+`reflect::engine::format::parse_options`:
+
+```cpp
+struct parse_options {
+  std::size_t max_depth = 512;
+  bool allow_trailing = false;
+  bool validate_utf8 = true;
+  reflect::engine::format::duplicate_keys duplicates =
+      reflect::engine::format::duplicate_keys::last_wins;
+};
+```
+
+`duplicate_keys` has three policies:
+
+- `last_wins` (default): the last value wins and keeps the first key position.
+- `first_wins`: the first value and position win.
+- `reject`: parsing fails with `duplicate_key` at the duplicate key offset.
+
+```cpp
+reflect::json::parse_options options;
+options.duplicates = reflect::engine::format::duplicate_keys::reject;
+options.max_depth = 64;
+options.allow_trailing = false;
+options.validate_utf8 = true;
+
+auto strict = reflect::json::parse(input, options);
+```
+
+The same options are accepted by `reflect::json::parse`, `parse<T>`,
+`reflect::json::ondemand::parse`, `ondemand::parse<T>`,
+`ondemand::document::parse`, both `parse_owning` overloads, and
+`reflect::json::scanner::build`. DOM and on-demand lookups resolve duplicates
+according to the selected policy; object iteration on-demand still sees the
+original members in source order. Setting `validate_utf8 = false` disables
+validation of raw bytes inside strings only; `\u` escapes and surrogate pairs
+are still validated strictly. `allow_trailing = true` accepts extra bytes after
+the first complete JSON value.
 
 ## DOM mode (`reflect::json`)
 
@@ -96,17 +165,61 @@ int main() {
 ### DOM value API
 
 `document::root()` returns a `value`. Missing keys and out-of-range indices
-return a null view, so chained lookups are safe.
+return a null view, so chained lookups are safe. The `reflect::json` aliases
+`document`, `value`, and `parse_options` refer to the engine/format types.
+
+`document` provides convenience accessors that delegate to the root:
+`size()`, `empty()`, `type()`, `contains(key)`, `operator[](key)`, and
+positional `operator[](index)`. Integral indexes are supported on both
+`document` and `value` (excluding `bool` and `char`), so `doc[0]` and
+`root[0]` select the positional overload unambiguously.
 
 - Type queries: `type()`, `is_null()`, `is_bool()`, `is_int64()`,
   `is_double()`, `is_number()`, `is_string()`, `is_array()`, `is_object()`.
 - Unchecked reads: `as_bool()`, `as_int64()`, `as_double()`, `as_string()`.
 - Structure: `size()`, `empty()`, `contains(key)`, `operator[](key)`,
-  `operator[](index)`, `key_at(index)`, `find(key)`.
+  `operator[](index)` (array element or object member position), `key_at(index)`,
+  `find(key)`.
 - Object member order is preserved; `key_at(i)` and `value[i]` address the
-  same position.
+  same position. `size()` is the element/member count or string byte length;
+  scalars have size 0.
 - Strings and keys are views into document-owned arena storage; keep the
   `document` alive while using them.
+
+### Checked DOM access
+
+`reflect::json::get<T>` and the pointer helpers return `result` values with
+codes and paths instead of null views on failure:
+
+```cpp
+const auto doc = reflect::json::parse(input);
+if (!doc) {
+  return 1;
+}
+
+// Checked root and key access:
+auto age = reflect::json::get<int>(*doc, "age");
+auto name = reflect::json::get<std::string>(doc->root(), "name");
+
+// JSON Pointer lookup:
+auto score = reflect::json::get_path<int>(*doc, "/scores/1");
+auto node = reflect::json::find_path(*doc, "/address/city");
+
+if (!score) {
+  // score.error().code is type_mismatch, missing_key, out_of_range,
+  // invalid_pointer, or a conversion code; path is "/scores/1".
+  std::println(stderr, "{}",
+               reflect::engine::format_error(input, score.error()));
+}
+```
+
+`get<T>(doc, key)` returns `type_mismatch` if the root is not an object,
+`missing_key` when the key is absent, and prefixes conversion error paths with
+`"/" + escaped key`. `find_path` validates RFC 6901 syntax (`""` is root,
+segments must follow `/`, `~0`/`~1` decode, array indexes have no leading
+zeros) and returns the located `value`; `get_path<T>` additionally converts it
+with `engine::from_value<T>`. This works on both documents and standalone
+`value` views.
 
 ### Builder API
 
@@ -126,12 +239,14 @@ creating an intermediate `std::vector`, which is what the JSON parser uses.
 ### JSON policy
 
 - RFC 8259 strict syntax, UTF-8 validation, surrogate-pair validation.
-- Maximum nesting depth: 512.
-- Duplicate object keys: last value wins, first key position is preserved.
+- Maximum nesting depth: 512 by default (`parse_options::max_depth`).
+- Duplicate object keys follow `parse_options::duplicates`: `last_wins`
+  (default, first key position preserved), `first_wins`, or `reject`.
+- Trailing data is rejected by default (`trailing_data`); set
+  `allow_trailing = true` to accept bytes after the first value.
 - Integer tokens that fit `int64_t` become integers; larger or fractional
   tokens become finite doubles. Out-of-range/non-finite values are errors.
 - Non-finite doubles serialize as `null`.
-- Serializer output is compact and uses `std::to_chars`.
 
 ## Reflection and typed JSON
 
@@ -171,7 +286,25 @@ if (!parsed) {
 Supported field types: booleans, integrals (range checked), floating point,
 `std::string`, `std::string_view`, `std::vector<T>`, `std::optional<T>`, and
 nested reflectable structs. `std::optional` fields may be absent or `null`;
-missing non-optional fields are errors with the field name in the message.
+missing non-optional fields are errors with the field name in the message and
+`missing_field` code.
+
+`parse<T>` accepts the same `parse_options` as DOM parsing and reports error
+codes plus pointer-like paths:
+
+```cpp
+auto parsed = reflect::json::parse<person>(text, parse_options{});
+if (!parsed) {
+  // Example path: /address/zip, /scores/1
+  std::println(stderr, "{}",
+               reflect::engine::format_error(text, parsed.error()));
+}
+```
+
+The path is assembled from field names and vector indices with `~0`/`~1`
+escaping. DOM conversion errors use offset 0 because DOM nodes do not retain
+source offsets; on-demand typed parsing locates errors against its source
+input.
 
 ## On-demand mode (`reflect::json.ondemand`)
 
@@ -227,28 +360,185 @@ int main() {
 - `raw()` returns the exact input slice for a token; `raw_string()` returns
   the quoted raw string slice.
 
+### Options, lookups, and checks
+
+`parse`, `document::parse`, `parse<T>`, and both `parse_owning` overloads accept
+`parse_options`. The document stores the selected duplicate policy and exposes
+`duplicate_policy()`; object lookups (`operator[]`, `find`, `at`, checked
+getters) resolve duplicate keys according to that policy, while iteration visits
+members in source order.
+
+`document`, `value`, and `owning_document` support key lookup,
+`operator[](std::string_view)`, integral positional `operator[](I)` (excluding
+`bool` and `char`, so `v[0]` is unambiguous), and `operator[](std::size_t)`
+(array indexing for on-demand values). They also provide checked access:
+
+- `get<T>()` converts the current value with diagnostics.
+- `get<T>(key)` requires an object, reports `type_mismatch` or `missing_key`,
+  and prefixes conversion errors with `"/" + escaped key`.
+- `get_path<T>(pointer)` resolves an RFC 6901 pointer and converts it; pointer
+  failures report `invalid_pointer`, `missing_key`, `out_of_range`, or
+  `type_mismatch` with the pointer in `path`.
+- `to<T>()` remains a compatibility alias of `get<T>()`.
+
+On-demand parse validation is eager over the complete input; value conversion
+is lazy. Failures locate against the source input when it is available, so
+`line` and `column` are populated for parse and checked access errors.
+
 ### Checked versus unchecked access
 
 ```cpp
 auto name = root["user"]["name"].get<std::string_view>();
 if (!name) {
-  // wrong type or malformed request
+  // wrong type or malformed request; error has code and path
 }
-auto age = root["user"]["age"].get_int64(); // result<int64_t>
+auto age = doc->get<int>("age");             // key lookup on document/value
+auto first = doc->get_path<int>("/users/0"); // JSON Pointer with diagnostics
+auto score = root["user"]["score"].get_int64(); // result<int64_t>
 
 // Wrong-type access through convenience accessors yields zero/empty.
 ```
 
+`at(pointer)` stays unchecked and returns a null value on failure; use
+`get_path<T>()` or `at()` followed by a checked getter when an error is needed.
+On-demand failures locate against the source input, so `line`/`column` are
+populated when available.
+
 ### Typed extraction directly from on-demand
 
 ```cpp
-auto people = reflect::json::ondemand::parse<std::vector<person>>(text);
+auto people = reflect::json::ondemand::parse<std::vector<person>>(text, options);
 if (!people) {
-  // error.offset points into the input when available
+  // error.offset points into the input when available; path and code are set
 }
 ```
 
 This path reads values directly from the tape without constructing a DOM.
+
+## Serializer options
+
+`reflect::json::write_options` controls JSON output for both DOM values and
+typed values:
+
+```cpp
+struct write_options {
+  bool pretty = false;
+  std::size_t indent = 2;
+  bool sort_keys = false;
+  bool escape_non_ascii = false;
+  bool trailing_newline = false;
+};
+```
+
+```cpp
+reflect::json::write_options options;
+options.pretty = true;
+options.sort_keys = true;
+options.escape_non_ascii = true;
+
+const std::string text = reflect::json::stringify(*doc, options);
+std::string buffer;
+reflect::json::stringify_to(buffer, person{"Alice", 30, {1, 2}}, options);
+```
+
+- `pretty` indents objects and arrays with `indent` spaces per level and uses
+  `": "` after keys; empty containers stay `[]` and `{}`; scalar roots print
+  without added newlines unless `trailing_newline` is true.
+- `sort_keys` sorts object keys recursively by decoded UTF-8 byte order.
+- `escape_non_ascii` encodes non-ASCII code points as `\uXXXX` (with surrogate
+  pairs above `U+FFFF`); invalid bytes are escaped as `\u00XX` so output stays
+  valid JSON.
+- `trailing_newline` appends one `\n`.
+- `stringify_to` clears the target string and reuses its capacity.
+- The serializer works from DOM values with `std::to_chars`; it normalizes
+  number and string spellings. Use `reflect.json.clean` when lexeme or token
+  preservation is required.
+- `stringify<T>` and `stringify_to<T>` accept the same options after converting
+  the value with `engine::to_document`.
+
+## JSON clean toolkit (`reflect.json.clean`)
+
+`reflect.json.clean` provides deterministic cleanup and inspection operations
+over strict JSON input. Every function validates input and returns
+`engine::result<...>` with codes, offsets, and line/column on failure. There is
+**no heuristic repair or lenient fix mode**: malformed JSON is rejected; the
+toolkit never guesses missing commas, quotes, brackets, or values.
+
+```cpp
+import reflect;
+
+const std::string raw =
+    R"({ "users" : [ { "name" : "A" , "tags" : [ ] } ] , "meta" : null })";
+
+// Remove insignificant whitespace, preserving every token lexeme:
+auto compact = reflect::json::clean::minify(raw);
+
+// Reformat from the scanner tape, preserving scalar/key lexemes:
+reflect::json::clean::pretty_options pretty_options;
+pretty_options.indent = 4;
+pretty_options.sort_keys = true;
+pretty_options.trailing_newline = true;
+auto formatted = reflect::json::clean::pretty(raw, pretty_options);
+
+// Deterministic canonical form: sorted keys, minimal escapes, normalized
+// numbers. Duplicate policy is configurable:
+reflect::json::clean::canonical_options canonical_options;
+canonical_options.duplicates =
+    reflect::engine::format::duplicate_keys::reject;
+canonical_options.ascii_only = true;
+auto canonical = reflect::json::clean::canonical(raw, canonical_options);
+
+// Recursively drop nulls and empty containers (root is kept):
+reflect::json::clean::prune_options prune_options;
+prune_options.remove_nulls = true;
+prune_options.remove_empty_arrays = true;
+prune_options.remove_empty_objects = true;
+auto pruned = reflect::json::clean::prune(raw, prune_options);
+
+// Deep merge with conflict policy and optional array concatenation:
+reflect::json::clean::merge_options merge_options;
+merge_options.policy = reflect::json::clean::conflict_policy::reject;
+merge_options.concat_arrays = false;
+auto merged = reflect::json::clean::merge(
+    R"({"a":{"x":1}})", R"({"a":{"y":2}})", merge_options);
+// merged: {"a":{"x":1,"y":2}}; conflicts carry code conflict and a path.
+
+// FNV-1a 64-bit fingerprint over canonical output:
+auto digest = reflect::json::clean::fingerprint(raw);
+if (digest) {
+  std::string hex = digest->hex();  // 16 lowercase hex characters
+}
+
+// Structural summary as compact JSON:
+auto summary = reflect::json::clean::shape(R"([{"a":1},{"a":2.5}])");
+// {"type":"array","items":{"type":"object","fields":
+//   {"a":{"type":"number"}},"required":["a"]}}
+```
+
+Summary of contracts (exact rules are in `docs/api-reference.md`):
+
+- `minify(input)`: validates strict JSON and strips whitespace outside strings;
+  preserves all lexemes, order, duplicates, escapes, and number spellings.
+- `pretty(input, options)`: validates and reformats from the scanner tape;
+  preserves scalar and key lexemes (including duplicates); `sort_keys` sorts
+  decoded keys stably.
+- `canonical(input, options)`: no whitespace; decoded keys deduplicated per
+  policy and sorted by unsigned UTF-8 bytes; minimal string escapes (or ASCII
+  escapes with `ascii_only`); exact `int64` integers (including `-0` -> `0`) or
+  shortest round-trip doubles; overflow fails with `number_out_of_range`.
+- `prune(input, options)`: parses a DOM and recursively removes selected nulls,
+  empty arrays, and empty objects; order preserved; root never dropped.
+- `merge(left, right, options)`: deep object merge, optional array
+  concatenation, deep-equal values keep left, conflicts resolved by
+  `prefer_left`, `prefer_right`, or `reject` (`conflict` code, message
+  `"merge conflict"`, escaped path; empty path for root conflicts).
+- `fingerprint(input)`: non-cryptographic FNV-1a 64-bit hash of default
+  canonical output; invariant to whitespace/key order/escape and number
+  spellings; returns `digest{value, hex()}`.
+- `shape(input)`: deterministic structural JSON summary with scalar types
+  `null`/`boolean`/`integer`/`number`/`string`, merged array `items`, sorted
+  object `fields`, `required` intersection across merged objects, and `mixed`
+  for incompatible kinds.
 
 ## SIMD controls
 
@@ -292,9 +582,11 @@ for tails of `0..64` bytes.
 
 1. Create `src/formats/<name>/` with `scanner.cppm`, `ondemand.cppm`,
    `parser.cppm`, `serializer.cppm`, `reflect.cppm`, and a `<name>.cppm`
-   umbrella.
+   umbrella; add an optional `clean.cppm` only if the format has deterministic
+   cleanup operations.
 2. Implement a format tag with ADL hooks `format_name`, `format_parse`,
-   `format_stringify` (see `reflect.engine.format`).
+   `format_stringify` (see `reflect.engine.format`), forwarding
+   `parse_options` consistently and returning structured error codes.
 3. Reuse `reflect.simd` kernels and `reflect.engine` builder/reflection; the
    engine must never import a format or mention format names.
 4. Add module files to the root `CMakeLists.txt`, export the umbrella through
@@ -342,17 +634,18 @@ ctest --test-dir build/gcc-debug -L 'parser|ondemand' --output-on-failure
 ctest --test-dir build/gcc-debug -R '^simd\.' --output-on-failure
 ```
 
-The test suite has 621 focused tests. Tests are named with `// @test`
+The test suite has named focused tests. Tests are named with `// @test`
 markers and grouped by labels: `engine`, `simd`, `lexer`, `scanner`,
-`ondemand`, `parser`, `serializer`, `reflection`, `format`, `style`,
-`architecture`. `scripts/ci/select_tests.py` maps changed paths to labels for
-smart CI; `scripts/ci/style_check.py` enforces modules-only sources, ASCII,
-line-length, engine format-agnosticism, and test LOC at least 2x library LOC.
+`ondemand`, `parser`, `serializer`, `reflection`, `format`, `api`, `clean`,
+`style`, and `architecture`. `scripts/ci/select_tests.py` maps changed paths to
+labels for smart CI; `scripts/ci/style_check.py` enforces modules-only sources,
+ASCII, line-length, engine format-agnosticism, and test LOC at least 2x library
+LOC.
 
 CI workflows:
 
 - `.github/workflows/ci.yml`: style/architecture, GCC 16 and Clang 23 builds,
-  selected or full 621-test suite, aggregate required gate.
+  selected or full test suite, aggregate required gate.
 - `.github/workflows/benchmarks.yml`: native x86 ISA matrix, AVX-512 under
   Intel SDE 10.17, QEMU x86 CPU models, native ARM64 NEON, and aggregate
   benchmark summary.
@@ -377,8 +670,15 @@ qemu-aarch64 -L /usr/aarch64-linux-gnu build/arm/benchmarks/reflect_bench_parse 
   `std::expected`.
 - Benchmark comparison code may use third-party exceptions internally; that is
   outside the Reflect library.
-- Parser depth limit is 512. Scanner input size is capped by 32-bit byte
-  offsets. Duplicate-key policy is last-value-wins with first position.
+- Default parser depth limit is 512 (`parse_options::max_depth`). Scanner input
+  size is capped by 32-bit byte offsets. Duplicate-key policy defaults to
+  last-value-wins with first position and is configurable with
+  `parse_options::duplicates`. Trailing data is rejected unless
+  `allow_trailing = true`. Raw string bytes are UTF-8 validated unless
+  `validate_utf8 = false` (escape validation always remains strict).
 - `reflect.simd` dispatch override is process-global; tests restore/clear it.
 - Documents and tapes are move-only; values/views are lightweight handles, not
   owning values.
+- `reflect.json.clean` intentionally provides no heuristic repair or lenient
+  fix mode; every operation validates strict JSON and returns an error value on
+  malformed input.

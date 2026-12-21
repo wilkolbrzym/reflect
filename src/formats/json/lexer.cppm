@@ -102,10 +102,35 @@ inline bool is_digit(unsigned char value) noexcept {
   return digit_table[value] != 0xFFU;
 }
 
+inline engine::error_code code_for(std::string_view message) noexcept {
+  if (message.starts_with("invalid unicode escape") ||
+      message.starts_with("unpaired high surrogate") ||
+      message.starts_with("unpaired low surrogate") ||
+      message.starts_with("invalid escape sequence")) {
+    return engine::error_code::invalid_escape;
+  }
+  if (message.starts_with("unterminated string") ||
+      message.starts_with("control character in string")) {
+    return engine::error_code::invalid_string;
+  }
+  if (message.starts_with("invalid UTF-8")) {
+    return engine::error_code::invalid_utf8;
+  }
+  if (message.starts_with("invalid number") ||
+      message.starts_with("leading zero") ||
+      message.starts_with("expected digit")) {
+    return engine::error_code::invalid_number;
+  }
+  return engine::error_code::syntax;
+}
+
 inline void set_error(engine::error& err, std::size_t offset,
                       const char* message) {
   err.offset = offset;
   err.message = message;
+  err.code = code_for(message);
+  err.line = 0;
+  err.column = 0;
 }
 
 // Returns the index of the first byte that is not a plain ASCII string byte.
@@ -134,7 +159,21 @@ inline std::size_t scan_plain_run(std::string_view text,
 inline std::size_t scan_digit_run(std::string_view text,
                                   std::size_t index) noexcept {
   const std::size_t size = text.size();
+  if (index >= size) {
+    return size;
+  }
   const char* const data = text.data();
+  const std::size_t scalar_limit = size - index < 32 ? size : index + 32;
+  while (index < scalar_limit) {
+    const unsigned char byte = static_cast<unsigned char>(data[index]);
+    if (byte < 0x30U || byte > 0x39U) {
+      return index;
+    }
+    ++index;
+  }
+  if (index >= size) {
+    return size;
+  }
   while (size - index >= 64) {
     const reflect::simd::block_masks masks =
         reflect::simd::classify_block(data + index);
@@ -220,6 +259,7 @@ enum class token_kind : std::uint8_t {
 struct cursor {
   std::string_view input;
   std::size_t pos = 0;
+  bool validate_utf8 = true;
 
   bool eof() const noexcept { return pos >= input.size(); }
 
@@ -277,14 +317,16 @@ inline bool cursor::scan_string(std::string& out, engine::error& err) {
   const std::size_t begin = pos;
   if (begin >= size || data[begin] != '"') {
     detail::set_error(err, begin <= size ? begin : size, "expected string");
+    engine::locate_error(input, err);
     return false;
   }
 
   const std::size_t original_out_size = out.size();
-  const auto fail = [&out, original_out_size, &err](std::size_t offset,
-                                                    const char* message) {
+  const auto fail = [this, &out, original_out_size, &err](
+                        std::size_t offset, const char* message) {
     out.resize(original_out_size);
     detail::set_error(err, offset, message);
+    engine::locate_error(input, err);
     return false;
   };
 
@@ -383,6 +425,14 @@ inline bool cursor::scan_string(std::string& out, engine::error& err) {
       return fail(index, "control character in string");
     }
 
+    if (!validate_utf8 && byte >= 0x80U) {
+      do {
+        ++index;
+      } while (index < size &&
+               static_cast<unsigned char>(data[index]) >= 0x80U);
+      continue;
+    }
+
     // byte >= 0x80: validate a contiguous run of UTF-8 sequences. The bytes
     // stay in the pending unescaped segment and are copied when the segment
     // ends.
@@ -434,6 +484,7 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
 
   if (index >= size) {
     detail::set_error(err, index, "invalid number");
+    engine::locate_error(input, err);
     return false;
   }
 
@@ -443,12 +494,14 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
     if (index < size &&
         detail::is_digit(static_cast<unsigned char>(data[index]))) {
       detail::set_error(err, index, "leading zero in number");
+      engine::locate_error(input, err);
       return false;
     }
   } else if (detail::is_digit(first)) {
     index = detail::scan_digit_run(input, index + 1);
   } else {
     detail::set_error(err, index, "invalid number");
+    engine::locate_error(input, err);
     return false;
   }
 
@@ -458,6 +511,7 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
     index = detail::scan_digit_run(input, index);
     if (index == fraction_start) {
       detail::set_error(err, index, "expected digit in fraction");
+      engine::locate_error(input, err);
       return false;
     }
   }
@@ -471,6 +525,7 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
     index = detail::scan_digit_run(input, index);
     if (index == exponent_start) {
       detail::set_error(err, index, "expected digit in exponent");
+      engine::locate_error(input, err);
       return false;
     }
   }

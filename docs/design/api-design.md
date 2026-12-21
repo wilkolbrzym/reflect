@@ -3,6 +3,81 @@
 Proposed. Scope: on-demand JSON, DOM, reflection, modules, migration. All exports are
 C++26 named modules; no project headers, standard library only, errors as values.
 
+## Implementation status (2026-12-20)
+
+This document remains the original design proposal and is kept for history.
+The branch `feat/api-modern-clean` implements a first, narrower slice; where
+this proposal and `docs/api-reference.md` differ, the API reference and source
+are authoritative.
+
+Implemented:
+
+- Error model: `error_code` enum with `syntax`, `unexpected_eof`,
+  `invalid_literal`, `invalid_string`, `invalid_escape`, `invalid_utf8`,
+  `invalid_number`, `number_out_of_range`, `max_depth`, `trailing_data`,
+  `type_mismatch`, `missing_key`, `missing_field`, `unknown_field`,
+  `duplicate_key`, `out_of_range`, `invalid_pointer`, `conflict`, `custom`
+  (note `conflict` was added after the proposal sketch); `error_code_name`;
+  `error` fields `offset`, `message`, `code`, `line` (1-based), `column`
+  (1-based byte column), `path`; backward-compatible `error{offset, message}`
+  plus full constructor; `locate_error`; `format_error` with path and caret.
+  Parser, scanner, lexer, on-demand, DOM reflection, and clean functions
+  populate codes; paths use RFC 6901-style `~0`/`~1` escaping and appear as
+  field/index paths such as `/address/zip` and `/scores/1`.
+- Options and duplicate policy: `reflect.engine.format::duplicate_keys`
+  (`last_wins` default, `first_wins`, `reject`), `parse_options` with
+  `max_depth = 512`, `allow_trailing = false`, `validate_utf8 = true`, and
+  `duplicates = last_wins`. Accepted by JSON DOM `parse`/`parse<T>`, on-demand
+  `parse`/`parse<T>`/`parse_owning`/`document::parse`, and `scanner::build`.
+  DOM and on-demand lookups resolve duplicates consistently; `reject` fails
+  with `duplicate_key`. `validate_utf8 = false` disables raw byte validation
+  only, and `allow_trailing` is honored.
+- Ergonomic access: `document` `size`/`empty`/`type`/`contains`/`operator[]`;
+  integral positional `operator[]` on engine and on-demand document/value and
+  owning document; `reflect::json` aliases `document`, `value`,
+  `parse_options`; checked DOM `get<T>`, `get<T>(key)`, `find_path`,
+  `get_path<T>`; on-demand `get<T>`, `get<T>(key)`, `get_path<T>` with codes
+  and paths; `get<T>`/`to<T>` remain aliases; `engine::from_value<T>`.
+- Serializer: `write_options` (`pretty`, `indent`, `sort_keys`,
+  `escape_non_ascii`, `trailing_newline`), `stringify` for document/value/T,
+  `stringify_to` clearing and reusing a target buffer, recursive decoded-byte
+  key sorting, `\uXXXX`/surrogate escaping, and invalid-byte `\u00XX` escaping.
+- `reflect.json.clean` (not in the original proposal): deterministic
+  `minify`, `pretty`, `canonical`, `prune`, `merge`, `fingerprint`, and
+  `shape` over validated strict JSON, exported by `reflect.json`.
+- Tests: new `api.*` and `clean.*` suites exercise the above.
+
+Not implemented in this slice, or intentionally different from the proposal:
+
+- `padded_input`, `borrow`, `verify()`, `at_path` naming (`at` exists for
+  unchecked lookup), `as_object`/`as_array` result views (on-demand exposes
+  `elements()`/`members()`/`items()`; DOM has no typed views), and a
+  streaming builder remain proposals. `document::source()` and DOM
+  `value::source()` are not exposed; on-demand `value::source()` exists. DOM
+  conversion errors retain only code/path, not source offsets.
+- On-demand validation is eager over the complete input, not root-only/lazy;
+  `parse<T>` continues to use a DOM for the JSON DOM path and the on-demand
+  reader for `ondemand::parse<T>`. DOM strings remain arena-copied rather than
+  zero-copy views into input. DOM lookup is linear, not an O(1) object index.
+- Reflection field policies (`field_policy`, `type_options`, `reflect_options`,
+  `reflect_enum`), unknown-field rejection, missing-key defaults, automatic
+  P2996 reflection, `std::array`/map/tuple/enum conversions, and compile-time
+  rejection of `string_view` members are not implemented. `unknown_field` is
+  reserved but currently unemitted.
+- `get<std::optional<T>>` treats explicit JSON `null` as `nullopt`, but a
+  missing key is still `missing_key` (not `nullopt`) in DOM and on-demand
+  checked access.
+- `write_options` uses `std::size_t indent` and has no `indent_char`.
+- Section 5's JSON `parse_options` sketch and its `reject_duplicate_keys`
+  "first occurrence wins" default are superseded by the shared
+  `reflect.engine.format::parse_options` with a `duplicates` enum whose default
+  is `last_wins`; unknown/missing-key policies are not implemented.
+- `reflect.engine.scan` / `reflect.engine.ondemand` generic engine modules are
+  not split out; JSON keeps its scanner/on-demand modules and SIMD layer.
+- No heuristic JSON repair, tolerant parser, or lenient fixing function is
+  implemented. `clean` operations are deterministic transforms over strictly
+  validated JSON; `validate_utf8 = false` only turns off raw UTF-8 validation.
+
 ## 1. Design rules
 
 - C++26 named modules, no headers, standard library only. One error type

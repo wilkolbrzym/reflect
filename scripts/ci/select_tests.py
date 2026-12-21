@@ -81,6 +81,16 @@ def dependencies(label: str) -> set[str]:
         "lexer": {"lexer", "parser", "reflection"},
         "parser": {"parser", "reflection"},
         "serializer": {"serializer", "reflection"},
+        "clean": {"clean", "parser", "reflection", "scanner", "serializer"},
+        "api": {
+            "api",
+            "clean",
+            "ondemand",
+            "parser",
+            "reflection",
+            "scanner",
+            "serializer",
+        },
         "reflection": {"format", "parser", "reflection", "serializer"},
         "style": {"style"},
         "architecture": {"architecture"},
@@ -116,8 +126,17 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"serializer", "reflection"}
     if path.startswith("src/formats/json/reflect.cppm"):
         return True, {"reflection"}
+    if path.startswith("src/formats/json/clean.cppm"):
+        return True, {"clean", "parser", "scanner", "serializer"}
     if path.startswith("src/formats/json/json.cppm"):
-        return True, {"scanner", "ondemand", "parser", "serializer", "reflection"}
+        return True, {
+            "scanner",
+            "ondemand",
+            "parser",
+            "serializer",
+            "reflection",
+            "clean",
+        }
     if path.startswith("tests/test_engine.cpp"):
         return True, {"engine"}
     if path.startswith("tests/test_simd"):
@@ -136,6 +155,14 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"serializer"}
     if path.startswith("tests/test_reflection.cpp"):
         return True, {"reflection"}
+    if path.startswith("tests/test_clean.cpp") or path.startswith(
+        "tests/test_clean_edge.cpp"
+    ):
+        return True, {"clean"}
+    if path.startswith("tests/test_api_modern.cpp") or path.startswith(
+        "tests/test_api_edge.cpp"
+    ):
+        return True, {"api"}
     if path.startswith("tests/test_architecture.cpp"):
         return True, {"style", "architecture"}
     if path.startswith("tests/"):

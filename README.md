@@ -31,12 +31,15 @@ formats are added as modules on top of the same engine.
 | `reflect.simd` runtime dispatch | SWAR, SSE2, SSE4.2, AVX2, AVX-512BW, NEON |
 | `reflect.simd` kernels | Classification, plain scan, whitespace, SWAR numbers |
 | `reflect.engine` compact DOM | 16-byte nodes, reserved builder, typed views |
+| Engine error model | `error_code`, `locate_error`, `format_error`, path diagnostics |
+| Parse/serializer options | Configurable depth, trailing, UTF-8, duplicate policy, pretty/sort/escape |
 | Engine reflection (`reflect_fields` via ADL) | Implemented |
 | Format extension contract (`reflect.engine.format`) | Implemented |
 | JSON DOM lexer, parser, serializer | Implemented and optimized |
 | JSON SIMD scanner and structural tape | Implemented |
 | JSON on-demand API and typed on-demand parser | Implemented |
-| Focused CTest suite | 621 tests, passing on GCC 16, Clang 23, ARM64 NEON |
+| JSON clean toolkit (`reflect.json.clean`) | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
+| Focused CTest suite | Named per-behavior tests, including modern API and clean suites |
 | Smart CI (path-selected tests) | Implemented |
 | Multi-ISA benchmark CI (SDE, QEMU, ARM64) | Implemented |
 | Additional formats | Planned (see `docs/format-guide.md`) |
@@ -47,7 +50,7 @@ formats are added as modules on top of the same engine.
 flowchart LR
   simd["reflect.simd<br/>SWAR/SSE2/SSE4.2/AVX2/AVX-512/NEON"]
   engine["reflect.engine<br/>format-agnostic DOM + format contract"]
-  json["reflect.json<br/>DOM + on-demand + scanner"]
+  json["reflect.json<br/>DOM + on-demand + scanner + clean"]
   future["reflect.&lt;format&gt;<br/>future formats"]
 
   json --> engine
@@ -69,11 +72,12 @@ The engine never imports a format or mentions JSON. JSON lives under
 | `reflect.engine.reflection` | ADL `reflect_fields` descriptors and `to_document` / `from_document` |
 | `reflect.engine.format` | Format frontend concept, ADL hooks, generic parse/stringify adapters |
 | `reflect.json.scanner` | SIMD structural pass, validation, compact token tape |
+| `reflect.json.clean` | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
 | `reflect.json.ondemand` | Lazy zero-copy document/value, paths, iteration, typed parse |
 | `reflect.json.lexer` | JSON scanning, escapes, UTF-8 validation, number grammar |
 | `reflect.json.parser` | Fast recursive-descent DOM parser |
-| `reflect.json.serializer` | Compact JSON output |
-| `reflect.json.reflect` | Typed `parse<T>` and `stringify<T>` on top of reflection |
+| `reflect.json.serializer` | Compact/pretty JSON output with `write_options` |
+| `reflect.json.reflect` | JSON aliases, checked DOM access, typed `parse<T>` / `stringify<T>` |
 | `reflect.json` | JSON umbrella module |
 | `reflect` | Project umbrella module |
 
@@ -90,8 +94,8 @@ import reflect;
 int main() {
   auto doc = reflect::json::parse(R"({"name":"Alice","age":30})");
   if (!doc) {
-    // doc.error().offset is a byte offset in the input
-    // doc.error().message explains the failure
+    // doc.error() has offset, message, code, line/column, and path;
+    // format_error renders a diagnostic with a caret snippet.
     return 1;
   }
 
@@ -133,11 +137,84 @@ int main() {
 
 On-demand supports object/array iteration (including structured bindings via
 `items()`), JSON Pointer lookup with `at`, raw token access with `raw()`,
-owning documents via `parse_owning`, and direct typed conversion:
+owning documents via `parse_owning`, options via `parse_options`, checked
+`get<T>()`/`get<T>(key)`/`get_path<T>()` diagnostics, and direct typed
+conversion:
 
 ```cpp
-auto user = reflect::json::ondemand::parse<person>(text);
+auto user = reflect::json::ondemand::parse<person>(text, options);
+auto age = doc->get<int>("age");
+auto tag = doc->get_path<std::string>("/tags/1");
 ```
+
+### Modern errors, options, and checked access
+
+Every fallible call returns `result<T>`, and `error` carries a structured
+`code`, byte `offset`, 1-based `line`/`column` (computed on the error path),
+and an escaped pointer-like `path` such as `/address/zip` or `/scores/1`:
+
+```cpp
+#include <print>
+#include <string>
+
+import reflect;
+
+auto doc = reflect::json::parse(input);
+if (!doc) {
+  std::println(stderr, "{}",
+               reflect::engine::format_error(input, doc.error()));
+  return 1;
+}
+
+auto score = reflect::json::get_path<int>(*doc, "/scores/1");
+if (!score) {
+  // score.error().code: missing_key, out_of_range, invalid_pointer,
+  // type_mismatch, or a conversion code; path is "/scores/1".
+  return 2;
+}
+
+reflect::json::parse_options options;
+options.duplicates = reflect::engine::format::duplicate_keys::reject;
+options.max_depth = 128;
+auto strict = reflect::json::parse(input, options);
+
+reflect::json::write_options write;
+write.pretty = true;
+write.sort_keys = true;
+write.escape_non_ascii = true;
+const std::string formatted = reflect::json::stringify(*doc, write);
+```
+
+`parse_options` supports `max_depth`, `allow_trailing`, `validate_utf8`, and
+`duplicates` (`last_wins` default, `first_wins`, `reject`), and is accepted by
+DOM, on-demand (`parse`, `parse<T>`, `parse_owning`, `document::parse`), and
+scanner entry points. `stringify_to` reuses an output buffer.
+
+### JSON clean toolkit
+
+`reflect.json.clean` provides deterministic transforms over strictly validated
+JSON. It intentionally provides no heuristic repair mode: malformed input is
+rejected with the normal error model.
+
+```cpp
+const std::string raw =
+    R"({ "b" : [ 1.0 , null ] , "a" : { "y" : 2 , "x" : 1 } , "z" : [] })";
+
+auto compact = reflect::json::clean::minify(raw);
+auto canonical = reflect::json::clean::canonical(raw);
+auto pruned = reflect::json::clean::prune(raw);
+auto formatted = reflect::json::clean::pretty(raw);
+auto merged = reflect::json::clean::merge(R"({"a":{"x":1}})",
+                                          R"({"a":{"y":2}})");
+auto digest = reflect::json::clean::fingerprint(raw);
+auto summary = reflect::json::clean::shape(raw);
+```
+
+`canonical` sorts keys by UTF-8 bytes, decodes/deduplicates keys per policy,
+and normalizes numbers; `merge` supports conflict policies and optional array
+concatenation; `fingerprint` is FNV-1a 64-bit over canonical output; `shape`
+emits a deterministic structural JSON summary. See
+[docs/api-reference.md](docs/api-reference.md) for exact contracts.
 
 ### Reflection
 
@@ -249,11 +326,13 @@ AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`, `max`,
 ## Documentation
 
 - [docs/usage.md](docs/usage.md): detailed usage for DOM, on-demand, typed
-  reflection, SIMD controls, formats, benchmarks, and tests.
+  reflection, error diagnostics, options, serializer options, clean toolkit,
+  SIMD controls, formats, benchmarks, and tests.
 - [docs/api-reference.md](docs/api-reference.md): complete API reference with
-  original/experimental versus standard/non-original classification.
+  original/experimental versus standard/non-original classification and exact
+  clean toolkit contracts.
 - [docs/architecture.md](docs/architecture.md): engine, SIMD, scanner,
-  on-demand, reflection, and format boundaries.
+  on-demand, clean toolkit, reflection, and format boundaries.
 - [docs/format-guide.md](docs/format-guide.md): how to add a new format.
 - [docs/results.md](docs/results.md) and
   [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md): measured results and
@@ -282,12 +361,13 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 
 ## Tests and CI
 
-- 621 named tests, passing on GCC 16 and Clang 23
-- also passing on AArch64 under `qemu-aarch64` with the NEON partition
-- test code is 2.01x the library code LOC; at least 2x is enforced
+- named per-behavior CTest tests, including `api.*` and `clean.*` suites
+- AArch64 NEON path exercised under `qemu-aarch64` in CI
+- test code must stay at least 2x library code LOC (enforced by the style check)
 - every behavior has a named focused test registered with CTest
 - labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `parser`,
-  `serializer`, `reflection`, `format`, `style`, and `architecture`
+  `serializer`, `reflection`, `format`, `api`, `clean`, `style`, and
+  `architecture`
 
 CI is smart about what it runs:
 
@@ -314,7 +394,7 @@ architecture rules live in `scripts/ci/style_check.py`.
 ├── src/
 │   ├── simd/               reflect.simd and ISA partitions
 │   ├── engine/             DOM engine, reflection, format contract
-│   ├── formats/json/       scanner, on-demand, lexer, parser, serializer
+│   ├── formats/json/       scanner, clean, on-demand, lexer, parser, serializer
 │   └── reflect.cppm        project umbrella module
 ├── tests/                  focused CTest suite
 ├── CMakeLists.txt
@@ -331,6 +411,8 @@ architecture rules live in `scripts/ci/style_check.py`.
 - [x] JSON DOM lexer, parser, serializer, and reflection adapter
 - [x] SIMD/SWAR layer with SSE2, SSE4.2, AVX2, AVX-512BW, and NEON
 - [x] JSON SIMD scanner and on-demand mode with typed extraction
+- [x] Structured error codes, located diagnostics, paths, parse options, and serializer options
+- [x] Deterministic JSON clean toolkit (no heuristic repair)
 - [x] Format extension contract and guide
 - [x] Multi-ISA benchmark CI with SDE, QEMU, and ARM64 NEON
 - [x] Focused test suite, style checks, and smart CI

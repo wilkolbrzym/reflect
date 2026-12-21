@@ -14,8 +14,12 @@ roadmap records what exists and what comes next.
 ## Phase 1: engine
 
 - [x] Flat arena document, value views, and builder.
-- [x] Error values with byte offsets.
-- [x] ADL reflection descriptors and generic `to_document` / `from_document`.
+- [x] Error values with byte offsets, structured codes, located line/column,
+      and pointer-like paths, plus `locate_error` and `format_error`.
+- [x] Parse options and shared duplicate-key policy (`last_wins`,
+      `first_wins`, `reject`) across DOM, scanner, and on-demand parsing.
+- [x] ADL reflection descriptors and generic `to_document` / `from_document` /
+      `from_value`.
 - [x] Move-only document ownership.
 - [x] Format extension contract (`reflect.engine.format`) with ADL hooks and
       generic parse/stringify adapters.
@@ -28,13 +32,18 @@ roadmap records what exists and what comes next.
 - [x] SIMD structural scanner with per-ISA kernels and runtime dispatch.
 - [x] On-demand lazy document/value access with key lookup and deferred
       decoding.
-- [x] Recursive-descent DOM parser with depth limit.
-- [x] Compact serializer.
-- [x] Typed `parse<T>` and `stringify<T>`.
+- [x] Recursive-descent DOM parser with configurable depth limit and options.
+- [x] Compact and pretty serializer with key sorting, ASCII escaping,
+      trailing-newline, and reusable output buffers (`write_options`,
+      `stringify_to`).
+- [x] Checked DOM/on-demand `get`, `get_path`, and `find_path` diagnostics.
+- [x] Deterministic clean toolkit (`reflect.json.clean`): minify, pretty,
+      canonical, prune, merge, fingerprint, shape. Heuristic repair is
+      intentionally not provided.
+- [x] Typed `parse<T>` and `stringify<T>` (with options and error paths).
 - [ ] Expanded conformance corpus.
 - [ ] Fuzzing.
 - [ ] Benchmark numbers against Glaze and simdjson.
-
 ## Phase 3: test and CI hardening
 
 - [x] Named CTest tests for every component.

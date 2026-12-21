@@ -1,8 +1,10 @@
 module;
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 export module reflect.simd:swar;
 
@@ -141,6 +143,86 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
     masks.digits |= compress_high_bits(digits) << shift;
   }
   return masks;
+}
+
+// Word-at-a-time scan for the first byte outside the plain ASCII range
+// 0x20..0x7F, except quote and backslash.
+[[gnu::noinline]] std::size_t scan_plain_run_swar(std::string_view text,
+                                                   std::size_t pos) noexcept {
+  const std::size_t size = text.size();
+  if (pos >= size) {
+    return size;
+  }
+  const char* const data = text.data();
+  const std::uint64_t ch_quote = swar_detail::splat('"');
+  const std::uint64_t ch_backslash = swar_detail::splat('\\');
+  while (size - pos >= 64) {
+    std::uint64_t stop = 0;
+    for (std::size_t offset = 0; offset < 64; offset += 8) {
+      std::uint64_t word = 0;
+      std::memcpy(&word, data + pos + offset, sizeof(word));
+      const std::uint64_t special =
+          swar_detail::equal_high_bits(word, ch_quote) |
+          swar_detail::equal_high_bits(word, ch_backslash) |
+          swar_detail::control_high_bits(word) |
+          swar_detail::non_ascii_high_bits(word);
+      stop |= swar_detail::compress_high_bits(special)
+              << static_cast<unsigned int>(offset);
+    }
+    if (stop != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(stop));
+    }
+    pos += 64;
+  }
+  while (pos < size) {
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte < 0x20U || byte >= 0x80U || byte == '"' || byte == '\\') {
+      return pos;
+    }
+    ++pos;
+  }
+  return size;
+}
+
+// Word-at-a-time skip over the four whitespace bytes.
+[[gnu::noinline]] std::size_t skip_whitespace_swar(std::string_view text,
+                                                   std::size_t pos) noexcept {
+  const std::size_t size = text.size();
+  if (pos >= size) {
+    return size;
+  }
+  const char* const data = text.data();
+  const std::uint64_t ws_space = swar_detail::splat(' ');
+  const std::uint64_t ws_tab = swar_detail::splat('\t');
+  const std::uint64_t ws_nl = swar_detail::splat('\n');
+  const std::uint64_t ws_cr = swar_detail::splat('\r');
+  while (size - pos >= 64) {
+    std::uint64_t whitespace = 0;
+    for (std::size_t offset = 0; offset < 64; offset += 8) {
+      std::uint64_t word = 0;
+      std::memcpy(&word, data + pos + offset, sizeof(word));
+      const std::uint64_t match =
+          swar_detail::equal_high_bits(word, ws_space) |
+          swar_detail::equal_high_bits(word, ws_tab) |
+          swar_detail::equal_high_bits(word, ws_nl) |
+          swar_detail::equal_high_bits(word, ws_cr);
+      whitespace |= swar_detail::compress_high_bits(match)
+                    << static_cast<unsigned int>(offset);
+    }
+    const std::uint64_t stop = ~whitespace;
+    if (stop != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(stop));
+    }
+    pos += 64;
+  }
+  while (pos < size) {
+    const char ch = data[pos];
+    if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+      break;
+    }
+    ++pos;
+  }
+  return pos;
 }
 
 }  // namespace detail
