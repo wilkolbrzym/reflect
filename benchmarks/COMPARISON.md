@@ -14,10 +14,10 @@ libraries:
 - Build type: Release, warnings-as-errors for Reflect
 - Payloads: deterministic generators from `benchmarks/bench_support.cpp`,
   target 262,144 bytes (`records`, `strings`, `numbers`, `nested`)
-- Warmup: 5 iterations; measured iterations: 100; median reported
+- Warmup: 5 iterations; measured iterations: 50; median reported
 - Timing: `std::chrono::steady_clock` wrapped around one full operation
 - Machine: Intel i5-6500T (4 cores, 2.5 GHz), Linux 7.3.0-15-generic x86_64
-- Date: 2026-12-20
+- Date: 2026-12-21
 
 Every row was validated with an identical checksum scheme (FNV-1a over all
 keys, values, and bytes) and checksums match across all three libraries for
@@ -48,61 +48,45 @@ every payload and mode.
   same `record` struct.
 - No LTO is enabled for any library.
 
-## Results (100 iterations, median)
+## Results (50 iterations, median)
 
 | Library | Mode | Payload | Median MiB/s | Median ns/op | Checksum |
 | --- | --- | --- | ---: | ---: | ---: |
-| reflect DOM | dom_parse | records | 140.75 | 1776206.0 | 4527 |
-| simdjson DOM | dom_parse | records | 767.06 | 325929.0 | 4527 |
-| glaze generic DOM | dom_parse | records | 181.83 | 1374922.5 | 4527 |
-| reflect DOM | dom_parse_checksum | records | 115.21 | 2169963.0 | 5007745767561004273 |
-| simdjson DOM | dom_parse_checksum | records | 325.89 | 767143.5 | 5007745767561004273 |
-| glaze generic DOM | dom_parse_checksum | records | 129.76 | 1926664.5 | 5007745767561004273 |
-| reflect ondemand typed | typed_records | records | 81.91 | 3052202.0 | 1029167187392814099 |
-| simdjson ondemand typed | typed_records | records | 501.07 | 498940.5 | 1029167187392814099 |
-| glaze typed | typed_records | records | 435.57 | 573975.5 | 1029167187392814099 |
-| reflect DOM | dom_parse | strings | 230.97 | 1082443.0 | 3017 |
-| simdjson DOM | dom_parse | strings | 1353.59 | 184699.5 | 3017 |
-| glaze generic DOM | dom_parse | strings | 253.61 | 985779.0 | 3017 |
-| reflect DOM | dom_parse_checksum | strings | 182.75 | 1368030.5 | 17879853826724474342 |
-| simdjson DOM | dom_parse_checksum | strings | 431.07 | 579972.5 | 17879853826724474342 |
-| glaze generic DOM | dom_parse_checksum | strings | 169.22 | 1477421.0 | 17879853826724474342 |
-| reflect DOM | dom_parse | numbers | 133.26 | 1876114.0 | 31360 |
-| simdjson DOM | dom_parse | numbers | 467.26 | 535056.5 | 31360 |
-| glaze generic DOM | dom_parse | numbers | 219.18 | 1140674.0 | 31360 |
-| reflect DOM | dom_parse_checksum | numbers | 101.41 | 2465390.0 | 8208270015774997732 |
-| simdjson DOM | dom_parse_checksum | numbers | 268.09 | 932556.0 | 8208270015774997732 |
-| glaze generic DOM | dom_parse_checksum | numbers | 163.32 | 1530820.5 | 8208270015774997732 |
-| reflect DOM | dom_parse | nested | 126.83 | 1971364.5 | 1994 |
-| simdjson DOM | dom_parse | nested | 644.99 | 387651.0 | 1994 |
-| glaze generic DOM | dom_parse | nested | 119.00 | 2101141.0 | 1994 |
-| reflect DOM | dom_parse_checksum | nested | 88.48 | 2825830.5 | 2134034218392299113 |
-| simdjson DOM | dom_parse_checksum | nested | 281.99 | 886679.0 | 2134034218392299113 |
-| glaze generic DOM | dom_parse_checksum | nested | 90.04 | 2776824.0 | 2134034218392299113 |
+| reflect DOM | dom_parse | records | 172.96 | 1445420.9 | 4527 |
+| simdjson DOM | dom_parse | records | 792.01 | 315652.6 | 4527 |
+| glaze generic DOM | dom_parse | records | 102.59 | 2436884.7 | 4527 |
+| reflect DOM | dom_parse_checksum | records | 118.68 | 2106504.9 | 5007745767561004273 |
+| simdjson DOM | dom_parse_checksum | records | 314.39 | 795190.7 | 5007745767561004273 |
+| glaze generic DOM | dom_parse_checksum | records | 83.03 | 3010959.9 | 5007745767561004273 |
+| reflect ondemand typed | typed_records | records | 251.30 | 994826.9 | 1029167187392814099 |
+| simdjson ondemand typed | typed_records | records | 484.68 | 515804.2 | 1029167187392814099 |
+| glaze typed | typed_records | records | 387.95 | 644412.9 | 1029167187392814099 |
+| reflect DOM | dom_parse | strings | 347.47 | 719486.6 | 3017 |
+| simdjson DOM | dom_parse | strings | 1223.52 | 204328.5 | 3017 |
+| glaze generic DOM | dom_parse | strings | 192.11 | 1301337.8 | 3017 |
+| reflect DOM | dom_parse_checksum | strings | 189.04 | 1322471.4 | 17879853826724474342 |
+| simdjson DOM | dom_parse_checksum | strings | 431.94 | 578784.1 | 17879853826724474342 |
+| glaze generic DOM | dom_parse_checksum | strings | 152.90 | 1635055.6 | 17879853826724474342 |
+| reflect DOM | dom_parse | numbers | 252.53 | 989981.4 | 31360 |
+| simdjson DOM | dom_parse | numbers | 412.96 | 605385.5 | 31360 |
+| glaze generic DOM | dom_parse | numbers | 213.28 | 1172168.0 | 31360 |
+| reflect DOM | dom_parse_checksum | numbers | 123.51 | 2024127.6 | 8208270015774997732 |
+| simdjson DOM | dom_parse_checksum | numbers | 268.54 | 930960.0 | 8208270015774997732 |
+| glaze generic DOM | dom_parse_checksum | numbers | 161.17 | 1551157.2 | 8208270015774997732 |
+| reflect DOM | dom_parse | nested | 216.99 | 1152126.8 | 1994 |
+| simdjson DOM | dom_parse | nested | 661.76 | 377780.5 | 1994 |
+| glaze generic DOM | dom_parse | nested | 116.85 | 2139495.1 | 1994 |
+| reflect DOM | dom_parse_checksum | nested | 118.78 | 2104731.4 | 2134034218392299113 |
+| simdjson DOM | dom_parse_checksum | nested | 262.51 | 952344.7 | 2134034218392299113 |
+| glaze generic DOM | dom_parse_checksum | nested | 86.54 | 2888837.5 | 2134034218392299113 |
 
-## Summary
+Additional `records` modes (MiB/s, Reflect / Glaze; simdjson has no direct
+stringify mode in this harness): stringify 188.09 / 228.03; stringify_to
+182.10 / 240.24; typed stringify 140.09 / 414.42.
 
-On `records` (the common schema payload):
-
-| Operation | Reflect | Glaze | simdjson |
-| --- | ---: | ---: | ---: |
-| Generic DOM parse | 172.96 MiB/s | 102.59 MiB/s | 792.01 MiB/s |
-| DOM parse + full checksum | 118.68 MiB/s | 83.03 MiB/s | 314.39 MiB/s |
-| Typed `vector<record>` parse + checksum | 251.30 MiB/s (on-demand), 235.40 MiB/s (DOM) | 387.95 MiB/s | 484.68 MiB/s |
-| Stringify (`records`) | 188.09 MiB/s | 228.03 MiB/s | n/a |
-| Stringify to reused buffer (`records`) | 182.10 MiB/s | 240.24 MiB/s | n/a |
-| Typed stringify (`records`) | 140.09 MiB/s | 414.42 MiB/s | n/a |
-
-Reflect is currently behind both mature libraries, most sharply in typed
-extraction (about 5.3x slower than Glaze and 6.1x slower than simdjson on
-`records`) and generic DOM parse (about 5.4x slower than simdjson, 1.3x slower
-than Glaze generic). The DOM checksum gap is smaller because the checksum
-traversal cost is shared by all three libraries.
-
-The main remaining Reflect bottlenecks are per-token scalar state-machine work
-in the scanner, recursive validated tape construction with per-token branches,
-linear field lookup during typed extraction, and per-record allocations. These
-numbers are the baseline for the next optimization round.
+Clean toolkit throughput on the same `records` payload (MiB/s): minify 112.77,
+pretty 113.71, canonical 63.22, prune 72.31, merge 48.61, fingerprint 62.79,
+shape 48.06.
 
 ## Reproduce
 

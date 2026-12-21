@@ -2,7 +2,7 @@
 
 All notable changes to Reflect are recorded here. Dates are UTC.
 
-## 2026-12-20 - API modernization and clean toolkit
+## 2026-12-21 - API modernization and clean toolkit
 
 ### Added
 
@@ -135,23 +135,26 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 ### Performance
 
 Fair comparison on the 256 KiB `records` payload (GCC 16.2, `-O3 -DNDEBUG
--march=native`, median of 100 runs, identical verified checksums):
+-march=native`, median of 50 runs, identical verified checksums):
 
 | Operation | Reflect | Glaze v9.1.0 | simdjson v5.5.0 |
 | --- | ---: | ---: | ---: |
-| Generic DOM parse | 140.8 MiB/s | 181.8 MiB/s | 767.1 MiB/s |
-| DOM parse + full checksum | 115.2 MiB/s | 129.8 MiB/s | 325.9 MiB/s |
-| Typed `vector<record>` parse + checksum | 81.9 MiB/s | 435.6 MiB/s | 501.1 MiB/s |
+| Generic DOM parse | 172.96 MiB/s | 102.59 MiB/s | 792.01 MiB/s |
+| DOM parse + full checksum | 118.68 MiB/s | 83.03 MiB/s | 314.39 MiB/s |
+| Typed `vector<record>` parse + checksum | 251.30 MiB/s (on-demand), 235.40 MiB/s (DOM) | 387.95 MiB/s | 484.68 MiB/s |
+| Stringify / stringify_to / typed stringify | 188.09 / 182.10 / 140.09 MiB/s | 228.03 / 240.24 / 414.42 MiB/s | n/a |
 
-DOM parse improved from the 73.86 MiB/s baseline to 136.9 MiB/s in the
-internal benchmark; on-demand mode and the fair comparison harness were added.
-Reflect remains slower than Glaze and simdjson; see `docs/results.md` and
-`benchmarks/COMPARISON.md` for full data and next optimization targets.
+DOM parse improved from the 73.86 MiB/s baseline to 172.96 MiB/s on the
+comparison payload. Reflect beats Glaze generic on DOM parse for all four
+payloads and on DOM parse plus checksum for records, strings, and nested; it
+remains behind Glaze on typed extraction, stringify, and numbers checksum, and
+behind simdjson on all parse metrics. See `docs/results.md` and
+`benchmarks/COMPARISON.md` for full data.
 
 ### Verification
 
-- GCC 16 Debug/Release: 621/896 tests.
-- Clang 23 Debug: 621/896 tests.
-- AArch64 GCC 16 cross + `qemu-aarch64` (NEON): 621/896 tests.
+- GCC 16 Debug/Release: 896/896 tests.
+- Clang 23 Debug: 896/896 tests.
+- AArch64 GCC 16 cross + `qemu-aarch64` (NEON): 896/896 tests.
 - AVX-512 SIMD tests under Intel SDE `-spr`: pass.
 - `scripts/ci/style_check.py`: pass (9749 library LOC / 21572 test LOC, 2.21x).

@@ -342,7 +342,7 @@ AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`, `max`,
 - [docs/results.md](docs/results.md) and
   [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md): measured results and
   fair comparison against Glaze and simdjson.
-- [CHANGELOG.md](CHANGELOG.md): release notes for the 2026-12-20 update.
+- [CHANGELOG.md](CHANGELOG.md): release notes for the 2026-12-21 update.
 
 ## Build and test
 
