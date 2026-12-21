@@ -1575,4 +1575,47 @@ std::string_view view(std::string_view text) { return text; }
       check_eq(invalid.node_count(), std::size_t{2});
     }};
 
+// @test engine.builder.double_range_lazy_decoding
+[[maybe_unused]] static const registrar test_engine_builder_double_range_lazy_decoding{
+    "engine.builder.double_range_lazy_decoding", [] {
+      builder b;
+      const std::uint32_t base = b.bind_source("12.5 -0.0 1e309");
+      const auto positive = b.make_double_range(base, 4);
+      const auto negative_zero = b.make_double_range(base + 5, 4);
+      const auto invalid = b.make_double_range(base + 10, 5);
+      const auto missing = b.make_double_range(9999, 4);
+      const auto root =
+          b.make_array({positive, negative_zero, invalid, missing});
+      document doc = b.finish(root);
+      check(doc.root()[0].is_double(), "range node is double");
+      check_eq(doc.root()[0].as_double(), 12.5);
+      check_eq(doc.root()[0].as_int64(), std::int64_t{0});
+      check_eq(doc.root()[0].size(), std::size_t{0});
+      const double zero = doc.root()[1].as_double();
+      check_eq(zero, 0.0);
+      check(std::signbit(zero), "range negative zero sign preserved");
+      check_eq(doc.root()[2].as_double(), 0.0);
+      check_eq(doc.root()[3].as_double(), 0.0);
+      document moved{std::move(doc)};
+      check_eq(moved.root()[0].as_double(), 12.5);
+    }};
+
+// @test engine.builder.member_key_equals
+[[maybe_unused]] static const registrar test_engine_builder_member_key_equals{
+    "engine.builder.member_key_equals", [] {
+      builder keys;
+      const auto value = keys.make_int64(2);
+      const auto object =
+          keys.make_object({{"alpha", value}, {"", value}, {"beta", value}});
+      check_eq(keys.member_key_equals(0, "alpha", 5), true);
+      check_eq(keys.member_key_equals(0, "alphb", 5), false);
+      check_eq(keys.member_key_equals(0, "alpha", 4), false);
+      check_eq(keys.member_key_equals(1, "", 0), true);
+      check_eq(keys.member_key_equals(2, "beta", 4), true);
+      check_eq(keys.member_key_equals(3, "beta", 4), false);
+      check_eq(keys.member_key_equals(0, nullptr, 0), false);
+      document doc = keys.finish(object);
+      check_eq(doc.root().size(), std::size_t{3});
+    }};
+
 }  // namespace

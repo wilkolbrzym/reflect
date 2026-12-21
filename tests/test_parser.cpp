@@ -1,3 +1,5 @@
+#include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -6,7 +8,9 @@
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 import reflect;
 import reflect.test.harness;
@@ -1909,6 +1913,119 @@ void expect_error(std::string_view input, std::size_t expected_offset,
       check(!too_deep.has_value(), "depth above limit rejected");
       check_eq(std::string_view{too_deep.error().message},
                std::string_view{"maximum nesting depth exceeded"});
+    }};
+
+// @test parser.lazy_numbers.differential_edges
+[[maybe_unused]] static const registrar test_parser_lazy_numbers_differential_edges{
+    "parser.lazy_numbers.differential_edges", [] {
+      const char* const tokens[] = {
+          "0.0", "-0.0", "0.1", "-0.1", "1.5", "-2.5E+7", "1e2", "1e-2",
+          "1e308", "1e-308", "1.7976931348623157e308",
+          "2.2250738585072014e-308", "2.2250738585072011e-308",
+          "2.5e-324", "4.9406564584124654e-324", "1e-323", "1.2e-320",
+          "0.000000000000000000000000000000000000000000000000001",
+          "123456789012345678901234567890.123456789",
+          "1.00000000000000011102230246251565404236316680908203125",
+          "0.1e1", "0.01e2", "123.456e-2", "-0.0e-999", "0e999", "-0e999",
+          "9007199254740992.0", "9007199254740993.0",
+          "1.2345678901234567e-100", "1e300", "9.999999999999999e300",
+          "0.000001", "-5e-324", "9223372036854775808",
+          "-9223372036854775809", "123456789012345678901234567890"};
+      for (const char* token : tokens) {
+        const std::string_view text{token};
+        double expected = 0.0;
+        const auto [ptr, ec] =
+            std::from_chars(text.data(), text.data() + text.size(), expected,
+                            std::chars_format::general);
+        static_cast<void>(ptr);
+        static_cast<void>(ec);
+        const document doc = parse_ok(text);
+        check(doc.root().is_double(), "lazy token classified as floating");
+        const double actual = doc.root().as_double();
+        check_eq(std::bit_cast<std::uint64_t>(actual),
+                 std::bit_cast<std::uint64_t>(expected));
+        check_eq(doc.root().as_int64(), std::int64_t{0});
+        check_eq(doc.root().size(), std::size_t{0});
+      }
+    }};
+
+// @test parser.lazy_numbers.differential_random
+[[maybe_unused]] static const registrar test_parser_lazy_numbers_differential_random{
+    "parser.lazy_numbers.differential_random", [] {
+      std::uint64_t state = 0x123456789ABCDEF0ULL;
+      auto next = [&state]() noexcept {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return state;
+      };
+      for (int iteration = 0; iteration < 300; ++iteration) {
+        std::string token;
+        const std::uint64_t seed = next();
+        if ((seed & 1U) != 0U) {
+          token.push_back('-');
+        }
+        const std::size_t int_digits = 1U + static_cast<std::size_t>((seed >> 1U) % 12U);
+        const unsigned first = 1U + static_cast<unsigned>((seed >> 8U) % 9U);
+        token.push_back(static_cast<char>('0' + first));
+        for (std::size_t i = 1; i < int_digits; ++i) {
+          token.push_back(
+              static_cast<char>('0' + static_cast<unsigned>(next() % 10U)));
+        }
+        if (((seed >> 16U) & 3U) != 0U) {
+          token.push_back('.');
+          const std::size_t frac_digits =
+              1U + static_cast<std::size_t>((seed >> 18U) % 15U);
+          for (std::size_t i = 0; i < frac_digits; ++i) {
+            token.push_back(
+                static_cast<char>('0' + static_cast<unsigned>(next() % 10U)));
+          }
+        }
+        if (((seed >> 24U) & 1U) != 0U) {
+          token.push_back(((seed >> 25U) & 1U) != 0U ? 'E' : 'e');
+          if (((seed >> 26U) & 1U) != 0U) {
+            token.push_back(((seed >> 27U) & 1U) != 0U ? '+' : '-');
+          }
+          const long long exp_value =
+              static_cast<long long>((seed >> 28U) % 700U) - 350;
+          token += std::to_string(exp_value < 0 ? -exp_value : exp_value);
+        }
+        double expected = 0.0;
+        const auto [ptr, ec] = std::from_chars(
+            token.data(), token.data() + token.size(), expected,
+            std::chars_format::general);
+        const bool convertible =
+            ec == std::errc{} && ptr == token.data() + token.size() &&
+            std::isfinite(expected);
+        auto parsed = reflect::json::parse(token);
+        if (!convertible) {
+          check(!parsed.has_value(), "range error parity");
+          check_eq(parsed.error().offset, std::size_t{0});
+          check_eq(std::string_view{parsed.error().message},
+                   std::string_view{"number out of range"});
+          continue;
+        }
+        check(parsed.has_value(), "accepted token parses");
+        const double actual = parsed->root().as_double();
+        check_eq(std::bit_cast<std::uint64_t>(actual),
+                 std::bit_cast<std::uint64_t>(expected));
+      }
+    }};
+
+// @test parser.lazy_numbers.underflow_boundary_errors
+[[maybe_unused]] static const registrar test_parser_lazy_numbers_underflow_boundary_errors{
+    "parser.lazy_numbers.underflow_boundary_errors", [] {
+      expect_error("1e-324", 0, "number out of range");
+      expect_error("2.47e-324", 0, "number out of range");
+      expect_error("0.000000000000000000000000000000000000000000000000001e-300",
+                   0, "number out of range");
+      expect_error("1.7976931348623159e308", 0, "number out of range");
+      expect_error("-1.7976931348623159e308", 0, "number out of range");
+      const document lazy = parse_ok("-2.48e-324");
+      check(lazy.root().is_double(), "smallest boundary accepted as double");
+      const double value = lazy.root().as_double();
+      check(value < 0.0 && value > -1e-323, "negative subnormal decoded");
+      const document signed_zero = parse_ok("-0.0");
+      check(std::signbit(signed_zero.root().as_double()),
+            "lazy negative zero sign preserved");
     }};
 
 }  // namespace

@@ -1,0 +1,1826 @@
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <source_location>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+import reflect;
+import reflect.test.harness;
+
+using reflect::engine::error;
+using reflect::engine::error_code;
+using reflect::engine::format::parse_options;
+using reflect::engine::kind;
+using reflect::json::ondemand::field;
+using reflect::json::stream::document_stream;
+using reflect::json::stream::owning_document_stream;
+using reflect::json::stream::parse_many;
+using reflect::json::stream::parse_many_owning;
+using reflect::json::stream::parse_many_typed;
+using reflect::json::stream::stream_document;
+using reflect::json::stream::stream_format;
+using reflect::json::stream::stream_options;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::fail;
+using reflect::test::quote;
+using reflect::test::registrar;
+
+namespace {
+
+struct stream_record {
+  int id = 0;
+  std::string name;
+  bool active = false;
+};
+
+auto reflect_fields(const stream_record&) {
+  return std::tuple{
+      field{"id", &stream_record::id},
+      field{"name", &stream_record::name},
+      field{"active", &stream_record::active},
+  };
+}
+
+struct stream_tagged {
+  int id = 0;
+  std::vector<std::string> tags;
+};
+
+auto reflect_fields(const stream_tagged&) {
+  return std::tuple{
+      field{"id", &stream_tagged::id},
+      field{"tags", &stream_tagged::tags},
+  };
+}
+
+struct stream_snapshot {
+  std::vector<std::string> slices;
+  std::vector<std::size_t> offsets;
+  std::vector<std::size_t> indices;
+};
+
+void expect_error(const error* got, std::size_t offset, error_code code,
+                  std::uint32_t line, std::uint32_t column,
+                  std::string_view path, std::string_view message,
+                  std::string_view what,
+                  std::source_location location =
+                      std::source_location::current()) {
+  if (got == nullptr) {
+    fail(std::string{what} + ": expected error but stream succeeded",
+         location);
+  }
+  if (got->offset != offset || got->code != code || got->line != line ||
+      got->column != column || std::string_view{got->path} != path ||
+      std::string_view{got->message} != message) {
+    std::string detail = std::string{what} + ": got offset=" +
+                         std::to_string(got->offset) + " code=" +
+                         std::to_string(static_cast<unsigned int>(got->code)) +
+                         " line=" + std::to_string(got->line) + " column=" +
+                         std::to_string(got->column) + " path=" +
+                         std::string{got->path} + " message=" +
+                         quote(got->message);
+    detail += " expected offset=" + std::to_string(offset) + " code=" +
+              std::to_string(static_cast<unsigned int>(code)) + " line=" +
+              std::to_string(line) + " column=" + std::to_string(column) +
+              " path=" + std::string{path} + " message=" + quote(message);
+    fail(detail, location);
+  }
+}
+
+stream_snapshot expect_ok(
+    std::string_view input, const stream_options& options,
+    std::initializer_list<std::string_view> expected_slices,
+    std::string_view what,
+    std::source_location location = std::source_location::current()) {
+  document_stream stream = parse_many(input, options);
+  stream_snapshot out;
+  for (;;) {
+    document_stream::next_type next = stream.next();
+    if (!next) {
+      fail(std::string{what} + ": unexpected stream error " +
+               reflect::test::describe(next.error()),
+           location);
+    }
+    if (!*next) {
+      break;
+    }
+    const stream_document& doc = **next;
+    out.slices.emplace_back(doc.source());
+    out.offsets.push_back(doc.offset());
+    out.indices.push_back(doc.index());
+  }
+  if (stream.failed()) {
+    fail(std::string{what} + ": stream reported failure", location);
+  }
+  check(stream.at_end(), "stream reaches end");
+  check_eq(out.slices.size(), expected_slices.size());
+  std::size_t cursor = 0;
+  std::size_t position = 0;
+  for (const std::string_view expected : expected_slices) {
+    const std::size_t found = input.find(expected, cursor);
+    if (found == std::string_view::npos) {
+      fail(std::string{what} + ": expected slice not found: " +
+               quote(expected),
+           location);
+    }
+    if (out.offsets[position] != found || out.indices[position] != position ||
+        out.slices[position] != expected) {
+      fail(std::string{what} + ": document " +
+               std::to_string(position) + " mismatch: got slice=" +
+               quote(out.slices[position]) + " offset=" +
+               std::to_string(out.offsets[position]) + " index=" +
+               std::to_string(out.indices[position]) + " expected slice=" +
+               quote(expected) + " offset=" + std::to_string(found),
+           location);
+    }
+    cursor = found + expected.size();
+    ++position;
+  }
+  return out;
+}
+
+stream_snapshot expect_ok(
+    std::string_view input, stream_format format,
+    std::initializer_list<std::string_view> expected_slices,
+    std::string_view what,
+    std::source_location location = std::source_location::current()) {
+  stream_options options;
+  options.format = format;
+  return expect_ok(input, options, expected_slices, what, location);
+}
+
+stream_snapshot expect_ok(
+    std::string_view input,
+    std::initializer_list<std::string_view> expected_slices,
+    std::string_view what,
+    std::source_location location = std::source_location::current()) {
+  return expect_ok(input, stream_options{}, expected_slices, what, location);
+}
+
+void expect_failure_at(
+    std::string_view input, const stream_options& options,
+    std::size_t offset, error_code code, std::uint32_t line,
+    std::uint32_t column, std::string_view path, std::string_view message,
+    std::string_view what,
+    std::source_location location = std::source_location::current()) {
+  document_stream stream = parse_many(input, options);
+  document_stream::next_type next = stream.next();
+  if (next) {
+    fail(std::string{what} + ": expected failure but got " +
+             (next->has_value()
+                  ? quote((*next)->source())
+                  : std::string{"end of stream"}),
+         location);
+  }
+  check(stream.failed(), "failed stream latches failure");
+  check(stream.at_end(), "failed stream is at end");
+  expect_error(stream.error(), offset, code, line, column, path, message,
+               what, location);
+}
+
+void expect_failure_at(
+    std::string_view input, stream_format format, std::size_t offset,
+    error_code code, std::uint32_t line, std::uint32_t column,
+    std::string_view path, std::string_view message, std::string_view what,
+    std::source_location location = std::source_location::current()) {
+  stream_options options;
+  options.format = format;
+  expect_failure_at(input, options, offset, code, line, column, path,
+                    message, what, location);
+}
+
+}  // namespace
+
+// @test stream.whitespace.values
+[[maybe_unused]] static const registrar test_stream_whitespace_values{
+    "stream.whitespace.values", [] {
+      const std::string input =
+          " 1 \t 2\r\n true\nnull \"x\" {} [] -3.5e2  ";
+      expect_ok(input,
+                {"1", "2", "true", "null", "\"x\"", "{}", "[]", "-3.5e2"},
+                "whitespace separated values");
+      document_stream stream = parse_many(input);
+      check_eq(stream.input(), std::string_view{input});
+      check_eq(stream.position(), std::size_t{0});
+      check(!stream.at_end(), "fresh stream not done");
+      check(!stream.failed(), "fresh stream not failed");
+      check(stream.error() == nullptr, "fresh stream has no error");
+
+      std::vector<kind> kinds;
+      for (const stream_document& doc : stream) {
+        kinds.push_back(doc.type());
+      }
+      check_eq(kinds.size(), std::size_t{8});
+      check(kinds[0] == kind::integer, "kind integer");
+      check(kinds[1] == kind::integer, "kind integer second");
+      check(kinds[2] == kind::boolean, "kind boolean");
+      check(kinds[3] == kind::null_value, "kind null");
+      check(kinds[4] == kind::string, "kind string");
+      check(kinds[5] == kind::object, "kind object");
+      check(kinds[6] == kind::array, "kind array");
+      check(kinds[7] == kind::floating, "kind floating");
+      check(stream.at_end(), "range-for consumes stream");
+      check(!stream.failed(), "range-for stream ok");
+    }};
+
+// @test stream.whitespace.ndjson
+[[maybe_unused]] static const registrar test_stream_whitespace_ndjson{
+    "stream.whitespace.ndjson", [] {
+      const std::string input =
+          "{\"id\":1,\"name\":\"alpha\",\"active\":true}\n"
+          "{\"id\":2,\"name\":\"beta\",\"active\":false}\r\n"
+          "  {\"id\":3,\"name\":\"gamma \",\"active\":true}  \n";
+      const std::string first =
+          "{\"id\":1,\"name\":\"alpha\",\"active\":true}";
+      const std::string second =
+          "{\"id\":2,\"name\":\"beta\",\"active\":false}";
+      const std::string third =
+          "{\"id\":3,\"name\":\"gamma \",\"active\":true}";
+      expect_ok(input, {first, second, third}, "ndjson records");
+
+      document_stream stream = parse_many(input);
+      int total = 0;
+      int index = 0;
+      for (const stream_document& doc : stream) {
+        check_eq(doc.index(), static_cast<std::size_t>(index));
+        auto id = doc.get<int>("id");
+        check(id.has_value(), "id present");
+        auto name = doc.get<std::string>("name");
+        check(name.has_value(), "name present");
+        auto active = doc.get<bool>("active");
+        check(active.has_value(), "active present");
+        total += *id;
+        (void)*name;
+        (void)*active;
+        ++index;
+      }
+      check_eq(index, 3);
+      check_eq(total, 6);
+      check(!stream.failed(), "ndjson range iteration ok");
+    }};
+
+// @test stream.whitespace.empty
+[[maybe_unused]] static const registrar test_stream_whitespace_empty{
+    "stream.whitespace.empty", [] {
+      expect_ok("", {}, "empty whitespace stream");
+      expect_ok(" \t\r\n  \n\t", {}, "whitespace-only stream");
+      document_stream stream = parse_many("   ");
+      document_stream::next_type first = stream.next();
+      check(first.has_value(), "empty stream next succeeds");
+      check(!first->has_value(), "empty stream yields nullopt");
+      check(stream.at_end(), "empty stream at end");
+      check(!stream.failed(), "empty stream not failed");
+      document_stream::next_type second = stream.next();
+      check(second.has_value() && !second->has_value(),
+            "repeated next on ended stream returns nullopt");
+      std::size_t count = 0;
+      for (const stream_document& doc : stream) {
+        static_cast<void>(doc);
+        ++count;
+      }
+      check_eq(count, std::size_t{0});
+    }};
+
+// @test stream.whitespace.separators
+[[maybe_unused]] static const registrar test_stream_whitespace_separators{
+    "stream.whitespace.separators", [] {
+      expect_ok("1 2", {"1", "2"}, "space separated scalars");
+      expect_ok("\"a\"\n\"b\"", {"\"a\"", "\"b\""}, "newline separated");
+      expect_ok("{} {}", {"{}", "{}"}, "adjacent objects with space");
+      expect_ok("[]\t[]", {"[]", "[]"}, "tab separated arrays");
+
+      const auto fail_after_first =
+          [](std::string_view input, std::string_view what) {
+            document_stream stream = parse_many(input);
+            auto first = stream.next();
+            if (!first || !*first) {
+              fail(std::string{what} + ": first document expected");
+            }
+            const std::size_t first_offset = (*first)->offset();
+            const std::string first_slice{(*first)->source()};
+            check_eq(first_offset, std::size_t{0});
+            auto second = stream.next();
+            if (second.has_value()) {
+              fail(std::string{what} + ": separator error expected, got " +
+                   quote(second->has_value() ? (*second)->source()
+                                             : std::string_view{}));
+            }
+            check(stream.failed(), "separator failure latched");
+            check(stream.error() != nullptr, "separator error present");
+            check_eq(stream.error()->code, error_code::syntax);
+            check_eq(std::string_view{stream.error()->path}, "");
+            check(!first_slice.empty(), "first slice observed");
+          };
+
+      fail_after_first("1,2", "comma in whitespace stream");
+      fail_after_first("{}{}", "adjacent objects");
+      fail_after_first("\"a\"\"b\"", "adjacent strings");
+      fail_after_first("1{}", "scalar adjacent object");
+      fail_after_first("{}1", "object adjacent scalar");
+      expect_ok("true false", {"true", "false"}, "literal pair with space");
+
+      {
+        document_stream stream = parse_many("1{}");
+        auto first = stream.next();
+        check(first.has_value() && first->has_value(), "first doc 1");
+        check_eq((*first)->source(), std::string_view{"1"});
+        auto second = stream.next();
+        check(!second.has_value(), "missing whitespace rejected");
+        expect_error(stream.error(), 1, error_code::syntax, 1, 2, "",
+                     "expected whitespace between JSON values",
+                     "adjacent object offset");
+      }
+      {
+        document_stream stream = parse_many("{}{}");
+        auto first = stream.next();
+        check(first.has_value() && first->has_value(), "first {}");
+        check_eq((*first)->source(), std::string_view{"{}"});
+        auto second = stream.next();
+        check(!second.has_value(), "adjacent {} rejected");
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+                     "expected whitespace between JSON values",
+                     "adjacent braces offset");
+      }
+    }};
+
+// @test stream.whitespace.strings
+[[maybe_unused]] static const registrar test_stream_whitespace_strings{
+    "stream.whitespace.strings", [] {
+      const std::string input =
+          "\"a\\\"b\" \"line\\nbreak\" \"[{}]\" \"\\u00E9\" \"tail\\\\\"";
+      const stream_snapshot snapshot =
+          expect_ok(input,
+                    {"\"a\\\"b\"", "\"line\\nbreak\"", "\"[{}]\"",
+                     "\"\\u00E9\"", "\"tail\\\\\""},
+                    "escaped and bracket strings");
+      document_stream stream = parse_many(input);
+      std::vector<std::string> decoded;
+      for (const stream_document& doc : stream) {
+        auto text = doc.get<std::string>();
+        if (!text) {
+          fail("string get failed: " + reflect::test::describe(text.error()));
+        }
+        decoded.push_back(*text);
+      }
+      check_eq(decoded.size(), std::size_t{5});
+      check_eq(decoded[0], std::string{"a\"b"});
+      check_eq(decoded[1], std::string{"line\nbreak"});
+      check_eq(decoded[2], std::string{"[{}]"});
+      check_eq(decoded[3], std::string{"\xC3\xA9"});
+      check_eq(decoded[4], std::string{"tail\\"});
+      check_eq(snapshot.slices.size(), std::size_t{5});
+
+      std::string escaped_newline = "\"a\\nb\"";
+      auto only = parse_many(escaped_newline).next();
+      check(only.has_value() && only->has_value(), "escaped newline doc");
+      check_eq((*only)->get<std::string>().value_or(""), std::string{"a\nb"});
+      check_eq((*only)->source(), std::string_view{"\"a\\nb\""});
+
+      std::string invalid_utf8 = "\"";
+      invalid_utf8.push_back(static_cast<char>(0xC3));
+      invalid_utf8.push_back(static_cast<char>(0x28));
+      invalid_utf8.push_back('"');
+      expect_failure_at(invalid_utf8, stream_format::whitespace_delimited, 1,
+                        error_code::invalid_utf8, 1, 2, "/0",
+                        "invalid UTF-8 sequence", "invalid UTF-8 string");
+    }};
+
+// @test stream.whitespace.nested
+[[maybe_unused]] static const registrar test_stream_whitespace_nested{
+    "stream.whitespace.nested", [] {
+      const std::string object_one =
+          "{\"a\":[1,{\"b\":\"}]\"}]}";
+      const std::string array_two = "[1,2,{\"c\":[]}]";
+      const std::string object_three =
+          "{\"x\":{\"y\":[true,false,null]}}";
+      const std::string input =
+          object_one + " " + array_two + "\n" + object_three;
+      const stream_snapshot snapshot =
+          expect_ok(input, {object_one, array_two, object_three},
+                    "nested containers");
+      check_eq(snapshot.offsets.size(), std::size_t{3});
+
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "first nested doc");
+      check_eq((*first)->type(), kind::object);
+      auto a0 = (*first)->get_path<int>("/a/0");
+      check(a0.has_value() && *a0 == 1, "nested array integer");
+      auto b = (*first)->get_path<std::string>("/a/1/b");
+      check(b.has_value() && *b == "}]", "string with closing delimiters");
+      auto a1 = (*first)->root()["a"][1]["b"];
+      check_eq(a1.as_string(), std::string_view{"}]"});
+      check_eq(a1.offset(), std::size_t{13});
+
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "second nested doc");
+      check_eq((*second)->root().size(), std::size_t{3});
+      auto two = (*second)->get_path<int>("/1");
+      check(two.has_value() && *two == 2, "nested array element");
+      auto c = (*second)->get_path<std::vector<int>>("/2/c");
+      check(c.has_value() && c->empty(), "empty nested array");
+
+      auto third = stream.next();
+      check(third.has_value() && third->has_value(), "third nested doc");
+      auto yes = (*third)->get_path<bool>("/x/y/0");
+      check(yes.has_value() && *yes, "nested bool true");
+      check_eq((*third)->root()["x"]["y"][2].is_null(), true);
+      check_eq((*third)->root()["x"]["y"].size(), std::size_t{3});
+
+      auto end = stream.next();
+      check(end.has_value() && !end->has_value(), "nested stream ends");
+    }};
+
+// @test stream.whitespace.scalar_errors
+[[maybe_unused]] static const registrar test_stream_whitespace_scalar_errors{
+    "stream.whitespace.scalar_errors", [] {
+      expect_failure_at("1true", stream_format::whitespace_delimited, 1,
+                        error_code::invalid_number, 1, 2, "/0",
+                        "invalid number", "attached letters after number");
+      expect_failure_at("01", stream_format::whitespace_delimited, 1,
+                        error_code::invalid_number, 1, 2, "/0",
+                        "invalid number: leading zero", "leading zero");
+      expect_failure_at("tru", stream_format::whitespace_delimited, 0,
+                        error_code::invalid_literal, 1, 1, "/0",
+                        "invalid literal", "truncated true");
+      expect_failure_at("nul", stream_format::whitespace_delimited, 0,
+                        error_code::invalid_literal, 1, 1, "/0",
+                        "invalid literal", "truncated null");
+      expect_failure_at("\"abc", stream_format::whitespace_delimited, 0,
+                        error_code::invalid_string, 1, 1, "/0",
+                        "unterminated string", "unterminated string");
+      expect_failure_at("{\"a\":}", stream_format::whitespace_delimited, 5,
+                        error_code::syntax, 1, 6, "/0", "unexpected token",
+                        "missing object value");
+      expect_failure_at("[1,]", stream_format::whitespace_delimited, 3,
+                        error_code::syntax, 1, 4, "/0",
+                        "trailing comma in array", "array trailing comma");
+      expect_failure_at("{\"a\":1,}", stream_format::whitespace_delimited, 7,
+                        error_code::syntax, 1, 8, "/0",
+                        "trailing comma in object", "object trailing comma");
+      expect_failure_at("+1", stream_format::whitespace_delimited, 0,
+                        error_code::invalid_number, 1, 1, "/0",
+                        "invalid number", "leading plus rejected");
+    }};
+
+// @test stream.whitespace.lazy_errors
+[[maybe_unused]] static const registrar test_stream_whitespace_lazy_errors{
+    "stream.whitespace.lazy_errors", [] {
+      const std::string input = "{\"a\":1}\n{\"b\":}\n{\"c\":3}";
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "first doc succeeds");
+      const std::size_t first_offset = (*first)->offset();
+      const std::string first_slice{(*first)->source()};
+      check_eq(first_offset, std::size_t{0});
+      check_eq(first_slice, std::string{"{\"a\":1}"});
+      check(!stream.failed(), "not failed after first");
+      check(stream.error() == nullptr, "no error after first");
+      check(!stream.at_end(), "not at end after first");
+
+      auto second = stream.next();
+      check(!second.has_value(), "second doc malformed");
+      check(stream.failed(), "failed after malformed second");
+      check(stream.at_end(), "at end after error");
+      expect_error(stream.error(), 13, error_code::syntax, 2, 6, "/1",
+                   "unexpected token", "malformed second document");
+      check_eq((*first)->offset(), first_offset);
+      check_eq((*first)->source(), std::string_view{first_slice});
+      auto field_value = (*first)->get<int>("a");
+      check(field_value.has_value() && *field_value == 1,
+            "earlier document still usable after later failure");
+
+      auto third = stream.next();
+      check(!third.has_value(), "next repeats latched error");
+      check(stream.error() != nullptr, "latched error remains");
+      expect_error(stream.error(), 13, error_code::syntax, 2, 6, "/1",
+                   "unexpected token", "repeated error stable");
+      std::size_t count = 0;
+      for (const stream_document& doc : stream) {
+        static_cast<void>(doc);
+        ++count;
+      }
+      check_eq(count, std::size_t{0});
+    }};
+
+// @test stream.whitespace.diagnostics
+[[maybe_unused]] static const registrar test_stream_whitespace_diagnostics{
+    "stream.whitespace.diagnostics", [] {
+      const std::string input = "1\n2\n1true\n";
+      document_stream stream = parse_many(input);
+      check(stream.next().has_value(), "first doc ok");
+      check(stream.next().has_value(), "second doc ok");
+      auto third = stream.next();
+      check(!third.has_value(), "third doc invalid number");
+      expect_error(stream.error(), 5, error_code::invalid_number, 3, 2, "/2",
+                   "invalid number", "multi-line invalid number");
+      const std::string rendered =
+          reflect::engine::format_error(input, *stream.error());
+      check(rendered.find("line 3") != std::string::npos, "rendered line");
+      check(rendered.find("column 2") != std::string::npos, "rendered col");
+      check(rendered.find("byte 5") != std::string::npos, "rendered byte");
+      check(rendered.find("at /2") != std::string::npos, "rendered path");
+      check(rendered.find("1true") != std::string::npos, "rendered line text");
+
+      const std::string second_input = "{\"a\":1} truex";
+      document_stream second_stream = parse_many(second_input);
+      check(second_stream.next().has_value(), "first doc ok again");
+      auto bad = second_stream.next();
+      check(!bad.has_value(), "second doc invalid literal");
+      expect_error(second_stream.error(), 8, error_code::invalid_literal, 1, 9,
+                   "/1", "invalid literal", "absolute second doc error");
+
+      const std::string crlf = "1\r\n2\r\n{\"a\":}\r\n";
+      document_stream crlf_stream = parse_many(crlf);
+      check(crlf_stream.next().has_value(), "crlf doc 1");
+      check(crlf_stream.next().has_value(), "crlf doc 2");
+      auto crlf_bad = crlf_stream.next();
+      check(!crlf_bad.has_value(), "crlf doc 3 malformed");
+      expect_error(crlf_stream.error(), 11, error_code::syntax, 3, 6, "/2",
+                   "unexpected token", "crlf diagnostics");
+    }};
+
+// @test stream.whitespace.options
+[[maybe_unused]] static const registrar test_stream_whitespace_options{
+    "stream.whitespace.options", [] {
+      parse_options depth_options;
+      depth_options.max_depth = 2;
+      stream_options options;
+      options.value_options = depth_options;
+      const std::string input = "[1]\n[[[1]]]";
+      document_stream stream = parse_many(input, options);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "shallow doc ok");
+      check_eq((*first)->source(), std::string_view{"[1]"});
+      auto second = stream.next();
+      check(!second.has_value(), "deep doc rejected");
+      expect_error(stream.error(), 6, error_code::max_depth, 2, 3, "/1",
+                   "maximum nesting depth exceeded", "stream max depth");
+
+      parse_options utf8_options;
+      utf8_options.validate_utf8 = false;
+      options = stream_options{};
+      options.value_options = utf8_options;
+      std::string invalid_utf8 = "\"";
+      invalid_utf8.push_back(static_cast<char>(0xFF));
+      invalid_utf8.push_back('"');
+      document_stream lenient = parse_many(invalid_utf8, options);
+      auto doc = lenient.next();
+      check(doc.has_value() && doc->has_value(), "utf8 disabled accepts");
+      auto text = (*doc)->get<std::string>();
+      check(text.has_value(), "string get under utf8 disabled");
+      check_eq(text->size(), std::size_t{1});
+      check_eq(static_cast<unsigned char>((*text)[0]), 0xFFU);
+
+      parse_options reject_options;
+      reject_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+      options.value_options = reject_options;
+      const std::string duplicates = "{\"a\":1,\"a\":2}\n{\"b\":3}";
+      document_stream rejecting = parse_many(duplicates, options);
+      auto duplicate_doc = rejecting.next();
+      check(!duplicate_doc.has_value(), "duplicate rejected");
+      expect_error(rejecting.error(), 7, error_code::duplicate_key, 1, 8,
+                   "/0", "duplicate object key", "stream duplicate reject");
+
+      parse_options first_options;
+      first_options.duplicates = reflect::engine::format::duplicate_keys::first_wins;
+      options.value_options = first_options;
+      document_stream first_wins = parse_many("{\"a\":1,\"a\":2}", options);
+      auto first_doc = first_wins.next();
+      check(first_doc.has_value() && first_doc->has_value(), "first wins parse");
+      auto first_value = (*first_doc)->get<int>("a");
+      check(first_value.has_value() && *first_value == 1,
+            "first wins value");
+      options.value_options.duplicates =
+          reflect::engine::format::duplicate_keys::last_wins;
+      document_stream last_wins = parse_many("{\"a\":1,\"a\":2}", options);
+      auto last_doc = last_wins.next();
+      check(last_doc.has_value() && last_doc->has_value(), "last wins parse");
+      auto last_value = (*last_doc)->get<int>("a");
+      check(last_value.has_value() && *last_value == 2, "last wins value");
+    }};
+
+// @test stream.whitespace.large
+[[maybe_unused]] static const registrar test_stream_whitespace_large{
+    "stream.whitespace.large", [] {
+      std::string input;
+      input.reserve(5000);
+      constexpr int count = 500;
+      for (int i = 0; i < count; ++i) {
+        input += "{\"id\":";
+        input += std::to_string(i);
+        input += ",\"name\":\"n";
+        input += std::to_string(i);
+        input += "\"}\n";
+      }
+      document_stream stream = parse_many(input);
+      long long total = 0;
+      int seen = 0;
+      for (const stream_document& doc : stream) {
+        auto id = doc.get<int>("id");
+        if (!id) {
+          fail("large id failed");
+        }
+        auto name = doc.get<std::string>("name");
+        if (!name) {
+          fail("large name failed");
+        }
+        check(*name == "n" + std::to_string(*id), "large name matches id");
+        total += *id;
+        ++seen;
+      }
+      check_eq(seen, count);
+      check_eq(total, 124750LL);
+      check(!stream.failed(), "large stream no failure");
+      check(stream.at_end(), "large stream ended");
+    }};
+
+// @test stream.newline.basic
+[[maybe_unused]] static const registrar test_stream_newline_basic{
+    "stream.newline.basic", [] {
+      const std::string input =
+          "\n\n  {\"a\":1}\n\t[1,2]  \r\n\"x\"\n  42";
+      expect_ok(input, stream_format::newline_delimited,
+                {"{\"a\":1}", "[1,2]", "\"x\"", "42"},
+                "newline delimited documents");
+      expect_ok("1\r\n2\r\n3\r\n", stream_format::newline_delimited,
+                {"1", "2", "3"}, "crlf newline stream");
+      expect_ok("  \n \t\n", stream_format::newline_delimited, {},
+                "newline blank lines only");
+      expect_ok("", stream_format::newline_delimited, {},
+                "newline empty stream");
+      expect_ok("  true  \n  false", stream_format::newline_delimited,
+                {"true", "false"}, "scalars with surrounding spaces");
+
+      document_stream stream =
+          parse_many("1\n2\n3", stream_format::newline_delimited);
+      check_eq(stream.options().format, stream_format::newline_delimited);
+      std::vector<std::string> lines;
+      for (const stream_document& doc : stream) {
+        lines.emplace_back(doc.source());
+      }
+      check_eq(lines.size(), std::size_t{3});
+      check_eq(lines[0], std::string{"1"});
+      check_eq(lines[1], std::string{"2"});
+      check_eq(lines[2], std::string{"3"});
+    }};
+
+// @test stream.newline.errors
+[[maybe_unused]] static const registrar test_stream_newline_errors{
+    "stream.newline.errors", [] {
+      {
+        document_stream stream =
+            parse_many("1 2\n", stream_format::newline_delimited);
+        auto first = stream.next();
+        check(first.has_value() && first->has_value(), "first line ok");
+        auto second = stream.next();
+        check(!second.has_value(), "second value on same line rejected");
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+                     "expected newline after JSON value",
+                     "same-line second value");
+      }
+      {
+        document_stream stream =
+            parse_many("1\n2 3\n", stream_format::newline_delimited);
+        check(stream.next().has_value(), "line 1 ok");
+        check(stream.next().has_value(), "line 2 scalar ok");
+        auto third = stream.next();
+        check(!third.has_value(), "extra value on line 2 rejected");
+        expect_error(stream.error(), 4, error_code::syntax, 2, 3, "",
+                     "expected newline after JSON value",
+                     "second value on later line");
+      }
+      expect_failure_at("{\"a\":\n1}", stream_format::newline_delimited, 5,
+                        error_code::syntax, 1, 6, "",
+                        "unexpected newline inside newline_delimited document",
+                        "embedded newline in container");
+      {
+        document_stream stream =
+            parse_many("1\n{\n\"a\":1}\n",
+                       stream_format::newline_delimited);
+        check(stream.next().has_value(), "newline object first doc");
+        auto second = stream.next();
+        check(!second.has_value(), "embedded newline object rejected");
+        expect_error(stream.error(), 3, error_code::syntax, 2, 2, "",
+                     "unexpected newline inside newline_delimited document",
+                     "embedded newline object");
+      }
+      {
+        document_stream stream =
+            parse_many("1\ntruex\n", stream_format::newline_delimited);
+        check(stream.next().has_value(), "newline literal first doc");
+        auto second = stream.next();
+        check(!second.has_value(), "invalid literal line two rejected");
+        expect_error(stream.error(), 2, error_code::invalid_literal, 2, 1,
+                     "/1", "invalid literal", "invalid literal on line two");
+      }
+      {
+        document_stream stream =
+            parse_many("1\n2\n,3\n", stream_format::newline_delimited);
+        check(stream.next().has_value(), "newline comma doc 1");
+        check(stream.next().has_value(), "newline comma doc 2");
+        auto third = stream.next();
+        check(!third.has_value(), "leading comma line rejected");
+        expect_error(stream.error(), 4, error_code::syntax, 3, 1, "",
+                     "expected JSON value", "leading comma line");
+      }
+      expect_failure_at("bad\n", stream_format::newline_delimited, 0,
+                        error_code::invalid_literal, 1, 1, "/0",
+                        "invalid literal", "bad first line");
+    }};
+
+// @test stream.newline.containers
+[[maybe_unused]] static const registrar test_stream_newline_containers{
+    "stream.newline.containers", [] {
+      expect_ok("{\"a\":[1,2]}\n[]\n{}\n",
+                stream_format::newline_delimited,
+                {"{\"a\":[1,2]}", "[]", "{}"},
+                "containers per line");
+      document_stream stream = parse_many(
+          "{\"id\":1,\"tags\":[\"a\",\"b\"]}\n"
+          "{\"id\":2,\"tags\":[]}\n",
+          stream_format::newline_delimited);
+      auto values = [&stream]() {
+        std::vector<stream_tagged> out;
+        for (const stream_document& doc : stream) {
+          auto parsed = doc.get<stream_tagged>();
+          if (!parsed) {
+            fail("tagged parse failed: " +
+                 reflect::test::describe(parsed.error()));
+          }
+          out.push_back(std::move(*parsed));
+        }
+        return out;
+      }();
+      check_eq(values.size(), std::size_t{2});
+      check_eq(values[0].id, 1);
+      check_eq(values[0].tags.size(), std::size_t{2});
+      check_eq(values[0].tags[0], std::string{"a"});
+      check_eq(values[1].id, 2);
+      check_eq(values[1].tags.size(), std::size_t{0});
+      check(!stream.failed(), "tagged newline stream ok");
+    }};
+
+// @test stream.comma.basic
+[[maybe_unused]] static const registrar test_stream_comma_basic{
+    "stream.comma.basic", [] {
+      expect_ok("1,2,3", stream_format::comma_delimited, {"1", "2", "3"},
+                "comma scalars");
+      const std::string input =
+          " {\"a\":1} , [1,2] ,\n\"x,y\" ,\t{\"b\":[3]} ";
+      expect_ok(input, stream_format::comma_delimited,
+                {"{\"a\":1}", "[1,2]", "\"x,y\"", "{\"b\":[3]}"},
+                "comma mixed values");
+      const std::string empty;
+      expect_ok(empty, stream_format::comma_delimited, {},
+                "empty comma stream");
+      expect_ok("   \n\t", stream_format::comma_delimited, {},
+                "whitespace-only comma stream");
+      expect_ok("true,false,null", stream_format::comma_delimited,
+                {"true", "false", "null"}, "comma literals");
+      document_stream stream =
+          parse_many("1,2,3", stream_format::comma_delimited);
+      int sum = 0;
+      for (const stream_document& doc : stream) {
+        auto value = doc.get<int>();
+        if (!value) {
+          fail("comma int failed");
+        }
+        sum += *value;
+      }
+      check_eq(sum, 6);
+      check(!stream.failed(), "comma range iteration ok");
+    }};
+
+// @test stream.comma.errors
+[[maybe_unused]] static const registrar test_stream_comma_errors{
+    "stream.comma.errors", [] {
+      {
+        document_stream stream =
+            parse_many("1,", stream_format::comma_delimited);
+        check(stream.next().has_value(), "first comma doc ok");
+        auto next = stream.next();
+        check(!next.has_value(), "trailing comma rejected");
+        expect_error(stream.error(), 2, error_code::unexpected_eof, 1, 3, "",
+                     "unexpected end of input after ','",
+                     "comma trailing eof");
+      }
+      expect_failure_at(",1", stream_format::comma_delimited, 0,
+                        error_code::syntax, 1, 1, "", "expected JSON value",
+                        "leading comma");
+      {
+        document_stream stream =
+            parse_many("1,,2", stream_format::comma_delimited);
+        check(stream.next().has_value(), "repeated comma doc 1");
+        check(!stream.next().has_value(), "repeated comma rejected");
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+                     "expected JSON value", "repeated comma offset");
+      }
+      {
+        document_stream stream =
+            parse_many("1,]", stream_format::comma_delimited);
+        check(stream.next().has_value(), "comma bracket doc 1");
+        check(!stream.next().has_value(), "comma bracket rejected");
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+                     "expected JSON value", "comma bracket offset");
+      }
+      {
+        document_stream stream =
+            parse_many("1 2", stream_format::comma_delimited);
+        check(stream.next().has_value(), "missing comma doc 1");
+        check(!stream.next().has_value(), "missing comma rejected");
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+                     "expected ',' between JSON values", "missing comma offset");
+      }
+      {
+        document_stream stream =
+            parse_many("{} {}", stream_format::comma_delimited);
+        check(stream.next().has_value(), "missing comma object 1");
+        check(!stream.next().has_value(), "missing comma object rejected");
+        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "",
+                     "expected ',' between JSON values",
+                     "missing comma containers offset");
+      }
+      {
+        document_stream stream =
+            parse_many("1,2 x", stream_format::comma_delimited);
+        check(stream.next().has_value(), "comma doc 1");
+        check(stream.next().has_value(), "comma doc 2");
+        check(!stream.next().has_value(), "comma doc 3 missing separator");
+        expect_error(stream.error(), 4, error_code::syntax, 1, 5, "",
+                     "expected ',' between JSON values",
+                     "garbage after second comma doc");
+      }
+      {
+        document_stream stream = parse_many("1, 2, {\"a\":}",
+                                            stream_format::comma_delimited);
+        check(stream.next().has_value(), "comma malformed doc 1");
+        check(stream.next().has_value(), "comma malformed doc 2");
+        check(!stream.next().has_value(), "comma malformed doc 3");
+        expect_error(stream.error(), 11, error_code::syntax, 1, 12, "/2",
+                     "unexpected token", "malformed third comma document");
+      }
+    }};
+
+// @test stream.comma.nested
+[[maybe_unused]] static const registrar test_stream_comma_nested{
+    "stream.comma.nested", [] {
+      const std::string input =
+          "[1,2],{\"a\":1,\"b\":[3,4]},\"c,d\",{\"e\":{\"f\":5}}";
+      const stream_snapshot snapshot =
+          expect_ok(input, stream_format::comma_delimited,
+                    {"[1,2]", "{\"a\":1,\"b\":[3,4]}", "\"c,d\"",
+                     "{\"e\":{\"f\":5}}"},
+                    "comma nested");
+      check_eq(snapshot.slices.size(), std::size_t{4});
+      document_stream stream =
+          parse_many(input, stream_format::comma_delimited);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "first comma nested");
+      check_eq((*first)->get_path<int>("/1").value_or(-1), 2);
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "second comma nested");
+      check_eq((*second)->get_path<int>("/b/1").value_or(-1), 4);
+      auto third = stream.next();
+      check(third.has_value() && third->has_value(), "third comma nested");
+      check_eq((*third)->get<std::string>().value_or(""), std::string{"c,d"});
+      auto fourth = stream.next();
+      check(fourth.has_value() && fourth->has_value(), "fourth comma nested");
+      check_eq((*fourth)->get_path<int>("/e/f").value_or(-1), 5);
+      auto end = stream.next();
+      check(end.has_value() && !end->has_value(), "comma nested ends");
+    }};
+
+// @test stream.array.basic
+[[maybe_unused]] static const registrar test_stream_array_basic{
+    "stream.array.basic", [] {
+      const std::string input =
+          " [1, {\"a\":2}, [3,4], \"x,y\", true] ";
+      const stream_snapshot snapshot =
+          expect_ok(input, stream_format::comma_delimited_array,
+                    {"1", "{\"a\":2}", "[3,4]", "\"x,y\"", "true"},
+                    "array stream elements");
+      check_eq(snapshot.indices.size(), std::size_t{5});
+      document_stream stream =
+          parse_many(input, stream_format::comma_delimited_array);
+      auto docs = [&stream]() {
+        std::vector<std::string> slices;
+        for (const stream_document& doc : stream) {
+          slices.emplace_back(doc.source());
+        }
+        return slices;
+      }();
+      check_eq(docs.size(), std::size_t{5});
+      check_eq(docs[0], std::string{"1"});
+      check_eq(docs[2], std::string{"[3,4]"});
+      check_eq(docs[4], std::string{"true"});
+      check(!stream.failed(), "array range stream ok");
+
+      expect_ok("[]", stream_format::comma_delimited_array, {},
+                "empty array stream");
+      expect_ok(" [ \n\t ] ", stream_format::comma_delimited_array, {},
+                "whitespace empty array stream");
+      expect_ok("[1,2,3]", stream_format::comma_delimited_array,
+                {"1", "2", "3"}, "simple array stream");
+      expect_ok("[[1,2],[3]]", stream_format::comma_delimited_array,
+                {"[1,2]", "[3]"}, "nested array elements");
+      expect_ok("[{\"a\":\"],\"},{\"b\":2}]",
+                stream_format::comma_delimited_array,
+                {"{\"a\":\"],\"}", "{\"b\":2}"},
+                "delimiters inside strings in array stream");
+    }};
+
+// @test stream.array.empty
+[[maybe_unused]] static const registrar test_stream_array_empty{
+    "stream.array.empty", [] {
+      document_stream stream =
+          parse_many("  [  ]  ", stream_format::comma_delimited_array);
+      auto next = stream.next();
+      check(next.has_value(), "empty array next succeeds");
+      check(!next->has_value(), "empty array yields nullopt");
+      check(stream.at_end(), "empty array at end");
+      check(!stream.failed(), "empty array not failed");
+      check(stream.error() == nullptr, "empty array no error");
+      std::size_t count = 0;
+      for (const stream_document& doc : stream) {
+        static_cast<void>(doc);
+        ++count;
+      }
+      check_eq(count, std::size_t{0});
+    }};
+
+// @test stream.array.errors
+[[maybe_unused]] static const registrar test_stream_array_errors{
+    "stream.array.errors", [] {
+      expect_failure_at("1 2", stream_format::comma_delimited_array, 0,
+                        error_code::syntax, 1, 1, "",
+                        "expected '[' at start of comma_delimited_array stream",
+                        "non-array prefix");
+      expect_failure_at("", stream_format::comma_delimited_array, 0,
+                        error_code::unexpected_eof, 1, 1, "",
+                        "unexpected end of input, expected '['",
+                        "empty array input");
+      expect_failure_at("   ", stream_format::comma_delimited_array, 3,
+                        error_code::unexpected_eof, 1, 4, "",
+                        "unexpected end of input, expected '['",
+                        "whitespace array input");
+      expect_failure_at("[", stream_format::comma_delimited_array, 1,
+                        error_code::unexpected_eof, 1, 2, "",
+                        "unexpected end of input in comma_delimited_array "
+                        "stream",
+                        "unclosed array start");
+      expect_failure_at("[,1]", stream_format::comma_delimited_array, 1,
+                        error_code::syntax, 1, 2, "",
+                        "expected JSON value in comma_delimited_array stream",
+                        "leading comma array");
+      {
+        document_stream stream =
+            parse_many("[1,]", stream_format::comma_delimited_array);
+        check(stream.next().has_value(), "trailing comma array doc 1");
+        check(!stream.next().has_value(), "trailing comma array rejected");
+        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "",
+                     "trailing comma in comma_delimited_array stream",
+                     "trailing comma array offset");
+      }
+      {
+        document_stream stream =
+            parse_many("[1 2]", stream_format::comma_delimited_array);
+        check(stream.next().has_value(), "missing comma array doc 1");
+        check(!stream.next().has_value(), "missing comma array rejected");
+        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "",
+                     "expected ',' or ']' in comma_delimited_array stream",
+                     "missing comma array offset");
+      }
+      {
+        document_stream stream =
+            parse_many("[1", stream_format::comma_delimited_array);
+        check(stream.next().has_value(), "first array element ok");
+        check(!stream.next().has_value(), "unterminated array error");
+        expect_error(stream.error(), 2, error_code::unexpected_eof, 1, 3, "",
+                     "unexpected end of input in comma_delimited_array stream",
+                     "unclosed array after element");
+      }
+      {
+        document_stream stream =
+            parse_many("[1] x", stream_format::comma_delimited_array);
+        check(stream.next().has_value(), "array element ok");
+        auto end = stream.next();
+        check(!end.has_value(), "trailing content rejected");
+        expect_error(stream.error(), 4, error_code::trailing_data, 1, 5, "",
+                     "trailing data after comma_delimited_array",
+                     "array trailing content");
+      }
+      expect_failure_at("[] x", stream_format::comma_delimited_array, 3,
+                        error_code::trailing_data, 1, 4, "",
+                        "trailing data after comma_delimited_array",
+                        "empty array trailing content");
+      expect_failure_at("[{\"a\":}, 2]", stream_format::comma_delimited_array,
+                        6, error_code::syntax, 1, 7, "/0",
+                        "unexpected token", "malformed array element");
+      {
+        document_stream stream =
+            parse_many("[1, 2", stream_format::comma_delimited_array);
+        check(stream.next().has_value(), "unclosed array doc 1");
+        check(stream.next().has_value(), "unclosed array doc 2");
+        check(!stream.next().has_value(), "unclosed array rejected");
+        expect_error(stream.error(), 5, error_code::unexpected_eof, 1, 6, "",
+                     "unexpected end of input in comma_delimited_array "
+                     "stream",
+                     "unclosed array after two elements");
+      }
+    }};
+
+// @test stream.array.nested
+[[maybe_unused]] static const registrar test_stream_array_nested{
+    "stream.array.nested", [] {
+      const std::string input =
+          "[{\"id\":1,\"tags\":[\"x\"]},{\"id\":2,\"tags\":[]}]";
+      document_stream stream =
+          parse_many(input, stream_format::comma_delimited_array);
+      std::vector<stream_tagged> values;
+      for (const stream_document& doc : stream) {
+        auto parsed = doc.get<stream_tagged>();
+        if (!parsed) {
+          fail("array tagged parse failed: " +
+               reflect::test::describe(parsed.error()));
+        }
+        values.push_back(std::move(*parsed));
+      }
+      check_eq(values.size(), std::size_t{2});
+      check_eq(values[0].id, 1);
+      check_eq(values[0].tags.size(), std::size_t{1});
+      check_eq(values[0].tags[0], std::string{"x"});
+      check_eq(values[1].id, 2);
+      check_eq(values[1].tags.size(), std::size_t{0});
+      check(!stream.failed(), "array nested stream ok");
+    }};
+
+// @test stream.sequence.basic
+[[maybe_unused]] static const registrar test_stream_sequence_basic{
+    "stream.sequence.basic", [] {
+      const std::string input =
+          "\x1e{\"a\":1}\n\x1e 2\n\x1e\"x\"\n";
+      const stream_snapshot snapshot =
+          expect_ok(input, stream_format::json_sequence,
+                    {"{\"a\":1}", "2", "\"x\""}, "json sequence records");
+      check_eq(snapshot.offsets.size(), std::size_t{3});
+      expect_ok("\x1e" "1\x1e" "2", stream_format::json_sequence, {"1", "2"},
+                "adjacent sequence scalars");
+      expect_ok("\x1etrue\x1e[]", stream_format::json_sequence,
+                {"true", "[]"}, "sequence literal and array");
+      expect_ok("", stream_format::json_sequence, {}, "empty sequence");
+      expect_ok("\n \t", stream_format::json_sequence, {},
+                "whitespace-only sequence");
+      expect_ok(" \n\x1e" "42\n\x1e" "{\"b\":[1,2]}\n",
+                stream_format::json_sequence, {"42", "{\"b\":[1,2]}"},
+                "padded sequence");
+
+      document_stream stream =
+          parse_many(input, stream_format::json_sequence);
+      std::vector<int> ints;
+      for (const stream_document& doc : stream) {
+        if (doc.type() == kind::integer) {
+          auto value = doc.get<int>();
+          if (!value) {
+            fail("sequence int get failed");
+          }
+          ints.push_back(*value);
+        }
+      }
+      check_eq(ints.size(), std::size_t{1});
+      check_eq(ints[0], 2);
+      check(!stream.failed(), "sequence range iteration ok");
+    }};
+
+// @test stream.sequence.errors
+[[maybe_unused]] static const registrar test_stream_sequence_errors{
+    "stream.sequence.errors", [] {
+      expect_failure_at("1", stream_format::json_sequence, 0,
+                        error_code::syntax, 1, 1, "",
+                        "expected record separator (0x1E) before JSON text",
+                        "sequence missing leading rs");
+      expect_failure_at("\x1e", stream_format::json_sequence, 1,
+                        error_code::unexpected_eof, 1, 2, "",
+                        "unexpected end of input after record separator",
+                        "sequence rs eof");
+      expect_failure_at("\x1e\x1e", stream_format::json_sequence, 1,
+                        error_code::syntax, 1, 2, "",
+                        "expected JSON value after record separator",
+                        "sequence double rs");
+      expect_failure_at("\x1e tru", stream_format::json_sequence, 2,
+                        error_code::invalid_literal, 1, 3, "/0",
+                        "invalid literal", "sequence invalid document");
+      {
+        document_stream stream =
+            parse_many("\x1e" "1 x", stream_format::json_sequence);
+        check(stream.next().has_value(), "sequence first doc ok");
+        auto second = stream.next();
+        check(!second.has_value(), "sequence missing rs before next doc");
+        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "",
+                     "expected record separator (0x1E) before JSON text",
+                     "sequence trailing garbage");
+      }
+      {
+        document_stream stream =
+            parse_many("\x1e" "{\"a\":}\n\x1e" "2", stream_format::json_sequence);
+        auto first = stream.next();
+        check(!first.has_value(), "sequence first malformed");
+        expect_error(stream.error(), 6, error_code::syntax, 1, 7, "/0",
+                     "unexpected token", "sequence malformed first");
+      }
+      {
+        document_stream stream =
+            parse_many("\x1e" "1\n\x1e" "2\nx", stream_format::json_sequence);
+        check(stream.next().has_value(), "sequence doc 1");
+        check(stream.next().has_value(), "sequence doc 2");
+        auto third = stream.next();
+        check(!third.has_value(), "sequence trailing invalid text");
+        expect_error(stream.error(), 6, error_code::syntax, 3, 1, "",
+                     "expected record separator (0x1E) before JSON text",
+                     "sequence trailing non-rs");
+      }
+    }};
+
+// @test stream.iterator.range_for
+[[maybe_unused]] static const registrar test_stream_iterator_range_for{
+    "stream.iterator.range_for", [] {
+      const std::string input = "{\"a\":1}\n[2,3]\n\"txt\"\n";
+      document_stream stream =
+          parse_many(input, stream_format::whitespace_delimited);
+      std::vector<std::size_t> indices;
+      std::vector<std::size_t> offsets;
+      std::vector<std::string> slices;
+      for (auto it = stream.begin(); it != stream.end(); ++it) {
+        const stream_document& doc = *it;
+        indices.push_back(doc.index());
+        offsets.push_back(doc.offset());
+        slices.emplace_back(doc.source());
+      }
+      check_eq(indices.size(), std::size_t{3});
+      check_eq(indices[0], std::size_t{0});
+      check_eq(indices[1], std::size_t{1});
+      check_eq(indices[2], std::size_t{2});
+      check_eq(slices[0], std::string{"{\"a\":1}"});
+      check_eq(slices[1], std::string{"[2,3]"});
+      check_eq(slices[2], std::string{"\"txt\""});
+      check_eq(offsets[0], input.find("{\"a\":1}"));
+      check_eq(offsets[1], input.find("[2,3]"));
+      check_eq(offsets[2], input.find("\"txt\""));
+      check(stream.at_end(), "explicit iterator reaches end");
+
+      document_stream arrow_stream = parse_many("1 2");
+      auto it = arrow_stream.begin();
+      check(it != arrow_stream.end(), "arrow iterator not end");
+      check_eq(it->source(), std::string_view{"1"});
+      check_eq(it->get<int>().value_or(-1), 1);
+      ++it;
+      check_eq(it->source(), std::string_view{"2"});
+      check(it->get<int>().value_or(-1) == 2, "arrow second value");
+      ++it;
+      check(it == arrow_stream.end(), "arrow iterator at end");
+      ++it;
+      check(it == arrow_stream.end(), "increment at end stays end");
+    }};
+
+// @test stream.iterator.errors
+[[maybe_unused]] static const registrar test_stream_iterator_errors{
+    "stream.iterator.errors", [] {
+      const std::string input = "1\n2\n1true\n4\n";
+      document_stream stream = parse_many(input);
+      std::vector<std::string> slices;
+      for (const stream_document& doc : stream) {
+        slices.emplace_back(doc.source());
+      }
+      check_eq(slices.size(), std::size_t{2});
+      check_eq(slices[0], std::string{"1"});
+      check_eq(slices[1], std::string{"2"});
+      check(stream.failed(), "range-for latched error");
+      check(stream.at_end(), "range-for stopped at error");
+      check(stream.error() != nullptr, "range-for error accessible");
+      expect_error(stream.error(), 5, error_code::invalid_number, 3, 2, "/2",
+                   "invalid number", "range-for error details");
+      auto after = stream.next();
+      check(!after.has_value(), "next after range error returns error");
+
+      document_stream empty = parse_many("  \n\t");
+      std::size_t count = 0;
+      for (const stream_document& doc : empty) {
+        static_cast<void>(doc);
+        ++count;
+      }
+      check_eq(count, std::size_t{0});
+      check(!empty.failed(), "empty range no failure");
+      check(empty.error() == nullptr, "empty range no error");
+      check(empty.begin() == empty.end(), "empty begin equals end");
+    }};
+
+// @test stream.document.metadata
+[[maybe_unused]] static const registrar test_stream_document_metadata{
+    "stream.document.metadata", [] {
+      const std::string input = "  {\"a\": 42}\n [1, 2]\n";
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "meta first doc");
+      const stream_document& doc = **first;
+      check(doc.valid(), "doc valid");
+      check(static_cast<bool>(doc), "doc bool true");
+      check_eq(doc.index(), std::size_t{0});
+      check_eq(doc.offset(), std::size_t{2});
+      check_eq(doc.source(), std::string_view{"{\"a\": 42}"});
+      check_eq(doc.source().size(), std::size_t{9});
+      check_eq(doc.document().input(), std::string_view{"{\"a\": 42}"});
+      check_eq(doc.type(), kind::object);
+      check_eq(doc.root().offset(), std::size_t{0});
+      check_eq(doc.absolute_offset(0), doc.offset());
+      check_eq(doc.root()["a"].offset(), std::size_t{6});
+      check_eq(doc.absolute_offset(doc.root()["a"].offset()), std::size_t{8});
+      check_eq(input.substr(doc.absolute_offset(6), 2),
+               std::string_view{"42"});
+
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "meta second doc");
+      check_eq((*second)->index(), std::size_t{1});
+      check_eq((*second)->offset(), input.find("[1, 2]"));
+      check_eq((*second)->source(), std::string_view{"[1, 2]"});
+      check_eq((*second)->get_path<int>("/1").value_or(-1), 2);
+      check_eq((*second)->root().size(), std::size_t{2});
+    }};
+
+// @test stream.document.dynamic_access
+[[maybe_unused]] static const registrar test_stream_document_dynamic_access{
+    "stream.document.dynamic_access", [] {
+      const std::string input =
+          "{\"user\":{\"name\":\"ann\",\"age\":31},\"tags\":[\"a\",\"b\"]}\n"
+          "[10,20,30]\n";
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "dynamic first");
+      const stream_document& doc = **first;
+      const auto root = doc.root();
+      check(root.is_object(), "root object");
+      check_eq(root["user"].key_at(0), std::string_view{"name"});
+      check_eq(root["user"]["name"].as_string(), std::string_view{"ann"});
+      check_eq(root["user"]["age"].as_int64(), std::int64_t{31});
+      check_eq(root["tags"].size(), std::size_t{2});
+      check_eq(root["tags"][1].as_string(), std::string_view{"b"});
+      check(root.contains("user"), "contains key");
+      check(!root.contains("missing"), "missing key");
+      auto missing = doc.get<int>("missing");
+      check(!missing.has_value(), "missing get error");
+      expect_error(&missing.error(), 0, error_code::missing_key, 1, 1,
+                   "/0/missing", "missing key 'missing'",
+                   "dynamic missing key error");
+      auto wrong = root["user"]["age"].get<std::string>();
+      check(!wrong.has_value(), "wrong type error");
+      check_eq(wrong.error().code, error_code::type_mismatch);
+      check_eq(wrong.error().offset, root["user"]["age"].offset());
+
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "dynamic second");
+      check_eq((*second)->type(), kind::array);
+      auto array = (*second)->root();
+      std::int64_t total = 0;
+      for (const auto& element : array.elements()) {
+        total += element.as_int64();
+      }
+      check_eq(total, std::int64_t{60});
+      check_eq(array[2].as_int64(), std::int64_t{30});
+    }};
+
+// @test stream.document.typed
+[[maybe_unused]] static const registrar test_stream_document_typed{
+    "stream.document.typed", [] {
+      const std::string input =
+          "{\"id\":1,\"name\":\"one\",\"active\":true}\n"
+          "{\"id\":2,\"name\":\"two\",\"active\":false}\n";
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "typed first doc");
+      auto direct = (*first)->get<stream_record>();
+      check(direct.has_value(), "typed get<T> record");
+      check_eq(direct->id, 1);
+      check_eq(direct->name, std::string{"one"});
+      check_eq(direct->active, true);
+      auto via_to = (*first)->to<stream_record>();
+      check(via_to.has_value(), "typed to<T> record");
+      check_eq(via_to->id, 1);
+      check_eq((*first)->get<int>("id").value_or(-1), 1);
+      check_eq((*first)->get<std::string>("name").value_or(""),
+               std::string{"one"});
+      check_eq((*first)->get<bool>("active").value_or(false), true);
+      check_eq((*first)->get_path<std::string>("/name").value_or(""),
+               std::string{"one"});
+
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "typed second doc");
+      auto record = (*second)->get<stream_record>();
+      check(record.has_value(), "typed second record");
+      check_eq(record->id, 2);
+      check_eq(record->name, std::string{"two"});
+      check_eq(record->active, false);
+      check(!stream.failed(), "typed stream ok");
+    }};
+
+// @test stream.document.typed_errors
+[[maybe_unused]] static const registrar test_stream_document_typed_errors{
+    "stream.document.typed_errors", [] {
+      const std::string input =
+          "{\"id\":1,\"name\":\"ok\",\"active\":true}\n"
+          "{\"id\":\"bad\",\"name\":\"two\",\"active\":false}\n";
+      const std::size_t second_start = input.find('\n') + 1;
+      const std::size_t bad_offset = input.find("\"bad\"");
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "typed error first ok");
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "typed error second ok");
+      auto bad = (*second)->get<stream_record>();
+      check(!bad.has_value(), "typed bad integer rejected");
+      check_eq(bad.error().code, error_code::type_mismatch);
+      check_eq(bad.error().offset, bad_offset);
+      check_eq(bad.error().line, std::uint32_t{2});
+      check_eq(bad.error().column,
+               static_cast<std::uint32_t>(bad_offset - second_start + 1));
+      check_eq(std::string_view{bad.error().path}, "/1/id");
+      check_eq(std::string_view{bad.error().message},
+               "field 'id': expected integer");
+
+      auto keyed = (*second)->get<int>("name");
+      check(!keyed.has_value(), "typed keyed mismatch");
+      check_eq(keyed.error().code, error_code::type_mismatch);
+      check_eq(keyed.error().offset, input.find("\"two\""));
+      check_eq(std::string_view{keyed.error().path}, "/1/name");
+      check_eq(std::string_view{keyed.error().message}, "expected integer");
+
+      auto missing = (*second)->get<int>("missing");
+      check(!missing.has_value(), "typed missing field");
+      check_eq(missing.error().code, error_code::missing_key);
+      check_eq(missing.error().offset, second_start);
+      check_eq(missing.error().line, std::uint32_t{2});
+      check_eq(missing.error().column, std::uint32_t{1});
+      check_eq(std::string_view{missing.error().path}, "/1/missing");
+      check_eq(std::string_view{missing.error().message},
+               "missing key 'missing'");
+
+      auto pointer = (*second)->get_path<int>("/id/extra");
+      check(!pointer.has_value(), "typed pointer into scalar");
+      check_eq(pointer.error().code, error_code::type_mismatch);
+      check_eq(pointer.error().offset, bad_offset);
+      check_eq(std::string_view{pointer.error().path}, "/1/id/extra");
+      check_eq(std::string_view{pointer.error().message},
+               "pointer step into scalar value");
+
+      auto overflow = parse_many("999999999999999999999999\n").next();
+      check(overflow.has_value() && overflow->has_value(), "overflow doc");
+      auto big = (*overflow)->get<std::int64_t>();
+      check(!big.has_value(), "int64 overflow");
+      check_eq(big.error().code, error_code::out_of_range);
+      check_eq(big.error().offset, std::size_t{0});
+      check_eq(std::string_view{big.error().path}, "/0");
+      check_eq(std::string_view{big.error().message}, "integer out of range");
+    }};
+
+// @test stream.document.typed_struct_errors
+[[maybe_unused]] static const registrar test_stream_document_typed_struct_errors{
+    "stream.document.typed_struct_errors", [] {
+      const std::string input =
+          "{\"id\":1,\"name\":\"ok\",\"active\":true}\n"
+          "{\"id\":2,\"active\":false}\n";
+      document_stream stream = parse_many(input);
+      check(stream.next().has_value(), "struct error doc 1");
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "struct error doc 2");
+      auto missing = (*second)->get<stream_record>();
+      check(!missing.has_value(), "missing reflected field");
+      check_eq(missing.error().code, error_code::missing_field);
+      check_eq(missing.error().offset, input.find("{\"id\":2"));
+      check_eq(missing.error().line, std::uint32_t{2});
+      check_eq(missing.error().column, std::uint32_t{1});
+      check_eq(std::string_view{missing.error().path}, "/1/name");
+      check_eq(std::string_view{missing.error().message},
+               "missing field 'name'");
+
+      const std::string nested_input =
+          "{\"id\":1,\"name\":\"ok\",\"active\":\"yes\"}\n";
+      document_stream nested = parse_many(nested_input);
+      auto doc = nested.next();
+      check(doc.has_value() && doc->has_value(), "nested error doc");
+      auto bad = (*doc)->get<stream_record>();
+      check(!bad.has_value(), "nested reflected type error");
+      check_eq(bad.error().code, error_code::type_mismatch);
+      check_eq(bad.error().offset, std::size_t{29});
+      check(bad.error().line == 1 && bad.error().column == 30,
+            "nested reflected line column");
+      check_eq(std::string_view{bad.error().path}, "/0/active");
+      check_eq(std::string_view{bad.error().message},
+               "field 'active': expected boolean");
+    }};
+
+// @test stream.document.string_view
+[[maybe_unused]] static const registrar test_stream_document_string_view{
+    "stream.document.string_view", [] {
+      const std::string input = "\"plain\" \"esc\\tape\"\n";
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "string_view first");
+      auto plain = (*first)->get<std::string_view>();
+      check(plain.has_value(), "string_view plain get");
+      check_eq(*plain, std::string_view{"plain"});
+      check_eq(plain->data(), input.data() + 1);
+      check_eq((*first)->get<std::string_view>("").has_value(), false);
+
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "string_view second");
+      auto escaped = (*second)->get<std::string_view>();
+      check(escaped.has_value(), "string_view escaped get");
+      check_eq(*escaped, std::string_view{"esc\tape"});
+      check_eq((*first)->get<std::string_view>().value_or(""),
+               std::string_view{"plain"});
+      check_eq((*second)->source(), std::string_view{"\"esc\\tape\""});
+    }};
+
+// @test stream.owning.basic
+[[maybe_unused]] static const registrar test_stream_owning_basic{
+    "stream.owning.basic", [] {
+      owning_document_stream owned =
+          parse_many_owning("1\n2\n{\"id\":3,\"name\":\"three\",\"active\":"
+                            "true}\n",
+                            stream_format::newline_delimited);
+      check_eq(owned.input(),
+               std::string_view{
+                   "1\n2\n{\"id\":3,\"name\":\"three\",\"active\":true}\n"});
+      check(!owned.empty(), "owned stream not empty");
+      check_eq(owned.options().format, stream_format::newline_delimited);
+      std::vector<std::string> slices;
+      for (const stream_document& doc : owned) {
+        slices.emplace_back(doc.source());
+      }
+      check_eq(slices.size(), std::size_t{3});
+      check_eq(slices[0], std::string{"1"});
+      check_eq(slices[1], std::string{"2"});
+      check_eq(slices[2],
+               std::string{"{\"id\":3,\"name\":\"three\",\"active\":true}"});
+      check(!owned.failed(), "owned stream ok");
+      check(owned.at_end(), "owned stream ended");
+
+      owning_document_stream empty = parse_many_owning("");
+      check(empty.empty(), "owned empty stream");
+      auto next = empty.next();
+      check(next.has_value() && !next->has_value(), "owned empty next");
+      check(empty.input().empty(), "owned empty input");
+
+      owning_document_stream direct{std::string{"1 2"}};
+      check_eq(direct.size(), std::size_t{3});
+      check(direct.next().has_value(), "owned direct doc 1");
+      check(direct.next().has_value(), "owned direct doc 2");
+      auto end = direct.next();
+      check(end.has_value() && !end->has_value(), "owned direct end");
+      check(direct.stream().at_end(), "owned direct stream at end");
+    }};
+
+// @test stream.owning.moves
+[[maybe_unused]] static const registrar test_stream_owning_moves{
+    "stream.owning.moves", [] {
+      auto make_owned = []() {
+        return parse_many_owning(std::string{"\"alpha\""});
+      };
+      owning_document_stream returned = make_owned();
+      auto doc = returned.next();
+      check(doc.has_value() && doc->has_value(), "returned owned doc");
+      check_eq((*doc)->source(), std::string_view{"\"alpha\""});
+      check_eq((*doc)->get<std::string>().value_or(""), std::string{"alpha"});
+      check_eq((*doc)->offset(), std::size_t{0});
+      auto end = returned.next();
+      check(end.has_value() && !end->has_value(), "returned owned end");
+
+      owning_document_stream source =
+          parse_many_owning("{\"id\":7,\"name\":\"seven\",\"active\":true} ");
+      owning_document_stream moved = std::move(source);
+      std::vector<stream_record> records;
+      for (const stream_document& item : moved) {
+        auto record = item.get<stream_record>();
+        if (!record) {
+          fail("moved owning typed get failed");
+        }
+        records.push_back(std::move(*record));
+      }
+      check_eq(records.size(), std::size_t{1});
+      check_eq(records[0].id, 7);
+      check_eq(records[0].name, std::string{"seven"});
+      check(moved.at_end(), "iterated moved stream at end");
+
+      owning_document_stream target;
+      target = parse_many_owning(
+          std::string{"{\"id\":7,\"name\":\"seven\",\"active\":true}"});
+      auto moved_doc = target.next();
+      check(moved_doc.has_value() && moved_doc->has_value(),
+            "move-assigned owned doc");
+      check_eq((*moved_doc)->source(),
+               std::string_view{"{\"id\":7,\"name\":\"seven\",\"active\":true}"});
+      check_eq((*moved_doc)->get<std::string>("name").value_or(""),
+               std::string{"seven"});
+
+      owning_document_stream small = parse_many_owning(std::string{"\"xy\""});
+      owning_document_stream small_moved = std::move(small);
+      auto small_doc = small_moved.next();
+      check(small_doc.has_value() && small_doc->has_value(),
+            "sso owned doc after move");
+      check_eq((*small_doc)->source(), std::string_view{"\"xy\""});
+      check_eq((*small_doc)->get<std::string>().value_or(""),
+               std::string{"xy"});
+    }};
+
+// @test stream.owning.formats
+[[maybe_unused]] static const registrar test_stream_owning_formats{
+    "stream.owning.formats", [] {
+      owning_document_stream commas = parse_many_owning(
+          std::string{"1, 2, 3"}, stream_format::comma_delimited);
+      std::vector<int> comma_values;
+      for (const stream_document& doc : commas) {
+        comma_values.push_back(doc.get<int>().value_or(-1));
+      }
+      check_eq(comma_values.size(), std::size_t{3});
+      check_eq(comma_values[0], 1);
+      check_eq(comma_values[1], 2);
+      check_eq(comma_values[2], 3);
+
+      owning_document_stream array = parse_many_owning(
+          std::string{"[4,5]"}, stream_format::comma_delimited_array);
+      std::vector<int> array_values;
+      for (const stream_document& doc : array) {
+        array_values.push_back(doc.get<int>().value_or(-1));
+      }
+      check_eq(array_values.size(), std::size_t{2});
+      check_eq(array_values[0], 4);
+      check_eq(array_values[1], 5);
+
+      parse_options options;
+      options.max_depth = 1;
+      owning_document_stream deep = parse_many_owning(
+          std::string{"[[1]]"}, stream_format::whitespace_delimited, options);
+      auto bad = deep.next();
+      check(!bad.has_value(), "owned max depth failure");
+      check(deep.failed(), "owned failure latched");
+      check(deep.error() != nullptr, "owned error present");
+      check_eq(deep.error()->code, error_code::max_depth);
+      expect_error(deep.error(), 1, error_code::max_depth, 1, 2, "/0",
+                   "maximum nesting depth exceeded", "owned depth details");
+
+      owning_document_stream sequence = parse_many_owning(
+          std::string{"\x1e" "1\n\x1e" "2"}, stream_format::json_sequence);
+      auto first = sequence.next();
+      check(first.has_value() && first->has_value(), "owned sequence doc 1");
+      check_eq((*first)->offset(), std::size_t{1});
+      auto second = sequence.next();
+      check(second.has_value() && second->has_value(), "owned sequence doc 2");
+      check_eq((*second)->offset(), std::size_t{4});
+      check_eq((*second)->get<int>().value_or(-1), 2);
+    }};
+
+// @test stream.typed.collection
+[[maybe_unused]] static const registrar test_stream_typed_collection{
+    "stream.typed.collection", [] {
+      const std::string input =
+          "{\"id\":1,\"name\":\"a\",\"active\":true}\n"
+          "{\"id\":2,\"name\":\"b\",\"active\":false}\n"
+          "{\"id\":3,\"name\":\"c\",\"active\":true}\n";
+      auto records = parse_many_typed<stream_record>(input);
+      check(records.has_value(), "parse_many_typed records");
+      check_eq(records->size(), std::size_t{3});
+      check_eq((*records)[0].id, 1);
+      check_eq((*records)[1].name, std::string{"b"});
+      check_eq((*records)[2].active, true);
+
+      auto ints = parse_many_typed<int>("1 2 3 4");
+      check(ints.has_value(), "parse_many_typed ints");
+      check_eq(ints->size(), std::size_t{4});
+      check_eq((*ints)[0], 1);
+      check_eq((*ints)[3], 4);
+
+      auto strings = parse_many_typed<std::string>("\"x\" \"y\"");
+      check(strings.has_value(), "parse_many_typed strings");
+      check_eq(strings->size(), std::size_t{2});
+      check_eq((*strings)[0], std::string{"x"});
+      check_eq((*strings)[1], std::string{"y"});
+
+      auto tagged = parse_many_typed<stream_tagged>(
+          "[{\"id\":9,\"tags\":[\"p\",\"q\"]}]",
+          stream_format::comma_delimited_array);
+      check(tagged.has_value(), "parse_many_typed array format");
+      check_eq(tagged->size(), std::size_t{1});
+      check_eq((*tagged)[0].id, 9);
+      check_eq((*tagged)[0].tags.size(), std::size_t{2});
+      check_eq((*tagged)[0].tags[1], std::string{"q"});
+
+      auto empty = parse_many_typed<int>("");
+      check(empty.has_value(), "parse_many_typed empty");
+      check(empty->empty(), "parse_many_typed empty result");
+    }};
+
+// @test stream.typed.formats_and_errors
+[[maybe_unused]] static const registrar test_stream_typed_formats_and_errors{
+    "stream.typed.formats_and_errors", [] {
+      auto comma = parse_many_typed<int>("1,2,3", stream_format::comma_delimited);
+      check(comma.has_value(), "typed comma");
+      check_eq(comma->size(), std::size_t{3});
+      check_eq((*comma)[2], 3);
+
+      auto lines = parse_many_typed<int>("10\n20\n", stream_format::newline_delimited);
+      check(lines.has_value(), "typed newline");
+      check_eq(lines->size(), std::size_t{2});
+      check_eq((*lines)[1], 20);
+
+      auto sequence =
+          parse_many_typed<std::string>("\x1e\"a\"\n\x1e\"b\"",
+                                        stream_format::json_sequence);
+      check(sequence.has_value(), "typed sequence");
+      check_eq(sequence->size(), std::size_t{2});
+      check_eq((*sequence)[0], std::string{"a"});
+      check_eq((*sequence)[1], std::string{"b"});
+
+      parse_options duplicate_options;
+      duplicate_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+      stream_options options;
+      options.value_options = duplicate_options;
+      auto duplicate = parse_many_typed<int>("{\"a\":1,\"a\":2}", options);
+      check(!duplicate.has_value(), "typed duplicate rejected");
+      check_eq(duplicate.error().code, error_code::duplicate_key);
+      check_eq(duplicate.error().offset, std::size_t{7});
+      check_eq(std::string_view{duplicate.error().path}, "/0");
+
+      const std::string bad_input =
+          "{\"id\":1,\"name\":\"a\",\"active\":true}\n"
+          "{\"id\":\"oops\",\"name\":\"b\",\"active\":false}\n";
+      auto bad = parse_many_typed<stream_record>(bad_input);
+      check(!bad.has_value(), "typed record error propagated");
+      check_eq(bad.error().code, error_code::type_mismatch);
+      check_eq(bad.error().offset, bad_input.find("\"oops\""));
+      check_eq(bad.error().line, std::uint32_t{2});
+      check_eq(std::string_view{bad.error().path}, "/1/id");
+      check_eq(std::string_view{bad.error().message},
+               "field 'id': expected integer");
+
+      auto malformed = parse_many_typed<int>("1 2 x");
+      check(!malformed.has_value(), "typed malformed second value");
+      check_eq(malformed.error().code, error_code::invalid_literal);
+      check_eq(malformed.error().offset, std::size_t{4});
+      check_eq(std::string_view{malformed.error().path}, "/2");
+    }};
+
+// @test stream.options.overloads
+[[maybe_unused]] static const registrar test_stream_options_overloads{
+    "stream.options.overloads", [] {
+      stream_options options;
+      check_eq(options.format, stream_format::whitespace_delimited);
+      check_eq(options.value_options.max_depth, std::size_t{512});
+      check(options.value_options.validate_utf8, "default utf8 true");
+      check(!options.value_options.allow_trailing, "default trailing false");
+      check(options.value_options.duplicates ==
+                reflect::engine::format::duplicate_keys::last_wins,
+            "default duplicate policy");
+
+      auto stream = parse_many("1, 2", stream_format::comma_delimited);
+      check_eq(stream.options().format, stream_format::comma_delimited);
+      check_eq(stream.options().value_options.max_depth, std::size_t{512});
+      check(!stream.failed(), "format overload has no eager failure");
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "comma format overload");
+      check_eq((*first)->source(), std::string_view{"1"});
+      check_eq((*first)->get<int>().value_or(-1), 1);
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "comma format second");
+      check_eq((*second)->source(), std::string_view{"2"});
+      auto end = stream.next();
+      check(end.has_value() && !end->has_value(), "comma format end");
+      check(stream.at_end(), "comma format at end");
+
+      stream_options custom;
+      custom.format = stream_format::newline_delimited;
+      custom.value_options.max_depth = 1;
+      auto custom_stream = parse_many("[]\n[1]\n[[2]]\n", custom);
+      check(custom_stream.options().format ==
+                stream_format::newline_delimited,
+            "custom stream options stored");
+      check(custom_stream.options().value_options.max_depth == 1,
+            "custom parse options stored");
+      check(custom_stream.next().has_value(), "custom line 1 ok");
+      check(custom_stream.next().has_value(), "custom line 2 ok");
+      auto bad = custom_stream.next();
+      check(!bad.has_value(), "custom line 3 exceeds depth");
+      expect_error(custom_stream.error(), 8, error_code::max_depth, 3, 2,
+                   "/2", "maximum nesting depth exceeded",
+                   "custom depth failure on third line");
+    }};
+
+// @test stream.lifetime.moves
+[[maybe_unused]] static const registrar test_stream_lifetime_moves{
+    "stream.lifetime.moves", [] {
+      document_stream original = parse_many("1 2 3");
+      document_stream moved = std::move(original);
+      std::vector<std::string> slices;
+      for (const stream_document& doc : moved) {
+        slices.emplace_back(doc.source());
+      }
+      check_eq(slices.size(), std::size_t{3});
+      check_eq(slices[0], std::string{"1"});
+      check_eq(slices[2], std::string{"3"});
+
+      document_stream assigned = parse_many("\"a\"");
+      assigned = parse_many("true false");
+      std::vector<std::string> assigned_slices;
+      for (const stream_document& doc : assigned) {
+        assigned_slices.emplace_back(doc.source());
+      }
+      check_eq(assigned_slices.size(), std::size_t{2});
+      check_eq(assigned_slices[0], std::string{"true"});
+      check_eq(assigned_slices[1], std::string{"false"});
+    }};
+
+// @test stream.lifetime.document_move
+[[maybe_unused]] static const registrar test_stream_lifetime_document_move{
+    "stream.lifetime.document_move", [] {
+      const std::string input = "{\"a\":1}\n{\"b\":2}\n";
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "move first parsed");
+      stream_document moved_doc = std::move(**first);
+      check(moved_doc.valid(), "moved doc valid");
+      check_eq(moved_doc.source(), std::string_view{"{\"a\":1}"});
+      check_eq(moved_doc.offset(), std::size_t{0});
+      check_eq(moved_doc.get<int>("a").value_or(0), 1);
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "move second parsed");
+      check_eq(moved_doc.get<int>("a").value_or(0), 1);
+      check_eq((*second)->get<int>("b").value_or(0), 2);
+      stream_document assigned_doc;
+      check(!assigned_doc.valid(), "default stream_document invalid");
+      check(!static_cast<bool>(assigned_doc), "default bool false");
+      assigned_doc = std::move(moved_doc);
+      check(assigned_doc.valid(), "move assigned doc valid");
+      check_eq(assigned_doc.get<int>("a").value_or(0), 1);
+      check_eq(assigned_doc.source(), std::string_view{"{\"a\":1}"});
+    }};
+
+// @test stream.api.top_level_aliases
+[[maybe_unused]] static const registrar test_stream_api_top_level_aliases{
+    "stream.api.top_level_aliases", [] {
+      reflect::json::stream_format format =
+          reflect::json::stream_format::whitespace_delimited;
+      reflect::json::stream_options options;
+      options.format = format;
+      reflect::json::document_stream stream =
+          reflect::json::parse_many("1 2", options);
+      reflect::json::stream_document saved;
+      std::size_t count = 0;
+      auto next = stream.next();
+      check(next.has_value() && next->has_value(), "alias first");
+      saved = std::move(**next);
+      check_eq(saved.get<int>().value_or(-1), 1);
+      ++count;
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(), "alias second");
+      ++count;
+      check_eq(count, std::size_t{2});
+
+      reflect::json::owning_document_stream owned =
+          reflect::json::parse_many_owning(std::string{"7"}, format);
+      auto owned_next = owned.next();
+      check(owned_next.has_value() && owned_next->has_value(),
+            "alias owned next");
+      check_eq((*owned_next)->get<int>().value_or(-1), 7);
+
+      auto typed = reflect::json::parse_many_typed<int>("8 9");
+      check(typed.has_value(), "alias typed");
+      check_eq(typed->size(), std::size_t{2});
+      check_eq((*typed)[1], 9);
+
+      document_stream namespaced = reflect::json::stream::parse_many("[]");
+      auto array_doc = namespaced.next();
+      check(array_doc.has_value() && array_doc->has_value(), "namespaced");
+      check_eq((*array_doc)->type(), kind::array);
+    }};
+
+// @test stream.errors.repeat_and_end
+[[maybe_unused]] static const registrar test_stream_errors_repeat_and_end{
+    "stream.errors.repeat_and_end", [] {
+      const std::string input = "1\n,2";
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "repeat first ok");
+      auto failure = stream.next();
+      check(!failure.has_value(), "repeat failure");
+      expect_error(stream.error(), 2, error_code::syntax, 2, 1, "",
+                   "expected JSON value", "comma without value fails");
+      for (int i = 0; i < 3; ++i) {
+        auto again = stream.next();
+        check(!again.has_value(), "repeated next remains error");
+        check(stream.failed(), "repeated failed latch");
+        check(stream.at_end(), "repeated at end");
+      }
+    }};

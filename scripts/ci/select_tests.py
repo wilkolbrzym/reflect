@@ -78,6 +78,16 @@ def dependencies(label: str) -> set[str]:
         "format": {"format", "reflection"},
         "scanner": {"ondemand", "parser", "reflection", "scanner"},
         "ondemand": {"ondemand"},
+        "stream": {"stream", "ondemand", "scanner", "reflection"},
+        "validate": {
+            "validate",
+            "stream",
+            "clean",
+            "scanner",
+            "parser",
+            "reflection",
+            "ondemand",
+        },
         "lexer": {"lexer", "parser", "reflection"},
         "parser": {"parser", "reflection"},
         "serializer": {"serializer", "reflection"},
@@ -118,6 +128,10 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"scanner", "ondemand", "parser", "reflection"}
     if path.startswith("src/formats/json/ondemand.cppm"):
         return True, {"ondemand"}
+    if path.startswith("src/formats/json/stream.cppm"):
+        return True, {"stream"}
+    if path.startswith("src/formats/json/validate.cppm"):
+        return True, {"validate"}
     if path.startswith("src/formats/json/lexer.cppm"):
         return True, {"lexer", "parser", "reflection"}
     if path.startswith("src/formats/json/parser.cppm"):
@@ -132,6 +146,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {
             "scanner",
             "ondemand",
+            "stream",
+            "validate",
             "parser",
             "serializer",
             "reflection",
@@ -145,6 +161,10 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"scanner"}
     if path.startswith("tests/test_ondemand"):
         return True, {"ondemand"}
+    if path.startswith("tests/test_stream.cpp"):
+        return True, {"stream"}
+    if path.startswith("tests/test_validate.cpp"):
+        return True, {"validate"}
     if path.startswith("tests/test_format"):
         return True, {"format"}
     if path.startswith("tests/test_lexer.cpp"):

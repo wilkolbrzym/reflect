@@ -23,6 +23,8 @@ target_sources(
     test_simd.cpp
     test_scanner.cpp
     test_ondemand.cpp
+    test_stream.cpp
+    test_validate.cpp
     test_clean.cpp
     test_api_modern.cpp
     test_clean_edge.cpp

@@ -1178,4 +1178,109 @@ std::vector<std::string> differential_corpus() {
       }
     }};
 
+
+// @test scanner.fast_mask_edge_cases
+[[maybe_unused]] static const registrar test_scanner_fast_mask_edge_cases{
+    "scanner.fast_mask_edge_cases", [] {
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const parse_options variants[] = {parse_options{}, lenient};
+      // Strings whose escapes or non-ASCII bytes straddle 64-byte boundaries.
+      for (std::size_t pad = 0; pad <= 70; ++pad) {
+        const std::string prefix(pad, ' ');
+        std::string escaped = prefix + "\"";
+        escaped.append(pad, 'a');
+        escaped += "\\\\\\\"";
+        escaped.append(pad % 5, 'b');
+        escaped += "\\u20AC";
+        escaped.push_back('"');
+        std::string utf8 = prefix + "\"";
+        utf8.append(pad, 'u');
+        utf8 += "\xF0\x9F\x98\x80";
+        utf8.append(pad % 3, 'v');
+        utf8.push_back('"');
+        std::string stacked = prefix + "[\"";
+        stacked.append(pad + 40, 'x');
+        stacked.append((pad % 7) | 1U, '\\');
+        stacked += "\"tail\",";
+        stacked.append(pad % 4, ' ');
+        stacked += "\"ok\"]";
+        const std::string inputs[] = {escaped, utf8, stacked};
+        for (const std::string& input : inputs) {
+          for (const parse_options& options : variants) {
+            expect_same_as_legacy(input, options);
+            auto built = build(input, options);
+            check(built.has_value(),
+                  "boundary string parses: " + quote(input));
+            if (built) {
+              verify_tape(input, *built);
+            }
+          }
+        }
+      }
+      // Invalid control bytes and invalid UTF-8 inside strings must keep the
+      // legacy diagnostics even when they straddle block boundaries.
+      for (std::size_t pad : {std::size_t{0}, std::size_t{31},
+                              std::size_t{32}, std::size_t{61},
+                              std::size_t{62}, std::size_t{63},
+                              std::size_t{64}, std::size_t{65}}) {
+        std::string control = "\"";
+        control.append(pad, 'a');
+        control.push_back('\x01');
+        control.append(70, 'b');
+        control.push_back('"');
+        expect_error(control, pad + 1, "invalid control character in string");
+        std::string bad_utf8 = "\"";
+        bad_utf8.append(pad, 'a');
+        bad_utf8 += "\xE2\x28\xA1";
+        bad_utf8.append(70, 'b');
+        bad_utf8.push_back('"');
+        expect_same_as_legacy(bad_utf8, parse_options{});
+        expect_same_as_legacy(bad_utf8, lenient);
+        std::string escaped_quote = "\"";
+        escaped_quote.append(pad + 30, 'q');
+        escaped_quote += "\\\"";
+        escaped_quote.append(pad % 4, 'r');
+        escaped_quote.push_back('"');
+        expect_same_as_legacy(escaped_quote, parse_options{});
+      }
+      // Large multi-block document with mixed escapes, UTF-8, numbers and
+      // nested containers: tape invariants and legacy parity.
+      std::string large = "[";
+      for (int i = 0; i < 260; ++i) {
+        if (i != 0) {
+          large.push_back(',');
+        }
+        large += "{\"id\":";
+        large += std::to_string(-i * 13);
+        large += ",\"name\":\"user\\t";
+        large += std::to_string(i);
+        large += " \xC3\xA9\",\"score\":";
+        large += std::to_string(i % 97);
+        large += ".25e-1,\"flag\":";
+        large += (i % 2 == 0) ? "true" : "null";
+        large += ",\"tags\":[\"a\",\"b\\u20ac\",{}]}";
+      }
+      large.push_back(']');
+      for (const parse_options& options : variants) {
+        expect_same_as_legacy(large, options);
+        auto built = build(large, options);
+        check(built.has_value(), "large mixed document parses");
+        if (built) {
+          verify_tape(large, *built);
+        }
+      }
+      // Fast path must not accept truncated/unclosed strings or malformed
+      // escapes even when the failure appears in a later block.
+      std::string unclosed = "[\"";
+      unclosed.append(130, 'z');
+      expect_same_as_legacy(unclosed, parse_options{});
+      std::string bad_escape = "[\"";
+      bad_escape.append(70, 'z');
+      bad_escape += "\\q\"]";
+      expect_same_as_legacy(bad_escape, parse_options{});
+      expect_same_as_legacy(bad_escape, lenient);
+    }};
+
 }  // namespace
+

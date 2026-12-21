@@ -74,6 +74,22 @@ struct reflection_empty_t {};
 
 auto reflect_fields(const reflection_empty_t&) { return std::tuple<>{}; }
 
+struct reflection_dispatch_t {
+  int aa = 0;
+  int ab = 0;
+  std::string ac;
+  int zz = 0;
+};
+
+auto reflect_fields(const reflection_dispatch_t&) {
+  return std::tuple{
+      field{"aa", &reflection_dispatch_t::aa},
+      field{"ab", &reflection_dispatch_t::ab},
+      field{"ac", &reflection_dispatch_t::ac},
+      field{"zz", &reflection_dispatch_t::zz},
+  };
+}
+
 struct reflection_unsigned_t {
   unsigned int count = 0;
 };
@@ -1185,6 +1201,84 @@ document reflection_c2_double_doc(double input) {
       check(!null_parsed, "null rejected for struct");
       if (!null_parsed) {
         check_eq(null_parsed.error().message, std::string{"expected object"});
+      }
+    }};
+
+
+// @test reflection.metadata_dispatch_parity
+[[maybe_unused]] static const registrar test_reflection_metadata_dispatch_parity{
+    "reflection.metadata_dispatch_parity", [] {
+      const std::string input =
+          "{\"unknown\":[1,2],\"ac\":\"text\",\"ab\":2,\"zz\":4,\"aa\":1}";
+      auto parsed_doc = reflect::json::parse(input);
+      check(parsed_doc.has_value(), "DOM parse succeeds");
+      if (!parsed_doc) {
+        return;
+      }
+      auto parsed =
+          reflect::engine::from_document<reflection_dispatch_t>(*parsed_doc);
+      check(parsed.has_value(), "metadata dispatch reads all fields");
+      if (parsed) {
+        check_eq(parsed->aa, 1);
+        check_eq(parsed->ab, 2);
+        check_eq(parsed->ac, std::string{"text"});
+        check_eq(parsed->zz, 4);
+        check_eq(reflect::json::stringify(*parsed),
+                 std::string{"{\"aa\":1,\"ab\":2,\"ac\":\"text\",\"zz\":4}"});
+      }
+      auto value_parsed = reflect::engine::from_value<reflection_dispatch_t>(
+          parsed_doc->root());
+      check(value_parsed.has_value(), "from_value metadata dispatch");
+      if (value_parsed) {
+        check_eq(value_parsed->ac, std::string{"text"});
+        check_eq(value_parsed->zz, 4);
+      }
+      auto typed = reflect::json::parse<reflection_dispatch_t>(input);
+      check(typed.has_value(), "typed parse uses matching metadata");
+      if (typed) {
+        check_eq(typed->aa, 1);
+        check_eq(typed->ac, std::string{"text"});
+      }
+      auto typed_od =
+          reflect::json::ondemand::parse<reflection_dispatch_t>(input);
+      check(typed_od.has_value(), "on-demand typed parse");
+      if (typed_od) {
+        check_eq(typed_od->aa, 1);
+        check_eq(typed_od->ac, std::string{"text"});
+      }
+      const std::string escaped =
+          "{\"a\\u0061\":9,\"z\\u007a\":8,\"ab\":7,\"ac\":\"s\"}";
+      auto escaped_doc = reflect::json::parse(escaped);
+      check(escaped_doc.has_value(), "escaped key DOM parse");
+      if (escaped_doc) {
+        auto escaped_parsed = reflect::engine::from_document<
+            reflection_dispatch_t>(*escaped_doc);
+        check(escaped_parsed.has_value(), "escaped keys dispatch");
+        if (escaped_parsed) {
+          check_eq(escaped_parsed->aa, 9);
+          check_eq(escaped_parsed->ab, 7);
+          check_eq(escaped_parsed->ac, std::string{"s"});
+          check_eq(escaped_parsed->zz, 8);
+        }
+      }
+      auto missing = reflect::json::parse<reflection_dispatch_t>("{\"aa\":1}");
+      check(!missing.has_value(), "missing field reports error");
+      if (!missing) {
+        check_eq(missing.error().code, reflect::engine::error_code::missing_field);
+        check_eq(missing.error().message, std::string{"missing field 'ab'"});
+      }
+      const std::string duplicate =
+          "{\"zz\":1,\"aa\":2,\"ab\":3,\"ac\":\"x\",\"zz\":4}";
+      auto duplicate_doc = reflect::json::parse(duplicate);
+      check(duplicate_doc.has_value(), "duplicate DOM parse");
+      if (duplicate_doc) {
+        auto duplicate_parsed = reflect::engine::from_document<
+            reflection_dispatch_t>(*duplicate_doc);
+        check(duplicate_parsed.has_value(), "duplicate dispatch");
+        if (duplicate_parsed) {
+          check_eq(duplicate_parsed->zz, 4);
+          check_eq(duplicate_parsed->ab, 3);
+        }
       }
     }};
 
