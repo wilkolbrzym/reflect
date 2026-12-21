@@ -18,6 +18,20 @@
 
 import reflect;
 import reflect.test.harness;
+import reflect.json.clean;
+using reflect::json::clean::canonical;
+using reflect::json::clean::canonical_options;
+using reflect::json::clean::conflict_policy;
+using reflect::json::clean::digest;
+using reflect::json::clean::fingerprint;
+using reflect::json::clean::merge;
+using reflect::json::clean::merge_options;
+using reflect::json::clean::minify;
+using reflect::json::clean::pretty;
+using reflect::json::clean::pretty_options;
+using reflect::json::clean::prune;
+using reflect::json::clean::prune_options;
+using reflect::json::clean::shape;
 import reflect.json.scanner;
 import reflect.json.serializer;
 import reflect.json.parser;
@@ -829,5 +843,229 @@ static_assert(reflect::engine::contains_string_view_v<final_sv_holder&>);
          value.message + "|" + std::to_string(value.line) + "|" +
          std::to_string(value.column) + "|" + value.path;
 }
+
+// @test final.clean.canonical_number_extremes
+[[maybe_unused]] static const registrar test_final_canonical_numbers{
+    "final.clean.canonical_number_extremes", [] {
+      check_eq(ok(canonical("0"), "zero"), std::string{"0"});
+      check_eq(ok(canonical("-0"), "negative zero"), std::string{"0"});
+      check_eq(ok(canonical("-0.0"), "negative zero float"),
+               std::string{"0"});
+      check_eq(ok(canonical("-0e0"), "negative zero exponent"),
+               std::string{"0"});
+      check_eq(ok(canonical("0e999999999999999999"), "zero huge exponent"),
+               std::string{"0"});
+      check_eq(ok(canonical("9223372036854775807"), "int64 max"),
+               std::string{"9223372036854775807"});
+      check_eq(ok(canonical("-9223372036854775808"), "int64 min"),
+               std::string{"-9223372036854775808"});
+      check_eq(ok(canonical("9007199254740993"), "above double precision"),
+               std::string{"9007199254740993"});
+      check_eq(ok(canonical("-9007199254740993"), "negative exact"),
+               std::string{"-9007199254740993"});
+      check_eq(ok(canonical("9223372036854775808"), "int64 overflow float"),
+               double_text("9223372036854775808"));
+      check_eq(ok(canonical("-9223372036854775809"), "negative overflow"),
+               double_text("-9223372036854775809"));
+      check_eq(ok(canonical("18446744073709551615"), "uint64 max to double"),
+               double_text("18446744073709551615"));
+      check_eq(ok(canonical("5e-324"), "denorm min"),
+               double_text("5e-324"));
+      check_eq(ok(canonical("2.2250738585072014e-308"), "normal min"),
+               double_text("2.2250738585072014e-308"));
+      check_eq(ok(canonical("1.7976931348623157e308"), "double max"),
+               double_text("1.7976931348623157e308"));
+      check_eq(ok(canonical("1.0000000000000002"), "shortest fraction"),
+               double_text("1.0000000000000002"));
+      check_eq(ok(canonical("0.30000000000000004"), "rounding shortest"),
+               double_text("0.30000000000000004"));
+      check_eq(ok(canonical("123.4500"), "trailing zeros"),
+               std::string{"123.45"});
+      check_eq(ok(canonical("1E+0"), "exponent zero"), std::string{"1"});
+      check_eq(ok(canonical("1e+2"), "exponent positive"),
+               std::string{"100"});
+      check_eq(ok(canonical("-2.5e-1"), "fraction exponent"),
+               std::string{"-0.25"});
+      const std::string zero_underflow = "0." + std::string(350, '0') + "1";
+      check_eq(ok(canonical(zero_underflow), "decimal underflow"),
+               std::string{"0"});
+      check_eq(ok(canonical("1e-400"), "exponent underflow"),
+               std::string{"0"});
+      check_eq(ok(canonical("-1e-400"), "negative underflow"),
+               std::string{"0"});
+      check_eq(ok(canonical("[1e-400,-1e-400,0e999]"), "underflow array"),
+               std::string{"[0,0,0]"});
+      const std::vector<std::string> normalized = {
+          "9223372036854775807", "-9223372036854775808",
+          "9223372036854775808", "5e-324",
+          double_text("1.7976931348623157e308"), "1.0000000000000002",
+          "123.45", "1", "100", "-0.25"};
+      for (const std::string& text : normalized) {
+        check_eq(ok(canonical(text), "idempotent number"), text);
+      }
+      expect_error(canonical("1e309"), 0, error_code::number_out_of_range,
+                   "number out of range", "overflow exponent");
+      expect_error(canonical("-1e309"), 0, error_code::number_out_of_range,
+                   "number out of range", "negative overflow");
+      expect_error(canonical("1.7976931348623159e308"), 0,
+                   error_code::number_out_of_range, "number out of range",
+                   "overflow max double");
+      expect_error(canonical("[0, 1e999]"), 4,
+                   error_code::number_out_of_range, "number out of range",
+                   "nested overflow");
+      auto multiline = canonical("[0,\n 1e999]");
+      check(!multiline.has_value(), "multiline overflow fails");
+      if (!multiline) {
+        expect_location(multiline.error(), 5,
+                        error_code::number_out_of_range, 2, 2,
+                        "multiline overflow location");
+        check_eq(multiline.error().message,
+                 std::string{"number out of range"});
+      }
+      auto nested = canonical(R"({"a":[1, 1e400]})");
+      check(!nested.has_value(), "nested object overflow fails");
+      if (!nested) {
+        expect_location(nested.error(), 9,
+                        error_code::number_out_of_range, 1, 10,
+                        "nested overflow location");
+      }
+      auto huge_pos = canonical("1e999999999999999999999999");
+      expect_error(huge_pos, 0, error_code::number_out_of_range,
+                   "number out of range", "huge positive exponent");
+    }};
+
+// @test final.clean.fingerprint_and_shape_edges
+[[maybe_unused]] static const registrar test_final_fingerprint_shape{
+    "final.clean.fingerprint_and_shape_edges", [] {
+      const digest null_digest = ok(fingerprint("null"), "fingerprint null");
+      check_eq(null_digest.value, fnv1a64("null"));
+      check_eq(null_digest.hex(), hex64(fnv1a64("null")));
+      check_eq(null_digest.hex().size(), std::size_t{16});
+      check_eq(null_digest, digest{fnv1a64("null")});
+      check_ne(null_digest, digest{fnv1a64("false")});
+      check_eq(ok(fingerprint(" 0 \n"), "fingerprint spaced zero").value,
+               fnv1a64("0"));
+      const std::string raw_key_value =
+          "{\"a\":1,\"k\":\"" + bytes({0xC3, 0xA9}) + "\"}";
+      const std::string escaped_key_value =
+          R"({"a":1,"k":"\u00e9"})";
+      const std::vector<std::pair<std::string, std::string>> equivalents = {
+          {R"({"b":2,"a":1})", R"({"a":1,"b":2})"},
+          {R"({"a":1,"a":2})", R"({"a":2})"},
+          {raw_key_value, escaped_key_value},
+          {R"([1.0,1e0,1])", "[1,1,1]"},
+          {"1e-400", "0"},
+          {"-0", "0"},
+          {"  \t{\n\"x\" : 1}\r\n", R"({"x":1})"},
+          {R"("\u0041")", R"("A")"},
+      };
+      for (const auto& pair : equivalents) {
+        const digest left = ok(fingerprint(pair.first), "left digest");
+        const digest right = ok(fingerprint(pair.second), "right digest");
+        check_eq(left.value, right.value);
+        check_eq(left.hex(), right.hex());
+        const std::string canon = ok(canonical(pair.first), "canonical");
+        check_eq(left.value, fnv1a64(canon));
+        check_eq(left.hex(), hex64(left.value));
+      }
+      const std::vector<std::pair<std::string, std::string>> distinct = {
+          {R"({"a":1})", R"({"a":2})"},
+          {"[true]", "[false]"},
+          {R"("a")", R"("b")"},
+          {R"({"ab":1})", R"({"a":1})"},
+          {"[]", "{}"},
+          {"0", "0.1"},
+      };
+      for (const auto& pair : distinct) {
+        auto left = fingerprint(pair.first);
+        auto right = fingerprint(pair.second);
+        check(left.has_value() == right.has_value(),
+              "distinct fingerprint parse parity");
+        if (left && right) {
+          check_ne(left->value, right->value);
+          check_ne(left->hex(), right->hex());
+        }
+      }
+      expect_error(fingerprint(""), 0, error_code::unexpected_eof,
+                   "unexpected end of input", "fingerprint empty");
+      expect_error(fingerprint("1e400"), 0,
+                   error_code::number_out_of_range, "number out of range",
+                   "fingerprint overflow");
+      expect_error(fingerprint("[1,]"), 3, error_code::syntax,
+                   "trailing comma in array", "fingerprint trailing comma");
+      expect_error(fingerprint("\"a\xff\""), 2, error_code::invalid_utf8,
+                   "invalid UTF-8 sequence", "fingerprint bad utf8");
+
+      check_eq(ok(shape("null"), "shape null"),
+               std::string{R"({"type":"null"})"});
+      check_eq(ok(shape("true"), "shape bool"),
+               std::string{R"({"type":"boolean"})"});
+      check_eq(ok(shape("1"), "shape int"),
+               std::string{R"({"type":"integer"})"});
+      check_eq(ok(shape("1.5"), "shape number"),
+               std::string{R"({"type":"number"})"});
+      check_eq(ok(shape(R"("s")"), "shape string"),
+               std::string{R"({"type":"string"})"});
+      check_eq(ok(shape("[]"), "shape empty array"),
+               std::string{R"({"type":"array"})"});
+      check_eq(ok(shape("[1,2]"), "shape int array"),
+               std::string{R"({"type":"array","items":{"type":"integer"}})"});
+      check_eq(ok(shape("[1,2.5]"), "shape number array"),
+               std::string{R"({"type":"array","items":{"type":"number"}})"});
+      check_eq(ok(shape(R"([1,"x"])"), "shape mixed array"),
+               std::string{R"({"type":"array","items":{"type":"mixed"}})"});
+      check_eq(ok(shape("[[1],[2.5]]"), "shape nested numbers"),
+               std::string{R"({"type":"array","items":{"type":"array",)"
+                           R"("items":{"type":"number"}}})"});
+      check_eq(ok(shape("[[],[1]]"), "shape empty then int"),
+               std::string{R"({"type":"array","items":{"type":"array",)"
+                           R"("items":{"type":"integer"}}})"});
+      check_eq(ok(shape(R"({"b":1,"a":"x"})"), "shape object sorted"),
+               std::string{R"({"type":"object","fields":{"a":{"type":"string"},)"
+                           R"("b":{"type":"integer"}},"required":["a","b"]})"});
+      check_eq(ok(shape(R"([{"a":1,"b":2},{"a":3,"c":4}])"),
+                  "shape required intersection"),
+               std::string{R"({"type":"array","items":{"type":"object",)"
+                           R"("fields":{"a":{"type":"integer"},)"
+                           R"("b":{"type":"integer"},"c":{"type":"integer"}},)"
+                           R"("required":["a"]}})"});
+      check_eq(ok(shape(R"([{"a":1},{"a":2.5}])"), "shape int number merge"),
+               std::string{R"({"type":"array","items":{"type":"object",)"
+                           R"("fields":{"a":{"type":"number"}},)"
+                           R"("required":["a"]}})"});
+      check_eq(ok(shape(R"([{"a":1},{"a":true}])"), "shape mixed field"),
+               std::string{R"({"type":"array","items":{"type":"object",)"
+                           R"("fields":{"a":{"type":"mixed"}},)"
+                           R"("required":["a"]}})"});
+      check_eq(ok(shape(R"({"x":[{"y":[1,true]}]})"), "shape deep"),
+               std::string{R"({"type":"object","fields":{"x":{"type":"array",)"
+                           R"("items":{"type":"object","fields":{"y":)"
+                           R"({"type":"array","items":{"type":"mixed"}}},)"
+                           R"("required":["y"]}}},"required":["x"]})"});
+      const std::string escaped_shape_input =
+          "{\"a\\nb\":1,\"\\u00e9\":2}";
+      const std::string escaped_key_output =
+          "{\"type\":\"object\",\"fields\":{\"a\\nb\":{\"type\":\"integer\"},"
+          "\"" + bytes({0xC3, 0xA9}) +
+          "\":{\"type\":\"integer\"}},\"required\":[\"a\\nb\",\"" +
+          bytes({0xC3, 0xA9}) + "\"]}";
+      check_eq(ok(shape(escaped_shape_input), "shape escaped keys"),
+               escaped_key_output);
+      const std::string spaced_shape =
+          "{\n  \"b\" : [ 1, 2 ],\n  \"a\" : null\n}";
+      check_eq(ok(shape(spaced_shape), "shape whitespace invariant"),
+               ok(shape(R"({"a":null,"b":[1,2]})"), "shape compact"));
+      expect_error(shape(""), 0, error_code::unexpected_eof,
+                   "unexpected end of input", "shape empty");
+      expect_error(shape("["), 1, error_code::unexpected_eof,
+                   "unterminated array", "shape open array");
+      expect_error(shape("{\"a\":1,}"), 7, error_code::syntax,
+                   "expected string key", "shape trailing comma");
+      expect_error(shape("1 2"), 2, error_code::trailing_data,
+                   "unexpected trailing data", "shape trailing");
+      expect_error(shape("[1e400]"), 1,
+                   error_code::number_out_of_range, "number out of range",
+                   "shape overflow");
+    }};
 
 }  // namespace

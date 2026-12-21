@@ -26,6 +26,8 @@ target_sources(
     test_perf_dom.cpp
     test_perf_simd.cpp
     test_stability.cpp
+    test_clean.cpp
+    test_clean_edge.cpp
     test_final_edge.cpp
     test_api_modern.cpp
     test_api_edge.cpp
