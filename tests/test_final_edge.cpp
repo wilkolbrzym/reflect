@@ -2044,7 +2044,7 @@ struct final_plain_t {
   int value = 0;
 };
 
-auto reflect_fields(const final_plain_t&) {
+[[maybe_unused]] auto reflect_fields(const final_plain_t&) {
   return std::tuple{
       reflect::engine::field{"value", &final_plain_t::value},
   };
