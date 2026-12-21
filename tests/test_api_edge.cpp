@@ -1,0 +1,1334 @@
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+import reflect;
+import reflect.test.harness;
+import reflect.engine.reflection;
+import reflect.json.parser;
+
+using reflect::engine::document;
+using reflect::engine::error_code;
+using reflect::engine::format::duplicate_keys;
+using reflect::engine::format::parse_options;
+using reflect::engine::kind;
+using reflect::engine::value;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::check_ne;
+using reflect::test::fail;
+using reflect::test::quote;
+using reflect::test::registrar;
+
+namespace {
+// Stage-1 test-local compatibility helpers mirroring the final public
+// convenience API that is introduced with the reflect.json.reflect module.
+namespace stage_compat {
+
+inline std::string escape_token(std::string_view token) {
+  std::string out;
+  out.reserve(token.size());
+  for (const char c : token) {
+    if (c == '~') out += "~0";
+    else if (c == '/') out += "~1";
+    else out.push_back(c);
+  }
+  return out;
+}
+
+inline bool decode_segment(std::string_view raw, std::string& out) {
+  out.clear();
+  for (std::size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] != '~') { out.push_back(raw[i]); continue; }
+    if (i + 1 >= raw.size()) return false;
+    const char code = raw[++i];
+    if (code == '0') out.push_back('~');
+    else if (code == '1') out.push_back('/');
+    else return false;
+  }
+  return true;
+}
+
+inline bool pointer_index(std::string_view seg, std::size_t& out) noexcept {
+  if (seg.empty() || (seg.size() > 1 && seg.front() == '0')) return false;
+  std::size_t parsed = 0;
+  for (const char c : seg) {
+    if (c < '0' || c > '9') return false;
+    const std::size_t d = static_cast<std::size_t>(c - '0');
+    if (parsed > (std::numeric_limits<std::size_t>::max() - d) / 10) return false;
+    parsed = parsed * 10 + d;
+  }
+  out = parsed;
+  return true;
+}
+
+inline reflect::engine::error pointer_error(reflect::engine::error_code code,
+                                            std::string message,
+                                            std::string path) {
+  return reflect::engine::error{0, std::move(message), code, 0, 0,
+                                std::move(path)};
+}
+
+template <class T>
+reflect::engine::result<T> parse(std::string_view input,
+                                 const parse_options& options = {}) {
+  auto parsed = reflect::json::parser::parse(input, options);
+  if (!parsed) {
+    return std::unexpected<reflect::engine::error>{std::move(parsed.error())};
+  }
+  return reflect::engine::from_document<T>(*parsed);
+}
+
+template <class T>
+reflect::engine::result<T> get(const reflect::engine::document& doc) {
+  return reflect::engine::from_document<T>(doc);
+}
+
+template <class T>
+reflect::engine::result<T> get(const reflect::engine::value& input) {
+  return reflect::engine::from_value<T>(input);
+}
+
+template <class T>
+reflect::engine::result<T> get(const reflect::engine::value& input,
+                               std::string_view key) {
+  const std::string path = "/" + escape_token(key);
+  if (!input.is_object()) {
+    return std::unexpected<reflect::engine::error>{
+        pointer_error(reflect::engine::error_code::type_mismatch,
+                      "expected object", path)};
+  }
+  const std::optional<reflect::engine::value> found = input.find(key);
+  if (!found.has_value()) {
+    return std::unexpected<reflect::engine::error>{
+        pointer_error(reflect::engine::error_code::missing_key,
+                      "missing key '" + std::string{key} + "'", path)};
+  }
+  auto parsed = reflect::engine::from_value<T>(*found);
+  if (!parsed) {
+    reflect::engine::error problem = std::move(parsed.error());
+    problem.path = path + problem.path;
+    return std::unexpected<reflect::engine::error>{std::move(problem)};
+  }
+  return parsed;
+}
+
+template <class T>
+reflect::engine::result<T> get(const reflect::engine::document& doc,
+                               std::string_view key) {
+  return get<T>(doc.root(), key);
+}
+
+inline reflect::engine::result<reflect::engine::value> find_path(
+    const reflect::engine::value& root, std::string_view pointer) {
+  if (pointer.empty()) return root;
+  if (pointer.front() != '/') {
+    return std::unexpected<reflect::engine::error>{
+        pointer_error(reflect::engine::error_code::invalid_pointer,
+                      "pointer must start with '/'", std::string{pointer})};
+  }
+  reflect::engine::value current = root;
+  std::size_t position = 1;
+  for (;;) {
+    const std::size_t slash = pointer.find('/', position);
+    const std::size_t end = slash == std::string_view::npos ? pointer.size() : slash;
+    std::string decoded;
+    if (!decode_segment(pointer.substr(position, end - position), decoded)) {
+      return std::unexpected<reflect::engine::error>{
+          pointer_error(reflect::engine::error_code::invalid_pointer,
+                        "invalid pointer escape", std::string{pointer})};
+    }
+    if (current.is_object()) {
+      const std::optional<reflect::engine::value> found = current.find(decoded);
+      if (!found.has_value()) {
+        return std::unexpected<reflect::engine::error>{
+            pointer_error(reflect::engine::error_code::missing_key,
+                          "missing key '" + decoded + "'", std::string{pointer})};
+      }
+      current = *found;
+    } else if (current.is_array()) {
+      std::size_t index = 0;
+      if (!pointer_index(decoded, index)) {
+        return std::unexpected<reflect::engine::error>{
+            pointer_error(reflect::engine::error_code::invalid_pointer,
+                          "invalid array index in pointer", std::string{pointer})};
+      }
+      if (index >= current.size()) {
+        return std::unexpected<reflect::engine::error>{
+            pointer_error(reflect::engine::error_code::out_of_range,
+                          "array index out of range", std::string{pointer})};
+      }
+      current = current[index];
+    } else {
+      return std::unexpected<reflect::engine::error>{
+          pointer_error(reflect::engine::error_code::type_mismatch,
+                        "pointer step into scalar value", std::string{pointer})};
+    }
+    if (slash == std::string_view::npos) break;
+    position = slash + 1;
+  }
+  return current;
+}
+
+inline reflect::engine::result<reflect::engine::value> find_path(
+    const reflect::engine::document& doc, std::string_view pointer) {
+  return find_path(doc.root(), pointer);
+}
+
+template <class T>
+reflect::engine::result<T> get_path(const reflect::engine::value& root,
+                                    std::string_view pointer) {
+  auto resolved = find_path(root, pointer);
+  if (!resolved) {
+    return std::unexpected<reflect::engine::error>{std::move(resolved.error())};
+  }
+  auto parsed = reflect::engine::from_value<T>(*resolved);
+  if (!parsed) {
+    reflect::engine::error problem = std::move(parsed.error());
+    problem.path = std::string{pointer} + problem.path;
+    return std::unexpected<reflect::engine::error>{std::move(problem)};
+  }
+  return parsed;
+}
+
+template <class T>
+reflect::engine::result<T> get_path(const reflect::engine::document& doc,
+                                    std::string_view pointer) {
+  return get_path<T>(doc.root(), pointer);
+}
+
+}  // namespace stage_compat
+
+
+static_assert(std::is_same_v<reflect::engine::document, reflect::engine::document>);
+static_assert(std::is_same_v<reflect::engine::value, reflect::engine::value>);
+static_assert(std::is_same_v<reflect::engine::format::parse_options,
+                             reflect::engine::format::parse_options>);
+
+document parse_dom(std::string_view input,
+                   const parse_options& options = {}) {
+  auto parsed = reflect::json::parser::parse(input, options);
+  if (!parsed) {
+    fail("expected DOM parse success for " + quote(input) + " but got " +
+         reflect::test::describe(parsed.error()));
+  }
+  return std::move(*parsed);
+}
+
+void expect_dom_failure(std::string_view input, const parse_options& options,
+                        std::size_t offset, error_code code,
+                        std::string_view what) {
+  auto parsed = reflect::json::parser::parse(input, options);
+  if (parsed) {
+    fail(std::string{what} + " unexpectedly parsed " + quote(input));
+  }
+  const auto& error = parsed.error();
+  if (error.offset != offset || error.code != code) {
+    fail(std::string{what} + " wrong DOM error for " + quote(input) +
+         ": got " + reflect::test::describe(error) + " code " +
+         std::to_string(static_cast<unsigned int>(error.code)) +
+         " expected offset " + std::to_string(offset) + " code " +
+         std::to_string(static_cast<unsigned int>(code)));
+  }
+}
+
+void expect_dom_failure_message(std::string_view input,
+                                const parse_options& options,
+                                std::size_t offset, error_code code,
+                                std::string_view message,
+                                std::string_view what) {
+  auto parsed = reflect::json::parser::parse(input, options);
+  if (parsed) {
+    fail(std::string{what} + " unexpectedly parsed " + quote(input));
+  }
+  const auto& error = parsed.error();
+  if (error.offset != offset || error.code != code ||
+      std::string_view{error.message} != message) {
+    fail(std::string{what} + " wrong DOM error: got " +
+         reflect::test::describe(error) + " code " +
+         std::to_string(static_cast<unsigned int>(error.code)) +
+         " expected offset " + std::to_string(offset) + " code " +
+         std::to_string(static_cast<unsigned int>(code)) + " message " +
+         quote(message));
+  }
+}
+
+
+template <class T>
+void expect_result_error(const reflect::engine::result<T>& value,
+                         error_code code, std::string_view path,
+                         std::string_view what) {
+  if (value) {
+    fail(std::string{what} + " unexpectedly succeeded");
+  }
+  const auto& error = value.error();
+  if (error.code != code || std::string_view{error.path} != path) {
+    fail(std::string{what} + " wrong result error: got " +
+         reflect::test::describe(error) + " path " + quote(error.path) +
+         " code " + std::to_string(static_cast<unsigned int>(error.code)) +
+         " expected path " + quote(path) + " code " +
+         std::to_string(static_cast<unsigned int>(code)));
+  }
+}
+
+template <class T>
+void expect_result_code(const reflect::engine::result<T>& value,
+                        error_code code, std::string_view what) {
+  if (value) {
+    fail(std::string{what} + " unexpectedly succeeded");
+  }
+  if (value.error().code != code) {
+    fail(std::string{what} + " wrong result code: got " +
+         reflect::test::describe(value.error()) + " code " +
+         std::to_string(static_cast<unsigned int>(value.error().code)));
+  }
+}
+
+void expect_error_location(const reflect::engine::error& error,
+                           std::size_t offset, error_code code,
+                           std::uint32_t line, std::uint32_t column,
+                           std::string_view what) {
+  if (error.offset != offset || error.code != code ||
+      error.line != line || error.column != column) {
+    fail(std::string{what} + " wrong error: got " +
+         reflect::test::describe(error) + " code " +
+         std::to_string(static_cast<unsigned int>(error.code)) +
+         " offset " + std::to_string(error.offset) + " line " +
+         std::to_string(error.line) + " column " +
+         std::to_string(error.column) + " expected offset " +
+         std::to_string(offset) + " line " + std::to_string(line) +
+         " column " + std::to_string(column) + " code " +
+         std::to_string(static_cast<unsigned int>(code)));
+  }
+}
+
+std::size_t caret_position(std::string_view formatted) {
+  const std::size_t caret = formatted.rfind('^');
+  if (caret == std::string_view::npos) {
+    fail("formatted error has no caret: " + quote(formatted));
+  }
+  const std::size_t line_start = formatted.rfind('\n', caret);
+  return caret - line_start - 3;
+}
+
+struct edge_address {
+  std::string city;
+  int zip = 0;
+};
+
+auto reflect_fields(const edge_address&) {
+  return std::tuple{
+      reflect::engine::field{"city", &edge_address::city},
+      reflect::engine::field{"zip", &edge_address::zip},
+  };
+}
+
+struct edge_user {
+  std::string name;
+  int age = 0;
+  std::vector<int> scores;
+  edge_address address;
+};
+
+auto reflect_fields(const edge_user&) {
+  return std::tuple{
+      reflect::engine::field{"name", &edge_user::name},
+      reflect::engine::field{"age", &edge_user::age},
+      reflect::engine::field{"scores", &edge_user::scores},
+      reflect::engine::field{"address", &edge_user::address},
+  };
+}
+
+struct edge_slash {
+  int count = 0;
+};
+
+auto reflect_fields(const edge_slash&) {
+  return std::tuple{
+      reflect::engine::field{"a/b", &edge_slash::count},
+  };
+}
+
+struct edge_tilde {
+  int count = 0;
+};
+
+auto reflect_fields(const edge_tilde&) {
+  return std::tuple{
+      reflect::engine::field{"a~b", &edge_tilde::count},
+  };
+}
+
+struct edge_item {
+  int id = 0;
+  std::string label;
+};
+
+auto reflect_fields(const edge_item&) {
+  return std::tuple{
+      reflect::engine::field{"id", &edge_item::id},
+      reflect::engine::field{"label", &edge_item::label},
+  };
+}
+
+struct edge_bag {
+  std::vector<edge_item> items;
+  std::optional<double> ratio;
+  std::vector<std::string> tags;
+};
+
+auto reflect_fields(const edge_bag&) {
+  return std::tuple{
+      reflect::engine::field{"items", &edge_bag::items},
+      reflect::engine::field{"ratio", &edge_bag::ratio},
+      reflect::engine::field{"tags", &edge_bag::tags},
+  };
+}
+
+// @test api.edge.error_code.all_names
+[[maybe_unused]] static const registrar test_api_edge_error_code_names{
+    "api.edge.error_code.all_names", [] {
+      check_eq(error_code_name(error_code::syntax), std::string_view{"syntax"});
+      check_eq(error_code_name(error_code::unexpected_eof),
+               std::string_view{"unexpected_eof"});
+      check_eq(error_code_name(error_code::invalid_literal),
+               std::string_view{"invalid_literal"});
+      check_eq(error_code_name(error_code::invalid_string),
+               std::string_view{"invalid_string"});
+      check_eq(error_code_name(error_code::invalid_escape),
+               std::string_view{"invalid_escape"});
+      check_eq(error_code_name(error_code::invalid_utf8),
+               std::string_view{"invalid_utf8"});
+      check_eq(error_code_name(error_code::invalid_number),
+               std::string_view{"invalid_number"});
+      check_eq(error_code_name(error_code::number_out_of_range),
+               std::string_view{"number_out_of_range"});
+      check_eq(error_code_name(error_code::max_depth),
+               std::string_view{"max_depth"});
+      check_eq(error_code_name(error_code::trailing_data),
+               std::string_view{"trailing_data"});
+      check_eq(error_code_name(error_code::type_mismatch),
+               std::string_view{"type_mismatch"});
+      check_eq(error_code_name(error_code::missing_key),
+               std::string_view{"missing_key"});
+      check_eq(error_code_name(error_code::missing_field),
+               std::string_view{"missing_field"});
+      check_eq(error_code_name(error_code::unknown_field),
+               std::string_view{"unknown_field"});
+      check_eq(error_code_name(error_code::duplicate_key),
+               std::string_view{"duplicate_key"});
+      check_eq(error_code_name(error_code::out_of_range),
+               std::string_view{"out_of_range"});
+      check_eq(error_code_name(error_code::invalid_pointer),
+               std::string_view{"invalid_pointer"});
+      check_eq(error_code_name(error_code::conflict),
+               std::string_view{"conflict"});
+      check_eq(error_code_name(error_code::custom),
+               std::string_view{"custom"});
+      for (unsigned int raw = 0; raw < 18U; ++raw) {
+        const auto code = static_cast<error_code>(raw);
+        const std::string_view name = error_code_name(code);
+        check(!name.empty(), "name non-empty");
+        check_ne(name, std::string_view{"custom"});
+        check_eq(error_code_name(static_cast<error_code>(raw + 1000U)),
+                 std::string_view{"custom"});
+      }
+    }};
+
+// @test api.edge.error.constructors_defaults
+[[maybe_unused]] static const registrar test_api_edge_error_constructors{
+    "api.edge.error.constructors_defaults", [] {
+      const reflect::engine::error empty;
+      check_eq(empty.offset, std::size_t{0});
+      check(empty.message.empty(), "default message empty");
+      check_eq(empty.code, error_code::syntax);
+      check_eq(empty.line, std::uint32_t{0});
+      check_eq(empty.column, std::uint32_t{0});
+      check(empty.path.empty(), "default path empty");
+      const reflect::engine::error short_error{12, "boom"};
+      check_eq(short_error.offset, std::size_t{12});
+      check_eq(short_error.message, std::string{"boom"});
+      check_eq(short_error.code, error_code::syntax);
+      check_eq(short_error.line, std::uint32_t{0});
+      check_eq(short_error.column, std::uint32_t{0});
+      check(short_error.path.empty(), "short path empty");
+      const reflect::engine::error full{3, "bad", error_code::invalid_number,
+                                        5, 7, "/x"};
+      check_eq(full.offset, std::size_t{3});
+      check_eq(full.message, std::string{"bad"});
+      check_eq(full.code, error_code::invalid_number);
+      check_eq(full.line, std::uint32_t{5});
+      check_eq(full.column, std::uint32_t{7});
+      check_eq(full.path, std::string{"/x"});
+      reflect::engine::error copy = full;
+      check_eq(copy.offset, full.offset);
+      check_eq(copy.path, full.path);
+    }};
+
+// @test api.edge.error.locate_multiline
+[[maybe_unused]] static const registrar test_api_edge_error_locate_multiline{
+    "api.edge.error.locate_multiline", [] {
+      const std::string input = "a\nbb\nccc";
+      auto located = [&](std::size_t offset) {
+        reflect::engine::error error{offset, "m"};
+        reflect::engine::locate_error(input, error);
+        return error;
+      };
+      check_eq(located(0).line, std::uint32_t{1});
+      check_eq(located(0).column, std::uint32_t{1});
+      check_eq(located(2).line, std::uint32_t{2});
+      check_eq(located(2).column, std::uint32_t{1});
+      check_eq(located(4).line, std::uint32_t{2});
+      check_eq(located(4).column, std::uint32_t{3});
+      check_eq(located(5).line, std::uint32_t{3});
+      check_eq(located(5).column, std::uint32_t{1});
+      check_eq(located(8).line, std::uint32_t{3});
+      check_eq(located(8).column, std::uint32_t{4});
+      check_eq(located(9).line, std::uint32_t{3});
+      check_eq(located(9).column, std::uint32_t{4});
+    }};
+
+// @test api.edge.error.locate_boundaries
+[[maybe_unused]] static const registrar test_api_edge_error_locate_bounds{
+    "api.edge.error.locate_boundaries", [] {
+      reflect::engine::error clamped{999, "m"};
+      reflect::engine::locate_error("ab\ncd", clamped);
+      check_eq(clamped.line, std::uint32_t{2});
+      check_eq(clamped.column, std::uint32_t{3});
+      reflect::engine::error crlf{3, "m"};
+      reflect::engine::locate_error("a\r\nb", crlf);
+      check_eq(crlf.line, std::uint32_t{2});
+      check_eq(crlf.column, std::uint32_t{1});
+      reflect::engine::error crlf_carriage{2, "m"};
+      reflect::engine::locate_error("a\r\nb", crlf_carriage);
+      check_eq(crlf_carriage.line, std::uint32_t{1});
+      check_eq(crlf_carriage.column, std::uint32_t{3});
+      reflect::engine::error empty{0, "m"};
+      reflect::engine::locate_error("", empty);
+      check_eq(empty.line, std::uint32_t{1});
+      check_eq(empty.column, std::uint32_t{1});
+      reflect::engine::error preset{0, "m", error_code::custom, 7, 0};
+      reflect::engine::locate_error("abc", preset);
+      check_eq(preset.line, std::uint32_t{7});
+      check_eq(preset.column, std::uint32_t{0});
+      reflect::engine::error after_newline{5, "m"};
+      reflect::engine::locate_error("a\n", after_newline);
+      check_eq(after_newline.line, std::uint32_t{2});
+      check_eq(after_newline.column, std::uint32_t{1});
+    }};
+
+// @test api.edge.error.locate_utf8_bytes
+[[maybe_unused]] static const registrar test_api_edge_error_locate_utf8{
+    "api.edge.error.locate_utf8_bytes", [] {
+      const std::string input{"\"\xc3\xa9\" x"};
+      reflect::engine::error error{4, "m"};
+      reflect::engine::locate_error(input, error);
+      check_eq(error.line, std::uint32_t{1});
+      check_eq(error.column, std::uint32_t{5});
+      reflect::engine::error first{1, "m"};
+      reflect::engine::locate_error(input, first);
+      check_eq(first.line, std::uint32_t{1});
+      check_eq(first.column, std::uint32_t{2});
+    }};
+
+// @test api.edge.error.format_multiline
+[[maybe_unused]] static const registrar test_api_edge_error_format_multi{
+    "api.edge.error.format_multiline", [] {
+      const std::string input = "first line\n  bad token here\nlast";
+      const std::size_t bad = input.find("bad");
+      reflect::engine::error error{bad, "unexpected token",
+                                   error_code::syntax};
+      reflect::engine::locate_error(input, error);
+      const std::string text =
+          reflect::engine::format_error(input, error);
+      check(text.starts_with("line 2, column 3 (byte 13): unexpected token"),
+            "prefix with location");
+      check(text.find("\n    bad token here\n    ^") != std::string::npos,
+            "snippet line with caret");
+      check_eq(caret_position(text), std::size_t{2});
+      check(text.find("first line") == std::string::npos,
+            "other lines excluded");
+      reflect::engine::error with_path = error;
+      with_path.path = "/a/b";
+      const std::string path_text =
+          reflect::engine::format_error(input, with_path);
+      check(path_text.find(" at /a/b\n") != std::string::npos,
+            "path appended before snippet");
+      const std::string escaped_input = "x\nquery\n";
+      reflect::engine::error second{2, "oops", error_code::syntax};
+      reflect::engine::locate_error(escaped_input, second);
+      const std::string second_text =
+          reflect::engine::format_error(escaped_input, second);
+      check(second_text.find("line 2, column 1 (byte 2)") !=
+                std::string::npos,
+            "second line column one");
+      check(second_text.find("\n  query\n  ^") != std::string::npos,
+            "second line caret");
+    }};
+
+// @test api.edge.error.format_fallbacks
+[[maybe_unused]] static const registrar test_api_edge_error_format_falls{
+    "api.edge.error.format_fallbacks", [] {
+      const std::string input = "alpha beta";
+      const reflect::engine::error unlocated{6, "broken",
+                                             error_code::custom};
+      const std::string text =
+          reflect::engine::format_error(input, unlocated);
+      check(text.starts_with("byte 6: broken"), "byte fallback prefix");
+      check(text.find("\n  alpha beta\n        ^") != std::string::npos,
+            "fallback caret column");
+      reflect::engine::error empty_input{0, "unexpected end of input",
+                                         error_code::unexpected_eof};
+      reflect::engine::locate_error("", empty_input);
+      const std::string empty_text =
+          reflect::engine::format_error("", empty_input);
+      check(empty_text.starts_with("line 1, column 1 (byte 0): "),
+            "empty input prefix");
+      check(empty_text.find('^') == std::string::npos,
+            "no snippet on empty input");
+      reflect::engine::error beyond{100, "past end", error_code::custom};
+      const std::string beyond_text =
+          reflect::engine::format_error("short", beyond);
+      check(beyond_text.starts_with("byte 100: past end"),
+            "unclamped offset in prefix");
+      check(beyond_text.find("\n  short\n       ^") != std::string::npos,
+            "clamped caret at end of line");
+      reflect::engine::error blank_line{0, "blank", error_code::syntax};
+      reflect::engine::locate_error("\nabc", blank_line);
+      const std::string blank_text =
+          reflect::engine::format_error("\nabc", blank_line);
+      check(blank_text.find("line 1, column 1 (byte 0)") !=
+                std::string::npos,
+            "blank first line located");
+      check(blank_text.find('^') == std::string::npos,
+            "no snippet for empty line");
+      reflect::engine::error preset_line{0, "preset",
+                                         error_code::custom, 9, 0};
+      const std::string preset_text =
+          reflect::engine::format_error("abc", preset_line);
+      check(preset_text.starts_with("line 9, column 0 (byte 0)"),
+            "preset line and column rendered");
+    }};
+
+// @test api.edge.parser.dom_error_matrix
+[[maybe_unused]] static const registrar test_api_edge_parser_error_matrix{
+    "api.edge.parser.dom_error_matrix", [] {
+      expect_dom_failure_message("", {}, 0, error_code::unexpected_eof,
+                                 "unexpected end of input", "empty");
+      expect_dom_failure_message("tru", {}, 3, error_code::invalid_literal,
+                                 "invalid literal", "short literal");
+      expect_dom_failure_message("\"\\q\"", {}, 2,
+                                 error_code::invalid_escape,
+                                 "invalid escape sequence", "bad escape");
+      expect_dom_failure_message("\"a\xff\"", {}, 2,
+                                 error_code::invalid_utf8, "invalid UTF-8",
+                                 "bad utf8");
+      expect_dom_failure_message("1.", {}, 2, error_code::invalid_number,
+                                 "expected digit in fraction", "fraction");
+      expect_dom_failure_message("01", {}, 1, error_code::invalid_number,
+                                 "leading zero in number", "leading zero");
+      expect_dom_failure_message("1e999", {}, 0,
+                                 error_code::number_out_of_range,
+                                 "number out of range", "overflow");
+      expect_dom_failure_message("1 2", {}, 2,
+                                 error_code::trailing_data,
+                                 "unexpected trailing data", "trailing");
+      expect_dom_failure_message("[1,]", {}, 3, error_code::syntax,
+                                 "expected value", "trailing comma array");
+      expect_dom_failure_message("{\"a\":1}x", {}, 7,
+                                 error_code::trailing_data,
+                                 "unexpected trailing data", "object tail");
+      expect_dom_failure_message("{\"a\" 1}", {}, 5, error_code::syntax,
+                                 "expected ':' after object key",
+                                 "missing colon");
+      expect_dom_failure_message("[1 2]", {}, 3, error_code::syntax,
+                                 "expected ',' or ']'", "array separator");
+      expect_dom_failure("nul", {}, 3, error_code::invalid_literal,
+                         "null prefix");
+      expect_dom_failure("\"a\x01\"", {}, 2, error_code::invalid_string,
+                         "control character");
+      expect_dom_failure("1e", {}, 2, error_code::invalid_number,
+                         "exponent digit");
+      expect_dom_failure("-", {}, 1, error_code::invalid_number,
+                         "lone minus");
+      expect_dom_failure("{", {}, 1, error_code::unexpected_eof,
+                         "unterminated object");
+      expect_dom_failure("[", {}, 1, error_code::unexpected_eof,
+                         "unterminated array");
+      expect_dom_failure("+1", {}, 0, error_code::syntax, "plus sign");
+      expect_dom_failure(".5", {}, 0, error_code::syntax, "leading dot");
+    }};
+
+// @test api.edge.parser.dom_error_locations
+[[maybe_unused]] static const registrar test_api_edge_parser_locations{
+    "api.edge.parser.dom_error_locations", [] {
+      const std::string first = "{\n  \"a\": 1,\n  \"b\": bad\n}";
+      auto parsed = reflect::json::parser::parse(first);
+      check(!parsed.has_value(), "bad literal fails");
+      if (!parsed) {
+        expect_error_location(parsed.error(), 19, error_code::syntax, 3, 8,
+                              "bad value location");
+      }
+      const std::string second = "[\n  1,\n  ]";
+      auto trailing = reflect::json::parser::parse(second);
+      check(!trailing.has_value(), "trailing comma fails");
+      if (!trailing) {
+        check_eq(trailing.error().code, error_code::syntax);
+        check_eq(trailing.error().line, std::uint32_t{3});
+        check_eq(trailing.error().column, std::uint32_t{3});
+        check_eq(trailing.error().offset, second.rfind(']'));
+      }
+      const std::string third = "[1,\n  01]";
+      auto leading = reflect::json::parser::parse(third);
+      check(!leading.has_value(), "leading zero fails");
+      if (!leading) {
+        expect_error_location(leading.error(), third.find("01") + 1,
+                              error_code::invalid_number, 2, 4,
+                              "leading zero location");
+      }
+    }};
+
+// @test api.edge.parser.max_depth_boundaries
+[[maybe_unused]] static const registrar test_api_edge_parser_max_depth{
+    "api.edge.parser.max_depth_boundaries", [] {
+      parse_options zero;
+      zero.max_depth = 0;
+      auto scalar = reflect::json::parser::parse("42", zero);
+      check(scalar.has_value(), "scalar ignores depth zero");
+      auto scalar_string = reflect::json::parser::parse("\"x\"", zero);
+      check(scalar_string.has_value(), "string ignores depth zero");
+      expect_dom_failure_message("[]", zero, 0, error_code::max_depth,
+                                 "maximum nesting depth exceeded",
+                                 "depth zero array");
+      expect_dom_failure_message("{}", zero, 0, error_code::max_depth,
+                                 "maximum nesting depth exceeded",
+                                 "depth zero object");
+      parse_options one;
+      one.max_depth = 1;
+      check(reflect::json::parser::parse("[1]", one).has_value(), "depth one array");
+      check(reflect::json::parser::parse("{\"a\":1}", one).has_value(),
+            "depth one object");
+      expect_dom_failure("[[1]]", one, 1, error_code::max_depth,
+                         "depth one nested array");
+      expect_dom_failure("{\"a\":[]}", one, 5, error_code::max_depth,
+                         "depth one nested object");
+      parse_options two;
+      two.max_depth = 2;
+      check(reflect::json::parser::parse("[[1]]", two).has_value(),
+            "depth two array");
+      check(reflect::json::parser::parse("{\"a\":{\"b\":1}}", two).has_value(),
+            "depth two object");
+      expect_dom_failure("[[[1]]]", two, 2, error_code::max_depth,
+                         "depth two triple array");
+      expect_dom_failure("{\"a\":{\"b\":{}}}", two, 10,
+                         error_code::max_depth, "depth two triple object");
+      parse_options three;
+      three.max_depth = 3;
+      check(reflect::json::parser::parse("[[[1]]]", three).has_value(),
+            "depth three accepted");
+      expect_dom_failure("[[[[1]]]]", three, 3, error_code::max_depth,
+                         "depth three rejected");
+      auto typed = stage_compat::parse<std::vector<std::vector<int>>>(
+          "[[1]]", two);
+      check(typed.has_value(), "typed parse depth two");
+      check_eq((*typed)[0][0], 1);
+      expect_result_code(
+          stage_compat::parse<std::vector<std::vector<int>>>("[[[1]]]", two),
+          error_code::max_depth, "typed parse depth failure");
+      expect_result_code(
+          stage_compat::parse<std::vector<int>>("[1]", zero),
+          error_code::max_depth, "typed depth zero");
+    }};
+
+// @test api.edge.parser.allow_trailing_dom
+[[maybe_unused]] static const registrar test_api_edge_trailing_dom{
+    "api.edge.parser.allow_trailing_dom", [] {
+      check(reflect::json::parser::parse("  42  ").has_value(),
+            "trailing whitespace allowed");
+      check(reflect::json::parser::parse("{\"a\":1}\n\t ").has_value(),
+            "trailing newlines allowed");
+      expect_dom_failure("1 2", {}, 2, error_code::trailing_data,
+                         "strict trailing number");
+      expect_dom_failure("{} []", {}, 3, error_code::trailing_data,
+                         "strict trailing array");
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      const document first = parse_dom("1 2", trailing);
+      check_eq(first.root().as_int64(), std::int64_t{1});
+      check_eq(first.node_count(), std::size_t{2});
+      const document second = parse_dom("{\"a\":1} [garbage,", trailing);
+      check_eq(second["a"].as_int64(), std::int64_t{1});
+      const document third = parse_dom("true false null", trailing);
+      check_eq(third.type(), kind::boolean);
+      check_eq(third.root().as_bool(), true);
+      auto typed = stage_compat::parse<int>("7 x", trailing);
+      check(typed.has_value() && *typed == 7, "typed trailing");
+      auto typed_vector =
+          stage_compat::parse<std::vector<int>>("[1,2] trailing", trailing);
+      check(typed_vector.has_value() && typed_vector->size() == 2,
+            "typed vector trailing");
+      auto strict_typed = stage_compat::parse<int>("7 x");
+      check(!strict_typed.has_value(), "typed strict trailing fails");
+      if (!strict_typed) {
+        check_eq(strict_typed.error().code, error_code::trailing_data);
+      }
+    }};
+
+// @test api.edge.parser.validate_utf8_dom
+[[maybe_unused]] static const registrar test_api_edge_utf8_dom{
+    "api.edge.parser.validate_utf8_dom", [] {
+      const std::string bad_value{"\"\xff\""};
+      expect_dom_failure_message(bad_value, {}, 1, error_code::invalid_utf8,
+                                 "invalid UTF-8", "bad value byte");
+      const std::string bad_key{"{\"\xff\":1}"};
+      expect_dom_failure(bad_key, {}, 2, error_code::invalid_utf8,
+                         "bad key byte");
+      expect_dom_failure("\"\xc0\x80\"", {}, 1, error_code::invalid_utf8,
+                         "overlong sequence");
+      expect_dom_failure("\"\xc3\"", {}, 2, error_code::invalid_utf8,
+                         "truncated sequence");
+      expect_dom_failure("\"\xed\xa0\x80\"", {}, 2, error_code::invalid_utf8,
+                         "utf8 surrogate");
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const document value_doc = parse_dom(bad_value, lenient);
+      check_eq(value_doc.root().as_string(), std::string_view{"\xff"});
+      const document key_doc = parse_dom(bad_key, lenient);
+      check_eq(key_doc.root().size(), std::size_t{1});
+      check_eq(key_doc.root().key_at(0), std::string_view{"\xff"});
+      check_eq(key_doc["\xff"].as_int64(), std::int64_t{1});
+      auto lenient_typed =
+          stage_compat::parse<std::string>(bad_value, lenient);
+      check(lenient_typed.has_value(), "lenient typed string");
+      if (lenient_typed) {
+        check_eq(lenient_typed->size(), std::size_t{1});
+      }
+      expect_dom_failure("\"\\ud800\"", lenient, 1,
+                         error_code::invalid_escape,
+                         "escaped surrogate still validated");
+      expect_dom_failure("\"\\q\"", lenient, 2, error_code::invalid_escape,
+                         "bad escape still validated");
+      check(reflect::json::parser::parse("\"\xc3\xa9\"").has_value(),
+            "valid utf8 accepted strict");
+      check(reflect::json::parser::parse("\"\xf0\x9f\x98\x80\"").has_value(),
+            "valid astral accepted strict");
+    }};
+
+// @test api.edge.parser.duplicates_dom_matrix
+[[maybe_unused]] static const registrar test_api_edge_duplicates_dom{
+    "api.edge.parser.duplicates_dom_matrix", [] {
+      const document last = parse_dom(R"({"a":1,"b":2,"a":3})");
+      check_eq(last.root()["a"].as_int64(), std::int64_t{3});
+      check_eq(last.root().size(), std::size_t{2});
+      check_eq(last.root().key_at(0), std::string_view{"a"});
+      check_eq(last.root().key_at(1), std::string_view{"b"});
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      const document first_doc =
+          parse_dom(R"({"a":1,"b":2,"a":3})", first);
+      check_eq(first_doc.root()["a"].as_int64(), std::int64_t{1});
+      check_eq(first_doc.root().size(), std::size_t{2});
+      check_eq(first_doc.root()[0].as_int64(), std::int64_t{1});
+      const document first_nested = parse_dom(
+          R"({"o":{"k":1,"k":2},"a":[{"k":3,"k":4}]})", first);
+      check_eq(first_nested.root()["o"]["k"].as_int64(), std::int64_t{1});
+      check_eq(first_nested.root()["a"][0]["k"].as_int64(),
+               std::int64_t{3});
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      expect_dom_failure_message(R"({"a":1,"a":2})", reject, 7,
+                                 error_code::duplicate_key,
+                                 "duplicate object key", "plain reject");
+      expect_dom_failure_message(R"({"a":1,"b":2,"a":3})", reject, 13,
+                                 error_code::duplicate_key,
+                                 "duplicate object key", "later reject");
+      expect_dom_failure_message(R"({"a":1,"\u0061":2})", reject, 7,
+                                 error_code::duplicate_key,
+                                 "duplicate object key", "escaped reject");
+      expect_dom_failure_message(R"({"o":{"k":1,"k":2}})", reject, 12,
+                                 error_code::duplicate_key,
+                                 "duplicate object key", "nested reject");
+      const document distinct = parse_dom(
+          R"({"x":{"k":1},"y":{"k":2},"z":[{"k":3},{"k":4}]})", reject);
+      check_eq(distinct.root().size(), std::size_t{3});
+      const std::string multiline = "{\n  \"a\": 1,\n  \"a\": 2\n}";
+      auto duplicate = reflect::json::parser::parse(multiline, reject);
+      check(!duplicate.has_value(), "multiline duplicate fails");
+      if (!duplicate) {
+        expect_error_location(duplicate.error(), multiline.rfind("\"a\""),
+                              error_code::duplicate_key, 3, 3,
+                              "multiline duplicate");
+      }
+    }};
+
+// @test api.edge.parser.options_defaults_matrix
+[[maybe_unused]] static const registrar test_api_edge_parse_defaults{
+    "api.edge.parser.options_defaults_matrix", [] {
+      const parse_options defaults;
+      check_eq(defaults.max_depth, std::size_t{512});
+      check_eq(defaults.allow_trailing, false);
+      check_eq(defaults.validate_utf8, true);
+      check_eq(defaults.duplicates, duplicate_keys::last_wins);
+      parse_options designated{.max_depth = 4, .allow_trailing = true,
+                               .validate_utf8 = false,
+                               .duplicates = duplicate_keys::reject};
+      check_eq(designated.max_depth, std::size_t{4});
+      check_eq(designated.allow_trailing, true);
+      check_eq(designated.validate_utf8, false);
+      check_eq(designated.duplicates, duplicate_keys::reject);
+      parse_options copy = designated;
+      check_eq(copy.max_depth, std::size_t{4});
+      check_eq(copy.duplicates, duplicate_keys::reject);
+      const reflect::engine::format::parse_options alias_defaults;
+      check_eq(alias_defaults.max_depth, std::size_t{512});
+      check(static_cast<bool>(static_cast<int>(duplicate_keys::last_wins) == 0),
+            "last wins first enumerator");
+      check_eq(static_cast<int>(duplicate_keys::first_wins), 1);
+      check_eq(static_cast<int>(duplicate_keys::reject), 2);
+    }};
+
+// @test api.edge.dom.get_root_and_key
+[[maybe_unused]] static const registrar test_api_edge_dom_get_root_key{
+    "api.edge.dom.get_root_and_key", [] {
+      auto root_address =
+          stage_compat::get<edge_address>(parse_dom(R"({"city":"K","zip":9})"));
+      check(root_address.has_value(), "get root struct");
+      if (root_address) {
+        check_eq(root_address->city, std::string{"K"});
+        check_eq(root_address->zip, 9);
+      }
+      auto root_int = stage_compat::get<int>(parse_dom("42"));
+      check(root_int.has_value() && *root_int == 42, "get root int");
+      const document doc =
+          parse_dom(R"({"name":"Alice","age":30,"a/b":1,"a~b":2,"":3})");
+      check_eq(stage_compat::get<std::string>(doc, "name").value_or(""),
+               std::string{"Alice"});
+      check_eq(stage_compat::get<int>(doc.root(), "age").value_or(0), 30);
+      check_eq(stage_compat::get<int>(doc, "a/b").value_or(0), 1);
+      check_eq(stage_compat::get<int>(doc.root(), "a~b").value_or(0), 2);
+      check_eq(stage_compat::get<int>(doc, "").value_or(0), 3);
+      auto missing = stage_compat::get<int>(doc, "nope");
+      expect_result_error(missing, error_code::missing_key, "/nope",
+                          "missing key get");
+      if (!missing) {
+        check(missing.error().message.find("nope") != std::string::npos,
+              "missing key message");
+      }
+      auto missing_slash = stage_compat::get<int>(doc, "a/c");
+      expect_result_error(missing_slash, error_code::missing_key, "/a~1c",
+                          "escaped slash missing path");
+      auto missing_tilde = stage_compat::get<int>(doc, "a~z");
+      expect_result_error(missing_tilde, error_code::missing_key, "/a~0z",
+                          "escaped tilde missing path");
+      auto wrong_type = stage_compat::get<bool>(doc, "age");
+      expect_result_error(wrong_type, error_code::type_mismatch, "/age",
+                          "wrong type keyed get");
+      const document scalar = parse_dom("42");
+      auto non_object = stage_compat::get<int>(scalar, "x");
+      expect_result_error(non_object, error_code::type_mismatch, "/x",
+                          "non object keyed get");
+      auto escaped_key = stage_compat::get<int>(parse_dom("42"), "a/b");
+      expect_result_error(escaped_key, error_code::type_mismatch, "/a~1b",
+                          "non object escaped path");
+    }};
+
+// @test api.edge.dom.get_nested_errors
+[[maybe_unused]] static const registrar test_api_edge_dom_get_nested{
+    "api.edge.dom.get_nested_errors", [] {
+      const document doc = parse_dom(
+          R"({"user":{"name":"A","age":1,"scores":[],"address":{"city":"C"}},"nums":[1,"x"],"obj":[1,"y"]})");
+      auto user = stage_compat::get<edge_user>(doc, "user");
+      expect_result_error(user, error_code::missing_field,
+                          "/user/address/zip", "keyed nested missing");
+      if (!user) {
+        check(user.error().message.find("field 'address'") !=
+                  std::string::npos,
+              "keyed nested message");
+      }
+      auto nums = stage_compat::get<std::vector<int>>(doc, "nums");
+      expect_result_error(nums, error_code::type_mismatch, "/nums/1",
+                          "vector element keyed");
+      auto resolved = stage_compat::find_path(doc, "/obj");
+      check(resolved.has_value(), "find obj");
+      auto from_value = stage_compat::get<std::vector<int>>(*resolved);
+      expect_result_error(from_value, error_code::type_mismatch, "/1",
+                          "vector element value relative");
+      auto pointer_path =
+          stage_compat::get_path<std::vector<int>>(doc, "/obj");
+      expect_result_error(pointer_path, error_code::type_mismatch, "/obj/1",
+                          "vector element pointer prefix");
+      auto conversion = stage_compat::get_path<int>(doc, "/user");
+      expect_result_error(conversion, error_code::type_mismatch, "/user",
+                          "struct to int pointer");
+      auto pointer_missing =
+          stage_compat::get_path<edge_user>(doc, "/user");
+      expect_result_error(pointer_missing, error_code::missing_field,
+                          "/user/address/zip", "pointer nested missing");
+      auto root_user = stage_compat::get<edge_user>(parse_dom(
+          R"({"name":"A","age":1,"scores":[],"address":{"city":"C"}})"));
+      expect_result_error(root_user, error_code::missing_field,
+                          "/address/zip", "root nested missing");
+    }};
+
+// @test api.edge.dom.get_optional_and_null
+[[maybe_unused]] static const registrar test_api_edge_get_optional{
+    "api.edge.dom.get_optional_and_null", [] {
+      const document doc =
+          parse_dom(R"({"n":null,"v":5,"s":"x","obj":{"a":1},"arr":[1,2]})");
+      auto null_opt = stage_compat::get<std::optional<int>>(doc, "n");
+      check(null_opt.has_value() && !null_opt->has_value(),
+            "null optional");
+      auto value_opt = stage_compat::get<std::optional<int>>(doc, "v");
+      check(value_opt.has_value() && value_opt->has_value() &&
+                **value_opt == 5,
+            "present optional");
+      auto missing_opt = stage_compat::get<std::optional<int>>(doc, "missing");
+      expect_result_error(missing_opt, error_code::missing_key, "/missing",
+                          "missing optional is still error");
+      auto bad_opt = stage_compat::get<std::optional<int>>(doc, "s");
+      expect_result_error(bad_opt, error_code::type_mismatch, "/s",
+                          "optional wrong type");
+      auto nested_opt =
+          stage_compat::get<std::optional<std::vector<int>>>(doc, "arr");
+      check(nested_opt.has_value() && nested_opt->has_value() &&
+                (*nested_opt)->size() == 2,
+            "optional vector");
+      auto vector_optionals =
+          stage_compat::get<std::vector<std::optional<int>>>(
+              parse_dom("[1,null,2]"));
+      check(vector_optionals.has_value() &&
+                vector_optionals->size() == 3 &&
+                !(*vector_optionals)[1].has_value() &&
+                *(*vector_optionals)[2] == 2,
+            "vector of optionals");
+      auto scalar_opt = stage_compat::get<std::optional<int>>(parse_dom("7"));
+      check(scalar_opt.has_value() && **scalar_opt == 7,
+            "root optional");
+    }};
+
+// @test api.edge.dom.find_path_edges
+[[maybe_unused]] static const registrar test_api_edge_find_path_edges{
+    "api.edge.dom.find_path_edges", [] {
+      const document doc = parse_dom(
+          R"({"":{"":{"":1}},"a/b":{"m~n":[10,20]},"arr":[{"k":1}],"01":5,"neg":-1})");
+      check(stage_compat::find_path(doc, "").has_value(), "empty root");
+      check(stage_compat::find_path(doc.root(), "").has_value(),
+            "value empty root");
+      auto empty_one = stage_compat::find_path(doc, "/");
+      check(empty_one.has_value() && empty_one->is_object(),
+            "empty key segment");
+      auto empty_two = stage_compat::find_path(doc, "//");
+      check(empty_two.has_value() && empty_two->is_object(),
+            "two empty segments");
+      auto empty_three = stage_compat::find_path(doc, "///");
+      check(empty_three.has_value(), "three empty segments");
+      if (empty_three) {
+        check_eq(empty_three->as_int64(), std::int64_t{1});
+      }
+      auto escaped = stage_compat::find_path(doc, "/a~1b/m~0n/1");
+      check(escaped.has_value(), "escaped pointer");
+      if (escaped) {
+        check_eq(escaped->as_int64(), std::int64_t{20});
+      }
+      auto array = stage_compat::find_path(doc, "/arr/0/k");
+      check(array.has_value() && array->as_int64() == 1, "array step");
+      auto leading_zero = stage_compat::find_path(doc, "/arr/01");
+      expect_result_error(leading_zero, error_code::invalid_pointer, "/arr/01",
+                          "array leading zero");
+      auto negative = stage_compat::find_path(doc, "/arr/-1");
+      expect_result_error(negative, error_code::invalid_pointer, "/arr/-1",
+                          "array negative index");
+      auto non_number = stage_compat::find_path(doc, "/arr/x");
+      expect_result_error(non_number, error_code::invalid_pointer, "/arr/x",
+                          "array non number");
+      auto overflow = stage_compat::find_path(
+          doc, "/arr/999999999999999999999999999999999");
+      expect_result_error(overflow, error_code::invalid_pointer,
+                          "/arr/999999999999999999999999999999999",
+                          "array index overflow");
+      auto out_of_range = stage_compat::find_path(doc, "/arr/1");
+      expect_result_error(out_of_range, error_code::out_of_range, "/arr/1",
+                          "array out of range");
+      auto numeric_key = stage_compat::find_path(doc, "/01");
+      check(numeric_key.has_value() && numeric_key->as_int64() == 5,
+            "numeric object key");
+      auto scalar_step = stage_compat::find_path(doc, "/neg/x");
+      expect_result_error(scalar_step, error_code::type_mismatch, "/neg/x",
+                          "step into scalar");
+      auto trailing_step = stage_compat::find_path(doc, "/arr/0/k/");
+      expect_result_error(trailing_step, error_code::type_mismatch,
+                          "/arr/0/k/", "trailing empty into scalar");
+      auto missing = stage_compat::find_path(doc, "/missing");
+      expect_result_error(missing, error_code::missing_key, "/missing",
+                          "missing pointer key");
+      if (!missing) {
+        check(missing.error().message.find("missing") != std::string::npos,
+              "missing pointer message");
+      }
+      auto no_slash = stage_compat::find_path(doc, "a/0");
+      expect_result_error(no_slash, error_code::invalid_pointer, "a/0",
+                          "pointer without slash");
+      auto bad_escape = stage_compat::find_path(doc, "/a~2");
+      expect_result_error(bad_escape, error_code::invalid_pointer, "/a~2",
+                          "bad pointer escape");
+      auto trailing_tilde = stage_compat::find_path(doc, "/a~");
+      expect_result_error(trailing_tilde, error_code::invalid_pointer, "/a~",
+                          "trailing tilde");
+      auto document_overload = stage_compat::find_path(doc.root(), "/arr/0");
+      check(document_overload.has_value(), "value pointer overload");
+    }};
+
+// @test api.edge.dom.get_path_typed
+[[maybe_unused]] static const registrar test_api_edge_get_path_typed{
+    "api.edge.dom.get_path_typed", [] {
+      const document doc = parse_dom(
+          R"({"user":{"name":"A","age":2,"scores":[3,4],)"
+          R"("address":{"city":"C","zip":5}},"opt":null,"n":7,"b":true,)"
+          R"("f":1.5})");
+      auto user = stage_compat::get_path<edge_user>(doc, "/user");
+      check(user.has_value(), "pointer struct");
+      if (user) {
+        check_eq(user->name, std::string{"A"});
+        check_eq(user->scores.size(), std::size_t{2});
+        check_eq(user->address.zip, 5);
+      }
+      auto scores = stage_compat::get_path<std::vector<int>>(doc, "/user/scores");
+      check(scores.has_value() && scores->size() == 2, "pointer vector");
+      auto opt = stage_compat::get_path<std::optional<int>>(doc, "/opt");
+      check(opt.has_value() && !opt->has_value(), "pointer optional null");
+      check_eq(stage_compat::get_path<int>(doc.root(), "/n").value_or(0), 7);
+      check_eq(stage_compat::get_path<bool>(doc, "/b").value_or(false), true);
+      check_eq(stage_compat::get_path<double>(doc, "/f").value_or(0.0), 1.5);
+      auto root_conversion =
+          stage_compat::get_path<int>(parse_dom("1"), "");
+      check(root_conversion.has_value() && *root_conversion == 1,
+            "empty pointer conversion");
+      auto missing = stage_compat::get_path<int>(doc, "/nope");
+      expect_result_error(missing, error_code::missing_key, "/nope",
+                          "pointer missing");
+      auto wrong = stage_compat::get_path<int>(doc, "/user/scores/0/x");
+      expect_result_error(wrong, error_code::type_mismatch,
+                          "/user/scores/0/x", "pointer scalar step");
+      auto out_range = stage_compat::get_path<int>(doc, "/user/scores/5");
+      expect_result_error(out_range, error_code::out_of_range,
+                          "/user/scores/5", "pointer out of range");
+      auto bad_pointer = stage_compat::get_path<int>(doc, "n");
+      expect_result_error(bad_pointer, error_code::invalid_pointer, "n",
+                          "pointer syntax error");
+      auto vector_error = stage_compat::get_path<std::vector<int>>(
+          parse_dom(R"({"a":[1,"x"]})"), "/a");
+      check(!vector_error.has_value(), "vector conversion fails");
+      if (vector_error) {
+        check_eq(vector_error.error().code, error_code::type_mismatch);
+        check_eq(vector_error.error().path, std::string{"/a/1"});
+      }
+    }};
+
+// @test api.edge.dom.reflection_unknown_optional
+[[maybe_unused]] static const registrar test_api_edge_reflection_extra{
+    "api.edge.dom.reflection_unknown_optional", [] {
+      auto address = stage_compat::parse<edge_address>(
+          R"({"city":"X","zip":1,"country":"Y","extra":[1,2]})");
+      check(address.has_value(), "unknown fields ignored");
+      if (address) {
+        check_eq(address->city, std::string{"X"});
+        check_eq(address->zip, 1);
+      }
+      auto bag = stage_compat::parse<edge_bag>(
+          R"({"items":[],"tags":["a"],"unknown":true})");
+      check(bag.has_value(), "optional missing allowed");
+      if (bag) {
+        check(!bag->ratio.has_value(), "missing optional is nullopt");
+        check_eq(bag->tags.size(), std::size_t{1});
+      }
+      auto bag_null = stage_compat::parse<edge_bag>(
+          R"({"items":[],"ratio":null,"tags":[]})");
+      check(bag_null.has_value() && !bag_null->ratio.has_value(),
+            "null optional is nullopt");
+      auto bag_value = stage_compat::parse<edge_bag>(
+          R"({"items":[],"ratio":0.25,"tags":[]})");
+      check(bag_value.has_value() && bag_value->ratio.has_value() &&
+                *bag_value->ratio == 0.25,
+            "present optional value");
+      auto bools = stage_compat::parse<std::vector<bool>>("[true,false,true]");
+      check(bools.has_value() && bools->size() == 3 && (*bools)[1] == false,
+            "vector bool parse");
+      check(stage_compat::get<std::vector<bool>>(parse_dom("[true]"))
+                .value_or(std::vector<bool>{})
+                .size() == 1,
+            "vector bool get");
+      auto bad_bag = stage_compat::parse<edge_bag>(
+          R"({"items":[{"id":1,"label":"a"}],"ratio":"x","tags":[]})");
+      expect_result_error(bad_bag, error_code::type_mismatch, "/ratio",
+                          "optional wrong type path");
+    }};
+
+// @test api.edge.dom.reflection_ranges
+[[maybe_unused]] static const registrar test_api_edge_reflection_ranges{
+    "api.edge.dom.reflection_ranges", [] {
+      check_eq(stage_compat::get<std::int8_t>(parse_dom("-128")).value_or(0),
+               static_cast<std::int8_t>(-128));
+      check_eq(stage_compat::get<std::int8_t>(parse_dom("127")).value_or(0),
+               static_cast<std::int8_t>(127));
+      expect_result_code(stage_compat::get<std::int8_t>(parse_dom("128")),
+                         error_code::out_of_range, "int8 max");
+      expect_result_code(stage_compat::get<std::int8_t>(parse_dom("-129")),
+                         error_code::out_of_range, "int8 min");
+      check_eq(stage_compat::get<std::uint8_t>(parse_dom("255")).value_or(0),
+               static_cast<std::uint8_t>(255));
+      expect_result_code(stage_compat::get<std::uint8_t>(parse_dom("256")),
+                         error_code::out_of_range, "uint8 max");
+      expect_result_code(stage_compat::get<std::uint8_t>(parse_dom("-1")),
+                         error_code::out_of_range, "uint8 negative");
+      check_eq(stage_compat::get<std::int16_t>(parse_dom("-32768")).value_or(0),
+               static_cast<std::int16_t>(-32768));
+      expect_result_code(stage_compat::get<std::int16_t>(parse_dom("32768")),
+                         error_code::out_of_range, "int16 max");
+      check_eq(stage_compat::get<std::uint16_t>(parse_dom("65535")).value_or(0),
+               static_cast<std::uint16_t>(65535));
+      expect_result_code(stage_compat::get<std::uint16_t>(parse_dom("65536")),
+                         error_code::out_of_range, "uint16 max");
+      check_eq(stage_compat::get<std::int32_t>(parse_dom("2147483647"))
+                   .value_or(0),
+               std::int32_t{2147483647});
+      expect_result_code(
+          stage_compat::get<std::int32_t>(parse_dom("2147483648")),
+          error_code::out_of_range, "int32 max");
+      check_eq(stage_compat::get<std::uint32_t>(parse_dom("4294967295"))
+                   .value_or(0),
+               std::uint32_t{4294967295U});
+      expect_result_code(
+          stage_compat::get<std::uint32_t>(parse_dom("4294967296")),
+          error_code::out_of_range, "uint32 max");
+      check_eq(stage_compat::get<std::int64_t>(
+                   parse_dom("9223372036854775807")).value_or(0),
+               std::int64_t{9223372036854775807LL});
+      check_eq(stage_compat::get<std::int64_t>(
+                   parse_dom("-9223372036854775808")).value_or(0),
+               std::int64_t{-9223372036854775807LL - 1});
+      check_eq(stage_compat::get<std::uint64_t>(
+                   parse_dom("9223372036854775807")).value_or(0),
+               std::uint64_t{9223372036854775807ULL});
+      expect_result_code(stage_compat::get<std::int64_t>(parse_dom("1.0")),
+                         error_code::type_mismatch, "float as int");
+      expect_result_code(stage_compat::get<int>(parse_dom("true")),
+                         error_code::type_mismatch, "bool as int");
+      expect_result_code(stage_compat::get<bool>(parse_dom("1")),
+                         error_code::type_mismatch, "int as bool");
+      expect_result_code(stage_compat::get<int>(parse_dom("\"1\"")),
+                         error_code::type_mismatch, "string as int");
+      check_eq(stage_compat::get<double>(parse_dom("2")).value_or(0.0), 2.0);
+      check_eq(stage_compat::get<float>(parse_dom("1.5")).value_or(0.0F),
+               1.5F);
+      const document keyed = parse_dom(R"({"v":128})");
+      auto keyed_range = stage_compat::get<std::int8_t>(keyed, "v");
+      expect_result_error(keyed_range, error_code::out_of_range, "/v",
+                          "keyed range path");
+    }};
+
+// @test api.edge.dom.reflection_nested_paths
+[[maybe_unused]] static const registrar test_api_edge_reflection_paths{
+    "api.edge.dom.reflection_nested_paths", [] {
+      auto items = stage_compat::parse<edge_bag>(
+          R"({"items":[{"id":1,"label":"a"},{"id":"bad","label":"b"}],"ratio":null,"tags":[]})");
+      check(!items.has_value(), "bad item id");
+      if (!items) {
+        check_eq(items.error().code, error_code::type_mismatch);
+        check_eq(items.error().path, std::string{"/items/1/id"});
+        check(items.error().message.find("field 'id'") != std::string::npos,
+              "item field message");
+      }
+      auto slash = stage_compat::parse<edge_slash>("{\"x\":1}");
+      expect_result_error(slash, error_code::missing_field, "/a~1b",
+                          "escaped slash missing");
+      if (!slash) {
+        check_eq(slash.error().message,
+                 std::string{"missing field 'a/b'"});
+      }
+      auto tilde = stage_compat::parse<edge_tilde>(R"({"a~b":"s"})");
+      expect_result_error(tilde, error_code::type_mismatch, "/a~0b",
+                          "escaped tilde type mismatch");
+      if (!tilde) {
+        check(tilde.error().message.find("field 'a~b'") !=
+                  std::string::npos,
+              "escaped tilde message");
+      }
+      auto top_missing = stage_compat::parse<edge_address>("{}");
+      expect_result_error(top_missing, error_code::missing_field, "/city",
+                          "top missing field");
+      if (!top_missing) {
+        check_eq(top_missing.error().message,
+                 std::string{"missing field 'city'"});
+      }
+      auto nested_missing = stage_compat::parse<edge_user>(
+          R"({"name":"A","age":1,"scores":[],"address":{}})");
+      expect_result_error(nested_missing, error_code::missing_field,
+                          "/address/city", "nested missing field");
+      if (!nested_missing) {
+        check_eq(nested_missing.error().message,
+                 std::string{"field 'address': missing field 'city'"});
+      }
+      auto nested_zip = stage_compat::parse<edge_user>(
+          R"({"name":"A","age":1,"scores":[],"address":{"city":"C"}})");
+      expect_result_error(nested_zip, error_code::missing_field,
+                          "/address/zip", "nested zip missing");
+      auto not_object = stage_compat::parse<edge_address>("[]");
+      expect_result_error(not_object, error_code::type_mismatch, "",
+                          "struct from array");
+      auto empty_item = stage_compat::parse<edge_bag>(
+          R"({"items":[{}],"tags":[]})");
+      expect_result_error(empty_item, error_code::missing_field,
+                          "/items/0/id", "empty item path");
+    }};
+
+// @test api.edge.dom.from_value_and_document
+[[maybe_unused]] static const registrar test_api_edge_from_value{
+    "api.edge.dom.from_value_and_document", [] {
+      const document doc = parse_dom(
+          R"({"user":{"name":"A","age":1,"scores":[],"address":{"city":"C"}},"s":"x","n":4})");
+      auto direct = reflect::engine::from_value<edge_address>(
+          doc["user"]["address"]);
+      expect_result_error(direct, error_code::missing_field, "/zip",
+                          "from_value relative path");
+      auto via_doc = reflect::engine::from_document<edge_address>(doc);
+      expect_result_error(via_doc, error_code::missing_field, "/city",
+                          "from_document relative path");
+      auto good_doc = reflect::engine::from_document<edge_address>(
+          parse_dom(R"({"city":"C","zip":2})"));
+      check(good_doc.has_value() && good_doc->zip == 2, "from_document ok");
+      auto good_value = reflect::engine::from_value<int>(doc["n"]);
+      check(good_value.has_value() && *good_value == 4, "from_value scalar");
+      auto bad_value = reflect::engine::from_value<int>(doc["s"]);
+      expect_result_error(bad_value, error_code::type_mismatch, "",
+                          "from_value scalar type mismatch");
+      auto keyed = stage_compat::get<edge_address>(doc, "user");
+      expect_result_error(keyed, error_code::missing_field, "/user/city",
+                          "keyed get prepends user");
+      auto pointed = stage_compat::get_path<edge_address>(doc, "/user");
+      expect_result_error(pointed, error_code::missing_field, "/user/city",
+                          "pointer get prepends user");
+      auto pointed_zip =
+          stage_compat::get_path<edge_address>(doc, "/user/address");
+      expect_result_error(pointed_zip, error_code::missing_field,
+                          "/user/address/zip",
+                          "pointer get nested zip path");
+      auto document_view = stage_compat::get<edge_address>(parse_dom(
+          R"({"city":"C","zip":2})"));
+      check(document_view.has_value(), "get document root");
+      const document second = parse_dom(R"({"city":"D","zip":3})");
+      auto value_view = stage_compat::get<edge_address>(second.root());
+      check(value_view.has_value() && value_view->zip == 3,
+            "get value root");
+      auto to_doc = reflect::engine::to_document(edge_address{"T", 8});
+      check_eq(to_doc["city"].as_string(), std::string_view{"T"});
+      check_eq(to_doc["zip"].as_int64(), std::int64_t{8});
+    }};
+
+}  // namespace

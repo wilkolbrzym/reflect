@@ -2,6 +2,7 @@ module;
 
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <string>
 #include <string_view>
@@ -14,11 +15,27 @@ import reflect.engine.reflection;
 
 export namespace reflect::engine::format {
 
+enum class duplicate_keys : std::uint8_t {
+  last_wins,
+  first_wins,
+  reject,
+};
+
 struct parse_options {
   std::size_t max_depth = 512;
   bool allow_trailing = false;
   bool validate_utf8 = true;
+  duplicate_keys duplicates = duplicate_keys::last_wins;
 };
+
+// Hard upper bound applied to parse_options::max_depth by all format
+// frontends so a caller-supplied huge limit cannot exhaust the call stack.
+inline constexpr std::size_t hard_max_depth = 4096;
+
+inline std::size_t effective_max_depth(const parse_options& options) noexcept {
+  return options.max_depth < hard_max_depth ? options.max_depth
+                                            : hard_max_depth;
+}
 
 // A format frontend is a default-constructible tag type whose namespace
 // provides three ADL customization points:
@@ -74,6 +91,11 @@ result<document> parse(std::string_view input, parse_options options = {}) {
 template <class Format, class T>
   requires format_frontend<Format>
 result<T> parse_typed(std::string_view input, parse_options options = {}) {
+  static_assert(
+      !contains_string_view_v<T>,
+      "reflect::engine::format::parse_typed<T> cannot return string_view "
+      "members: the parsed document is temporary; use from_document<T> with "
+      "a live document or store strings as std::string");
   result<document> parsed = parse<Format>(input, options);
   if (!parsed) {
     return std::unexpected<error>{std::move(parsed.error())};

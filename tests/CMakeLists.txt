@@ -23,6 +23,9 @@ target_sources(
     test_simd.cpp
     test_scanner.cpp
     test_ondemand.cpp
+    test_perf_dom.cpp
+    test_api_modern.cpp
+    test_api_edge.cpp
 )
 
 target_link_libraries(reflect_tests PRIVATE reflect::reflect)
