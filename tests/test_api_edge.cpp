@@ -35,7 +35,7 @@ namespace {
 // convenience API that is introduced with the reflect.json.reflect module.
 namespace stage_compat {
 
-inline std::string escape_token(std::string_view token) {
+[[maybe_unused]] inline std::string escape_token(std::string_view token) {
   std::string out;
   out.reserve(token.size());
   for (const char c : token) {
@@ -46,7 +46,7 @@ inline std::string escape_token(std::string_view token) {
   return out;
 }
 
-inline bool decode_segment(std::string_view raw, std::string& out) {
+[[maybe_unused]] inline bool decode_segment(std::string_view raw, std::string& out) {
   out.clear();
   for (std::size_t i = 0; i < raw.size(); ++i) {
     if (raw[i] != '~') { out.push_back(raw[i]); continue; }
@@ -59,7 +59,7 @@ inline bool decode_segment(std::string_view raw, std::string& out) {
   return true;
 }
 
-inline bool pointer_index(std::string_view seg, std::size_t& out) noexcept {
+[[maybe_unused]] inline bool pointer_index(std::string_view seg, std::size_t& out) noexcept {
   if (seg.empty() || (seg.size() > 1 && seg.front() == '0')) return false;
   std::size_t parsed = 0;
   for (const char c : seg) {
@@ -72,7 +72,7 @@ inline bool pointer_index(std::string_view seg, std::size_t& out) noexcept {
   return true;
 }
 
-inline reflect::engine::error pointer_error(reflect::engine::error_code code,
+[[maybe_unused]] inline reflect::engine::error pointer_error(reflect::engine::error_code code,
                                             std::string message,
                                             std::string path) {
   return reflect::engine::error{0, std::move(message), code, 0, 0,
@@ -129,7 +129,7 @@ reflect::engine::result<T> get(const reflect::engine::document& doc,
   return get<T>(doc.root(), key);
 }
 
-inline reflect::engine::result<reflect::engine::value> find_path(
+[[maybe_unused]] inline reflect::engine::result<reflect::engine::value> find_path(
     const reflect::engine::value& root, std::string_view pointer) {
   if (pointer.empty()) return root;
   if (pointer.front() != '/') {
@@ -180,7 +180,7 @@ inline reflect::engine::result<reflect::engine::value> find_path(
   return current;
 }
 
-inline reflect::engine::result<reflect::engine::value> find_path(
+[[maybe_unused]] inline reflect::engine::result<reflect::engine::value> find_path(
     const reflect::engine::document& doc, std::string_view pointer) {
   return find_path(doc.root(), pointer);
 }
