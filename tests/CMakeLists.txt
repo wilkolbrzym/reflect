@@ -25,6 +25,7 @@ target_sources(
     test_ondemand.cpp
     test_perf_dom.cpp
     test_perf_simd.cpp
+    test_perf_typed.cpp
     test_stability.cpp
     test_clean.cpp
     test_clean_edge.cpp

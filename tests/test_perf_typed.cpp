@@ -1,0 +1,792 @@
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+import reflect;
+import reflect.test.harness;
+
+using reflect::engine::error;
+using reflect::engine::error_code;
+using reflect::engine::format::duplicate_keys;
+using reflect::engine::format::parse_options;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::fail;
+using reflect::test::quote;
+using reflect::test::registrar;
+
+namespace {
+
+struct perf_address_t {
+  std::string city;
+  int zip = 0;
+};
+
+auto reflect_fields(const perf_address_t&) {
+  return std::tuple{
+      reflect::engine::field{"city", &perf_address_t::city},
+      reflect::engine::field{"zip", &perf_address_t::zip},
+  };
+}
+
+struct perf_person_t {
+  std::string name;
+  int age = 0;
+  double score = 0.0;
+  bool active = false;
+  std::vector<int> scores;
+  std::optional<std::string> nickname;
+  perf_address_t address;
+};
+
+auto reflect_fields(const perf_person_t&) {
+  return std::tuple{
+      reflect::engine::field{"name", &perf_person_t::name},
+      reflect::engine::field{"age", &perf_person_t::age},
+      reflect::engine::field{"score", &perf_person_t::score},
+      reflect::engine::field{"active", &perf_person_t::active},
+      reflect::engine::field{"scores", &perf_person_t::scores},
+      reflect::engine::field{"nickname", &perf_person_t::nickname},
+      reflect::engine::field{"address", &perf_person_t::address},
+  };
+}
+
+struct perf_optional_t {
+  std::optional<int> value;
+  std::optional<std::string> label;
+};
+
+auto reflect_fields(const perf_optional_t&) {
+  return std::tuple{
+      reflect::engine::field{"value", &perf_optional_t::value},
+      reflect::engine::field{"label", &perf_optional_t::label},
+  };
+}
+
+template <class T>
+T must_parse_dom(std::string_view input,
+                 const parse_options& options = {}) {
+  auto parsed = reflect::json::parse<T>(input, options);
+  if (!parsed) {
+    fail("expected DOM typed parse success for " + quote(input) + " but got " +
+         reflect::test::describe(parsed.error()));
+  }
+  return std::move(*parsed);
+}
+
+template <class T>
+T must_parse_ondemand(std::string_view input,
+                      const parse_options& options = {}) {
+  auto parsed = reflect::json::ondemand::parse<T>(input, options);
+  if (!parsed) {
+    fail("expected on-demand typed parse success for " + quote(input) +
+         " but got " + reflect::test::describe(parsed.error()));
+  }
+  return std::move(*parsed);
+}
+
+struct perf_big_record_t {
+  std::int64_t id = 0;
+  std::string name;
+  bool active = false;
+  double score = 0.0;
+};
+
+auto reflect_fields(const perf_big_record_t&) {
+  return std::tuple{
+      reflect::engine::field{"id", &perf_big_record_t::id},
+      reflect::engine::field{"name", &perf_big_record_t::name},
+      reflect::engine::field{"active", &perf_big_record_t::active},
+      reflect::engine::field{"score", &perf_big_record_t::score},
+  };
+}
+
+struct error_fingerprint {
+  std::size_t offset = 0;
+  error_code code = error_code::syntax;
+  std::string message;
+  std::uint32_t line = 0;
+  std::uint32_t column = 0;
+  std::string path;
+};
+
+error_fingerprint fingerprint(const error& value) {
+  return error_fingerprint{value.offset, value.code, value.message,
+                           value.line, value.column, value.path};
+}
+
+void expect_same_error(const error_fingerprint& actual,
+                       const error_fingerprint& expected,
+                       std::string_view input) {
+  if (actual.offset != expected.offset || actual.code != expected.code ||
+      actual.message != expected.message || actual.line != expected.line ||
+      actual.column != expected.column || actual.path != expected.path) {
+    fail("error mismatch for " + quote(input) + ": got " +
+         actual.message + " offset " + std::to_string(actual.offset) +
+         " path " + actual.path + " expected " + expected.message +
+         " offset " + std::to_string(expected.offset) + " path " +
+         expected.path);
+  }
+}
+
+void check_person_equal(const perf_person_t& left,
+                        const perf_person_t& right) {
+  check_eq(left.name, right.name);
+  check_eq(left.age, right.age);
+  check_eq(std::bit_cast<std::uint64_t>(left.score),
+           std::bit_cast<std::uint64_t>(right.score));
+  check_eq(left.active, right.active);
+  check_eq(left.scores, right.scores);
+  check_eq(left.nickname, right.nickname);
+  check_eq(left.address.city, right.address.city);
+  check_eq(left.address.zip, right.address.zip);
+}
+
+// @test perf_typed.single_pass_keys
+[[maybe_unused]] static const registrar test_perf_typed_single_pass_keys{
+    "perf_typed.single_pass_keys", [] {
+      const std::string escaped =
+          R"json({"c\u0069ty":"Krakow","z\u0069p":42})json";
+      const perf_address_t dom = must_parse_dom<perf_address_t>(escaped);
+      check_eq(dom.city, std::string{"Krakow"});
+      check_eq(dom.zip, 42);
+      const perf_address_t od =
+          must_parse_ondemand<perf_address_t>(escaped);
+      check_eq(od.city, std::string{"Krakow"});
+      check_eq(od.zip, 42);
+
+      auto dom_doc = reflect::json::parse(escaped);
+      check(dom_doc.has_value(), "untyped DOM parse");
+      if (dom_doc) {
+        auto extracted = reflect::engine::from_document<perf_address_t>(
+            *dom_doc);
+        check(extracted.has_value(), "from_document escaped keys");
+        if (extracted) {
+          check_eq(extracted->city, std::string{"Krakow"});
+          check_eq(extracted->zip, 42);
+        }
+      }
+      auto od_doc = reflect::json::ondemand::parse(escaped);
+      check(od_doc.has_value(), "untyped on-demand parse");
+      if (od_doc) {
+        auto extracted = od_doc->root().template get<perf_address_t>();
+        check(extracted.has_value(), "on-demand get escaped keys");
+        if (extracted) {
+          check_eq(extracted->city, std::string{"Krakow"});
+          check_eq(extracted->zip, 42);
+        }
+      }
+
+      const char* const reversed =
+          R"json({"zip":7,"city":"Lodz","extra":[1,2,3],"flag":true})json";
+      const perf_address_t dom_rev = must_parse_dom<perf_address_t>(reversed);
+      check_eq(dom_rev.city, std::string{"Lodz"});
+      check_eq(dom_rev.zip, 7);
+      const perf_address_t od_rev =
+          must_parse_ondemand<perf_address_t>(reversed);
+      check_eq(od_rev.city, std::string{"Lodz"});
+      check_eq(od_rev.zip, 7);
+
+      const std::string unicode =
+          "{\"city\":\"\xC3\x85rhus\",\"zip\":1}";
+      const perf_address_t uni_dom = must_parse_dom<perf_address_t>(unicode);
+      check_eq(uni_dom.city, std::string{"\xC3\x85rhus"});
+      const perf_address_t uni_od =
+          must_parse_ondemand<perf_address_t>(unicode);
+      check_eq(uni_od.city, std::string{"\xC3\x85rhus"});
+    }};
+
+// @test perf_typed.duplicate_policies
+[[maybe_unused]] static const registrar test_perf_typed_duplicate_policies{
+    "perf_typed.duplicate_policies", [] {
+      const std::string dup_city =
+          R"json({"city":"A","zip":1,"city":"B"})json";
+      const perf_address_t last_dom =
+          must_parse_dom<perf_address_t>(dup_city);
+      check_eq(last_dom.city, std::string{"B"});
+      const perf_address_t last_od =
+          must_parse_ondemand<perf_address_t>(dup_city);
+      check_eq(last_od.city, std::string{"B"});
+
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      const perf_address_t first_dom =
+          must_parse_dom<perf_address_t>(dup_city, first);
+      check_eq(first_dom.city, std::string{"A"});
+      const perf_address_t first_od =
+          must_parse_ondemand<perf_address_t>(dup_city, first);
+      check_eq(first_od.city, std::string{"A"});
+
+      auto od_doc = reflect::json::ondemand::parse(dup_city, first);
+      check(od_doc.has_value(), "on-demand first_wins document parse");
+      if (od_doc) {
+        check_eq(od_doc->duplicate_policy(), duplicate_keys::first_wins);
+        auto extracted = od_doc->root().template get<perf_address_t>();
+        check(extracted.has_value(), "on-demand first_wins get");
+        if (extracted) {
+          check_eq(extracted->city, std::string{"A"});
+        }
+      }
+      auto dom_doc = reflect::json::parse(dup_city, first);
+      check(dom_doc.has_value(), "DOM first_wins document parse");
+      if (dom_doc) {
+        auto extracted =
+            reflect::engine::from_document<perf_address_t>(*dom_doc);
+        check(extracted.has_value(), "from_document first_wins");
+        if (extracted) {
+          check_eq(extracted->city, std::string{"A"});
+        }
+      }
+
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      auto dom_reject = reflect::json::parse<perf_address_t>(dup_city, reject);
+      check(!dom_reject.has_value(), "DOM reject duplicate");
+      if (!dom_reject) {
+        check_eq(dom_reject.error().code, error_code::duplicate_key);
+      }
+      auto od_reject =
+          reflect::json::ondemand::parse<perf_address_t>(dup_city, reject);
+      check(!od_reject.has_value(), "on-demand reject duplicate");
+      if (!od_reject) {
+        check_eq(od_reject.error().code, error_code::duplicate_key);
+      }
+
+      const std::string escaped_dup =
+          R"json({"city":"X","\u0063ity":"Y","zip":2})json";
+      const perf_address_t esc_last =
+          must_parse_dom<perf_address_t>(escaped_dup);
+      check(esc_last.city == "X" || esc_last.city == "Y", "escaped duplicate");
+      auto rejected_escaped =
+          reflect::json::parse<perf_address_t>(escaped_dup, reject);
+      check(!rejected_escaped.has_value(), "escaped duplicate rejected");
+      if (!rejected_escaped) {
+        check_eq(rejected_escaped.error().code, error_code::duplicate_key);
+      }
+    }};
+
+// @test perf_typed.optional_missing_null
+[[maybe_unused]] static const registrar test_perf_typed_optional_missing_null{
+    "perf_typed.optional_missing_null", [] {
+      const perf_optional_t empty_dom =
+          must_parse_dom<perf_optional_t>("{}");
+      check(!empty_dom.value.has_value(), "missing optional value");
+      check(!empty_dom.label.has_value(), "missing optional label");
+      const perf_optional_t empty_od =
+          must_parse_ondemand<perf_optional_t>("{}");
+      check(!empty_od.value.has_value(), "missing optional value od");
+      check(!empty_od.label.has_value(), "missing optional label od");
+
+      const perf_optional_t nulls_dom =
+          must_parse_dom<perf_optional_t>(
+              R"json({"value":null,"label":null})json");
+      check(!nulls_dom.value.has_value(), "null optional value");
+      check(!nulls_dom.label.has_value(), "null optional label");
+      const perf_optional_t nulls_od =
+          must_parse_ondemand<perf_optional_t>(
+              R"json({"value":null,"label":null})json");
+      check(!nulls_od.value.has_value(), "null optional value od");
+      check(!nulls_od.label.has_value(), "null optional label od");
+
+      const perf_optional_t some_dom =
+          must_parse_dom<perf_optional_t>(
+              R"json({"value":-5,"label":"ok"})json");
+      check_eq(*some_dom.value, -5);
+      check_eq(*some_dom.label, std::string{"ok"});
+      const perf_optional_t some_od =
+          must_parse_ondemand<perf_optional_t>(
+              R"json({"value":-5,"label":"ok"})json");
+      check_eq(*some_od.value, -5);
+      check_eq(*some_od.label, std::string{"ok"});
+
+      const std::string missing_zip = R"json({"city":"X"})json";
+      auto dom_err = reflect::json::parse<perf_address_t>(missing_zip);
+      check(!dom_err.has_value(), "DOM missing field fails");
+      if (!dom_err) {
+        check_eq(dom_err.error().code, error_code::missing_field);
+        check_eq(dom_err.error().message, std::string{"missing field 'zip'"});
+        check_eq(dom_err.error().offset, std::size_t{0});
+        check_eq(dom_err.error().path, std::string{"/zip"});
+      }
+      auto od_err = reflect::json::ondemand::parse<perf_address_t>(
+          missing_zip);
+      check(!od_err.has_value(), "on-demand missing field fails");
+      if (!od_err) {
+        check_eq(od_err.error().code, error_code::missing_field);
+        check_eq(od_err.error().message,
+                 std::string{"missing field 'zip'"});
+        check_eq(od_err.error().offset, std::size_t{0});
+        check_eq(od_err.error().path, std::string{"/zip"});
+      }
+    }};
+
+// @test perf_typed.nested_errors_and_paths
+[[maybe_unused]] static const registrar test_perf_typed_nested_errors_and_paths{
+    "perf_typed.nested_errors_and_paths", [] {
+      const std::string missing_zip =
+          R"json({"name":"A","age":1,"score":1.5,"active":true,)json"
+          R"json("scores":[],"address":{"city":"X"}})json";
+      auto dom_missing = reflect::json::parse<perf_person_t>(missing_zip);
+      auto od_missing = reflect::json::ondemand::parse<perf_person_t>(
+          missing_zip);
+      check(!dom_missing.has_value(), "DOM nested missing fails");
+      check(!od_missing.has_value(), "on-demand nested missing fails");
+      if (!dom_missing && !od_missing) {
+        check_eq(dom_missing.error().message,
+                 std::string{"field 'address': missing field 'zip'"});
+        check_eq(od_missing.error().message,
+                 std::string{"field 'address': missing field 'zip'"});
+        check_eq(dom_missing.error().path, std::string{"/address/zip"});
+        check_eq(od_missing.error().path, std::string{"/address/zip"});
+        check_eq(dom_missing.error().offset, std::size_t{0});
+        check_eq(od_missing.error().offset, missing_zip.find("{\"city\""));
+      }
+
+      const std::string bad_zip = R"json({"city":"X","zip":"bad"})json";
+      auto dom_bad = reflect::json::parse<perf_address_t>(bad_zip);
+      auto od_bad = reflect::json::ondemand::parse<perf_address_t>(bad_zip);
+      check(!dom_bad.has_value(), "DOM bad zip fails");
+      check(!od_bad.has_value(), "on-demand bad zip fails");
+      if (!dom_bad && !od_bad) {
+        check_eq(dom_bad.error().message,
+                 std::string{"field 'zip': expected integer"});
+        check_eq(od_bad.error().message,
+                 std::string{"field 'zip': expected integer"});
+        check_eq(dom_bad.error().path, std::string{"/zip"});
+        check_eq(od_bad.error().path, std::string{"/zip"});
+        check_eq(dom_bad.error().offset, std::size_t{0});
+        check_eq(od_bad.error().offset, bad_zip.find("\"bad\""));
+      }
+
+      const std::string vector_bad =
+          R"json([{"city":"A","zip":1},{"city":"B","zip":"x"}])json";
+      auto dom_vec =
+          reflect::json::parse<std::vector<perf_address_t>>(vector_bad);
+      auto od_vec =
+          reflect::json::ondemand::parse<std::vector<perf_address_t>>(
+              vector_bad);
+      check(!dom_vec.has_value(), "DOM vector element error");
+      check(!od_vec.has_value(), "on-demand vector element error");
+      if (!dom_vec && !od_vec) {
+        check_eq(dom_vec.error().message,
+                 std::string{"field 'zip': expected integer"});
+        check_eq(od_vec.error().message,
+                 std::string{"field 'zip': expected integer"});
+        check_eq(dom_vec.error().path, std::string{"/1/zip"});
+        check_eq(od_vec.error().path, std::string{"/1/zip"});
+        check_eq(dom_vec.error().offset, std::size_t{0});
+        check_eq(od_vec.error().offset, vector_bad.find("\"x\""));
+      }
+
+      const std::string nested_person =
+          R"json({"name":"A","age":1,"score":1e400,"active":true,)json"
+          R"json("scores":[],"address":{"city":"X","zip":2}})json";
+      auto dom_range = reflect::json::parse<perf_person_t>(nested_person);
+      auto od_range =
+          reflect::json::ondemand::parse<perf_person_t>(nested_person);
+      check(!dom_range.has_value(), "DOM number range error");
+      check(!od_range.has_value(), "on-demand number range error");
+      if (!dom_range && !od_range) {
+        check_eq(dom_range.error().code, error_code::number_out_of_range);
+        check_eq(dom_range.error().message,
+                 std::string{"number out of range"});
+        check_eq(dom_range.error().path, std::string{});
+        check_eq(dom_range.error().offset, nested_person.find("1e400"));
+        check_eq(od_range.error().code, error_code::number_out_of_range);
+        check_eq(od_range.error().message,
+                 std::string{"field 'score': number out of range"});
+        check_eq(od_range.error().path, std::string{"/score"});
+        check_eq(od_range.error().offset, nested_person.find("1e400"));
+      }
+    }};
+
+// @test perf_typed.fast_double_differential
+[[maybe_unused]] static const registrar test_perf_typed_fast_double_differential{
+    "perf_typed.fast_double_differential", [] {
+      const std::vector<std::string> corpus{
+          "0", "-0", "0.0", "-0.0", "42", "-42", "98.5", "45.67",
+          "0.00123", "1.25e2", "-1.25e2", "1e-22", "1.5e22",
+          "999999999999999", "999999999999999e22", "123456789012345",
+          "1234567890123456", "12345678901234567", "0.1", "0.3",
+          "3.141592653589793", "2.718281828459045", "9007199254740993",
+          "123456789012345.5", "0.0000000000000000001",
+          "0.00000000000000000001", "-5e-324", "2.2250738585072014e-308",
+          "1e-300", "1.7976931348623157e308"};
+      for (const std::string& lexeme : corpus) {
+        double expected = 0.0;
+        const auto [ptr, ec] = std::from_chars(
+            lexeme.data(), lexeme.data() + lexeme.size(), expected,
+            std::chars_format::general);
+        if (ec != std::errc{} || ptr != lexeme.data() + lexeme.size()) {
+          continue;
+        }
+        const auto dom = reflect::json::parse<double>(lexeme);
+        const auto od = reflect::json::ondemand::parse<double>(lexeme);
+        check(dom.has_value(), "DOM fast double parse: " + lexeme);
+        check(od.has_value(), "on-demand fast double parse: " + lexeme);
+        if (dom) {
+          check_eq(std::bit_cast<std::uint64_t>(*dom),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+        if (od) {
+          check_eq(std::bit_cast<std::uint64_t>(*od),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+        auto od_doc = reflect::json::ondemand::parse(lexeme);
+        check(od_doc.has_value(), "on-demand untyped parse: " + lexeme);
+        if (od_doc) {
+          check_eq(std::bit_cast<std::uint64_t>(od_doc->root().as_double()),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+      }
+
+      auto overflow_dom = reflect::json::parse<double>("1e400");
+      auto overflow_od = reflect::json::ondemand::parse<double>("1e400");
+      check(!overflow_dom.has_value(), "DOM overflow rejected");
+      check(!overflow_od.has_value(), "on-demand overflow rejected");
+      if (!overflow_dom) {
+        check_eq(overflow_dom.error().code, error_code::number_out_of_range);
+      }
+      if (!overflow_od) {
+        check_eq(overflow_od.error().code, error_code::number_out_of_range);
+      }
+      const auto underflow_dom = reflect::json::parse<double>("1e-400");
+      const auto underflow_od =
+          reflect::json::ondemand::parse<double>("1e-400");
+      check(!underflow_dom.has_value(),
+            "DOM underflow rejected as number out of range");
+      if (!underflow_dom) {
+        check_eq(underflow_dom.error().code, error_code::number_out_of_range);
+      }
+      check(underflow_od.has_value(), "on-demand underflow parses to zero");
+      if (underflow_od) {
+        check_eq(*underflow_od, 0.0);
+      }
+      const auto neg_underflow = reflect::json::ondemand::parse<double>(
+          "-1e-400");
+      check(neg_underflow.has_value(), "negative underflow parses");
+      if (neg_underflow) {
+        check(std::signbit(*neg_underflow), "negative underflow sign kept");
+      }
+      check_eq(must_parse_ondemand<double>("5e-324"),
+               std::numeric_limits<double>::denorm_min());
+      check_eq(must_parse_dom<double>("5e-324"),
+               std::numeric_limits<double>::denorm_min());
+
+      std::uint64_t state = 0x9E3779B97F4A7C15ULL;
+      for (int iteration = 0; iteration < 400; ++iteration) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        const int digits = static_cast<int>((state >> 32) % 16U) + 1;
+        std::string lexeme;
+        if ((state & 1U) != 0U) {
+          lexeme.push_back('-');
+        }
+        lexeme.push_back(static_cast<char>('1' + (state >> 40) % 9U));
+        for (int i = 1; i < digits; ++i) {
+          state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+          lexeme.push_back(
+              static_cast<char>('0' + ((state >> 33) % 10U)));
+        }
+        const bool fraction = ((state >> 20) & 1U) != 0U;
+        if (fraction) {
+          lexeme.push_back('.');
+          for (int i = 0; i < 3; ++i) {
+            state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+            lexeme.push_back(
+                static_cast<char>('0' + ((state >> 35) % 10U)));
+          }
+        }
+        if (((state >> 21) & 3U) == 1U) {
+          lexeme.push_back('e');
+          const int exponent = static_cast<int>((state >> 44) % 40U) - 20;
+          if (exponent < 0) {
+            lexeme.push_back('-');
+          }
+          const int magnitude =
+              exponent < 0 ? -exponent : exponent;
+          lexeme.push_back(static_cast<char>('0' + (magnitude % 10)));
+          if (magnitude >= 10) {
+            lexeme.insert(lexeme.size() - 1, 1,
+                          static_cast<char>('0' + (magnitude / 10)));
+          }
+        }
+        double expected = 0.0;
+        const auto [ptr, ec] = std::from_chars(
+            lexeme.data(), lexeme.data() + lexeme.size(), expected,
+            std::chars_format::general);
+        if (ec != std::errc{} || ptr != lexeme.data() + lexeme.size() ||
+            !std::isfinite(expected)) {
+          continue;
+        }
+        auto dom = reflect::json::parse<double>(lexeme);
+        auto od = reflect::json::ondemand::parse<double>(lexeme);
+        check(dom.has_value(), "DOM random double parse: " + lexeme);
+        check(od.has_value(), "on-demand random double parse: " + lexeme);
+        if (dom) {
+          check_eq(std::bit_cast<std::uint64_t>(*dom),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+        if (od) {
+          check_eq(std::bit_cast<std::uint64_t>(*od),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+      }
+    }};
+
+// @test perf_typed.direct_vs_fallback_equivalence
+[[maybe_unused]] static const registrar test_perf_typed_direct_vs_fallback{
+    "perf_typed.direct_vs_fallback_equivalence", [] {
+      const std::vector<std::string> valid_person_inputs{
+          R"json({"name":"Ada\nLovelace","age":36,"score":98.5,)json"
+          R"json("active":true,"scores":[100,95,97],"nickname":null,)json"
+          R"json("address":{"city":"London","zip":12345}})json",
+          R"json({"name":"caf\u00e9","age":1,"score":2,)json"
+          R"json("active":false,"scores":[],"nickname":"Bee",)json"
+          R"json("address":{"zip":9,"city":"Y"}})json",
+          "{ \"name\" : \"Pl\" , \"age\" : 0 , \"score\" : -0.0 , "
+          "\"active\" : true , \"scores\" : [ 1 , 2 ] , "
+          "\"address\" : { \"city\" : \"Z\" , \"zip\" : -3 } }",
+          "{\"name\":\"\xE2\x82\xAC\",\"age\":2,\"score\":1e-5,"
+          "\"active\":true,\"scores\":[],\"address\":"
+          "{\"city\":\"Q\",\"zip\":0},\"unknown\":[true,null]}",
+          R"json({"name":"Dup","age":1,"score":1,"active":true,)json"
+          R"json("scores":[],"address":{"city":"C","zip":1},)json"
+          R"json("address":{"city":"D","zip":2}})json"};
+      for (const std::string& input : valid_person_inputs) {
+        auto dom = reflect::json::parse<perf_person_t>(input);
+        auto od = reflect::json::ondemand::parse<perf_person_t>(input);
+        auto dom_doc = reflect::json::parse(input);
+        auto od_doc = reflect::json::ondemand::parse(input);
+        check(dom.has_value(), "DOM typed success: " + input);
+        check(od.has_value(), "on-demand typed success: " + input);
+        check(dom_doc.has_value(), "DOM document success");
+        check(od_doc.has_value(), "on-demand document success");
+        if (!dom || !od || !dom_doc || !od_doc) {
+          continue;
+        }
+        auto legacy_dom =
+            reflect::engine::from_document<perf_person_t>(*dom_doc);
+        auto legacy_od = od_doc->root().template get<perf_person_t>();
+        check(legacy_dom.has_value(), "legacy DOM extraction success");
+        check(legacy_od.has_value(), "legacy on-demand extraction success");
+        if (legacy_dom) {
+          check_person_equal(*dom, *legacy_dom);
+        }
+        if (legacy_od) {
+          check_person_equal(*od, *legacy_od);
+        }
+      }
+
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      auto trailing_dom =
+          reflect::json::parse<perf_address_t>(
+              R"json({"city":"A","zip":1} trailing)json", trailing);
+      auto trailing_od =
+          reflect::json::ondemand::parse<perf_address_t>(
+              R"json({"city":"A","zip":1} trailing)json", trailing);
+      check(trailing_dom.has_value(), "DOM trailing allowed");
+      check(trailing_od.has_value(), "on-demand trailing allowed");
+      if (trailing_dom) {
+        check_eq(trailing_dom->city, std::string{"A"});
+      }
+      if (trailing_od) {
+        check_eq(trailing_od->city, std::string{"A"});
+      }
+
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const std::string invalid_utf8 =
+          "{\"city\":\"" + std::string("\xC0\xAF") + "\",\"zip\":1}";
+      auto lenient_dom =
+          reflect::json::parse<perf_address_t>(invalid_utf8, lenient);
+      auto lenient_od = reflect::json::ondemand::parse<perf_address_t>(
+          invalid_utf8, lenient);
+      auto lenient_od_doc =
+          reflect::json::ondemand::parse(invalid_utf8, lenient);
+      check(lenient_dom.has_value(), "DOM lenient utf8 success");
+      check(lenient_od.has_value(), "on-demand lenient utf8 success");
+      if (lenient_dom && lenient_od && lenient_od_doc) {
+        auto legacy =
+            lenient_od_doc->root().template get<perf_address_t>();
+        check(legacy.has_value(), "lenient legacy get");
+        if (legacy) {
+          check_eq(lenient_dom->city, legacy->city);
+          check_eq(lenient_od->city, legacy->city);
+        }
+      }
+
+      const std::vector<std::string> malformed_inputs{
+          "", "[1,]", "{\"city\":\"A\",\"zip\":}", "{\"city\":1,\"zip\":2}",
+          "{\"city\":\"A\",\"zip\":1.5}", "{\"city\":\"A\",\"zip\":2} x",
+          "{\"city\":\"\\x\",\"zip\":1}", "{\"city\":\"a\nb\",\"zip\":1}",
+          "[\"unterminated", "{\"city\":\"A\",\"zip\":99999999999999999999}",
+          "{\"city\":\"A\",\"zip\":1,\"city\":\"B\"}"};
+      for (const std::string& input : malformed_inputs) {
+        for (const duplicate_keys policy :
+             {duplicate_keys::last_wins, duplicate_keys::reject}) {
+          parse_options options;
+          options.duplicates = policy;
+          auto dom_doc = reflect::json::parse(input, options);
+          auto od_doc = reflect::json::ondemand::parse(input, options);
+          auto legacy_dom = dom_doc
+                                ? reflect::engine::from_document<
+                                      perf_address_t>(*dom_doc)
+                                : std::expected<perf_address_t, error>{
+                                      std::unexpect, dom_doc.error()};
+          auto legacy_od = od_doc
+                               ? od_doc->root().template get<perf_address_t>()
+                               : std::expected<perf_address_t, error>{
+                                     std::unexpect, od_doc.error()};
+          auto dom = reflect::json::parse<perf_address_t>(input, options);
+          auto od =
+              reflect::json::ondemand::parse<perf_address_t>(input, options);
+          check(dom.has_value() == legacy_dom.has_value(),
+                "DOM typed vs legacy outcome: " + input);
+          check(od.has_value() == legacy_od.has_value(),
+                "on-demand typed vs legacy outcome: " + input);
+          if (!legacy_dom && !dom) {
+            expect_same_error(fingerprint(dom.error()),
+                              fingerprint(legacy_dom.error()), input);
+          }
+          if (!legacy_od && !od) {
+            expect_same_error(fingerprint(od.error()),
+                              fingerprint(legacy_od.error()), input);
+          }
+          if (legacy_dom && dom) {
+            check_eq(dom->city, legacy_dom->city);
+            check_eq(dom->zip, legacy_dom->zip);
+          }
+          if (legacy_od && od) {
+            check_eq(od->city, legacy_od->city);
+            check_eq(od->zip, legacy_od->zip);
+          }
+        }
+      }
+
+      parse_options shallow;
+      shallow.max_depth = 0;
+      const std::string deep = R"json({"city":"A","zip":1})json";
+      auto deep_dom = reflect::json::parse<perf_address_t>(deep, shallow);
+      auto deep_od =
+          reflect::json::ondemand::parse<perf_address_t>(deep, shallow);
+      auto deep_legacy = reflect::json::parse(deep, shallow);
+      check(!deep_dom.has_value(), "DOM max_depth zero applies");
+      check(!deep_od.has_value(), "on-demand max_depth zero applies");
+      if (!deep_dom && !deep_od && deep_legacy) {
+        check_eq(deep_dom.error().code, deep_legacy.error().code);
+        check_eq(deep_od.error().code, deep_legacy.error().code);
+        check_eq(deep_dom.error().code, error_code::max_depth);
+      }
+    }};
+
+// @test perf_typed.large_roundtrip_checksum
+[[maybe_unused]] static const registrar test_perf_typed_large_roundtrip{
+    "perf_typed.large_roundtrip_checksum", [] {
+      std::string payload;
+      payload.reserve(40000);
+      payload.push_back('[');
+      constexpr int record_count = 512;
+      for (int index = 0; index < record_count; ++index) {
+        if (index != 0) {
+          payload.push_back(',');
+        }
+        payload += "{\"id\":";
+        payload += std::to_string(index * 17 - 100);
+        payload += ",\"name\":\"user";
+        payload += std::to_string(index);
+        payload += "\",\"active\":";
+        payload += (index % 2 == 0) ? "true" : "false";
+        payload += ",\"score\":";
+        const int whole = index % 100;
+        const int hundredths = (index * 7) % 100;
+        payload += std::to_string(whole);
+        payload.push_back('.');
+        payload.push_back(static_cast<char>('0' + (hundredths / 10)));
+        payload.push_back(static_cast<char>('0' + (hundredths % 10)));
+        payload.push_back('}');
+      }
+      payload.push_back(']');
+
+      auto dom =
+          reflect::json::parse<std::vector<perf_big_record_t>>(payload);
+      auto od =
+          reflect::json::ondemand::parse<std::vector<perf_big_record_t>>(
+              payload);
+      check(dom.has_value(), "large DOM typed parse");
+      check(od.has_value(), "large on-demand typed parse");
+      if (!dom || !od) {
+        return;
+      }
+      check_eq(dom->size(), static_cast<std::size_t>(record_count));
+      check_eq(od->size(), static_cast<std::size_t>(record_count));
+      if (dom->size() != od->size()) {
+        return;
+      }
+      auto hash_records = [](const std::vector<perf_big_record_t>& records) {
+        std::uint64_t hash = 1469598103934665603ULL;
+        auto mix = [&hash](std::uint64_t value) {
+          for (int shift = 0; shift < 64; shift += 8) {
+            hash ^= (value >> shift) & 0xFFU;
+            hash *= 1099511628211ULL;
+          }
+        };
+        for (const perf_big_record_t& record : records) {
+          mix(static_cast<std::uint64_t>(record.id));
+          mix(record.name.size());
+          for (const char c : record.name) {
+            mix(static_cast<std::uint64_t>(
+                static_cast<unsigned char>(c)));
+          }
+          mix(record.active ? 1U : 0U);
+          mix(std::bit_cast<std::uint64_t>(record.score));
+        }
+        return hash;
+      };
+      const std::uint64_t dom_hash = hash_records(*dom);
+      const std::uint64_t od_hash = hash_records(*od);
+      check_eq(dom_hash, od_hash);
+
+      auto untyped_dom = reflect::json::parse(payload);
+      check(untyped_dom.has_value(), "large untyped DOM parse");
+      if (untyped_dom) {
+        auto extracted =
+            reflect::engine::from_document<std::vector<perf_big_record_t>>(
+                *untyped_dom);
+        check(extracted.has_value(), "large from_document parse");
+        if (extracted) {
+          check_eq(hash_records(*extracted), dom_hash);
+        }
+      }
+      auto untyped_od = reflect::json::ondemand::parse(payload);
+      check(untyped_od.has_value(), "large untyped on-demand parse");
+      if (untyped_od) {
+        auto extracted =
+            untyped_od->root()
+                .template get<std::vector<perf_big_record_t>>();
+        check(extracted.has_value(), "large on-demand get");
+        if (extracted) {
+          check_eq(hash_records(*extracted), od_hash);
+        }
+      }
+      const perf_big_record_t& first = dom->front();
+      const perf_big_record_t& last = dom->back();
+      check_eq(first.id, std::int64_t{-100});
+      check_eq(first.name, std::string{"user0"});
+      check_eq(last.id, std::int64_t{512 * 17 - 100 - 17});
+      check_eq(last.name, std::string{"user511"});
+      check_eq(last.active, false);
+    }};
+
+}  // namespace

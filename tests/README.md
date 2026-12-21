@@ -5,13 +5,17 @@ The test suite is intentionally large and focused.
 - Every test is a named `// @test <name>` marker and is registered with CTest.
 - Test names start with a suite label: `engine`, `simd`, `scanner`,
   `ondemand`, `lexer`, `parser`, `serializer`, `reflection`, `format`,
-  `style`, or `architecture`.
+  `clean`, `api`, `style`, or `architecture`.
 - Test code must remain at least 2x the library code LOC.
 - A dependency-free harness lives in `test_harness.cppm` and `test_harness.cpp`.
 - Architecture tests check module files, umbrella exports, format-agnostic
   engine/SIMD boundaries, cross-format isolation, and source style rules.
 - `test_format.cpp` defines a small in-test key=value format and verifies the
   format contract, generic adapters, typed roundtrips, options, and offsets.
+- `test_clean.cpp` and `test_clean_edge.cpp` cover deterministic JSON cleanup
+  (minify, pretty, canonical, prune, merge, fingerprint, shape).
+- `test_api_modern.cpp` and `test_api_edge.cpp` cover error codes, parse and
+  write options, pointer lookup, reflection paths, and on-demand lookups.
 
 Run everything:
 

@@ -82,6 +82,15 @@ def dependencies(label: str) -> set[str]:
         "parser": {"parser", "reflection"},
         "serializer": {"serializer", "reflection"},
         "clean": {"clean", "parser", "reflection", "scanner", "serializer"},
+        "api": {
+            "api",
+            "clean",
+            "ondemand",
+            "parser",
+            "reflection",
+            "scanner",
+            "serializer",
+        },
         "reflection": {"format", "parser", "reflection", "serializer"},
         "style": {"style"},
         "architecture": {"architecture"},
@@ -150,6 +159,10 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         "tests/test_clean_edge.cpp"
     ):
         return True, {"clean"}
+    if path.startswith("tests/test_api_modern.cpp") or path.startswith(
+        "tests/test_api_edge.cpp"
+    ):
+        return True, {"api"}
     if path.startswith("tests/test_architecture.cpp"):
         return True, {"style", "architecture"}
     if path.startswith("tests/"):

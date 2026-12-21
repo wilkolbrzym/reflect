@@ -17,6 +17,7 @@ import reflect.json.scanner;
 import reflect.json.serializer;
 import reflect.json.parser;
 import reflect.json.lexer;
+import reflect;
 import reflect.test.harness;
 
 using reflect::engine::document;

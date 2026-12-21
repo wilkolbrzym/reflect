@@ -1,6 +1,9 @@
 module;
 
+#include <cstddef>
 #include <expected>
+#include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -8,19 +11,107 @@ module;
 export module reflect.json.reflect;
 
 import reflect.engine;
+import reflect.engine.format;
 import reflect.engine.reflection;
+import reflect.json.ondemand;
 import reflect.json.parser;
 import reflect.json.serializer;
 
 export namespace reflect::json {
 
+using parse_options = engine::format::parse_options;
+using document = engine::document;
+using value = engine::value;
+
+namespace detail {
+
+inline std::string escape_pointer_token(std::string_view token) {
+  std::string out;
+  out.reserve(token.size());
+  for (const char c : token) {
+    if (c == '~') {
+      out += "~0";
+    } else if (c == '/') {
+      out += "~1";
+    } else {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+inline bool decode_pointer_segment(std::string_view raw, std::string& out) {
+  out.clear();
+  out.reserve(raw.size());
+  for (std::size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] != '~') {
+      out.push_back(raw[i]);
+      continue;
+    }
+    if (i + 1 >= raw.size()) {
+      return false;
+    }
+    const char code = raw[++i];
+    if (code == '0') {
+      out.push_back('~');
+    } else if (code == '1') {
+      out.push_back('/');
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool parse_pointer_index(std::string_view segment,
+                                std::size_t& out) noexcept {
+  if (segment.empty() || (segment.size() > 1 && segment.front() == '0')) {
+    return false;
+  }
+  std::size_t parsed = 0;
+  for (const char c : segment) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    const std::size_t digit = static_cast<std::size_t>(c - '0');
+    if (parsed > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
+      return false;
+    }
+    parsed = parsed * 10 + digit;
+  }
+  out = parsed;
+  return true;
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> pointer_failure(
+    engine::error_code code, std::string message, std::string path) {
+  return std::unexpected<engine::error>{
+      engine::error{0, std::move(message), code, 0, 0, std::move(path)}};
+}
+
+}  // namespace detail
+
 inline engine::result<engine::document> parse(std::string_view input) {
   return parser::parse(input);
 }
 
+inline engine::result<engine::document> parse(
+    std::string_view input, const parse_options& options) {
+  return parser::parse(input, options);
+}
+
 template <class T>
-engine::result<T> parse(std::string_view input) {
-  engine::result<engine::document> parsed = parser::parse(input);
+engine::result<T> parse(std::string_view input, const parse_options& options) {
+  static_assert(
+      !engine::contains_string_view_v<T>,
+      "reflect::json::parse<T> cannot return string_view members: the parsed "
+      "document is temporary; use from_document<T>/get with a live document "
+      "or store strings as std::string");
+  T direct{};
+  if (reflect::json::ondemand::detail::direct_parse(input, options, direct)) {
+    return direct;
+  }
+  engine::result<engine::document> parsed = parser::parse(input, options);
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};
   }
@@ -28,9 +119,146 @@ engine::result<T> parse(std::string_view input) {
 }
 
 template <class T>
-std::string stringify(const T& input) {
+engine::result<T> parse(std::string_view input) {
+  return parse<T>(input, parse_options{});
+}
+
+template <class T>
+std::string stringify(const T& input, const write_options& options = {}) {
   const engine::document doc = engine::to_document(input);
-  return reflect::json::stringify(doc);
+  return reflect::json::stringify(doc, options);
+}
+
+template <class T>
+void stringify_to(std::string& out, const T& input,
+                  const write_options& options = {}) {
+  const engine::document doc = engine::to_document(input);
+  reflect::json::stringify_to(out, doc, options);
+}
+
+// Checked typed access to the root or a value.
+template <class T>
+engine::result<T> get(const engine::document& doc) {
+  return engine::from_document<T>(doc);
+}
+
+template <class T>
+engine::result<T> get(const engine::value& input) {
+  return engine::from_value<T>(input);
+}
+
+template <class T>
+engine::result<T> get(const engine::value& input, std::string_view key) {
+  const std::string path = "/" + detail::escape_pointer_token(key);
+  if (!input.is_object()) {
+    return detail::pointer_failure(engine::error_code::type_mismatch,
+                                   "expected object", path);
+  }
+  std::optional<engine::value> found = input.find(key);
+  if (!found.has_value()) {
+    return detail::pointer_failure(engine::error_code::missing_key,
+                                   "missing key '" + std::string{key} + "'",
+                                   path);
+  }
+  engine::result<T> parsed = engine::from_value<T>(*found);
+  if (!parsed) {
+    engine::error problem = std::move(parsed.error());
+    problem.path = path + problem.path;
+    return std::unexpected<engine::error>{std::move(problem)};
+  }
+  return parsed;
+}
+
+template <class T>
+engine::result<T> get(const engine::document& doc, std::string_view key) {
+  return get<T>(doc.root(), key);
+}
+
+// Checked pointer lookup: validates pointer syntax and reports the failing
+// step with a code and pointer path.
+inline engine::result<engine::value> find_path(const engine::value& root,
+                                               std::string_view pointer) {
+  if (pointer.empty()) {
+    return root;
+  }
+  if (pointer.front() != '/') {
+    return detail::pointer_failure(engine::error_code::invalid_pointer,
+                                   "pointer must start with '/'",
+                                   std::string{pointer});
+  }
+  engine::value current = root;
+  std::size_t position = 1;
+  for (;;) {
+    const std::size_t slash = pointer.find('/', position);
+    const std::size_t end =
+        slash == std::string_view::npos ? pointer.size() : slash;
+    const std::string_view raw_segment =
+        pointer.substr(position, end - position);
+    std::string decoded;
+    if (!detail::decode_pointer_segment(raw_segment, decoded)) {
+      return detail::pointer_failure(engine::error_code::invalid_pointer,
+                                     "invalid pointer escape",
+                                     std::string{pointer});
+    }
+    if (current.is_object()) {
+      std::optional<engine::value> found = current.find(decoded);
+      if (!found.has_value()) {
+        return detail::pointer_failure(engine::error_code::missing_key,
+                                       "missing key '" + decoded + "'",
+                                       std::string{pointer});
+      }
+      current = *found;
+    } else if (current.is_array()) {
+      std::size_t index = 0;
+      if (!detail::parse_pointer_index(decoded, index)) {
+        return detail::pointer_failure(engine::error_code::invalid_pointer,
+                                       "invalid array index in pointer",
+                                       std::string{pointer});
+      }
+      if (index >= current.size()) {
+        return detail::pointer_failure(engine::error_code::out_of_range,
+                                       "array index out of range",
+                                       std::string{pointer});
+      }
+      current = current[index];
+    } else {
+      return detail::pointer_failure(engine::error_code::type_mismatch,
+                                     "pointer step into scalar value",
+                                     std::string{pointer});
+    }
+    if (slash == std::string_view::npos) {
+      break;
+    }
+    position = slash + 1;
+  }
+  return current;
+}
+
+inline engine::result<engine::value> find_path(const engine::document& doc,
+                                               std::string_view pointer) {
+  return find_path(doc.root(), pointer);
+}
+
+template <class T>
+engine::result<T> get_path(const engine::value& root,
+                           std::string_view pointer) {
+  engine::result<engine::value> resolved = find_path(root, pointer);
+  if (!resolved) {
+    return std::unexpected<engine::error>{std::move(resolved.error())};
+  }
+  engine::result<T> parsed = engine::from_value<T>(*resolved);
+  if (!parsed) {
+    engine::error problem = std::move(parsed.error());
+    problem.path = std::string{pointer} + problem.path;
+    return std::unexpected<engine::error>{std::move(problem)};
+  }
+  return parsed;
+}
+
+template <class T>
+engine::result<T> get_path(const engine::document& doc,
+                           std::string_view pointer) {
+  return get_path<T>(doc.root(), pointer);
 }
 
 }  // namespace reflect::json
