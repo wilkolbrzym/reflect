@@ -292,7 +292,7 @@ inline constexpr run_fn kScanPlainTable[6] = {
     &scan_plain_run_sse2,
     &scan_plain_run_sse2,
     &scan_plain_run_avx2,
-    &scan_plain_run_avx2,
+    &scan_plain_run_avx512,
     &scan_plain_run_scalar,
 #elif defined(__aarch64__) || defined(_M_ARM64)
     &scan_plain_run_scalar,
@@ -315,7 +315,7 @@ inline constexpr run_fn kWhitespaceTable[6] = {
     &skip_whitespace_sse2,
     &skip_whitespace_sse2,
     &skip_whitespace_avx2,
-    &skip_whitespace_avx2,
+    &skip_whitespace_avx512,
     &skip_whitespace_swar,
 #elif defined(__aarch64__) || defined(_M_ARM64)
     &skip_whitespace_swar,
