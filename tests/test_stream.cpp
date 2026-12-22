@@ -1,7 +1,10 @@
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
+#include <ranges>
 #include <source_location>
 #include <string>
 #include <string_view>
@@ -30,6 +33,14 @@ using reflect::test::check_eq;
 using reflect::test::fail;
 using reflect::test::quote;
 using reflect::test::registrar;
+
+static_assert(std::input_iterator<document_stream::iterator>,
+              "document_stream::iterator must model std::input_iterator");
+static_assert(std::sentinel_for<document_stream::iterator,
+                                document_stream::iterator>,
+              "document_stream::iterator must be its own sentinel");
+static_assert(std::ranges::input_range<document_stream>,
+              "document_stream must model std::ranges::input_range");
 
 namespace {
 
@@ -314,7 +325,7 @@ void expect_failure_at(
             check(stream.failed(), "separator failure latched");
             check(stream.error() != nullptr, "separator error present");
             check_eq(stream.error()->code, error_code::syntax);
-            check_eq(std::string_view{stream.error()->path}, "");
+            check_eq(std::string_view{stream.error()->path}, "/1");
             check(!first_slice.empty(), "first slice observed");
           };
 
@@ -332,7 +343,7 @@ void expect_failure_at(
         check_eq((*first)->source(), std::string_view{"1"});
         auto second = stream.next();
         check(!second.has_value(), "missing whitespace rejected");
-        expect_error(stream.error(), 1, error_code::syntax, 1, 2, "",
+        expect_error(stream.error(), 1, error_code::syntax, 1, 2, "/1",
                      "expected whitespace between JSON values",
                      "adjacent object offset");
       }
@@ -343,7 +354,7 @@ void expect_failure_at(
         check_eq((*first)->source(), std::string_view{"{}"});
         auto second = stream.next();
         check(!second.has_value(), "adjacent {} rejected");
-        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "/1",
                      "expected whitespace between JSON values",
                      "adjacent braces offset");
       }
@@ -681,7 +692,7 @@ void expect_failure_at(
         check(first.has_value() && first->has_value(), "first line ok");
         auto second = stream.next();
         check(!second.has_value(), "second value on same line rejected");
-        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "/1",
                      "expected newline after JSON value",
                      "same-line second value");
       }
@@ -692,12 +703,12 @@ void expect_failure_at(
         check(stream.next().has_value(), "line 2 scalar ok");
         auto third = stream.next();
         check(!third.has_value(), "extra value on line 2 rejected");
-        expect_error(stream.error(), 4, error_code::syntax, 2, 3, "",
+        expect_error(stream.error(), 4, error_code::syntax, 2, 3, "/2",
                      "expected newline after JSON value",
                      "second value on later line");
       }
       expect_failure_at("{\"a\":\n1}", stream_format::newline_delimited, 5,
-                        error_code::syntax, 1, 6, "",
+                        error_code::syntax, 1, 6, "/0",
                         "unexpected newline inside newline_delimited document",
                         "embedded newline in container");
       {
@@ -707,7 +718,7 @@ void expect_failure_at(
         check(stream.next().has_value(), "newline object first doc");
         auto second = stream.next();
         check(!second.has_value(), "embedded newline object rejected");
-        expect_error(stream.error(), 3, error_code::syntax, 2, 2, "",
+        expect_error(stream.error(), 3, error_code::syntax, 2, 2, "/1",
                      "unexpected newline inside newline_delimited document",
                      "embedded newline object");
       }
@@ -727,7 +738,7 @@ void expect_failure_at(
         check(stream.next().has_value(), "newline comma doc 2");
         auto third = stream.next();
         check(!third.has_value(), "leading comma line rejected");
-        expect_error(stream.error(), 4, error_code::syntax, 3, 1, "",
+        expect_error(stream.error(), 4, error_code::syntax, 3, 1, "/2",
                      "expected JSON value", "leading comma line");
       }
       expect_failure_at("bad\n", stream_format::newline_delimited, 0,
@@ -807,19 +818,19 @@ void expect_failure_at(
         check(stream.next().has_value(), "first comma doc ok");
         auto next = stream.next();
         check(!next.has_value(), "trailing comma rejected");
-        expect_error(stream.error(), 2, error_code::unexpected_eof, 1, 3, "",
+        expect_error(stream.error(), 2, error_code::unexpected_eof, 1, 3, "/1",
                      "unexpected end of input after ','",
                      "comma trailing eof");
       }
       expect_failure_at(",1", stream_format::comma_delimited, 0,
-                        error_code::syntax, 1, 1, "", "expected JSON value",
+                        error_code::syntax, 1, 1, "/0", "expected JSON value",
                         "leading comma");
       {
         document_stream stream =
             parse_many("1,,2", stream_format::comma_delimited);
         check(stream.next().has_value(), "repeated comma doc 1");
         check(!stream.next().has_value(), "repeated comma rejected");
-        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "/1",
                      "expected JSON value", "repeated comma offset");
       }
       {
@@ -827,7 +838,7 @@ void expect_failure_at(
             parse_many("1,]", stream_format::comma_delimited);
         check(stream.next().has_value(), "comma bracket doc 1");
         check(!stream.next().has_value(), "comma bracket rejected");
-        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "/1",
                      "expected JSON value", "comma bracket offset");
       }
       {
@@ -835,7 +846,7 @@ void expect_failure_at(
             parse_many("1 2", stream_format::comma_delimited);
         check(stream.next().has_value(), "missing comma doc 1");
         check(!stream.next().has_value(), "missing comma rejected");
-        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "",
+        expect_error(stream.error(), 2, error_code::syntax, 1, 3, "/1",
                      "expected ',' between JSON values", "missing comma offset");
       }
       {
@@ -843,7 +854,7 @@ void expect_failure_at(
             parse_many("{} {}", stream_format::comma_delimited);
         check(stream.next().has_value(), "missing comma object 1");
         check(!stream.next().has_value(), "missing comma object rejected");
-        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "",
+        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "/1",
                      "expected ',' between JSON values",
                      "missing comma containers offset");
       }
@@ -853,7 +864,7 @@ void expect_failure_at(
         check(stream.next().has_value(), "comma doc 1");
         check(stream.next().has_value(), "comma doc 2");
         check(!stream.next().has_value(), "comma doc 3 missing separator");
-        expect_error(stream.error(), 4, error_code::syntax, 1, 5, "",
+        expect_error(stream.error(), 4, error_code::syntax, 1, 5, "/2",
                      "expected ',' between JSON values",
                      "garbage after second comma doc");
       }
@@ -959,24 +970,24 @@ void expect_failure_at(
 [[maybe_unused]] static const registrar test_stream_array_errors{
     "stream.array.errors", [] {
       expect_failure_at("1 2", stream_format::comma_delimited_array, 0,
-                        error_code::syntax, 1, 1, "",
+                        error_code::syntax, 1, 1, "/0",
                         "expected '[' at start of comma_delimited_array stream",
                         "non-array prefix");
       expect_failure_at("", stream_format::comma_delimited_array, 0,
-                        error_code::unexpected_eof, 1, 1, "",
+                        error_code::unexpected_eof, 1, 1, "/0",
                         "unexpected end of input, expected '['",
                         "empty array input");
       expect_failure_at("   ", stream_format::comma_delimited_array, 3,
-                        error_code::unexpected_eof, 1, 4, "",
+                        error_code::unexpected_eof, 1, 4, "/0",
                         "unexpected end of input, expected '['",
                         "whitespace array input");
       expect_failure_at("[", stream_format::comma_delimited_array, 1,
-                        error_code::unexpected_eof, 1, 2, "",
+                        error_code::unexpected_eof, 1, 2, "/0",
                         "unexpected end of input in comma_delimited_array "
                         "stream",
                         "unclosed array start");
       expect_failure_at("[,1]", stream_format::comma_delimited_array, 1,
-                        error_code::syntax, 1, 2, "",
+                        error_code::syntax, 1, 2, "/0",
                         "expected JSON value in comma_delimited_array stream",
                         "leading comma array");
       {
@@ -984,7 +995,7 @@ void expect_failure_at(
             parse_many("[1,]", stream_format::comma_delimited_array);
         check(stream.next().has_value(), "trailing comma array doc 1");
         check(!stream.next().has_value(), "trailing comma array rejected");
-        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "",
+        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "/1",
                      "trailing comma in comma_delimited_array stream",
                      "trailing comma array offset");
       }
@@ -993,7 +1004,7 @@ void expect_failure_at(
             parse_many("[1 2]", stream_format::comma_delimited_array);
         check(stream.next().has_value(), "missing comma array doc 1");
         check(!stream.next().has_value(), "missing comma array rejected");
-        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "",
+        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "/1",
                      "expected ',' or ']' in comma_delimited_array stream",
                      "missing comma array offset");
       }
@@ -1002,7 +1013,7 @@ void expect_failure_at(
             parse_many("[1", stream_format::comma_delimited_array);
         check(stream.next().has_value(), "first array element ok");
         check(!stream.next().has_value(), "unterminated array error");
-        expect_error(stream.error(), 2, error_code::unexpected_eof, 1, 3, "",
+        expect_error(stream.error(), 2, error_code::unexpected_eof, 1, 3, "/1",
                      "unexpected end of input in comma_delimited_array stream",
                      "unclosed array after element");
       }
@@ -1012,12 +1023,12 @@ void expect_failure_at(
         check(stream.next().has_value(), "array element ok");
         auto end = stream.next();
         check(!end.has_value(), "trailing content rejected");
-        expect_error(stream.error(), 4, error_code::trailing_data, 1, 5, "",
+        expect_error(stream.error(), 4, error_code::trailing_data, 1, 5, "/1",
                      "trailing data after comma_delimited_array",
                      "array trailing content");
       }
       expect_failure_at("[] x", stream_format::comma_delimited_array, 3,
-                        error_code::trailing_data, 1, 4, "",
+                        error_code::trailing_data, 1, 4, "/0",
                         "trailing data after comma_delimited_array",
                         "empty array trailing content");
       expect_failure_at("[{\"a\":}, 2]", stream_format::comma_delimited_array,
@@ -1029,7 +1040,7 @@ void expect_failure_at(
         check(stream.next().has_value(), "unclosed array doc 1");
         check(stream.next().has_value(), "unclosed array doc 2");
         check(!stream.next().has_value(), "unclosed array rejected");
-        expect_error(stream.error(), 5, error_code::unexpected_eof, 1, 6, "",
+        expect_error(stream.error(), 5, error_code::unexpected_eof, 1, 6, "/2",
                      "unexpected end of input in comma_delimited_array "
                      "stream",
                      "unclosed array after two elements");
@@ -1102,15 +1113,15 @@ void expect_failure_at(
 [[maybe_unused]] static const registrar test_stream_sequence_errors{
     "stream.sequence.errors", [] {
       expect_failure_at("1", stream_format::json_sequence, 0,
-                        error_code::syntax, 1, 1, "",
+                        error_code::syntax, 1, 1, "/0",
                         "expected record separator (0x1E) before JSON text",
                         "sequence missing leading rs");
       expect_failure_at("\x1e", stream_format::json_sequence, 1,
-                        error_code::unexpected_eof, 1, 2, "",
+                        error_code::unexpected_eof, 1, 2, "/0",
                         "unexpected end of input after record separator",
                         "sequence rs eof");
       expect_failure_at("\x1e\x1e", stream_format::json_sequence, 1,
-                        error_code::syntax, 1, 2, "",
+                        error_code::syntax, 1, 2, "/0",
                         "expected JSON value after record separator",
                         "sequence double rs");
       expect_failure_at("\x1e tru", stream_format::json_sequence, 2,
@@ -1122,7 +1133,7 @@ void expect_failure_at(
         check(stream.next().has_value(), "sequence first doc ok");
         auto second = stream.next();
         check(!second.has_value(), "sequence missing rs before next doc");
-        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "",
+        expect_error(stream.error(), 3, error_code::syntax, 1, 4, "/1",
                      "expected record separator (0x1E) before JSON text",
                      "sequence trailing garbage");
       }
@@ -1141,7 +1152,7 @@ void expect_failure_at(
         check(stream.next().has_value(), "sequence doc 2");
         auto third = stream.next();
         check(!third.has_value(), "sequence trailing invalid text");
-        expect_error(stream.error(), 6, error_code::syntax, 3, 1, "",
+        expect_error(stream.error(), 6, error_code::syntax, 3, 1, "/2",
                      "expected record separator (0x1E) before JSON text",
                      "sequence trailing non-rs");
       }
@@ -1186,6 +1197,19 @@ void expect_failure_at(
       check(it == arrow_stream.end(), "arrow iterator at end");
       ++it;
       check(it == arrow_stream.end(), "increment at end stays end");
+
+      document_stream postfix_stream = parse_many("10 20");
+      auto postfix = postfix_stream.begin();
+      check(postfix != postfix_stream.end(), "postfix iterator start");
+      auto previous = postfix++;
+      check_eq((*previous).source(), std::string_view{"10"});
+      check_eq((*previous).get<int>().value_or(-1), 10);
+      check_eq(postfix->source(), std::string_view{"20"});
+      check_eq(postfix->get<int>().value_or(-1), 20);
+      auto last_previous = postfix++;
+      check_eq((*last_previous).source(), std::string_view{"20"});
+      check_eq((*last_previous).get<int>().value_or(-1), 20);
+      check(postfix == postfix_stream.end(), "postfix reaches end");
     }};
 
 // @test stream.iterator.errors
@@ -1386,6 +1410,47 @@ void expect_failure_at(
       check_eq(std::string_view{big.error().message}, "integer out of range");
     }};
 
+// @test stream.document.pointer_paths
+[[maybe_unused]] static const registrar test_stream_document_pointer_paths{
+    "stream.document.pointer_paths", [] {
+      const std::string input =
+          "{\"a\":{\"b\":1}} {\"a\":{\"b\":2}}";
+      const std::size_t second_start = input.find('{', input.find(' '));
+      document_stream stream = parse_many(input);
+      auto first = stream.next();
+      check(first.has_value() && first->has_value(), "pointer path first");
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(),
+            "pointer path second");
+
+      auto first_bad = (*first)->get_path<int>("a/b");
+      check(!first_bad.has_value(), "non-slash pointer first rejected");
+      check_eq(first_bad.error().code, error_code::invalid_pointer);
+      check_eq(std::string_view{first_bad.error().path}, "/0/a/b");
+      check_eq(first_bad.error().offset, std::size_t{0});
+      check_eq(first_bad.error().line, std::uint32_t{1});
+      check_eq(first_bad.error().column, std::uint32_t{1});
+      check_eq(std::string_view{first_bad.error().message},
+               "JSON pointer must start with '/'");
+
+      auto second_bad = (*second)->get_path<int>("foo");
+      check(!second_bad.has_value(), "non-slash pointer second rejected");
+      check_eq(second_bad.error().code, error_code::invalid_pointer);
+      check_eq(std::string_view{second_bad.error().path}, "/1/foo");
+      check_eq(second_bad.error().offset, second_start);
+      check_eq(second_bad.error().line, std::uint32_t{1});
+      check_eq(second_bad.error().column,
+               static_cast<std::uint32_t>(second_start + 1));
+      check_eq(std::string_view{second_bad.error().message},
+               "JSON pointer must start with '/'");
+
+      check_eq((*second)->get_path<int>("/a/b").value_or(-1), 2);
+      auto missing = (*second)->get_path<int>("/a/missing");
+      check(!missing.has_value(), "missing pointer key rejected");
+      check_eq(missing.error().code, error_code::missing_key);
+      check_eq(std::string_view{missing.error().path}, "/1/a/missing");
+    }};
+
 // @test stream.document.typed_struct_errors
 [[maybe_unused]] static const registrar test_stream_document_typed_struct_errors{
     "stream.document.typed_struct_errors", [] {
@@ -1534,6 +1599,116 @@ void expect_failure_at(
       check_eq((*small_doc)->source(), std::string_view{"\"xy\""});
       check_eq((*small_doc)->get<std::string>().value_or(""),
                std::string{"xy"});
+    }};
+
+// @test stream.owning.move_stability
+[[maybe_unused]] static const registrar test_stream_owning_move_stability{
+    "stream.owning.move_stability", [] {
+      {
+        auto make_moved = [] {
+          owning_document_stream source = parse_many_owning(std::string{
+              "\"sso\" {\"nested\":[1,\"deep\"]} \"tail\""});
+          auto first = source.next();
+          auto second = source.next();
+          auto third = source.next();
+          if (!first.has_value() || !first->has_value() ||
+              !second.has_value() || !second->has_value() ||
+              !third.has_value() || !third->has_value()) {
+            fail("owning move setup failed");
+          }
+          owning_document_stream moved = std::move(source);
+          return std::tuple{std::move(moved), std::move(**first),
+                            std::move(**second), std::move(**third)};
+        };
+        auto [moved, first_doc, second_doc, third_doc] = make_moved();
+        check_eq(first_doc.source(), std::string_view{"\"sso\""});
+        check_eq(first_doc.get<std::string>().value_or(""),
+                 std::string{"sso"});
+        check_eq(first_doc.get<std::string_view>().value_or(""),
+                 std::string_view{"sso"});
+        check_eq(second_doc.source(),
+                 std::string_view{"{\"nested\":[1,\"deep\"]}"});
+        check_eq(second_doc.get_path<int>("/nested/0").value_or(-1), 1);
+        check_eq(second_doc.get_path<std::string>("/nested/1").value_or(""),
+                 std::string{"deep"});
+        auto nested_view =
+            second_doc.get_path<std::string_view>("/nested/1");
+        check(nested_view.has_value(), "nested string_view survives move");
+        check_eq(*nested_view, std::string_view{"deep"});
+        check_eq(third_doc.get<std::string>().value_or(""),
+                 std::string{"tail"});
+        check_eq(moved.input(),
+                 std::string_view{
+                     "\"sso\" {\"nested\":[1,\"deep\"]} \"tail\""});
+        auto finished = moved.next();
+        check(finished.has_value() && !finished->has_value(),
+              "moved stream ends after consumed docs");
+      }
+
+      {
+        auto make_long_moved = [] {
+          std::string text(256, 'L');
+          std::string input = "\"" + text + "\"";
+          owning_document_stream source =
+              parse_many_owning(std::move(input));
+          auto parsed = source.next();
+          if (!parsed.has_value() || !parsed->has_value()) {
+            fail("long owning setup failed");
+          }
+          stream_document doc = std::move(**parsed);
+          owning_document_stream moved = std::move(source);
+          return std::tuple{std::move(moved), std::move(doc)};
+        };
+        auto [moved, doc] = make_long_moved();
+        const std::string long_expected(256, 'L');
+        check_eq(doc.get<std::string>().value_or(""), long_expected);
+        check_eq(doc.get<std::string_view>().value_or(""),
+                 std::string_view{long_expected});
+        check_eq(moved.stream().position(), std::size_t{258});
+      }
+
+      {
+        owning_document_stream target =
+            parse_many_owning(std::string{"0"});
+        stream_document saved;
+        owning_document_stream source =
+            parse_many_owning(std::string{"\"ab\" \"cd\""});
+        auto first = source.next();
+        if (!first.has_value() || !first->has_value()) {
+          fail("move assignment setup failed");
+        }
+        saved = std::move(**first);
+        target = std::move(source);
+        check_eq(target.input(), std::string_view{"\"ab\" \"cd\""});
+        check_eq(saved.source(), std::string_view{"\"ab\""});
+        check_eq(saved.get<std::string>().value_or(""), std::string{"ab"});
+        auto second = target.next();
+        check(second.has_value() && second->has_value(),
+              "move-assigned stream continues");
+        check_eq((*second)->source(), std::string_view{"\"cd\""});
+        check_eq((*second)->get<std::string>().value_or(""),
+                 std::string{"cd"});
+        owning_document_stream* target_alias = &target;
+        target = std::move(*target_alias);
+        check_eq(target.input(), std::string_view{"\"ab\" \"cd\""});
+      }
+
+      {
+        owning_document_stream self =
+            parse_many_owning(std::string{"\"x\" \"y\""});
+        auto first = self.next();
+        if (!first.has_value() || !first->has_value()) {
+          fail("self move setup failed");
+        }
+        owning_document_stream* alias = &self;
+        self = std::move(*alias);
+        check_eq(self.input(), std::string_view{"\"x\" \"y\""});
+        check_eq((*first)->get<std::string>().value_or(""), std::string{"x"});
+        auto second = self.next();
+        check(second.has_value() && second->has_value(),
+              "self-moved stream continues");
+        check_eq((*second)->source(), std::string_view{"\"y\""});
+      }
     }};
 
 // @test stream.owning.formats
@@ -1806,6 +1981,41 @@ void expect_failure_at(
       check_eq((*array_doc)->type(), kind::array);
     }};
 
+// @test stream.framing.paths
+[[maybe_unused]] static const registrar test_stream_framing_paths{
+    "stream.framing.paths", [] {
+      const auto fail_after_two = [](
+          std::string_view input, stream_format format, std::size_t offset,
+          error_code code, std::uint32_t line, std::uint32_t column,
+          std::string_view message, std::string_view what) {
+        document_stream stream = parse_many(input, format);
+        auto first = stream.next();
+        auto second = stream.next();
+        check(first.has_value() && first->has_value() &&
+                  second.has_value() && second->has_value(),
+              std::string{what} + ": first two docs expected");
+        auto third = stream.next();
+        check(!third.has_value(), std::string{what} + ": failure expected");
+        expect_error(stream.error(), offset, code, line, column, "/2",
+                     message, what);
+      };
+      fail_after_two("1 2,3", stream_format::whitespace_delimited, 3,
+                     error_code::syntax, 1, 4,
+                     "expected whitespace between JSON values",
+                     "whitespace framing next index");
+      fail_after_two("1,2,}", stream_format::comma_delimited, 4,
+                     error_code::syntax, 1, 5, "expected JSON value",
+                     "comma framing next index");
+      fail_after_two("1\n2 3\n", stream_format::newline_delimited, 4,
+                     error_code::syntax, 2, 3,
+                     "expected newline after JSON value",
+                     "newline framing next index");
+      fail_after_two("[1,2,", stream_format::comma_delimited_array, 5,
+                     error_code::unexpected_eof, 1, 6,
+                     "unexpected end of input after ','",
+                     "array framing next index");
+    }};
+
 // @test stream.errors.repeat_and_end
 [[maybe_unused]] static const registrar test_stream_errors_repeat_and_end{
     "stream.errors.repeat_and_end", [] {
@@ -1815,7 +2025,7 @@ void expect_failure_at(
       check(first.has_value() && first->has_value(), "repeat first ok");
       auto failure = stream.next();
       check(!failure.has_value(), "repeat failure");
-      expect_error(stream.error(), 2, error_code::syntax, 2, 1, "",
+      expect_error(stream.error(), 2, error_code::syntax, 2, 1, "/1",
                    "expected JSON value", "comma without value fails");
       for (int i = 0; i < 3; ++i) {
         auto again = stream.next();

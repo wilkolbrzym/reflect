@@ -153,6 +153,31 @@ class parser {
       error_.code = engine::error_code::custom;
       return error_result();
     }
+    {
+      std::size_t cursor = 0;
+      std::size_t opened = 0;
+      while (cursor < input_.size()) {
+        while (cursor < input_.size() &&
+               (input_[cursor] == ' ' || input_[cursor] == '\t' ||
+                input_[cursor] == '\n' || input_[cursor] == '\r')) {
+          ++cursor;
+        }
+        if (cursor >= input_.size()) {
+          break;
+        }
+        if (input_[cursor] != '[' && input_[cursor] != '{') {
+          break;
+        }
+        if (opened == options_.max_depth) {
+          error_.offset = cursor;
+          error_.message = "maximum nesting depth exceeded";
+          error_.code = engine::error_code::max_depth;
+          return error_result();
+        }
+        ++opened;
+        ++cursor;
+      }
+    }
     const std::size_t input_size = input_.size();
     const std::size_t text_reserve =
         input_size + input_size / 2 + 64;
@@ -580,7 +605,7 @@ class parser {
   }
 
   [[gnu::noinline]] bool parse_array(std::uint32_t& out, std::size_t depth) {
-    if (depth >= options_.max_depth) {
+    if (depth >= options_.max_depth || depth >= 1024U) {
       return fail(pos_, "maximum nesting depth exceeded");
     }
     ++pos_;  // consume '['
@@ -647,7 +672,7 @@ class parser {
   }
 
   [[gnu::noinline]] bool parse_object(std::uint32_t& out, std::size_t depth) {
-    if (depth >= options_.max_depth) {
+    if (depth >= options_.max_depth || depth >= 1024U) {
       return fail(pos_, "maximum nesting depth exceeded");
     }
     ++pos_;  // consume '{'
@@ -893,6 +918,7 @@ class parser {
 // and returns false so the full parser above reports exact diagnostics.
 class fast_parser {
  public:
+  static constexpr std::size_t fast_depth_limit = 128;
   fast_parser(std::string_view input,
               const engine::format::parse_options& options) noexcept
       : input_{input},
@@ -925,33 +951,39 @@ class fast_parser {
     out = builder_.finish(root);
     return true;
   }
-
  private:
-  static constexpr std::size_t batch_blocks = 16;
+  static constexpr std::size_t window_blocks = 16;
 
-  const simd::block_masks& block_masks_at(std::size_t offset) noexcept {
-    const std::size_t block = offset >> 6U;
+  [[gnu::noinline]] const simd::block_masks& load_block_masks(
+      std::size_t block) noexcept {
+    const std::size_t offset = block << 6U;
+    if (offset + 64U <= size_) {
+      std::size_t count = (size_ - offset) >> 6U;
+      if (count > window_blocks) {
+        count = window_blocks;
+      }
+      simd::classify_blocks(data_ + offset, count, window_);
+      window_start_ = block;
+      window_count_ = count;
+      return window_[0];
+    }
+    window_start_ = ~std::size_t{0};
+    window_count_ = 0;
+    tail_block_ = block;
+    tail_masks_ = simd::classify_tail(data_ + offset, size_ - offset);
+    return tail_masks_;
+  }
+
+  [[gnu::always_inline]] inline const simd::block_masks& block_masks_for(
+      std::size_t pos) noexcept {
+    const std::size_t block = pos >> 6U;
+    if (block - window_start_ < window_count_) {
+      return window_[block - window_start_];
+    }
     if (block == tail_block_) {
       return tail_masks_;
     }
-    if (block >= batch_base_ && block - batch_base_ < batch_count_) {
-      return batch_[block - batch_base_];
-    }
-    const std::size_t block_offset = block << 6U;
-    if (block_offset + 64U <= size_) {
-      std::size_t count = (size_ - block_offset) >> 6U;
-      if (count > batch_blocks) {
-        count = batch_blocks;
-      }
-      simd::classify_blocks(data_ + block_offset, count, batch_);
-      batch_base_ = block;
-      batch_count_ = count;
-      return batch_[0];
-    }
-    tail_block_ = block;
-    tail_masks_ = simd::classify_tail(data_ + block_offset,
-                                      size_ - block_offset);
-    return tail_masks_;
+    return load_block_masks(block);
   }
 
   std::uint64_t valid_bits_at(std::size_t offset) const noexcept {
@@ -975,12 +1007,10 @@ class fast_parser {
 
   [[gnu::noinline]] void skip_ws_slow() noexcept {
     while (pos_ < size_) {
-      const simd::block_masks& masks = block_masks_at(pos_);
+      const simd::block_masks& masks = block_masks_for(pos_);
       const std::uint64_t valid = valid_bits_at(pos_);
-      const std::uint64_t after =
-          ~std::uint64_t{0} << (pos_ & 63U);
-      const std::uint64_t non_ws =
-          ~masks.whitespace & valid & after;
+      const std::uint64_t after = ~std::uint64_t{0} << (pos_ & 63U);
+      const std::uint64_t non_ws = ~masks.whitespace & valid & after;
       if (non_ws != 0) {
         pos_ = (pos_ & ~std::size_t{63}) +
                static_cast<std::size_t>(std::countr_zero(non_ws));
@@ -990,7 +1020,7 @@ class fast_parser {
     }
   }
 
-  bool skip_ws_peek(char& current) noexcept {
+  [[gnu::always_inline]] inline bool skip_ws_peek(char& current) noexcept {
     if (pos_ >= size_) {
       return false;
     }
@@ -1003,6 +1033,49 @@ class fast_parser {
     if (pos_ < size_) {
       current = data_[pos_];
       return true;
+    }
+    return false;
+  }
+
+  [[gnu::noinline]] bool scan_string_end_blocks(std::size_t index,
+                                                std::size_t& stop,
+                                                bool& escaped) noexcept {
+    const bool check_utf8 = options_.validate_utf8;
+    while (index < size_) {
+      const simd::block_masks& masks = block_masks_for(index);
+      std::uint64_t events = masks.quote | masks.backslash | masks.control;
+      if (check_utf8) {
+        events |= masks.non_ascii;
+      }
+      events &= ~std::uint64_t{0} << (index & 63U);
+      if (events == 0) {
+        index = (index & ~std::size_t{63}) + 64U;
+        continue;
+      }
+      const std::size_t event_pos =
+          (index & ~std::size_t{63}) +
+          static_cast<std::size_t>(std::countr_zero(events));
+      const unsigned char byte =
+          static_cast<unsigned char>(data_[event_pos]);
+      if (byte == '"') {
+        stop = event_pos;
+        escaped = false;
+        return true;
+      }
+      if (byte == '\\') {
+        stop = event_pos;
+        escaped = true;
+        return true;
+      }
+      if (byte < 0x80U) {
+        return false;
+      }
+      const std::size_t length =
+          utf8_sequence_length(data_, event_pos, size_);
+      if (length == 0) {
+        return false;
+      }
+      index = event_pos + length;
     }
     return false;
   }
@@ -1039,50 +1112,6 @@ class fast_parser {
     return scan_string_end_blocks(index, stop, escaped);
   }
 
-  [[gnu::noinline]] bool scan_string_end_blocks(std::size_t index,
-                                                std::size_t& stop,
-                                                bool& escaped) noexcept {
-    const bool check_utf8 = options_.validate_utf8;
-    while (index < size_) {
-      const simd::block_masks& masks = block_masks_at(index);
-      std::uint64_t events = masks.quote | masks.backslash | masks.control;
-      if (check_utf8) {
-        events |= masks.non_ascii;
-      }
-      events &= valid_bits_at(index);
-      events &= ~std::uint64_t{0} << (index & 63U);
-      if (events == 0) {
-        index = (index & ~std::size_t{63}) + 64U;
-        continue;
-      }
-      const std::size_t event_pos =
-          (index & ~std::size_t{63}) +
-          static_cast<std::size_t>(std::countr_zero(events));
-      const unsigned char byte =
-          static_cast<unsigned char>(data_[event_pos]);
-      if (byte == '"') {
-        stop = event_pos;
-        escaped = false;
-        return true;
-      }
-      if (byte == '\\') {
-        stop = event_pos;
-        escaped = true;
-        return true;
-      }
-      if (byte < 0x80U) {
-        return false;
-      }
-      const std::size_t length =
-          utf8_sequence_length(data_, event_pos, size_);
-      if (length == 0) {
-        return false;
-      }
-      index = event_pos + length;
-    }
-    return false;
-  }
-
   bool decode_string(std::size_t quote_pos, std::string& out) {
     cursor_.pos = quote_pos;
     out.clear();
@@ -1090,28 +1119,6 @@ class fast_parser {
       return false;
     }
     pos_ = cursor_.pos;
-    return true;
-  }
-
-  [[gnu::always_inline]] inline bool parse_string_value(std::uint32_t& out) {
-    const std::size_t quote_pos = pos_;
-    std::size_t stop = 0;
-    bool escaped = false;
-    if (!scan_string_end(quote_pos, stop, escaped)) {
-      return false;
-    }
-    if (!escaped) {
-      const std::uint32_t offset =
-          static_cast<std::uint32_t>(source_base_ + quote_pos + 1U);
-      out = builder_.make_string_range(
-          offset, static_cast<std::uint32_t>(stop - quote_pos - 1U));
-      pos_ = stop + 1U;
-      return true;
-    }
-    if (!decode_string(quote_pos, scratch_)) {
-      return false;
-    }
-    out = builder_.make_string(scratch_);
     return true;
   }
 
@@ -1255,7 +1262,7 @@ class fast_parser {
   }
 
   bool parse_array(std::uint32_t& out, std::size_t depth) {
-    if (depth >= options_.max_depth) {
+    if (depth >= options_.max_depth || depth >= fast_depth_limit) {
       return false;
     }
     ++pos_;
@@ -1317,7 +1324,7 @@ class fast_parser {
   }
 
   bool parse_object(std::uint32_t& out, std::size_t depth) {
-    if (depth >= options_.max_depth) {
+    if (depth >= options_.max_depth || depth >= fast_depth_limit) {
       return false;
     }
     ++pos_;
@@ -1345,29 +1352,28 @@ class fast_parser {
       if (!scan_string_end(key_quote, key_stop, key_escaped)) {
         return false;
       }
-      std::uint32_t key_text_offset = 0;
+      std::uint32_t key_offset = 0;
       std::uint32_t key_length = 0;
       if (!key_escaped) {
-        key_text_offset =
+        key_offset =
             static_cast<std::uint32_t>(source_base_ + key_quote + 1U);
-        key_length = static_cast<std::uint32_t>(key_stop - key_quote - 1U);
+        key_length =
+            static_cast<std::uint32_t>(key_stop - key_quote - 1U);
         pos_ = key_stop + 1U;
       } else {
         if (!decode_string(key_quote, key_arena_)) {
           return false;
         }
-        key_text_offset =
-            builder_.append_text(std::string_view{key_arena_});
+        key_offset = builder_.append_text(std::string_view{key_arena_});
         key_length = static_cast<std::uint32_t>(key_arena_.size());
       }
-
       std::size_t duplicate_index = 0;
       bool duplicate_found = false;
       bool duplicate_in_pending = false;
       if (!fallback) {
         const std::size_t current_end = builder_.member_count();
         const std::size_t found = builder_.find_member_duplicate(
-            member_start, current_end, key_text_offset, key_length);
+            member_start, current_end, key_offset, key_length);
         if (found < current_end) {
           duplicate_index = found;
           duplicate_found = true;
@@ -1380,7 +1386,7 @@ class fast_parser {
           }
           if (key_length == 0 ||
               builder_.text_range_equals(entry.key_offset, entry.key_length,
-                                         key_text_offset, key_length)) {
+                                         key_offset, key_length)) {
             duplicate_index = i;
             duplicate_found = true;
             duplicate_in_pending = true;
@@ -1388,7 +1394,6 @@ class fast_parser {
           }
         }
       }
-
       char colon = 0;
       if (!skip_ws_peek(colon) || colon != ':') {
         return false;
@@ -1423,13 +1428,12 @@ class fast_parser {
           }
         }
       } else if (!fallback) {
-        builder_.push_member_range(key_text_offset, key_length, member_value);
+        builder_.push_member_range(key_offset, key_length, member_value);
         ++direct_count;
       } else {
         pending_.push_back(
-            pending_member{key_text_offset, key_length, member_value});
+            pending_member{key_offset, key_length, member_value});
       }
-
       char separator = 0;
       if (!skip_ws_peek(separator)) {
         return false;
@@ -1456,7 +1460,7 @@ class fast_parser {
   }
 
   [[gnu::always_inline]] inline bool parse_value(std::uint32_t& out,
-                                          std::size_t depth) {
+                                                 std::size_t depth) {
     char current = 0;
     if (!skip_ws_peek(current)) {
       return false;
@@ -1490,8 +1494,26 @@ class fast_parser {
         out = builder_.make_bool(false);
         return true;
       }
-      case '"':
-        return parse_string_value(out);
+      case '"': {
+        const std::size_t quote_pos = pos_;
+        std::size_t stop = 0;
+        bool escaped = false;
+        if (!scan_string_end(quote_pos, stop, escaped)) {
+          return false;
+        }
+        if (!escaped) {
+          out = builder_.make_string_range(
+              static_cast<std::uint32_t>(source_base_ + quote_pos + 1U),
+              static_cast<std::uint32_t>(stop - quote_pos - 1U));
+          pos_ = stop + 1U;
+          return true;
+        }
+        if (!decode_string(quote_pos, scratch_)) {
+          return false;
+        }
+        out = builder_.make_string(scratch_);
+        return true;
+      }
       case '[':
         return parse_array(out, depth);
       case '{':
@@ -1513,10 +1535,10 @@ class fast_parser {
   std::size_t size_ = 0;
   std::size_t pos_ = 0;
   std::uint32_t source_base_ = 0;
-  std::size_t batch_base_ = ~std::size_t{0};
-  std::size_t batch_count_ = 0;
+  std::size_t window_start_ = ~std::size_t{0};
+  std::size_t window_count_ = 0;
   std::size_t tail_block_ = ~std::size_t{0};
-  simd::block_masks batch_[batch_blocks]{};
+  simd::block_masks window_[window_blocks]{};
   simd::block_masks tail_masks_{};
   std::string scratch_;
   std::string key_arena_;

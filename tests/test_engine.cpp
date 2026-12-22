@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1680,6 +1681,70 @@ std::string_view view(std::string_view text) { return text; }
       });
       worker.join();
       check(true, "thread-local document teardown succeeded");
+    }};
+
+
+// @test engine.value.double_range_concurrent_const_reads
+[[maybe_unused]] static const registrar test_engine_value_double_range_concurrent_const_reads{
+    "engine.value.double_range_concurrent_const_reads", [] {
+      builder b;
+      const std::uint32_t base = b.bind_source("-0.0 12.5 1.25e2");
+      const auto negative_zero = b.make_double_range(base, 4);
+      const auto positive = b.make_double_range(base + 5, 4);
+      const auto scaled = b.make_double_range(base + 10, 6);
+      document doc = b.finish(
+          b.make_array({negative_zero, positive, scaled}));
+      std::atomic<bool> ok{true};
+      auto reader = [&doc, &ok]() {
+        for (int round = 0; round < 200; ++round) {
+          const double zero = doc.root()[std::size_t{0}].as_double();
+          if (!(zero == 0.0 && std::signbit(zero))) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+          if (doc.root()[std::size_t{1}].as_double() != 12.5) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+          if (doc.root()[std::size_t{2}].as_double() != 125.0) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+        }
+      };
+      std::thread first(reader);
+      std::thread second(reader);
+      std::thread third(reader);
+      first.join();
+      second.join();
+      third.join();
+      check(ok.load(std::memory_order_relaxed),
+            "concurrent lazy double reads consistent");
+    }};
+
+// @test engine.pool.thread_churn_bounded
+[[maybe_unused]] static const registrar test_engine_pool_thread_churn_bounded{
+    "engine.pool.thread_churn_bounded", [] {
+      std::atomic<bool> ok{true};
+      for (int round = 0; round < 4; ++round) {
+        std::vector<std::thread> workers;
+        for (int worker = 0; worker < 4; ++worker) {
+          workers.emplace_back([&ok] {
+            builder b;
+            b.reserve(64, 256, 32, 32);
+            const auto text = b.make_string("payload");
+            const auto number = b.make_int64(9);
+            const auto object =
+                b.make_object({{"text", text}, {"number", number}});
+            document doc = b.finish(object);
+            if (doc.root()["text"].as_string() != std::string_view{"payload"} ||
+                doc.root()["number"].as_int64() != std::int64_t{9}) {
+              ok.store(false, std::memory_order_relaxed);
+            }
+          });
+        }
+        for (std::thread& worker : workers) {
+          worker.join();
+        }
+      }
+      check(ok.load(std::memory_order_relaxed), "thread pool churn completed");
     }};
 
 }  // namespace

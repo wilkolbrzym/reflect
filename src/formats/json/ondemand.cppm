@@ -127,6 +127,12 @@ inline constexpr bool is_fixed_sequence_v =
     is_array_v<T> || is_pair_v<T> || is_tuple_v<T>;
 
 template <class T>
+inline constexpr bool is_fast_scalar_v =
+    std::is_same_v<T, bool> || std::is_integral_v<T> ||
+    std::is_floating_point_v<T> || std::is_same_v<T, std::string> ||
+    std::is_same_v<T, std::string_view>;
+
+template <class T>
 struct map_traits : std::false_type {};
 
 template <class Key, class Mapped, class Compare, class Allocator>
@@ -182,6 +188,69 @@ template <class M, class C>
 struct member_value<M C::*> {
   using type = M;
 };
+
+template <class T>
+consteval bool reflection_supported();
+
+template <class Tuple, std::size_t... Index>
+consteval bool descriptor_members_supported(std::index_sequence<Index...>) {
+  return (reflection_supported<std::remove_cvref_t<
+              typename member_value<decltype(
+                  std::get<Index>(std::declval<const Tuple&>()).member)>::type>>() &&
+          ...);
+}
+
+template <class T, std::size_t... Index>
+consteval bool fixed_elements_supported(std::index_sequence<Index...>) {
+  return (reflection_supported<
+              std::remove_cvref_t<std::tuple_element_t<Index, T>>>() &&
+          ...);
+}
+
+template <class T>
+consteval bool reflection_supported() {
+  using bare = bare_t<T>;
+  if constexpr (std::is_same_v<bare, bool> || std::is_integral_v<bare> ||
+                std::is_floating_point_v<bare> ||
+                std::is_same_v<bare, std::string> ||
+                std::is_same_v<bare, std::string_view> ||
+                std::is_enum_v<bare>) {
+    return true;
+  } else if constexpr (is_optional_v<bare>) {
+    return reflection_supported<
+        typename optional_traits<bare>::value_type>();
+  } else if constexpr (is_vector_v<bare>) {
+    return reflection_supported<typename vector_traits<bare>::value_type>();
+  } else if constexpr (is_fixed_sequence_v<bare>) {
+    return fixed_elements_supported<bare>(
+        std::make_index_sequence<std::tuple_size_v<bare>>{});
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    if constexpr (!is_string_key_v<key_type>) {
+      return false;
+    } else {
+      return reflection_supported<
+          typename map_traits<bare>::mapped_type>();
+    }
+  } else if constexpr (reflectable<bare>) {
+    using descriptors_type = std::remove_cvref_t<
+        decltype(reflect_fields(std::declval<const bare&>()))>;
+    return descriptor_members_supported<descriptors_type>(
+        std::make_index_sequence<std::tuple_size_v<descriptors_type>>{});
+  } else {
+    return false;
+  }
+}
+
+template <class T>
+consteval std::string_view unsupported_type_message() {
+  return __PRETTY_FUNCTION__;
+}
+
+template <class Parent, class Member>
+consteval std::string_view unsupported_field_message() {
+  return __PRETTY_FUNCTION__;
+}
 
 template <class T, class Descriptor>
 using field_member_t =
@@ -363,12 +432,22 @@ struct field_metadata {
   static constexpr std::uint8_t no_field = 0xFF;
   // Dispatch hint only. Descriptor names are intentionally not cached: a
   // reflect_fields hook may return descriptors whose string_views refer to
-  // caller-owned runtime storage that changes between calls. Callers pass the
-  // current live names to lookup_field, which verifies every candidate against
-  // them and falls back to a full linear scan on any mismatch.
+  // caller-owned runtime storage that changes between calls. We cache each
+  // name's (length, first byte) shape and verify the live shape snapshot per
+  // object; lookup_field also verifies the live candidate bytes and falls back
+  // to a full linear scan whenever the live shape or candidate differs.
   std::array<std::int8_t, 256> unique_first{};
+  std::array<std::uint64_t, 64> name_shapes{};
   std::size_t count = 0;
 };
+
+inline std::uint64_t field_name_shape(std::string_view name) noexcept {
+  const std::uint64_t first =
+      name.empty() ? 0ULL
+                   : static_cast<std::uint64_t>(
+                         static_cast<unsigned char>(name.front()));
+  return (static_cast<std::uint64_t>(name.size()) << 8U) | first;
+}
 
 template <class Tuple, std::size_t... Index>
 field_metadata build_field_metadata(const Tuple& descriptors,
@@ -379,6 +458,7 @@ field_metadata build_field_metadata(const Tuple& descriptors,
   const std::array<std::string_view, sizeof...(Index)> names{
       std::get<Index>(descriptors).name...};
   for (std::size_t i = 0; i < meta.count; ++i) {
+    meta.name_shapes[i] = field_name_shape(names[i]);
     if (names[i].empty()) {
       continue;
     }
@@ -415,13 +495,29 @@ auto collect_field_names(const Tuple& descriptors) {
 }
 
 template <std::size_t Count>
+inline bool field_names_match_metadata(
+    const field_metadata& meta,
+    const std::array<std::string_view, Count>& names) noexcept {
+  if (meta.count != Count) {
+    return false;
+  }
+  for (std::size_t i = 0; i < Count; ++i) {
+    if (field_name_shape(names[i]) != meta.name_shapes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <std::size_t Count>
 inline std::uint8_t lookup_field(
     const field_metadata& meta,
-    const std::array<std::string_view, Count>& names,
+    const std::array<std::string_view, Count>& names, bool names_match,
     std::string_view key) noexcept {
   if constexpr (Count == 0) {
     static_cast<void>(meta);
     static_cast<void>(names);
+    static_cast<void>(names_match);
     static_cast<void>(key);
     return field_metadata::no_field;
   } else {
@@ -435,7 +531,10 @@ inline std::uint8_t lookup_field(
     }
     const std::int8_t hint =
         meta.unique_first[static_cast<unsigned char>(key.front())];
-    if (hint >= 0 && static_cast<std::size_t>(hint) < Count) {
+    if (names_match && hint != -2) {
+      if (hint < 0 || static_cast<std::size_t>(hint) >= Count) {
+        return field_metadata::no_field;
+      }
       const std::size_t index = static_cast<std::size_t>(hint);
       const std::string_view name = names[index];
       if (name.size() == key.size() && !name.empty() &&
@@ -443,6 +542,7 @@ inline std::uint8_t lookup_field(
           bytes_equal(name.data(), key.data(), key.size())) {
         return static_cast<std::uint8_t>(index);
       }
+      return field_metadata::no_field;
     }
     for (std::size_t i = 0; i < Count; ++i) {
       const std::string_view name = names[i];
@@ -1012,6 +1112,7 @@ class direct_reader {
       return true;
     }
     const auto names = collect_field_names(descriptors);
+    const bool names_match = field_names_match_metadata(meta, names);
     for (;;) {
       std::string_view key;
       if (!read_plain_string(key)) {
@@ -1020,7 +1121,8 @@ class direct_reader {
       if (!expect(':')) {
         return false;
       }
-      const std::uint8_t field_index = lookup_field(meta, names, key);
+      const std::uint8_t field_index =
+          lookup_field(meta, names, names_match, key);
       if (field_index == field_metadata::no_field) {
         return false;
       }
@@ -1037,6 +1139,8 @@ class direct_reader {
             }
             using member_type =
                 field_member_t<T, std::remove_cvref_t<decltype(descriptor)>>;
+            static_assert(reflection_supported<member_type>(),
+                          unsupported_field_message<T, member_type>());
             member_type& slot = out.*(descriptor.member);
             if (!read_typed(slot)) {
               broken = true;
@@ -1234,13 +1338,7 @@ class direct_reader {
 
 template <class T>
 bool direct_parse(std::string_view input,
-                  const engine::format::parse_options& options, T& out) {
-  direct_reader reader{input, options};
-  if (!reader.read(out)) {
-    return false;
-  }
-  return reader.finish();
-}
+                  const engine::format::parse_options& options, T& out);
 
 }  // namespace detail
 
@@ -1289,16 +1387,36 @@ class document {
 
   engine::kind type() const noexcept;
   std::string_view raw() const noexcept;
+  std::string_view raw_json() const noexcept { return raw(); }
+  std::string to_debug_string() const;
   std::optional<reflect::json::ondemand::number_type> number_type() const
       noexcept;
+  std::optional<reflect::json::ondemand::number_type> get_number_type() const
+      noexcept {
+    return number_type();
+  }
+  bool is_number_type(reflect::json::ondemand::number_type expected) const
+      noexcept {
+    const std::optional<reflect::json::ondemand::number_type> classification =
+        number_type();
+    return classification.has_value() && *classification == expected;
+  }
+  bool is_scalar() const noexcept;
   bool is_integer() const noexcept;
   bool is_negative() const noexcept;
   std::size_t count_elements() const noexcept;
+  std::size_t current_depth() const noexcept;
   const char* current_location() const noexcept;
 
   engine::result<std::string_view> get_string() const;
   engine::result<std::int64_t> get_int64() const;
+  engine::result<std::int32_t> get_int32() const;
+  engine::result<std::int16_t> get_int16() const;
+  engine::result<std::int8_t> get_int8() const;
   engine::result<std::uint64_t> get_uint64() const;
+  engine::result<std::uint32_t> get_uint32() const;
+  engine::result<std::uint16_t> get_uint16() const;
+  engine::result<std::uint8_t> get_uint8() const;
   engine::result<double> get_double() const;
   engine::result<bool> get_bool() const;
 
@@ -1415,14 +1533,26 @@ class value {
   bool is_string() const noexcept;
   bool is_array() const noexcept;
   bool is_object() const noexcept;
+  // True for null, boolean, number, and string values; false for arrays,
+  // objects, and invalid handles.
+  bool is_scalar() const noexcept;
 
   // Exact numeric range classification. Returns nullopt for non-numbers.
   // See number_type for the contract; legacy is_int64()/is_double() keep
   // their historical behavior where integers above INT64_MAX count as double.
   std::optional<reflect::json::ondemand::number_type> number_type() const
       noexcept;
+  std::optional<reflect::json::ondemand::number_type> get_number_type() const
+      noexcept {
+    return number_type();
+  }
+  bool is_number_type(reflect::json::ondemand::number_type expected) const
+      noexcept;
   bool is_integer() const noexcept;
   bool is_negative() const noexcept;
+  // Nesting depth of this value relative to the document root (root is 0).
+  // Computed from the compact tape; O(tokens before this value).
+  std::size_t current_depth() const noexcept;
 
   bool as_bool() const noexcept;
   std::int64_t as_int64() const noexcept;
@@ -1433,7 +1563,13 @@ class value {
 
   engine::result<std::string_view> get_string() const;
   engine::result<std::int64_t> get_int64() const;
+  engine::result<std::int32_t> get_int32() const;
+  engine::result<std::int16_t> get_int16() const;
+  engine::result<std::int8_t> get_int8() const;
   engine::result<std::uint64_t> get_uint64() const;
+  engine::result<std::uint32_t> get_uint32() const;
+  engine::result<std::uint16_t> get_uint16() const;
+  engine::result<std::uint8_t> get_uint8() const;
   engine::result<double> get_double() const;
   engine::result<bool> get_bool() const;
   engine::result<raw_json_string> get_raw_json_string() const;
@@ -1441,8 +1577,13 @@ class value {
   engine::result<object_view> get_object() const noexcept;
 
   std::string_view raw() const noexcept;
+  std::string_view raw_json() const noexcept { return raw(); }
   std::string_view raw_string() const noexcept;
   std::string_view raw_json_token() const noexcept { return raw(); }
+  // Diagnostic rendering: "<invalid>" for failed handles, JSON literal text
+  // for scalars and strings, and "<array count=N>"/"<object count=N>" for
+  // containers. Stable and allocation-light for logs and test failures.
+  std::string to_debug_string() const;
 
   std::size_t size() const noexcept;
   // Alias of size(): container arity, 0 for scalars.
@@ -1601,6 +1742,34 @@ struct value_access {
   return std::unexpected<engine::error>{std::move(out)};
 }
 
+template <class Int>
+inline engine::result<Int> narrow_signed_integer(
+    const value& input, engine::result<std::int64_t> raw) {
+  if (!raw) {
+    return std::unexpected<engine::error>{std::move(raw.error())};
+  }
+  if (*raw < static_cast<std::int64_t>(std::numeric_limits<Int>::min()) ||
+      *raw > static_cast<std::int64_t>(std::numeric_limits<Int>::max())) {
+    return fail_on(input, engine::error_code::out_of_range,
+                   "integer out of range");
+  }
+  return static_cast<Int>(*raw);
+}
+
+template <class Int>
+inline engine::result<Int> narrow_unsigned_integer(
+    const value& input, engine::result<std::uint64_t> raw) {
+  if (!raw) {
+    return std::unexpected<engine::error>{std::move(raw.error())};
+  }
+  if (*raw >
+      static_cast<std::uint64_t>(std::numeric_limits<Int>::max())) {
+    return fail_on(input, engine::error_code::out_of_range,
+                   "integer out of range");
+  }
+  return static_cast<Int>(*raw);
+}
+
 }  // namespace detail
 
 struct member_view {
@@ -1756,14 +1925,30 @@ class owning_document {
   }
   engine::kind type() const noexcept { return document_.type(); }
   std::string_view raw() const noexcept { return document_.raw(); }
+  std::string_view raw_json() const noexcept { return document_.raw(); }
+  std::string to_debug_string() const {
+    return document_.to_debug_string();
+  }
   std::optional<reflect::json::ondemand::number_type> number_type() const
       noexcept {
     return document_.number_type();
   }
+  std::optional<reflect::json::ondemand::number_type> get_number_type() const
+      noexcept {
+    return document_.number_type();
+  }
+  bool is_number_type(reflect::json::ondemand::number_type expected) const
+      noexcept {
+    return document_.is_number_type(expected);
+  }
+  bool is_scalar() const noexcept { return document_.is_scalar(); }
   bool is_integer() const noexcept { return document_.is_integer(); }
   bool is_negative() const noexcept { return document_.is_negative(); }
   std::size_t count_elements() const noexcept {
     return document_.count_elements();
+  }
+  std::size_t current_depth() const noexcept {
+    return document_.current_depth();
   }
   const char* current_location() const noexcept {
     return document_.current_location();
@@ -1774,8 +1959,26 @@ class owning_document {
   engine::result<std::int64_t> get_int64() const {
     return document_.get_int64();
   }
+  engine::result<std::int32_t> get_int32() const {
+    return document_.get_int32();
+  }
+  engine::result<std::int16_t> get_int16() const {
+    return document_.get_int16();
+  }
+  engine::result<std::int8_t> get_int8() const {
+    return document_.get_int8();
+  }
   engine::result<std::uint64_t> get_uint64() const {
     return document_.get_uint64();
+  }
+  engine::result<std::uint32_t> get_uint32() const {
+    return document_.get_uint32();
+  }
+  engine::result<std::uint16_t> get_uint16() const {
+    return document_.get_uint16();
+  }
+  engine::result<std::uint8_t> get_uint8() const {
+    return document_.get_uint8();
   }
   engine::result<double> get_double() const { return document_.get_double(); }
   engine::result<bool> get_bool() const { return document_.get_bool(); }
@@ -1970,6 +2173,11 @@ inline bool value::is_object() const noexcept {
   return item != nullptr && item->kind == scanner::token_kind::object;
 }
 
+inline bool value::is_scalar() const noexcept {
+  const scanner::token* item = token();
+  return item != nullptr && !item->is_container();
+}
+
 inline std::optional<reflect::json::ondemand::number_type>
 value::number_type() const noexcept {
   const scanner::token* item = token();
@@ -1994,6 +2202,44 @@ inline bool value::is_negative() const noexcept {
     return false;
   }
   return doc_->input_[item->begin] == '-';
+}
+
+inline bool value::is_number_type(
+    reflect::json::ondemand::number_type expected) const noexcept {
+  const std::optional<reflect::json::ondemand::number_type> classification =
+      number_type();
+  return classification.has_value() && *classification == expected;
+}
+
+inline std::size_t value::current_depth() const noexcept {
+  const scanner::token* item = token();
+  if (item == nullptr || doc_ == nullptr) {
+    return 0;
+  }
+  const auto& tokens = doc_->index_.tokens();
+  if (index_ >= tokens.size()) {
+    return 0;
+  }
+  std::size_t depth = 0;
+  std::uint32_t position = 0;
+  while (position < index_) {
+    const scanner::token& current = tokens[position];
+    if (current.is_container()) {
+      const std::uint32_t subtree_end = current.subtree_end;
+      if (subtree_end > position + 1 &&
+          subtree_end <= static_cast<std::uint32_t>(tokens.size())) {
+        if (index_ < subtree_end) {
+          ++depth;
+          ++position;
+          continue;
+        }
+        position = subtree_end;
+        continue;
+      }
+    }
+    ++position;
+  }
+  return depth;
 }
 
 inline bool value::as_bool() const noexcept {
@@ -2094,6 +2340,30 @@ inline engine::result<std::uint64_t> value::get_uint64() const {
   return parsed;
 }
 
+inline engine::result<std::int32_t> value::get_int32() const {
+  return detail::narrow_signed_integer<std::int32_t>(*this, get_int64());
+}
+
+inline engine::result<std::int16_t> value::get_int16() const {
+  return detail::narrow_signed_integer<std::int16_t>(*this, get_int64());
+}
+
+inline engine::result<std::int8_t> value::get_int8() const {
+  return detail::narrow_signed_integer<std::int8_t>(*this, get_int64());
+}
+
+inline engine::result<std::uint32_t> value::get_uint32() const {
+  return detail::narrow_unsigned_integer<std::uint32_t>(*this, get_uint64());
+}
+
+inline engine::result<std::uint16_t> value::get_uint16() const {
+  return detail::narrow_unsigned_integer<std::uint16_t>(*this, get_uint64());
+}
+
+inline engine::result<std::uint8_t> value::get_uint8() const {
+  return detail::narrow_unsigned_integer<std::uint8_t>(*this, get_uint64());
+}
+
 inline engine::result<bool> value::get_bool() const {
   const scanner::token* item = token();
   if (item == nullptr ||
@@ -2147,6 +2417,30 @@ inline std::string_view value::raw_string() const noexcept {
   }
   return doc_->input_.substr(
       item->begin + 1, static_cast<std::size_t>(item->end - item->begin - 2));
+}
+
+inline std::string value::to_debug_string() const {
+  const scanner::token* item = token();
+  if (item == nullptr) {
+    return "<invalid>";
+  }
+  switch (item->kind) {
+    case scanner::token_kind::null_value:
+      return "null";
+    case scanner::token_kind::false_value:
+      return "false";
+    case scanner::token_kind::true_value:
+      return "true";
+    case scanner::token_kind::number:
+    case scanner::token_kind::string:
+    case scanner::token_kind::string_escaped:
+      return std::string{raw()};
+    case scanner::token_kind::array:
+      return "<array count=" + std::to_string(item->count) + ">";
+    case scanner::token_kind::object:
+      return "<object count=" + std::to_string(item->count) + ">";
+  }
+  return "<invalid>";
 }
 
 inline std::size_t value::size() const noexcept {
@@ -2568,6 +2862,10 @@ document::number_type() const noexcept {
   return root().number_type();
 }
 
+inline bool document::is_scalar() const noexcept {
+  return root().is_scalar();
+}
+
 inline bool document::is_integer() const noexcept {
   return root().is_integer();
 }
@@ -2578,6 +2876,14 @@ inline bool document::is_negative() const noexcept {
 
 inline std::size_t document::count_elements() const noexcept {
   return root().size();
+}
+
+inline std::size_t document::current_depth() const noexcept {
+  return root().current_depth();
+}
+
+inline std::string document::to_debug_string() const {
+  return root().to_debug_string();
 }
 
 inline const char* document::current_location() const noexcept {
@@ -2592,8 +2898,32 @@ inline engine::result<std::int64_t> document::get_int64() const {
   return root().get_int64();
 }
 
+inline engine::result<std::int32_t> document::get_int32() const {
+  return root().get_int32();
+}
+
+inline engine::result<std::int16_t> document::get_int16() const {
+  return root().get_int16();
+}
+
+inline engine::result<std::int8_t> document::get_int8() const {
+  return root().get_int8();
+}
+
 inline engine::result<std::uint64_t> document::get_uint64() const {
   return root().get_uint64();
+}
+
+inline engine::result<std::uint32_t> document::get_uint32() const {
+  return root().get_uint32();
+}
+
+inline engine::result<std::uint16_t> document::get_uint16() const {
+  return root().get_uint16();
+}
+
+inline engine::result<std::uint8_t> document::get_uint8() const {
+  return root().get_uint8();
 }
 
 inline engine::result<double> document::get_double() const {
@@ -2676,7 +3006,20 @@ struct read_context {
   std::uint32_t token_count = 0;
   const char* data = nullptr;
   bool first_wins = false;
+  // Set only by the success-only direct_parse path: floating tokens whose
+  // nonzero lexeme underflows to zero are rejected so DOM callers fall back
+  // to their canonical parser instead of silently changing underflow policy.
+  bool strict_underflow = false;
 };
+
+inline bool lexeme_has_nonzero_digit(std::string_view text) noexcept {
+  for (const char c : text) {
+    if (c >= '1' && c <= '9') {
+      return true;
+    }
+  }
+  return false;
+}
 
 template <class T>
 engine::result<T> read_token_ctx(const read_context& ctx,
@@ -2700,6 +3043,97 @@ inline std::string_view token_content(const read_context& ctx,
   return std::string_view{
       ctx.data + item.begin + 1,
       static_cast<std::size_t>(item.end - item.begin - 2)};
+}
+
+// Success-only scalar decode used on the typed hot path. Any failure or edge
+// case falls back to read_token_ctx so diagnostics and policies stay exact.
+template <class T>
+inline bool read_scalar_token_fast(const read_context& ctx,
+                                   const scanner::token& token, T& out) {
+  using bare = bare_t<T>;
+  if constexpr (std::is_same_v<bare, bool>) {
+    if (token.kind == scanner::token_kind::true_value) {
+      out = true;
+      return true;
+    }
+    if (token.kind == scanner::token_kind::false_value) {
+      out = false;
+      return true;
+    }
+    return false;
+  } else if constexpr (std::is_integral_v<bare>) {
+    if (token.kind != scanner::token_kind::number) {
+      return false;
+    }
+    const std::string_view text = token_slice(ctx, token);
+    if constexpr (std::is_unsigned_v<bare>) {
+      if (!text.empty() && text.front() == '-') {
+        if (text.size() == 2 && text[1] == '0') {
+          out = static_cast<T>(0);
+          return true;
+        }
+        return false;
+      }
+      std::uint64_t raw = 0;
+      if (!parse_u64_lexeme(text, raw)) {
+        return false;
+      }
+      if (raw >
+          static_cast<std::uint64_t>(std::numeric_limits<bare>::max())) {
+        return false;
+      }
+      out = static_cast<T>(raw);
+      return true;
+    } else {
+      std::int64_t raw = 0;
+      if (!reflect::simd::parse_i64_fast(text.data(), text.size(), raw)) {
+        return false;
+      }
+      if (raw < static_cast<std::int64_t>(std::numeric_limits<bare>::min()) ||
+          raw > static_cast<std::int64_t>(std::numeric_limits<bare>::max())) {
+        return false;
+      }
+      out = static_cast<T>(raw);
+      return true;
+    }
+  } else if constexpr (std::is_floating_point_v<bare>) {
+    if (token.kind != scanner::token_kind::number) {
+      return false;
+    }
+    const std::string_view text = token_slice(ctx, token);
+    const double raw = parse_double_lexeme(text);
+    if (!std::isfinite(raw)) {
+      return false;
+    }
+    if (raw == 0.0 && lexeme_has_nonzero_digit(text)) {
+      // A nonzero token that underflowed to zero must fall back so the
+      // caller's canonical path can report or document the underflow policy
+      // exactly as before.
+      return false;
+    }
+    const bare narrowed = static_cast<bare>(raw);
+    if (!std::isfinite(static_cast<double>(narrowed))) {
+      return false;
+    }
+    out = narrowed;
+    return true;
+  } else if constexpr (std::is_same_v<bare, std::string>) {
+    if (!token.is_string()) {
+      return false;
+    }
+    const std::string_view content = token_content(ctx, token);
+    out.assign(content.data(), content.size());
+    return true;
+  } else if constexpr (std::is_same_v<bare, std::string_view>) {
+    if (!token.is_string()) {
+      return false;
+    }
+    out = token_content(ctx, token);
+    return true;
+  } else {
+    static_assert(unsupported<bare>, "not a scalar token type");
+    return false;
+  }
 }
 
 template <class T, std::size_t I>
@@ -2788,6 +3222,69 @@ bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
   const scanner::token* const tokens = ctx.tokens;
   const bool first_wins = ctx.first_wins;
   const auto names = collect_field_names(descriptors);
+  const bool names_match = field_names_match_metadata(meta, names);
+  constexpr std::size_t field_count = sizeof...(Index);
+  if (object_token.count == field_count) {
+    // Fast path: members appear exactly once in descriptor order. This is the
+    // common case for generated and hand-written JSON records and compiles to
+    // straight-line per-field code. Any mismatch falls through to the general
+    // lookup path below, and ultimately to the legacy diagnostic path.
+    std::uint32_t current = token_index + 1;
+    bool in_order = true;
+    for_each_index<field_count>([&](auto constant) {
+      constexpr std::size_t FieldIndex = decltype(constant)::value;
+      if (!in_order) {
+        return;
+      }
+      if (current + 1 >= end) {
+        in_order = false;
+        return;
+      }
+      const scanner::token* key_token = tokens + current;
+      const scanner::token* value_token = tokens + current + 1;
+      if (!key_token->is_string()) {
+        in_order = false;
+        return;
+      }
+      const std::string_view key = token_content(ctx, *key_token);
+      const std::string_view expected_name = names[FieldIndex];
+      if (key.size() != expected_name.size() ||
+          (key.size() != 0 &&
+           !bytes_equal(key.data(), expected_name.data(), key.size()))) {
+        in_order = false;
+        return;
+      }
+      const auto& descriptor = std::get<FieldIndex>(descriptors);
+      using member_type =
+          field_member_t<T, std::remove_cvref_t<decltype(descriptor)>>;
+      member_type& slot = out.*(descriptor.member);
+      if constexpr (is_fast_scalar_v<member_type>) {
+        if (!read_scalar_token_fast(ctx, *value_token, slot)) {
+          in_order = false;
+          return;
+        }
+      } else {
+        engine::result<member_type> parsed =
+            read_token_ctx<member_type>(ctx, current + 1);
+        if (!parsed) {
+          in_order = false;
+          return;
+        }
+        slot = std::move(*parsed);
+      }
+      const std::uint32_t next =
+          value_token->is_container() ? value_token->subtree_end
+                                      : current + 2;
+      if (next > end) {
+        in_order = false;
+        return;
+      }
+      current = next;
+    });
+    if (in_order && current == end) {
+      return true;
+    }
+  }
   std::uint64_t seen = 0;
   std::uint32_t current = token_index + 1;
   while (current < end) {
@@ -2801,7 +3298,8 @@ bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
       return false;
     }
     const std::string_view key = token_content(ctx, *key_token);
-    const std::uint8_t field_index = lookup_field(meta, names, key);
+    const std::uint8_t field_index =
+        lookup_field(meta, names, names_match, key);
     if (field_index != field_metadata::no_field) {
       bool broken = false;
       const bool handled = dispatch_field_index(
@@ -2815,14 +3313,22 @@ bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
             }
             using member_type =
                 field_member_t<T, std::remove_cvref_t<decltype(descriptor)>>;
-            engine::result<member_type> parsed =
-                read_token_ctx<member_type>(ctx, current + 1);
-            if (!parsed) {
-              broken = true;
-              return;
+            member_type& slot = out.*(descriptor.member);
+            if constexpr (is_fast_scalar_v<member_type>) {
+              if (!read_scalar_token_fast(ctx, *value_token, slot)) {
+                broken = true;
+                return;
+              }
+            } else {
+              engine::result<member_type> parsed =
+                  read_token_ctx<member_type>(ctx, current + 1);
+              if (!parsed) {
+                broken = true;
+                return;
+              }
+              slot = std::move(*parsed);
             }
             seen |= bit;
-            out.*(descriptor.member) = std::move(*parsed);
           },
           std::index_sequence<Index...>{});
       if (!handled || broken) {
@@ -2863,6 +3369,9 @@ engine::result<T> read_token_ctx(const read_context& ctx,
     const std::string_view text = token_slice(ctx, *token);
     if constexpr (std::is_unsigned_v<bare>) {
       if (!text.empty() && text.front() == '-') {
+        if (text.size() == 2 && text[1] == '0') {
+          return static_cast<T>(0);
+        }
         return fail_token<T>(ctx.doc, token, engine::error_code::out_of_range,
                              "integer out of range");
       }
@@ -2906,7 +3415,14 @@ engine::result<T> read_token_ctx(const read_context& ctx,
       return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
                            "expected number");
     }
-    const double raw = parse_double_lexeme(token_slice(ctx, *token));
+    const std::string_view text = token_slice(ctx, *token);
+    const double raw = parse_double_lexeme(text);
+    if (ctx.strict_underflow && raw == 0.0 &&
+        lexeme_has_nonzero_digit(text)) {
+      return fail_token<T>(ctx.doc, token,
+                           engine::error_code::number_out_of_range,
+                           "number out of range");
+    }
     if (!std::isfinite(raw)) {
       return fail_token<T>(ctx.doc, token,
                            engine::error_code::number_out_of_range,
@@ -2962,7 +3478,41 @@ engine::result<T> read_token_ctx(const read_context& ctx,
     const scanner::token* const tokens = ctx.tokens;
     std::uint32_t current = token_index + 1;
     std::size_t element_index = 0;
+    const field_metadata* element_meta = nullptr;
     while (current < end) {
+      const scanner::token* child = tokens + current;
+      if constexpr (is_fast_scalar_v<element_type>) {
+        element_type slot{};
+        if (read_scalar_token_fast(ctx, *child, slot)) {
+          out.push_back(std::move(slot));
+          ++element_index;
+          current = child->is_container() ? child->subtree_end : current + 1;
+          continue;
+        }
+      }
+      if constexpr (reflectable<element_type>) {
+        using descriptors_type = std::remove_cvref_t<decltype(
+            reflect_fields(std::declval<const element_type&>()))>;
+        constexpr std::size_t element_fields =
+            std::tuple_size_v<descriptors_type>;
+        if (child->kind == scanner::token_kind::object &&
+            element_fields <= 64) {
+          out.emplace_back();
+          element_type& slot = out.back();
+          const auto& descriptors = reflect_fields(slot);
+          if (element_meta == nullptr) {
+            element_meta = &metadata_for(descriptors);
+          }
+          if (read_object_tokens(ctx, current, *child, slot, descriptors,
+                                 *element_meta,
+                                 std::make_index_sequence<element_fields>{})) {
+            ++element_index;
+            current = child->subtree_end;
+            continue;
+          }
+          out.pop_back();
+        }
+      }
       engine::result<element_type> parsed =
           read_token_ctx<element_type>(ctx, current);
       if (!parsed) {
@@ -2972,7 +3522,6 @@ engine::result<T> read_token_ctx(const read_context& ctx,
       }
       out.push_back(std::move(*parsed));
       ++element_index;
-      const scanner::token* child = tokens + current;
       current = child->is_container() ? child->subtree_end : current + 1;
     }
     return out;
@@ -3081,8 +3630,7 @@ engine::result<T> read_token_ctx(const read_context& ctx,
     }
     return read_object_legacy<bare>(ctx.doc, token_index);
   } else {
-    static_assert(unsupported<bare>,
-                  "type is not supported by on-demand reflection");
+    static_assert(unsupported<bare>, unsupported_type_message<bare>());
     return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
                          "type is not supported by reflection");
   }
@@ -3109,6 +3657,34 @@ engine::result<T> read_ondemand(const value& input) {
                        value_access::index_of(input));
 }
 
+// Success-only direct typed parse. The structural scanner validates syntax,
+// options, and duplicate policies once, then the typed extractor runs over
+// the compact tape. Any failure returns false so callers can run their full
+// parser/DOM path and reproduce canonical diagnostics and offsets.
+template <class T>
+bool direct_parse(std::string_view input,
+                  const engine::format::parse_options& options, T& out) {
+  engine::result<document> doc = document::parse(input, options);
+  if (!doc) {
+    return false;
+  }
+  read_context ctx;
+  ctx.doc = &*doc;
+  ctx.tokens = value_access::token_data_of(*doc);
+  ctx.token_count = value_access::token_size_of(*doc);
+  ctx.data = value_access::input_data(*doc);
+  ctx.first_wins =
+      value_access::policy_of(*doc) ==
+      engine::format::duplicate_keys::first_wins;
+  ctx.strict_underflow = true;
+  engine::result<T> parsed = read_token_ctx<T>(ctx, 0);
+  if (!parsed) {
+    return false;
+  }
+  out = std::move(*parsed);
+  return true;
+}
+
 template <class T>
 engine::result<T> read_object_legacy(const document* doc,
                                      std::uint32_t token_index) {
@@ -3126,6 +3702,8 @@ engine::result<T> read_object_legacy(const document* doc,
           }
           using member_type =
               std::remove_cvref_t<decltype(out.*(item.member))>;
+          static_assert(reflection_supported<member_type>(),
+                        unsupported_field_message<T, member_type>());
           std::optional<value> found = input.find(item.name);
           if (!found.has_value()) {
             if constexpr (!is_optional_v<member_type>) {

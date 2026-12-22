@@ -51,8 +51,10 @@ inline bool is_valid(std::string_view input,
 }
 
 // Validate every document in a stream under `options` and return the number
-// of documents. On the first malformed document the error is absolute in the
-// stream input with path "/<document-index>...".
+// of documents. On the first error the diagnostic is absolute in the stream
+// input and its path starts with the document index: "/<document-index>..."
+// for a malformed document or "/<next-document-index>" for a framing error
+// before the next value, followed by any nested pointer segments.
 inline engine::result<std::size_t> validate_many(
     std::string_view input, const stream::stream_options& options = {}) {
   stream::document_stream documents = stream::parse_many(input, options);

@@ -2223,4 +2223,41 @@ void expect_error_depth_parity(
             "repeated cached negative zero preserved");
     }};
 
+
+// @test parser.c3.deep_nesting_stack_safety
+[[maybe_unused]] static const registrar test_parser_c3_deep_nesting_stack_safety{
+    "parser.c3.deep_nesting_stack_safety", [] {
+      reflect::engine::format::parse_options huge;
+      huge.max_depth = 100000;
+      std::string deep(10000, '[');
+      auto rejected = reflect::json::parse(deep, huge);
+      check(!rejected.has_value(), "clamped depth rejected");
+      if (!rejected) {
+        check_eq(rejected.error().code, reflect::engine::error_code::max_depth);
+        check_eq(rejected.error().offset,
+                 reflect::engine::format::hard_max_depth);
+      }
+      std::string valid_depth;
+      valid_depth.reserve(1026);
+      valid_depth.append(512, '[');
+      valid_depth.push_back('1');
+      valid_depth.append(512, ']');
+      const document parsed = parse_ok(valid_depth);
+      value nested = parsed.root();
+      for (int level = 0; level < 512; ++level) {
+        check(nested.is_array(), "nested level is array");
+        nested = nested[std::size_t{0}];
+      }
+      check_eq(nested.as_int64(), std::int64_t{1});
+      std::string edges(129, '[');
+      edges.push_back('1');
+      edges.append(129, ']');
+      const document edge = parse_ok(edges);
+      value edge_value = edge.root();
+      for (int level = 0; level < 129; ++level) {
+        edge_value = edge_value[std::size_t{0}];
+      }
+      check_eq(edge_value.as_int64(), std::int64_t{1});
+    }};
+
 }  // namespace

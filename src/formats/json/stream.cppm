@@ -4,6 +4,7 @@ module;
 #include <cstdint>
 #include <expected>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -161,12 +162,29 @@ inline engine::error located_error(std::string_view source, std::size_t offset,
   return out;
 }
 
+// Prefix a document-relative error path with its stream document index.
+// A nested path already starts with '/', while pointer diagnostics may carry
+// a bare pointer such as "foo"; both must stay separate path segments.
+inline std::string path_with_index(std::size_t index,
+                                   std::string_view suffix) {
+  std::string out = "/";
+  out += std::to_string(index);
+  if (suffix.empty()) {
+    return out;
+  }
+  if (suffix.front() != '/') {
+    out += '/';
+  }
+  out += suffix;
+  return out;
+}
+
 inline void rebase_error(engine::error& problem, std::size_t base,
                          std::size_t index, std::string_view full_source) {
   problem.offset += base;
   problem.line = 0;
   problem.column = 0;
-  problem.path = "/" + std::to_string(index) + problem.path;
+  problem.path = path_with_index(index, problem.path);
   engine::locate_error(full_source, problem);
 }
 
@@ -240,7 +258,7 @@ class stream_document {
     problem.offset += offset_;
     problem.line = 0;
     problem.column = 0;
-    problem.path = "/" + std::to_string(index_) + problem.path;
+    problem.path = detail::path_with_index(index_, problem.path);
     engine::locate_error(full_source_, problem);
     return std::unexpected<engine::error>{std::move(problem)};
   }
@@ -269,6 +287,8 @@ class stream_document {
 // stream borrows its input; keep the input alive and unmoved for the lifetime
 // of the stream and of every stream_document produced from it. Range-for
 // iteration stops at the first error and exposes it through error()/failed().
+// Document parse errors use path "/<document-index>..." and framing errors
+// use path "/<next-document-index>".
 class document_stream {
  public:
   using next_type = engine::result<std::optional<stream_document>>;
@@ -296,7 +316,28 @@ class document_stream {
       }
       return *this;
     }
-    void operator++(int) { advance(); }
+    class postfix_proxy {
+     public:
+      const stream_document& operator*() const noexcept { return value_; }
+      const stream_document* operator->() const noexcept { return &value_; }
+
+     private:
+      friend class iterator;
+      explicit postfix_proxy(stream_document value)
+          : value_(std::move(value)) {}
+
+      stream_document value_;
+    };
+
+    postfix_proxy operator++(int) {
+      if (at_end_ || stream_ == nullptr || !stream_->current_) {
+        return postfix_proxy{stream_document{}};
+      }
+      postfix_proxy previous{std::move(*stream_->current_)};
+      stream_->current_.reset();
+      advance();
+      return previous;
+    }
     bool operator==(const iterator& other) const noexcept {
       if (at_end_ != other.at_end_) {
         return false;
@@ -340,7 +381,20 @@ class document_stream {
   document_stream(std::string_view input, const stream_options& options = {})
       : input_(input), options_(options) {}
   document_stream(document_stream&&) noexcept = default;
-  document_stream& operator=(document_stream&&) noexcept = default;
+  document_stream& operator=(document_stream&& other) noexcept {
+    if (this != &other) {
+      input_ = other.input_;
+      options_ = other.options_;
+      position_ = other.position_;
+      next_index_ = other.next_index_;
+      started_ = other.started_;
+      array_need_comma_ = other.array_need_comma_;
+      done_ = other.done_;
+      error_ = std::move(other.error_);
+      current_ = std::move(other.current_);
+    }
+    return *this;
+  }
   document_stream(const document_stream&) = delete;
   document_stream& operator=(const document_stream&) = delete;
 
@@ -382,8 +436,9 @@ class document_stream {
   std::string_view input() const noexcept { return input_; }
   std::size_t position() const noexcept { return position_; }
 
-  // Update the borrowed view after moving backing storage, as owning_document
-  // does for on-demand documents.
+  // Update the borrowed view after migrating backing storage. The owning
+  // stream stores its input in move-stable heap storage and never needs this
+  // for ordinary moves.
   void rebind_input(std::string_view input) noexcept {
     input_ = input;
     if (current_) {
@@ -396,8 +451,10 @@ class document_stream {
 
   next_type fail(std::size_t offset, engine::error_code code,
                  std::string message) {
-    error_.emplace(detail::located_error(input_, offset, code,
-                                         std::move(message)));
+    engine::error problem =
+        detail::located_error(input_, offset, code, std::move(message));
+    problem.path = detail::path_with_index(next_index_, {});
+    error_.emplace(std::move(problem));
     done_ = true;
     return std::unexpected<engine::error>{*error_};
   }
@@ -636,34 +693,37 @@ class document_stream {
   std::optional<stream_document> current_;
 };
 
-// Owning counterpart of document_stream. It moves the input into itself and
-// rebinds the borrowed stream view on moves, so parsed documents never point
-// into a moved-from buffer.
+// Owning counterpart of document_stream. The input lives in move-stable heap
+// storage, so pointers and views into it (including views held by outstanding
+// stream_document objects) survive moves and move assignment of the owning
+// stream.
 class owning_document_stream {
  public:
   owning_document_stream() = default;
   explicit owning_document_stream(std::string input,
                                   const stream_options& options = {})
-      : storage_(std::move(input)), stream_(storage_, options) {}
-  owning_document_stream(owning_document_stream&& other) noexcept
-      : storage_(std::move(other.storage_)),
-        stream_(std::move(other.stream_)) {
-    stream_.rebind_input(storage_);
-  }
+      : storage_(std::make_unique<std::string>(std::move(input))),
+        stream_(*storage_, options) {}
+  owning_document_stream(owning_document_stream&&) noexcept = default;
   owning_document_stream& operator=(owning_document_stream&& other) noexcept {
     if (this != &other) {
       storage_ = std::move(other.storage_);
       stream_ = std::move(other.stream_);
-      stream_.rebind_input(storage_);
     }
     return *this;
   }
   owning_document_stream(const owning_document_stream&) = delete;
   owning_document_stream& operator=(const owning_document_stream&) = delete;
 
-  std::string_view input() const noexcept { return storage_; }
-  std::size_t size() const noexcept { return storage_.size(); }
-  bool empty() const noexcept { return storage_.empty(); }
+  std::string_view input() const noexcept {
+    return storage_ ? std::string_view{*storage_} : std::string_view{};
+  }
+  std::size_t size() const noexcept {
+    return storage_ ? storage_->size() : std::size_t{0};
+  }
+  bool empty() const noexcept {
+    return !storage_ || storage_->empty();
+  }
   document_stream& stream() noexcept { return stream_; }
   const document_stream& stream() const noexcept { return stream_; }
   document_stream::iterator begin() { return stream_.begin(); }
@@ -675,7 +735,7 @@ class owning_document_stream {
   const stream_options& options() const noexcept { return stream_.options(); }
 
  private:
-  std::string storage_;
+  std::unique_ptr<std::string> storage_;
   document_stream stream_;
 };
 

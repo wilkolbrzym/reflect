@@ -503,11 +503,11 @@ void expect_validate_many_error(
                                  error_code::invalid_number, 3, 2, "/2",
                                  "invalid number", "many third malformed");
       expect_validate_many_error(validate_many("{}x"), 2, error_code::syntax,
-                                 1, 3, "",
+                                 1, 3, "/1",
                                  "expected whitespace between JSON values",
                                  "many adjacent values");
       expect_validate_many_error(validate_many("1 , 2"), 2,
-                                 error_code::syntax, 1, 3, "",
+                                 error_code::syntax, 1, 3, "/1",
                                  "expected JSON value",
                                  "many comma not separator");
       check(!is_valid_many("1 2 x"), "is_valid_many malformed");
@@ -523,14 +523,14 @@ void expect_validate_many_error(
                3U);
       expect_validate_many_error(
           validate_many("1,2,", stream_format::comma_delimited), 4,
-          error_code::unexpected_eof, 1, 5, "",
+          error_code::unexpected_eof, 1, 5, "/2",
           "unexpected end of input after ','", "comma trailing");
       check_eq(count_ok(validate_many("1\n2\n3", stream_format::newline_delimited),
                         "newline many"),
                3U);
       expect_validate_many_error(
           validate_many("1 2\n", stream_format::newline_delimited), 2,
-          error_code::syntax, 1, 3, "",
+          error_code::syntax, 1, 3, "/1",
           "expected newline after JSON value", "newline same line");
       check_eq(
           count_ok(validate_many("[1,{\"a\":2},\"x\"]",
@@ -543,7 +543,7 @@ void expect_validate_many_error(
           0U);
       expect_validate_many_error(
           validate_many("[1,]", stream_format::comma_delimited_array), 3,
-          error_code::syntax, 1, 4, "",
+          error_code::syntax, 1, 4, "/1",
           "trailing comma in comma_delimited_array stream", "array trailing");
       check_eq(
           count_ok(validate_many("\x1e" "1\n\x1e" "{\"a\":2}\n",
@@ -552,7 +552,7 @@ void expect_validate_many_error(
           2U);
       expect_validate_many_error(
           validate_many("1", stream_format::json_sequence), 0,
-          error_code::syntax, 1, 1, "",
+          error_code::syntax, 1, 1, "/0",
           "expected record separator (0x1E) before JSON text",
           "sequence missing prefix");
 
@@ -846,9 +846,9 @@ void expect_validate_many_error(
       merge_opts.policy = conflict_policy::prefer_left;
       check_eq(string_ok(merge("1", "2", merge_opts), "merge alias options"),
                std::string{"1"});
-      check(conflict_policy::reject ==
-                reflect::json::clean::conflict_policy::reject,
-            "conflict alias enum");
+      static_assert(std::is_same_v<conflict_policy,
+                                   reflect::json::clean::conflict_policy>,
+                    "conflict alias enum");
     }};
 
 // @test validate.consistency

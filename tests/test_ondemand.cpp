@@ -1874,4 +1874,329 @@ auto reflect_fields(const od_text_record_t&) {
       }
     }};
 
+
+struct od_order_record_t {
+  int first = 0;
+  std::string second;
+  bool third = false;
+  double fourth = 0.0;
+};
+
+auto reflect_fields(const od_order_record_t&) {
+  return std::tuple{
+      field{"first", &od_order_record_t::first},
+      field{"second", &od_order_record_t::second},
+      field{"third", &od_order_record_t::third},
+      field{"fourth", &od_order_record_t::fourth},
+  };
+}
+
+// @test ondemand.api.parity_helpers
+[[maybe_unused]] static const registrar test_ondemand_api_parity_helpers{
+    "ondemand.api.parity_helpers", [] {
+      const std::string input =
+          R"({"null":null,"bool":true,"neg":-7,"u8":255,"i8":127,)"
+          R"("i16":-32768,"u16":65535,"i32":-2147483648,)"
+          R"("u32":4294967295,"u64":18446744073709551615,)"
+          R"("big":9007199254740993,"float":3.5,"str":"hi",)"
+          R"("arr":[1,{"x":2}],"obj":{"x":2}})";
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+      check(!root.is_scalar(), "object is not scalar");
+      check(root["null"].is_scalar(), "null is scalar");
+      check(root["bool"].is_scalar(), "bool is scalar");
+      check(root["neg"].is_scalar(), "number is scalar");
+      check(root["str"].is_scalar(), "string is scalar");
+      check(!root["arr"].is_scalar(), "array is not scalar");
+      check(!root["obj"].is_scalar(), "object is not scalar");
+      check(!value{}.is_scalar(), "invalid is not scalar");
+      check(doc.is_scalar() == false, "document is_scalar mirrors root");
+      check(doc.current_depth() == 0, "document depth zero");
+      check_eq(root.current_depth(), std::size_t{0});
+      check_eq(root["obj"].current_depth(), std::size_t{1});
+      check_eq(root["obj"]["x"].current_depth(), std::size_t{2});
+      check_eq(root["arr"].current_depth(), std::size_t{1});
+      check_eq(root["arr"][1].current_depth(), std::size_t{2});
+      check_eq(root["arr"][1]["x"].current_depth(), std::size_t{3});
+
+      check(root.is_number_type(number_type::signed_integer) == false,
+            "object is not a number type");
+      check(root["neg"].is_number_type(number_type::signed_integer),
+            "negative is signed integer");
+      check(root["big"].is_number_type(number_type::signed_integer),
+            "big signed integer");
+      check(root["u64"].is_number_type(number_type::unsigned_integer),
+            "u64 is unsigned integer");
+      check(root["float"].is_number_type(number_type::floating_point),
+            "fraction is floating point");
+      check(root["neg"].get_number_type().has_value(), "get_number_type alias");
+      check(*root["neg"].get_number_type() ==
+                number_type::signed_integer,
+            "get_number_type classification");
+      check(!root["str"].get_number_type().has_value(),
+            "string has no number type");
+
+      check_eq(*root["i8"].get_int8(), std::int8_t{127});
+      check_eq(*root["i16"].get_int16(), std::int16_t{-32768});
+      check_eq(*root["i32"].get_int32(), std::int32_t{-2147483648});
+      check_eq(*root["neg"].get_int64(), std::int64_t{-7});
+      check_eq(*root["u8"].get_uint8(), std::uint8_t{255});
+      check_eq(*root["u16"].get_uint16(), std::uint16_t{65535});
+      check_eq(*root["u32"].get_uint32(), std::uint32_t{4294967295U});
+      check_eq(*root["u64"].get_uint64(),
+               std::uint64_t{18446744073709551615ULL});
+      auto i8_over = root["u8"].get_int8();
+      check(!i8_over.has_value(), "int8 overflow rejected");
+      if (!i8_over) {
+        check_eq(i8_over.error().code, error_code::out_of_range);
+        check_eq(i8_over.error().message,
+                 std::string{"integer out of range"});
+      }
+      auto u8_under = root["neg"].get_uint8();
+      check(!u8_under.has_value(), "uint8 negative rejected");
+      if (!u8_under) {
+        check_eq(u8_under.error().code, error_code::type_mismatch);
+        check_eq(u8_under.error().message,
+                 std::string{"expected unsigned integer"});
+      }
+      auto i32_under = root["i16"].get_uint32();
+      check(!i32_under.has_value(), "uint32 negative rejected");
+      const auto root_i8 = doc.get_int8();
+      check(!root_i8.has_value(), "document narrow getter rejects object");
+
+      check_eq(root["arr"].raw_json(), std::string{"[1,{\"x\":2}]"});
+      check_eq(root["obj"].raw_json(), std::string{"{\"x\":2}"});
+      check_eq(root["str"].raw_json(), std::string{"\"hi\""});
+      check_eq(root["obj"].to_debug_string(),
+               std::string{"<object count=1>"});
+      check_eq(root["arr"].to_debug_string(),
+               std::string{"<array count=2>"});
+      check_eq(root["str"].to_debug_string(), std::string{"\"hi\""});
+      check_eq(root["neg"].to_debug_string(), std::string{"-7"});
+      check_eq(root["bool"].to_debug_string(), std::string{"true"});
+      check_eq(root["null"].to_debug_string(), std::string{"null"});
+      check_eq(value{}.to_debug_string(), std::string{"<invalid>"});
+      check_eq(doc.to_debug_string(), std::string{"<object count=15>"});
+
+      auto owning = reflect::json::ondemand::parse_owning(input);
+      check(owning.has_value(), "owning parse for helpers");
+      if (owning) {
+        check(!owning->is_scalar(), "owning is_scalar");
+        check_eq(owning->current_depth(), std::size_t{0});
+        check_eq(owning->raw_json(), std::string{input});
+        check(owning->is_number_type(number_type::floating_point) == false,
+              "owning is_number_type on object");
+        check_eq(owning->to_debug_string(),
+                 std::string{"<object count=15>"});
+        const auto root_object = owning->root()["u32"];
+        check_eq(*root_object.get_uint32(), std::uint32_t{4294967295U});
+      }
+    }};
+
+// @test ondemand.typed.order_and_fallback_parity
+[[maybe_unused]] static const registrar test_ondemand_typed_order_parity{
+    "ondemand.typed.order_and_fallback_parity", [] {
+      const std::string ordered =
+          R"({"first":1,"second":"a","third":true,"fourth":1.5})";
+      const od_order_record_t in_order =
+          parse_typed<od_order_record_t>(ordered);
+      check_eq(in_order.first, 1);
+      check_eq(in_order.second, std::string{"a"});
+      check_eq(in_order.third, true);
+      check(in_order.fourth == 1.5, "ordered double");
+      const document ordered_doc = parse_doc(ordered);
+      const auto from_tape = ordered_doc.root().get<od_order_record_t>();
+      check(from_tape.has_value(), "ordered tape parse");
+      if (from_tape) {
+        check_eq(from_tape->first, in_order.first);
+        check_eq(from_tape->second, in_order.second);
+      }
+
+      const std::string reordered =
+          R"({"fourth":2.5,"second":"b","first":7,"third":false})";
+      const od_order_record_t reordered_value =
+          parse_typed<od_order_record_t>(reordered);
+      check_eq(reordered_value.first, 7);
+      check_eq(reordered_value.second, std::string{"b"});
+      check_eq(reordered_value.third, false);
+      check(reordered_value.fourth == 2.5, "reordered double");
+
+      const std::string escaped =
+          R"({"f\u0069rst":4,"second":"c","third":true,"fourth":0.5})";
+      const od_order_record_t escaped_value =
+          parse_typed<od_order_record_t>(escaped);
+      check_eq(escaped_value.first, 4);
+      check_eq(escaped_value.second, std::string{"c"});
+
+      const std::string extra =
+          R"({"first":5,"extra":[1,2],"second":"d","third":true,)"
+          R"("fourth":3.5})";
+      const od_order_record_t extra_value =
+          parse_typed<od_order_record_t>(extra);
+      check_eq(extra_value.first, 5);
+      check_eq(extra_value.second, std::string{"d"});
+      check_eq(extra_value.third, true);
+      check(extra_value.fourth == 3.5, "extra field double");
+
+      const std::string duplicate =
+          R"({"first":1,"second":"e","third":true,"fourth":1.0,)"
+          R"("first":9})";
+      const od_order_record_t last =
+          parse_typed<od_order_record_t>(duplicate);
+      check_eq(last.first, 9);
+      reflect::engine::format::parse_options first;
+      first.duplicates = reflect::engine::format::duplicate_keys::first_wins;
+      auto first_result = reflect::json::ondemand::parse<od_order_record_t>(
+          duplicate, first);
+      check(first_result.has_value(), "duplicate first_wins");
+      if (first_result) {
+        check_eq(first_result->first, 1);
+      }
+
+      const std::string bad_type =
+          R"({"first":"bad","second":"f","third":true,"fourth":1.5})";
+      auto bad_typed = reflect::json::ondemand::parse<od_order_record_t>(
+          bad_type);
+      check(!bad_typed.has_value(), "in-order wrong type fails");
+      if (!bad_typed) {
+        check_eq(bad_typed.error().code, error_code::type_mismatch);
+        check_eq(bad_typed.error().message,
+                 std::string{"field 'first': expected integer"});
+        check_eq(bad_typed.error().path, std::string{"/first"});
+        check_eq(bad_typed.error().offset, bad_type.find("\"bad\""));
+      }
+      const std::string missing =
+          R"({"second":"g","third":true,"fourth":1.5})";
+      auto missing_typed = reflect::json::ondemand::parse<od_order_record_t>(
+          missing);
+      check(!missing_typed.has_value(), "missing field fails");
+      if (!missing_typed) {
+        check_eq(missing_typed.error().code, error_code::missing_field);
+        check_eq(missing_typed.error().message,
+                 std::string{"missing field 'first'"});
+        check_eq(missing_typed.error().path, std::string{"/first"});
+      }
+    }};
+
+
+enum class od_bool_flag : bool { off = false, on = true };
+
+struct od_labeled_u64_t {
+  std::string label;
+  std::uint64_t value = 0;
+};
+
+auto reflect_fields(const od_labeled_u64_t&) {
+  return std::tuple{
+      field{"label", &od_labeled_u64_t::label},
+      field{"value", &od_labeled_u64_t::value},
+  };
+}
+
+std::string od_w3_dup_a = "x";
+std::string od_w3_dup_b = "y";
+
+struct od_w3_dup_t {
+  std::string name_a;
+  std::string name_b;
+  std::optional<int> first;
+  std::optional<int> second;
+
+  od_w3_dup_t() : name_a(od_w3_dup_a), name_b(od_w3_dup_b) {}
+};
+
+auto reflect_fields(const od_w3_dup_t& input) {
+  return std::tuple{
+      field{std::string_view{input.name_a}, &od_w3_dup_t::first},
+      field{std::string_view{input.name_b}, &od_w3_dup_t::second},
+  };
+}
+
+// @test ondemand.audit.wave3_parity
+[[maybe_unused]] static const registrar test_ondemand_wave3_parity{
+    "ondemand.audit.wave3_parity", [] {
+      constexpr std::uint64_t max64 =
+          std::numeric_limits<std::uint64_t>::max();
+      const std::string escaped_sibling =
+          R"({"label":"a\nb","value":18446744073709551615})";
+      const od_labeled_u64_t sibling =
+          parse_typed<od_labeled_u64_t>(escaped_sibling);
+      check_eq(sibling.label, std::string{"a\nb"});
+      check_eq(sibling.value, max64);
+      const std::string escaped_key =
+          R"({"l\u0061bel":"x","value":18446744073709551615})";
+      const od_labeled_u64_t keyed =
+          parse_typed<od_labeled_u64_t>(escaped_key);
+      check_eq(keyed.label, std::string{"x"});
+      check_eq(keyed.value, max64);
+      reflect::engine::format::parse_options trailing;
+      trailing.allow_trailing = true;
+      auto trailing_parsed = reflect::json::ondemand::parse<
+          od_labeled_u64_t>(
+          R"({"label":"t","value":18446744073709551615} trailing)",
+          trailing);
+      check(trailing_parsed.has_value(), "ondemand trailing uint64 max");
+      if (trailing_parsed) {
+        check_eq(trailing_parsed->value, max64);
+      }
+
+      const std::uint64_t zero_unsigned =
+          parse_typed<std::uint64_t>("-0");
+      check_eq(zero_unsigned, std::uint64_t{0});
+      const std::uint8_t zero_byte = parse_typed<std::uint8_t>("-0");
+      check_eq(zero_byte, std::uint8_t{0});
+      const od_labeled_u64_t zero_field =
+          parse_typed<od_labeled_u64_t>(R"({"label":"z","value":-0})");
+      check_eq(zero_field.value, std::uint64_t{0});
+      const auto negative_one =
+          reflect::json::ondemand::parse<std::uint64_t>("-1");
+      check(!negative_one.has_value(), "ondemand -1 unsigned rejected");
+
+      const auto bool_doc = parse_doc("true");
+      const auto bool_back = bool_doc.root().get<od_bool_flag>();
+      check(bool_back.has_value(), "ondemand bool enum get");
+      if (bool_back) {
+        check(*bool_back == od_bool_flag::on, "ondemand bool enum value");
+      }
+      const auto bool_from_text =
+          parse_typed<od_bool_flag>("false");
+      check(bool_from_text == od_bool_flag::off, "ondemand bool enum parse");
+      const auto bool_bad =
+          reflect::json::ondemand::parse<od_bool_flag>("1");
+      check(!bool_bad.has_value(), "ondemand bool enum rejects integer");
+      if (!bool_bad) {
+        check_eq(bool_bad.error().message,
+                 std::string{"expected boolean"});
+      }
+
+      od_w3_dup_a = "x";
+      od_w3_dup_b = "y";
+      const od_w3_dup_t baseline =
+          parse_typed<od_w3_dup_t>(R"({"x":1,"y":2})");
+      check(baseline.first.has_value() && *baseline.first == 1,
+            "ondemand dynamic baseline first");
+      check(baseline.second.has_value() && *baseline.second == 2,
+            "ondemand dynamic baseline second");
+      od_w3_dup_a = "y";
+      od_w3_dup_b = "y";
+      const od_w3_dup_t duplicate_live =
+          parse_typed<od_w3_dup_t>(R"({"y":5})");
+      check(duplicate_live.first.has_value() &&
+                *duplicate_live.first == 5,
+            "ondemand duplicate live first match");
+      check(!duplicate_live.second.has_value(),
+            "ondemand duplicate live second unset");
+      const document dup_doc = parse_doc(R"({"y":6})");
+      const auto dup_tape = dup_doc.root().get<od_w3_dup_t>();
+      check(dup_tape.has_value(), "ondemand tape duplicate live");
+      if (dup_tape) {
+        check(dup_tape->first.has_value() && *dup_tape->first == 6,
+              "ondemand tape duplicate first match");
+        check(!dup_tape->second.has_value(),
+              "ondemand tape duplicate second unset");
+      }
+      od_w3_dup_a = "x";
+      od_w3_dup_b = "y";
+    }};
+
 }  // namespace

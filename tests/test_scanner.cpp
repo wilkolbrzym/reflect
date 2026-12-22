@@ -1434,5 +1434,87 @@ std::vector<std::string> differential_corpus() {
       }
     }};
 
+// @test scanner.large_and_deep_stress
+[[maybe_unused]] static const registrar test_scanner_large_and_deep_stress{
+    "scanner.large_and_deep_stress", [] {
+      // 1 MiB mixed document: multi-block strings, escapes, UTF-8, numbers,
+      // and nested containers. Exercises block batching and buffer growth.
+      std::string large = "[";
+      std::size_t index = 0;
+      while (large.size() < (std::size_t{1} << 20)) {
+        if (index != 0) {
+          large.push_back(',');
+        }
+        large += "{\"id\":";
+        large += std::to_string(index);
+        large += ",\"name\":\"user\\t";
+        large += std::to_string(index);
+        large += " \xC3\xA9\",\"ok\":";
+        large += (index % 2 == 0) ? "true" : "false";
+        large += ",\"score\":";
+        large += std::to_string(index % 97);
+        large += ".25e-1,\"tags\":[\"a\",\"b\\u20ac\",{}]}";
+        ++index;
+      }
+      large.push_back(']');
+      auto built = build(large);
+      check(built.has_value(), "1 MiB mixed document parses");
+      if (built) {
+        check(built->size() > 1000, "1 MiB document has many tokens");
+        check_eq(static_cast<int>(built->at(0).kind),
+                 static_cast<int>(token_kind::array));
+        check_eq(built->at(0).end,
+                 static_cast<std::uint32_t>(large.size()));
+      }
+      // Shrinking back to small inputs after a large scan must keep exact
+      // behavior and must not reuse stale tokens.
+      const structural_index small = parse_ok("{\"a\":[1,2,\"x\"]}");
+      check_eq(small.size(), std::size_t{6});
+      check_eq(small.at(0).begin, std::uint32_t{0});
+      check_eq(small.at(0).end, static_cast<std::uint32_t>(15));
+
+      // Maximum supported nesting depth (4096) with explicit option.
+      parse_options deep_options;
+      deep_options.max_depth = 4096;
+      std::string deep;
+      deep.append(4096, '[');
+      deep.push_back('0');
+      deep.append(4096, ']');
+      auto deep_built = build(deep, deep_options);
+      check(deep_built.has_value(), "depth 4096 document parses");
+      if (deep_built) {
+        check_eq(deep_built->size(), std::size_t{4097});
+        expect_kind(*deep_built, 0, token_kind::array);
+        expect_kind(*deep_built, 4095, token_kind::array);
+        expect_kind(*deep_built, 4096, token_kind::number);
+        check_eq(deep_built->at(0).end,
+                 static_cast<std::uint32_t>(deep.size()));
+        check_eq(deep_built->at(0).count, std::uint32_t{1});
+      }
+      // One level beyond the effective hard limit falls back to legacy
+      // diagnostics without overflowing the frame stack.
+      std::string too_deep;
+      too_deep.append(4097, '[');
+      too_deep.push_back('0');
+      too_deep.append(4097, ']');
+      auto too_deep_built = build(too_deep, deep_options);
+      check(!too_deep_built.has_value(), "depth 4097 rejected");
+      if (!too_deep_built) {
+        check_eq(too_deep_built.error().offset, std::size_t{4096});
+        check_eq(too_deep_built.error().message,
+                 std::string{"maximum nesting depth exceeded"});
+      }
+      // Repeated large/small alternation exercises bounded scratch retention.
+      for (int round = 0; round < 3; ++round) {
+        auto again = build(large);
+        check(again.has_value(), "repeated large build parses");
+        auto tiny = build("[1]");
+        check(tiny.has_value(), "small build after large parses");
+        if (tiny) {
+          check_eq(tiny->size(), std::size_t{2});
+        }
+      }
+    }};
+
 }  // namespace
 

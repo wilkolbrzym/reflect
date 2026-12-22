@@ -1331,6 +1331,16 @@ auto reflect_fields(const reflection_breadth_t&) {
   };
 }
 
+static_assert(reflect::engine::detail::reflection_supported<
+              reflection_breadth_t>());
+static_assert(!reflect::engine::detail::reflection_supported<int*>());
+static_assert(reflect::engine::detail::unsupported_type_message<int*>().find(
+                  "int*") != std::string_view::npos);
+static_assert(
+    reflect::engine::detail::unsupported_field_message<reflection_breadth_t,
+                                                       int*>().find(
+        "reflection_breadth_t") != std::string_view::npos);
+
 // @test reflection.breadth.array_pair_tuple
 [[maybe_unused]] static const registrar test_reflection_breadth_array_pair_tuple{
     "reflection.breadth.array_pair_tuple", [] {
@@ -1757,6 +1767,163 @@ auto reflect_fields(const reflection_unsigned_field_t&) {
           check_eq(parsed->zip, 7);
         }
       }
+    }};
+
+
+enum class reflection_bool_flag : bool { off = false, on = true };
+
+struct reflection_u64_labeled_t {
+  std::string label;
+  std::uint64_t value = 0;
+};
+
+auto reflect_fields(const reflection_u64_labeled_t&) {
+  return std::tuple{
+      field{"label", &reflection_u64_labeled_t::label},
+      field{"value", &reflection_u64_labeled_t::value},
+  };
+}
+
+std::string w3_dup_a = "x";
+std::string w3_dup_b = "y";
+
+struct w3_dynamic_dup_t {
+  std::string name_a;
+  std::string name_b;
+  std::optional<int> first;
+  std::optional<int> second;
+
+  w3_dynamic_dup_t() : name_a(w3_dup_a), name_b(w3_dup_b) {}
+};
+
+auto reflect_fields(const w3_dynamic_dup_t& input) {
+  return std::tuple{
+      field{std::string_view{input.name_a}, &w3_dynamic_dup_t::first},
+      field{std::string_view{input.name_b}, &w3_dynamic_dup_t::second},
+  };
+}
+
+// @test reflection.audit.wave3_parity
+[[maybe_unused]] static const registrar test_reflection_wave3_parity{
+    "reflection.audit.wave3_parity", [] {
+      constexpr std::uint64_t max64 =
+          std::numeric_limits<std::uint64_t>::max();
+      const std::string escaped_sibling =
+          R"({"label":"a\nb","value":18446744073709551615})";
+      const auto sibling =
+          reflect::json::parse<reflection_u64_labeled_t>(escaped_sibling);
+      check(sibling.has_value(), "uint64 max with escaped sibling");
+      if (sibling) {
+        check_eq(sibling->label, std::string{"a\nb"});
+        check_eq(sibling->value, max64);
+      }
+      const std::string escaped_key =
+          R"({"l\u0061bel":"x","value":18446744073709551615})";
+      const auto keyed =
+          reflect::json::parse<reflection_u64_labeled_t>(escaped_key);
+      check(keyed.has_value(), "uint64 max with escaped key");
+      if (keyed) {
+        check_eq(keyed->label, std::string{"x"});
+        check_eq(keyed->value, max64);
+      }
+      reflect::engine::format::parse_options trailing;
+      trailing.allow_trailing = true;
+      const std::string trailing_input =
+          R"({"label":"t","value":18446744073709551615} trailing)";
+      const auto trailing_parsed =
+          reflect::json::parse<reflection_u64_labeled_t>(trailing_input,
+                                                         trailing);
+      check(trailing_parsed.has_value(),
+            "uint64 max with allow_trailing");
+      if (trailing_parsed) {
+        check_eq(trailing_parsed->value, max64);
+      }
+
+      const auto zero_unsigned =
+          reflect::json::parse<std::uint64_t>("-0");
+      check(zero_unsigned.has_value(), "DOM parse -0 as unsigned");
+      if (zero_unsigned) {
+        check_eq(*zero_unsigned, std::uint64_t{0});
+      }
+      const auto zero_byte = reflect::json::parse<std::uint8_t>("-0");
+      check(zero_byte.has_value(), "DOM parse -0 as uint8");
+      if (zero_byte) {
+        check_eq(*zero_byte, std::uint8_t{0});
+      }
+      const auto zero_field = reflect::json::parse<reflection_u64_labeled_t>(
+          R"({"label":"z","value":-0})");
+      check(zero_field.has_value(), "DOM parse -0 field");
+      if (zero_field) {
+        check_eq(zero_field->value, std::uint64_t{0});
+      }
+
+      const document bool_doc =
+          reflect::engine::to_document(reflection_bool_flag::on);
+      check(bool_doc.root().is_bool(), "bool enum encodes as JSON bool");
+      check_eq(bool_doc.root().as_bool(), true);
+      check_eq(reflect::json::stringify(reflection_bool_flag::on),
+               std::string{"true"});
+      check_eq(reflect::json::stringify(reflection_bool_flag::off),
+               std::string{"false"});
+      const auto bool_back =
+          reflect::engine::from_document<reflection_bool_flag>(bool_doc);
+      check(bool_back.has_value(), "bool enum from_document");
+      if (bool_back) {
+        check(*bool_back == reflection_bool_flag::on, "bool enum roundtrip");
+      }
+      const auto bool_parsed =
+          reflect::json::parse<reflection_bool_flag>("false");
+      check(bool_parsed.has_value(), "bool enum parse");
+      if (bool_parsed) {
+        check(*bool_parsed == reflection_bool_flag::off, "bool enum off");
+      }
+      const auto bool_bad = reflect::json::parse<reflection_bool_flag>("1");
+      check(!bool_bad.has_value(), "bool enum rejects integer");
+      if (!bool_bad) {
+        check_eq(bool_bad.error().message, std::string{"expected boolean"});
+      }
+
+      w3_dup_a = "x";
+      w3_dup_b = "y";
+      const w3_dynamic_dup_t baseline =
+          parse_ok<w3_dynamic_dup_t>(R"({"x":1,"y":2})");
+      check(baseline.first.has_value() && *baseline.first == 1,
+            "dynamic duplicate baseline first");
+      check(baseline.second.has_value() && *baseline.second == 2,
+            "dynamic duplicate baseline second");
+      w3_dup_a = "y";
+      w3_dup_b = "y";
+      const w3_dynamic_dup_t duplicate_live =
+          parse_ok<w3_dynamic_dup_t>(R"({"y":5})");
+      check(duplicate_live.first.has_value() &&
+                *duplicate_live.first == 5,
+            "duplicate live names choose first field");
+      check(!duplicate_live.second.has_value(),
+            "duplicate live names leave second unset");
+      const auto dup_doc = reflect::json::parse(std::string_view{R"({"y":6})"});
+      check(dup_doc.has_value(), "duplicate live doc parse");
+      if (dup_doc) {
+        const auto dup_engine =
+            reflect::engine::from_document<w3_dynamic_dup_t>(*dup_doc);
+        check(dup_engine.has_value(), "engine duplicate live extract");
+        if (dup_engine) {
+          check(dup_engine->first.has_value() && *dup_engine->first == 6,
+                "engine duplicate live first match");
+        }
+      }
+      w3_dup_a = "x";
+      w3_dup_b = "y";
+
+      bool threw_message = false;
+      try {
+        const reflection_mode bad = static_cast<reflection_mode>(99);
+        static_cast<void>(reflect::json::stringify(bad));
+      } catch (const std::invalid_argument& problem) {
+        threw_message =
+            std::string_view{problem.what()}.find("reflect_enum") !=
+            std::string_view::npos;
+      }
+      check(threw_message, "enum serialization error names hook");
     }};
 
 }  // namespace

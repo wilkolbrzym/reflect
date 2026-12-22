@@ -1471,8 +1471,18 @@ inline void write_event_bits(std::uint32_t*& tail, std::uint32_t base,
 // diagnostics.
 class stage1_indexer {
  public:
-  stage1_indexer(const char* data, std::size_t size, std::uint32_t* events)
-      noexcept : data_(data), size_(size), events_(events), tail_(events) {}
+  stage1_indexer(const char* data, std::size_t size,
+                 std::vector<std::uint32_t>& events,
+                 std::vector<std::uint32_t>& closes) noexcept
+      : data_(data),
+        size_(size),
+        events_storage_(&events),
+        closes_storage_(&closes) {
+    events_ = events.data();
+    tail_ = events_;
+    closes_ = closes.data();
+    close_tail_ = closes_;
+  }
 
   bool run() {
     constexpr std::size_t kBatchBlocks = 32;
@@ -1484,6 +1494,7 @@ class stage1_indexer {
           blocks < kBatchBlocks ? blocks : kBatchBlocks;
       simd::classify_blocks(data_ + pos, count, batch);
       for (std::size_t block = 0; block < count; ++block) {
+        ensure_space();
         if (!process_block<true>(batch[block], pos + block * 64,
                                  ~std::uint64_t{0})) {
           return false;
@@ -1495,6 +1506,7 @@ class stage1_indexer {
       const std::size_t tail = size_ - pos;
       const simd::block_masks masks =
           simd::classify_tail(data_ + pos, tail);
+      ensure_space();
       if (!process_block<false>(masks, pos, valid_mask(tail))) {
         return false;
       }
@@ -1506,7 +1518,39 @@ class stage1_indexer {
     return static_cast<std::size_t>(tail_ - events_);
   }
 
+  std::size_t close_count() const noexcept {
+    return static_cast<std::size_t>(close_tail_ - closes_);
+  }
+
+  const std::uint32_t* events() const noexcept { return events_; }
+  const std::uint32_t* closes() const noexcept { return closes_; }
+
  private:
+  void ensure_space() {
+    const std::size_t event_used = count();
+    if (event_used + 64 > events_storage_->size()) {
+      std::size_t next = events_storage_->size();
+      next += (next >> 1) + 256;
+      if (next < event_used + 256) {
+        next = event_used + 256;
+      }
+      events_storage_->resize(next);
+      events_ = events_storage_->data();
+      tail_ = events_ + event_used;
+    }
+    const std::size_t close_used = close_count();
+    if (close_used + 64 > closes_storage_->size()) {
+      std::size_t next = closes_storage_->size();
+      next += (next >> 1) + 256;
+      if (next < close_used + 256) {
+        next = close_used + 256;
+      }
+      closes_storage_->resize(next);
+      closes_ = closes_storage_->data();
+      close_tail_ = closes_ + close_used;
+    }
+  }
+
   template <bool Full>
   bool process_block(const simd::block_masks& masks, std::size_t pos,
                      std::uint64_t valid) {
@@ -1544,13 +1588,17 @@ class stage1_indexer {
         (prev_scalar_char_ ? std::uint64_t{1} : std::uint64_t{0});
     const std::uint64_t scalar_start = scalar_chars & ~follows_scalar;
     const std::uint64_t event_mask =
-        real_quote | structural_out | scalar_start;
+        open_quotes | structural_out | scalar_start;
 
     const std::uint32_t base = static_cast<std::uint32_t>(count());
     write_event_bits(tail_, static_cast<std::uint32_t>(pos), event_mask);
+    write_event_bits(close_tail_, static_cast<std::uint32_t>(pos),
+                     close_quotes);
 
     const bool has_specials = ((backslash | non_ascii) & valid) != 0;
-    if (prev_inside_mask_ != 0) {
+    const bool starts_inside = prev_inside_mask_ != 0;
+    const bool ends_inside = ((parity >> 63) & 1ULL) != 0;
+    if (starts_inside) {
       if (close_quotes == 0) {
         pending_escaped_ |= (backslash & content) != 0;
         pending_non_ascii_ |= (non_ascii & content) != 0;
@@ -1574,26 +1622,26 @@ class stage1_indexer {
       }
     }
 
-    std::uint64_t opens = open_quotes;
-    while (opens != 0) {
-      const std::size_t open_bit =
-          static_cast<std::size_t>(std::countr_zero(opens));
-      opens &= opens - 1;
-      const std::uint64_t closes_after =
-          close_quotes & bits_after(open_bit);
-      if (closes_after == 0) {
-        const std::uint64_t rank_bits =
-            event_mask & bits_below(open_bit);
-        open_slot_ = base +
-            static_cast<std::uint32_t>(popcount64(rank_bits));
-        const std::uint64_t range = bits_from(open_bit);
-        pending_escaped_ = (backslash & content & range) != 0;
-        pending_non_ascii_ = (non_ascii & content & range) != 0;
-        break;
-      }
-      const std::size_t close_bit =
-          static_cast<std::size_t>(std::countr_zero(closes_after));
-      if (has_specials) {
+    if (has_specials) {
+      std::uint64_t opens = open_quotes;
+      while (opens != 0) {
+        const std::size_t open_bit =
+            static_cast<std::size_t>(std::countr_zero(opens));
+        opens &= opens - 1;
+        const std::uint64_t closes_after =
+            close_quotes & bits_after(open_bit);
+        if (closes_after == 0) {
+          const std::uint64_t rank_bits =
+              event_mask & bits_below(open_bit);
+          open_slot_ = base +
+              static_cast<std::uint32_t>(popcount64(rank_bits));
+          const std::uint64_t range = bits_from(open_bit);
+          pending_escaped_ = (backslash & content & range) != 0;
+          pending_non_ascii_ = (non_ascii & content & range) != 0;
+          break;
+        }
+        const std::size_t close_bit =
+            static_cast<std::size_t>(std::countr_zero(closes_after));
         const std::uint64_t range =
             bits_from(open_bit) & bits_through(close_bit);
         const bool escaped_pair = (backslash & content & range) != 0;
@@ -1611,6 +1659,18 @@ class stage1_indexer {
           }
         }
       }
+    } else if (ends_inside) {
+      const bool opened_here = !starts_inside || close_quotes != 0;
+      if (opened_here && open_quotes != 0) {
+        const std::size_t open_bit = 63 -
+            static_cast<std::size_t>(std::countl_zero(open_quotes));
+        const std::uint64_t rank_bits =
+            event_mask & bits_below(open_bit);
+        open_slot_ = base +
+            static_cast<std::uint32_t>(popcount64(rank_bits));
+        pending_escaped_ = false;
+        pending_non_ascii_ = false;
+      }
     }
 
     prev_inside_mask_ = static_cast<std::uint64_t>(
@@ -1621,8 +1681,12 @@ class stage1_indexer {
 
   const char* data_;
   std::size_t size_;
+  std::vector<std::uint32_t>* events_storage_;
+  std::vector<std::uint32_t>* closes_storage_;
   std::uint32_t* events_;
   std::uint32_t* tail_;
+  std::uint32_t* closes_;
+  std::uint32_t* close_tail_;
   std::uint64_t next_is_escaped_ = 0;
   std::uint64_t prev_inside_mask_ = 0;
   bool prev_scalar_char_ = false;
@@ -1631,142 +1695,234 @@ class stage1_indexer {
   std::uint32_t open_slot_ = 0;
 };
 
-// Stage 2: linear tape builder over stage-1 event positions. Any failure
-// returns false so the legacy path can reproduce exact diagnostics.
+inline constexpr std::uint16_t kActionInvalid = 0xFFFFU;
+inline constexpr std::uint16_t kActionCount = 0x100U;
+
+constexpr std::uint16_t string_action(std::uint32_t state) noexcept {
+  if (state == kObjectFirst || state == kObjectCommaKey) {
+    return static_cast<std::uint16_t>(kObjectKey);
+  }
+  const std::uint32_t next = kValueNext[state];
+  if (next == kFrameInvalid) {
+    return kActionInvalid;
+  }
+  return static_cast<std::uint16_t>(next | kActionCount);
+}
+
+struct string_action_table {
+  std::uint16_t values[10];
+
+  constexpr string_action_table() noexcept : values{} {
+    for (std::uint32_t state = 0; state < 10; ++state) {
+      values[state] = string_action(state);
+    }
+  }
+};
+
+inline constexpr string_action_table kStringAction{};
+
+constexpr std::uint16_t byte_action(std::uint32_t state,
+                                    unsigned char c) noexcept {
+  const std::uint32_t next = kValueNext[state];
+  const bool value_ok = next != kFrameInvalid;
+  switch (c) {
+    case '{':
+      return value_ok ? static_cast<std::uint16_t>(0x200U | next)
+                      : kActionInvalid;
+    case '[':
+      return value_ok ? static_cast<std::uint16_t>(0x100U | next)
+                      : kActionInvalid;
+    case '}':
+      return (state == kObjectFirst || state == kObjectValueDone)
+                 ? static_cast<std::uint16_t>(0x301U)
+                 : kActionInvalid;
+    case ']':
+      return (state == kArrayFirst || state == kArrayValue)
+                 ? static_cast<std::uint16_t>(0x300U)
+                 : kActionInvalid;
+    case ',':
+      if (state == kArrayValue) {
+        return static_cast<std::uint16_t>(kArrayComma);
+      }
+      if (state == kObjectValueDone) {
+        return static_cast<std::uint16_t>(kObjectCommaKey);
+      }
+      return kActionInvalid;
+    case ':':
+      return state == kObjectKey
+                 ? static_cast<std::uint16_t>(kObjectValue)
+                 : kActionInvalid;
+    default:
+      return value_ok ? static_cast<std::uint16_t>(0x400U | next)
+                      : kActionInvalid;
+  }
+}
+
+struct byte_action_table {
+  std::uint16_t values[10][256];
+
+  constexpr byte_action_table() noexcept : values{} {
+    for (std::uint32_t state = 0; state < 10; ++state) {
+      for (std::uint32_t c = 0; c < 256; ++c) {
+        values[state][c] = byte_action(
+            state, static_cast<unsigned char>(c));
+      }
+    }
+  }
+};
+
+inline constexpr byte_action_table kByteAction{};
+
+// Stage 2: linear tape builder over stage-1 event positions. Grammar
+// transitions come from a single state/byte action table; current state and
+// element count stay in registers and nested container parents live in a
+// reusable thread-local stack. Any failure returns false so the legacy path
+// can reproduce exact diagnostics.
 class fast_stage2 {
  public:
   fast_stage2(std::string_view input,
               const engine::format::parse_options& options,
               const std::uint32_t* events, std::size_t event_count,
+              const std::uint32_t* closes, std::size_t close_count,
               std::vector<token>& tape) noexcept
       : data_(input.data()),
         size_(input.size()),
         events_(events),
         event_count_(event_count),
+        closes_(closes),
+        close_count_(close_count),
         validate_utf8_(options.validate_utf8),
         max_depth_(options.max_depth),
-        tape_(tape) {
-    frames_[0] = fast_frame{0, 0, kRootExpect};
-    top_ = frames_;
-  }
+        tape_(tape) {}
 
   bool run() {
-    capacity_ = event_count_ / 2 + 64;
+    capacity_ = event_count_ / 2 + 128;
     tape_.resize(capacity_);
     out_ = tape_.data();
     written_ = 0;
-    const std::uint32_t count = static_cast<std::uint32_t>(event_count_);
+    static thread_local fast_frame frames[engine::format::hard_max_depth + 2];
+    std::uint32_t state = kRootExpect;
+    std::uint32_t count = 0;
+    std::uint32_t container_index = 0;
+    std::size_t depth = 0;
+    const std::uint32_t event_limit =
+        static_cast<std::uint32_t>(event_count_);
     std::uint32_t i = 0;
-    while (i < count) {
+    std::uint32_t close_cursor = 0;
+    while (i < event_limit) {
       const std::uint32_t entry = events_[i];
       const std::uint32_t pos = entry & kPositionMask;
       const char c = data_[pos];
       if (c == '"') {
-        if (i + 1 >= count) {
+        if (close_cursor >= close_count_) {
           return false;
         }
-        const std::uint32_t close_pos =
-            events_[i + 1] & kPositionMask;
-        i += 2;
-        if (!emit_string(pos, close_pos + 1,
-                         (entry & kEscapedFlag) != 0,
-                         (entry & kNonAsciiFlag) != 0)) {
+        const std::uint32_t close_pos = closes_[close_cursor++];
+        ++i;
+        const std::uint32_t action = kStringAction.values[state];
+        if (action == kActionInvalid) {
           return false;
         }
+        state = action & 0xFFU;
+        if ((action & kActionCount) != 0) {
+          ++count;
+        }
+        const bool escaped = (entry & kEscapedFlag) != 0;
+        const bool non_ascii = (entry & kNonAsciiFlag) != 0;
+        if (escaped || (non_ascii && validate_utf8_)) {
+          if (!validate_string_span(pos, close_pos + 1)) {
+            return false;
+          }
+        }
+        token* slot = reserve();
+        if (slot == nullptr) {
+          return false;
+        }
+        slot->begin = pos;
+        slot->end = close_pos + 1;
+        slot->subtree_end = 0;
+        slot->count = 0;
+        slot->kind = escaped ? token_kind::string_escaped
+                             : token_kind::string;
         continue;
       }
-      switch (c) {
-        case '{':
-        case '[': {
-          const std::uint32_t next = kValueNext[top_->state];
-          if (next == kFrameInvalid) {
-            return false;
-          }
-          top_->state = next;
-          ++top_->count;
-          if (depth_ > max_depth_) {
-            return false;
-          }
-          const bool object = c == '{';
-          const std::uint32_t tape_index = written_;
-          token* slot = reserve();
-          if (slot == nullptr) {
-            return false;
-          }
-          slot->begin = pos;
-          slot->end = pos;
-          slot->subtree_end = 0;
-          slot->count = 0;
-          slot->kind = object ? token_kind::object : token_kind::array;
-          fast_frame* child = &frames_[depth_];
-          child->tape_index = tape_index;
-          child->count = 0;
-          child->state = object ? kObjectFirst : kArrayFirst;
-          ++depth_;
-          top_ = child;
-          ++i;
-          break;
-        }
-        case '}':
-        case ']': {
-          const std::uint32_t state = top_->state;
-          if (c == '}') {
-            if (state != kObjectFirst && state != kObjectValueDone) {
-              return false;
-            }
-          } else if (state != kArrayFirst && state != kArrayValue) {
-            return false;
-          }
-          if (depth_ <= 1) {
-            return false;
-          }
-          fast_frame* child = top_;
-          token& container = out_[child->tape_index];
-          container.end = pos + 1;
-          container.subtree_end = written_;
-          container.count = child->count;
-          --depth_;
-          top_ = &frames_[depth_ - 1];
-          ++i;
-          break;
-        }
-        case ',': {
-          const std::uint32_t state = top_->state;
-          if (state == kArrayValue) {
-            top_->state = kArrayComma;
-          } else if (state == kObjectValueDone) {
-            top_->state = kObjectCommaKey;
-          } else {
-            return false;
-          }
-          ++i;
-          break;
-        }
-        case ':': {
-          if (top_->state != kObjectKey) {
-            return false;
-          }
-          top_->state = kObjectValue;
-          ++i;
-          break;
-        }
-        default: {
-          std::uint32_t end = i + 1 < count
-                                  ? (events_[i + 1] & kPositionMask)
-                                  : static_cast<std::uint32_t>(size_);
-          while (end > pos &&
-                 is_json_whitespace(data_[end - 1])) {
-            --end;
-          }
-          if (!emit_scalar(pos, end)) {
-            return false;
-          }
-          ++i;
-          break;
-        }
+      const std::uint16_t action =
+          kByteAction.values[state][static_cast<unsigned char>(c)];
+      if (action < 0x10U) {
+        state = action;
+        ++i;
+        continue;
       }
+      if (action == kActionInvalid) {
+        return false;
+      }
+      if (action < 0x300U) {
+        const std::uint32_t next = action & 0x0FU;
+        const bool object = action >= 0x200U;
+        ++count;
+        if (depth + 1 > max_depth_) {
+          return false;
+        }
+        fast_frame& parent = frames[depth];
+        parent.tape_index = container_index;
+        parent.count = count;
+        parent.state = next;
+        ++depth;
+        state = next;
+        const std::uint32_t tape_index = written_;
+        token* slot = reserve();
+        if (slot == nullptr) {
+          return false;
+        }
+        slot->begin = pos;
+        slot->end = pos;
+        slot->subtree_end = 0;
+        slot->count = 0;
+        slot->kind = object ? token_kind::object : token_kind::array;
+        container_index = tape_index;
+        count = 0;
+        state = object ? kObjectFirst : kArrayFirst;
+        ++i;
+        continue;
+      }
+      if (action < 0x400U) {
+        token& container = out_[container_index];
+        container.end = pos + 1;
+        container.subtree_end = written_;
+        container.count = count;
+        --depth;
+        const fast_frame& parent = frames[depth];
+        state = parent.state;
+        count = parent.count;
+        container_index = parent.tape_index;
+        ++i;
+        continue;
+      }
+      std::uint32_t end =
+          i + 1 < event_limit ? (events_[i + 1] & kPositionMask)
+                              : static_cast<std::uint32_t>(size_);
+      while (end > pos && is_json_whitespace(data_[end - 1])) {
+        --end;
+      }
+      token_kind kind = token_kind::null_value;
+      if (!classify_scalar_fast(
+              data_ + pos, static_cast<std::size_t>(end - pos), kind)) {
+        return false;
+      }
+      state = action & 0x0FU;
+      ++count;
+      token* slot = reserve();
+      if (slot == nullptr) {
+        return false;
+      }
+      slot->begin = pos;
+      slot->end = end;
+      slot->subtree_end = 0;
+      slot->count = 0;
+      slot->kind = kind;
+      ++i;
     }
-    if (depth_ != 1 || frames_[0].state != kRootDone) {
+    if (depth != 0 || state != kRootDone) {
       return false;
     }
     tape_.resize(written_);
@@ -1789,107 +1945,58 @@ class fast_stage2 {
     return validate_string_body_fast(body, validate_utf8_);
   }
 
-  [[gnu::always_inline]] inline bool emit_scalar(std::uint32_t begin,
-                                                 std::uint32_t end) {
-    token_kind kind = token_kind::null_value;
-    if (!classify_scalar_fast(
-            data_ + begin, static_cast<std::size_t>(end - begin), kind)) {
-      return false;
-    }
-    const std::uint32_t next = kValueNext[top_->state];
-    if (next == kFrameInvalid) {
-      return false;
-    }
-    token* slot = reserve();
-    if (slot == nullptr) {
-      return false;
-    }
-    top_->state = next;
-    ++top_->count;
-    slot->begin = begin;
-    slot->end = end;
-    slot->subtree_end = 0;
-    slot->count = 0;
-    slot->kind = kind;
-    return true;
-  }
-
-  [[gnu::always_inline]] inline bool emit_string(std::uint32_t begin,
-                                                 std::uint32_t end,
-                                                 bool escaped,
-                                                 bool non_ascii) {
-    if (escaped || (non_ascii && validate_utf8_)) {
-      if (!validate_string_span(begin, end)) {
-        return false;
-      }
-    }
-    const token_kind kind =
-        escaped ? token_kind::string_escaped : token_kind::string;
-    const std::uint32_t state = top_->state;
-    const std::uint32_t next_key = kKeyNext[state];
-    if (next_key != kFrameInvalid) {
-      token* slot = reserve();
-      if (slot == nullptr) {
-        return false;
-      }
-      top_->state = next_key;
-      slot->begin = begin;
-      slot->end = end;
-      slot->subtree_end = 0;
-      slot->count = 0;
-      slot->kind = kind;
-      return true;
-    }
-    const std::uint32_t next = kValueNext[state];
-    if (next == kFrameInvalid) {
-      return false;
-    }
-    token* slot = reserve();
-    if (slot == nullptr) {
-      return false;
-    }
-    top_->state = next;
-    ++top_->count;
-    slot->begin = begin;
-    slot->end = end;
-    slot->subtree_end = 0;
-    slot->count = 0;
-    slot->kind = kind;
-    return true;
-  }
-
   const char* data_;
   std::size_t size_;
   const std::uint32_t* events_;
   std::size_t event_count_;
+  const std::uint32_t* closes_;
+  std::size_t close_count_;
   bool validate_utf8_;
   std::size_t max_depth_;
   std::vector<token>& tape_;
   token* out_ = nullptr;
   std::size_t capacity_ = 0;
   std::uint32_t written_ = 0;
-  fast_frame frames_[engine::format::hard_max_depth + 2];
-  fast_frame* top_;
-  std::size_t depth_ = 1;
 };
+
 inline bool run_fast_scan(std::string_view input,
                           const engine::format::parse_options& options,
                           std::vector<token>& tape) {
   static thread_local std::vector<std::uint32_t> event_storage;
-  const std::size_t need = input.size() + 64;
-  if (event_storage.size() < need) {
-    event_storage.resize(need);
+  static thread_local std::vector<std::uint32_t> close_storage;
+  const std::size_t event_hint = input.size() / 2 + 256;
+  if (event_storage.size() < event_hint) {
+    event_storage.resize(event_hint);
   }
-  stage1_indexer stage1{input.data(), input.size(),
-                        event_storage.data()};
+  const std::size_t close_hint = input.size() / 8 + 128;
+  if (close_storage.size() < close_hint) {
+    close_storage.resize(close_hint);
+  }
+  stage1_indexer stage1{input.data(), input.size(), event_storage,
+                        close_storage};
   if (!stage1.run()) {
+    constexpr std::size_t kRetainLimitFail = std::size_t{1} << 20;
+    if (event_storage.capacity() > kRetainLimitFail) {
+      std::vector<std::uint32_t>().swap(event_storage);
+    }
+    if (close_storage.capacity() > kRetainLimitFail) {
+      std::vector<std::uint32_t>().swap(close_storage);
+    }
     return false;
   }
   const std::size_t event_count = stage1.count();
-  tape.reserve(event_count / 2 + 64);
-  fast_stage2 stage2{input, options, event_storage.data(), event_count,
-                     tape};
-  return stage2.run();
+  tape.reserve(event_count / 2 + 128);
+  fast_stage2 stage2{input, options, stage1.events(), event_count,
+                     stage1.closes(), stage1.close_count(), tape};
+  const bool ok = stage2.run();
+  constexpr std::size_t kRetainLimit = std::size_t{1} << 20;
+  if (event_storage.capacity() > kRetainLimit) {
+    std::vector<std::uint32_t>().swap(event_storage);
+  }
+  if (close_storage.capacity() > kRetainLimit) {
+    std::vector<std::uint32_t>().swap(close_storage);
+  }
+  return ok;
 }
 }  // namespace detail
 
@@ -1951,8 +2058,7 @@ inline engine::result<structural_index> structural_index::build(
     }
     tape.clear();
   }
-  thread_local std::vector<detail::raw_token> raw;
-  raw.clear();
+  std::vector<detail::raw_token> raw;
   engine::error error;
   const auto finalize = [&input, &error]() {
     error.code = detail::classify_message(error.message);

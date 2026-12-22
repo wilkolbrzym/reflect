@@ -1,6 +1,7 @@
 module;
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -203,27 +204,26 @@ inline constexpr std::size_t pool_class_count = 19;
 inline constexpr std::size_t pool_blocks_per_class = 2;
 
 struct pool_state {
+  std::atomic_flag lock = ATOMIC_FLAG_INIT;
   void* heads[pool_class_count] = {};
   std::uint8_t counts[pool_class_count] = {};
-
-  ~pool_state() {
-    for (std::size_t index = 0; index < pool_class_count; ++index) {
-      void* block = heads[index];
-      while (block != nullptr) {
-        void* next = *static_cast<void**>(block);
-        std::free(block);
-        block = next;
-      }
-    }
-  }
 };
 
-inline pool_state& document_pool() noexcept {
-  // Intentionally leak one pool per thread so document/vector thread_local
-  // destructors can still return blocks during thread teardown without
-  // touching an already destroyed pool.
-  static thread_local pool_state* state = new pool_state();
-  return *state;
+inline pool_state* document_pool() noexcept {
+  // Process-wide bounded free list. The state is allocated once and never
+  // destroyed, so deallocation from thread_local destructors at thread exit
+  // remains safe; failure to allocate simply disables pooling.
+  static pool_state* const state = new (std::nothrow) pool_state();
+  return state;
+}
+
+inline void lock_pool(pool_state* state) noexcept {
+  while (state->lock.test_and_set(std::memory_order_acquire)) {
+  }
+}
+
+inline void unlock_pool(pool_state* state) noexcept {
+  state->lock.clear(std::memory_order_release);
 }
 
 // Returns the power-of-two size class index, or pool_class_count when the
@@ -262,14 +262,17 @@ class pooled_allocator {
       return nullptr;
     }
     const std::size_t size_class = pool_size_class(bytes);
-    if (size_class < pool_class_count) {
-      pool_state& state = document_pool();
-      void* block = state.heads[size_class];
+    pool_state* const state = document_pool();
+    if (state != nullptr && size_class < pool_class_count) {
+      lock_pool(state);
+      void* block = state->heads[size_class];
       if (block != nullptr) {
-        state.heads[size_class] = *static_cast<void**>(block);
-        --state.counts[size_class];
+        state->heads[size_class] = *static_cast<void**>(block);
+        --state->counts[size_class];
+        unlock_pool(state);
         return static_cast<T*>(block);
       }
+      unlock_pool(state);
       void* fresh = std::malloc(pool_class_bytes(size_class));
       if (fresh == nullptr) {
         throw std::bad_alloc{};
@@ -289,14 +292,17 @@ class pooled_allocator {
     }
     const std::size_t bytes = count * sizeof(T);
     const std::size_t size_class = pool_size_class(bytes);
-    if (size_class < pool_class_count) {
-      pool_state& state = document_pool();
-      if (state.counts[size_class] < pool_blocks_per_class) {
-        *reinterpret_cast<void**>(pointer) = state.heads[size_class];
-        state.heads[size_class] = pointer;
-        ++state.counts[size_class];
+    pool_state* const state = document_pool();
+    if (state != nullptr && size_class < pool_class_count) {
+      lock_pool(state);
+      if (state->counts[size_class] < pool_blocks_per_class) {
+        *reinterpret_cast<void**>(pointer) = state->heads[size_class];
+        state->heads[size_class] = pointer;
+        ++state->counts[size_class];
+        unlock_pool(state);
         return;
       }
+      unlock_pool(state);
     }
     std::free(pointer);
   }
@@ -823,14 +829,7 @@ inline bool value::is_string() const noexcept {
     if (node->flag) {
       const std::string_view raw = string_view_for(
           node->data.range.offset, node->data.range.length);
-      const double decoded =
-          raw.empty() ? 0.0 : detail::decode_double_token(raw);
-      // Cache the decoded value in the payload union so repeated reads,
-      // serialization, reflection, and checksums do not rescan the lexeme.
-      auto* cached = const_cast<document::node*>(node);
-      cached->data.floating = decoded;
-      cached->flag = false;
-      return decoded;
+      return raw.empty() ? 0.0 : detail::decode_double_token(raw);
     }
     return node->data.floating;
   }
@@ -1110,8 +1109,7 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
     const object_entry& entry = members[i];
     const auto key_offset = static_cast<std::uint32_t>(doc_.text_.size());
     if (!entry.key.empty()) {
-      doc_.text_.insert(doc_.text_.end(), entry.key.data(),
-                        entry.key.data() + entry.key.size());
+      doc_.text_.insert(doc_.text_.end(), entry.key.data(), entry.key.data() + entry.key.size());
     }
     document::member member;
     member.key_offset = key_offset;
@@ -1130,8 +1128,7 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
 inline std::uint32_t builder::bind_source(std::string_view source) {
   const auto base = static_cast<std::uint32_t>(doc_.text_.size());
   if (!source.empty()) {
-    doc_.text_.insert(doc_.text_.end(), source.data(),
-                      source.data() + source.size());
+    doc_.text_.insert(doc_.text_.end(), source.data(), source.data() + source.size());
   }
   return base;
 }

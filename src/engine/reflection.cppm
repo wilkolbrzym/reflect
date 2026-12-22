@@ -188,6 +188,69 @@ struct member_pointer_value<M C::*> {
   using type = M;
 };
 
+template <class T>
+consteval bool reflection_supported();
+
+template <class Tuple, std::size_t... Index>
+consteval bool descriptor_members_supported(std::index_sequence<Index...>) {
+  return (reflection_supported<std::remove_cvref_t<
+              typename member_pointer_value<decltype(
+                  std::get<Index>(std::declval<const Tuple&>()).member)>::type>>() &&
+          ...);
+}
+
+template <class T, std::size_t... Index>
+consteval bool fixed_elements_supported(std::index_sequence<Index...>) {
+  return (reflection_supported<
+              std::remove_cvref_t<std::tuple_element_t<Index, T>>>() &&
+          ...);
+}
+
+template <class T>
+consteval bool reflection_supported() {
+  using bare = bare_t<T>;
+  if constexpr (std::is_same_v<bare, bool> || std::is_integral_v<bare> ||
+                std::is_floating_point_v<bare> ||
+                std::is_same_v<bare, std::string> ||
+                std::is_same_v<bare, std::string_view> ||
+                std::is_enum_v<bare>) {
+    return true;
+  } else if constexpr (is_optional_v<bare>) {
+    return reflection_supported<
+        typename optional_traits<bare>::value_type>();
+  } else if constexpr (is_vector_v<bare>) {
+    return reflection_supported<typename vector_traits<bare>::value_type>();
+  } else if constexpr (is_fixed_sequence_v<bare>) {
+    return fixed_elements_supported<bare>(
+        std::make_index_sequence<std::tuple_size_v<bare>>{});
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    if constexpr (!is_string_key_v<key_type>) {
+      return false;
+    } else {
+      return reflection_supported<
+          typename map_traits<bare>::mapped_type>();
+    }
+  } else if constexpr (reflectable<bare>) {
+    using descriptors_type = std::remove_cvref_t<
+        decltype(reflect_fields(std::declval<const bare&>()))>;
+    return descriptor_members_supported<descriptors_type>(
+        std::make_index_sequence<std::tuple_size_v<descriptors_type>>{});
+  } else {
+    return false;
+  }
+}
+
+template <class T>
+consteval std::string_view unsupported_type_message() {
+  return __PRETTY_FUNCTION__;
+}
+
+template <class Parent, class Member>
+consteval std::string_view unsupported_field_message() {
+  return __PRETTY_FUNCTION__;
+}
+
 template <class T, class = void>
 struct contains_string_view : std::false_type {};
 
@@ -307,6 +370,9 @@ build_stats measure_node(const T& input);
 
 template <class T, class Descriptor>
 build_stats measure_field(const T& input, const Descriptor& descriptor) {
+  using member_type = bare_t<decltype(input.*(descriptor.member))>;
+  static_assert(reflection_supported<member_type>(),
+                unsupported_field_message<T, member_type>());
   build_stats stats = measure_node(input.*(descriptor.member));
   stats.text_bytes += descriptor.name.size();
   stats.members += 1;
@@ -384,7 +450,7 @@ build_stats measure_node(const T& input) {
         },
         descriptors);
   } else {
-    static_assert(unsupported<bare>, "type is not supported by reflection");
+    static_assert(unsupported<bare>, unsupported_type_message<bare>());
   }
   return stats;
 }
@@ -495,7 +561,7 @@ std::uint32_t build_node(builder& out, const T& input) {
       }
       return out.make_string(name);
     } else if constexpr (std::is_same_v<underlying, bool>) {
-      return out.make_int64(static_cast<bool>(input) ? 1 : 0);
+      return out.make_bool(static_cast<underlying>(input));
     } else {
       return build_node(out, static_cast<underlying>(input));
     }
@@ -506,15 +572,20 @@ std::uint32_t build_node(builder& out, const T& input) {
         std::tuple_size_v<std::remove_cvref_t<decltype(descriptors)>>);
     std::apply(
         [&out, &input, &entries](const auto&... descriptor) {
-          (entries.push_back(builder::object_entry{
-               descriptor.name,
-               build_node(out, input.*(descriptor.member))}),
-           ...);
+          auto add = [&](const auto& item) {
+            using member_type =
+                bare_t<decltype(input.*(item.member))>;
+            static_assert(reflection_supported<member_type>(),
+                          unsupported_field_message<bare, member_type>());
+            entries.push_back(builder::object_entry{
+                item.name, build_node(out, input.*(item.member))});
+          };
+          (add(descriptor), ...);
         },
         descriptors);
     return out.make_object(std::move(entries));
   } else {
-    static_assert(unsupported<bare>, "type is not supported by reflection");
+    static_assert(unsupported<bare>, unsupported_type_message<bare>());
     return out.make_null();
   }
 }
@@ -558,12 +629,22 @@ struct field_metadata {
   static constexpr std::uint8_t no_field = 0xFF;
   // Dispatch hint only. Descriptor names are intentionally not cached: a
   // reflect_fields hook may return descriptors whose string_views refer to
-  // caller-owned runtime storage that changes between calls. Callers pass the
-  // current live names to lookup_field, which verifies every candidate against
-  // them and falls back to a full linear scan on any mismatch.
+  // caller-owned runtime storage that changes between calls. We cache each
+  // name's (length, first byte) shape and verify the live shape snapshot per
+  // object; lookup_field also verifies the live candidate bytes and falls back
+  // to a full linear scan whenever the live shape or candidate differs.
   std::array<std::int8_t, 256> unique_first{};
+  std::array<std::uint64_t, 64> name_shapes{};
   std::size_t count = 0;
 };
+
+inline std::uint64_t field_name_shape(std::string_view name) noexcept {
+  const std::uint64_t first =
+      name.empty() ? 0ULL
+                   : static_cast<std::uint64_t>(
+                         static_cast<unsigned char>(name.front()));
+  return (static_cast<std::uint64_t>(name.size()) << 8U) | first;
+}
 
 template <class Tuple, std::size_t... Index>
 field_metadata build_field_metadata(const Tuple& descriptors,
@@ -574,6 +655,7 @@ field_metadata build_field_metadata(const Tuple& descriptors,
   const std::array<std::string_view, sizeof...(Index)> names{
       std::get<Index>(descriptors).name...};
   for (std::size_t i = 0; i < meta.count; ++i) {
+    meta.name_shapes[i] = field_name_shape(names[i]);
     if (names[i].empty()) {
       continue;
     }
@@ -610,13 +692,29 @@ auto collect_field_names(const Tuple& descriptors) {
 }
 
 template <std::size_t Count>
+inline bool field_names_match_metadata(
+    const field_metadata& meta,
+    const std::array<std::string_view, Count>& names) noexcept {
+  if (meta.count != Count) {
+    return false;
+  }
+  for (std::size_t i = 0; i < Count; ++i) {
+    if (field_name_shape(names[i]) != meta.name_shapes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <std::size_t Count>
 inline std::uint8_t lookup_field(
     const field_metadata& meta,
-    const std::array<std::string_view, Count>& names,
+    const std::array<std::string_view, Count>& names, bool names_match,
     std::string_view key) noexcept {
   if constexpr (Count == 0) {
     static_cast<void>(meta);
     static_cast<void>(names);
+    static_cast<void>(names_match);
     static_cast<void>(key);
     return field_metadata::no_field;
   } else {
@@ -630,7 +728,10 @@ inline std::uint8_t lookup_field(
     }
     const std::int8_t hint =
         meta.unique_first[static_cast<unsigned char>(key.front())];
-    if (hint >= 0 && static_cast<std::size_t>(hint) < Count) {
+    if (names_match && hint != -2) {
+      if (hint < 0 || static_cast<std::size_t>(hint) >= Count) {
+        return field_metadata::no_field;
+      }
       const std::size_t index = static_cast<std::size_t>(hint);
       const std::string_view name = names[index];
       if (name.size() == key.size() && !name.empty() &&
@@ -638,6 +739,7 @@ inline std::uint8_t lookup_field(
           bytes_equal(name.data(), key.data(), key.size())) {
         return static_cast<std::uint8_t>(index);
       }
+      return field_metadata::no_field;
     }
     for (std::size_t i = 0; i < Count; ++i) {
       const std::string_view name = names[i];
@@ -672,10 +774,12 @@ bool read_object_fields_once(const value& input, T& out,
   const std::size_t count = input.size();
   std::uint64_t seen = 0;
   const auto names = collect_field_names(descriptors);
+  const bool names_match = field_names_match_metadata(meta, names);
   for (std::size_t member_index = 0; member_index < count; ++member_index) {
     const std::string_view key = input.key_at(member_index);
     const value member = input[member_index];
-    const std::uint8_t field_index = lookup_field(meta, names, key);
+    const std::uint8_t field_index =
+        lookup_field(meta, names, names_match, key);
     if (field_index == field_metadata::no_field) {
       continue;
     }
@@ -692,6 +796,8 @@ bool read_object_fields_once(const value& input, T& out,
           }
           using member_type =
               field_member_t<T, std::remove_cvref_t<decltype(descriptor)>>;
+          static_assert(reflection_supported<member_type>(),
+                        unsupported_field_message<T, member_type>());
           result<member_type> parsed = read_node<member_type>(member);
           if (!parsed) {
             broken = true;
@@ -725,6 +831,8 @@ result<T> read_object_fields_legacy(const value& input) {
           }
           using member_type =
               std::remove_cvref_t<decltype(out.*(item.member))>;
+          static_assert(reflection_supported<member_type>(),
+                        unsupported_field_message<T, member_type>());
           const std::optional<value> found = input.find(item.name);
           if (!found) {
             if constexpr (!is_optional_v<member_type>) {
@@ -952,7 +1060,7 @@ result<T> read_node(const value& input) {
     }
     return read_object_fields_legacy<T>(input);
   } else {
-    static_assert(unsupported<bare>, "type is not supported by reflection");
+    static_assert(unsupported<bare>, unsupported_type_message<bare>());
     return failure(error_code::type_mismatch,
                    "type is not supported by reflection");
   }
