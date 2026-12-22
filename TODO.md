@@ -93,6 +93,10 @@ entries short and concrete; delete nothing without a reason.
 
 - [ ] Keep test/library LOC ratio near 2.0x (currently 2.10x); add focused
       regression tests for each optimization and bug fix.
+- [ ] Fix Clang 23 build failure in `tests/test_reflection.cpp:1337`:
+      `static_assert(unsupported_type_message<int*>().find("int*") != npos)`
+      fails because Clang's `__PRETTY_FUNCTION__` omits the template argument
+      in that context; make the diagnostic include the type portably.
 - [ ] Run GCC 16 Debug/Release, Clang 23, ASan/UBSan, and AVX-512 under SDE;
       keep all named tests green.
 - [ ] Update `scripts/ci/select_tests.py` mappings for new files.
