@@ -1,12 +1,15 @@
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -67,6 +70,92 @@ auto reflect_fields(const test_profile&) {
       reflect::engine::field{"tags", &test_profile::tags},
       reflect::engine::field{"nickname", &test_profile::nickname},
       reflect::engine::field{"address", &test_profile::address},
+  };
+}
+
+enum class test_color : int { red = 1, green = 2, blue = 3 };
+
+auto reflect_enum(const test_color&) {
+  return std::tuple{
+      reflect::engine::enum_entry<test_color>{test_color::red, "red"},
+      reflect::engine::enum_entry<test_color>{test_color::green, "green"},
+  };
+}
+
+enum class test_plain_enum : int { low = 3, high = 9 };
+
+enum class test_bool_enum : bool { off = false, on = true };
+
+struct test_measurement {
+  std::string label;
+  double value = 0.0;
+};
+
+auto reflect_fields(const test_measurement&) {
+  return std::tuple{
+      reflect::engine::field{"label", &test_measurement::label},
+      reflect::engine::field{"value", &test_measurement::value},
+  };
+}
+
+struct test_palette {
+  std::string name;
+  test_color color = test_color::red;
+};
+
+auto reflect_fields(const test_palette&) {
+  return std::tuple{
+      reflect::engine::field{"name", &test_palette::name},
+      reflect::engine::field{"color", &test_palette::color},
+  };
+}
+
+struct test_empty_struct {};
+
+auto reflect_fields(const test_empty_struct&) { return std::tuple<>{}; }
+
+enum class test_wide_enum : std::uint64_t {
+  big = std::numeric_limits<std::uint64_t>::max(),
+  small = 11,
+};
+
+enum class test_negative_enum : int { negative = -5 };
+
+struct test_throwing_reflection {
+  int value = 0;
+};
+
+auto reflect_fields(const test_throwing_reflection& input) {
+  if (input.value < 0) {
+    throw std::invalid_argument("invalid argument hook");
+  }
+  return std::tuple{
+      reflect::engine::field{"value", &test_throwing_reflection::value},
+  };
+}
+
+struct test_throwing_runtime {
+  int value = 0;
+};
+
+auto reflect_fields(const test_throwing_runtime& input) {
+  if (input.value < 0) {
+    throw std::runtime_error("runtime hook");
+  }
+  return std::tuple{
+      reflect::engine::field{"value", &test_throwing_runtime::value},
+  };
+}
+
+struct test_text_view {
+  std::string_view text;
+  int count = 0;
+};
+
+auto reflect_fields(const test_text_view&) {
+  return std::tuple{
+      reflect::engine::field{"text", &test_text_view::text},
+      reflect::engine::field{"count", &test_text_view::count},
   };
 }
 
@@ -1658,6 +1747,726 @@ void expect_builder_error(const builder& input, error_code code,
                std::string{R"json({"counts":{"a":1,"b":2,"c":3}})json"});
       const document parsed = parse_ok(output);
       check_eq(parsed.root()["counts"]["c"].as_int64(), std::int64_t{3});
+    }};
+
+// @test builder.value.char_arrays
+[[maybe_unused]] static const registrar test_builder_value_char_arrays{
+    "builder.value.char_arrays", [] {
+      struct guarded_buffer {
+        char bytes[3] = {'x', 'y', 'z'};
+        char guard = 'Q';
+      };
+      builder b;
+      b.value("literal");
+      const document literal = build_ok(b);
+      check_eq(literal.root().as_string(), std::string_view{"literal"});
+      check_eq(reflect::json::stringify(literal),
+               std::string{R"("literal")"});
+
+      b.value("");
+      const document empty = build_ok(b);
+      check(empty.root().is_string());
+      check(empty.root().as_string().empty());
+      check_eq(reflect::json::stringify(empty), std::string{R"("")"});
+
+      char raw[3] = {'a', 'b', 'c'};
+      b.value(raw);
+      const document raw_doc = build_ok(b);
+      check_eq(raw_doc.root().as_string(), std::string_view{"abc"});
+      check_eq(raw_doc.root().as_string().size(), std::size_t{3});
+
+      guarded_buffer guarded;
+      b.value(guarded.bytes);
+      const document guarded_doc = build_ok(b);
+      check_eq(guarded_doc.root().as_string(), std::string_view{"xyz"});
+
+      const char const_raw[4] = {'w', 'x', 'y', 'z'};
+      b.value(const_raw);
+      const document const_doc = build_ok(b);
+      check_eq(const_doc.root().as_string(), std::string_view{"wxyz"});
+
+      char with_nul[4] = {'a', 'b', 'c', '\0'};
+      b.value(with_nul);
+      const document nul_doc = build_ok(b);
+      check_eq(nul_doc.root().as_string(), std::string_view{"abc"});
+
+      char embedded[5] = {'a', '\0', 'b', 'c', 'd'};
+      b.value(embedded);
+      const document embedded_doc = build_ok(b);
+      const std::string_view embedded_view = embedded_doc.root().as_string();
+      check_eq(embedded_view.size(), std::size_t{5});
+      check_eq(embedded_view, std::string_view{"a\0bcd", 5});
+      check_eq(reflect::json::stringify(embedded_doc),
+               std::string{R"("a\u0000bcd")"});
+      const document embedded_roundtrip =
+          parse_ok(reflect::json::stringify(embedded_doc));
+      check_eq(embedded_roundtrip.root().as_string(),
+               std::string_view{"a\0bcd", 5});
+
+      char mixed[7] = {'a', '\0', 'b', 'c', 'd', 'e', '\0'};
+      b.value(mixed);
+      const document mixed_doc = build_ok(b);
+      check_eq(mixed_doc.root().as_string(),
+               std::string_view{"a\0bcde", 6});
+
+      char all_nul[3] = {'\0', '\0', '\0'};
+      b.value(all_nul);
+      const document nulls = build_ok(b);
+      check_eq(nulls.root().as_string().size(), std::size_t{2});
+      check_eq(nulls.root().as_string(), std::string_view{"\0\0", 2});
+
+      b.value("a\0b");
+      const document literal_nul = build_ok(b);
+      check_eq(literal_nul.root().as_string(),
+               std::string_view{"a\0b", 3});
+
+      b.begin_array().value("one").value(raw).value(embedded).end_array();
+      const document nested = build_ok(b);
+      check_eq(nested.root().size(), std::size_t{3});
+      check_eq(nested.root()[0].as_string(), std::string_view{"one"});
+      check_eq(nested.root()[1].as_string(), std::string_view{"abc"});
+      check_eq(nested.root()[2].as_string(),
+               std::string_view{"a\0bcd", 5});
+    }};
+
+// @test builder.value.reflected_enum
+[[maybe_unused]] static const registrar test_builder_value_reflected_enum{
+    "builder.value.reflected_enum", [] {
+      builder b;
+      b.value(test_color::green);
+      const document named = build_ok(b);
+      check(named.root().is_string());
+      check_eq(named.root().as_string(), std::string_view{"green"});
+      check_eq(reflect::json::stringify(named), std::string{R"("green")"});
+
+      b.begin_array()
+          .value(test_color::red)
+          .value(test_color::green)
+          .end_array();
+      const document list = build_ok(b);
+      check_eq(reflect::json::stringify(list),
+               std::string{R"(["red","green"])"});
+
+      b.value(test_plain_enum::high);
+      const document plain = build_ok(b);
+      check(plain.root().is_int64());
+      check_eq(plain.root().as_int64(), std::int64_t{9});
+
+      b.value(test_bool_enum::on);
+      const document flag = build_ok(b);
+      check(flag.root().is_bool());
+      check(flag.root().as_bool());
+
+      const test_palette palette{"warm", test_color::green};
+      b.value(palette);
+      const document palette_doc = build_ok(b);
+      check_eq(reflect::json::stringify(palette_doc),
+               std::string{R"json({"name":"warm","color":"green"})json"});
+
+      b.value(std::optional<test_color>{});
+      const document empty_optional = build_ok(b);
+      check(empty_optional.root().is_null());
+
+      b.value(std::optional<test_color>{test_color::red});
+      const document optional_color = build_ok(b);
+      check_eq(optional_color.root().as_string(), std::string_view{"red"});
+
+      b.value(std::vector<test_color>{test_color::green, test_color::red});
+      const document colors = build_ok(b);
+      check_eq(reflect::json::stringify(colors),
+               std::string{R"(["green","red"])"});
+    }};
+
+// @test builder.value.invalid_enum_latches
+[[maybe_unused]] static const registrar test_builder_value_invalid_enum_latches{
+    "builder.value.invalid_enum_latches", [] {
+      const test_color invalid = static_cast<test_color>(3);
+      builder b;
+      b.begin_object().key("before").integer(1).key("bad").value(invalid);
+      expect_builder_error(b, error_code::type_mismatch,
+                           "enum value is not listed in reflect_enum");
+      check_eq(b.depth(), std::size_t{1});
+      check(!b.empty());
+      check(!b.complete());
+      check_eq(b.error().offset, std::size_t{0});
+      check_eq(b.error().line, std::uint32_t{0});
+      check_eq(b.error().column, std::uint32_t{0});
+      check(b.error().path.empty());
+      auto built = b.build();
+      expect_build_error(built, error_code::type_mismatch,
+                         "enum value is not listed in reflect_enum");
+      auto text = b.str();
+      expect_str_error(text, error_code::type_mismatch,
+                       "enum value is not listed in reflect_enum");
+      b.clear();
+      check(b.ok());
+      check(b.empty());
+      b.begin_object().key("ok").value(test_color::red).end_object();
+      check_eq(str_ok(b), std::string{R"json({"ok":"red"})json"});
+
+      const test_palette bad_palette{"broken", invalid};
+      b.value(bad_palette);
+      expect_builder_error(b, error_code::type_mismatch,
+                           "enum value is not listed in reflect_enum");
+      auto palette_built = b.build();
+      expect_build_error(palette_built, error_code::type_mismatch,
+                         "enum value is not listed in reflect_enum");
+      b.clear();
+
+      const std::vector<test_color> bad_vector{test_color::red, invalid};
+      b.begin_array().integer(5).value(bad_vector);
+      expect_builder_error(b, error_code::type_mismatch,
+                           "enum value is not listed in reflect_enum");
+      check_eq(b.depth(), std::size_t{1});
+      auto vector_built = b.build();
+      expect_build_error(vector_built, error_code::type_mismatch,
+                         "enum value is not listed in reflect_enum");
+      b.clear();
+
+      const std::optional<test_color> bad_optional{invalid};
+      b.value(bad_optional);
+      expect_builder_error(b, error_code::type_mismatch,
+                           "enum value is not listed in reflect_enum");
+      b.clear();
+
+      const std::map<std::string, test_color> bad_map{{"c", invalid}};
+      b.value(bad_map);
+      expect_builder_error(b, error_code::type_mismatch,
+                           "enum value is not listed in reflect_enum");
+      b.clear();
+
+      b.integer(42);
+      const document recovered = build_ok(b);
+      check_eq(recovered.root().as_int64(), std::int64_t{42});
+    }};
+
+// @test builder.value.reflected_nonfinite_rejected
+[[maybe_unused]] static const registrar test_builder_value_reflected_nonfinite_rejected{
+    "builder.value.reflected_nonfinite_rejected", [] {
+      const double nan = std::numeric_limits<double>::quiet_NaN();
+      const double inf = std::numeric_limits<double>::infinity();
+      const double negative_inf = -std::numeric_limits<double>::infinity();
+      auto check_nonfinite = [&](const auto& input) {
+        builder b;
+        b.begin_object().key("before").integer(1).key("bad").value(input);
+        expect_builder_error(b, error_code::number_out_of_range,
+                             "value contains a non-finite number");
+        check_eq(b.depth(), std::size_t{1});
+        check(!b.empty());
+        auto built = b.build();
+        expect_build_error(built, error_code::number_out_of_range,
+                           "value contains a non-finite number");
+        auto text = b.str();
+        expect_str_error(text, error_code::number_out_of_range,
+                         "value contains a non-finite number");
+        b.clear();
+        check(b.ok());
+        check(b.empty());
+        b.integer(3);
+        const document recovered = build_ok(b);
+        check_eq(recovered.root().as_int64(), std::int64_t{3});
+      };
+
+      check_nonfinite(test_measurement{"m", nan});
+      check_nonfinite(test_measurement{"m", inf});
+      check_nonfinite(test_measurement{"m", negative_inf});
+      check_nonfinite(std::vector<double>{1.0, nan, 2.0});
+      check_nonfinite(std::vector<double>{inf});
+      check_nonfinite(
+          std::vector<float>{1.0F, -std::numeric_limits<float>::infinity()});
+      check_nonfinite(
+          std::vector<test_measurement>{{"ok", 1.0}, {"bad", inf}});
+      check_nonfinite(std::optional<double>{nan});
+      check_nonfinite(
+          std::optional<test_measurement>{test_measurement{"m", inf}});
+      check_nonfinite(
+          std::map<std::string, double>{{"ok", 1.0}, {"bad", negative_inf}});
+      check_nonfinite(
+          std::map<std::string, std::vector<double>>{{"v", {nan}}});
+      check_nonfinite(std::array<double, 2>{1.0, nan});
+      check_nonfinite(
+          std::array<test_measurement, 1>{test_measurement{"m", inf}});
+      check_nonfinite(std::pair<std::string, double>{"p", nan});
+      check_nonfinite(std::tuple<int, double>{1, inf});
+      check_nonfinite(std::tuple<std::string, test_measurement>{
+          "t", test_measurement{"m", negative_inf}});
+      check_nonfinite(
+          std::unordered_map<std::string, double>{{"a", 1.0}, {"z", nan}});
+
+      for (const double direct_value : {nan, inf, negative_inf}) {
+        builder direct;
+        direct.value(direct_value);
+        expect_builder_error(direct, error_code::number_out_of_range,
+                             "number() requires a finite double value");
+        auto direct_built = direct.build();
+        expect_build_error(direct_built, error_code::number_out_of_range,
+                           "number() requires a finite double value");
+      }
+
+      builder b;
+      b.begin_object()
+          .key("measure")
+          .value(test_measurement{"speed", 2.5})
+          .key("list")
+          .value(std::vector<double>{0.5, 1.5})
+          .key("opt")
+          .value(std::optional<double>{4.5})
+          .key("map")
+          .value(std::map<std::string, double>{{"b", 2.0}, {"a", 1.0}})
+          .key("arr")
+          .value(std::array<double, 2>{3.5, 4.5})
+          .key("tup")
+          .value(std::tuple<int, double>{6, 5.5})
+          .key("pair")
+          .value(std::pair<std::string, double>{"k", 7.5})
+          .key("flags")
+          .value(std::vector<bool>{true, false})
+          .end_object();
+      const document doc = build_ok(b);
+      check_eq(doc.root()["measure"]["label"].as_string(),
+               std::string_view{"speed"});
+      check_eq(doc.root()["measure"]["value"].as_double(), 2.5);
+      check_eq(doc.root()["list"].size(), std::size_t{2});
+      check_eq(doc.root()["list"][0].as_double(), 0.5);
+      check_eq(doc.root()["opt"].as_double(), 4.5);
+      check_eq(doc.root()["map"].size(), std::size_t{2});
+      check_eq(doc.root()["map"].key_at(0), std::string_view{"a"});
+      check_eq(doc.root()["map"]["b"].as_double(), 2.0);
+      check_eq(doc.root()["arr"].size(), std::size_t{2});
+      check_eq(doc.root()["arr"][1].as_double(), 4.5);
+      check_eq(doc.root()["tup"].size(), std::size_t{2});
+      check_eq(doc.root()["tup"][0].as_int64(), std::int64_t{6});
+      check_eq(doc.root()["tup"][1].as_double(), 5.5);
+      check_eq(doc.root()["pair"][0].as_string(), std::string_view{"k"});
+      check_eq(doc.root()["pair"][1].as_double(), 7.5);
+      check_eq(doc.root()["flags"].size(), std::size_t{2});
+      check_eq(doc.root()["flags"][0].as_bool(), true);
+      check_eq(doc.root()["flags"][1].as_bool(), false);
+    }};
+
+// @test builder.value.unordered_map_deterministic
+[[maybe_unused]] static const registrar test_builder_value_unordered_map_deterministic{
+    "builder.value.unordered_map_deterministic", [] {
+      const std::unordered_map<std::string, int> values{
+          {"c", 3}, {"a", 1}, {"b", 2}};
+      builder b;
+      b.value(values);
+      const document doc = build_ok(b);
+      check_eq(reflect::json::stringify(doc),
+               std::string{R"json({"a":1,"b":2,"c":3})json"});
+      check_eq(doc.root().key_at(0), std::string_view{"a"});
+      check_eq(doc.root().key_at(1), std::string_view{"b"});
+      check_eq(doc.root().key_at(2), std::string_view{"c"});
+
+      const std::unordered_map<std::string, std::vector<double>> nested{
+          {"z", {1.0}}, {"a", {0.0, 2.0}}, {"m", {}}};
+      b.value(nested);
+      const document nested_doc = build_ok(b);
+      check_eq(
+          reflect::json::stringify(nested_doc),
+          std::string{
+              R"json({"a":[0,2],"m":[],"z":[1]})json"});
+    }};
+
+// @test builder.object.large_hash_duplicates
+[[maybe_unused]] static const registrar test_builder_object_large_hash_duplicates{
+    "builder.object.large_hash_duplicates", [] {
+      builder b;
+      b.begin_object();
+      for (int index = 0; index < 2048; ++index) {
+        b.key("k" + std::to_string(index)).integer(index);
+      }
+      b.end_object();
+      const document large = build_ok(b);
+      check_eq(large.root().size(), std::size_t{2048});
+      check_eq(large.root().key_at(0), std::string_view{"k0"});
+      check_eq(large.root().key_at(1024), std::string_view{"k1024"});
+      check_eq(large.root().key_at(2047), std::string_view{"k2047"});
+      check_eq(large.root()["k0"].as_int64(), std::int64_t{0});
+      check_eq(large.root()["k2047"].as_int64(), std::int64_t{2047});
+
+      builder reject;
+      reject.begin_object();
+      for (int index = 0; index < 512; ++index) {
+        reject.key("k" + std::to_string(index)).integer(index);
+      }
+      reject.key("k37").integer(-1);
+      expect_builder_error(reject, error_code::duplicate_key,
+                           "duplicate object key 'k37'");
+      auto reject_built = reject.build();
+      expect_build_error(reject_built, error_code::duplicate_key,
+                         "duplicate object key 'k37'");
+      reject.clear();
+
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+      builder last(last_options);
+      last.begin_object();
+      for (int index = 0; index < 1024; ++index) {
+        last.key("k" + std::to_string(index)).integer(index);
+      }
+      last.key("k500")
+          .integer(9001)
+          .key("k0")
+          .integer(-1)
+          .key("k1023")
+          .integer(-2)
+          .end_object();
+      const document replaced = build_ok(last);
+      check_eq(replaced.root().size(), std::size_t{1024});
+      check_eq(replaced.root().key_at(0), std::string_view{"k0"});
+      check_eq(replaced.root().key_at(500), std::string_view{"k500"});
+      check_eq(replaced.root().key_at(1023), std::string_view{"k1023"});
+      check_eq(replaced.root()["k500"].as_int64(), std::int64_t{9001});
+      check_eq(replaced.root()["k0"].as_int64(), std::int64_t{-1});
+      check_eq(replaced.root()["k1023"].as_int64(), std::int64_t{-2});
+      check_eq(replaced.root()["k512"].as_int64(), std::int64_t{512});
+
+      builder_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      builder first(first_options);
+      first.begin_object();
+      for (int index = 0; index < 512; ++index) {
+        first.key("k" + std::to_string(index)).integer(index);
+      }
+      first.key("k17")
+          .integer(-5)
+          .key("k511")
+          .string("ignored")
+          .key("tail")
+          .integer(77)
+          .end_object();
+      const document kept = build_ok(first);
+      check_eq(kept.root().size(), std::size_t{513});
+      check_eq(kept.root()["k17"].as_int64(), std::int64_t{17});
+      check_eq(kept.root()["k511"].as_int64(), std::int64_t{511});
+      check_eq(kept.root()["tail"].as_int64(), std::int64_t{77});
+      check_eq(kept.root().key_at(512), std::string_view{"tail"});
+    }};
+
+// @test builder.value.reflected_container_depth_limits
+[[maybe_unused]] static const registrar test_builder_value_reflected_container_depth_limits{
+    "builder.value.reflected_container_depth_limits", [] {
+      builder_options zero_options;
+      zero_options.max_depth = 0;
+      builder flat(zero_options);
+      flat.value(std::vector<int>{1, 2});
+      expect_builder_error(flat, error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      flat.clear();
+      flat.value(std::array<int, 1>{1});
+      expect_builder_error(flat, error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      flat.clear();
+      flat.value(std::tuple<int>{1});
+      expect_builder_error(flat, error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      flat.clear();
+      flat.value(std::map<std::string, int>{{"a", 1}});
+      expect_builder_error(flat, error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      flat.clear();
+      flat.value(test_measurement{"m", 1.0});
+      expect_builder_error(flat, error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      flat.clear();
+      flat.value(std::optional<double>{2.5});
+      const document optional_scalar = build_ok(flat);
+      check_eq(optional_scalar.root().as_double(), 2.5);
+
+      builder_options shallow_options;
+      shallow_options.max_depth = 1;
+      builder shallow(shallow_options);
+      shallow.value(std::vector<int>{1, 2});
+      const document flat_array = build_ok(shallow);
+      check_eq(flat_array.root().size(), std::size_t{2});
+
+      shallow.value(std::vector<std::vector<int>>{{1}});
+      expect_builder_error(shallow, error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      shallow.clear();
+      shallow.value(test_measurement{"m", 1.0});
+      const document flat_object = build_ok(shallow);
+      check_eq(flat_object.root()["label"].as_string(),
+               std::string_view{"m"});
+      shallow.value(sample_profile());
+      expect_builder_error(shallow, error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      shallow.clear();
+
+      builder_options two_options;
+      two_options.max_depth = 2;
+      builder two(two_options);
+      two.begin_object()
+          .key("good")
+          .value(std::vector<int>{1})
+          .key("bad")
+          .value(std::vector<std::vector<int>>{{1}});
+      expect_builder_error(two, error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      check_eq(two.depth(), std::size_t{1});
+      auto two_built = two.build();
+      expect_build_error(two_built, error_code::max_depth,
+                         "maximum nesting depth exceeded");
+      two.clear();
+      two.begin_object()
+          .key("m")
+          .value(std::map<std::string, int>{{"a", 1}})
+          .end_object();
+      const document two_doc = build_ok(two);
+      check_eq(two_doc.root()["m"]["a"].as_int64(), std::int64_t{1});
+    }};
+
+// @test builder.value.reflected_empty_containers
+[[maybe_unused]] static const registrar test_builder_value_reflected_empty_containers{
+    "builder.value.reflected_empty_containers", [] {
+      builder b;
+      b.value(test_empty_struct{});
+      check_eq(str_ok(b), std::string{"{}"});
+
+      b.value(std::vector<int>{});
+      check_eq(str_ok(b), std::string{"[]"});
+
+      b.value(std::array<int, 0>{});
+      check_eq(str_ok(b), std::string{"[]"});
+
+      b.value(std::tuple<>{});
+      check_eq(str_ok(b), std::string{"[]"});
+
+      b.value(std::map<std::string, int>{});
+      check_eq(str_ok(b), std::string{"{}"});
+
+      b.value(std::unordered_map<std::string, int>{});
+      check_eq(str_ok(b), std::string{"{}"});
+
+      b.value(std::optional<test_empty_struct>{});
+      check_eq(str_ok(b), std::string{"null"});
+
+      b.value(std::optional<test_empty_struct>{test_empty_struct{}});
+      check_eq(str_ok(b), std::string{"{}"});
+
+      b.value(std::vector<test_empty_struct>{test_empty_struct{}});
+      check_eq(str_ok(b), std::string{"[{}]"});
+
+      b.begin_array()
+          .value(std::vector<int>{})
+          .value(std::tuple<>{})
+          .value(std::array<int, 0>{})
+          .end_array();
+      check_eq(str_ok(b), std::string{"[[],[],[]]"});
+    }};
+
+// @test builder.value.reflected_enum_underlying_types
+[[maybe_unused]] static const registrar test_builder_value_reflected_enum_underlying_types{
+    "builder.value.reflected_enum_underlying_types", [] {
+      builder b;
+      b.value(test_wide_enum::big);
+      const document wide = build_ok(b);
+      check(wide.root().is_double());
+      check_eq(wide.root().as_double(),
+               static_cast<double>(
+                   std::numeric_limits<std::uint64_t>::max()));
+
+      b.value(test_wide_enum::small);
+      const document small = build_ok(b);
+      check(small.root().is_int64());
+      check_eq(small.root().as_int64(), std::int64_t{11});
+
+      b.value(test_negative_enum::negative);
+      const document negative = build_ok(b);
+      check(negative.root().is_int64());
+      check_eq(negative.root().as_int64(), std::int64_t{-5});
+
+      b.value(std::map<std::string, test_color>{
+          {"first", test_color::green}, {"second", test_color::red}});
+      const document mapped = build_ok(b);
+      check_eq(reflect::json::stringify(mapped),
+               std::string{
+                   R"json({"first":"green","second":"red"})json"});
+
+      b.value(std::array<test_plain_enum, 2>{
+          test_plain_enum::low, test_plain_enum::high});
+      const document sequence = build_ok(b);
+      check_eq(reflect::json::stringify(sequence),
+               std::string{"[3,9]"});
+    }};
+
+// @test builder.value.reflected_string_views_copied
+[[maybe_unused]] static const registrar test_builder_value_reflected_string_views_copied{
+    "builder.value.reflected_string_views_copied", [] {
+      std::string backing = "long-enough-to-avoid-sso";
+      test_text_view view{backing, 7};
+      builder b;
+      b.value(view);
+      backing.assign(64, 'x');
+      const document doc = build_ok(b);
+      check_eq(doc.root()["text"].as_string(),
+               std::string_view{"long-enough-to-avoid-sso"});
+      check_eq(doc.root()["count"].as_int64(), std::int64_t{7});
+
+      std::string alpha = "alpha";
+      std::string beta = "beta";
+      std::string gamma = "gamma";
+      const std::map<std::string_view, int> entries{
+          {beta, 2}, {alpha, 1}, {gamma, 3}};
+      b.value(entries);
+      alpha.assign(32, 'z');
+      beta.assign(32, 'y');
+      gamma.assign(32, 'x');
+      const std::string output = str_ok(b);
+      check_eq(output,
+               std::string{R"json({"alpha":1,"beta":2,"gamma":3})json"});
+
+      b.value(test_text_view{"static-view", 1});
+      const document static_doc = build_ok(b);
+      check_eq(static_doc.root()["text"].as_string(),
+               std::string_view{"static-view"});
+    }};
+
+// @test builder.value.reflected_hook_exceptions_latched
+[[maybe_unused]] static const registrar test_builder_value_reflected_hook_exceptions_latched{
+    "builder.value.reflected_hook_exceptions_latched", [] {
+      builder b;
+      b.value(test_throwing_reflection{5});
+      const document valid = build_ok(b);
+      check_eq(valid.root()["value"].as_int64(), std::int64_t{5});
+      b.value(test_throwing_runtime{8});
+      const document runtime_valid = build_ok(b);
+      check_eq(runtime_valid.root()["value"].as_int64(), std::int64_t{8});
+
+      b.begin_array().integer(1).value(test_throwing_reflection{-1});
+      expect_builder_error(b, error_code::type_mismatch,
+                           "value conversion failed: invalid argument hook");
+      check_eq(b.depth(), std::size_t{1});
+      check(!b.empty());
+      auto built = b.build();
+      expect_build_error(built, error_code::type_mismatch,
+                         "value conversion failed: invalid argument hook");
+      auto text = b.str();
+      expect_str_error(text, error_code::type_mismatch,
+                       "value conversion failed: invalid argument hook");
+      b.clear();
+      check(b.ok());
+
+      b.begin_object()
+          .key("ok")
+          .value(test_throwing_runtime{4})
+          .key("bad")
+          .value(test_throwing_runtime{-2});
+      expect_builder_error(b, error_code::custom,
+                           "value conversion failed: runtime hook");
+      check_eq(b.depth(), std::size_t{1});
+      auto runtime_built = b.build();
+      expect_build_error(runtime_built, error_code::custom,
+                         "value conversion failed: runtime hook");
+      b.clear();
+
+      b.value(std::vector<test_throwing_runtime>{
+          test_throwing_runtime{1}, test_throwing_runtime{-3}});
+      expect_builder_error(b, error_code::custom,
+                           "value conversion failed: runtime hook");
+      b.clear();
+      b.begin_array().value(test_throwing_reflection{2}).end_array();
+      check_eq(str_ok(b), std::string{"[{\"value\":2}]"});
+    }};
+
+// @test builder.object.hash_index_per_frame
+[[maybe_unused]] static const registrar test_builder_object_hash_index_per_frame{
+    "builder.object.hash_index_per_frame", [] {
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+      builder last(last_options);
+      last.begin_object()
+          .key("outer")
+          .integer(1)
+          .key("nested")
+          .begin_object()
+          .key("outer")
+          .integer(2)
+          .key("outer")
+          .integer(3)
+          .key("other")
+          .integer(4)
+          .end_object()
+          .key("outer")
+          .integer(5)
+          .end_object();
+      const document nested = build_ok(last);
+      check_eq(reflect::json::stringify(nested),
+               std::string{
+                   R"json({"outer":5,"nested":{"outer":3,"other":4}})json"});
+      check_eq(nested.root().key_at(0), std::string_view{"outer"});
+      check_eq(nested.root().key_at(1), std::string_view{"nested"});
+      check_eq(nested.root()["nested"].key_at(0),
+               std::string_view{"outer"});
+      check_eq(nested.root()["nested"].key_at(1),
+               std::string_view{"other"});
+
+      builder_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      builder first(first_options);
+      first.begin_object()
+          .key("dup")
+          .integer(1)
+          .key("nested")
+          .begin_object()
+          .key("dup")
+          .integer(2)
+          .key("dup")
+          .integer(3)
+          .end_object()
+          .key("dup")
+          .integer(4)
+          .end_object();
+      const document kept = build_ok(first);
+      check_eq(reflect::json::stringify(kept),
+               std::string{
+                   R"json({"dup":1,"nested":{"dup":2}})json"});
+
+      builder reject;
+      reject.begin_object()
+          .key("same")
+          .integer(1)
+          .key("child")
+          .begin_object()
+          .key("same")
+          .integer(2)
+          .key("same")
+          .integer(3);
+      expect_builder_error(reject, error_code::duplicate_key,
+                           "duplicate object key 'same'");
+      auto reject_built = reject.build();
+      expect_build_error(reject_built, error_code::duplicate_key,
+                         "duplicate object key 'same'");
+    }};
+
+// @test builder.value.reflected_optional_chain
+[[maybe_unused]] static const registrar test_builder_value_reflected_optional_chain{
+    "builder.value.reflected_optional_chain", [] {
+      builder b;
+      b.value(std::optional<std::optional<int>>{});
+      check_eq(str_ok(b), std::string{"null"});
+
+      b.value(std::optional<std::optional<int>>{
+          std::optional<int>{}});
+      check_eq(str_ok(b), std::string{"null"});
+
+      b.value(std::optional<std::optional<int>>{
+          std::optional<int>{7}});
+      check_eq(str_ok(b), std::string{"7"});
+
+      b.value(std::vector<std::optional<int>>{1, std::nullopt, 3});
+      check_eq(str_ok(b), std::string{"[1,null,3]"});
+
+      b.value(std::map<std::string, std::optional<double>>{
+          {"present", 1.5}, {"absent", std::nullopt}});
+      check_eq(str_ok(b), std::string{R"json({"absent":null,"present":1.5})json"});
+
+      const double invalid = std::numeric_limits<double>::quiet_NaN();
+      b.value(std::vector<std::optional<double>>{1.0, invalid});
+      expect_builder_error(b, error_code::number_out_of_range,
+                           "value contains a non-finite number");
+      b.clear();
     }};
 
 }  // namespace

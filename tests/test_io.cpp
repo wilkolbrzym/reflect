@@ -733,4 +733,162 @@ void expect_same_parse_error(std::string_view input,
                    R"json({"a":{"b":[]},"m":2.5,"z":[1,{"nested":"line\nquote\""},null,true]})json"});
     }};
 
+// @test io.text_file.empty_path_errors
+[[maybe_unused]] static const registrar test_io_text_file_empty_path_errors{
+    "io.text_file.empty_path_errors", [] {
+      const fs::path empty;
+      auto read = read_text_file(empty);
+      expect_io_failure(read, "file does not exist");
+      check_eq(std::string_view{read.error().message},
+               std::string_view{"file does not exist: ''"});
+      auto parsed = parse_file(empty);
+      expect_io_failure(parsed, "file does not exist");
+      check_eq(std::string_view{parsed.error().message},
+               std::string_view{"file does not exist: ''"});
+      auto written = write_text_file(empty, "payload");
+      expect_io_failure(written, "cannot open file");
+      check_eq(std::string_view{written.error().message},
+               std::string_view{"cannot open file '' for writing"});
+
+      const document doc = parse_ok("{}");
+      auto write_document = write_file(empty, doc);
+      expect_io_failure(write_document, "cannot open file");
+      check_eq(std::string_view{write_document.error().message},
+               std::string_view{"cannot open file '' for writing"});
+      auto write_value = write_file(empty, doc.root());
+      expect_io_failure(write_value, "cannot open file");
+      check_eq(write_value.error().message, write_document.error().message);
+    }};
+
+// @test io.text_file.nul_and_large_binary
+[[maybe_unused]] static const registrar test_io_text_file_nul_and_large_binary{
+    "io.text_file.nul_and_large_binary", [] {
+      const temp_dir dir;
+      const fs::path path = dir.file("nul-large.bin");
+
+      const std::string zeros(20000, '\0');
+      check(write_text_file(path, zeros).has_value());
+      auto read_zeros = read_text_file(path);
+      if (!read_zeros) {
+        fail("read_text_file failed for NUL-only content: " +
+             reflect::test::describe(read_zeros.error()));
+      }
+      check_eq(read_zeros->size(), zeros.size());
+      check_eq(*read_zeros, zeros);
+
+      std::string large;
+      const std::size_t large_size = 1048576U + 17U;
+      large.reserve(large_size);
+      for (std::size_t index = 0; index < large_size; ++index) {
+        large.push_back(
+            static_cast<char>((index * 131U + 7U) % 256U));
+      }
+      check(write_text_file(path, large).has_value());
+      auto read_large = read_text_file(path);
+      if (!read_large) {
+        fail("read_text_file failed for large binary content: " +
+             reflect::test::describe(read_large.error()));
+      }
+      check_eq(read_large->size(), large.size());
+      check_eq(*read_large, large);
+      check_eq(static_cast<unsigned char>((*read_large)[8191]),
+               static_cast<unsigned char>(large[8191]));
+      check_eq(static_cast<unsigned char>((*read_large)[8192]),
+               static_cast<unsigned char>(large[8192]));
+      check_eq(static_cast<unsigned char>(read_large->back()),
+               static_cast<unsigned char>(large.back()));
+
+      const fs::path json_path = dir.file("nul.json");
+      const std::string content{"null\0payload", 12};
+      check(write_text_file(json_path, content).has_value());
+      auto read_json = read_text_file(json_path);
+      check(read_json.has_value());
+      check_eq(*read_json, content);
+      auto direct = reflect::json::parser::parse(content);
+      auto parsed = parse_file(json_path);
+      if (parsed) {
+        fail("expected NUL byte payload parse failure");
+      }
+      if (direct) {
+        fail("expected direct parser failure for NUL byte payload");
+      }
+      check_eq(parsed.error().code, direct.error().code);
+      check_eq(parsed.error().message, direct.error().message);
+      check_eq(parsed.error().offset, direct.error().offset);
+      check_eq(parsed.error().line, direct.error().line);
+      check_eq(parsed.error().column, direct.error().column);
+    }};
+
+// @test io.text_file.symlink_and_unicode_path
+[[maybe_unused]] static const registrar test_io_text_file_symlink_and_unicode_path{
+    "io.text_file.symlink_and_unicode_path", [] {
+      const temp_dir dir;
+      const fs::path target = dir.file("target.json");
+      const std::string content = R"json({"value":"ok"})json";
+      check(write_text_file(target, content).has_value());
+
+      const fs::path link = dir.file("link.json");
+      std::error_code link_error;
+      fs::create_symlink(target, link, link_error);
+      if (link_error) {
+        fail("cannot create file symlink: " + link_error.message());
+      }
+      auto read_link = read_text_file(link);
+      check(read_link.has_value());
+      check_eq(*read_link, content);
+      auto parsed_link = parse_file(link);
+      check(parsed_link.has_value());
+      check_eq(parsed_link->root()["value"].as_string(),
+               std::string_view{"ok"});
+
+      const std::string replacement = R"json([1,2,3])json";
+      check(write_text_file(link, replacement).has_value());
+      auto read_target = read_text_file(target);
+      check(read_target.has_value());
+      check_eq(*read_target, replacement);
+      auto parsed_target = parse_file(target);
+      check(parsed_target.has_value());
+      check_eq(parsed_target->root().size(), std::size_t{3});
+
+      const fs::path broken_link = dir.file("broken-link.json");
+      std::error_code broken_error;
+      fs::create_symlink(dir.file("missing-target.json"), broken_link,
+                          broken_error);
+      if (broken_error) {
+        fail("cannot create broken symlink: " + broken_error.message());
+      }
+      auto read_broken = read_text_file(broken_link);
+      expect_io_failure(read_broken, "file does not exist");
+      auto parsed_broken = parse_file(broken_link);
+      expect_io_failure(parsed_broken, "file does not exist");
+
+      const fs::path directory_link = dir.file("dir-link");
+      std::error_code directory_error;
+      fs::create_directory_symlink(dir.path, directory_link, directory_error);
+      if (directory_error) {
+        fail("cannot create directory symlink: " +
+             directory_error.message());
+      }
+      auto read_directory_link = read_text_file(directory_link);
+      expect_io_failure(read_directory_link, "path is a directory");
+      auto parsed_directory_link = parse_file(directory_link);
+      expect_io_failure(parsed_directory_link, "path is a directory");
+
+      const fs::path unicode_path =
+          dir.file("za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87.json");
+      check(write_text_file(unicode_path, content).has_value());
+      auto unicode_read = read_text_file(unicode_path);
+      check(unicode_read.has_value());
+      check_eq(*unicode_read, content);
+      auto unicode_parsed = parse_file(unicode_path);
+      check(unicode_parsed.has_value());
+      check_eq(unicode_parsed->root()["value"].as_string(),
+               std::string_view{"ok"});
+      auto unicode_missing =
+          read_text_file(dir.file("missing-\xC3\xA9.json"));
+      expect_io_failure(unicode_missing, "file does not exist");
+      check(unicode_missing.error().message.find("\xC3\xA9") !=
+            std::string::npos);
+    }};
+
 }  // namespace

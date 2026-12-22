@@ -2199,4 +2199,105 @@ auto reflect_fields(const od_w3_dup_t& input) {
       od_w3_dup_b = "y";
     }};
 
+
+// @test ondemand.direct_reader.compact_matrix
+[[maybe_unused]] static const registrar test_ondemand_direct_reader_matrix{
+    "ondemand.direct_reader.compact_matrix", [] {
+      const std::string compact =
+          R"({"point":[1,2],"pair_value":["k",3],"tuple_value":[4,true],)"
+          R"("grid":{"a":[5,6]},"labels":{"x":"y","a":"b"},)"
+          R"("priority":9,"tier":"gold","maybe":[7]})";
+      const od_spread_t direct = parse_typed<od_spread_t>(compact);
+      const document doc = parse_doc(compact);
+      const auto tape = doc.root().get<od_spread_t>();
+      check(tape.has_value(), "compact tape spread parse");
+      if (tape) {
+        check_eq(direct.point[0], tape->point[0]);
+        check_eq(direct.point[1], tape->point[1]);
+        check_eq(direct.pair_value.first, tape->pair_value.first);
+        check_eq(direct.pair_value.second, tape->pair_value.second);
+        check_eq(std::get<0>(direct.tuple_value),
+                 std::get<0>(tape->tuple_value));
+        check_eq(std::get<1>(direct.tuple_value),
+                 std::get<1>(tape->tuple_value));
+        check_eq(direct.grid.at("a")[0], tape->grid.at("a")[0]);
+        check_eq(direct.grid.at("a")[1], tape->grid.at("a")[1]);
+        check_eq(direct.labels.at("a"), tape->labels.at("a"));
+        check_eq(direct.labels.at("x"), tape->labels.at("x"));
+        check(direct.priority == od_priority::high, "compact numeric enum");
+        check(direct.tier == od_tier::gold, "compact named enum");
+        check(direct.maybe.has_value() && (*direct.maybe)[0] == 7,
+              "compact optional array");
+      }
+      const std::string compact_batch =
+          "[{\"point\":[1,2],\"pair_value\":[\"k\",3],\"tuple_value\":[4,true],"
+          "\"grid\":{},\"labels\":{},\"priority\":1,\"tier\":\"silver\","
+          "\"maybe\":null},{\"point\":[8,9],\"pair_value\":[\"m\",10],"
+          "\"tuple_value\":[11,false],\"grid\":{\"z\":[1,2]},"
+          "\"labels\":{\"q\":\"r\"},\"priority\":5,\"tier\":\"gold\","
+          "\"maybe\":null}]";
+      const auto batch = parse_typed<std::vector<od_spread_t>>(compact_batch);
+      check_eq(batch.size(), std::size_t{2});
+      check_eq(batch[0].point[1], 2);
+      check(batch[0].grid.empty(), "compact empty map");
+      check(batch[0].labels.empty(), "compact empty unordered map");
+      check(batch[0].tier == od_tier::silver, "compact batch enum");
+      check(batch[1].grid.at("z")[1], "compact batch nested map");
+      check(batch[1].tier == od_tier::gold, "compact batch second enum");
+      const std::string spaced =
+          R"( { "point" : [ 1 , 2 ] , "pair_value" : [ "k" , 3 ] ,)"
+          R"( "tuple_value" : [ 4 , true ] , "grid" : { "a" : [ 5 , 6 ] } ,)"
+          R"( "labels" : { "x" : "y" , "a" : "b" } , "priority" : 9 ,)"
+          R"( "tier" : "gold" , "maybe" : [ 7 ] } )";
+      const od_spread_t spaced_value = parse_typed<od_spread_t>(spaced);
+      check_eq(spaced_value.point[0], 1);
+      check_eq(spaced_value.grid.at("a")[1], 6);
+      check(spaced_value.priority == od_priority::high, "spaced enum");
+      const std::string escaped_map =
+          R"({"point":[1,2],"pair_value":["k",3],"tuple_value":[4,true],)"
+          R"("grid":{"a\u0062":[5,6]},"labels":{},"priority":1,)"
+          R"("tier":"silver","maybe":null})";
+      const od_spread_t escaped_value = parse_typed<od_spread_t>(escaped_map);
+      check_eq(escaped_value.grid.at("ab")[0], 5);
+      const auto empty_containers = parse_typed<
+          std::tuple<std::vector<int>, std::array<int, 0>,
+                     std::map<std::string, int>, std::optional<int>>>(
+          "[[],[],{},null]");
+      check(std::get<0>(empty_containers).empty(), "empty vector compact");
+      check(std::get<2>(empty_containers).empty(), "empty map compact");
+      check(!std::get<3>(empty_containers).has_value(),
+            "null optional compact");
+      const auto bool_enum =
+          parse_typed<std::optional<od_bool_flag>>("true");
+      check(bool_enum.has_value() && *bool_enum == od_bool_flag::on,
+            "compact bool enum");
+      const auto unsigned_zero = parse_typed<std::uint64_t>("-0");
+      check_eq(unsigned_zero, std::uint64_t{0});
+      const std::string escaped_u64 =
+          R"({"label":"a\nb","value":18446744073709551615})";
+      const od_labeled_u64_t escaped_u64_value =
+          parse_typed<od_labeled_u64_t>(escaped_u64);
+      check_eq(escaped_u64_value.value,
+               std::numeric_limits<std::uint64_t>::max());
+      const std::string malformed = R"({"point":[1],"pair_value":["k",3]})";
+      auto bad = reflect::json::ondemand::parse<od_spread_t>(malformed);
+      const document bad_doc = parse_doc(malformed);
+      const auto bad_legacy = bad_doc.root().get<od_spread_t>();
+      check(!bad.has_value() && !bad_legacy.has_value(),
+            "malformed compact both fail");
+      if (!bad && !bad_legacy) {
+        check_eq(bad.error().code, bad_legacy.error().code);
+        check_eq(bad.error().message, bad_legacy.error().message);
+        check_eq(bad.error().path, bad_legacy.error().path);
+        check_eq(bad.error().offset, bad_legacy.error().offset);
+      }
+      const std::string invalid_double =
+          R"({"point":[1,2],"pair_value":["k",3],"tuple_value":[4,true],)"
+          R"("grid":{},"labels":{},"priority":1,"tier":"silver",)"
+          R"("maybe":1.25e2})";
+      auto bad_double = reflect::json::ondemand::parse<od_spread_t>(
+          invalid_double);
+      check(!bad_double.has_value(), "wrong optional array type fails");
+    }};
+
 }  // namespace

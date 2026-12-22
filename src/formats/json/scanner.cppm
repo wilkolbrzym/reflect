@@ -1431,34 +1431,11 @@ inline unsigned popcount64(std::uint64_t value) noexcept {
 // pairs and a final single index, mirroring simdjson's bit indexer.
 inline void write_event_bits(std::uint32_t*& tail, std::uint32_t base,
                              std::uint64_t bits) noexcept {
-  if (bits == 0) {
-    return;
-  }
-  unsigned count = popcount64(bits);
   std::uint32_t* dst = tail;
-  while (count >= 4) {
-    dst[0] = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    bits &= bits - 1;
-    dst[1] = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    bits &= bits - 1;
-    dst[2] = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    bits &= bits - 1;
-    dst[3] = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    bits &= bits - 1;
-    dst += 4;
-    count -= 4;
-  }
-  if (count >= 2) {
-    dst[0] = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    bits &= bits - 1;
-    dst[1] = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    bits &= bits - 1;
-    dst += 2;
-    count -= 2;
-  }
-  if (count != 0) {
+  while (bits != 0) {
     *dst = base + static_cast<std::uint32_t>(std::countr_zero(bits));
     ++dst;
+    bits &= bits - 1;
   }
   tail = dst;
 }
@@ -1807,6 +1784,9 @@ class fast_stage2 {
     std::size_t depth = 0;
     const std::uint32_t event_limit =
         static_cast<std::uint32_t>(event_count_);
+    static thread_local std::vector<std::uint32_t> scalar_indices;
+    scalar_indices.clear();
+    scalar_indices.reserve(event_count_ / 2 + 64);
     std::uint32_t i = 0;
     std::uint32_t close_cursor = 0;
     while (i < event_limit) {
@@ -1904,26 +1884,33 @@ class fast_stage2 {
       while (end > pos && is_json_whitespace(data_[end - 1])) {
         --end;
       }
-      token_kind kind = token_kind::null_value;
-      if (!classify_scalar_fast(
-              data_ + pos, static_cast<std::size_t>(end - pos), kind)) {
-        return false;
-      }
       state = action & 0x0FU;
       ++count;
       token* slot = reserve();
       if (slot == nullptr) {
         return false;
       }
+      const std::uint32_t token_index = written_ - 1;
       slot->begin = pos;
       slot->end = end;
       slot->subtree_end = 0;
       slot->count = 0;
-      slot->kind = kind;
+      slot->kind = token_kind::number;
+      scalar_indices.push_back(token_index);
       ++i;
     }
     if (depth != 0 || state != kRootDone) {
       return false;
+    }
+    for (const std::uint32_t token_index : scalar_indices) {
+      token& item = out_[token_index];
+      token_kind kind = token_kind::null_value;
+      if (!classify_scalar_fast(
+              data_ + item.begin,
+              static_cast<std::size_t>(item.end - item.begin), kind)) {
+        return false;
+      }
+      item.kind = kind;
     }
     tape_.resize(written_);
     return true;

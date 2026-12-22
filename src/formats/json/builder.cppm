@@ -1,16 +1,22 @@
 module;
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <expected>
 #include <limits>
+#include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -22,6 +28,112 @@ import reflect.engine.reflection;
 import reflect.json.serializer;
 
 export namespace reflect::json {
+
+namespace builder_detail {
+
+template <class T>
+inline constexpr bool unsupported = false;
+
+template <class T>
+using bare_t = std::remove_cvref_t<T>;
+
+template <class T>
+struct optional_traits : std::false_type {};
+
+template <class T>
+struct optional_traits<std::optional<T>> : std::true_type {
+  using value_type = T;
+};
+
+template <class T>
+inline constexpr bool is_optional_v = optional_traits<bare_t<T>>::value;
+
+template <class T>
+struct vector_traits : std::false_type {};
+
+template <class T, class Allocator>
+struct vector_traits<std::vector<T, Allocator>> : std::true_type {
+  using value_type = T;
+};
+
+template <class T>
+inline constexpr bool is_vector_v = vector_traits<bare_t<T>>::value;
+
+template <class T>
+struct array_traits : std::false_type {};
+
+template <class T, std::size_t N>
+struct array_traits<std::array<T, N>> : std::true_type {};
+
+template <class T>
+struct pair_traits : std::false_type {};
+
+template <class A, class B>
+struct pair_traits<std::pair<A, B>> : std::true_type {};
+
+template <class T>
+struct tuple_traits : std::false_type {};
+
+template <class... Ts>
+struct tuple_traits<std::tuple<Ts...>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_fixed_sequence_v =
+    array_traits<bare_t<T>>::value || pair_traits<bare_t<T>>::value ||
+    tuple_traits<bare_t<T>>::value;
+
+template <class T>
+struct map_traits : std::false_type {};
+
+template <class Key, class Mapped, class Compare, class Allocator>
+struct map_traits<std::map<Key, Mapped, Compare, Allocator>> : std::true_type {
+  using key_type = Key;
+  using mapped_type = Mapped;
+  static constexpr bool is_unordered = false;
+};
+
+template <class Key, class Mapped, class Hash, class Equal, class Allocator>
+struct map_traits<std::unordered_map<Key, Mapped, Hash, Equal, Allocator>>
+    : std::true_type {
+  using key_type = Key;
+  using mapped_type = Mapped;
+  static constexpr bool is_unordered = true;
+};
+
+template <class T>
+inline constexpr bool is_map_v = map_traits<bare_t<T>>::value;
+
+template <class T>
+inline constexpr bool is_string_key_v =
+    std::is_same_v<bare_t<T>, std::string> ||
+    std::is_same_v<bare_t<T>, std::string_view>;
+
+template <class T>
+constexpr auto reflect_fields(const T&) = delete;
+
+template <class T>
+concept reflectable = requires(const T& value) { reflect_fields(value); };
+
+template <class E>
+concept has_reflect_enum = std::is_enum_v<E> && requires(const E& value) {
+  reflect_enum(value);
+};
+
+template <class E>
+const auto& enum_table() {
+  static const auto entries = reflect_enum(E{});
+  return entries;
+}
+
+inline std::string_view map_key_view(const std::string& key) noexcept {
+  return key;
+}
+
+inline std::string_view map_key_view(std::string_view key) noexcept {
+  return key;
+}
+
+}  // namespace builder_detail
 
 // Options controlling deterministic construction of a JSON document.
 //
@@ -78,6 +190,7 @@ class builder {
     std::size_t existing = 0;
     std::string pending_key;
     std::vector<std::string> keys;
+    std::unordered_map<std::string, std::size_t> index;
     std::vector<staged_node> items;
 
     void reset_key() noexcept {
@@ -160,6 +273,10 @@ class builder {
 
   bool convert_value(const engine::value& input, std::size_t depth,
                      staged_node& out, engine::error& problem) const;
+
+  template <class T>
+  bool convert_reflected(const T& input, std::size_t depth, staged_node& out,
+                         engine::error& problem) const;
 
   static std::uint32_t compile_node(engine::builder& out,
                                     const staged_node& node);
@@ -245,20 +362,14 @@ inline builder& builder::key(std::string_view name) {
               "' received a value");
     return *this;
   }
-  std::size_t found = 0;
-  bool duplicate = false;
-  for (std::size_t index = 0; index < top.keys.size(); ++index) {
-    if (top.keys[index] == name) {
-      found = index;
-      duplicate = true;
-      break;
-    }
-  }
-  if (duplicate) {
+  std::string key_text{name};
+  const auto found_it = top.index.find(key_text);
+  if (found_it != top.index.end()) {
+    const std::size_t found = found_it->second;
     switch (options_.duplicates) {
       case engine::format::duplicate_keys::reject:
         latch(engine::error_code::duplicate_key,
-              "duplicate object key '" + std::string{name} + "'");
+              "duplicate object key '" + key_text + "'");
         return *this;
       case engine::format::duplicate_keys::first_wins:
         top.action = pending_action::skip;
@@ -270,7 +381,10 @@ inline builder& builder::key(std::string_view name) {
         break;
     }
   }
-  top.pending_key = std::string{name};
+  top.pending_key = std::move(key_text);
+  if (found_it == top.index.end()) {
+    top.index.emplace(top.pending_key, top.keys.size());
+  }
   top.key_ready = true;
   return *this;
 }
@@ -424,6 +538,222 @@ inline builder& builder::value(const engine::value& input) {
 }
 
 template <class T>
+inline bool builder::convert_reflected(const T& input, std::size_t depth,
+                                       staged_node& out,
+                                       engine::error& problem) const {
+  using bare = std::remove_cvref_t<T>;
+  const std::size_t limit =
+      std::min(options_.max_depth, engine::format::hard_max_depth);
+  if constexpr (std::is_same_v<bare, bool>) {
+    out.type = engine::kind::boolean;
+    out.boolean = input;
+    return true;
+  } else if constexpr (std::is_integral_v<bare>) {
+    if constexpr (std::is_signed_v<bare>) {
+      out.type = engine::kind::integer;
+      out.integer = static_cast<std::int64_t>(input);
+    } else {
+      constexpr std::uint64_t signed_limit = static_cast<std::uint64_t>(
+          std::numeric_limits<std::int64_t>::max());
+      const std::uint64_t wide = static_cast<std::uint64_t>(input);
+      if (wide > signed_limit) {
+        out.type = engine::kind::floating;
+        out.floating = static_cast<double>(wide);
+      } else {
+        out.type = engine::kind::integer;
+        out.integer = static_cast<std::int64_t>(wide);
+      }
+    }
+    return true;
+  } else if constexpr (std::is_floating_point_v<bare>) {
+    const double value = static_cast<double>(input);
+    if (!std::isfinite(value)) {
+      problem = make_error(engine::error_code::number_out_of_range,
+                           "value contains a non-finite number");
+      return false;
+    }
+    out.type = engine::kind::floating;
+    out.floating = value;
+    return true;
+  } else if constexpr (std::is_same_v<bare, std::string> ||
+                       std::is_same_v<bare, std::string_view>) {
+    out.type = engine::kind::string;
+    out.text = std::string{std::string_view{input}};
+    return true;
+  } else if constexpr (std::is_enum_v<bare>) {
+    if constexpr (builder_detail::has_reflect_enum<bare>) {
+      const auto& entries = builder_detail::enum_table<bare>();
+      std::string_view name;
+      bool found = false;
+      std::apply(
+          [&](const auto&... entry) {
+            ((!found && entry.value == input
+                  ? (name = entry.name, found = true)
+                  : false),
+             ...);
+          },
+          entries);
+      if (!found) {
+        problem = make_error(engine::error_code::type_mismatch,
+                             "enum value is not listed in reflect_enum");
+        return false;
+      }
+      out.type = engine::kind::string;
+      out.text.assign(name.data(), name.size());
+      return true;
+    } else {
+      using underlying = std::underlying_type_t<bare>;
+      return convert_reflected(static_cast<underlying>(input), depth, out,
+                               problem);
+    }
+  } else if constexpr (builder_detail::is_optional_v<bare>) {
+    if (!input.has_value()) {
+      out.type = engine::kind::null_value;
+      return true;
+    }
+    return convert_reflected(*input, depth, out, problem);
+  } else if constexpr (builder_detail::is_vector_v<bare>) {
+    if (depth >= limit) {
+      problem = make_error(engine::error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      return false;
+    }
+    using element_type =
+        typename builder_detail::vector_traits<bare>::value_type;
+    out.type = engine::kind::array;
+    out.elements.reserve(input.size());
+    if constexpr (std::is_same_v<element_type, bool>) {
+      for (const bool item : input) {
+        staged_node child;
+        child.type = engine::kind::boolean;
+        child.boolean = item;
+        out.elements.push_back(std::move(child));
+      }
+    } else {
+      for (const auto& item : input) {
+        staged_node child;
+        if (!convert_reflected(item, depth + 1, child, problem)) {
+          return false;
+        }
+        out.elements.push_back(std::move(child));
+      }
+    }
+    return true;
+  } else if constexpr (builder_detail::is_fixed_sequence_v<bare>) {
+    if (depth >= limit) {
+      problem = make_error(engine::error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      return false;
+    }
+    out.type = engine::kind::array;
+    out.elements.reserve(std::tuple_size_v<bare>);
+    bool ok = true;
+    std::apply(
+        [&](const auto&... element) {
+          auto add_element = [&](const auto& item) {
+            if (!ok) {
+              return;
+            }
+            staged_node child;
+            if (!convert_reflected(item, depth + 1, child, problem)) {
+              ok = false;
+              return;
+            }
+            out.elements.push_back(std::move(child));
+          };
+          (add_element(element), ...);
+        },
+        input);
+    return ok;
+  } else if constexpr (builder_detail::is_map_v<bare>) {
+    using traits = builder_detail::map_traits<bare>;
+    using key_type = typename traits::key_type;
+    if constexpr (!builder_detail::is_string_key_v<key_type>) {
+      static_assert(builder_detail::unsupported<key_type>,
+                    "map key type must be std::string or std::string_view");
+      return false;
+    } else {
+      if (depth >= limit) {
+        problem = make_error(engine::error_code::max_depth,
+                             "maximum nesting depth exceeded");
+        return false;
+      }
+      out.type = engine::kind::object;
+      out.keys.reserve(input.size());
+      out.members.reserve(input.size());
+      bool ok = true;
+      auto add_entry = [&](const auto& entry) {
+        if (!ok) {
+          return;
+        }
+        staged_node child;
+        if (!convert_reflected(entry.second, depth + 1, child, problem)) {
+          ok = false;
+          return;
+        }
+        out.keys.emplace_back(builder_detail::map_key_view(entry.first));
+        out.members.push_back(std::move(child));
+      };
+      if constexpr (traits::is_unordered) {
+        std::vector<const typename bare::value_type*> ordered;
+        ordered.reserve(input.size());
+        for (const auto& entry : input) {
+          ordered.push_back(&entry);
+        }
+        std::sort(ordered.begin(), ordered.end(),
+                  [](const auto* left, const auto* right) {
+                    return builder_detail::map_key_view(left->first) <
+                           builder_detail::map_key_view(right->first);
+                  });
+        for (const auto* entry : ordered) {
+          add_entry(*entry);
+        }
+      } else {
+        for (const auto& entry : input) {
+          add_entry(entry);
+        }
+      }
+      return ok;
+    }
+  } else if constexpr (builder_detail::reflectable<bare>) {
+    if (depth >= limit) {
+      problem = make_error(engine::error_code::max_depth,
+                           "maximum nesting depth exceeded");
+      return false;
+    }
+    const auto& descriptors = reflect_fields(input);
+    using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
+    out.type = engine::kind::object;
+    out.keys.reserve(std::tuple_size_v<descriptors_type>);
+    out.members.reserve(std::tuple_size_v<descriptors_type>);
+    bool ok = true;
+    std::apply(
+        [&](const auto&... descriptor) {
+          auto add_field = [&](const auto& item) {
+            if (!ok) {
+              return;
+            }
+            staged_node child;
+            if (!convert_reflected(input.*(item.member), depth + 1, child,
+                                   problem)) {
+              ok = false;
+              return;
+            }
+            out.keys.emplace_back(item.name);
+            out.members.push_back(std::move(child));
+          };
+          (add_field(descriptor), ...);
+        },
+        descriptors);
+    return ok;
+  } else {
+    static_assert(builder_detail::unsupported<bare>,
+                  "type is not supported by builder::value");
+    return false;
+  }
+}
+
+template <class T>
 builder& builder::value(const T& input) {
   if (failed_) {
     return *this;
@@ -462,10 +792,38 @@ builder& builder::value(const T& input) {
                        std::is_same_v<
                            std::remove_cv_t<std::remove_extent_t<bare>>,
                            char>) {
-    return string(std::string_view(static_cast<const char*>(input)));
+    constexpr std::size_t size = std::extent_v<bare>;
+    std::string_view view{input, size};
+    if (size > 0 && input[size - 1] == '\0') {
+      view.remove_suffix(1);
+    }
+    return string(view);
   } else {
-    const engine::document converted = engine::to_document(input);
-    return value(converted.root());
+    if (!ensure_value_slot()) {
+      return *this;
+    }
+    staged_node node;
+    engine::error problem;
+    try {
+      if (!convert_reflected(input, stack_.size(), node, problem)) {
+        latch(std::move(problem));
+        return *this;
+      }
+    } catch (const std::invalid_argument& exception) {
+      latch(engine::error_code::type_mismatch,
+            std::string{"value conversion failed: "} + exception.what());
+      return *this;
+    } catch (const std::exception& exception) {
+      latch(engine::error_code::custom,
+            std::string{"value conversion failed: "} + exception.what());
+      return *this;
+    } catch (...) {
+      latch(engine::error_code::custom,
+            "value conversion failed with an unknown exception");
+      return *this;
+    }
+    attach_ready(std::move(node));
+    return *this;
   }
 }
 

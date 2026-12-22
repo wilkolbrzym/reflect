@@ -38,6 +38,10 @@ inline engine::error io_error(std::string message) {
 inline engine::result<std::string> read_text_file(
     const std::filesystem::path& path) {
   const std::string name = path.string();
+  if (path.empty()) {
+    return std::unexpected<engine::error>{
+        detail::io_error("file does not exist: '" + name + "'")};
+  }
   std::error_code error;
   const std::filesystem::file_status status =
       std::filesystem::status(path, error);
@@ -91,6 +95,10 @@ inline engine::result<std::string> read_text_file(
 inline engine::result<void> write_text_file(const std::filesystem::path& path,
                                             std::string_view content) {
   const std::string name = path.string();
+  if (path.empty()) {
+    return std::unexpected<engine::error>{
+        detail::io_error("cannot open file '" + name + "' for writing")};
+  }
   if (content.size() >
       static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
     return std::unexpected<engine::error>{

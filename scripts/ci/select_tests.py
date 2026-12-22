@@ -55,8 +55,10 @@ def read_changed(path: str | None) -> list[str]:
 def dependencies(label: str) -> set[str]:
     graph = {
         "engine": {
+            "builder",
             "engine",
             "format",
+            "io",
             "lexer",
             "ondemand",
             "parser",
@@ -75,8 +77,15 @@ def dependencies(label: str) -> set[str]:
             "serializer",
             "simd",
         },
-        "format": {"format", "reflection"},
-        "scanner": {"ondemand", "parser", "reflection", "scanner"},
+        "format": {"builder", "format", "io", "reflection"},
+        "scanner": {
+            "builder",
+            "io",
+            "ondemand",
+            "parser",
+            "reflection",
+            "scanner",
+        },
         "ondemand": {"ondemand"},
         "stream": {"stream", "ondemand", "scanner", "reflection"},
         "validate": {
@@ -89,11 +98,11 @@ def dependencies(label: str) -> set[str]:
             "ondemand",
         },
         "lexer": {"lexer", "parser", "reflection"},
-        "parser": {"parser", "reflection"},
-        "serializer": {"serializer", "reflection"},
+        "parser": {"builder", "io", "parser", "reflection"},
+        "serializer": {"builder", "io", "reflection", "serializer"},
         "clean": {"clean", "parser", "reflection", "scanner", "serializer"},
-        "builder": {"builder", "reflection", "serializer"},
-        "io": {"io", "parser", "reflection", "serializer"},
+        "builder": {"builder", "format", "reflection", "serializer"},
+        "io": {"format", "io", "parser", "reflection", "serializer"},
         "api": {
             "api",
             "clean",
@@ -103,7 +112,14 @@ def dependencies(label: str) -> set[str]:
             "scanner",
             "serializer",
         },
-        "reflection": {"format", "parser", "reflection", "serializer"},
+        "reflection": {
+            "builder",
+            "format",
+            "io",
+            "parser",
+            "reflection",
+            "serializer",
+        },
         "style": {"style"},
         "architecture": {"architecture"},
     }
