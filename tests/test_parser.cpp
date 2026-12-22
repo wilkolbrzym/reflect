@@ -72,6 +72,18 @@ void expect_error(std::string_view input, std::size_t expected_offset,
   }
 }
 
+void expect_error_depth_parity(
+    const reflect::engine::format::parse_options& options) {
+  const std::string deep{"[[[1]]]"};
+  auto result = reflect::json::parse(deep, options);
+  if (result) {
+    fail("expected depth limit to reject nested input");
+  }
+  check_eq(result.error().offset, std::size_t{2});
+  check_eq(std::string_view{result.error().message},
+           std::string_view{"maximum nesting depth exceeded"});
+}
+
 // @test parser.scalar.null
 [[maybe_unused]] static const registrar test_parser_scalar_null{
     "parser.scalar.null", [] {
@@ -1927,6 +1939,8 @@ void expect_error(std::string_view input, std::size_t expected_offset,
           "123456789012345678901234567890.123456789",
           "1.00000000000000011102230246251565404236316680908203125",
           "0.1e1", "0.01e2", "123.456e-2", "-0.0e-999", "0e999", "-0e999",
+          "-0.0e999999999999999999999", "0e-999999999999999999999",
+          "-0.000e-999999999999999999999", "-0e+0",
           "9007199254740992.0", "9007199254740993.0",
           "1.2345678901234567e-100", "1e300", "9.999999999999999e300",
           "0.000001", "-5e-324", "9223372036854775808",
@@ -1937,13 +1951,17 @@ void expect_error(std::string_view input, std::size_t expected_offset,
         const auto [ptr, ec] =
             std::from_chars(text.data(), text.data() + text.size(), expected,
                             std::chars_format::general);
-        static_cast<void>(ptr);
-        static_cast<void>(ec);
+        check(ec == std::errc{} && ptr == text.data() + text.size() &&
+                  std::isfinite(expected),
+              "edge token must be convertible by from_chars: " +
+                  std::string{token});
         const document doc = parse_ok(text);
         check(doc.root().is_double(), "lazy token classified as floating");
         const double actual = doc.root().as_double();
         check_eq(std::bit_cast<std::uint64_t>(actual),
                  std::bit_cast<std::uint64_t>(expected));
+        check_eq(std::bit_cast<std::uint64_t>(doc.root().as_double()),
+                 std::bit_cast<std::uint64_t>(actual));
         check_eq(doc.root().as_int64(), std::int64_t{0});
         check_eq(doc.root().size(), std::size_t{0});
       }
@@ -2026,6 +2044,183 @@ void expect_error(std::string_view input, std::size_t expected_offset,
       const document signed_zero = parse_ok("-0.0");
       check(std::signbit(signed_zero.root().as_double()),
             "lazy negative zero sign preserved");
+    }};
+
+
+// @test parser.c2.simd_fast_path_block_boundaries
+[[maybe_unused]] static const registrar test_parser_c2_simd_fast_path_block_boundaries{
+    "parser.c2.simd_fast_path_block_boundaries", [] {
+      const std::string long_plain(150, 'a');
+      std::string long_utf8{"caf\xC3\xA9-"};
+      for (int i = 0; i < 20; ++i) {
+        long_utf8 += "\xE2\x82\xAC";
+      }
+      std::string long_escaped = long_plain;
+      long_escaped += "\\n";
+      long_escaped += long_plain;
+      long_escaped += "\\u00e9";
+      std::string expected_escaped = long_plain;
+      expected_escaped.push_back('\n');
+      expected_escaped += long_plain;
+      expected_escaped += "\xC3\xA9";
+
+      std::string input = "{\n  \"plain\" : \"";
+      input += long_plain;
+      input += "\",\n  \"utf8\"\t:\t\"";
+      input += long_utf8;
+      input += "\",\n  \"escaped\" : \"";
+      input += long_escaped;
+      input += "\",\n  \"longint\" : 123456789012345678,\n  \"flags\" : ";
+      input += "[true, false, null, -9223372036854775808]\n}";
+      const document doc = parse_ok(input);
+      check_eq(doc.root()["plain"].as_string(), std::string_view{long_plain});
+      check_eq(doc.root()["utf8"].as_string(), std::string_view{long_utf8});
+      check_eq(doc.root()["escaped"].as_string(),
+               std::string_view{expected_escaped});
+      check_eq(doc.root()["longint"].as_int64(), std::int64_t{123456789012345678LL});
+      check_eq(doc.root()["flags"][std::size_t{0}].as_bool(), true);
+      check_eq(doc.root()["flags"][std::size_t{1}].as_bool(), false);
+      check(doc.root()["flags"][std::size_t{2}].is_null(), "null element");
+      check_eq(doc.root()["flags"][std::size_t{3}].as_int64(),
+               std::numeric_limits<std::int64_t>::min());
+
+      std::string spaces(80, ' ');
+      spaces += "\n\t";
+      std::string spaced = spaces + "42" + spaces;
+      const document ws = parse_ok(spaced);
+      check_eq(ws.root().as_int64(), std::int64_t{42});
+      std::string key_spaces(70, ' ');
+      std::string spaced_object =
+          "{" + key_spaces + "\"key\"" + key_spaces + ":" + key_spaces + "\"v\"" +
+          key_spaces + "}";
+      const document so = parse_ok(spaced_object);
+      check_eq(so.root()["key"].as_string(), std::string_view{"v"});
+
+      reflect::engine::format::parse_options lenient;
+      lenient.validate_utf8 = false;
+      const std::string invalid_utf8 = bytes({'"'}) + std::string(70, 'a') +
+                                      bytes({0xC3, 0x28, '"'});
+      auto strict = reflect::json::parse(invalid_utf8);
+      check(!strict.has_value(), "strict rejects invalid UTF-8");
+      check_eq(strict.error().offset, std::size_t{72});
+      check_eq(std::string_view{strict.error().message},
+               std::string_view{"invalid UTF-8"});
+      auto loose = reflect::json::parse(invalid_utf8, lenient);
+      check(loose.has_value(), "lenient accepts raw invalid bytes");
+      if (loose) {
+        check_eq(loose->root().as_string().size(), std::size_t{72});
+      }
+    }};
+
+// @test parser.c2.simd_error_parity_and_options
+[[maybe_unused]] static const registrar test_parser_c2_simd_error_parity_and_options{
+    "parser.c2.simd_error_parity_and_options", [] {
+      const std::string unterminated =
+          bytes({'"'}) + std::string(150, 'a');
+      expect_error(unterminated, unterminated.size(), "unterminated string");
+      const std::string control =
+          bytes({'"'}) + std::string(70, 'a') + bytes({'\n', '"'});
+      expect_error(control, std::size_t{71}, "control character in string");
+      const std::string bad_escape =
+          bytes({'"'}) + std::string(70, 'a') + bytes({'\\', 'q', '"'});
+      expect_error(bad_escape, std::size_t{72}, "invalid escape sequence");
+      const std::string leading_zero =
+          "[" + std::string(70, ' ') + "01]";
+      expect_error(leading_zero, std::size_t{72}, "leading zero in number");
+      const std::string missing_colon =
+          "{\"" + std::string(70, 'k') + "\"" + std::string(70, ' ') + "1}";
+      expect_error(missing_colon, std::size_t{143},
+                   "expected ':' after object key");
+      expect_error("[1,2,]" + std::string(70, ' '), std::size_t{5},
+                   "expected value");
+
+      reflect::engine::format::parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      const std::string dup = "{\"" + std::string(80, 'k') + "\":1,\"" +
+                              std::string(80, 'k') + "\":2}";
+      auto rejected = reflect::json::parse(dup, reject);
+      check(!rejected.has_value(), "duplicate reject option errors");
+      if (!rejected) {
+        check_eq(rejected.error().code, reflect::engine::error_code::duplicate_key);
+        check_eq(std::string_view{rejected.error().message},
+                 std::string_view{"duplicate object key"});
+      }
+      reflect::engine::format::parse_options first;
+      first.duplicates = reflect::engine::format::duplicate_keys::first_wins;
+      auto first_win = reflect::json::parse(dup, first);
+      check(first_win.has_value(), "first_wins parses duplicate");
+      if (first_win) {
+        check_eq(first_win->root()[std::string(80, 'k')].as_int64(),
+                 std::int64_t{1});
+      }
+      auto last_win = reflect::json::parse(dup);
+      check(last_win.has_value(), "last_wins parses duplicate");
+      if (last_win) {
+        check_eq(last_win->root()[std::string(80, 'k')].as_int64(),
+                 std::int64_t{2});
+      }
+      reflect::engine::format::parse_options trailing;
+      trailing.allow_trailing = true;
+      auto trailing_ok = reflect::json::parse("1 trailing", trailing);
+      check(trailing_ok.has_value(), "allow_trailing accepted");
+      if (trailing_ok) {
+        check_eq(trailing_ok->root().as_int64(), std::int64_t{1});
+      }
+      expect_error("1 trailing", std::size_t{2}, "unexpected trailing data");
+      reflect::engine::format::parse_options shallow;
+      shallow.max_depth = 2;
+      expect_error_depth_parity(shallow);
+    }};
+
+// @test parser.c2.cached_double_and_isa_parity
+[[maybe_unused]] static const registrar test_parser_c2_cached_double_and_isa_parity{
+    "parser.c2.cached_double_and_isa_parity", [] {
+      const std::string payload =
+          "[0.1,-0.0,1.25e10,-6.02e-23,123456789.987654321,"
+          "\"x\\ny\",true,null,{\"k\":42}]";
+      const reflect::simd::isa original = reflect::simd::active_isa();
+      const reflect::simd::isa candidates[] = {
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512};
+      std::string first_text;
+      std::uint64_t first_hash = 0;
+      for (const reflect::simd::isa candidate : candidates) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate), "isa override set");
+        const document doc = parse_ok(payload);
+        const value root = doc.root();
+        check_eq(root.size(), std::size_t{9});
+        check_eq(root[std::size_t{2}].as_double(), 12500000000.0);
+        const double first_read = root[std::size_t{3}].as_double();
+        const double second_read = root[std::size_t{3}].as_double();
+        check_eq(std::bit_cast<std::uint64_t>(first_read),
+                 std::bit_cast<std::uint64_t>(second_read));
+        check_eq(std::bit_cast<std::uint64_t>(first_read),
+                 std::bit_cast<std::uint64_t>(-6.02e-23));
+        std::string serialized = reflect::json::stringify(doc);
+        std::uint64_t hash = 1469598103934665603ULL;
+        for (const char byte : serialized) {
+          hash ^= static_cast<unsigned char>(byte);
+          hash *= 1099511628211ULL;
+        }
+        if (first_text.empty()) {
+          first_text = serialized;
+          first_hash = hash;
+        } else {
+          check_eq(serialized, first_text);
+          check_eq(hash, first_hash);
+        }
+      }
+      check(reflect::simd::set_isa_override(original), "restore original isa");
+      const document moved_check = parse_ok("-0.0");
+      const double neg_zero = moved_check.root().as_double();
+      check_eq(neg_zero, 0.0);
+      check(std::signbit(neg_zero), "cached negative zero preserved");
+      check(std::signbit(moved_check.root().as_double()),
+            "repeated cached negative zero preserved");
     }};
 
 }  // namespace

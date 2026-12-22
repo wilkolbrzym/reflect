@@ -1282,5 +1282,157 @@ std::vector<std::string> differential_corpus() {
       expect_same_as_legacy(bad_escape, lenient);
     }};
 
+// @test scanner.stage1_flag_boundaries
+[[maybe_unused]] static const registrar test_scanner_stage1_flag_boundaries{
+    "scanner.stage1_flag_boundaries", [] {
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      parse_options shallow;
+      shallow.max_depth = 2;
+      parse_options reject_duplicates;
+      reject_duplicates.duplicates = duplicate_keys::reject;
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      const parse_options variants[] = {parse_options{}, lenient, shallow,
+                                        reject_duplicates};
+
+      // Strings crossing several blocks with escapes and UTF-8 must carry
+      // their flags to the opening quote entry and keep exact spans.
+      for (std::size_t lead = 0; lead < 5; ++lead) {
+        std::string input = "[";
+        input.append(lead, ' ');
+        input += "\"";
+        input.append(70 + lead, 'a');
+        input += "\\\\\\\"";
+        input.append(64, 'b');
+        input += "\xE2\x82\xAC";
+        input.append(70, 'c');
+        input += "\\u20ac";
+        input.append(64, 'd');
+        input.push_back('"');
+        input += ",\"";
+        input.append(60, 'e');
+        input += "\\n";
+        input.append(70, 'f');
+        input.push_back('"');
+        input.push_back(']');
+        for (const parse_options& options : variants) {
+          expect_same_as_legacy(input, options);
+          auto built = build(input, options);
+          check(built.has_value(), "multi-block string parses");
+          if (built) {
+            verify_tape(input, *built);
+          }
+        }
+      }
+
+      // Multiple strings open or close on both sides of a block boundary.
+      for (std::size_t shift = 56; shift < 70; ++shift) {
+        std::string input = "[";
+        input.append(shift, ' ');
+        input += "\"alpha\\t\"";
+        input.push_back(',');
+        input += "\"";
+        input.append(shift % 5, 'x');
+        input += "\\u0041\xC3\xA9\"";
+        input += ",\"plain\",\"\"";
+        input.push_back(']');
+        expect_same_as_legacy(input, parse_options{});
+        expect_same_as_legacy(input, lenient);
+        auto built = build(input);
+        check(built.has_value(), "clustered boundary strings parse");
+        if (built) {
+          verify_tape(input, *built);
+        }
+      }
+
+      // Scalar and literal failures in later blocks must reproduce legacy
+      // offsets, messages, line, and column.
+      const char* bad_scalars[] = {
+          "01", "1.", "1e", "1e+", "-", "--1", "+1", ".5", "tru", "truex",
+          "fals", "nullx", "1 2", "[1 2]", "{\"a\":1 \"b\":2}",
+          "[12345678901234567890.0e]x", "{\"x\":01}", "[\"ok\",\"bad\\q\"]",
+          "[\"ok\",123abc]", "[true,false,nullx]", "{\"a\":true,\"b\":nul}",
+      };
+      for (std::size_t pad = 0; pad <= 130; pad += 13) {
+        for (const char* bad : bad_scalars) {
+          std::string input(pad, ' ');
+          input += bad;
+          expect_same_as_legacy(input, parse_options{});
+          expect_same_as_legacy(input, lenient);
+        }
+      }
+
+      // Deeply nested containers near the depth limit and mixed options.
+      for (std::size_t depth = 1; depth <= 8; ++depth) {
+        std::string input(depth, '[');
+        input += "{\"k\":[1,2.5e-1,true,false,null,\"s\\n\\u20ac\xC3\xA9\"]}";
+        input.append(depth, ']');
+        for (const parse_options& options : variants) {
+          expect_same_as_legacy(input, options);
+          auto built = build(input, options);
+          if (built) {
+            verify_tape(input, *built);
+          }
+        }
+      }
+
+      // Repeated builds with growing and shrinking inputs exercise the
+      // reused event storage and exact token capacity bounds.
+      const std::size_t sizes[] = {1, 5, 64, 130, 1024, 37, 4000, 70, 8192};
+      for (const std::size_t size : sizes) {
+        std::string input = "[";
+        std::size_t index = 0;
+        while (input.size() < size) {
+          if (index != 0) {
+            input.push_back(',');
+          }
+          input += "{\"id\":";
+          input += std::to_string(index);
+          input += ",\"v\":\"text";
+          input += std::to_string(index);
+          input += "\\u0041\"}";
+          ++index;
+        }
+        input.push_back(']');
+        expect_same_as_legacy(input, parse_options{});
+        auto built = build(input);
+        check(built.has_value(), "mixed size build parses");
+        if (built) {
+          verify_tape(input, *built);
+        }
+      }
+
+      // Duplicate-key, trailing-data, and invalid-UTF-8 behavior must keep
+      // using legacy validation when the fast path declines.
+      const std::string duplicate = "{\"a\":1,\"b\":2,\"a\":3}";
+      for (const parse_options& options : variants) {
+        expect_same_as_legacy(duplicate, options);
+      }
+      const std::string trailing_input = "[1,2,3] trailing";
+      for (const parse_options& options : variants) {
+        expect_same_as_legacy(trailing_input, options);
+      }
+      auto trailing_ok = build(trailing_input, trailing);
+      check(trailing_ok.has_value(),
+            "allow_trailing accepts bytes after the first value");
+      if (trailing_ok) {
+        check_eq(trailing_ok->size(), std::size_t{4});
+        expect_kind(*trailing_ok, 0, token_kind::array);
+        expect_kind(*trailing_ok, 1, token_kind::number);
+        expect_kind(*trailing_ok, 2, token_kind::number);
+        expect_kind(*trailing_ok, 3, token_kind::number);
+      }
+      auto trailing_rejected = build(trailing_input, parse_options{});
+      check(!trailing_rejected.has_value(),
+            "default options reject trailing bytes");
+      std::string bad_utf8 = "[\"ok\",\"";
+      bad_utf8.append(70, 'u');
+      bad_utf8 += "\xF4\x90\x80\x80\",\"tail\"]";
+      for (const parse_options& options : variants) {
+        expect_same_as_legacy(bad_utf8, options);
+      }
+    }};
+
 }  // namespace
 

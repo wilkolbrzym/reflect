@@ -34,6 +34,8 @@ target_sources(
     test_perf_typed.cpp
     test_perf_simd.cpp
     test_final_edge.cpp
+    test_builder.cpp
+    test_io.cpp
 )
 
 target_link_libraries(reflect_tests PRIVATE reflect::reflect)

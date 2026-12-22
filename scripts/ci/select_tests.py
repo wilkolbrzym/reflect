@@ -92,6 +92,8 @@ def dependencies(label: str) -> set[str]:
         "parser": {"parser", "reflection"},
         "serializer": {"serializer", "reflection"},
         "clean": {"clean", "parser", "reflection", "scanner", "serializer"},
+        "builder": {"builder", "reflection", "serializer"},
+        "io": {"io", "parser", "reflection", "serializer"},
         "api": {
             "api",
             "clean",
@@ -142,6 +144,10 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"reflection"}
     if path.startswith("src/formats/json/clean.cppm"):
         return True, {"clean", "parser", "scanner", "serializer"}
+    if path.startswith("src/formats/json/builder.cppm"):
+        return True, {"builder"}
+    if path.startswith("src/formats/json/io.cppm"):
+        return True, {"io"}
     if path.startswith("src/formats/json/json.cppm"):
         return True, {
             "scanner",
@@ -152,6 +158,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
             "serializer",
             "reflection",
             "clean",
+            "builder",
+            "io",
         }
     if path.startswith("tests/test_engine.cpp"):
         return True, {"engine"}
@@ -179,6 +187,10 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         "tests/test_clean_edge.cpp"
     ):
         return True, {"clean"}
+    if path.startswith("tests/test_builder.cpp"):
+        return True, {"builder"}
+    if path.startswith("tests/test_io.cpp"):
+        return True, {"io"}
     if path.startswith("tests/test_api_modern.cpp") or path.startswith(
         "tests/test_api_edge.cpp"
     ):

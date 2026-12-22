@@ -136,7 +136,22 @@ void stringify_to(std::string& out, const T& input,
   reflect::json::stringify_to(out, doc, options);
 }
 
-// Checked typed access to the root or a value.
+// Typed document conversion and checked typed access to the root or value.
+template <class T>
+engine::document to_document(const T& input) {
+  return engine::to_document(input);
+}
+
+template <class T>
+engine::result<T> from_document(const engine::document& doc) {
+  return engine::from_document<T>(doc);
+}
+
+template <class T>
+engine::result<T> from_value(const engine::value& input) {
+  return engine::from_value<T>(input);
+}
+
 template <class T>
 engine::result<T> get(const engine::document& doc) {
   return engine::from_document<T>(doc);

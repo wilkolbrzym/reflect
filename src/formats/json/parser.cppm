@@ -52,10 +52,6 @@ inline engine::error_code code_for_message(std::string_view message) noexcept {
   return engine::error_code::syntax;
 }
 
-inline bool is_plain_string_byte(unsigned char byte) noexcept {
-  return byte >= 0x20U && byte < 0x80U && byte != 0x22U && byte != 0x5CU;
-}
-
 inline bool is_plain_string_byte_mode(unsigned char byte,
                                       bool validate_utf8) noexcept {
   if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
@@ -90,6 +86,50 @@ inline std::uint64_t plain_word_mask(const char* bytes,
 }
 
 using pending_member = engine::builder::range_entry;
+
+// Validates one UTF-8 sequence starting at a non-ASCII byte. Returns the
+// sequence length, or zero when the bytes are invalid so the caller falls back
+// to the full decoder for exact diagnostics.
+inline std::size_t utf8_sequence_length(const char* bytes, std::size_t index,
+                                        std::size_t limit) noexcept {
+  const unsigned char lead = static_cast<unsigned char>(bytes[index]);
+  if (lead < 0xC2U || lead > 0xF4U) {
+    return 0;
+  }
+  std::size_t length = 2;
+  unsigned low = 0x80U;
+  unsigned high = 0xBFU;
+  if (lead >= 0xE0U) {
+    length = 3;
+    if (lead == 0xE0U) {
+      low = 0xA0U;
+    } else if (lead == 0xEDU) {
+      high = 0x9FU;
+    } else if (lead > 0xEFU) {
+      length = 4;
+      if (lead == 0xF0U) {
+        low = 0x90U;
+      } else if (lead == 0xF4U) {
+        high = 0x8FU;
+      }
+    }
+  }
+  if (length > limit - index) {
+    return 0;
+  }
+  const unsigned char second = static_cast<unsigned char>(bytes[index + 1]);
+  if (second < low || second > high) {
+    return 0;
+  }
+  for (std::size_t offset = 2; offset < length; ++offset) {
+    const unsigned char continuation =
+        static_cast<unsigned char>(bytes[index + offset]);
+    if ((continuation & 0xC0U) != 0x80U) {
+      return 0;
+    }
+  }
+  return length;
+}
 
 enum class number_result : std::uint8_t {
   ok,
@@ -227,50 +267,6 @@ class parser {
     pos_ = index;
   }
 
-  // Validates one UTF-8 sequence starting at a non-ASCII byte. Returns the
-  // sequence length, or zero when the bytes are invalid so the caller falls
-  // back to the full decoder for exact diagnostics.
-  static std::size_t utf8_sequence_length(const char* bytes, std::size_t index,
-                                          std::size_t limit) noexcept {
-    const unsigned char lead = static_cast<unsigned char>(bytes[index]);
-    if (lead < 0xC2U || lead > 0xF4U) {
-      return 0;
-    }
-    std::size_t length = 2;
-    unsigned low = 0x80U;
-    unsigned high = 0xBFU;
-    if (lead >= 0xE0U) {
-      length = 3;
-      if (lead == 0xE0U) {
-        low = 0xA0U;
-      } else if (lead == 0xEDU) {
-        high = 0x9FU;
-      } else if (lead > 0xEFU) {
-        length = 4;
-        if (lead == 0xF0U) {
-          low = 0x90U;
-        } else if (lead == 0xF4U) {
-          high = 0x8FU;
-        }
-      }
-    }
-    if (length > limit - index) {
-      return 0;
-    }
-    const unsigned char second = static_cast<unsigned char>(bytes[index + 1]);
-    if (second < low || second > high) {
-      return 0;
-    }
-    for (std::size_t offset = 2; offset < length; ++offset) {
-      const unsigned char continuation =
-          static_cast<unsigned char>(bytes[index + offset]);
-      if ((continuation & 0xC0U) != 0x80U) {
-        return 0;
-      }
-    }
-    return length;
-  }
-
   // Scans a raw string body. Unescaped ASCII and valid UTF-8 runs need no
   // decoding and can reference the source copy directly. Escapes, control
   // bytes, invalid UTF-8, and unterminated input return false so the full
@@ -343,23 +339,6 @@ class parser {
     return false;
   }
 
-  std::size_t find_plain_end(std::size_t start) const noexcept {
-    const std::size_t limit = size();
-    const char* const bytes = data();
-    std::size_t index = start;
-    const std::size_t scalar_limit =
-        limit - start < 32U ? limit : start + 32U;
-    while (index < scalar_limit &&
-           is_plain_string_byte(
-               static_cast<unsigned char>(bytes[index]))) {
-      ++index;
-    }
-    if (index < scalar_limit || index >= limit) {
-      return index;
-    }
-    return reflect::simd::scan_plain_run(input_, index);
-  }
-
   template <std::size_t N>
   bool expect_literal(const char (&literal)[N]) {
     constexpr std::size_t length = N - 1;
@@ -414,7 +393,7 @@ class parser {
   // the general conversion routine so parse-time range errors are identical.
   [[gnu::noinline]] number_result parse_number_decimal_lazy(
       std::uint32_t& out, std::size_t start, std::size_t int_digits,
-      bool int_zero, const char* p, const char*& end_ptr) {
+      bool int_zero, bool negative, const char* p, const char*& end_ptr) {
     const char* const bytes = data();
     const char* const end = bytes + size();
     std::size_t total_digits = int_digits;
@@ -465,9 +444,7 @@ class parser {
     if (first_nonzero == static_cast<std::size_t>(-1)) {
       const std::size_t token_end = static_cast<std::size_t>(p - bytes);
       pos_ = token_end;
-      out = builder_.make_double_range(
-          static_cast<std::uint32_t>(source_base_ + start),
-          static_cast<std::uint32_t>(token_end - start));
+      out = builder_.make_double(negative ? -0.0 : 0.0);
       return number_result::ok;
     }
     const std::int64_t lead_exp =
@@ -506,7 +483,7 @@ class parser {
                            *cursor == 'E')) {
         const char* token_end = nullptr;
         const number_result result = parse_number_decimal_lazy(
-            out, start, 1, true, cursor, token_end);
+            out, start, 1, true, negative, cursor, token_end);
         if (result == number_result::ok) {
           return true;
         }
@@ -545,7 +522,7 @@ class parser {
     if (scan < end && (*scan == '.' || *scan == 'e' || *scan == 'E')) {
       const char* token_end = nullptr;
       const number_result result = parse_number_decimal_lazy(
-          out, start, digits, false, scan, token_end);
+          out, start, digits, false, negative, scan, token_end);
       if (result == number_result::ok) {
         return true;
       }
@@ -909,6 +886,644 @@ class parser {
   std::vector<std::uint32_t> element_scratch_;
 };
 
+// Valid-input fast parser. It builds the same document as parser using
+// 64-byte SIMD classification masks for string boundaries, UTF-8 events,
+// whitespace, and digit runs. Any syntax error, suspicious byte, unsupported
+// option, depth overrun, or over-range number abandons the partial document
+// and returns false so the full parser above reports exact diagnostics.
+class fast_parser {
+ public:
+  fast_parser(std::string_view input,
+              const engine::format::parse_options& options) noexcept
+      : input_{input},
+        cursor_{input},
+        options_{options},
+        data_{input.data()},
+        size_{input.size()} {
+    cursor_.validate_utf8 = options.validate_utf8;
+    options_.max_depth = engine::format::effective_max_depth(options);
+  }
+
+  bool run(engine::document& out) {
+    if (size_ > std::numeric_limits<std::uint32_t>::max() ||
+        options_.duplicates == engine::format::duplicate_keys::reject) {
+      return false;
+    }
+    const std::size_t text_reserve = size_ + size_ / 2 + 64;
+    builder_.reserve(size_ / 6 + 16, text_reserve, size_ / 8 + 16,
+                     size_ / 12 + 16);
+    source_base_ = builder_.bind_source(input_);
+    skip_ws();
+    std::uint32_t root = 0;
+    if (!parse_value(root, 0)) {
+      return false;
+    }
+    skip_ws();
+    if (pos_ != size_ && !options_.allow_trailing) {
+      return false;
+    }
+    out = builder_.finish(root);
+    return true;
+  }
+
+ private:
+  static constexpr std::size_t batch_blocks = 16;
+
+  const simd::block_masks& block_masks_at(std::size_t offset) noexcept {
+    const std::size_t block = offset >> 6U;
+    if (block == tail_block_) {
+      return tail_masks_;
+    }
+    if (block >= batch_base_ && block - batch_base_ < batch_count_) {
+      return batch_[block - batch_base_];
+    }
+    const std::size_t block_offset = block << 6U;
+    if (block_offset + 64U <= size_) {
+      std::size_t count = (size_ - block_offset) >> 6U;
+      if (count > batch_blocks) {
+        count = batch_blocks;
+      }
+      simd::classify_blocks(data_ + block_offset, count, batch_);
+      batch_base_ = block;
+      batch_count_ = count;
+      return batch_[0];
+    }
+    tail_block_ = block;
+    tail_masks_ = simd::classify_tail(data_ + block_offset,
+                                      size_ - block_offset);
+    return tail_masks_;
+  }
+
+  std::uint64_t valid_bits_at(std::size_t offset) const noexcept {
+    const std::size_t block_offset = offset & ~std::size_t{63};
+    const std::size_t remaining = size_ - block_offset;
+    if (remaining >= 64U) {
+      return ~std::uint64_t{0};
+    }
+    return (std::uint64_t{1} << remaining) - 1U;
+  }
+
+  void skip_ws() noexcept {
+    if (pos_ >= size_) {
+      return;
+    }
+    if (static_cast<unsigned char>(data_[pos_]) > 0x20U) {
+      return;
+    }
+    skip_ws_slow();
+  }
+
+  [[gnu::noinline]] void skip_ws_slow() noexcept {
+    while (pos_ < size_) {
+      const simd::block_masks& masks = block_masks_at(pos_);
+      const std::uint64_t valid = valid_bits_at(pos_);
+      const std::uint64_t after =
+          ~std::uint64_t{0} << (pos_ & 63U);
+      const std::uint64_t non_ws =
+          ~masks.whitespace & valid & after;
+      if (non_ws != 0) {
+        pos_ = (pos_ & ~std::size_t{63}) +
+               static_cast<std::size_t>(std::countr_zero(non_ws));
+        return;
+      }
+      pos_ = (pos_ & ~std::size_t{63}) + 64U;
+    }
+  }
+
+  bool skip_ws_peek(char& current) noexcept {
+    if (pos_ >= size_) {
+      return false;
+    }
+    const unsigned char byte = static_cast<unsigned char>(data_[pos_]);
+    if (byte > 0x20U) {
+      current = static_cast<char>(byte);
+      return true;
+    }
+    skip_ws_slow();
+    if (pos_ < size_) {
+      current = data_[pos_];
+      return true;
+    }
+    return false;
+  }
+
+  [[gnu::always_inline]] inline bool scan_string_end(
+      std::size_t quote_pos, std::size_t& stop, bool& escaped) noexcept {
+    const bool check_utf8 = options_.validate_utf8;
+    std::size_t index = quote_pos + 1U;
+    for (int words = 0; words < 3 && index + 8U <= size_; ++words) {
+      const std::uint64_t mask = plain_word_mask(data_ + index, check_utf8);
+      if (mask == 0) {
+        index += 8U;
+        continue;
+      }
+      const std::size_t event_pos =
+          index + (static_cast<std::size_t>(std::countr_zero(mask)) >> 3U);
+      const unsigned char byte =
+          static_cast<unsigned char>(data_[event_pos]);
+      if (byte == '"') {
+        stop = event_pos;
+        escaped = false;
+        return true;
+      }
+      if (byte == '\\') {
+        stop = event_pos;
+        escaped = true;
+        return true;
+      }
+      if (byte < 0x20U) {
+        return false;
+      }
+      return scan_string_end_blocks(event_pos, stop, escaped);
+    }
+    return scan_string_end_blocks(index, stop, escaped);
+  }
+
+  [[gnu::noinline]] bool scan_string_end_blocks(std::size_t index,
+                                                std::size_t& stop,
+                                                bool& escaped) noexcept {
+    const bool check_utf8 = options_.validate_utf8;
+    while (index < size_) {
+      const simd::block_masks& masks = block_masks_at(index);
+      std::uint64_t events = masks.quote | masks.backslash | masks.control;
+      if (check_utf8) {
+        events |= masks.non_ascii;
+      }
+      events &= valid_bits_at(index);
+      events &= ~std::uint64_t{0} << (index & 63U);
+      if (events == 0) {
+        index = (index & ~std::size_t{63}) + 64U;
+        continue;
+      }
+      const std::size_t event_pos =
+          (index & ~std::size_t{63}) +
+          static_cast<std::size_t>(std::countr_zero(events));
+      const unsigned char byte =
+          static_cast<unsigned char>(data_[event_pos]);
+      if (byte == '"') {
+        stop = event_pos;
+        escaped = false;
+        return true;
+      }
+      if (byte == '\\') {
+        stop = event_pos;
+        escaped = true;
+        return true;
+      }
+      if (byte < 0x80U) {
+        return false;
+      }
+      const std::size_t length =
+          utf8_sequence_length(data_, event_pos, size_);
+      if (length == 0) {
+        return false;
+      }
+      index = event_pos + length;
+    }
+    return false;
+  }
+
+  bool decode_string(std::size_t quote_pos, std::string& out) {
+    cursor_.pos = quote_pos;
+    out.clear();
+    if (!cursor_.scan_string(out, error_)) {
+      return false;
+    }
+    pos_ = cursor_.pos;
+    return true;
+  }
+
+  [[gnu::always_inline]] inline bool parse_string_value(std::uint32_t& out) {
+    const std::size_t quote_pos = pos_;
+    std::size_t stop = 0;
+    bool escaped = false;
+    if (!scan_string_end(quote_pos, stop, escaped)) {
+      return false;
+    }
+    if (!escaped) {
+      const std::uint32_t offset =
+          static_cast<std::uint32_t>(source_base_ + quote_pos + 1U);
+      out = builder_.make_string_range(
+          offset, static_cast<std::uint32_t>(stop - quote_pos - 1U));
+      pos_ = stop + 1U;
+      return true;
+    }
+    if (!decode_string(quote_pos, scratch_)) {
+      return false;
+    }
+    out = builder_.make_string(scratch_);
+    return true;
+  }
+
+  void set_double_range(std::uint32_t& out, const char* start,
+                        const char* stop) noexcept {
+    const std::size_t offset = static_cast<std::size_t>(start - data_);
+    const std::size_t length = static_cast<std::size_t>(stop - start);
+    pos_ = static_cast<std::size_t>(stop - data_);
+    out = builder_.make_double_range(
+        static_cast<std::uint32_t>(source_base_ + offset),
+        static_cast<std::uint32_t>(length));
+  }
+
+  [[gnu::noinline]] bool parse_decimal(std::uint32_t& out, const char* start,
+                                       const char* point,
+                                       std::size_t int_digits, bool int_zero,
+                                       bool negative) {
+    const char* p = point;
+    const char* const end = data_ + size_;
+    const std::size_t no_nonzero = std::numeric_limits<std::size_t>::max();
+    std::size_t total_digits = int_digits;
+    std::size_t first_nonzero = int_zero ? no_nonzero : 0U;
+    bool has_fraction = false;
+    bool has_exponent = false;
+    std::int64_t exponent = 0;
+    if (p < end && *p == '.') {
+      has_fraction = true;
+      ++p;
+      const char* const fraction_begin = p;
+      while (p < end && is_digit(*p)) {
+        if (first_nonzero == no_nonzero && *p != '0') {
+          first_nonzero = total_digits;
+        }
+        ++total_digits;
+        ++p;
+      }
+      if (p == fraction_begin) {
+        return false;
+      }
+    }
+    if (p < end && (*p == 'e' || *p == 'E')) {
+      has_exponent = true;
+      ++p;
+      bool exp_negative = false;
+      if (p < end && (*p == '+' || *p == '-')) {
+        exp_negative = (*p == '-');
+        ++p;
+      }
+      const char* const exp_begin = p;
+      std::int64_t exp_value = 0;
+      while (p < end && is_digit(*p)) {
+        if (exp_value <= 1000000) {
+          exp_value = exp_value * 10 + static_cast<std::int64_t>(*p - '0');
+        }
+        ++p;
+      }
+      if (p == exp_begin) {
+        return false;
+      }
+      exponent = exp_negative ? -exp_value : exp_value;
+    }
+    if (!has_fraction && !has_exponent) {
+      return false;
+    }
+    if (first_nonzero == no_nonzero) {
+      pos_ = static_cast<std::size_t>(p - data_);
+      out = builder_.make_double(negative ? -0.0 : 0.0);
+      return true;
+    }
+    const std::int64_t lead_exp =
+        static_cast<std::int64_t>(int_digits) - 1 -
+        static_cast<std::int64_t>(first_nonzero) + exponent;
+    if (lead_exp < -300 || lead_exp > 300) {
+      return false;
+    }
+    set_double_range(out, start, p);
+    return true;
+  }
+
+  [[gnu::always_inline]] inline bool parse_number(std::uint32_t& out) {
+    const char* const start = data_ + pos_;
+    const char* p = start;
+    const char* const end = data_ + size_;
+    bool negative = false;
+    if (p < end && *p == '-') {
+      negative = true;
+      ++p;
+    }
+    if (p >= end) {
+      return false;
+    }
+    if (*p == '0') {
+      ++p;
+      if (p < end && is_digit(*p)) {
+        return false;
+      }
+      if (p < end && (*p == '.' || *p == 'e' || *p == 'E')) {
+        return parse_decimal(out, start, p, 1, true, negative);
+      }
+      pos_ = static_cast<std::size_t>(p - data_);
+      out = builder_.make_int64(0);
+      return true;
+    }
+    if (*p < '1' || *p > '9') {
+      return false;
+    }
+    std::uint64_t magnitude = 0;
+    std::size_t digits = 0;
+    while (p < end && is_digit(*p)) {
+      if (digits >= 19U) {
+        return false;
+      }
+      magnitude = magnitude * 10U +
+                  static_cast<std::uint64_t>(*p - '0');
+      ++digits;
+      ++p;
+    }
+    if (p < end && (*p == '.' || *p == 'e' || *p == 'E')) {
+      return parse_decimal(out, start, p, digits, false, negative);
+    }
+    constexpr std::uint64_t positive_limit = static_cast<std::uint64_t>(
+        std::numeric_limits<std::int64_t>::max());
+    constexpr std::uint64_t negative_limit = positive_limit + 1ULL;
+    if (negative) {
+      if (magnitude > negative_limit) {
+        return false;
+      }
+      pos_ = static_cast<std::size_t>(p - data_);
+      out = builder_.make_int64(
+          magnitude == negative_limit
+              ? std::numeric_limits<std::int64_t>::min()
+              : -static_cast<std::int64_t>(magnitude));
+      return true;
+    }
+    if (magnitude > positive_limit) {
+      return false;
+    }
+    pos_ = static_cast<std::size_t>(p - data_);
+    out = builder_.make_int64(static_cast<std::int64_t>(magnitude));
+    return true;
+  }
+
+  bool parse_array(std::uint32_t& out, std::size_t depth) {
+    if (depth >= options_.max_depth) {
+      return false;
+    }
+    ++pos_;
+    skip_ws();
+    if (pos_ >= size_) {
+      return false;
+    }
+    if (data_[pos_] == ']') {
+      ++pos_;
+      out = builder_.make_array_from(nullptr, 0);
+      return true;
+    }
+    const std::size_t start_mark = builder_.element_mark();
+    const std::size_t scratch_base = element_scratch_.size();
+    bool fallback = false;
+    std::size_t direct_count = 0;
+    while (true) {
+      std::uint32_t element = 0;
+      if (!parse_value(element, depth + 1)) {
+        return false;
+      }
+      if (!fallback &&
+          builder_.element_mark() == start_mark + direct_count) {
+        builder_.push_element(element);
+        ++direct_count;
+      } else {
+        if (!fallback) {
+          fallback = true;
+          for (std::size_t rel = 0; rel < direct_count; ++rel) {
+            element_scratch_.push_back(
+                builder_.element_at(start_mark + rel));
+          }
+        }
+        element_scratch_.push_back(element);
+      }
+      char separator = 0;
+      if (!skip_ws_peek(separator)) {
+        return false;
+      }
+      if (separator == ',') {
+        ++pos_;
+        continue;
+      }
+      if (separator == ']') {
+        ++pos_;
+        break;
+      }
+      return false;
+    }
+    if (!fallback) {
+      out = builder_.make_array_since(start_mark);
+    } else {
+      const std::size_t count = element_scratch_.size() - scratch_base;
+      out = builder_.make_array_from(
+          element_scratch_.data() + scratch_base, count);
+      element_scratch_.resize(scratch_base);
+    }
+    return true;
+  }
+
+  bool parse_object(std::uint32_t& out, std::size_t depth) {
+    if (depth >= options_.max_depth) {
+      return false;
+    }
+    ++pos_;
+    skip_ws();
+    if (pos_ >= size_) {
+      return false;
+    }
+    if (data_[pos_] == '}') {
+      ++pos_;
+      out = builder_.make_object_from(nullptr, 0);
+      return true;
+    }
+    const std::size_t member_start = builder_.member_mark();
+    const std::size_t pending_mark = pending_.size();
+    bool fallback = false;
+    std::size_t direct_count = 0;
+    while (true) {
+      char next = 0;
+      if (!skip_ws_peek(next) || next != '"') {
+        return false;
+      }
+      const std::size_t key_quote = pos_;
+      std::size_t key_stop = 0;
+      bool key_escaped = false;
+      if (!scan_string_end(key_quote, key_stop, key_escaped)) {
+        return false;
+      }
+      std::uint32_t key_text_offset = 0;
+      std::uint32_t key_length = 0;
+      if (!key_escaped) {
+        key_text_offset =
+            static_cast<std::uint32_t>(source_base_ + key_quote + 1U);
+        key_length = static_cast<std::uint32_t>(key_stop - key_quote - 1U);
+        pos_ = key_stop + 1U;
+      } else {
+        if (!decode_string(key_quote, key_arena_)) {
+          return false;
+        }
+        key_text_offset =
+            builder_.append_text(std::string_view{key_arena_});
+        key_length = static_cast<std::uint32_t>(key_arena_.size());
+      }
+
+      std::size_t duplicate_index = 0;
+      bool duplicate_found = false;
+      bool duplicate_in_pending = false;
+      if (!fallback) {
+        const std::size_t current_end = builder_.member_count();
+        const std::size_t found = builder_.find_member_duplicate(
+            member_start, current_end, key_text_offset, key_length);
+        if (found < current_end) {
+          duplicate_index = found;
+          duplicate_found = true;
+        }
+      } else {
+        for (std::size_t i = pending_mark; i < pending_.size(); ++i) {
+          const pending_member& entry = pending_[i];
+          if (entry.key_length != key_length) {
+            continue;
+          }
+          if (key_length == 0 ||
+              builder_.text_range_equals(entry.key_offset, entry.key_length,
+                                         key_text_offset, key_length)) {
+            duplicate_index = i;
+            duplicate_found = true;
+            duplicate_in_pending = true;
+            break;
+          }
+        }
+      }
+
+      char colon = 0;
+      if (!skip_ws_peek(colon) || colon != ':') {
+        return false;
+      }
+      ++pos_;
+      std::uint32_t member_value = 0;
+      if (!parse_value(member_value, depth + 1)) {
+        return false;
+      }
+      if (!fallback &&
+          builder_.member_count() != member_start + direct_count) {
+        fallback = true;
+        for (std::size_t rel = 0; rel < direct_count; ++rel) {
+          const std::size_t index = member_start + rel;
+          pending_.push_back(pending_member{
+              builder_.member_key_offset(index),
+              builder_.member_key_length(index),
+              builder_.member_value_index(index)});
+        }
+        if (duplicate_found && !duplicate_in_pending) {
+          duplicate_index = pending_mark + (duplicate_index - member_start);
+          duplicate_in_pending = true;
+        }
+      }
+      if (duplicate_found) {
+        if (options_.duplicates ==
+            engine::format::duplicate_keys::last_wins) {
+          if (duplicate_in_pending) {
+            pending_[duplicate_index].value_index = member_value;
+          } else {
+            builder_.set_member_value_index(duplicate_index, member_value);
+          }
+        }
+      } else if (!fallback) {
+        builder_.push_member_range(key_text_offset, key_length, member_value);
+        ++direct_count;
+      } else {
+        pending_.push_back(
+            pending_member{key_text_offset, key_length, member_value});
+      }
+
+      char separator = 0;
+      if (!skip_ws_peek(separator)) {
+        return false;
+      }
+      if (separator == ',') {
+        ++pos_;
+        continue;
+      }
+      if (separator == '}') {
+        ++pos_;
+        break;
+      }
+      return false;
+    }
+    if (!fallback) {
+      out = builder_.make_object_since(member_start);
+    } else {
+      const std::size_t count = pending_.size() - pending_mark;
+      out = builder_.make_object_from_ranges(
+          pending_.data() + pending_mark, count);
+      pending_.resize(pending_mark);
+    }
+    return true;
+  }
+
+  [[gnu::always_inline]] inline bool parse_value(std::uint32_t& out,
+                                          std::size_t depth) {
+    char current = 0;
+    if (!skip_ws_peek(current)) {
+      return false;
+    }
+    switch (current) {
+      case 'n': {
+        if (pos_ + 4U > size_ || data_[pos_ + 1U] != 'u' ||
+            data_[pos_ + 2U] != 'l' || data_[pos_ + 3U] != 'l') {
+          return false;
+        }
+        pos_ += 4U;
+        out = builder_.make_null();
+        return true;
+      }
+      case 't': {
+        if (pos_ + 4U > size_ || data_[pos_ + 1U] != 'r' ||
+            data_[pos_ + 2U] != 'u' || data_[pos_ + 3U] != 'e') {
+          return false;
+        }
+        pos_ += 4U;
+        out = builder_.make_bool(true);
+        return true;
+      }
+      case 'f': {
+        if (pos_ + 5U > size_ || data_[pos_ + 1U] != 'a' ||
+            data_[pos_ + 2U] != 'l' || data_[pos_ + 3U] != 's' ||
+            data_[pos_ + 4U] != 'e') {
+          return false;
+        }
+        pos_ += 5U;
+        out = builder_.make_bool(false);
+        return true;
+      }
+      case '"':
+        return parse_string_value(out);
+      case '[':
+        return parse_array(out, depth);
+      case '{':
+        return parse_object(out, depth);
+      default:
+        if (current == '-' || is_digit(current)) {
+          return parse_number(out);
+        }
+        return false;
+    }
+  }
+
+  std::string_view input_;
+  lexer::cursor cursor_;
+  engine::builder builder_;
+  engine::error error_;
+  engine::format::parse_options options_{};
+  const char* data_ = nullptr;
+  std::size_t size_ = 0;
+  std::size_t pos_ = 0;
+  std::uint32_t source_base_ = 0;
+  std::size_t batch_base_ = ~std::size_t{0};
+  std::size_t batch_count_ = 0;
+  std::size_t tail_block_ = ~std::size_t{0};
+  simd::block_masks batch_[batch_blocks]{};
+  simd::block_masks tail_masks_{};
+  std::string scratch_;
+  std::string key_arena_;
+  std::vector<pending_member> pending_;
+  std::vector<std::uint32_t> element_scratch_;
+};
+
 }  // namespace reflect::json::parser::detail
 
 export namespace reflect::json::parser {
@@ -916,6 +1531,13 @@ export namespace reflect::json::parser {
 engine::result<engine::document> parse(
     std::string_view input,
     const engine::format::parse_options& options) {
+  if (options.duplicates != engine::format::duplicate_keys::reject) {
+    detail::fast_parser state{input, options};
+    engine::document document;
+    if (state.run(document)) {
+      return document;
+    }
+  }
   detail::parser state{input, options};
   return state.run();
 }

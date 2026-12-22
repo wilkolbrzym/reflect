@@ -199,7 +199,6 @@ namespace detail {
 // documents reuse the same blocks instead of returning pages to the system on
 // every document destruction, which avoids repeated page faults.
 inline constexpr std::size_t pool_min_bytes = 16;
-inline constexpr std::size_t pool_max_bytes = 4U * 1024U * 1024U;
 inline constexpr std::size_t pool_class_count = 19;
 inline constexpr std::size_t pool_blocks_per_class = 2;
 
@@ -220,8 +219,11 @@ struct pool_state {
 };
 
 inline pool_state& document_pool() noexcept {
-  static thread_local pool_state state;
-  return state;
+  // Intentionally leak one pool per thread so document/vector thread_local
+  // destructors can still return blocks during thread teardown without
+  // touching an already destroyed pool.
+  static thread_local pool_state* state = new pool_state();
+  return *state;
 }
 
 // Returns the power-of-two size class index, or pool_class_count when the
@@ -439,9 +441,6 @@ inline bool validate_double_token(std::string_view token) noexcept {
     return decimal_tail_result::value;
   }
   if (mantissa == 0) {
-    if (total_exp < -27 || total_exp > 27) {
-      return decimal_tail_result::value;
-    }
     out = negative ? -0.0 : 0.0;
     return decimal_tail_result::ok;
   }
@@ -566,7 +565,6 @@ class document {
     std::int64_t integer;
     double floating;
     slice range;
-    payload() noexcept : integer(0) {}
   };
 
   struct node {
@@ -704,6 +702,12 @@ class builder {
   std::string_view member_key(std::size_t index) const noexcept;
   bool member_key_equals(std::size_t index, const char* bytes,
                          std::size_t length) const noexcept;
+  std::size_t find_member_duplicate(std::size_t begin, std::size_t end,
+                                    std::uint32_t key_offset,
+                                    std::uint32_t key_length) const noexcept;
+  bool text_range_equals(std::uint32_t left_offset, std::uint32_t left_length,
+                         std::uint32_t right_offset,
+                         std::uint32_t right_length) const noexcept;
   std::uint32_t member_key_offset(std::size_t index) const noexcept;
   std::uint32_t member_key_length(std::size_t index) const noexcept;
   std::uint32_t member_value_index(std::size_t index) const noexcept;
@@ -762,7 +766,7 @@ inline const document::member* value::find_member(std::string_view key) const no
   return nullptr;
 }
 
-inline kind value::type() const noexcept {
+[[gnu::always_inline]] inline kind value::type() const noexcept {
   const auto* node = raw();
   return node == nullptr ? kind::null_value : node->type;
 }
@@ -792,25 +796,25 @@ inline bool value::is_string() const noexcept {
   return type() == kind::string;
 }
 
-inline bool value::is_array() const noexcept {
+[[gnu::always_inline]] inline bool value::is_array() const noexcept {
   return type() == kind::array;
 }
 
-inline bool value::is_object() const noexcept {
+[[gnu::always_inline]] inline bool value::is_object() const noexcept {
   return type() == kind::object;
 }
 
-inline bool value::as_bool() const noexcept {
+[[gnu::always_inline]] inline bool value::as_bool() const noexcept {
   const auto* node = raw();
   return node != nullptr && node->type == kind::boolean && node->flag;
 }
 
-inline std::int64_t value::as_int64() const noexcept {
+[[gnu::always_inline]] inline std::int64_t value::as_int64() const noexcept {
   const auto* node = raw();
   return node != nullptr && node->type == kind::integer ? node->data.integer : 0;
 }
 
-inline double value::as_double() const noexcept {
+[[gnu::always_inline]] inline double value::as_double() const noexcept {
   const auto* node = raw();
   if (node == nullptr) {
     return 0.0;
@@ -819,7 +823,14 @@ inline double value::as_double() const noexcept {
     if (node->flag) {
       const std::string_view raw = string_view_for(
           node->data.range.offset, node->data.range.length);
-      return raw.empty() ? 0.0 : detail::decode_double_token(raw);
+      const double decoded =
+          raw.empty() ? 0.0 : detail::decode_double_token(raw);
+      // Cache the decoded value in the payload union so repeated reads,
+      // serialization, reflection, and checksums do not rescan the lexeme.
+      auto* cached = const_cast<document::node*>(node);
+      cached->data.floating = decoded;
+      cached->flag = false;
+      return decoded;
     }
     return node->data.floating;
   }
@@ -829,7 +840,7 @@ inline double value::as_double() const noexcept {
   return 0.0;
 }
 
-inline std::string_view value::as_string() const noexcept {
+[[gnu::always_inline]] inline std::string_view value::as_string() const noexcept {
   const auto* node = raw();
   if (node == nullptr || node->type != kind::string) {
     return {};
@@ -837,7 +848,7 @@ inline std::string_view value::as_string() const noexcept {
   return string_view_for(node->data.range.offset, node->data.range.length);
 }
 
-inline std::size_t value::size() const noexcept {
+[[gnu::always_inline]] inline std::size_t value::size() const noexcept {
   const auto* node = raw();
   if (node == nullptr) {
     return 0;
@@ -867,7 +878,7 @@ inline value value::operator[](std::string_view key) const noexcept {
   return value{doc_, 0};
 }
 
-inline value value::operator[](std::size_t index) const noexcept {
+[[gnu::always_inline]] inline value value::operator[](std::size_t index) const noexcept {
   const auto* node = raw();
   if (doc_ == nullptr || node == nullptr) {
     return {};
@@ -893,7 +904,7 @@ inline value value::operator[](std::size_t index) const noexcept {
   return {};
 }
 
-inline std::string_view value::key_at(std::size_t index) const noexcept {
+[[gnu::always_inline]] inline std::string_view value::key_at(std::size_t index) const noexcept {
   const auto* node = raw();
   if (doc_ == nullptr || node == nullptr || node->type != kind::object) {
     return {};
@@ -980,7 +991,7 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   }
 }
 
-inline std::uint32_t builder::push(document::node node) {
+[[gnu::always_inline]] inline std::uint32_t builder::push(document::node node) {
   if (doc_.nodes_.empty()) {
     doc_.nodes_.push_back(document::node{});
   }
@@ -988,34 +999,34 @@ inline std::uint32_t builder::push(document::node node) {
   return static_cast<std::uint32_t>(doc_.nodes_.size() - 1);
 }
 
-inline std::uint32_t builder::make_null() {
+[[gnu::always_inline]] inline std::uint32_t builder::make_null() {
   return push(document::node{});
 }
 
-inline std::uint32_t builder::make_bool(bool value) {
-  document::node node;
+[[gnu::always_inline]] inline std::uint32_t builder::make_bool(bool value) {
+  document::node node{};
   node.type = kind::boolean;
   node.flag = value;
   return push(node);
 }
 
-inline std::uint32_t builder::make_int64(std::int64_t value) {
-  document::node node;
+[[gnu::always_inline]] inline std::uint32_t builder::make_int64(std::int64_t value) {
+  document::node node{};
   node.type = kind::integer;
   node.data.integer = value;
   return push(node);
 }
 
-inline std::uint32_t builder::make_double(double value) {
-  document::node node;
+[[gnu::always_inline]] inline std::uint32_t builder::make_double(double value) {
+  document::node node{};
   node.type = kind::floating;
   node.data.floating = value;
   return push(node);
 }
 
-inline std::uint32_t builder::make_double_range(std::uint32_t offset,
+[[gnu::always_inline]] inline std::uint32_t builder::make_double_range(std::uint32_t offset,
                                                 std::uint32_t length) {
-  document::node node;
+  document::node node{};
   node.type = kind::floating;
   node.flag = true;
   node.data.range.offset = offset;
@@ -1029,7 +1040,7 @@ inline std::uint32_t builder::make_string(std::string_view value) {
     doc_.text_.insert(doc_.text_.end(), value.data(), value.data() + value.size());
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::string;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(value.size());
@@ -1044,7 +1055,7 @@ inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
                           elements.end());
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::array;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
@@ -1065,7 +1076,7 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
     doc_.members_.push_back(member);
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::object;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(members.size());
@@ -1082,7 +1093,7 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
     doc_.elements_.insert(doc_.elements_.end(), elements, elements + count);
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::array;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
@@ -1109,7 +1120,7 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
     doc_.members_.push_back(member);
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::object;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
@@ -1125,9 +1136,9 @@ inline std::uint32_t builder::bind_source(std::string_view source) {
   return base;
 }
 
-inline std::uint32_t builder::make_string_range(std::uint32_t offset,
+[[gnu::always_inline]] inline std::uint32_t builder::make_string_range(std::uint32_t offset,
                                                 std::uint32_t length) {
-  document::node node;
+  document::node node{};
   node.type = kind::string;
   node.data.range.offset = offset;
   node.data.range.length = length;
@@ -1151,30 +1162,30 @@ inline std::string_view builder::text_view(std::uint32_t offset,
   return std::string_view{doc_.text_.data() + offset, length};
 }
 
-inline std::size_t builder::element_mark() const noexcept {
+[[gnu::always_inline]] inline std::size_t builder::element_mark() const noexcept {
   return doc_.elements_.size();
 }
 
-inline void builder::push_element(std::uint32_t index) {
+[[gnu::always_inline]] inline void builder::push_element(std::uint32_t index) {
   doc_.elements_.push_back(index);
 }
 
-inline std::uint32_t builder::element_at(std::size_t index) const noexcept {
+[[gnu::always_inline]] inline std::uint32_t builder::element_at(std::size_t index) const noexcept {
   return index < doc_.elements_.size() ? doc_.elements_[index] : 0;
 }
 
-inline std::uint32_t builder::make_array_since(std::size_t mark) {
+[[gnu::always_inline]] inline std::uint32_t builder::make_array_since(std::size_t mark) {
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.elements_.size() ? doc_.elements_.size() - mark : 0;
-  document::node node;
+  document::node node{};
   node.type = kind::array;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
   return push(node);
 }
 
-inline std::size_t builder::member_mark() const noexcept {
+[[gnu::always_inline]] inline std::size_t builder::member_mark() const noexcept {
   return doc_.members_.size();
 }
 
@@ -1190,7 +1201,7 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
   doc_.members_.push_back(entry);
 }
 
-inline void builder::push_member_range(std::uint32_t key_offset,
+[[gnu::always_inline]] inline void builder::push_member_range(std::uint32_t key_offset,
                                        std::uint32_t key_length,
                                        std::uint32_t value) {
   document::member entry;
@@ -1200,18 +1211,18 @@ inline void builder::push_member_range(std::uint32_t key_offset,
   doc_.members_.push_back(entry);
 }
 
-inline std::uint32_t builder::make_object_since(std::size_t mark) {
+[[gnu::always_inline]] inline std::uint32_t builder::make_object_since(std::size_t mark) {
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.members_.size() ? doc_.members_.size() - mark : 0;
-  document::node node;
+  document::node node{};
   node.type = kind::object;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
   return push(node);
 }
 
-inline std::size_t builder::member_count() const noexcept {
+[[gnu::always_inline]] inline std::size_t builder::member_count() const noexcept {
   return doc_.members_.size();
 }
 
@@ -1229,7 +1240,7 @@ inline std::uint32_t builder::make_object_from_ranges(
     entry.value_index = entries[i].value_index;
     doc_.members_.push_back(entry);
   }
-  document::node node;
+  document::node node{};
   node.type = kind::object;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
@@ -1268,7 +1279,51 @@ inline bool builder::member_key_equals(std::size_t index, const char* bytes,
   return std::memcmp(doc_.text_.data() + entry.key_offset, bytes, length) == 0;
 }
 
-inline std::uint32_t builder::member_key_offset(std::size_t index) const noexcept {
+[[gnu::always_inline]] inline std::size_t builder::find_member_duplicate(
+    std::size_t begin, std::size_t end, std::uint32_t key_offset,
+    std::uint32_t key_length) const noexcept {
+  if (begin >= end || end > doc_.members_.size()) {
+    return end;
+  }
+  const std::size_t text_size = doc_.text_.size();
+  if (key_offset > text_size || key_length > text_size - key_offset) {
+    return end;
+  }
+  const char* const bytes = doc_.text_.data();
+  const char* const key = bytes + key_offset;
+  const document::member* const entries = doc_.members_.data();
+  for (std::size_t index = begin; index < end; ++index) {
+    const document::member& entry = entries[index];
+    if (entry.key_length != key_length) {
+      continue;
+    }
+    if (key_length == 0 ||
+        std::memcmp(bytes + entry.key_offset, key, key_length) == 0) {
+      return index;
+    }
+  }
+  return end;
+}
+
+[[gnu::always_inline]] inline bool builder::text_range_equals(
+    std::uint32_t left_offset, std::uint32_t left_length,
+    std::uint32_t right_offset, std::uint32_t right_length) const noexcept {
+  if (left_length != right_length) {
+    return false;
+  }
+  if (left_length == 0) {
+    return true;
+  }
+  const std::size_t text_size = doc_.text_.size();
+  if (left_offset > text_size || left_length > text_size - left_offset ||
+      right_offset > text_size || right_length > text_size - right_offset) {
+    return false;
+  }
+  return std::memcmp(doc_.text_.data() + left_offset,
+                     doc_.text_.data() + right_offset, left_length) == 0;
+}
+
+[[gnu::always_inline]] inline std::uint32_t builder::member_key_offset(std::size_t index) const noexcept {
   return index < doc_.members_.size() ? doc_.members_[index].key_offset : 0;
 }
 

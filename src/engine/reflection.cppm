@@ -1,5 +1,6 @@
 module;
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <concepts>
@@ -8,11 +9,14 @@ module;
 #include <cstring>
 #include <expected>
 #include <limits>
+#include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -28,6 +32,19 @@ struct field {
   T member;
 };
 
+// Optional ADL hook for enum string names. A type author may define:
+//   auto reflect_enum(const MyEnum&) {
+//     return std::tuple{engine::enum_entry<MyEnum>{MyEnum::a, "a"}, ...};
+//   }
+// Enums without this hook serialize and parse as their underlying integer.
+// Enums with this hook serialize and parse as their listed string names only;
+// unknown names and non-string inputs are rejected with type_mismatch errors.
+template <class E>
+struct enum_entry {
+  E value;
+  std::string_view name;
+};
+
 namespace detail {
 
 template <class T>
@@ -35,6 +52,9 @@ inline constexpr bool unsupported = false;
 
 template <class T>
 constexpr auto reflect_fields(const T&) = delete;
+
+template <class T>
+using bare_t = std::remove_cvref_t<T>;
 
 template <class T>
 struct optional_traits : std::false_type {};
@@ -59,10 +79,88 @@ template <class T>
 inline constexpr bool is_vector_v = vector_traits<T>::value;
 
 template <class T>
-concept reflectable = requires(const T& value) { reflect_fields(value); };
+struct array_traits : std::false_type {};
+
+template <class T, std::size_t N>
+struct array_traits<std::array<T, N>> : std::true_type {
+  using value_type = T;
+};
 
 template <class T>
-using bare_t = std::remove_cvref_t<T>;
+inline constexpr bool is_array_v = array_traits<T>::value;
+
+template <class T>
+struct pair_traits : std::false_type {};
+
+template <class A, class B>
+struct pair_traits<std::pair<A, B>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_pair_v = pair_traits<T>::value;
+
+template <class T>
+struct tuple_traits : std::false_type {};
+
+template <class... Ts>
+struct tuple_traits<std::tuple<Ts...>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_tuple_v = tuple_traits<T>::value;
+
+template <class T>
+inline constexpr bool is_fixed_sequence_v =
+    is_array_v<T> || is_pair_v<T> || is_tuple_v<T>;
+
+template <class T>
+struct map_traits : std::false_type {};
+
+template <class Key, class Mapped, class Compare, class Allocator>
+struct map_traits<std::map<Key, Mapped, Compare, Allocator>> : std::true_type {
+  using key_type = Key;
+  using mapped_type = Mapped;
+  static constexpr bool is_unordered = false;
+};
+
+template <class Key, class Mapped, class Hash, class Equal, class Allocator>
+struct map_traits<std::unordered_map<Key, Mapped, Hash, Equal, Allocator>>
+    : std::true_type {
+  using key_type = Key;
+  using mapped_type = Mapped;
+  static constexpr bool is_unordered = true;
+};
+
+template <class T>
+inline constexpr bool is_map_v = map_traits<T>::value;
+
+template <class T>
+inline constexpr bool is_string_key_v =
+    std::is_same_v<bare_t<T>, std::string> ||
+    std::is_same_v<bare_t<T>, std::string_view>;
+
+template <class E>
+concept has_enum_table = std::is_enum_v<E> && requires(const E& value) {
+  reflect_enum(value);
+};
+
+template <class E>
+const auto& enum_table() {
+  static const auto entries = reflect_enum(E{});
+  return entries;
+}
+
+template <std::size_t... Index, class Function>
+void for_each_index_impl(Function&& function, std::index_sequence<Index...>) {
+  (function(std::integral_constant<std::size_t, Index>{}), ...);
+}
+
+template <std::size_t Count, class Function>
+void for_each_index(Function&& function) {
+  for_each_index_impl(std::forward<Function>(function),
+                      std::make_index_sequence<Count>{});
+}
+
+template <class T>
+concept reflectable = requires(const T& value) { reflect_fields(value); };
 
 template <class T, class Descriptor>
 using field_member_t =
@@ -104,6 +202,40 @@ template <class T, class Allocator>
 struct contains_string_view<std::vector<T, Allocator>, void>
     : contains_string_view<bare_t<T>> {};
 
+template <class T, std::size_t N>
+struct contains_string_view<std::array<T, N>, void>
+    : contains_string_view<bare_t<T>> {};
+
+template <class A, class B>
+struct contains_string_view<std::pair<A, B>, void>
+    : std::bool_constant<contains_string_view<bare_t<A>>::value ||
+                         contains_string_view<bare_t<B>>::value> {};
+
+template <class Tuple, std::size_t... Index>
+constexpr bool tuple_contains_string_view_types(
+    std::index_sequence<Index...>) {
+  return (contains_string_view<
+              bare_t<std::tuple_element_t<Index, Tuple>>>::value ||
+          ...);
+}
+
+template <class... Ts>
+struct contains_string_view<std::tuple<Ts...>, void>
+    : std::bool_constant<
+          tuple_contains_string_view_types<std::tuple<Ts...>>(
+              std::index_sequence_for<Ts...>{})> {};
+
+template <class Key, class Mapped, class Compare, class Allocator>
+struct contains_string_view<std::map<Key, Mapped, Compare, Allocator>, void>
+    : std::bool_constant<contains_string_view<bare_t<Key>>::value ||
+                         contains_string_view<bare_t<Mapped>>::value> {};
+
+template <class Key, class Mapped, class Hash, class Equal, class Allocator>
+struct contains_string_view<
+    std::unordered_map<Key, Mapped, Hash, Equal, Allocator>, void>
+    : std::bool_constant<contains_string_view<bare_t<Key>>::value ||
+                         contains_string_view<bare_t<Mapped>>::value> {};
+
 template <class Descriptor, class = void>
 struct descriptor_contains_string_view : std::false_type {};
 
@@ -124,7 +256,9 @@ constexpr bool tuple_contains_string_view(std::index_sequence<Index...>) {
 template <class T>
 struct contains_string_view<
     T, std::enable_if_t<reflectable<T> && !is_optional_v<T> &&
-                        !is_vector_v<T> &&
+                        !is_vector_v<T> && !is_array_v<T> &&
+                        !is_pair_v<T> && !is_tuple_v<T> &&
+                        !is_map_v<T> &&
                         !std::is_same_v<T, std::string_view>>> {
   using descriptors_type = std::remove_cvref_t<
       decltype(reflect_fields(std::declval<const T&>()))>;
@@ -179,6 +313,14 @@ build_stats measure_field(const T& input, const Descriptor& descriptor) {
   return stats;
 }
 
+inline std::string_view map_key_view(const std::string& key) noexcept {
+  return key;
+}
+
+inline std::string_view map_key_view(std::string_view key) noexcept {
+  return key;
+}
+
 template <class T>
 build_stats measure_node(const T& input) {
   using bare = bare_t<T>;
@@ -211,6 +353,28 @@ build_stats measure_node(const T& input) {
         merge_stats(stats, child);
       }
     }
+  } else if constexpr (is_fixed_sequence_v<bare>) {
+    stats.nodes = 1;
+    stats.elements = std::tuple_size_v<bare>;
+    for_each_index<std::tuple_size_v<bare>>([&](auto constant) {
+      constexpr std::size_t Index = decltype(constant)::value;
+      merge_stats(stats, measure_node(std::get<Index>(input)));
+    });
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    if constexpr (!is_string_key_v<key_type>) {
+      static_assert(unsupported<key_type>,
+                    "map key type must be std::string or std::string_view");
+    } else {
+      stats.nodes = 1;
+      stats.members = input.size();
+      for (const auto& entry : input) {
+        stats.text_bytes += map_key_view(entry.first).size();
+        merge_stats(stats, measure_node(entry.second));
+      }
+    }
+  } else if constexpr (std::is_enum_v<bare>) {
+    stats.nodes = 1;
   } else if constexpr (reflectable<bare>) {
     stats.nodes = 1;
     const auto& descriptors = reflect_fields(input);
@@ -268,6 +432,73 @@ std::uint32_t build_node(builder& out, const T& input) {
       }
     }
     return out.make_array(std::move(elements));
+  } else if constexpr (is_fixed_sequence_v<bare>) {
+    std::vector<std::uint32_t> elements;
+    elements.reserve(std::tuple_size_v<bare>);
+    for_each_index<std::tuple_size_v<bare>>([&](auto constant) {
+      constexpr std::size_t Index = decltype(constant)::value;
+      elements.push_back(build_node(out, std::get<Index>(input)));
+    });
+    return out.make_array(std::move(elements));
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    if constexpr (!is_string_key_v<key_type>) {
+      static_assert(unsupported<key_type>,
+                    "map key type must be std::string or std::string_view");
+      return out.make_null();
+    } else {
+      std::vector<builder::object_entry> entries;
+      entries.reserve(input.size());
+      if constexpr (map_traits<bare>::is_unordered) {
+        // Unordered map iteration order is implementation-defined; sort by
+        // key bytes so serialization is deterministic across builds.
+        std::vector<const typename bare::value_type*> ordered;
+        ordered.reserve(input.size());
+        for (const auto& entry : input) {
+          ordered.push_back(&entry);
+        }
+        std::sort(ordered.begin(), ordered.end(),
+                  [](const auto* left, const auto* right) {
+                    return map_key_view(left->first) <
+                           map_key_view(right->first);
+                  });
+        for (const auto* entry : ordered) {
+          entries.push_back(builder::object_entry{
+              map_key_view(entry->first),
+              build_node(out, entry->second)});
+        }
+      } else {
+        for (const auto& entry : input) {
+          entries.push_back(builder::object_entry{
+              map_key_view(entry.first), build_node(out, entry.second)});
+        }
+      }
+      return out.make_object(std::move(entries));
+    }
+  } else if constexpr (std::is_enum_v<bare>) {
+    using underlying = std::underlying_type_t<bare>;
+    if constexpr (has_enum_table<bare>) {
+      const auto& entries = enum_table<bare>();
+      std::string_view name;
+      bool found = false;
+      std::apply(
+          [&](const auto&... entry) {
+            ((!found && entry.value == input
+                  ? (name = entry.name, found = true)
+                  : false),
+             ...);
+          },
+          entries);
+      if (!found) {
+        throw std::invalid_argument(
+            "enum value is not listed in reflect_enum");
+      }
+      return out.make_string(name);
+    } else if constexpr (std::is_same_v<underlying, bool>) {
+      return out.make_int64(static_cast<bool>(input) ? 1 : 0);
+    } else {
+      return build_node(out, static_cast<underlying>(input));
+    }
   } else if constexpr (reflectable<bare>) {
     const auto& descriptors = reflect_fields(input);
     std::vector<builder::object_entry> entries;
@@ -325,7 +556,11 @@ inline bool bytes_equal(const char* left, const char* right,
 // times fields) string comparison walk.
 struct field_metadata {
   static constexpr std::uint8_t no_field = 0xFF;
-  std::array<std::string_view, 64> names{};
+  // Dispatch hint only. Descriptor names are intentionally not cached: a
+  // reflect_fields hook may return descriptors whose string_views refer to
+  // caller-owned runtime storage that changes between calls. Callers pass the
+  // current live names to lookup_field, which verifies every candidate against
+  // them and falls back to a full linear scan on any mismatch.
   std::array<std::int8_t, 256> unique_first{};
   std::size_t count = 0;
 };
@@ -336,13 +571,14 @@ field_metadata build_field_metadata(const Tuple& descriptors,
   field_metadata meta;
   meta.unique_first.fill(-1);
   meta.count = sizeof...(Index);
-  ((meta.names[Index] = std::get<Index>(descriptors).name), ...);
+  const std::array<std::string_view, sizeof...(Index)> names{
+      std::get<Index>(descriptors).name...};
   for (std::size_t i = 0; i < meta.count; ++i) {
-    if (meta.names[i].empty()) {
+    if (names[i].empty()) {
       continue;
     }
     const unsigned char first =
-        static_cast<unsigned char>(meta.names[i].front());
+        static_cast<unsigned char>(names[i].front());
     const std::int8_t slot = meta.unique_first[first];
     if (slot == -1) {
       meta.unique_first[first] = static_cast<std::int8_t>(i);
@@ -360,41 +596,59 @@ const field_metadata& metadata_for(const Tuple& descriptors) {
   return meta;
 }
 
-inline std::uint8_t lookup_field(const field_metadata& meta,
-                                 std::string_view key) noexcept {
-  if (meta.count == 0) {
+template <class Tuple, std::size_t... Index>
+std::array<std::string_view, sizeof...(Index)> collect_field_names(
+    const Tuple& descriptors, std::index_sequence<Index...>) {
+  return std::array<std::string_view, sizeof...(Index)>{
+      std::get<Index>(descriptors).name...};
+}
+
+template <class Tuple>
+auto collect_field_names(const Tuple& descriptors) {
+  return collect_field_names(
+      descriptors, std::make_index_sequence<std::tuple_size_v<Tuple>>{});
+}
+
+template <std::size_t Count>
+inline std::uint8_t lookup_field(
+    const field_metadata& meta,
+    const std::array<std::string_view, Count>& names,
+    std::string_view key) noexcept {
+  if constexpr (Count == 0) {
+    static_cast<void>(meta);
+    static_cast<void>(names);
+    static_cast<void>(key);
     return field_metadata::no_field;
-  }
-  if (key.empty()) {
-    for (std::size_t i = 0; i < meta.count; ++i) {
-      if (meta.names[i].empty()) {
+  } else {
+    if (key.empty()) {
+      for (std::size_t i = 0; i < Count; ++i) {
+        if (names[i].empty()) {
+          return static_cast<std::uint8_t>(i);
+        }
+      }
+      return field_metadata::no_field;
+    }
+    const std::int8_t hint =
+        meta.unique_first[static_cast<unsigned char>(key.front())];
+    if (hint >= 0 && static_cast<std::size_t>(hint) < Count) {
+      const std::size_t index = static_cast<std::size_t>(hint);
+      const std::string_view name = names[index];
+      if (name.size() == key.size() && !name.empty() &&
+          name.front() == key.front() &&
+          bytes_equal(name.data(), key.data(), key.size())) {
+        return static_cast<std::uint8_t>(index);
+      }
+    }
+    for (std::size_t i = 0; i < Count; ++i) {
+      const std::string_view name = names[i];
+      if (name.size() == key.size() && !name.empty() &&
+          name.front() == key.front() &&
+          bytes_equal(name.data(), key.data(), key.size())) {
         return static_cast<std::uint8_t>(i);
       }
     }
     return field_metadata::no_field;
   }
-  const std::int8_t first =
-      meta.unique_first[static_cast<unsigned char>(key.front())];
-  if (first == -1) {
-    return field_metadata::no_field;
-  }
-  if (first >= 0) {
-    const std::string_view name = meta.names[static_cast<std::size_t>(first)];
-    if (name.size() == key.size() &&
-        bytes_equal(name.data(), key.data(), key.size())) {
-      return static_cast<std::uint8_t>(first);
-    }
-    return field_metadata::no_field;
-  }
-  for (std::size_t i = 0; i < meta.count; ++i) {
-    const std::string_view name = meta.names[i];
-    if (name.size() == key.size() && !name.empty() &&
-        name.front() == key.front() &&
-        bytes_equal(name.data(), key.data(), key.size())) {
-      return static_cast<std::uint8_t>(i);
-    }
-  }
-  return field_metadata::no_field;
 }
 
 template <class Function, std::size_t... Index>
@@ -417,10 +671,11 @@ bool read_object_fields_once(const value& input, T& out,
                              std::index_sequence<Index...>) {
   const std::size_t count = input.size();
   std::uint64_t seen = 0;
+  const auto names = collect_field_names(descriptors);
   for (std::size_t member_index = 0; member_index < count; ++member_index) {
     const std::string_view key = input.key_at(member_index);
     const value member = input[member_index];
-    const std::uint8_t field_index = lookup_field(meta, key);
+    const std::uint8_t field_index = lookup_field(meta, names, key);
     if (field_index == field_metadata::no_field) {
       continue;
     }
@@ -584,6 +839,102 @@ result<T> read_node(const value& input) {
       out.push_back(std::move(*element));
     }
     return out;
+  } else if constexpr (is_fixed_sequence_v<bare>) {
+    if (!input.is_array()) {
+      return failure(error_code::type_mismatch, "expected array");
+    }
+    constexpr std::size_t expected_size = std::tuple_size_v<bare>;
+    if (input.size() != expected_size) {
+      return failure(error_code::type_mismatch,
+                     "array size mismatch: expected " +
+                         std::to_string(expected_size));
+    }
+    T out{};
+    bool ok = true;
+    error problem;
+    for_each_index<expected_size>([&](auto constant) {
+      constexpr std::size_t Index = decltype(constant)::value;
+      if (!ok) {
+        return;
+      }
+      using element_type = std::tuple_element_t<Index, bare>;
+      result<element_type> parsed =
+          read_node<element_type>(input[Index]);
+      if (!parsed) {
+        problem = std::move(parsed.error());
+        problem.path = "/" + std::to_string(Index) + problem.path;
+        ok = false;
+        return;
+      }
+      std::get<Index>(out) = std::move(*parsed);
+    });
+    if (!ok) {
+      return std::unexpected<error>{std::move(problem)};
+    }
+    return out;
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    using mapped_type = typename map_traits<bare>::mapped_type;
+    if constexpr (!is_string_key_v<key_type>) {
+      static_assert(unsupported<key_type>,
+                    "map key type must be std::string or std::string_view");
+      return failure(error_code::type_mismatch,
+                     "map key type is not supported by reflection");
+    } else {
+      if (!input.is_object()) {
+        return failure(error_code::type_mismatch, "expected object");
+      }
+      T out{};
+      const std::size_t count = input.size();
+      for (std::size_t index = 0; index < count; ++index) {
+        const std::string_view key_text = input.key_at(index);
+        const value member = input[index];
+        result<mapped_type> parsed = read_node<mapped_type>(member);
+        if (!parsed) {
+          error problem = std::move(parsed.error());
+          std::string message = "field '";
+          message.append(key_text.data(), key_text.size());
+          message += "': ";
+          message += problem.message;
+          problem.message = std::move(message);
+          problem.path =
+              "/" + escape_token(key_text) + problem.path;
+          return std::unexpected<error>{std::move(problem)};
+        }
+        out.insert_or_assign(key_type{key_text}, std::move(*parsed));
+      }
+      return out;
+    }
+  } else if constexpr (std::is_enum_v<bare>) {
+    if constexpr (has_enum_table<bare>) {
+      if (!input.is_string()) {
+        return failure(error_code::type_mismatch, "expected enum name");
+      }
+      const std::string_view text = input.as_string();
+      const auto& entries = enum_table<bare>();
+      bool found = false;
+      bare result_value{};
+      std::apply(
+          [&](const auto&... entry) {
+            ((!found && entry.name == text
+                  ? (result_value = entry.value, found = true)
+                  : false),
+             ...);
+          },
+          entries);
+      if (!found) {
+        return failure(error_code::type_mismatch,
+                       "unknown enum value '" + std::string{text} + "'");
+      }
+      return result_value;
+    } else {
+      using underlying = std::underlying_type_t<bare>;
+      result<underlying> parsed = read_node<underlying>(input);
+      if (!parsed) {
+        return std::unexpected<error>{std::move(parsed.error())};
+      }
+      return static_cast<bare>(*parsed);
+    }
   } else if constexpr (reflectable<bare>) {
     if (!input.is_object()) {
       return failure(error_code::type_mismatch, "expected object");

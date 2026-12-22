@@ -5,7 +5,8 @@ The test suite is intentionally large and focused.
 - Every test is a named `// @test <name>` marker and is registered with CTest.
 - Test names start with a suite label: `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
-  `reflection`, `format`, `clean`, `api`, `style`, or `architecture`.
+  `reflection`, `format`, `clean`, `builder`, `io`, `api`, `style`, or
+  `architecture`.
 - Test code must remain at least 2x the library code LOC.
 - A dependency-free harness lives in `test_harness.cppm` and `test_harness.cpp`.
 - Architecture tests check module files, umbrella exports, format-agnostic
@@ -19,6 +20,12 @@ The test suite is intentionally large and focused.
   owning streams).
 - `test_validate.cpp` covers `reflect.json.validate` (`validate`, `is_valid`,
   stream validation, and the top-level clean convenience wrappers).
+- `test_builder.cpp` covers `reflect.json.builder` (fluent objects, arrays,
+  scalars, generic reflection values, duplicate-key policies, sticky misuse
+  errors, depth limits, serialization options, and deterministic large builds).
+- `test_io.cpp` covers `reflect.json.io` (binary-safe text file helpers,
+  `parse_file` with parse options and parser error parity, `write_file` for
+  documents and values, deterministic overwrite, and filesystem failures).
 - `test_api_modern.cpp` and `test_api_edge.cpp` cover error codes, parse and
   write options, pointer lookup, reflection paths, and on-demand lookups.
 

@@ -10,6 +10,7 @@ module;
 #include <cstring>
 #include <expected>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -68,6 +69,9 @@ template <class T>
 constexpr auto reflect_fields(const T&) = delete;
 
 template <class T>
+using bare_t = std::remove_cvref_t<T>;
+
+template <class T>
 struct optional_traits : std::false_type {};
 
 template <class T>
@@ -90,10 +94,86 @@ template <class T>
 inline constexpr bool is_vector_v = vector_traits<T>::value;
 
 template <class T>
-concept reflectable = requires(const T& value_ref) { reflect_fields(value_ref); };
+struct array_traits : std::false_type {};
+
+template <class T, std::size_t N>
+struct array_traits<std::array<T, N>> : std::true_type {
+  using value_type = T;
+};
 
 template <class T>
-using bare_t = std::remove_cvref_t<T>;
+inline constexpr bool is_array_v = array_traits<T>::value;
+
+template <class T>
+struct pair_traits : std::false_type {};
+
+template <class A, class B>
+struct pair_traits<std::pair<A, B>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_pair_v = pair_traits<T>::value;
+
+template <class T>
+struct tuple_traits : std::false_type {};
+
+template <class... Ts>
+struct tuple_traits<std::tuple<Ts...>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_tuple_v = tuple_traits<T>::value;
+
+template <class T>
+inline constexpr bool is_fixed_sequence_v =
+    is_array_v<T> || is_pair_v<T> || is_tuple_v<T>;
+
+template <class T>
+struct map_traits : std::false_type {};
+
+template <class Key, class Mapped, class Compare, class Allocator>
+struct map_traits<std::map<Key, Mapped, Compare, Allocator>> : std::true_type {
+  using key_type = Key;
+  using mapped_type = Mapped;
+};
+
+template <class Key, class Mapped, class Hash, class Equal, class Allocator>
+struct map_traits<std::unordered_map<Key, Mapped, Hash, Equal, Allocator>>
+    : std::true_type {
+  using key_type = Key;
+  using mapped_type = Mapped;
+};
+
+template <class T>
+inline constexpr bool is_map_v = map_traits<T>::value;
+
+template <class T>
+inline constexpr bool is_string_key_v =
+    std::is_same_v<bare_t<T>, std::string> ||
+    std::is_same_v<bare_t<T>, std::string_view>;
+
+template <class E>
+concept has_enum_table = std::is_enum_v<E> && requires(const E& value_ref) {
+  reflect_enum(value_ref);
+};
+
+template <class E>
+const auto& enum_table() {
+  static const auto entries = reflect_enum(E{});
+  return entries;
+}
+
+template <std::size_t... Index, class Function>
+void for_each_index_impl(Function&& function, std::index_sequence<Index...>) {
+  (function(std::integral_constant<std::size_t, Index>{}), ...);
+}
+
+template <std::size_t Count, class Function>
+void for_each_index(Function&& function) {
+  for_each_index_impl(std::forward<Function>(function),
+                      std::make_index_sequence<Count>{});
+}
+
+template <class T>
+concept reflectable = requires(const T& value_ref) { reflect_fields(value_ref); };
 
 template <class Pointer>
 struct member_value {};
@@ -281,7 +361,11 @@ inline bool bytes_equal(const char* left, const char* right,
 // first-match semantics.
 struct field_metadata {
   static constexpr std::uint8_t no_field = 0xFF;
-  std::array<std::string_view, 64> names{};
+  // Dispatch hint only. Descriptor names are intentionally not cached: a
+  // reflect_fields hook may return descriptors whose string_views refer to
+  // caller-owned runtime storage that changes between calls. Callers pass the
+  // current live names to lookup_field, which verifies every candidate against
+  // them and falls back to a full linear scan on any mismatch.
   std::array<std::int8_t, 256> unique_first{};
   std::size_t count = 0;
 };
@@ -292,13 +376,14 @@ field_metadata build_field_metadata(const Tuple& descriptors,
   field_metadata meta;
   meta.unique_first.fill(-1);
   meta.count = sizeof...(Index);
-  ((meta.names[Index] = std::get<Index>(descriptors).name), ...);
+  const std::array<std::string_view, sizeof...(Index)> names{
+      std::get<Index>(descriptors).name...};
   for (std::size_t i = 0; i < meta.count; ++i) {
-    if (meta.names[i].empty()) {
+    if (names[i].empty()) {
       continue;
     }
     const unsigned char first =
-        static_cast<unsigned char>(meta.names[i].front());
+        static_cast<unsigned char>(names[i].front());
     const std::int8_t slot = meta.unique_first[first];
     if (slot == -1) {
       meta.unique_first[first] = static_cast<std::int8_t>(i);
@@ -316,41 +401,59 @@ const field_metadata& metadata_for(const Tuple& descriptors) {
   return meta;
 }
 
-inline std::uint8_t lookup_field(const field_metadata& meta,
-                                 std::string_view key) noexcept {
-  if (meta.count == 0) {
+template <class Tuple, std::size_t... Index>
+std::array<std::string_view, sizeof...(Index)> collect_field_names(
+    const Tuple& descriptors, std::index_sequence<Index...>) {
+  return std::array<std::string_view, sizeof...(Index)>{
+      std::get<Index>(descriptors).name...};
+}
+
+template <class Tuple>
+auto collect_field_names(const Tuple& descriptors) {
+  return collect_field_names(
+      descriptors, std::make_index_sequence<std::tuple_size_v<Tuple>>{});
+}
+
+template <std::size_t Count>
+inline std::uint8_t lookup_field(
+    const field_metadata& meta,
+    const std::array<std::string_view, Count>& names,
+    std::string_view key) noexcept {
+  if constexpr (Count == 0) {
+    static_cast<void>(meta);
+    static_cast<void>(names);
+    static_cast<void>(key);
     return field_metadata::no_field;
-  }
-  if (key.empty()) {
-    for (std::size_t i = 0; i < meta.count; ++i) {
-      if (meta.names[i].empty()) {
+  } else {
+    if (key.empty()) {
+      for (std::size_t i = 0; i < Count; ++i) {
+        if (names[i].empty()) {
+          return static_cast<std::uint8_t>(i);
+        }
+      }
+      return field_metadata::no_field;
+    }
+    const std::int8_t hint =
+        meta.unique_first[static_cast<unsigned char>(key.front())];
+    if (hint >= 0 && static_cast<std::size_t>(hint) < Count) {
+      const std::size_t index = static_cast<std::size_t>(hint);
+      const std::string_view name = names[index];
+      if (name.size() == key.size() && !name.empty() &&
+          name.front() == key.front() &&
+          bytes_equal(name.data(), key.data(), key.size())) {
+        return static_cast<std::uint8_t>(index);
+      }
+    }
+    for (std::size_t i = 0; i < Count; ++i) {
+      const std::string_view name = names[i];
+      if (name.size() == key.size() && !name.empty() &&
+          name.front() == key.front() &&
+          bytes_equal(name.data(), key.data(), key.size())) {
         return static_cast<std::uint8_t>(i);
       }
     }
     return field_metadata::no_field;
   }
-  const std::int8_t first =
-      meta.unique_first[static_cast<unsigned char>(key.front())];
-  if (first == -1) {
-    return field_metadata::no_field;
-  }
-  if (first >= 0) {
-    const std::string_view name = meta.names[static_cast<std::size_t>(first)];
-    if (name.size() == key.size() &&
-        bytes_equal(name.data(), key.data(), key.size())) {
-      return static_cast<std::uint8_t>(first);
-    }
-    return field_metadata::no_field;
-  }
-  for (std::size_t i = 0; i < meta.count; ++i) {
-    const std::string_view name = meta.names[i];
-    if (name.size() == key.size() && !name.empty() &&
-        name.front() == key.front() &&
-        bytes_equal(name.data(), key.data(), key.size())) {
-      return static_cast<std::uint8_t>(i);
-    }
-  }
-  return field_metadata::no_field;
 }
 
 template <class Function, std::size_t... Index>
@@ -575,16 +678,6 @@ inline double parse_double_lexeme(std::string_view lexeme) noexcept {
   return 0.0;
 }
 
-// High bit set in each byte of word that is outside ASCII '0'..'9'.
-// The earliest flagged byte is exact; borrow/carry from a flagged byte can
-// only affect higher-order bytes, which are never consulted first.
-inline std::uint64_t non_digit_high_bits(std::uint64_t word) noexcept {
-  constexpr std::uint64_t high = 0x8080808080808080ULL;
-  constexpr std::uint64_t above_nine = 0x4646464646464646ULL;
-  constexpr std::uint64_t below_zero = 0x3030303030303030ULL;
-  return ((word + above_nine) | (word - below_zero)) & high;
-}
-
 inline std::uint64_t special_string_bytes(std::uint64_t word) noexcept {
   constexpr std::uint64_t high = 0x8080808080808080ULL;
   constexpr std::uint64_t ones = 0x0101010101010101ULL;
@@ -647,30 +740,35 @@ class direct_reader {
     const char* const end = base + size_;
     const char* const start = base + pos_ + 1;
     const char* cursor = start;
+    std::size_t remaining = static_cast<std::size_t>(end - start);
     for (;;) {
-      while (cursor + 8 <= end) {
+      while (remaining >= 8) {
         std::uint64_t low = 0;
         std::memcpy(&low, cursor, 8);
         const std::uint64_t low_hit = special_string_bytes(low);
         if (low_hit != 0) {
           cursor +=
               static_cast<std::size_t>(std::countr_zero(low_hit)) / 8U;
+          remaining = static_cast<std::size_t>(end - cursor);
           goto found_special;
         }
         cursor += 8;
-        if (cursor + 8 <= end) {
+        remaining -= 8;
+        if (remaining >= 8) {
           std::uint64_t high = 0;
           std::memcpy(&high, cursor, 8);
           const std::uint64_t high_hit = special_string_bytes(high);
           if (high_hit != 0) {
             cursor +=
                 static_cast<std::size_t>(std::countr_zero(high_hit)) / 8U;
+            remaining = static_cast<std::size_t>(end - cursor);
             goto found_special;
           }
           cursor += 8;
+          remaining -= 8;
         }
       }
-      while (cursor < end) {
+      while (remaining > 0) {
         if (*cursor == '"') {
           out = std::string_view{start,
                                  static_cast<std::size_t>(cursor - start)};
@@ -682,10 +780,11 @@ class direct_reader {
           return false;
         }
         ++cursor;
+        --remaining;
       }
       return false;
     found_special:
-      if (cursor >= end) {
+      if (remaining == 0) {
         return false;
       }
       if (*cursor == '"') {
@@ -760,6 +859,45 @@ class direct_reader {
       }
       out = static_cast<std::int64_t>(magnitude);
     }
+    pos_ = static_cast<std::size_t>(cursor - base);
+    return true;
+  }
+
+  bool read_u64(std::uint64_t& out) noexcept {
+    skip_whitespace();
+    if (pos_ >= size_) {
+      return false;
+    }
+    const char* const base = data_;
+    const char* const end = base + size_;
+    const char* cursor = base + pos_;
+    const char first = *cursor;
+    if (first < '0' || first > '9') {
+      return false;
+    }
+    std::uint64_t magnitude = 0;
+    if (first == '0') {
+      ++cursor;
+    } else {
+      do {
+        const std::uint64_t digit =
+            static_cast<std::uint64_t>(*cursor - '0');
+        if (magnitude >
+            (std::numeric_limits<std::uint64_t>::max() - digit) / 10U) {
+          return false;
+        }
+        magnitude = magnitude * 10U + digit;
+        ++cursor;
+      } while (cursor < end && *cursor >= '0' && *cursor <= '9');
+    }
+    if (cursor < end) {
+      const char next = *cursor;
+      if (next == '.' || next == 'e' || next == 'E' ||
+          (next >= '0' && next <= '9')) {
+        return false;
+      }
+    }
+    out = magnitude;
     pos_ = static_cast<std::size_t>(cursor - base);
     return true;
   }
@@ -873,6 +1011,7 @@ class direct_reader {
       ++pos_;
       return true;
     }
+    const auto names = collect_field_names(descriptors);
     for (;;) {
       std::string_view key;
       if (!read_plain_string(key)) {
@@ -881,7 +1020,7 @@ class direct_reader {
       if (!expect(':')) {
         return false;
       }
-      const std::uint8_t field_index = lookup_field(meta, key);
+      const std::uint8_t field_index = lookup_field(meta, names, key);
       if (field_index == field_metadata::no_field) {
         return false;
       }
@@ -945,24 +1084,29 @@ class direct_reader {
       }
       return false;
     } else if constexpr (std::is_integral_v<bare>) {
-      std::int64_t raw = 0;
-      if (!read_i64(raw)) {
-        return false;
-      }
-      if constexpr (std::is_signed_v<bare>) {
+      if constexpr (std::is_unsigned_v<bare>) {
+        std::uint64_t raw = 0;
+        if (!read_u64(raw)) {
+          return false;
+        }
+        if (raw >
+            static_cast<std::uint64_t>(std::numeric_limits<bare>::max())) {
+          return false;
+        }
+        out = static_cast<T>(raw);
+        return true;
+      } else {
+        std::int64_t raw = 0;
+        if (!read_i64(raw)) {
+          return false;
+        }
         if (raw < static_cast<std::int64_t>(std::numeric_limits<bare>::min()) ||
             raw > static_cast<std::int64_t>(std::numeric_limits<bare>::max())) {
           return false;
         }
-      } else {
-        if (raw < 0 ||
-            static_cast<std::uint64_t>(raw) >
-                static_cast<std::uint64_t>(std::numeric_limits<bare>::max())) {
-          return false;
-        }
+        out = static_cast<T>(raw);
+        return true;
       }
-      out = static_cast<T>(raw);
-      return true;
     } else if constexpr (std::is_floating_point_v<bare>) {
       double raw = 0.0;
       if (!read_double(raw) || !std::isfinite(raw)) {
@@ -1103,6 +1247,9 @@ bool direct_parse(std::string_view input,
 // Convenience alias so callers may write `using reflect::json::ondemand::field`.
 template <class T>
 using field = reflect::engine::field<T>;
+
+template <class E>
+using enum_entry = reflect::engine::enum_entry<E>;
 
 class document {
  public:
@@ -2555,6 +2702,80 @@ inline std::string_view token_content(const read_context& ctx,
       static_cast<std::size_t>(item.end - item.begin - 2)};
 }
 
+template <class T, std::size_t I>
+bool read_fixed_element_tokens(const read_context& ctx,
+                               std::uint32_t& current, std::uint32_t end,
+                               T& out, engine::error& problem) {
+  using element_type = std::tuple_element_t<I, T>;
+  if (current >= end) {
+    return false;
+  }
+  engine::result<element_type> parsed =
+      read_token_ctx<element_type>(ctx, current);
+  if (!parsed) {
+    problem = std::move(parsed.error());
+    problem.path = "/" + std::to_string(I) + problem.path;
+    return false;
+  }
+  std::get<I>(out) = std::move(*parsed);
+  const scanner::token* child = ctx.tokens + current;
+  current = child->is_container() ? child->subtree_end : current + 1;
+  return true;
+}
+
+template <class T>
+engine::result<T> read_map_tokens(const read_context& ctx,
+                                  std::uint32_t token_index,
+                                  const scanner::token& token) {
+  using key_type = typename map_traits<T>::key_type;
+  using mapped_type = typename map_traits<T>::mapped_type;
+  const std::uint32_t end = token.subtree_end;
+  if (end > ctx.token_count) {
+    return fail_token<T>(ctx.doc, &token, engine::error_code::syntax,
+                         "invalid object bounds");
+  }
+  T out{};
+  const scanner::token* const tokens = ctx.tokens;
+  std::uint32_t current = token_index + 1;
+  while (current < end) {
+    if (current + 1 >= end) {
+      return fail_token<T>(ctx.doc, &token, engine::error_code::syntax,
+                           "invalid object bounds");
+    }
+    const scanner::token* key_token = tokens + current;
+    const scanner::token* value_token = tokens + current + 1;
+    if (key_token->kind != scanner::token_kind::string &&
+        key_token->kind != scanner::token_kind::string_escaped) {
+      return fail_token<T>(ctx.doc, key_token,
+                           engine::error_code::type_mismatch,
+                           "expected object key");
+    }
+    const std::string_view key_text = token_content(ctx, *key_token);
+    key_type key{key_text};
+    if (ctx.first_wins && out.find(key) != out.end()) {
+      current = value_token->is_container() ? value_token->subtree_end
+                                            : current + 2;
+      continue;
+    }
+    engine::result<mapped_type> parsed =
+        read_token_ctx<mapped_type>(ctx, current + 1);
+    if (!parsed) {
+      engine::error problem = std::move(parsed.error());
+      std::string message = "field '";
+      message.append(key_text.data(), key_text.size());
+      message += "': ";
+      message += problem.message;
+      problem.message = std::move(message);
+      problem.path = "/" + escape_pointer_token(key_text) + problem.path;
+      return std::unexpected<engine::error>{std::move(problem)};
+    }
+    out.insert_or_assign(std::move(key), std::move(*parsed));
+    current = value_token->is_container() ? value_token->subtree_end
+                                          : current + 2;
+  }
+  return out;
+}
+
 template <class T, class Tuple, std::size_t... Index>
 bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
                         const scanner::token& object_token, T& out,
@@ -2566,6 +2787,7 @@ bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
   }
   const scanner::token* const tokens = ctx.tokens;
   const bool first_wins = ctx.first_wins;
+  const auto names = collect_field_names(descriptors);
   std::uint64_t seen = 0;
   std::uint32_t current = token_index + 1;
   while (current < end) {
@@ -2579,7 +2801,7 @@ bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
       return false;
     }
     const std::string_view key = token_content(ctx, *key_token);
-    const std::uint8_t field_index = lookup_field(meta, key);
+    const std::uint8_t field_index = lookup_field(meta, names, key);
     if (field_index != field_metadata::no_field) {
       bool broken = false;
       const bool handled = dispatch_field_index(
@@ -2639,33 +2861,46 @@ engine::result<T> read_token_ctx(const read_context& ctx,
                            "expected integer");
     }
     const std::string_view text = token_slice(ctx, *token);
-    std::int64_t raw = 0;
-    if (!reflect::simd::parse_i64_fast(text.data(), text.size(), raw)) {
-      if (has_fraction_or_exponent(text)) {
-        return fail_token<T>(ctx.doc, token,
-                             engine::error_code::type_mismatch,
-                             "expected integer");
+    if constexpr (std::is_unsigned_v<bare>) {
+      if (!text.empty() && text.front() == '-') {
+        return fail_token<T>(ctx.doc, token, engine::error_code::out_of_range,
+                             "integer out of range");
       }
-      return fail_token<T>(ctx.doc, token, engine::error_code::out_of_range,
-                           "integer out of range");
-    }
-    if constexpr (std::is_signed_v<bare>) {
+      std::uint64_t raw = 0;
+      if (!parse_u64_lexeme(text, raw)) {
+        if (has_fraction_or_exponent(text)) {
+          return fail_token<T>(ctx.doc, token,
+                               engine::error_code::type_mismatch,
+                               "expected integer");
+        }
+        return fail_token<T>(ctx.doc, token, engine::error_code::out_of_range,
+                             "integer out of range");
+      }
+      if (raw >
+          static_cast<std::uint64_t>(std::numeric_limits<bare>::max())) {
+        return fail_token<T>(ctx.doc, token, engine::error_code::out_of_range,
+                             "integer out of range");
+      }
+      return static_cast<T>(raw);
+    } else {
+      std::int64_t raw = 0;
+      if (!reflect::simd::parse_i64_fast(text.data(), text.size(), raw)) {
+        if (has_fraction_or_exponent(text)) {
+          return fail_token<T>(ctx.doc, token,
+                               engine::error_code::type_mismatch,
+                               "expected integer");
+        }
+        return fail_token<T>(ctx.doc, token, engine::error_code::out_of_range,
+                             "integer out of range");
+      }
       if (raw < static_cast<std::int64_t>(std::numeric_limits<bare>::min()) ||
           raw > static_cast<std::int64_t>(std::numeric_limits<bare>::max())) {
         return fail_token<T>(ctx.doc, token,
                              engine::error_code::out_of_range,
                              "integer out of range");
       }
-    } else {
-      if (raw < 0 ||
-          static_cast<std::uint64_t>(raw) >
-              static_cast<std::uint64_t>(std::numeric_limits<bare>::max())) {
-        return fail_token<T>(ctx.doc, token,
-                             engine::error_code::out_of_range,
-                             "integer out of range");
-      }
+      return static_cast<T>(raw);
     }
-    return static_cast<T>(raw);
   } else if constexpr (std::is_floating_point_v<bare>) {
     if (token == nullptr || token->kind != scanner::token_kind::number) {
       return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
@@ -2741,6 +2976,93 @@ engine::result<T> read_token_ctx(const read_context& ctx,
       current = child->is_container() ? child->subtree_end : current + 1;
     }
     return out;
+  } else if constexpr (is_fixed_sequence_v<bare>) {
+    if (token == nullptr || token->kind != scanner::token_kind::array) {
+      return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
+                           "expected array");
+    }
+    constexpr std::size_t expected = std::tuple_size_v<bare>;
+    if (token->count != expected) {
+      return fail_token<T>(
+          ctx.doc, token, engine::error_code::type_mismatch,
+          "array size mismatch: expected " + std::to_string(expected));
+    }
+    const std::uint32_t end = token->subtree_end;
+    if (end > ctx.token_count) {
+      return fail_token<T>(ctx.doc, token, engine::error_code::syntax,
+                           "invalid array bounds");
+    }
+    T out{};
+    std::uint32_t current = token_index + 1;
+    bool ok = true;
+    engine::error problem;
+    for_each_index<expected>([&](auto constant) {
+      constexpr std::size_t Index = decltype(constant)::value;
+      if (!ok) {
+        return;
+      }
+      ok = read_fixed_element_tokens<bare, Index>(ctx, current, end, out,
+                                                  problem);
+    });
+    if (!ok) {
+      if (problem.message.empty()) {
+        return fail_token<T>(ctx.doc, token, engine::error_code::syntax,
+                             "invalid array bounds");
+      }
+      return std::unexpected<engine::error>{std::move(problem)};
+    }
+    if (current != end) {
+      return fail_token<T>(ctx.doc, token, engine::error_code::syntax,
+                           "invalid array bounds");
+    }
+    return out;
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    if constexpr (!is_string_key_v<key_type>) {
+      static_assert(unsupported<key_type>,
+                    "map key type must be std::string or std::string_view");
+      return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
+                           "map key type is not supported by reflection");
+    } else {
+      if (token == nullptr || token->kind != scanner::token_kind::object) {
+        return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
+                             "expected object");
+      }
+      return read_map_tokens<bare>(ctx, token_index, *token);
+    }
+  } else if constexpr (std::is_enum_v<bare>) {
+    if constexpr (has_enum_table<bare>) {
+      if (token == nullptr || !token->is_string()) {
+        return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
+                             "expected enum name");
+      }
+      const std::string_view text = token_content(ctx, *token);
+      const auto& entries = enum_table<bare>();
+      bool found = false;
+      bare result_value{};
+      std::apply(
+          [&](const auto&... entry) {
+            ((!found && entry.name == text
+                  ? (result_value = entry.value, found = true)
+                  : false),
+             ...);
+          },
+          entries);
+      if (!found) {
+        return fail_token<T>(
+            ctx.doc, token, engine::error_code::type_mismatch,
+            "unknown enum value '" + std::string{text} + "'");
+      }
+      return result_value;
+    } else {
+      using underlying = std::underlying_type_t<bare>;
+      engine::result<underlying> parsed =
+          read_token_ctx<underlying>(ctx, token_index);
+      if (!parsed) {
+        return std::unexpected<engine::error>{std::move(parsed.error())};
+      }
+      return static_cast<bare>(*parsed);
+    }
   } else if constexpr (reflectable<bare>) {
     if (token == nullptr || token->kind != scanner::token_kind::object) {
       return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
