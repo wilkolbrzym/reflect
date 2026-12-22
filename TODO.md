@@ -129,6 +129,22 @@ entries short and concrete; delete nothing without a reason.
 Priorities from baseline: DOM strings/nested/checksum traversal, typed
 stringify, remaining on-demand parse/traverse gaps, stringify buffer paths.
 
+Internal on-demand baseline (same host, `reflect_bench_ondemand`, 10
+iterations, 262144 bytes):
+- `ondemand_parse` records: 333.26 MiB/s
+- `ondemand_traverse` records: 250.94 MiB/s
+- SIMD AVX2 kernels (`reflect_bench_simd`, 64 KiB, 20 iterations):
+  classify 7527.95 MiB/s, scan_plain 32492.85 MiB/s, skip_whitespace
+  42720.44 MiB/s, parse_u64_digits 3814.58 MiB/s.
+
+## Progress log
+
+- 2026-12-22 wave 1: scanner/SIMD optimization committed (`a5e7c28`):
+  signed-compare plain masks for SSE2/AVX2, AVX-512 scan_plain and
+  skip_whitespace wired into dispatch, stage1 capacity limit pointers,
+  inline scalar classification in stage 2. Release build and 1100/1100
+  tests pass.
+
 ## Environment notes (not TODO)
 
 - Host: AMD EPYC 7763 (Zen 3), 4 vCPU, 16 GB RAM, DDR4 platform, no native
