@@ -105,6 +105,30 @@ entries short and concrete; delete nothing without a reason.
       `docs/api-reference.md`, `docs/usage.md`, and module READMEs accurate.
 - [ ] No new formats; no heuristic functions; no emoji in repository text.
 
+## Measured baseline (2026-12-22, AMD EPYC 7763, GCC 16 Release)
+
+`reflect_bench_against_libs --iterations 10 --bytes 262144`
+(`-O3 -DNDEBUG -march=native -fno-builtin-memcpy`, checksums identical):
+
+| Mode / payload | Reflect | simdjson v5.5.0 | Glaze v9.1.0 |
+| --- | ---: | ---: | ---: |
+| dom_parse records | 546.19 MiB/s | 562.94 | 105.22 |
+| dom_parse_checksum records | 256.60 | 373.42 | 93.30 |
+| dom_parse strings | 480.28 | 1289.91 | 208.15 |
+| dom_parse numbers | 638.94 | 572.28 | 330.45 |
+| dom_parse nested | 273.14 | 493.83 | 89.98 |
+| dom_parse_checksum strings | 267.18 | 464.03 | 172.27 |
+| dom_parse_checksum nested | 134.06 | 237.94 | 65.56 |
+| dom_stringify records | 205.80 | - | 238.31 |
+| dom_stringify_to records | 210.15 | - | 238.93 |
+| typed DOM typed_records | 662.09 | 330.16 (ondemand) | 313.35 |
+| ondemand typed typed_records | 623.94 | 330.16 | 313.35 |
+| typed_stringify records | 176.10 | - | 454.02 |
+| typed_stringify_to records | 137.83 | - | 460.48 |
+
+Priorities from baseline: DOM strings/nested/checksum traversal, typed
+stringify, remaining on-demand parse/traverse gaps, stringify buffer paths.
+
 ## Environment notes (not TODO)
 
 - Host: AMD EPYC 7763 (Zen 3), 4 vCPU, 16 GB RAM, DDR4 platform, no native
