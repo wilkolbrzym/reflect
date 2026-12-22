@@ -311,6 +311,290 @@ constexpr auto reflect_fields(const vd_holder_t&) {
   return std::tuple{field{"diamonds", &vd_holder_t::diamonds}};
 }
 
+struct sv_holder_t {
+  sv_derived_t item;
+};
+
+constexpr auto reflect_fields(const sv_holder_t&) {
+  return std::tuple{field{"item", &sv_holder_t::item}};
+}
+
+// Mixed-access diamond: the shared base is reached through the public path;
+// the protected path only contributes its own fields, so the base is written
+// once and the protected path does not duplicate it.
+struct ma_base_t {
+  int base_value = 0;
+};
+
+struct ma_left_t : virtual public ma_base_t {
+  int left_value = 0;
+};
+
+struct ma_right_t : virtual protected ma_base_t {
+  int right_value = 0;
+};
+
+struct ma_diamond_t : public ma_left_t, public ma_right_t {
+  int own_value = 0;
+};
+
+constexpr auto reflect_fields(const ma_base_t&) {
+  return std::tuple{field{"base_value", &ma_base_t::base_value}};
+}
+
+constexpr auto reflect_fields(const ma_left_t&) {
+  return std::tuple{field{"left_value", &ma_left_t::left_value}};
+}
+
+constexpr auto reflect_fields(const ma_right_t&) {
+  return std::tuple{field{"right_value", &ma_right_t::right_value}};
+}
+
+constexpr auto reflect_fields(const ma_diamond_t&) {
+  return std::tuple{field{"own_value", &ma_diamond_t::own_value}};
+}
+
+constexpr auto reflect_bases(const ma_left_t&) {
+  return std::tuple{base<ma_base_t>{}};
+}
+
+constexpr auto reflect_bases(const ma_diamond_t&) {
+  return std::tuple{base<ma_left_t>{}, base<ma_right_t>{}};
+}
+
+// A non-public base cannot be listed in reflect_bases (the cast would not be
+// accessible in the library); omitting it keeps only public bases in the view.
+struct private_base_t {
+  int hidden = 0;
+};
+
+struct public_base_t {
+  int visible = 0;
+};
+
+struct private_derived_t : private private_base_t, public public_base_t {
+  int shown = 0;
+
+  int hidden_value() const { return hidden; }
+
+  void set_hidden_value(int value) { hidden = value; }
+};
+
+constexpr auto reflect_fields(const public_base_t&) {
+  return std::tuple{field{"visible", &public_base_t::visible}};
+}
+
+constexpr auto reflect_fields(const private_derived_t&) {
+  return std::tuple{field{"shown", &private_derived_t::shown}};
+}
+
+constexpr auto reflect_bases(const private_derived_t&) {
+  return std::tuple{base<public_base_t>{}};
+}
+
+// Repeated base type entries and an explicitly listed indirect base are both
+// visited once by type identity.
+struct repeat_base_t {
+  int x = 0;
+};
+
+struct repeat_direct_t : repeat_base_t {
+  int y = 0;
+};
+
+struct repeat_indirect_t : repeat_direct_t {
+  int z = 0;
+};
+
+constexpr auto reflect_fields(const repeat_base_t&) {
+  return std::tuple{field{"x", &repeat_base_t::x}};
+}
+
+constexpr auto reflect_fields(const repeat_direct_t&) {
+  return std::tuple{field{"y", &repeat_direct_t::y}};
+}
+
+constexpr auto reflect_fields(const repeat_indirect_t&) {
+  return std::tuple{field{"z", &repeat_indirect_t::z}};
+}
+
+constexpr auto reflect_bases(const repeat_direct_t&) {
+  return std::tuple{base<repeat_base_t>{}, base<repeat_base_t>{}};
+}
+
+constexpr auto reflect_bases(const repeat_indirect_t&) {
+  return std::tuple{base<repeat_direct_t>{}, base<repeat_base_t>{}};
+}
+
+// Deep virtual diamond where the shared virtual base itself has a base.
+struct dv_root_t {
+  int deep = 0;
+};
+
+struct dv_base_t : dv_root_t {
+  int root = 0;
+};
+
+struct dv_left_t : virtual dv_base_t {
+  int left = 0;
+};
+
+struct dv_right_t : virtual dv_base_t {
+  int right = 0;
+};
+
+struct dv_diamond_t : dv_left_t, dv_right_t {
+  int own = 0;
+};
+
+constexpr auto reflect_fields(const dv_root_t&) {
+  return std::tuple{field{"deep", &dv_root_t::deep}};
+}
+
+constexpr auto reflect_fields(const dv_base_t&) {
+  return std::tuple{field{"root", &dv_base_t::root}};
+}
+
+constexpr auto reflect_fields(const dv_left_t&) {
+  return std::tuple{field{"left", &dv_left_t::left}};
+}
+
+constexpr auto reflect_fields(const dv_right_t&) {
+  return std::tuple{field{"right", &dv_right_t::right}};
+}
+
+constexpr auto reflect_fields(const dv_diamond_t&) {
+  return std::tuple{field{"own", &dv_diamond_t::own}};
+}
+
+constexpr auto reflect_bases(const dv_base_t&) {
+  return std::tuple{base<dv_root_t>{}};
+}
+
+constexpr auto reflect_bases(const dv_left_t&) {
+  return std::tuple{base<dv_base_t>{}};
+}
+
+constexpr auto reflect_bases(const dv_right_t&) {
+  return std::tuple{base<dv_base_t>{}};
+}
+
+constexpr auto reflect_bases(const dv_diamond_t&) {
+  return std::tuple{base<dv_left_t>{}, base<dv_right_t>{}};
+}
+
+// Nested structs and containers of inherited members.
+struct record_addr_t {
+  std::string city;
+  std::vector<int> codes;
+};
+
+struct record_base_t {
+  record_addr_t address;
+  std::vector<int> tags;
+  std::optional<record_addr_t> secondary;
+};
+
+struct record_derived_t : record_base_t {
+  int id = 0;
+};
+
+constexpr auto reflect_fields(const record_addr_t&) {
+  return std::tuple{
+      field{"city", &record_addr_t::city},
+      field{"codes", &record_addr_t::codes},
+  };
+}
+
+constexpr auto reflect_fields(const record_base_t&) {
+  return std::tuple{
+      field{"address", &record_base_t::address},
+      field{"tags", &record_base_t::tags},
+      field{"secondary", &record_base_t::secondary},
+  };
+}
+
+constexpr auto reflect_fields(const record_derived_t&) {
+  return std::tuple{field{"id", &record_derived_t::id}};
+}
+
+constexpr auto reflect_bases(const record_derived_t&) {
+  return std::tuple{base<record_base_t>{}};
+}
+
+struct base_only_holder_t {
+  std::vector<base_only_t> items;
+  std::optional<base_only_t> maybe;
+};
+
+constexpr auto reflect_fields(const base_only_holder_t&) {
+  return std::tuple{
+      field{"items", &base_only_holder_t::items},
+      field{"maybe", &base_only_holder_t::maybe},
+  };
+}
+
+// Field names that need JSON pointer escaping.
+struct escaped_base_t {
+  int slash = 0;
+  int tilde = 0;
+};
+
+struct escaped_derived_t : escaped_base_t {
+  int own = 0;
+};
+
+constexpr auto reflect_fields(const escaped_base_t&) {
+  return std::tuple{
+      field{"a/b", &escaped_base_t::slash},
+      field{"c~d", &escaped_base_t::tilde},
+  };
+}
+
+constexpr auto reflect_fields(const escaped_derived_t&) {
+  return std::tuple{field{"own", &escaped_derived_t::own}};
+}
+
+constexpr auto reflect_bases(const escaped_derived_t&) {
+  return std::tuple{base<escaped_base_t>{}};
+}
+
+// Explicitly empty reflect_bases tuple: the type still takes the inherited
+// traversal path.
+struct empty_bases_t : empty_base_t {
+  int value = 0;
+};
+
+constexpr auto reflect_fields(const empty_bases_t&) {
+  return std::tuple{field{"value", &empty_bases_t::value}};
+}
+
+constexpr auto reflect_bases(const empty_bases_t&) {
+  return std::tuple<>{};
+}
+
+// An empty base with no reflection hook at all, plus a derived type that has
+// nothing to serialize beyond that base.
+struct hollow_base_t {};
+
+struct hollow_derived_t : hollow_base_t {
+  int value = 0;
+};
+
+constexpr auto reflect_fields(const hollow_derived_t&) {
+  return std::tuple{field{"value", &hollow_derived_t::value}};
+}
+
+constexpr auto reflect_bases(const hollow_derived_t&) {
+  return std::tuple{base<hollow_base_t>{}};
+}
+
+struct hollow_only_t : hollow_base_t {};
+
+constexpr auto reflect_bases(const hollow_only_t&) {
+  return std::tuple{base<hollow_base_t>{}};
+}
+
 // Compile-time duplicate name shapes. The traits are evaluated without
 // instantiating serialization for these types, which would fire static_assert.
 struct dup_bases_a_t {
@@ -435,6 +719,46 @@ auto reflect_bases(const rt_dup_derived_t&) {
   return std::tuple{base<rt_dup_base_t>{}};
 }
 
+struct rt_dup_own_t {
+  int a = 0;
+  int b = 0;
+};
+
+auto reflect_fields(const rt_dup_own_t&) {
+  return std::tuple{
+      field{"same", &rt_dup_own_t::a},
+      field{"same", &rt_dup_own_t::b},
+  };
+}
+
+struct rt_dup_bases_a_t {
+  int x = 0;
+};
+
+struct rt_dup_bases_b_t {
+  int x = 0;
+};
+
+struct rt_dup_bases_t : rt_dup_bases_a_t, rt_dup_bases_b_t {
+  int own = 0;
+};
+
+auto reflect_fields(const rt_dup_bases_a_t&) {
+  return std::tuple{field{"x", &rt_dup_bases_a_t::x}};
+}
+
+auto reflect_fields(const rt_dup_bases_b_t&) {
+  return std::tuple{field{"x", &rt_dup_bases_b_t::x}};
+}
+
+auto reflect_fields(const rt_dup_bases_t&) {
+  return std::tuple{field{"own", &rt_dup_bases_t::own}};
+}
+
+auto reflect_bases(const rt_dup_bases_t&) {
+  return std::tuple{base<rt_dup_bases_a_t>{}, base<rt_dup_bases_b_t>{}};
+}
+
 // Compile-time traits: valid hierarchies are unique and inspectable.
 static_assert(reflect::engine::has_reflect_bases_v<inh_derived_t>);
 static_assert(!reflect::engine::has_reflect_bases_v<inh_base_t>);
@@ -459,6 +783,27 @@ static_assert(reflect::engine::has_duplicate_field_names_v<deep_dup_t>);
 static_assert(
     reflect::engine::field_names_unique_v<non_constexpr_fields_t>);
 static_assert(reflect::engine::field_names_unique_v<rt_base_t>);
+// Non-constexpr hooks are not inspectable, so duplicate shapes still report
+// unique at compile time and are rejected by the runtime fallback instead.
+static_assert(reflect::engine::field_names_unique_v<rt_dup_derived_t>);
+static_assert(reflect::engine::field_names_unique_v<rt_dup_own_t>);
+static_assert(reflect::engine::field_names_unique_v<rt_dup_bases_t>);
+static_assert(reflect::engine::has_reflect_bases_v<hollow_only_t>);
+static_assert(reflect::engine::field_names_unique_v<hollow_only_t>);
+static_assert(!reflect::engine::contains_string_view_v<hollow_only_t>);
+static_assert(reflect::engine::has_reflect_bases_v<hollow_derived_t>);
+static_assert(reflect::engine::field_names_unique_v<hollow_derived_t>);
+static_assert(!reflect::engine::has_duplicate_field_names_v<ma_diamond_t>);
+static_assert(reflect::engine::field_names_unique_v<ma_diamond_t>);
+static_assert(reflect::engine::has_reflect_bases_v<ma_left_t>);
+static_assert(!reflect::engine::has_reflect_bases_v<ma_right_t>);
+static_assert(reflect::engine::field_names_unique_v<private_derived_t>);
+static_assert(reflect::engine::field_names_unique_v<repeat_direct_t>);
+static_assert(reflect::engine::field_names_unique_v<repeat_indirect_t>);
+static_assert(reflect::engine::field_names_unique_v<dv_diamond_t>);
+static_assert(reflect::engine::field_names_unique_v<record_derived_t>);
+static_assert(reflect::engine::field_names_unique_v<escaped_derived_t>);
+static_assert(reflect::engine::has_reflect_bases_v<empty_bases_t>);
 
 // string_view detection follows bases as well as own fields.
 static_assert(reflect::engine::contains_string_view_v<sv_base_t>);
@@ -466,6 +811,11 @@ static_assert(reflect::engine::contains_string_view_v<sv_derived_t>);
 static_assert(reflect::engine::has_string_view_members_v<sv_derived_t>);
 static_assert(!reflect::engine::contains_string_view_v<inh_base_t>);
 static_assert(!reflect::engine::contains_string_view_v<inh_derived_t>);
+static_assert(reflect::engine::contains_string_view_v<std::optional<sv_derived_t>>);
+static_assert(reflect::engine::contains_string_view_v<std::vector<sv_derived_t>>);
+static_assert(reflect::engine::contains_string_view_v<sv_holder_t>);
+static_assert(!reflect::engine::contains_string_view_v<std::optional<inh_derived_t>>);
+static_assert(!reflect::engine::contains_string_view_v<std::vector<inh_derived_t>>);
 
 // @test inheritance.simple.stringify_order
 [[maybe_unused]] static const registrar test_inheritance_simple_stringify{
@@ -904,6 +1254,27 @@ static_assert(!reflect::engine::contains_string_view_v<inh_derived_t>);
           check_eq(item->id, 1);
         }
       }
+      const auto od_missing_doc = reflect::json::ondemand::parse(
+          R"({"item":{"tag":"t","score":1},"items":[],"maybe":null})");
+      check(od_missing_doc.has_value(), "ondemand missing doc parse");
+      if (od_missing_doc) {
+        auto item = od_missing_doc->get_path<inh_derived_t>("/item");
+        check(!item.has_value(), "ondemand get_path missing base field fails");
+        if (!item) {
+          check_eq(item.error().code,
+                   reflect::engine::error_code::missing_field);
+          check_eq(item.error().message,
+                   std::string{"missing field 'id'"});
+          check_eq(item.error().path, std::string{"/item/id"});
+        }
+        auto keyed = od_missing_doc->get<inh_derived_t>("item");
+        check(!keyed.has_value(), "ondemand get(key) missing base field fails");
+        if (!keyed) {
+          check_eq(keyed.error().code,
+                   reflect::engine::error_code::missing_field);
+          check_eq(keyed.error().path, std::string{"/item/id"});
+        }
+      }
     }};
 
 // @test inheritance.string_view_trait_base
@@ -965,6 +1336,23 @@ static_assert(!reflect::engine::contains_string_view_v<inh_derived_t>);
       check_eq(od.message,
                std::string{"duplicate reflected field name 'x'"});
       check_eq(od.path, std::string{"/x"});
+      check_eq(dom.offset, std::size_t{0});
+      check_eq(od.offset, std::size_t{0});
+
+      const auto dom_bases =
+          dom_parse_error<rt_dup_bases_t>(R"({"x":1,"own":2})");
+      check_eq(dom_bases.code, reflect::engine::error_code::duplicate_key);
+      check_eq(dom_bases.message,
+               std::string{"duplicate reflected field name 'x'"});
+      check_eq(dom_bases.path, std::string{"/x"});
+      check_eq(dom_bases.offset, std::size_t{0});
+      const auto od_bases =
+          ondemand_parse_error<rt_dup_bases_t>(R"({"x":1,"own":2})");
+      check_eq(od_bases.code, reflect::engine::error_code::duplicate_key);
+      check_eq(od_bases.message,
+               std::string{"duplicate reflected field name 'x'"});
+      check_eq(od_bases.path, std::string{"/x"});
+      check_eq(od_bases.offset, std::size_t{0});
     }};
 
 // @test inheritance.extra_fields_and_unknown
@@ -1025,6 +1413,582 @@ static_assert(!reflect::engine::contains_string_view_v<inh_derived_t>);
       const auto od = ondemand_parse_error<inh_derived_t>(R"("x")");
       check_eq(od.code, reflect::engine::error_code::type_mismatch);
       check_eq(od.message, std::string{"expected object"});
+    }};
+
+
+// @test inheritance.mixed_access.diamond
+[[maybe_unused]] static const registrar test_inheritance_mixed_access_diamond{
+    "inheritance.mixed_access.diamond", [] {
+      ma_diamond_t input;
+      static_cast<ma_left_t&>(input).base_value = 1;
+      input.left_value = 2;
+      input.right_value = 3;
+      input.own_value = 4;
+      check_eq(
+          stringify_of(input),
+          std::string{R"({"base_value":1,"left_value":2,"right_value":3,)"
+                      R"("own_value":4})"});
+      const auto dom = dom_parse_ok<ma_diamond_t>(
+          R"({"right_value":30,"base_value":10,"own_value":40,)"
+          R"("left_value":20})");
+      check_eq(static_cast<const ma_left_t&>(dom).base_value, 10);
+      check_eq(dom.left_value, 20);
+      check_eq(dom.right_value, 30);
+      check_eq(dom.own_value, 40);
+      const auto od = ondemand_parse_ok<ma_diamond_t>(
+          R"({"left_value":21,"right_value":31,"base_value":11,)"
+          R"("own_value":41})");
+      check_eq(static_cast<const ma_left_t&>(od).base_value, 11);
+      check_eq(od.left_value, 21);
+      check_eq(od.right_value, 31);
+      check_eq(od.own_value, 41);
+    }};
+
+// @test inheritance.private_base.omitted
+[[maybe_unused]] static const registrar test_inheritance_private_base_omitted{
+    "inheritance.private_base.omitted", [] {
+      private_derived_t input;
+      input.set_hidden_value(99);
+      input.visible = 1;
+      input.shown = 2;
+      check_eq(stringify_of(input),
+               std::string{R"({"visible":1,"shown":2})"});
+      const auto dom = dom_parse_ok<private_derived_t>(
+          R"({"visible":5,"shown":6})");
+      check_eq(dom.visible, 5);
+      check_eq(dom.shown, 6);
+      check_eq(dom.hidden_value(), 0);
+      const auto od = ondemand_parse_ok<private_derived_t>(
+          R"({"shown":8,"visible":7})");
+      check_eq(od.visible, 7);
+      check_eq(od.shown, 8);
+      check_eq(od.hidden_value(), 0);
+    }};
+
+// @test inheritance.repeated_base.dedup
+[[maybe_unused]] static const registrar test_inheritance_repeated_base_dedup{
+    "inheritance.repeated_base.dedup", [] {
+      repeat_direct_t direct;
+      direct.x = 1;
+      direct.y = 2;
+      check_eq(stringify_of(direct), std::string{R"({"x":1,"y":2})"});
+      const auto dom_direct = dom_parse_ok<repeat_direct_t>(
+          R"({"y":20,"x":10})");
+      check_eq(dom_direct.x, 10);
+      check_eq(dom_direct.y, 20);
+      const auto od_direct = ondemand_parse_ok<repeat_direct_t>(
+          R"({"y":21,"x":11})");
+      check_eq(od_direct.x, 11);
+      check_eq(od_direct.y, 21);
+
+      repeat_indirect_t indirect;
+      indirect.x = 1;
+      indirect.y = 2;
+      indirect.z = 3;
+      check_eq(stringify_of(indirect),
+               std::string{R"({"x":1,"y":2,"z":3})"});
+      const auto dom_indirect = dom_parse_ok<repeat_indirect_t>(
+          R"({"z":30,"x":10,"y":20})");
+      check_eq(dom_indirect.x, 10);
+      check_eq(dom_indirect.y, 20);
+      check_eq(dom_indirect.z, 30);
+      const auto od_indirect = ondemand_parse_ok<repeat_indirect_t>(
+          R"({"y":22,"z":33,"x":12})");
+      check_eq(od_indirect.x, 12);
+      check_eq(od_indirect.y, 22);
+      check_eq(od_indirect.z, 33);
+    }};
+
+// @test inheritance.deep_virtual_diamond
+[[maybe_unused]] static const registrar test_inheritance_deep_virtual_diamond{
+    "inheritance.deep_virtual_diamond", [] {
+      dv_diamond_t input;
+      input.deep = 1;
+      input.root = 2;
+      input.left = 3;
+      input.right = 4;
+      input.own = 5;
+      check_eq(
+          stringify_of(input),
+          std::string{R"({"deep":1,"root":2,"left":3,"right":4,"own":5})"});
+      const auto dom = dom_parse_ok<dv_diamond_t>(
+          R"({"own":50,"right":40,"deep":10,"left":30,"root":20})");
+      check_eq(dom.deep, 10);
+      check_eq(dom.root, 20);
+      check_eq(dom.left, 30);
+      check_eq(dom.right, 40);
+      check_eq(dom.own, 50);
+      const auto od = ondemand_parse_ok<dv_diamond_t>(
+          R"({"left":31,"deep":11,"own":51,"root":21,"right":41})");
+      check_eq(od.deep, 11);
+      check_eq(od.root, 21);
+      check_eq(od.left, 31);
+      check_eq(od.right, 41);
+      check_eq(od.own, 51);
+      const auto err = ondemand_parse_error<dv_diamond_t>(
+          R"({"root":2,"left":3,"right":4,"own":5})");
+      check_eq(err.code, reflect::engine::error_code::missing_field);
+      check_eq(err.message, std::string{"missing field 'deep'"});
+      check_eq(err.path, std::string{"/deep"});
+    }};
+
+// @test inheritance.nested_struct_base
+[[maybe_unused]] static const registrar test_inheritance_nested_struct_base{
+    "inheritance.nested_struct_base", [] {
+      record_derived_t input;
+      input.address.city = "Warsaw";
+      input.address.codes = {1, 2};
+      input.tags = {3, 4};
+      record_addr_t secondary;
+      secondary.city = "Krakow";
+      secondary.codes = {5};
+      input.secondary = secondary;
+      input.id = 6;
+      check_eq(
+          stringify_of(input),
+          std::string{R"({"address":{"city":"Warsaw","codes":[1,2]},)"
+                      R"("tags":[3,4],)"
+                      R"("secondary":{"city":"Krakow","codes":[5]},"id":6})"});
+      const std::string text = R"json({
+        "address": {"city": "Gdansk", "codes": [7, 8]},
+        "tags": [9],
+        "secondary": {"city": "Poznan", "codes": []},
+        "id": 12
+      })json";
+      const auto dom = dom_parse_ok<record_derived_t>(text);
+      check_eq(dom.address.city, std::string{"Gdansk"});
+      check_eq(dom.address.codes, (std::vector<int>{7, 8}));
+      check_eq(dom.tags, (std::vector<int>{9}));
+      check(dom.secondary.has_value(), "secondary present");
+      check_eq(dom.secondary->city, std::string{"Poznan"});
+      check_eq(dom.id, 12);
+      const auto od = ondemand_parse_ok<record_derived_t>(text);
+      check_eq(od.address.city, std::string{"Gdansk"});
+      check_eq(od.address.codes.size(), std::size_t{2});
+      check_eq(od.address.codes[1], 8);
+      check(od.secondary.has_value(), "secondary present on-demand");
+      check_eq(od.secondary->city, std::string{"Poznan"});
+      check_eq(od.id, 12);
+
+      const auto dom_missing = dom_parse_error<record_derived_t>(
+          R"({"address":{"codes":[1]},"tags":[],"secondary":null,"id":1})");
+      check_eq(dom_missing.code, reflect::engine::error_code::missing_field);
+      check(dom_missing.message.find("field 'address'") != std::string::npos,
+            "DOM error names base nested field");
+      check(dom_missing.message.find("missing field 'city'") !=
+                std::string::npos,
+            "DOM error names nested missing field");
+      check_eq(dom_missing.path, std::string{"/address/city"});
+      const auto od_missing = ondemand_parse_error<record_derived_t>(
+          R"({"address":{"codes":[1]},"tags":[],"secondary":null,"id":1})");
+      check_eq(od_missing.code, reflect::engine::error_code::missing_field);
+      check_eq(od_missing.path, std::string{"/address/city"});
+
+      const auto dom_bad = dom_parse_error<record_derived_t>(
+          R"({"address":{"city":"X","codes":[1,"bad"]},)"
+          R"("tags":[],"secondary":null,"id":1})");
+      check_eq(dom_bad.code, reflect::engine::error_code::type_mismatch);
+      check(dom_bad.message.find("field 'address'") != std::string::npos,
+            "DOM error names base field");
+      check(dom_bad.message.find("field 'codes'") != std::string::npos,
+            "DOM error names nested vector field");
+      check_eq(dom_bad.path, std::string{"/address/codes/1"});
+      const auto od_bad = ondemand_parse_error<record_derived_t>(
+          R"({"address":{"city":"X","codes":[1,"bad"]},)"
+          R"("tags":[],"secondary":null,"id":1})");
+      check_eq(od_bad.code, reflect::engine::error_code::type_mismatch);
+      check_eq(od_bad.path, std::string{"/address/codes/1"});
+
+      const auto doc = reflect::json::parse(text);
+      check(doc.has_value(), "nested doc parse");
+      if (doc) {
+        auto city =
+            reflect::json::get_path<std::string>(*doc, "/address/city");
+        check(city.has_value(), "pointer nested base city");
+        if (city) {
+          check_eq(*city, std::string{"Gdansk"});
+        }
+        auto code =
+            reflect::json::get_path<int>(*doc, "/address/codes/1");
+        check(code.has_value(), "pointer nested base vector element");
+        if (code) {
+          check_eq(*code, 8);
+        }
+        auto secondary_city =
+            reflect::json::get_path<std::string>(*doc, "/secondary/city");
+        check(secondary_city.has_value(), "pointer optional nested base city");
+        if (secondary_city) {
+          check_eq(*secondary_city, std::string{"Poznan"});
+        }
+      }
+      const auto od_doc = reflect::json::ondemand::parse(text);
+      check(od_doc.has_value(), "nested od doc parse");
+      if (od_doc) {
+        auto city = od_doc->get_path<std::string>("/address/city");
+        check(city.has_value(), "od pointer nested base city");
+        if (city) {
+          check_eq(*city, std::string{"Gdansk"});
+        }
+        auto secondary_city =
+            od_doc->get_path<std::string>("/secondary/city");
+        check(secondary_city.has_value(), "od pointer nested base city");
+        if (secondary_city) {
+          check_eq(*secondary_city, std::string{"Poznan"});
+        }
+      }
+    }};
+
+// @test inheritance.base_only_containers
+[[maybe_unused]] static const registrar test_inheritance_base_only_containers{
+    "inheritance.base_only_containers", [] {
+      const std::string text =
+          R"json({"items":[{"id":1,"tag":"a","bonus":2},)json"
+          R"json({"id":3,"tag":"b"}],"maybe":{"id":4,"tag":"c","bonus":null}})json";
+      const auto dom = dom_parse_ok<base_only_holder_t>(text);
+      check_eq(dom.items.size(), std::size_t{2});
+      check_eq(dom.items[0].id, 1);
+      check_eq(dom.items[0].tag, std::string{"a"});
+      check_eq(dom.items[0].bonus.has_value(), true);
+      check_eq(*dom.items[0].bonus, 2);
+      check_eq(dom.items[1].tag, std::string{"b"});
+      check(!dom.items[1].bonus.has_value(), "absent optional in base-only");
+      check(dom.maybe.has_value(), "base-only optional present");
+      check_eq(dom.maybe->id, 4);
+      check(!dom.maybe->bonus.has_value(), "null bonus in optional base-only");
+
+      const auto od = ondemand_parse_ok<base_only_holder_t>(text);
+      check_eq(od.items.size(), std::size_t{2});
+      check_eq(od.items[1].id, 3);
+      check_eq(od.maybe.has_value(), true);
+      check_eq(od.maybe->tag, std::string{"c"});
+
+      const auto dom_err = dom_parse_error<base_only_holder_t>(
+          R"({"items":[{"id":1,"bonus":null}],"maybe":null})");
+      check_eq(dom_err.code, reflect::engine::error_code::missing_field);
+      check(dom_err.message.find("field 'items'") != std::string::npos,
+            "DOM error names container");
+      check(dom_err.message.find("missing field 'tag'") !=
+                std::string::npos,
+            "DOM error names inherited field in base-only element");
+      check_eq(dom_err.path, std::string{"/items/0/tag"});
+      const auto od_err = ondemand_parse_error<base_only_holder_t>(
+          R"({"items":[{"id":1,"bonus":null}],"maybe":null})");
+      check_eq(od_err.code, reflect::engine::error_code::missing_field);
+      check_eq(od_err.path, std::string{"/items/0/tag"});
+    }};
+
+// @test inheritance.escaped_field_names
+[[maybe_unused]] static const registrar test_inheritance_escaped_field_names{
+    "inheritance.escaped_field_names", [] {
+      escaped_derived_t input;
+      input.slash = 1;
+      input.tilde = 2;
+      input.own = 3;
+      check_eq(stringify_of(input),
+               std::string{R"({"a/b":1,"c~d":2,"own":3})"});
+      const std::string text = R"json({"a/b":5,"c~d":6,"own":7})json";
+      const auto dom = dom_parse_ok<escaped_derived_t>(text);
+      check_eq(dom.slash, 5);
+      check_eq(dom.tilde, 6);
+      check_eq(dom.own, 7);
+      const auto od = ondemand_parse_ok<escaped_derived_t>(text);
+      check_eq(od.slash, 5);
+      check_eq(od.tilde, 6);
+      check_eq(od.own, 7);
+
+      const auto dom_slash = dom_parse_error<escaped_derived_t>(
+          R"({"c~d":6,"own":7})");
+      check_eq(dom_slash.code, reflect::engine::error_code::missing_field);
+      check_eq(dom_slash.message, std::string{"missing field 'a/b'"});
+      check_eq(dom_slash.path, std::string{"/a~1b"});
+      const auto od_slash = ondemand_parse_error<escaped_derived_t>(
+          R"({"c~d":6,"own":7})");
+      check_eq(od_slash.path, std::string{"/a~1b"});
+      const auto dom_tilde = dom_parse_error<escaped_derived_t>(
+          R"({"a/b":5,"own":7})");
+      check_eq(dom_tilde.path, std::string{"/c~0d"});
+      const auto od_tilde = ondemand_parse_error<escaped_derived_t>(
+          R"({"a/b":5,"own":7})");
+      check_eq(od_tilde.path, std::string{"/c~0d"});
+
+      const auto doc = reflect::json::parse(text);
+      check(doc.has_value(), "escaped doc parse");
+      if (doc) {
+        auto slash = reflect::json::get_path<int>(*doc, "/a~1b");
+        check(slash.has_value(), "pointer escaped slash key");
+        if (slash) {
+          check_eq(*slash, 5);
+        }
+        auto tilde = reflect::json::get_path<int>(*doc, "/c~0d");
+        check(tilde.has_value(), "pointer escaped tilde key");
+        if (tilde) {
+          check_eq(*tilde, 6);
+        }
+      }
+      const auto od_doc = reflect::json::ondemand::parse(text);
+      check(od_doc.has_value(), "escaped od doc parse");
+      if (od_doc) {
+        auto slash = od_doc->get_path<int>("/a~1b");
+        check(slash.has_value(), "od pointer escaped slash key");
+        if (slash) {
+          check_eq(*slash, 5);
+        }
+        auto tilde = od_doc->get_path<int>("/c~0d");
+        check(tilde.has_value(), "od pointer escaped tilde key");
+        if (tilde) {
+          check_eq(*tilde, 6);
+        }
+      }
+
+      const auto dom_escaped = dom_parse_ok<inh_derived_t>(
+          R"json({"id":1,"tag":"line\nbreak","score":1})json");
+      check_eq(dom_escaped.tag, std::string{"line\nbreak"});
+      const auto od_escaped = ondemand_parse_ok<inh_derived_t>(
+          R"json({"id":1,"tag":"line\nbreak","score":1})json");
+      check_eq(od_escaped.tag, std::string{"line\nbreak"});
+    }};
+
+// @test inheritance.empty_bases_hook
+[[maybe_unused]] static const registrar test_inheritance_empty_bases_hook{
+    "inheritance.empty_bases_hook", [] {
+      empty_bases_t input;
+      input.value = 7;
+      check_eq(stringify_of(input), std::string{R"({"value":7})"});
+      const auto dom = dom_parse_ok<empty_bases_t>(R"({"value":8})");
+      check_eq(dom.value, 8);
+      const auto od = ondemand_parse_ok<empty_bases_t>(R"({"value":9})");
+      check_eq(od.value, 9);
+
+      hollow_derived_t hollow;
+      hollow.value = 5;
+      check_eq(stringify_of(hollow), std::string{R"({"value":5})"});
+      const auto hollow_dom = dom_parse_ok<hollow_derived_t>(
+          R"({"value":6})");
+      check_eq(hollow_dom.value, 6);
+      const auto hollow_od = ondemand_parse_ok<hollow_derived_t>(
+          R"({"value":7})");
+      check_eq(hollow_od.value, 7);
+
+      const hollow_only_t empty_value;
+      check_eq(stringify_of(empty_value), std::string{"{}"});
+      const auto empty_dom = dom_parse_ok<hollow_only_t>(R"({})");
+      static_cast<void>(empty_dom);
+      const auto empty_dom_extra =
+          dom_parse_ok<hollow_only_t>(R"({"ignored":1})");
+      static_cast<void>(empty_dom_extra);
+      const auto empty_od = ondemand_parse_ok<hollow_only_t>(R"({})");
+      static_cast<void>(empty_od);
+      const auto empty_dom_err =
+          dom_parse_error<hollow_only_t>(R"([])");
+      check_eq(empty_dom_err.code,
+               reflect::engine::error_code::type_mismatch);
+      const auto empty_od_err =
+          ondemand_parse_error<hollow_only_t>(R"([1])");
+      check_eq(empty_od_err.code,
+               reflect::engine::error_code::type_mismatch);
+    }};
+
+// @test inheritance.duplicate_policy.options
+[[maybe_unused]] static const registrar test_inheritance_duplicate_policy{
+    "inheritance.duplicate_policy.options", [] {
+      const std::string text =
+          R"json({"id":1,"tag":"a","score":1,"id":2})json";
+      const auto dom_last = dom_parse_ok<inh_derived_t>(text);
+      check_eq(dom_last.id, 2);
+      check_eq(dom_last.tag, std::string{"a"});
+      check_eq(dom_last.score, 1.0);
+
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto dom_first =
+          reflect::json::parse<inh_derived_t>(text, first_options);
+      check(dom_first.has_value(), "DOM first_wins inherited");
+      if (dom_first) {
+        check_eq(dom_first->id, 1);
+        check_eq(dom_first->score, 1.0);
+      }
+      auto od_first =
+          reflect::json::ondemand::parse<inh_derived_t>(text, first_options);
+      check(od_first.has_value(), "ondemand first_wins inherited");
+      if (od_first) {
+        check_eq(od_first->id, 1);
+      }
+
+      reflect::engine::format::parse_options reject_options;
+      reject_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      auto dom_reject =
+          reflect::json::parse<inh_derived_t>(text, reject_options);
+      check(!dom_reject.has_value(), "DOM reject duplicate key");
+      if (!dom_reject) {
+        check_eq(dom_reject.error().code,
+                 reflect::engine::error_code::duplicate_key);
+      }
+      auto od_reject = reflect::json::ondemand::parse<inh_derived_t>(
+          text, reject_options);
+      check(!od_reject.has_value(), "ondemand reject duplicate key");
+      if (!od_reject) {
+        check_eq(od_reject.error().code,
+                 reflect::engine::error_code::duplicate_key);
+      }
+      const auto od_last = ondemand_parse_ok<inh_derived_t>(text);
+      check_eq(od_last.id, 2);
+    }};
+
+// @test inheritance.error.offsets
+[[maybe_unused]] static const registrar test_inheritance_error_offsets{
+    "inheritance.error.offsets", [] {
+      const std::string missing =
+          R"json({"tag":"t","bonus":1,"score":2})json";
+      const auto od_missing = ondemand_parse_error<inh_derived_t>(missing);
+      check_eq(od_missing.offset, std::size_t{0});
+      check_eq(od_missing.code, reflect::engine::error_code::missing_field);
+      check_eq(od_missing.path, std::string{"/id"});
+      const auto dom_missing = dom_parse_error<inh_derived_t>(missing);
+      check_eq(dom_missing.offset, std::size_t{0});
+      check_eq(dom_missing.code, reflect::engine::error_code::missing_field);
+      check_eq(dom_missing.path, std::string{"/id"});
+
+      const std::string wrong =
+          R"json({"id":"nope","tag":"t","bonus":1,"score":2})json";
+      const auto od_wrong = ondemand_parse_error<inh_derived_t>(wrong);
+      check_eq(od_wrong.offset, wrong.find("\"nope\""));
+      check_eq(od_wrong.code, reflect::engine::error_code::type_mismatch);
+      check_eq(od_wrong.message,
+               std::string{"field 'id': expected integer"});
+      check_eq(od_wrong.path, std::string{"/id"});
+
+      const std::string nested =
+          R"json({"item":{"tag":"t","score":1},"items":[],"maybe":null})json";
+      const auto od_nested = ondemand_parse_error<inh_holder_t>(nested);
+      const std::size_t item_brace =
+          nested.find('{', nested.find("\"item\""));
+      check_eq(od_nested.offset, item_brace);
+      check_eq(od_nested.code, reflect::engine::error_code::missing_field);
+      check_eq(od_nested.path, std::string{"/item/id"});
+
+      const std::string bad_vector =
+          R"json({"item":{"id":1,"tag":"t","score":1},)json"
+          R"json("items":[{"id":2,"tag":"u","score":"bad"}],"maybe":null})json";
+      const auto od_bad_vector =
+          ondemand_parse_error<inh_holder_t>(bad_vector);
+      check_eq(od_bad_vector.offset, bad_vector.find("\"bad\""));
+      check_eq(od_bad_vector.code,
+               reflect::engine::error_code::type_mismatch);
+      check_eq(od_bad_vector.path, std::string{"/items/0/score"});
+    }};
+
+// @test inheritance.optional_base_type_error
+[[maybe_unused]] static const registrar test_inheritance_optional_base_error{
+    "inheritance.optional_base_type_error", [] {
+      const std::string text =
+          R"json({"id":1,"tag":"t","bonus":"bad","score":2})json";
+      const auto dom = dom_parse_error<inh_derived_t>(text);
+      check_eq(dom.code, reflect::engine::error_code::type_mismatch);
+      check_eq(dom.message,
+               std::string{"field 'bonus': expected integer"});
+      check_eq(dom.path, std::string{"/bonus"});
+      const auto od = ondemand_parse_error<inh_derived_t>(text);
+      check_eq(od.offset, text.find("\"bad\""));
+      check_eq(od.code, reflect::engine::error_code::type_mismatch);
+      check_eq(od.message,
+               std::string{"field 'bonus': expected integer"});
+      check_eq(od.path, std::string{"/bonus"});
+    }};
+
+// @test inheritance.string_view_containers
+[[maybe_unused]] static const registrar test_inheritance_string_view_containers{
+    "inheritance.string_view_containers", [] {
+      sv_holder_t input;
+      input.item.text = "view";
+      input.item.count = 2;
+      check_eq(stringify_of(input),
+               std::string{R"({"item":{"text":"view","count":2}})"});
+      const document doc = reflect::engine::to_document(input);
+      auto parsed = reflect::engine::from_document<sv_holder_t>(doc);
+      check(parsed.has_value(), "from_document nested string_view base");
+      if (parsed) {
+        check_eq(parsed->item.text, std::string_view{"view"});
+        check_eq(parsed->item.count, 2);
+      }
+    }};
+
+// @test inheritance.value_to_and_get
+[[maybe_unused]] static const registrar test_inheritance_value_to_and_get{
+    "inheritance.value_to_and_get", [] {
+      const std::string text =
+          R"json({"item":{"id":31,"tag":"item","bonus":32,"score":1.5},)json"
+          R"json("items":[{"id":41,"tag":"a","score":4.5}],"maybe":null})json";
+      const auto doc = reflect::json::parse(text);
+      check(doc.has_value(), "doc parse");
+      if (doc) {
+        auto value_get =
+            reflect::json::get<inh_derived_t>(doc->root()["item"]);
+        check(value_get.has_value(), "DOM get<T>(value) on member");
+        if (value_get) {
+          check_eq(value_get->id, 31);
+        }
+        auto value_key_get =
+            reflect::json::get<inh_derived_t>(doc->root(), "item");
+        check(value_key_get.has_value(), "DOM get<T>(value, key)");
+        if (value_key_get) {
+          check_eq(value_key_get->tag, std::string{"item"});
+        }
+        auto pointer = reflect::json::get_path<int>(*doc, "/items/0/id");
+        check(pointer.has_value(), "DOM pointer into vector derived base");
+        if (pointer) {
+          check_eq(*pointer, 41);
+        }
+        auto holder = reflect::json::get<inh_holder_t>(*doc);
+        check(holder.has_value(), "DOM get<T>(holder)");
+        if (holder) {
+          check_eq(holder->item.id, 31);
+          check_eq(holder->items.size(), std::size_t{1});
+          check_eq(holder->items[0].score, 4.5);
+        }
+      }
+      const auto od_doc = reflect::json::ondemand::parse(text);
+      check(od_doc.has_value(), "od doc parse");
+      if (od_doc) {
+        auto value_get = od_doc->root()["item"].get<inh_derived_t>();
+        check(value_get.has_value(), "ondemand value::get<T>");
+        if (value_get) {
+          check_eq(value_get->id, 31);
+        }
+        auto value_to = od_doc->root()["item"].to<inh_derived_t>();
+        check(value_to.has_value(), "ondemand value::to<T>");
+        if (value_to) {
+          check_eq(value_to->bonus.has_value(), true);
+          check_eq(*value_to->bonus, 32);
+        }
+        auto doc_to = od_doc->to<inh_holder_t>();
+        check(doc_to.has_value(), "ondemand document::to<T>");
+        if (doc_to) {
+          check_eq(doc_to->item.id, 31);
+          check_eq(doc_to->items.size(), std::size_t{1});
+        }
+        auto pointer = od_doc->get_path<int>("/items/0/id");
+        check(pointer.has_value(), "ondemand pointer into vector derived base");
+        if (pointer) {
+          check_eq(*pointer, 41);
+        }
+      }
+    }};
+
+// @test inheritance.nonconstexpr_duplicate_own_runtime_error
+[[maybe_unused]] static const registrar test_inheritance_runtime_dup_own{
+    "inheritance.nonconstexpr_duplicate_own_runtime_error", [] {
+      const auto dom = dom_parse_error<rt_dup_own_t>(R"({"same":1})");
+      check_eq(dom.code, reflect::engine::error_code::duplicate_key);
+      check_eq(dom.message,
+               std::string{"duplicate reflected field name 'same'"});
+      check_eq(dom.path, std::string{"/same"});
+      const auto od = ondemand_parse_error<rt_dup_own_t>(R"({"same":1})");
+      check_eq(od.code, reflect::engine::error_code::duplicate_key);
+      check_eq(od.message,
+               std::string{"duplicate reflected field name 'same'"});
+      check_eq(od.path, std::string{"/same"});
     }};
 
 }  // namespace

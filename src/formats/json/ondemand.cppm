@@ -822,6 +822,11 @@ class direct_reader {
       }
       ++depth_;
       bare result{};
+      if constexpr (!engine::detail::field_names_inspectable<bare>) {
+        if (engine::detail::duplicate_flat_field_name(result).has_value()) {
+          return false;
+        }
+      }
       const auto& descriptors = reflect_fields(result);
       using descriptors_type =
           std::remove_cvref_t<decltype(descriptors)>;
@@ -2058,6 +2063,21 @@ engine::result<T> read_token(const document* doc, std::uint32_t token_index) {
                            "expected object");
     }
     bare out{};
+    static_assert(
+        engine::detail::inheritance_names_unique<bare>(),
+        "reflect.engine.reflection: duplicate serialized field name across "
+        "inherited and own reflected fields; every field name must be unique "
+        "across the base hierarchy and the derived type");
+    if constexpr (!engine::detail::field_names_inspectable<bare>) {
+      if (const auto duplicate =
+              engine::detail::duplicate_flat_field_name(out);
+          duplicate.has_value()) {
+        return fail_token<T>(doc, token, engine::error_code::duplicate_key,
+                             "duplicate reflected field name '" +
+                                 std::string(*duplicate) + "'",
+                             "/" + escape_pointer_token(*duplicate));
+      }
+    }
     const auto& descriptors = reflect_fields(out);
     using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
     constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;

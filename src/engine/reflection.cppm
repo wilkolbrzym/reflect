@@ -336,11 +336,7 @@ inline constexpr bool field_names_unique_v = [] {
 
 template <class T>
 constexpr bool inheritance_names_unique() {
-  if constexpr (has_bases<bare_t<T>>) {
-    return field_names_unique_v<bare_t<T>>;
-  } else {
-    return true;
-  }
+  return field_names_unique_v<bare_t<T>>;
 }
 
 template <class T, class... Ancestors, class Fn>
@@ -480,6 +476,37 @@ bool for_each_field_while(T& object, Fn&& fn) {
       "across the base hierarchy and the derived type");
   std::vector<const void*> visited;
   return for_each_field_step<T>(object, visited, fn);
+}
+
+template <class T>
+std::optional<std::string_view> duplicate_flat_field_name(
+    const T& object) {
+  const auto& descriptors = reflect_fields(std::as_const(object));
+  using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
+  if constexpr (!tuple_like_type<descriptors_type>) {
+    return std::nullopt;
+  } else {
+    std::vector<std::string_view> names;
+    std::optional<std::string_view> duplicate;
+    std::apply(
+        [&](const auto&... descriptor) {
+          auto add = [&](const auto& item) {
+            if (duplicate.has_value()) {
+              return;
+            }
+            for (const std::string_view existing : names) {
+              if (existing == item.name) {
+                duplicate = item.name;
+                return;
+              }
+            }
+            names.push_back(item.name);
+          };
+          (add(descriptor), ...);
+        },
+        descriptors);
+    return duplicate;
+  }
 }
 
 inline std::unexpected<error> failure(error_code code, std::string message,
@@ -862,6 +889,20 @@ result<T> read_node(const value& input) {
       return failure(error_code::type_mismatch, "expected object");
     }
     T out{};
+    static_assert(
+        inheritance_names_unique<bare>(),
+        "reflect.engine.reflection: duplicate serialized field name across "
+        "inherited and own reflected fields; every field name must be unique "
+        "across the base hierarchy and the derived type");
+    if constexpr (!field_names_inspectable<bare>) {
+      if (const auto duplicate = duplicate_flat_field_name(out);
+          duplicate.has_value()) {
+        return failure(error_code::duplicate_key,
+                       "duplicate reflected field name '" +
+                           std::string(*duplicate) + "'",
+                       "/" + escape_token(*duplicate));
+      }
+    }
     const auto& descriptors = reflect_fields(out);
     using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
     constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
