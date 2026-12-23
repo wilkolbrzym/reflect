@@ -2,10 +2,11 @@
 
 This guide covers building Reflect and using every public mode: DOM, on-demand,
 typed reflection, modern diagnostics and options, checked access, serializer
-options, the deterministic `reflect.json.clean` toolkit, SIMD controls, format
-adapters, benchmarks, and CI. All Reflect-specific APIs are experimental; see
-`docs/api-reference.md` for the full function list, exact clean contracts, and
-the original/standard classification.
+options, the deterministic `reflect.json.clean` toolkit, JSON Patch, streams,
+validation, file I/O, the fluent builder, SIMD controls, format adapters,
+benchmarks, and CI. All Reflect-specific APIs are experimental; see
+`docs/api-reference.md` for the full function list, exact clean/patch/stream
+contracts, and the original/derived/standard classification.
 
 ## Requirements and build
 
@@ -86,6 +87,20 @@ as `syntax` and `path` empty. Malformed input never throws. Checked accessors
 convenience accessors (`as_int64()`, `as_string()`, ...) return zero/empty on
 mismatch.
 
+Error location by layer:
+
+- Parser, scanner, on-demand, clean, patch textual parse, and stream errors
+  locate byte offset, line, and column against the source input.
+- DOM checked getters, DOM parity helpers, DOM reflection conversion, and JSON
+  Patch semantic operation failures have offset/line/column 0 and carry a
+  populated `path` (or empty path for root-level DOM helper failures).
+- Stream document errors are offset-rebased to the full stream input and
+  prefixed with the document index (`/<index>...`); framing errors use
+  `/<next-document-index>`.
+- File I/O helpers use `error_code::custom` with a descriptive message for
+  filesystem failures; JSON parse errors from `parse_file` remain parser
+  errors unchanged.
+
 ## Parse options and duplicate policies
 
 `reflect::json::parse_options` is an alias for
@@ -100,6 +115,14 @@ struct parse_options {
       reflect::engine::format::duplicate_keys::last_wins;
 };
 ```
+
+`max_depth` is clamped to `reflect::engine::format::hard_max_depth` (4096) by
+all frontends and by `json::builder`, so a huge limit cannot exhaust the call
+stack. The recursive DOM parser and on-demand fallback additionally cap
+container nesting at 1024 for stack safety (reported as `max_depth`); scanner,
+stream, clean, builder, and typed direct paths accept up to 4096.
+`parse_options` defaults to `duplicates = last_wins`; the fluent
+`json::builder` has a separate `builder_options` whose default is `reject`.
 
 `duplicate_keys` has three policies:
 
@@ -176,6 +199,14 @@ positional `operator[](index)`. Integral indexes are supported on both
 
 - Type queries: `type()`, `is_null()`, `is_bool()`, `is_int64()`,
   `is_double()`, `is_number()`, `is_string()`, `is_array()`, `is_object()`.
+- Parity helpers: `is_scalar()` (null/bool/number/string; false for arrays and
+  objects; default handles are null and scalar), `number_type()` returning
+  `std::optional<reflect::engine::number_type>` (`signed_integer` for
+  `kind::integer`, `floating_point` for `kind::floating`; `unsigned_integer`
+  is reserved and never reported by the DOM model), `get_number_type()`
+  (alias), `is_number_type(expected)`, and `is_negative()` (negative integer
+  value or floating sign bit; integer `-0` is stored as `0` and is not
+  negative while `-0.0` is negative).
 - Unchecked reads: `as_bool()`, `as_int64()`, `as_double()`, `as_string()`.
 - Structure: `size()`, `empty()`, `contains(key)`, `operator[](key)`,
   `operator[](index)` (array element or object member position), `key_at(index)`,
@@ -221,7 +252,37 @@ zeros) and returns the located `value`; `get_path<T>` additionally converts it
 with `engine::from_value<T>`. This works on both documents and standalone
 `value` views.
 
+For direct scalar/container checks without going through reflection, use the
+DOM parity helpers. They return `result` with `type_mismatch` and an empty path
+on mismatch:
+
+```cpp
+auto array = reflect::json::get_array(doc->root()["items"]);
+if (!array) {
+  return report(array.error()); // "expected array"
+}
+std::size_t count = reflect::json::count_elements(*array);
+
+auto name = reflect::json::get_string((*array)[0]["name"]);
+auto age = reflect::json::get_int64((*array)[0]["age"]);
+auto score = reflect::json::get_double((*array)[0]["score"]); // int or float
+bool active = reflect::json::get_bool((*array)[0]["active"]).value_or(false);
+auto object = reflect::json::get_object(doc->root()["meta"]);
+```
+
+`get_double` accepts either integer or floating storage but rejects non-finite
+values from low-level builder documents with `number_out_of_range`;
+`get_int64` requires `kind::integer` (an integer lexeme stored as double is
+`type_mismatch`); `get_string` returns a `string_view` into live document
+storage; `count_elements` returns array/object arity and 0 for scalars including
+strings. Each checked getter has both `engine::value` and `engine::document`
+overloads. Typically these compose with `find_path`/`get_path<T>` or checked
+`get<T>`.
+
 ### Builder API
+
+There are two builders. The low-level `reflect::engine::builder` appends
+nodes bottom-up and returns node indices:
 
 ```cpp
 reflect::engine::builder b;
@@ -235,6 +296,44 @@ reflect::engine::document doc = b.finish(root);
 
 `make_array_from` and `make_object_from` append from contiguous arrays without
 creating an intermediate `std::vector`, which is what the JSON parser uses.
+
+`reflect::json::builder` is the fluent, exception-free JSON construction API.
+It stages values, preserves insertion order, and compiles to an
+`engine::document` only on `build()` or `str()`:
+
+```cpp
+reflect::json::builder_options builder_options;
+builder_options.duplicates =
+    reflect::engine::format::duplicate_keys::reject; // default
+builder_options.max_depth = 512;
+
+reflect::json::builder b(builder_options);
+b.begin_object()
+    .key("name").string("Alice")
+    .key("age").integer(30)
+    .key("tags").begin_array().string("c++").string("simd").end_array()
+    .end_object();
+
+auto doc = b.build();
+if (!doc) {
+  // First structural/scalar misuse is latched in b.error()/doc.error();
+  // all later chained calls were no-ops.
+  return report(doc.error());
+}
+std::string text = reflect::json::stringify(*doc);
+```
+
+`b.key(...)` is required before every object value; `value<T>(x)` inserts
+scalars, strings, `nullptr`, optional, vector, fixed-size array/pair/tuple,
+string-keyed maps, enums (numeric or `reflect_enum` names), and
+`reflect_fields` structs; `value(engine::value)` or `value(engine::document)`
+embeds a copied DOM subtree. `str(write_options)` builds and serializes in one
+call. `failed()`/`ok()`, `error()`, `complete()`, `empty()`, `depth()`, and
+`clear()` inspect or reset state. `build()`/`str()` consume a completed value
+and reset the builder for reuse; incomplete-input errors (`syntax`) do not
+latch, so you can finish the document or clear it. Non-finite numbers latch
+`number_out_of_range`; duplicate keys follow `builder_options::duplicates`
+(default `reject`), and nested values respect `max_depth` (clamped to 4096).
 
 ### JSON policy
 
@@ -284,10 +383,40 @@ if (!parsed) {
 ```
 
 Supported field types: booleans, integrals (range checked), floating point,
-`std::string`, `std::string_view`, `std::vector<T>`, `std::optional<T>`, and
-nested reflectable structs. `std::optional` fields may be absent or `null`;
-missing non-optional fields are errors with the field name in the message and
-`missing_field` code.
+`std::string`, `std::string_view`, `std::vector<T>`, `std::array<T, N>`,
+`std::pair<A, B>`, `std::tuple<Ts...>`, `std::map`/`std::unordered_map` with
+`std::string`/`std::string_view` keys, enums, `std::optional<T>`, and nested
+reflectable structs. Fixed-size sequences map to JSON arrays of exact length
+(wrong length is `type_mismatch`); maps map to JSON objects, with unordered
+maps serialized sorted by key bytes for deterministic output. `std::optional`
+fields may be absent or `null`; missing non-optional fields are errors with the
+field name in the message and `missing_field` code.
+
+Enums serialize/parse as their underlying integer by default. Define an ADL
+`reflect_enum` hook to use string names instead:
+
+```cpp
+enum class color : int { red = 1, green = 2, blue = 3 };
+
+auto reflect_enum(const color&) {
+  return std::tuple{
+      reflect::engine::enum_entry<color>{color::red, "red"},
+      reflect::engine::enum_entry<color>{color::green, "green"},
+      reflect::engine::enum_entry<color>{color::blue, "blue"},
+  };
+}
+
+// {"c":"green"} <-> color::green
+std::string text = reflect::json::stringify(color::green); // "\"green\""
+auto parsed_color = reflect::json::parse<color>(text);
+```
+
+With `reflect_enum`, parsing accepts only listed names (`type_mismatch` for
+non-strings or unknown names, message `unknown enum value '<x>'`); an unlisted
+value passed to `to_document`/`stringify` throws `std::invalid_argument`.
+`json::builder::value` catches that conversion exception and latches an error
+instead. Typed `parse<T>` and `ondemand::parse<T>` reject types containing
+`string_view` members at compile time.
 
 `parse<T>` accepts the same `parse_options` as DOM parsing and reports error
 codes plus pointer-like paths:
@@ -301,10 +430,14 @@ if (!parsed) {
 }
 ```
 
-The path is assembled from field names and vector indices with `~0`/`~1`
-escaping. DOM conversion errors use offset 0 because DOM nodes do not retain
-source offsets; on-demand typed parsing locates errors against its source
-input.
+The path is assembled from field names, map keys, and vector/array indices
+with `~0`/`~1` escaping. DOM conversion errors use offset 0 because DOM nodes
+do not retain source offsets; on-demand typed parsing locates errors against
+its source input. `reflect::json::to_document<T>`, `from_document<T>`, and
+`from_value<T>` are convenience wrappers over the engine reflection functions.
+
+Status note: reflection inheritance/diamond support (PR #19) is experimental
+and unmerged; it is not part of the main API on this branch.
 
 ## On-demand mode (`reflect::json.ondemand`)
 
@@ -357,8 +490,10 @@ int main() {
   while the document is alive. Do not use values from a moved-from document.
 - Escaped strings are decoded into a per-document scratch area; the returned
   `std::string_view` is stable while the document lives.
-- `raw()` returns the exact input slice for a token; `raw_string()` returns
-  the quoted raw string slice.
+- `raw()` returns the exact input slice for a token (including quotes for
+  strings); `raw_string()` returns the bytes between the quotes with escapes
+  intact; `get_raw_json_string()` returns a `raw_json_string` handle exposing
+  both `raw()` and decoded `value()`.
 
 ### Options, lookups, and checks
 
@@ -384,6 +519,55 @@ members in source order.
 On-demand parse validation is eager over the complete input; value conversion
 is lazy. Failures locate against the source input when it is available, so
 `line` and `column` are populated for parse and checked access errors.
+
+### On-demand parity helpers and typed accessors
+
+`ondemand::value`, `ondemand::document`, and `ondemand::owning_document` expose
+parity helpers matching the DOM names where practical:
+
+- `is_scalar()`, `is_integer()` (signed or unsigned integer in range),
+  `is_negative()` (leading `-` in the source lexeme, so `-0` and `-0.0` are
+  negative on this tape view), `count_elements()` (alias of `size()`; 0 for
+  scalars including strings), `current_depth()` (root is 0), and
+  `current_location()`.
+- `number_type()` returning `std::optional<ondemand::number_type>` where
+  `signed_integer` is `[-2^63, 2^63 - 1]`, `unsigned_integer` is
+  `[2^63, 2^64 - 1]`, and `floating_point` is a fraction/exponent or an
+  integer outside both 64-bit ranges; `get_number_type()` is an alias and
+  `is_number_type(expected)` compares it. This differs from DOM
+  `engine::number_type`, where the document model stores all out-of-int64
+  integers as `floating_point` and never reports `unsigned_integer`.
+- Checked scalar getters on values: `get_string()`, `get_bool()`, `get_int64()`,
+  `get_int32()`, `get_int16()`, `get_int8()`, `get_uint64()`, `get_uint32()`,
+  `get_uint16()`, `get_uint8()`, `get_double()`, `get_raw_json_string()`,
+  `get_array()`, `get_object()`. Narrow getters range check (`out_of_range`);
+  unsigned getters reject negatives/fractions with `type_mismatch`; `get_double()`
+  rejects non-finite results with `number_out_of_range`.
+
+```cpp
+auto doc = reflect::json::ondemand::parse(text);
+auto value = doc->root()["n"];
+if (auto kind = value.number_type();
+    kind && *kind == reflect::json::ondemand::number_type::unsigned_integer) {
+  auto magnitude = value.get_uint64();
+  if (magnitude) {
+    consume(*magnitude);
+  }
+}
+auto names = doc->root()["names"].get_array();
+if (names) {
+  for (auto item : *names) {
+    auto name = item.get_string();
+    // ...
+  }
+}
+auto field_value = doc->root().find_field("age"); // alias of find()
+```
+
+On-demand typed extraction (`get<T>()`, `get<T>(key)`, `get_path<T>()`,
+`get_array()`, `get_object()`) supports the same reflection categories as DOM
+typed conversion, including fixed-size arrays/pairs/tuples, string-keyed maps,
+numeric or `reflect_enum` named enums, and `reflect_fields` structs.
 
 ### Checked versus unchecked access
 
@@ -540,6 +724,195 @@ Summary of contracts (exact rules are in `docs/api-reference.md`):
   object `fields`, `required` intersection across merged objects, and `mixed`
   for incompatible kinds.
 
+## JSON Patch (`reflect::json.patch`)
+
+`reflect::json.patch` implements deterministic RFC 6902 JSON Patch over the
+DOM model and deterministic diff generation. All operations run on a deep copy
+of the target; failures return an error and never expose a partial document.
+The target document is never modified.
+
+```cpp
+#include <print>
+#include <string>
+
+import reflect;
+
+const std::string target = R"({"name":"Alice","tags":["c++"]})";
+const std::string patch_text = R"([
+  {"op":"add","path":"/age","value":30},
+  {"op":"add","path":"/tags/-","value":"simd"},
+  {"op":"test","path":"/name","value":"Alice"},
+  {"op":"replace","path":"/name","value":"Bob"}
+])";
+
+auto patched = reflect::json::patch::apply_patch(target, patch_text);
+if (!patched) {
+  // Parse failures carry offset/line/column; semantic patch failures have
+  // offset/line/column 0 and carry path plus code.
+  std::println(stderr, "{}",
+               reflect::engine::format_error(target, patched.error()));
+  return 1;
+}
+
+// Deterministic diff: only add/remove/replace, stable output ordering.
+auto patch = reflect::json::patch::diff_json(
+    R"({"a":1,"b":2})", R"({"a":1,"b":3})");
+// patch -> [{"op":"replace","path":"/b","value":3}]
+
+// In-memory overloads:
+auto target_doc = reflect::json::parse(target);
+auto patch_doc = reflect::json::parse(patch_text);
+if (target_doc && patch_doc) {
+  auto applied = reflect::json::patch::apply_patch(*target_doc, *patch_doc);
+}
+```
+
+Supported operations: `add`, `remove`, `replace`, `move`, `copy`, `test`.
+Pointer rules follow RFC 6901: `""` is the whole document, otherwise the
+pointer starts with `/`; `~1` is `/` and `~0` is `~`; array indices are `0` or
+nonzero digits followed by digits; `-` appends only for `add` and is a literal
+object key when the parent is an object. Array `add` accepts `0..size` and
+inserts; remove/replace/test require an existing index; object `add` replaces
+an existing member in place or appends. Adding/replacing at `""` replaces the
+document; removing `""` fails with `invalid_pointer`. `move` compares decoded
+tokens, rejects moving a value into its own proper descendant with `conflict`,
+and treats a move to the same decoded location as a validated no-op. `copy`
+clones the source first. `test` compares deep values: numbers by exact
+mathematical value (`1 == 1.0`, `-0.0 == 0.0`), strings byte-wise, arrays
+order-sensitive, objects key-set/order-insensitive.
+
+Error codes include `type_mismatch` (`patch must be an array`, `operation must
+be an object`, field type errors), `missing_key` (`missing op/path/value/from`,
+`missing key '<key>'`), `syntax` (`unknown patch operation '<op>'`),
+`invalid_pointer`, `out_of_range` (`array index out of range`), `conflict`
+(`test failed: values are not equal`, `move destination is inside source`),
+and parser codes for malformed patch/target text. See `docs/api-reference.md`
+for the complete code/message/path table and validation order. `diff` emits `add`,
+`remove`, and `replace` only; object member order differences alone produce no
+operations; array prefixes recurse, extra left elements are removed in
+descending index order, and extra right elements are added with path `-` in
+ascending order. `diff_json` parses left first, then right, using the same
+`parse_options`; textual `apply_patch` parses target first, then patch.
+
+## Document streams (`reflect.json.stream`)
+
+Multi-document parsing supports several framing conventions without
+materializing a DOM per document:
+
+```cpp
+#include <print>
+#include <string>
+
+import reflect;
+
+const std::string ndjson =
+    "{\"id\":1}\n{\"id\":2}\n{\"id\":3}\n";
+
+auto stream = reflect::json::parse_many(ndjson);
+for (const auto& doc : stream) {
+  auto id = doc.get<int>("id");
+  std::size_t position = doc.index();
+  std::size_t offset = doc.offset();
+  // doc.root(), doc.get_path<T>(pointer), doc.document(), doc.source()
+}
+
+if (stream.failed()) {
+  const reflect::engine::error& problem = *stream.error();
+  std::println(stderr, "{}",
+               reflect::engine::format_error(ndjson, problem));
+}
+
+// Explicit format and parse options:
+reflect::json::stream_options options;
+options.format = reflect::json::stream_format::newline_delimited;
+options.value_options.duplicates =
+    reflect::engine::format::duplicate_keys::reject;
+auto strict = reflect::json::parse_many(ndjson, options);
+
+// Owning stream and typed collection:
+auto owned = reflect::json::parse_many_owning(ndjson,
+    reflect::json::stream_format::whitespace_delimited);
+auto ids = reflect::json::parse_many_typed<int>(ndjson);
+```
+
+`stream_format` values: `whitespace_delimited` (default; NDJSON/JSON Lines),
+`newline_delimited` (one document per line, blank lines skipped, no raw LF
+inside a document), `comma_delimited` (single comma separators, no trailing or
+repeated commas), `comma_delimited_array` (a single array whose elements are
+yielded as documents, no trailing comma or trailing content), and
+`json_sequence` (RFC 7464 style `0x1E` record separators with optional JSON
+whitespace). `parse_many_typed<T>` rejects `T` with `string_view` members at
+compile time. Framing errors use path `/<next-document-index>`; document
+errors use `/<document-index>...`, are offset-rebased to the full stream, and
+carry line/column. `parse_many` borrows input; keep it alive and unmoved.
+`parse_many_owning` stores input in move-stable heap storage. Range-for stops
+at the first error; inspect `failed()`/`error()`.
+
+## Validation (`reflect.json.validate`)
+
+```cpp
+#include <print>
+
+import reflect;
+
+auto valid = reflect::json::validate(input);
+if (!valid) {
+  std::println(stderr, "{}",
+               reflect::engine::format_error(input, valid.error()));
+}
+bool ok = reflect::json::is_valid(input);
+auto count = reflect::json::validate_many(
+    ndjson, reflect::json::stream_options{});
+if (!count) {
+  // error is absolute in stream input, path "/<index>..."
+}
+bool many_ok = reflect::json::is_valid_many(ndjson,
+    reflect::json::stream_format::whitespace_delimited);
+```
+
+`validate(input, parse_options)` validates one complete JSON text through the
+scanner; `is_valid` is the boolean convenience wrapper; `validate_many`
+returns the document count and reports the first error with stream-relative
+document paths; `is_valid_many` is its boolean wrapper. Diagnostics are the
+same scanner diagnostics, with byte offset and 1-based line/column.
+`reflect::json` re-exports the `clean` option/result types and
+provides top-level convenience functions `minify`, `pretty`, `canonical`,
+`prune`, `merge`, `fingerprint`, and `shape` that forward to
+`reflect.json.clean`.
+
+## File I/O (`reflect::json.io`)
+
+Binary-safe helpers for reading, writing, and parsing files:
+
+```cpp
+#include <filesystem>
+#include <print>
+
+import reflect;
+
+reflect::json::parse_options options;
+options.max_depth = 128;
+auto doc = reflect::json::io::parse_file("input.json", options);
+if (!doc) {
+  std::println(stderr, "{}", doc.error().message);
+  return 1;
+}
+
+reflect::json::write_options write;
+write.pretty = true;
+auto saved = reflect::json::io::write_file("output.json", *doc, write);
+
+auto raw = reflect::json::io::read_text_file("notes.txt");
+auto written = reflect::json::io::write_text_file("copy.txt",
+                                                 raw.value_or(""));
+```
+
+`read_text_file`/`write_text_file` read/write exact bytes in binary mode with
+no newline translation or trimming; `parse_file` applies `parse_options` and
+preserves parser errors; `write_file` serializes a document or value with
+`write_options`. Filesystem failures return `engine::error_code::custom` with
+a descriptive message and zero location.
+
 ## SIMD controls
 
 `reflect.simd` supports `swar`, `sse2`, `sse42`, `avx2`, `avx512` (F+BW), and
@@ -636,8 +1009,9 @@ ctest --test-dir build/gcc-debug -R '^simd\.' --output-on-failure
 
 The test suite has named focused tests. Tests are named with `// @test`
 markers and grouped by labels: `engine`, `simd`, `lexer`, `scanner`,
-`ondemand`, `parser`, `serializer`, `reflection`, `format`, `api`, `clean`,
-`style`, and `architecture`. `scripts/ci/select_tests.py` maps changed paths to
+`ondemand`, `stream`, `validate`, `parser`, `serializer`, `reflection`,
+`format`, `clean`, `builder`, `io`, `patch`, `dom_api`, `stability`, `final`,
+`perf_dom`, `perf_typed`, `perf_simd`, `api`, `style`, and `architecture`. `scripts/ci/select_tests.py` maps changed paths to
 labels for smart CI; `scripts/ci/style_check.py` enforces modules-only sources,
 ASCII, line-length, engine format-agnosticism, and test LOC at least 2x library
 LOC.
@@ -667,11 +1041,16 @@ qemu-aarch64 -L /usr/aarch64-linux-gnu build/arm/benchmarks/reflect_bench_parse 
 ## Exceptions, threads, and limits
 
 - Normal APIs do not throw for malformed input; errors are returned in
-  `std::expected`.
+  `std::expected`. One documented exception: serializing an enum value that is
+  not listed in its `reflect_enum` table through `engine::to_document` /
+  `reflect::json::stringify` throws `std::invalid_argument`; the fluent
+  `json::builder::value` catches conversion exceptions and latches an error
+  value instead.
 - Benchmark comparison code may use third-party exceptions internally; that is
   outside the Reflect library.
-- Default parser depth limit is 512 (`parse_options::max_depth`). Scanner input
-  size is capped by 32-bit byte offsets. Duplicate-key policy defaults to
+- Default parser depth limit is 512 (`parse_options::max_depth`), clamped to
+  `engine::format::hard_max_depth` (4096). Scanner input size is capped by
+  32-bit byte offsets. Duplicate-key policy defaults to
   last-value-wins with first position and is configurable with
   `parse_options::duplicates`. Trailing data is rejected unless
   `allow_trailing = true`. Raw string bytes are UTF-8 validated unless

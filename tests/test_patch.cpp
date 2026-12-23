@@ -160,6 +160,45 @@ void expect_diff_structure(const document& patch_document,
   }
 }
 
+// @test patch.apply.escaped_move_copy_and_pointer_edges
+[[maybe_unused]] static const registrar test_patch_apply_escaped_move_copy{
+    "patch.apply.escaped_move_copy_and_pointer_edges", [] {
+      expect_apply_render(
+          "{\"a/b\":1,\"c~d\":2}",
+          R"([{"op":"move","from":"/a~1b","path":"/c~0d"}])",
+          "{\"c~d\":1}", "move escaped keys");
+      expect_apply_render(
+          "{\"a/b\":{\"x\":1}}",
+          R"([{"op":"copy","from":"/a~1b","path":"/a~1b/c~0d"}])",
+          "{\"a/b\":{\"x\":1,\"c~d\":{\"x\":1}}}",
+          "copy escaped source into escaped child");
+      expect_apply_render(
+          "{\"a\":1}", R"([{"op":"move","from":"/a","path":"/a~1b"}])",
+          "{\"a/b\":1}", "escaped destination is not a child path");
+      expect_apply_render(
+          "{\"arr\":[0,1]}",
+          R"([{"op":"move","from":"/arr/1","path":"/arr/1"}])",
+          "{\"arr\":[0,1]}", "move same array index is no-op");
+      expect_apply_failure(
+          "{\"a\":{\"b\":1}}",
+          R"([{"op":"move","from":"/a/b","path":"/a/b/c"}])",
+          error_code::conflict, "/a/b/c", "move destination is inside source",
+          "escaped same prefix conflict");
+      expect_apply_failure(
+          "{}", R"([{"op":"move","from":"/missing","path":"/missing"}])",
+          error_code::missing_key, "/missing", "missing key 'missing'",
+          "same path no-op still validates source");
+      expect_apply_failure("[0,1]", R"([{"op":"remove","path":"/-1"}])",
+                           error_code::invalid_pointer, "/-1",
+                           "invalid array index in pointer",
+                           "negative array index rejected");
+      expect_apply_failure(
+          "[0,1]", R"([{"op":"add","path":"/999999999999999999999999999999","value":1}])",
+          error_code::invalid_pointer,
+          "/999999999999999999999999999999",
+          "invalid array index in pointer", "overflow array index rejected");
+    }};
+
 // @test patch.apply.add_object_members
 [[maybe_unused]] static const registrar test_patch_apply_add_object_members{
     "patch.apply.add_object_members", [] {
@@ -1077,6 +1116,271 @@ void expect_diff_structure(const document& patch_document,
         check(root["y"].is_negative(), "negative zero double kept sign");
         check(root["z"].is_negative(), "negative int kept sign");
         expect_equal(root["z"].as_int64(), std::int64_t{-3});
+      }
+    }};
+
+// @test patch.apply.duplicate_policies_and_low_level_duplicates
+[[maybe_unused]] static const registrar test_patch_apply_duplicates{
+    "patch.apply.duplicate_policies_and_low_level_duplicates", [] {
+      expect_apply_render("{\"a\":1,\"b\":2,\"a\":3}",
+                          R"([{"op":"remove","path":"/a"}])", "{\"b\":2}",
+                          "last_wins duplicate removed by key");
+      expect_apply_render(
+          "{\"a\":1,\"b\":2,\"a\":3}",
+          R"([{"op":"replace","path":"/a","value":9}])",
+          "{\"a\":9,\"b\":2}", "last_wins duplicate keeps first position");
+      reflect::engine::format::parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first_target =
+          apply_patch("{\"a\":1,\"a\":2}", "[]", first_wins);
+      check(first_target.has_value(), "first_wins target parsed");
+      if (first_target) {
+        expect_equal(render(*first_target), std::string{"{\"a\":1}"},
+                     "first_wins keeps first value");
+      }
+      auto patch_first = apply_patch(
+          "{\"x\":1}",
+          R"([{"op":"add","op":"remove","path":"/x","value":2}])",
+          first_wins);
+      check(patch_first.has_value(), "first_wins patch parsed");
+      if (patch_first) {
+        expect_equal(render(*patch_first), std::string{"{\"x\":2}"},
+                     "first duplicate operation member wins");
+      }
+      reflect::engine::format::parse_options last_wins;
+      last_wins.duplicates = reflect::engine::format::duplicate_keys::last_wins;
+      auto patch_last = apply_patch(
+          "{\"x\":1}",
+          R"([{"op":"add","op":"remove","path":"/x","value":2}])",
+          last_wins);
+      check(patch_last.has_value(), "last_wins patch parsed");
+      if (patch_last) {
+        expect_equal(render(*patch_last), std::string{"{}"},
+                     "last duplicate operation member wins");
+      }
+      reflect::engine::builder builder;
+      const auto first = builder.make_int64(1);
+      const auto second = builder.make_int64(1);
+      const auto duplicate_root =
+          builder.make_object({{"a", first}, {"a", second}});
+      const document duplicate_target = builder.finish(duplicate_root);
+      auto mismatch = apply_patch(
+          duplicate_target,
+          R"([{"op":"test","path":"","value":{"a":1,"b":2}}])");
+      check(!mismatch.has_value(),
+            "duplicate-key object is not equal to distinct object");
+      if (!mismatch) {
+        expect_equal(mismatch.error().code, error_code::conflict);
+        expect_equal(mismatch.error().path, std::string{});
+      }
+      reflect::engine::builder left_builder;
+      const auto left_value = left_builder.make_int64(1);
+      const document left_doc = left_builder.finish(
+          left_builder.make_object({{"a", left_value}}));
+      reflect::engine::builder right_builder;
+      const auto right_first = right_builder.make_int64(2);
+      const auto right_second = right_builder.make_int64(2);
+      const document right_doc = right_builder.finish(right_builder.make_object(
+          {{"a", right_first}, {"a", right_second}}));
+      auto duplicate_diff = diff(left_doc, right_doc);
+      check(duplicate_diff.has_value(), "duplicate-key diff succeeds");
+      if (duplicate_diff) {
+        expect_equal(render(*duplicate_diff),
+                     std::string{R"([{"op":"replace","path":"/a","value":2}])"},
+                     "duplicate-key diff canonicalizes last value");
+        auto duplicate_applied = apply_patch(left_doc, *duplicate_diff);
+        check(duplicate_applied.has_value(),
+              "duplicate-key diff applies to canonical result");
+        if (duplicate_applied) {
+          expect_equal(render(*duplicate_applied), std::string{R"({"a":2})"},
+                       "duplicate-key apply canonicalizes last value");
+        }
+      }
+    }};
+
+// @test patch.apply.test_numeric_exactness
+[[maybe_unused]] static const registrar test_patch_apply_numeric_exactness{
+    "patch.apply.test_numeric_exactness", [] {
+      const document target = parse_ok(
+          R"({"max":9223372036854775807,"min":-9223372036854775808,)"
+          R"("odd":9007199254740993,"zero":0,"negzero":-0.0,)"
+          R"("double":9223372036854775808,"umax":18446744073709551615})");
+      const document passing = parse_ok(
+          R"([{"op":"test","path":"/min","value":-9223372036854775808.0},)"
+          R"({"op":"test","path":"/zero","value":-0.0},)"
+          R"({"op":"test","path":"/negzero","value":0.0},)"
+          R"({"op":"test","path":"/double","value":9223372036854775808},)"
+          R"({"op":"test","path":"/umax","value":18446744073709551615.0}])");
+      check(apply_patch(target, passing).has_value(),
+            "exact numeric equality edge cases pass");
+      const document near_max = parse_ok(
+          R"([{"op":"test","path":"/max","value":9223372036854775808.0}])");
+      auto max_result = apply_patch(target, near_max);
+      check(!max_result.has_value(), "int64 max differs from double 2^63");
+      if (!max_result) {
+        expect_equal(max_result.error().code, error_code::conflict);
+        expect_equal(max_result.error().path, std::string{"/max"});
+      }
+      const document near_odd = parse_ok(
+          R"([{"op":"test","path":"/odd","value":9007199254740992.0}])");
+      auto odd_result = apply_patch(target, near_odd);
+      check(!odd_result.has_value(),
+            "2^53+1 differs from nearest double");
+      const document fraction = parse_ok(
+          R"([{"op":"test","path":"/max","value":9223372036854775807.5}])");
+      auto fraction_result = apply_patch(target, fraction);
+      check(!fraction_result.has_value(),
+            "fractional double differs from integer");
+    }};
+
+// @test patch.apply.document_patch_text_options_and_errors
+[[maybe_unused]] static const registrar test_patch_apply_text_overloads{
+    "patch.apply.document_patch_text_options_and_errors", [] {
+      const document target = parse_ok("{\"a\":1}");
+      const std::string bad_patch = "[\n  {\"op\": }]";
+      auto expected = reflect::json::parse(bad_patch);
+      auto result = apply_patch(target, bad_patch);
+      check(!expected.has_value() && !result.has_value(),
+            "document plus bad patch rejected");
+      if (!expected && !result) {
+        expect_equal(result.error().offset, expected.error().offset);
+        expect_equal(result.error().line, expected.error().line);
+        expect_equal(result.error().column, expected.error().column);
+        expect_equal(result.error().message, expected.error().message);
+        expect_equal(result.error().code, expected.error().code);
+        check(result.error().line >= 2U, "patch error line located");
+      }
+      reflect::engine::format::parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      auto duplicate = apply_patch(
+          target,
+          R"([{"op":"add","path":"/b","value":1,"value":2}])", reject);
+      check(!duplicate.has_value(), "patch duplicate key rejected");
+      if (!duplicate) {
+        expect_equal(duplicate.error().code, error_code::duplicate_key);
+        check(duplicate.error().line > 0U, "patch duplicate located");
+      }
+      reflect::engine::format::parse_options trailing;
+      trailing.allow_trailing = true;
+      auto accepted = apply_patch(
+          target, R"([{"op":"add","path":"/b","value":2}] trailing)",
+          trailing);
+      check(accepted.has_value(), "patch trailing option forwarded");
+      if (accepted) {
+        expect_equal(render(*accepted), std::string{"{\"a\":1,\"b\":2}"});
+      }
+    }};
+
+// @test patch.diff.weird_keys_and_duplicate_policies
+[[maybe_unused]] static const registrar test_patch_diff_weird_keys{
+    "patch.diff.weird_keys_and_duplicate_policies", [] {
+      const document left =
+          parse_ok(R"json({"-":[1,2],"":{"a~b/c":0}})json");
+      const document right =
+          parse_ok(R"json({"-":[1,3,4],"b":true})json");
+      auto difference = diff(left, right);
+      check(difference.has_value(), "diff with dash and empty keys");
+      if (!difference) {
+        return;
+      }
+      expect_equal(
+          render(*difference),
+          std::string{
+              "[{\"op\":\"replace\",\"path\":\"/-/1\",\"value\":3},"
+              "{\"op\":\"add\",\"path\":\"/-/-\",\"value\":4},"
+              "{\"op\":\"remove\",\"path\":\"/\"},"
+              "{\"op\":\"add\",\"path\":\"/b\",\"value\":true}]"},
+          "dash and empty key diff output");
+      auto applied = apply_patch(left, *difference);
+      check(applied.has_value(), "diff with dash/empty keys applies");
+      if (applied) {
+        expect_semantic_equal(*applied, right, "dash empty key roundtrip");
+      }
+      reflect::engine::format::parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first = diff_json("{\"a\":1,\"a\":2}", "{\"a\":1}", first_wins);
+      check(first.has_value(), "diff first_wins duplicates");
+      if (first) {
+        expect_equal(render(*first), std::string{"[]"},
+                     "first_wins equal values emit nothing");
+      }
+      auto not_equal =
+          diff_json("{\"a\":1,\"a\":2}", "{\"a\":2}", first_wins);
+      check(not_equal.has_value(), "diff first_wins mismatch");
+      if (not_equal) {
+        expect_equal(
+            render(*not_equal),
+            std::string{
+                "[{\"op\":\"replace\",\"path\":\"/a\",\"value\":2}]"},
+            "first_wins mismatch output");
+      }
+      reflect::engine::format::parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      auto rejected =
+          diff_json("{\"a\":1,\"a\":2}", "{}", reject);
+      check(!rejected.has_value(), "diff rejects duplicate keys");
+      if (!rejected) {
+        expect_equal(rejected.error().code, error_code::duplicate_key);
+      }
+    }};
+
+// @test patch.deep_nesting_safety
+[[maybe_unused]] static const registrar test_patch_deep_nesting{
+    "patch.deep_nesting_safety", [] {
+      constexpr std::size_t depth = 4096;
+      reflect::engine::builder left_builder;
+      std::uint32_t left_root = left_builder.make_int64(1);
+      for (std::size_t level = 0; level < depth; ++level) {
+        left_root = left_builder.make_array({left_root});
+      }
+      const document left_doc = left_builder.finish(left_root);
+      reflect::engine::builder right_builder;
+      std::uint32_t right_root = right_builder.make_int64(2);
+      for (std::size_t level = 0; level < depth; ++level) {
+        right_root = right_builder.make_array({right_root});
+      }
+      const document right_doc = right_builder.finish(right_root);
+      auto identity = apply_patch(left_doc, "[]");
+      check(identity.has_value(), "identity patch handles deep document");
+      if (identity) {
+        auto same = diff(*identity, left_doc);
+        check(same.has_value() && render(*same) == "[]",
+              "deep identity document roundtrips");
+      }
+      auto difference = diff(left_doc, right_doc);
+      check(difference.has_value() && difference->root().is_array(),
+            "deep diff succeeds");
+      if (difference) {
+        const value operations = difference->root();
+        check(operations.size() == std::size_t{1},
+              "deep diff emits one operation");
+        if (operations.size() == std::size_t{1}) {
+          const value operation = operations[0];
+          expect_equal(operation["path"].as_string().size(),
+                       depth * 2, "deep diff path length");
+          expect_equal(operation["value"].as_int64(), std::int64_t{2});
+        }
+        auto applied = apply_patch(left_doc, *difference);
+        check(applied.has_value(), "deep diff applies");
+        if (applied) {
+          auto again = diff(*applied, right_doc);
+          check(again.has_value() && render(*again) == "[]",
+                "deep diff application matches right");
+        }
+        const std::string patch_text = render(*difference);
+        auto parsed_patch = reflect::json::parse(patch_text);
+        check(parsed_patch.has_value(), "deep diff patch parses as text");
+        if (parsed_patch) {
+          auto applied_text = apply_patch(left_doc, *parsed_patch);
+          check(applied_text.has_value(), "deep textual patch applies");
+          if (applied_text) {
+            auto check_diff = diff(*applied_text, right_doc);
+            check(check_diff.has_value() && render(*check_diff) == "[]",
+                  "deep textual patch matches right");
+          }
+        }
       }
     }};
 

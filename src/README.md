@@ -26,10 +26,15 @@ src/
         ├── scanner.cppm      reflect.json.scanner
         ├── clean.cppm        reflect.json.clean
         ├── ondemand.cppm     reflect.json.ondemand
+        ├── stream.cppm       reflect.json.stream
+        ├── validate.cppm     reflect.json.validate
         ├── lexer.cppm        reflect.json.lexer
         ├── parser.cppm       reflect.json.parser
         ├── serializer.cppm   reflect.json.serializer
         ├── reflect.cppm      reflect.json.reflect
+        ├── builder.cppm      reflect.json.builder
+        ├── io.cppm           reflect.json.io
+        ├── patch.cppm        reflect.json.patch
         ├── json.cppm         reflect.json umbrella
         └── README.md
 ```
@@ -40,5 +45,8 @@ Dependency rules:
 - Formats may import the engine, engine reflection, format contract, and SIMD
   modules; the engine never imports a format.
 - A format module must not import another format's modules.
+- Format-level helper modules (builder, io, patch, stream, validate, clean)
+  sit above the format's parser/scanner/serializer and are exported by the
+  format umbrella; they do not change engine boundaries.
 - Future formats live under `src/formats/<format>/` and follow the same
   boundary; see `docs/format-guide.md`.

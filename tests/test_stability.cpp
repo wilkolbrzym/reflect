@@ -262,9 +262,8 @@ static_assert(reflect::engine::contains_string_view_v<stability_sv_nested&>);
       check(empty_array.root().is_array(), "null array source makes array");
       check_eq(empty_array.root().size(), std::size_t{0});
       check_eq(reflect::json::stringify(empty_array), std::string{"[]"});
-      check(!empty_array.root()[0].is_null() ||
-                empty_array.root()[0].type() == kind::null_value,
-            "index out of range safe");
+      check(empty_array.root()[0].is_null(),
+            "index out of range is null");
       check_eq(empty_array.root()["x"].type(), kind::null_value);
 
       reflect::engine::builder object_builder;
@@ -1999,6 +1998,34 @@ struct stability_default_container_record {
         check_eq(dom_overflow.error().code,
                  error_code::number_out_of_range);
       }
+
+      const std::string valid_fraction_limit =
+          "0." + std::string(99999, '0') + "1e100000";
+      auto fraction_limit = reflect::json::ondemand::parse<double>(
+          valid_fraction_limit);
+      check(fraction_limit.has_value() && *fraction_limit == 1.0,
+            "fraction digit limit boundary is exact");
+
+      const std::string past_fraction_limit =
+          "0." + std::string(100000, '0') + "1e100001";
+      auto fraction_fallback = reflect::json::ondemand::parse<double>(
+          past_fraction_limit);
+      check(fraction_fallback.has_value() && *fraction_fallback == 1.0,
+            "fraction limit overflow falls back to exact parse");
+
+      const std::string max_exponent =
+          "0." + std::string(99999, '0') + "1e100022";
+      auto exponent_limit =
+          reflect::json::ondemand::parse<double>(max_exponent);
+      check(exponent_limit.has_value() && *exponent_limit == 1e22,
+            "maximum fast exponent boundary is exact");
+
+      const std::string past_exponent =
+          "0." + std::string(99999, '0') + "1e100023";
+      auto exponent_fallback =
+          reflect::json::ondemand::parse<double>(past_exponent);
+      check(exponent_fallback.has_value() && *exponent_fallback == 1e23,
+            "exponent limit overflow falls back to exact parse");
     }};
 
 }  // namespace

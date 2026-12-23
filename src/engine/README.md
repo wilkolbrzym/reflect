@@ -3,15 +3,18 @@
 `reflect.engine` is the single format-agnostic engine.
 
 - `engine.cppm`: flat arena-backed `document`, lightweight `value` views,
-  bottom-up `builder`, `error_code`, `error`, `result`, `locate_error`, and
-  `format_error`.
-- `reflection.cppm`: ADL `reflect_fields` descriptors plus `to_document`,
-  `from_document`, and `from_value` for scalars, strings, vectors, optionals,
-  and nested reflectable structs.
+  bottom-up `builder`, `error_code`, `error`, `kind`, `number_type`, `result`,
+  `locate_error`, and `format_error`.
+- `reflection.cppm`: ADL `reflect_fields`/`reflect_enum` descriptors
+  (`field`, `enum_entry`) plus `to_document`, `from_document`, and
+  `from_value` for scalars, strings, vectors, optionals, `std::array`,
+  `std::pair`, `std::tuple`, string-keyed maps/unordered_maps, enums, and
+  nested reflectable structs.
 - `format.cppm`: `reflect.engine.format`, the small format frontend contract.
-  It defines `duplicate_keys`, `parse_options`, the `format_frontend` concept,
-  and generic `parse`, `parse_typed`, `stringify_document`, `stringify`, and
-  `format_name` adapters over ADL hooks.
+  It defines `duplicate_keys`, `parse_options`, `hard_max_depth`,
+  `effective_max_depth`, the `format_frontend` concept, and generic `parse`,
+  `parse_typed`, `stringify_document`, `stringify`, and `format_name` adapters
+  over ADL hooks.
 
 ## Error model
 
@@ -44,11 +47,26 @@ lookup, `key_at`, and `find`. Integral `operator[]` overloads (excluding `bool`
 and `char`) select positional access so `v[0]` is unambiguous. Missing keys,
 wrong kinds, and out-of-range indices yield the null view.
 
+Numeric classification uses `engine::number_type` (`signed_integer`,
+`unsigned_integer`, `floating_point`); the DOM stores integers as `int64_t` and
+everything outside that range as `double`, so `value::number_type()` reports
+only `signed_integer` or `floating_point` (`unsigned_integer` is reserved for
+API parity). `value::is_scalar()` is true for null/bool/number/string and false
+for arrays/objects (a default/out-of-range handle is null and scalar);
+`is_number_type()` compares classification; `is_negative()` checks the stored
+integer value or floating sign bit. The JSON layer adds free-function parity
+helpers (`get_array`, `get_object`, `get_bool`, `get_int64`, `get_double`,
+`get_string`, `count_elements`) in `reflect.json.reflect`.
+
 Checked access is layered above the DOM using `engine::from_value<T>` (and
 `from_document<T>` for roots). Conversion errors carry codes (`type_mismatch`,
 `missing_field`, `out_of_range`, `number_out_of_range`) and a path built from
 field names and vector indices. DOM conversion errors have offset 0 and no
-line/column because DOM nodes do not retain source offsets.
+line/column because DOM nodes do not retain source offsets. Reflection supports
+exact-length `std::array`/`std::pair`/`std::tuple` arrays, string-keyed
+`std::map`/`std::unordered_map` objects (unordered maps serialize sorted by key
+bytes), numeric enums, and named enums via `reflect_enum` (unlisted values
+throw `std::invalid_argument` on serialization).
 
 ## Format contract and parse options
 
@@ -64,6 +82,8 @@ struct parse_options {
   bool validate_utf8 = true;
   duplicate_keys duplicates = duplicate_keys::last_wins;
 };
+
+inline constexpr std::size_t hard_max_depth = 4096;
 ```
 
 A format frontend is a default-constructible tag type with ADL customization
@@ -98,3 +118,5 @@ auto reflect_fields(const person&) {
 GCC 16 and GCC 17 implement P2996 `std::meta` with `-freflection`; Clang 23
 does not yet. The ADL layer is the portable cross-compiler interface. Unknown
 object keys are currently ignored; `error_code::unknown_field` is reserved.
+Reflection inheritance/diamond support (PR #19) is experimental and unmerged,
+and is not part of the exported API.

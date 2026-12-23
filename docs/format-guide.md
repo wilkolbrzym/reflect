@@ -44,6 +44,9 @@ struct parse_options {
   bool validate_utf8 = true;
   duplicate_keys duplicates = duplicate_keys::last_wins;
 };
+
+inline constexpr std::size_t hard_max_depth = 4096;
+std::size_t effective_max_depth(const parse_options& options) noexcept;
 ```
 
 The adapter always passes the options value unchanged. A format must apply
@@ -54,8 +57,14 @@ with duplicates, `duplicates == reject` must fail with
 `error_code::duplicate_key` at the duplicate key, and lookups must otherwise
 resolve duplicates using the selected `last_wins` or `first_wins` policy.
 `validate_utf8` controls raw byte validation only; escape validation remains
-strict. Honor `max_depth` and `allow_trailing` where the format has analogous
-structure. `tests/test_format.cpp` exercises option forwarding.
+strict. Honor `max_depth` (clamped through `effective_max_depth`/`hard_max_depth`
+for stack safety) and `allow_trailing` where the format has analogous
+structure. `tests/test_format.cpp` exercises option forwarding. The JSON
+frontend shows how additional deterministic format-level modules can sit above
+the parser/serializer: `builder` (fluent construction), `io` (file helpers),
+`stream` (framing), `validate` (check-only APIs), and `patch` (RFC 6902/6901
+when a format has a standard patch representation). Those modules are optional
+and format-specific; they are not part of the format frontend contract.
 
 The generic adapters in `reflect::engine::format` are:
 
@@ -111,6 +120,16 @@ src/formats/ini/
   ini.cppm           reflect.ini            umbrella and format tag/hooks
   README.md          format notes and policies
 ```
+
+Optional format-level modules follow the JSON layout when useful:
+`builder.cppm` (`reflect.ini.builder`, fluent construction),
+`io.cppm` (`reflect.ini.io`, file helpers), `stream.cppm`
+(`reflect.ini.stream`, multi-document framing), `validate.cppm`
+(`reflect.ini.validate`, check-only APIs), and `patch.cppm`
+(`reflect.ini.patch`, deterministic patch/diff if the format has a standard
+representation). Keep these above the parser/serializer/scanner layers and do
+not require them in the format frontend contract. Export them through the
+format umbrella only if they are part of the public format API.
 
 Each module is a C++26 named module with standard headers only in the global
 module fragment. No project headers are allowed.
@@ -265,7 +284,10 @@ Do not claim performance numbers without a reproducible benchmark run.
    behavior.
 6. Add benchmarks and update the format README. A deterministic cleanup module
    such as `reflect.json.clean` is optional and format-specific; it is not
-   required by the format contract.
+   required by the format contract. If the format has a standard patch/pointer
+   specification or common stream framing conventions, document which behavior
+   is derived from the external standard/convention and which parts (error
+   messages, deterministic diff ordering) are format-specific project choices.
 7. Update `scripts/ci/select_tests.py` path mappings and labels if a new test
    suite or build file is introduced.
 8. Run the style/architecture checks and the new tests:

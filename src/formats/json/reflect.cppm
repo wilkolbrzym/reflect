@@ -1,5 +1,6 @@
 module;
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -191,8 +192,9 @@ engine::result<T> get(const engine::document& doc, std::string_view key) {
 }
 
 // Checked scalar and container accessors mirroring the on-demand names.
-// Failures report type_mismatch with an empty path; string_view and value
-// handles stay valid while the underlying document is alive.
+// Failures report type_mismatch with an empty path; get_double reports
+// number_out_of_range for non-finite values. string_view and value handles
+// stay valid while the underlying document is alive.
 inline engine::result<engine::value> get_array(const engine::value& input) {
   if (!input.is_array()) {
     return detail::pointer_failure(engine::error_code::type_mismatch,
@@ -230,7 +232,12 @@ inline engine::result<double> get_double(const engine::value& input) {
     return detail::pointer_failure(engine::error_code::type_mismatch,
                                    "expected number", {});
   }
-  return input.as_double();
+  const double parsed = input.as_double();
+  if (!std::isfinite(parsed)) {
+    return detail::pointer_failure(engine::error_code::number_out_of_range,
+                                   "number out of range", {});
+  }
+  return parsed;
 }
 
 inline engine::result<std::string_view> get_string(const engine::value& input) {
@@ -239,6 +246,31 @@ inline engine::result<std::string_view> get_string(const engine::value& input) {
                                    "expected string", {});
   }
   return input.as_string();
+}
+
+inline engine::result<engine::value> get_array(const engine::document& doc) {
+  return get_array(doc.root());
+}
+
+inline engine::result<engine::value> get_object(const engine::document& doc) {
+  return get_object(doc.root());
+}
+
+inline engine::result<bool> get_bool(const engine::document& doc) {
+  return get_bool(doc.root());
+}
+
+inline engine::result<std::int64_t> get_int64(const engine::document& doc) {
+  return get_int64(doc.root());
+}
+
+inline engine::result<double> get_double(const engine::document& doc) {
+  return get_double(doc.root());
+}
+
+inline engine::result<std::string_view> get_string(
+    const engine::document& doc) {
+  return get_string(doc.root());
 }
 
 // Container arity: element or member count for arrays and objects, 0 for

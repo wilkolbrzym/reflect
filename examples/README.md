@@ -8,5 +8,8 @@ Buildable examples of the public modules.
 
 Examples link `reflect::reflect` and import `reflect`. The examples show the
 basic compatibility API; modern error diagnostics, options, checked access,
-and the deterministic `reflect.json.clean` toolkit are demonstrated in
-`docs/usage.md`.
+DOM/on-demand parity helpers, the deterministic `reflect.json.clean` toolkit,
+JSON Patch, builder, streams, validation, and file I/O are demonstrated in
+`docs/usage.md` (for example `reflect::json::patch::apply_patch`/`diff_json`,
+`reflect::json::builder`, `reflect::json::parse_many`,
+`reflect::json::validate`, and `reflect::json::io`).

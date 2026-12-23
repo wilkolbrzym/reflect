@@ -40,6 +40,9 @@ jobs:
           echo "Changed files:"
           cat changed-files.txt
 
+      - name: Test test selector
+        run: python3 scripts/ci/test_select_tests.py
+
       - name: Select tests
         id: select
         shell: bash
@@ -120,7 +123,7 @@ jobs:
           if [[ "${labels}" == "__all__" ]]; then
             ctest --test-dir "build/${{ matrix.preset }}" --output-on-failure
           else
-            ctest --test-dir "build/${{ matrix.preset }}" -L "${labels}" --output-on-failure
+            ctest --test-dir "build/${{ matrix.preset }}" -L "^(${labels})$" --output-on-failure
           fi
 
       - name: Summary
@@ -183,7 +186,7 @@ jobs:
           if [[ "${labels}" == "__all__" ]]; then
             ctest --test-dir build/asan-ubsan --output-on-failure
           else
-            ctest --test-dir build/asan-ubsan -L "${labels}" --output-on-failure
+            ctest --test-dir build/asan-ubsan -L "^(${labels})$" --output-on-failure
           fi
 
       - name: Summary

@@ -2,6 +2,119 @@
 
 All notable changes to Reflect are recorded here. Dates are UTC.
 
+## 2026-12-23 - Patch, parity, streams, validation, builder, I/O, reflection breadth
+
+This update consolidates waves 3-5 on `feat/ondemand-simdjson-parity` and the
+merged remote commits (scanner/on-demand/DOM optimizations, direct typed
+parser, reflection container breadth, builder/io/stream/validate modules, JSON
+Patch, parity helpers, stability tests, and audit fixes).
+
+### Added
+
+- New module `reflect.json.patch` (`src/formats/json/patch.cppm`), exported by
+  `reflect.json`:
+  - `apply_patch(target_doc, patch_doc)`,
+    `apply_patch(target_doc, patch_json, options)`, and
+    `apply_patch(target_json, patch_json, options)` implementing RFC 6902
+    operations `add`, `remove`, `replace`, `move`, `copy`, and `test` over
+    RFC 6901 pointers. Operations run in order on a deep copy; failures return
+    no partial document and leave the target unmodified.
+  - Deterministic `diff(left, right)` and
+    `diff_json(left_json, right_json, options)` emitting only `add`, `remove`,
+    and `replace` with stable member order (`op`, `path`, `value`) and stable
+    pointer token escaping.
+  - Documented error contract: semantic failures use zero offset/line/column
+    with `type_mismatch`, `missing_key`, `syntax`, `invalid_pointer`,
+    `out_of_range`, or `conflict` codes and operation/pointer paths; textual
+    parse failures keep parser offsets and line/column.
+- DOM parity helpers:
+  - `engine::number_type` (`signed_integer`, `unsigned_integer`,
+    `floating_point`) and `value::is_scalar`, `number_type`,
+    `get_number_type`, `is_number_type`, `is_negative`.
+  - `reflect::json::get_array`, `get_object`, `get_bool`, `get_int64`,
+    `get_double`, `get_string`, and `count_elements` overloads for DOM values
+    and documents.
+  - On-demand parity/typed APIs on `document`, `value`, and `owning_document`:
+    `is_scalar`, `is_integer`, `is_negative`, `number_type`,
+    `get_number_type`, `is_number_type`, `count_elements`, `current_depth`,
+    `current_location`, `get_int8/16/32/64`, `get_uint8/16/32/64`,
+    `get_bool`, `get_double`, `get_string`, `get_raw_json_string`,
+    `get_array`, `get_object`, `find_field`/`find_field_unordered` aliases,
+    and `to_debug_string`. On-demand `number_type` distinguishes
+    `unsigned_integer` (`2^63..2^64-1`) from `floating_point`, unlike DOM
+    storage classification.
+- Reflection breadth:
+  - `std::array<T, N>`, `std::pair<A, B>`, and `std::tuple<Ts...>` convert to
+    exact-length JSON arrays.
+  - `std::map` and `std::unordered_map` with `std::string`/`std::string_view`
+    keys convert to JSON objects; unordered maps serialize sorted by key bytes.
+  - Enums serialize/parse as underlying integers by default, or as listed
+    string names through ADL `reflect_enum` returning `engine::enum_entry<E>`
+    descriptors.
+  - `contains_string_view_v`/`has_string_view_members_v` traits and
+    compile-time rejection of transient `string_view` members in typed parse.
+- New module `reflect.json.builder` (`src/formats/json/builder.cppm`):
+  fluent, exception-free `json::builder` with `builder_options`
+  (`duplicates = reject` default, `max_depth = 512` clamped to 4096),
+  `begin_object`/`begin_array`/`end_object`/`end_array`, `key`, scalar
+  builders, reflection-backed `value<T>` (including arrays/pairs/tuples/maps,
+  enums, structs), `value(engine::value/document)`, `build`, `str`, `clear`,
+  and state inspectors. First misuse latches an error; later calls are no-ops.
+- New module `reflect.json.io` (`src/formats/json/io.cppm`):
+  `read_text_file`, `write_text_file`, `parse_file`, and `write_file`
+  overloads for documents/values, with binary-safe exact I/O and
+  `error_code::custom` filesystem failures.
+- New module `reflect.json.stream` (`src/formats/json/stream.cppm`):
+  `stream_format` (`whitespace_delimited`, `newline_delimited`,
+  `comma_delimited`, `comma_delimited_array`, RFC 7464-style `json_sequence`),
+  `stream_options`, `stream_document`, `document_stream`,
+  `owning_document_stream`, `parse_many`, `parse_many_owning`, and
+  `parse_many_typed` with stream-rebased diagnostics and document-index paths.
+  Top-level aliases are exported from `reflect::json`.
+- New module `reflect.json.validate` (`src/formats/json/validate.cppm`):
+  `validate`, `is_valid`, `validate_many`, `is_valid_many`, plus
+  `reflect::json` aliases/re-exports for clean option types and top-level
+  wrappers for `minify`, `pretty`, `canonical`, `prune`, `merge`,
+  `fingerprint`, and `shape`.
+- `engine::format::hard_max_depth` (4096) and `effective_max_depth` depth
+  clamp exported and applied consistently.
+- Tests: new `patch.*`, `dom_api.*`, `stability.*`, `final.*`, and
+  `builder.*`/`io.*`/`stream.*`/`validate.*` suites, including audit edge
+  cases (UTF-8/duplicate interactions, depth clamp, builder/I/O/stream/validate
+  edges, direct typed fallback) and RFC 6902 examples/diff roundtrip
+  properties.
+- Documentation: updated `README.md`, `CHANGELOG.md`, `docs/api-reference.md`,
+  `docs/usage.md`, `docs/architecture.md`, `docs/design/api-design.md`,
+  `docs/format-guide.md`, `docs/roadmap.md`, `docs/results.md`, module READMEs,
+  `examples/README.md`, and `tests/README.md`. APIs are classified as
+  original/experimental, derived from external conventions/standards (RFC 6902,
+  RFC 6901, RFC 7464, NDJSON, simdjson-like parity naming), or standard.
+
+### Changed
+
+- DOM and on-demand numeric/parity helpers report exact integer ranges without
+  changing legacy `kind()`/`is_int64()`/`is_double()` behavior.
+- Direct typed parsing, engine pools, scanner stage 2, on-demand typed paths,
+  DOM parser fast paths, and builder/io/scanner audit fixes from the merged
+  branch are part of this update; documentation describes their public
+  behavior without new performance claims.
+- Reflection serialization/parsing now accepts the expanded container and enum
+  categories above; unlisted named enum serialization throws
+  `std::invalid_argument`, while `json::builder::value` catches conversion
+  exceptions and latches an error.
+- `raw_string()` documentation clarified: it returns bytes between quotes with
+  escapes intact (not a quoted slice); `raw()` remains the full token slice.
+
+### Intentionally not included
+
+- Reflection inheritance/diamond support (PR #19) remains experimental and
+  unmerged and is not present in the exported API.
+- No heuristic JSON repair, tolerant parser, or lenient fix function was
+  added.
+- No new benchmark throughput claims are made for the new APIs. Existing
+  measured tables and the 2026-12-22 baseline recorded in `TODO.md` remain the
+  reference measurements.
+
 ## 2026-12-20 - API modernization and clean toolkit
 
 ### Added

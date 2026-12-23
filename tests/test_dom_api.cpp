@@ -355,4 +355,103 @@ void expect_failure(const reflect::engine::result<T>& result,
                      "missing keyed array");
     }};
 
+// @test dom_api.reflect.document_overloads_and_liveness
+[[maybe_unused]] static const registrar test_dom_api_document_overloads{
+    "dom_api.reflect.document_overloads_and_liveness", [] {
+      const document object_doc = parse_ok(
+          R"({"arr":[1,2],"obj":{"k":true},"str":"a\nb\u0041"})");
+      auto object = reflect::json::get_object(object_doc);
+      check(object.has_value(), "get_object on document root");
+      if (object) {
+        check_eq((*object)["obj"]["k"].as_bool(), true);
+      }
+      auto array = reflect::json::get_array(object_doc.root()["arr"]);
+      check(array.has_value() && array->size() == std::size_t{2},
+            "get_array on value still works");
+      auto object_as_array = reflect::json::get_array(object_doc);
+      expect_failure(object_as_array, error_code::type_mismatch,
+                     "expected array", "get_array on object document");
+      auto object_as_bool = reflect::json::get_bool(object_doc);
+      expect_failure(object_as_bool, error_code::type_mismatch,
+                     "expected boolean", "get_bool on object document");
+      auto object_as_int = reflect::json::get_int64(object_doc);
+      expect_failure(object_as_int, error_code::type_mismatch,
+                     "expected integer", "get_int64 on object document");
+      auto object_as_double = reflect::json::get_double(object_doc);
+      expect_failure(object_as_double, error_code::type_mismatch,
+                     "expected number", "get_double on object document");
+      auto object_as_string = reflect::json::get_string(object_doc);
+      expect_failure(object_as_string, error_code::type_mismatch,
+                     "expected string", "get_string on object document");
+      const document array_doc = parse_ok("[1,2]");
+      auto array_document = reflect::json::get_array(array_doc);
+      check(array_document.has_value() &&
+                array_document->size() == std::size_t{2},
+            "get_array on array document");
+      auto array_as_object = reflect::json::get_object(array_doc);
+      expect_failure(array_as_object, error_code::type_mismatch,
+                     "expected object", "get_object on array document");
+      const document bool_doc = parse_ok("true");
+      auto boolean = reflect::json::get_bool(bool_doc);
+      check(boolean.has_value() && *boolean, "get_bool on document");
+      const document int_doc = parse_ok("-42");
+      auto integer = reflect::json::get_int64(int_doc);
+      check(integer.has_value() && *integer == std::int64_t{-42},
+            "get_int64 on document");
+      const document number_doc = parse_ok("7");
+      auto number = reflect::json::get_double(number_doc);
+      check(number.has_value() && *number == 7.0,
+            "get_double on integer document");
+      const document string_doc = parse_ok("\"hello\"");
+      auto text = reflect::json::get_string(string_doc);
+      check(text.has_value() && *text == std::string_view{"hello"},
+            "get_string on document");
+      const document wrong_doc = parse_ok("1");
+      auto wrong_text = reflect::json::get_string(wrong_doc);
+      expect_failure(wrong_text, error_code::type_mismatch, "expected string",
+                     "get_string on integer document");
+      document escaped_doc;
+      {
+        const std::string input = R"({"esc":"a\nb\u0041"})";
+        escaped_doc = parse_ok(input);
+      }
+      auto escaped = reflect::json::get_string(escaped_doc.root()["esc"]);
+      check(escaped.has_value(), "escaped string view succeeds");
+      if (escaped) {
+        check_eq(*escaped, std::string_view{"a\nbA"});
+      }
+      auto escaped_document = reflect::json::get_string(
+          escaped_doc.root()["esc"]);
+      check(escaped_document.has_value(), "escaped string lookup repeatable");
+    }};
+
+// @test dom_api.reflect.get_double_non_finite
+[[maybe_unused]] static const registrar test_dom_api_get_double_non_finite{
+    "dom_api.reflect.get_double_non_finite", [] {
+      const double infinity = std::numeric_limits<double>::infinity();
+      reflect::engine::builder inf_builder;
+      const document inf_doc =
+          inf_builder.finish(inf_builder.make_double(infinity));
+      auto inf_value = reflect::json::get_double(inf_doc.root());
+      expect_failure(inf_value, error_code::number_out_of_range,
+                     "number out of range", "get_double infinity value");
+      auto inf_document = reflect::json::get_double(inf_doc);
+      expect_failure(inf_document, error_code::number_out_of_range,
+                     "number out of range", "get_double infinity document");
+      const double nan = std::numeric_limits<double>::quiet_NaN();
+      reflect::engine::builder nan_builder;
+      const document nan_doc =
+          nan_builder.finish(nan_builder.make_double(nan));
+      auto nan_result = reflect::json::get_double(nan_doc.root());
+      expect_failure(nan_result, error_code::number_out_of_range,
+                     "number out of range", "get_double NaN");
+      const double max = std::numeric_limits<double>::max();
+      reflect::engine::builder max_builder;
+      const document max_doc =
+          max_builder.finish(max_builder.make_double(max));
+      auto max_result = reflect::json::get_double(max_doc);
+      check(max_result.has_value() && *max_result == max,
+            "get_double finite max succeeds");
+    }};
+
 }  // namespace

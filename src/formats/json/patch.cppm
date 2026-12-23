@@ -42,7 +42,9 @@ import reflect.json.parser;
 //   mathematical value (1 == 1.0, -0.0 == 0.0; integer/double comparisons are
 //   exact); strings compare byte-wise; arrays compare by length and element
 //   order; objects compare by key set and equal member values regardless of
-//   member order.
+//   member order. Duplicate object keys in low-level documents are
+//   canonicalized before patching/diffing: the last value for a key wins at
+//   the key's first position (matching the default last_wins parse policy).
 //
 // Error contract:
 //   Parse failures from the textual overloads carry the parser's byte offset
@@ -186,7 +188,17 @@ inline node from_value(const engine::value& input) {
       for (std::size_t index = 0; index < count; ++index) {
         node member = from_value(input[index]);
         member.key = std::string{input.key_at(index)};
-        out.object.push_back(std::move(member));
+        bool merged = false;
+        for (node& existing : out.object) {
+          if (existing.key == member.key) {
+            set_member_value(existing, member);
+            merged = true;
+            break;
+          }
+        }
+        if (!merged) {
+          out.object.push_back(std::move(member));
+        }
       }
       return out;
     }
@@ -300,9 +312,22 @@ inline bool equal(const node& left, const node& right) {
       if (left.object.size() != right.object.size()) {
         return false;
       }
+      std::vector<bool> matched(right.object.size(), false);
       for (const node& entry : left.object) {
-        const node* other = find_member(right, entry.key);
-        if (other == nullptr || !equal(entry, *other)) {
+        bool found = false;
+        for (std::size_t index = 0; index < right.object.size();
+             ++index) {
+          if (matched[index] || right.object[index].key != entry.key) {
+            continue;
+          }
+          if (!equal(entry, right.object[index])) {
+            continue;
+          }
+          matched[index] = true;
+          found = true;
+          break;
+        }
+        if (!found) {
           return false;
         }
       }

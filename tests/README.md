@@ -5,8 +5,9 @@ The test suite is intentionally large and focused.
 - Every test is a named `// @test <name>` marker and is registered with CTest.
 - Test names start with a suite label: `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
-  `reflection`, `format`, `clean`, `builder`, `io`, `api`, `style`, or
-  `architecture`.
+  `reflection`, `format`, `clean`, `builder`, `io`, `patch`, `dom_api`,
+  `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `style`,
+  or `architecture`.
 - Test code must remain at least 2x the library code LOC.
 - A dependency-free harness lives in `test_harness.cppm` and `test_harness.cpp`.
 - Architecture tests check module files, umbrella exports, format-agnostic
@@ -28,6 +29,19 @@ The test suite is intentionally large and focused.
   documents and values, deterministic overwrite, and filesystem failures).
 - `test_api_modern.cpp` and `test_api_edge.cpp` cover error codes, parse and
   write options, pointer lookup, reflection paths, and on-demand lookups.
+- `test_patch.cpp` covers `reflect.json.patch` (all RFC 6902 operations,
+  pointer syntax/validation order, error codes/messages/paths, atomicity,
+  deterministic `diff`/`diff_json`, RFC 6902 examples, and diff roundtrip
+  properties).
+- `test_dom_api.cpp` covers DOM parity helpers (`is_scalar`, `number_type`,
+  `is_negative`, `get_array`/`get_object`, checked scalar getters, and
+  `count_elements` composition with path lookup).
+- `test_stability.cpp` and `test_final_edge.cpp` cover audit and stability
+  regressions across scanner/parser/reflection/serializer/clean/ondemand,
+  lenient UTF-8 and duplicate-policy interactions, depth hard caps, direct
+  typed fallback, compact buffers, and builder/io/stream/validate edges.
+- `test_final_edge.cpp` also exercises boundary parity, tape invariants, SIMD
+  tails/forced ISA differentials, and large-document roundtrips.
 
 Run everything:
 

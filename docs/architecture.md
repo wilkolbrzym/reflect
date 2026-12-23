@@ -62,17 +62,22 @@ Standard library headers appear only in the global module fragment.
 | `reflect.json.scanner` | `src/formats/json/scanner.cppm` |
 | `reflect.json.clean` | `src/formats/json/clean.cppm` |
 | `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` |
+| `reflect.json.stream` | `src/formats/json/stream.cppm` |
+| `reflect.json.validate` | `src/formats/json/validate.cppm` |
 | `reflect.json.lexer` | `src/formats/json/lexer.cppm` |
 | `reflect.json.parser` | `src/formats/json/parser.cppm` |
 | `reflect.json.serializer` | `src/formats/json/serializer.cppm` |
 | `reflect.json.reflect` | `src/formats/json/reflect.cppm` |
+| `reflect.json.builder` | `src/formats/json/builder.cppm` |
+| `reflect.json.io` | `src/formats/json/io.cppm` |
+| `reflect.json.patch` | `src/formats/json/patch.cppm` |
 | `reflect.json` | `src/formats/json/json.cppm` |
 | `reflect` | `src/reflect.cppm` |
 
 The project umbrella `reflect` exports `reflect.simd`, `reflect.engine`,
 `reflect.engine.reflection`, `reflect.engine.format`, and `reflect.json`. The
-JSON umbrella exports scanner, clean, on-demand, parser, serializer, and
-reflection modules.
+JSON umbrella exports scanner, clean, on-demand, stream, validate, parser,
+serializer, reflection, builder, io, and patch modules.
 
 ## Engine document model
 
@@ -90,8 +95,13 @@ and out-of-range indices return the null view. Object members can be read by
 key or by position; array elements are read by index. `document` exposes
 convenience `size`, `empty`, `type`, `contains`, and key/index `operator[]`
 delegating to its root; integral indexes (excluding `bool` and `char`) select
-positional access unambiguously. Checked access is layered above the DOM in
-`reflect.json.reflect` (`get`, `get_path`, `find_path`) using
+positional access unambiguously. Numeric classification uses
+`engine::number_type` (`signed_integer`/`floating_point` for the DOM storage
+model; `unsigned_integer` is reserved and never reported), and `value` exposes
+`is_scalar`, `number_type`, `get_number_type`, `is_number_type`, and
+`is_negative`. Checked access is layered above the DOM in `reflect.json.reflect`
+(`get`, `get_path`, `find_path`, plus `get_array`/`get_object`/`get_bool`/
+`get_int64`/`get_double`/`get_string`/`count_elements` parity helpers) using
 `engine::from_value<T>`.
 
 ### Error model
@@ -123,10 +133,13 @@ exceptions.
 - `validate_utf8 = true` (raw string bytes only; escape validation stays
   strict)
 - `duplicates = duplicate_keys::last_wins`, with `first_wins` and `reject`
+- `hard_max_depth = 4096` and `effective_max_depth(options)` clamp safety bound
 
 Options are forwarded by generic format adapters and accepted by JSON DOM
 parse, typed parse, on-demand parse (`document::parse`, `parse`, `parse_owning`,
-`parse<T>`), and `scanner::build`. DOM construction and on-demand lookup both
+`parse<T>`), `scanner::build`, stream parsing, `json::builder` (its own
+`builder_options` defaults to `duplicates = reject`), and JSON Patch textual
+overloads. DOM construction and on-demand lookup both
 resolve duplicate keys according to the policy: `last_wins` returns the last
 value at the first key position, `first_wins` returns the first, and `reject`
 fails parsing with `duplicate_key` at the duplicate key token. Dominated
@@ -151,9 +164,18 @@ argument-dependent lookup. This works across module boundaries, unlike an
 explicit specialization of an exported class template.
 
 Supported field types include bool, integral, floating, `std::string`,
-`std::string_view`, `std::vector<T>`, `std::optional<T>`, and nested
-reflectable structs. Missing non-optional fields, wrong types, and
-out-of-range integers return errors.
+`std::string_view`, `std::vector<T>`, `std::array<T, N>`, `std::pair<A, B>`,
+`std::tuple<Ts...>`, `std::map`/`std::unordered_map` with string keys, enums,
+`std::optional<T>`, and nested reflectable structs. Fixed-size sequences map to
+exact-length JSON arrays; maps map to JSON objects, with unordered maps
+serialized sorted by key bytes. Enums use underlying integers by default or
+listed string names through an ADL `reflect_enum` table of
+`engine::enum_entry<E>` descriptors. Missing non-optional fields, wrong types,
+wrong fixed lengths, unknown enum names, and out-of-range integers return
+errors.
+
+Reflection inheritance/diamond support (PR #19) is experimental and unmerged;
+it is not part of the exported API on this branch.
 
 GCC 16 and GCC 17 implement P2996 `std::meta` reflection with `-freflection`.
 Clang 23 does not. The ADL layer keeps the public API portable; a GCC
@@ -224,7 +246,24 @@ The JSON frontend is split into focused modules:
 - `reflect.json.serializer`: compact, pretty, sorted, ASCII-escaped output with
   `write_options`, `stringify_to` buffer reuse, and `std::to_chars`.
 - `reflect.json.reflect`: JSON type aliases, checked DOM `get`/`get_path`/
-  `find_path`, and typed `parse<T>` / `stringify<T>` wrappers.
+  `find_path`, DOM parity helpers (`get_array`, `get_object`, `get_bool`,
+  `get_int64`, `get_double`, `get_string`, `count_elements`), and typed
+  `parse<T>` / `stringify<T>` wrappers.
+- `reflect.json.builder`: fluent, exception-free `json::builder` grounded in
+  `engine::document` with staged frames, duplicate policy, depth limit, and
+  reflection-backed `value<T>` insertion.
+- `reflect.json.stream`: multi-document framing (`document_stream`,
+  `stream_document`, owning and typed variants) over the on-demand/scanner
+  path, with stream-rebased errors and document-index paths.
+- `reflect.json.validate`: one-stop `validate`/`is_valid` and
+  `validate_many`/`is_valid_many` over the scanner and stream layers, plus
+  top-level clean convenience wrappers.
+- `reflect.json.io`: binary-safe text file helpers plus `parse_file` and
+  `write_file` adapters over the parser/serializer.
+- `reflect.json.patch`: RFC 6902 JSON Patch (`apply_patch`) and deterministic
+  `diff`/`diff_json` over a copied node representation, using the parser and
+  engine builder; semantic errors carry zero location and operation/pointer
+  paths.
 
 Parser semantics include strict RFC 8259 syntax by default, UTF-8 validation
 (disableable for raw bytes only), configurable duplicate policy (default
@@ -234,7 +273,15 @@ supported), and non-throwing error values. Errors carry code, byte offset,
 modules import the engine and SIMD layers but do not import the parser or
 serializer; the parser builds on the scanner. `reflect.json.clean` imports the
 engine and format policy types plus the scanner, parser, and serializer; it is
-not imported by them and does not alter engine boundaries.
+not imported by them and does not alter engine boundaries. `reflect.json.patch`
+imports the engine, format options, and parser. `reflect.json.stream`
+imports the engine, format options, engine reflection, and on-demand.
+`reflect.json.validate`
+imports the engine, format options, scanner, clean, and stream. `reflect.json.builder`
+imports the engine, format options, reflection, and serializer. `reflect.json.io`
+imports the engine, format options, parser, and serializer. These format-level
+modules stay above the parser/serializer/scanner layers and are exported by
+the JSON umbrella; no engine module imports JSON.
 
 ### JSON clean toolkit
 
@@ -288,8 +335,10 @@ made.
 - Each behavior has a named test registered with CTest via a `// @test` marker.
 - Test code must be at least 2x library code LOC; the style check enforces it.
 - Test labels match suite names such as `engine`, `simd`, `scanner`,
-  `ondemand`, `lexer`, `parser`, `serializer`, `reflection`, `format`, `api`,
-  `clean`, `style`, and `architecture`.
+  `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
+  `reflection`, `format`, `builder`, `io`, `patch`, `dom_api`, `stability`,
+  `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `clean`, `style`, and
+  `architecture`.
 - `scripts/ci/select_tests.py` maps changed paths to labels and expands
   dependencies (for example, SIMD changes select scanner/on-demand/parser
   tests; format contract changes select format and reflection tests).

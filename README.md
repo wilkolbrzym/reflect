@@ -37,9 +37,12 @@ formats are added as modules on top of the same engine.
 | Format extension contract (`reflect.engine.format`) | Implemented |
 | JSON DOM lexer, parser, serializer | Implemented and optimized |
 | JSON SIMD scanner and structural tape | Implemented |
-| JSON on-demand API and typed on-demand parser | Implemented |
+| JSON on-demand API and typed on-demand parser | Implemented, including DOM/on-demand parity helpers |
 | JSON clean toolkit (`reflect.json.clean`) | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
-| Focused CTest suite | Named per-behavior tests, including modern API and clean suites |
+| JSON Patch (`reflect.json.patch`) | RFC 6902 `apply_patch` (RFC 6901 pointers) and deterministic `diff`/`diff_json` |
+| JSON builder, I/O, streams, validation | `json::builder`, `json::io`, `json::stream`, `json::validate` modules |
+| Reflection breadth | `vector`, `array`, `pair`, `tuple`, string-keyed maps, enums via `reflect_enum` |
+| Focused CTest suite | Named per-behavior tests, including modern API, clean, patch, parity, stream, builder, io, and stability suites |
 | Smart CI (path-selected tests) | Implemented |
 | Multi-ISA benchmark CI (SDE, QEMU, ARM64) | Implemented |
 | Additional formats | Planned (see `docs/format-guide.md`) |
@@ -77,7 +80,12 @@ The engine never imports a format or mentions JSON. JSON lives under
 | `reflect.json.lexer` | JSON scanning, escapes, UTF-8 validation, number grammar |
 | `reflect.json.parser` | Fast recursive-descent DOM parser |
 | `reflect.json.serializer` | Compact/pretty JSON output with `write_options` |
-| `reflect.json.reflect` | JSON aliases, checked DOM access, typed `parse<T>` / `stringify<T>` |
+| `reflect.json.reflect` | JSON aliases, checked DOM access, DOM parity helpers, typed `parse<T>` / `stringify<T>` |
+| `reflect.json.builder` | Fluent, exception-free JSON construction (`json::builder`) |
+| `reflect.json.io` | Binary-safe text file and JSON file helpers |
+| `reflect.json.patch` | RFC 6902 `apply_patch` and deterministic `diff`/`diff_json` |
+| `reflect.json.stream` | Multi-document streams (`parse_many`, `parse_many_owning`, `parse_many_typed`) |
+| `reflect.json.validate` | `validate`, `is_valid`, `validate_many`, and top-level clean wrappers |
 | `reflect.json` | JSON umbrella module |
 | `reflect` | Project umbrella module |
 
@@ -216,6 +224,66 @@ concatenation; `fingerprint` is FNV-1a 64-bit over canonical output; `shape`
 emits a deterministic structural JSON summary. See
 [docs/api-reference.md](docs/api-reference.md) for exact contracts.
 
+### DOM parity helpers, JSON Patch, streams, validation, builder, and I/O
+
+Checked DOM helpers mirror the on-demand scalar and container names, and
+`value` exposes numeric classification:
+
+```cpp
+auto root = doc->root();
+auto items = reflect::json::get_array(root["items"]);   // result<value>
+auto count = reflect::json::count_elements(*doc);       // array/object arity
+auto label = reflect::json::get_string(root["label"]);
+auto score = reflect::json::get_double(root["score"]);  // integer or float
+auto kind = root["count"].number_type();                // optional<number_type>
+bool scalar = root["label"].is_scalar();
+bool negative = root["score"].is_negative();
+```
+
+`reflect::json.patch` implements RFC 6902 JSON Patch with RFC 6901 pointers
+and a deterministic diff:
+
+```cpp
+auto patched = reflect::json::patch::apply_patch(
+    R"({"a":1})", R"([{"op":"add","path":"/b","value":2}])");
+auto patch = reflect::json::patch::diff_json(R"({"a":1})", R"({"a":2})");
+// patch: [{"op":"replace","path":"/a","value":2}]
+```
+
+`reflect::json.stream` parses consecutive documents; `reflect::json.validate`
+checks one or many inputs; `reflect::json.io` handles files:
+
+```cpp
+auto docs = reflect::json::parse_many("{\"id\":1}\n{\"id\":2}\n");
+for (const auto& item : docs) {
+  auto id = item.get<int>("id");
+  // item.index(), item.offset(), item.source(), item.get_path<T>(pointer)
+}
+
+auto ok = reflect::json::validate(input);
+auto count = reflect::json::validate_many(ndjson);
+auto parsed_file = reflect::json::io::parse_file("input.json");
+auto saved = reflect::json::io::write_file("output.json", *doc);
+```
+
+`reflect::json.builder` is a fluent, exception-free construction API:
+
+```cpp
+reflect::json::builder b;
+b.begin_object()
+    .key("name").string("Alice")
+    .key("age").integer(30)
+    .key("tags").begin_array().string("c++").end_array()
+    .end_object();
+auto built = b.build();
+if (built) {
+  auto text = reflect::json::stringify(*built);
+}
+```
+
+See [docs/usage.md](docs/usage.md) for full contracts, the patch error table,
+stream framing rules, and examples.
+
 ### Reflection
 
 The stable reflection layer works across compilers through ADL customization:
@@ -246,9 +314,28 @@ auto text = reflect::json::stringify(person{"Alice", 30, {1, 2, 3}});
 auto parsed = reflect::json::parse<person>(text);
 ```
 
+Reflection also supports `std::array`, `std::pair`, `std::tuple`, string-keyed
+`std::map`/`std::unordered_map`, numeric enums, and named enums through an ADL
+`reflect_enum` table returning `engine::enum_entry<E>` values. Fixed-size
+sequences map to exact-length arrays; unordered maps serialize sorted by key
+bytes. Typed `parse<T>` rejects `string_view` members at compile time.
+
+```cpp
+enum class color { red = 1, green = 2 };
+
+auto reflect_enum(const color&) {
+  return std::tuple{
+      reflect::engine::enum_entry<color>{color::red, "red"},
+      reflect::engine::enum_entry<color>{color::green, "green"},
+  };
+}
+```
+
 GCC 16 and GCC 17 snapshots implement C++26 reflection (`std::meta`) with
 `-std=c++26 -freflection`. Clang 23 does not implement P2996 yet, so the
-portable ADL descriptor is the stable cross-compiler layer.
+portable ADL descriptor is the stable cross-compiler layer. Reflection
+inheritance/diamond support (PR #19) is experimental and unmerged; it is not
+part of the main API.
 
 ## SIMD and ISA dispatch
 
@@ -329,8 +416,8 @@ AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`, `max`,
   reflection, error diagnostics, options, serializer options, clean toolkit,
   SIMD controls, formats, benchmarks, and tests.
 - [docs/api-reference.md](docs/api-reference.md): complete API reference with
-  original/experimental versus standard/non-original classification and exact
-  clean toolkit contracts.
+  original/derived/standard classification and exact clean, patch, stream,
+  builder, io, and validate contracts.
 - [docs/architecture.md](docs/architecture.md): engine, SIMD, scanner,
   on-demand, clean toolkit, reflection, and format boundaries.
 - [docs/format-guide.md](docs/format-guide.md): how to add a new format.
@@ -361,13 +448,16 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 
 ## Tests and CI
 
-- named per-behavior CTest tests, including `api.*` and `clean.*` suites
+- named per-behavior CTest tests, including `api.*`, `clean.*`, `patch.*`,
+  `dom_api.*`, `stability.*`, `stream.*`, `validate.*`, `builder.*`, and `io.*`
+  suites
 - AArch64 NEON path exercised under `qemu-aarch64` in CI
 - test code must stay at least 2x library code LOC (enforced by the style check)
 - every behavior has a named focused test registered with CTest
-- labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `parser`,
-  `serializer`, `reflection`, `format`, `api`, `clean`, `style`, and
-  `architecture`
+- labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`,
+  `validate`, `parser`, `serializer`, `reflection`, `format`, `builder`, `io`,
+  `patch`, `dom_api`, `stability`, `final`, `perf_dom`, `perf_typed`,
+  `perf_simd`, `api`, `clean`, `style`, and `architecture`
 
 CI is smart about what it runs:
 
@@ -394,7 +484,8 @@ architecture rules live in `scripts/ci/style_check.py`.
 ├── src/
 │   ├── simd/               reflect.simd and ISA partitions
 │   ├── engine/             DOM engine, reflection, format contract
-│   ├── formats/json/       scanner, clean, on-demand, lexer, parser, serializer
+│   ├── formats/json/       scanner, clean, on-demand, stream, validate, parser,
+│   │                       serializer, reflect, builder, io, patch
 │   └── reflect.cppm        project umbrella module
 ├── tests/                  focused CTest suite
 ├── CMakeLists.txt
@@ -413,6 +504,9 @@ architecture rules live in `scripts/ci/style_check.py`.
 - [x] JSON SIMD scanner and on-demand mode with typed extraction
 - [x] Structured error codes, located diagnostics, paths, parse options, and serializer options
 - [x] Deterministic JSON clean toolkit (no heuristic repair)
+- [x] JSON Patch (RFC 6902/6901) and deterministic diff
+- [x] DOM/on-demand parity helpers and expanded reflection types/enums
+- [x] Fluent JSON builder, file I/O, streams, and validation APIs
 - [x] Format extension contract and guide
 - [x] Multi-ISA benchmark CI with SDE, QEMU, and ARM64 NEON
 - [x] Focused test suite, style checks, and smart CI
