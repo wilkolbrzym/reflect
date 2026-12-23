@@ -1,0 +1,114 @@
+name: Sanitizer stress
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "Minutes to run the full sanitizer test loop"
+        required: false
+        default: "60"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanitizer-stress-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sanitize-stress:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Clang 23 ASan+UBSan 60m
+            compiler: clang
+          - name: GCC 16 ASan+UBSan 60m
+            compiler: gcc
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake and Ninja
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Clang 23
+        if: matrix.compiler == 'clang'
+        shell: bash
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-23 libclang-rt-23-dev
+
+      - name: Install GCC 16
+        if: matrix.compiler == 'gcc'
+        shell: bash
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-16
+
+      - name: Configure
+        shell: bash
+        run: |
+          compiler="g++-16"
+          if [[ "${{ matrix.compiler }}" == "clang" ]]; then
+            compiler="clang++-23"
+          fi
+          cmake -S . -B build/stress -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER="${compiler}" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DREFLECT_BUILD_TESTS=ON \
+            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_BENCHMARKS=OFF \
+            -DREFLECT_WARNINGS_AS_ERRORS=ON
+
+      - name: Build tests
+        shell: bash
+        run: cmake --build build/stress --target reflect_tests --parallel "$(nproc)"
+
+      - name: Run sanitizer stress
+        shell: bash
+        run: |
+          duration_minutes="${{ inputs.duration_minutes || '60' }}"
+          duration_seconds=$((duration_minutes * 60))
+          workers="$(nproc)"
+          echo "Running ${{ matrix.name }} for ${duration_minutes} min on ${workers} cores"
+          set +e
+          timeout --signal=INT --kill-after=15 "${duration_seconds}" \
+            ctest --test-dir build/stress --parallel "${workers}" \
+              --schedule-random --repeat until-fail:100000 \
+              --output-on-failure > stress.log 2>&1
+          status=$?
+          set -e
+          tail -100 stress.log || true
+          if [[ "${status}" -ne 0 && "${status}" -ne 124 ]]; then
+            exit "${status}"
+          fi
+
+      - name: Upload stress log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-stress-${{ matrix.compiler }}
+          path: stress.log
+          if-no-files-found: ignore
