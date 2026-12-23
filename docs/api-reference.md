@@ -27,7 +27,7 @@ modules. The umbrella module is `import reflect;`.
 | `reflect` | `import reflect;` | Umbrella: `reflect.simd`, `reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`, `reflect.json` |
 | `reflect.simd` | `import reflect.simd;` | ISA detection, dispatch, override, block masks, scans, number parsing |
 | `reflect.engine` | `import reflect.engine;` | Compact arena document, `value`, `builder`, `error_code`, `error`, `kind`, `number_type`, `result`, diagnostics, value classification/parity methods |
-| `reflect.engine.reflection` | `import reflect.engine.reflection;` | ADL `field`, `enum_entry`, `reflect_fields`/`reflect_enum`, `to_document`, `from_document`, `from_value` |
+| `reflect.engine.reflection` | `import reflect.engine.reflection;` | ADL `field`, `base`, `enum_entry`, `reflect_fields`/`reflect_bases`/`reflect_enum`, `to_document`, `from_document`, `from_value` |
 | `reflect.engine.format` | `import reflect.engine.format;` | Generic format contract, `parse_options`, `duplicate_keys`, depth clamp, adapters |
 | `reflect.json.scanner` | `import reflect.json.scanner;` | SIMD structural pass, validation, compact token tape |
 | `reflect.json.clean` | `import reflect.json.clean;` | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
@@ -225,17 +225,37 @@ are not part of the stable public construction API described above.
 
 - `[ORIGINAL-EXP]` `template <class T> struct field { std::string_view name; T member; };`
 - `[ORIGINAL-EXP]` `template <class E> struct enum_entry { E value; std::string_view name; };`
+- `[ORIGINAL-EXP]` `template <class Base> struct base { using type = Base; };`
+  and alias `base_descriptor<Base>`, used by the inheritance hook below.
 - `[ORIGINAL-EXP]` ADL customization points defined in the namespace of `T`:
-  `auto reflect_fields(const T&) { return std::tuple{field{...}, ...}; }` and
-  the optional enum table
+  `auto reflect_fields(const T&) { return std::tuple{field{...}, ...}; }`,
+  `auto reflect_bases(const T&) { return std::tuple{base<Base>{}, ...}; }`
+  (optional), and the optional enum table
   `auto reflect_enum(const E&) { return std::tuple{enum_entry<E>{...}, ...}; }`.
+  List every public base in base-clause order; only listed bases are
+  traversed. Bases are visited depth first before the type's own fields, and
+  each base type is visited once per root object, so virtual and non-virtual
+  diamonds serialize the shared base once through the first path. Non-listed
+  (including non-public) bases and other non-virtual diamond subobjects are
+  not part of the typed view.
 - `[ORIGINAL-EXP]` `template <class T> document to_document(const T& input);`
 - `[ORIGINAL-EXP]` `template <class T> result<T> from_document(const document& doc);`
 - `[ORIGINAL-EXP]` `template <class T> result<T> from_value(const value& input);`
   Checked conversion from a DOM value view.
+- `[ORIGINAL-EXP]` `template <class T> inline constexpr bool has_reflect_bases_v;`
 - `[ORIGINAL-EXP]` `template <class T> inline constexpr bool contains_string_view_v;`
   and `has_string_view_members_v`, used by typed parse entry points to reject
-  transient `string_view` members at compile time.
+  transient `string_view` members at compile time; inherited fields are
+  included.
+- `[ORIGINAL-EXP]` `template <class T> inline constexpr bool field_names_unique_v;`
+  and `has_duplicate_field_names_v`. When `reflect_fields`/`reflect_bases` are
+  `constexpr`-evaluable and `T` is default-constructible, duplicate field names
+  across bases and the type are detected at compile time and rejected by a
+  `static_assert` during typed serialization/parsing. With non-constexpr hooks,
+  inherited DOM/on-demand parsing and `json::builder::value<T>` reject duplicate
+  declared names at runtime with `error_code::duplicate_key`; direct
+  `engine::to_document<T>`/`stringify<T>` have no error channel and require
+  constexpr-inspectable hooks for a duplicate guarantee.
 
 Supported value types: `bool`, integral types (unsigned values above
 `INT64_MAX` become `double`; narrow/unsigned reads are range checked), floating
@@ -248,7 +268,9 @@ of exact length; wrong length is `type_mismatch`),
 `std::unordered_map<std::string|std::string_view, V>` (JSON objects; map order
 is preserved and unordered maps are serialized sorted by key bytes so output
 is deterministic), `std::optional<T>`, enums, and nested types with
-`reflect_fields`.
+`reflect_fields` (optionally with listed bases via `reflect_bases`). The same
+inheritance traversal and field ordering apply to DOM, on-demand, `get<T>`, and
+`get_path<T>` typed access and to `json::builder::value<T>`.
 
 Enums without `reflect_enum` serialize and parse as their underlying integer
 (including `bool`-underlying enums as JSON booleans). Enums with `reflect_enum`
@@ -259,15 +281,16 @@ name`). An unlisted enum value passed to `to_document` throws
 conversion exceptions and latches an error.
 
 Conversion errors carry codes (`type_mismatch`, `missing_field`,
-`out_of_range`, `number_out_of_range`, `custom`) and a path assembled from
-field names, map/object keys, and vector/array indices, with `~0`/`~1`
-escaping. Messages preserve `missing field 'x'`, `field 'x': ...`,
-`expected ...`, `integer out of range`, and `number out of range`. Unknown
-object keys are ignored.
+`out_of_range`, `number_out_of_range`, `custom`, and `duplicate_key` for
+runtime duplicate inherited field names) and a path assembled from field
+names, map/object keys, and vector/array indices, with `~0`/`~1` escaping.
+Messages preserve `missing field 'x'`, `field 'x': ...`, `expected ...`,
+`integer out of range`, and `number out of range`. Unknown object keys are
+ignored.
 
-Status note: reflection inheritance/diamond support (tracked externally as PR
-#19) is experimental, unmerged, and not exported by this branch. Do not treat
-it as part of the main API.
+Inheritance support is experimental (`[ORIGINAL-EXP]`) and opt-in through
+`reflect_bases`; types without that hook keep the flat `reflect_fields`
+behavior.
 
 ## `reflect.engine.format` - original/experimental
 
@@ -466,7 +489,8 @@ When the source input is available, offsets are located with `locate_error`,
 yielding line and column. Typed `parse<T>` supports the same value categories
 as engine reflection (`bool`, integrals, floating point, strings, optional,
 vector, fixed-size array/pair/tuple, string-keyed map/unordered_map, enums with
-`reflect_enum` or underlying integer, and `reflect_fields` structs).
+`reflect_enum` or underlying integer, and `reflect_fields` structs, with
+optional listed bases via `reflect_bases`).
 `parse<T>` and `ondemand::parse<T>` reject `string_view` members at compile
 time; a compatibility `ondemand::parse<std::string_view>` handles a top-level
 unescaped string view only (escaped strings fail). `to<T>()` remains a
@@ -785,7 +809,8 @@ frames and compiled to an `engine::document` only by `build()` or `str()`.
   - `template <class T> builder& value(const T&);` inserts a scalar, string,
     pointer/array-of-char string, `nullptr`, `optional`, `vector`,
     `std::array`, `std::pair`, `std::tuple`, string-keyed map/unordered_map,
-    enum (numeric or `reflect_enum` names), or `reflect_fields` struct.
+    enum (numeric or `reflect_enum` names), or `reflect_fields` struct
+    (optionally with listed bases via `reflect_bases`).
   - `builder& value(const engine::value&);` and
     `builder& value(const engine::document&);` copy an existing DOM subtree.
   - `engine::result<engine::document> build();`
@@ -1015,7 +1040,8 @@ These are not Reflect-invented APIs or are external tools/components:
   `std::from_chars`, `std::to_chars`, `std::chrono::steady_clock`,
   `std::mutex`/atomics, `std::is_*` type traits, and concepts.
 - `[STANDARD]` C++ language mechanisms: C++26 named modules, ADL
-  customization points (`reflect_fields`, format hooks), `std::tuple`
+  customization points (`reflect_fields`, `reflect_bases`, format hooks),
+  `std::tuple`
   structured bindings, `std::expected`, designated initializers for options.
 - `[STANDARD]` Specifications and algorithms: JSON syntax and values follow
   RFC 8259; JSON Pointer follows RFC 6901; JSON Patch follows RFC 6902;

@@ -110,12 +110,11 @@ Not implemented in this slice, or intentionally different from the proposal:
   DOM lookup is linear, not an O(1) object index.
 - Reflection field policies (`field_policy`, `type_options`, `reflect_options`),
   unknown-field rejection, missing-key defaults, automatic P2996 reflection,
-  integral/enum map keys, and reflection inheritance/diamond support remain
-  unimplemented. `unknown_field` is reserved but currently unemitted.
-  Inheritance/diamond support is tracked as experimental PR #19, unmerged and
-  not part of the main API. `std::array`/`pair`/`tuple`/string-keyed
-  `map`/`unordered_map` and numeric/named enum conversions are implemented as
-  described above.
+  and integral/enum map keys remain unimplemented. `unknown_field` is reserved
+  but currently unemitted. Inheritance/diamond support is implemented as an
+  experimental opt-in feature through the ADL
+  `reflect_bases`/`engine::base<Base>` descriptors described above. `std::array`/`pair`/`tuple`/string-keyed `map`/`unordered_map` and
+  numeric/named enum conversions are implemented as described above.
 - `get<std::optional<T>>` treats explicit JSON `null` as `nullopt`, but a
   missing key is still `missing_key` (not `nullopt`) in DOM and on-demand
   checked access.

@@ -42,6 +42,7 @@ formats are added as modules on top of the same engine.
 | JSON Patch (`reflect.json.patch`) | RFC 6902 `apply_patch` (RFC 6901 pointers) and deterministic `diff`/`diff_json` |
 | JSON builder, I/O, streams, validation | `json::builder`, `json::io`, `json::stream`, `json::validate` modules |
 | Reflection breadth | `vector`, `array`, `pair`, `tuple`, string-keyed maps, enums via `reflect_enum` |
+| Reflection inheritance | Experimental, merged opt-in `reflect_bases` support |
 | Focused CTest suite | Named per-behavior tests, including modern API, clean, patch, parity, stream, builder, io, and stability suites |
 | Smart CI (path-selected tests) | Implemented |
 | Multi-ISA benchmark CI (SDE, QEMU, ARM64) | Implemented |
@@ -337,9 +338,10 @@ auto reflect_enum(const color&) {
 
 GCC 16 and GCC 17 snapshots implement C++26 reflection (`std::meta`) with
 `-std=c++26 -freflection`. Clang 23 does not implement P2996 yet, so the
-portable ADL descriptor is the stable cross-compiler layer. Reflection
-inheritance/diamond support (PR #19) is experimental and unmerged; it is not
-part of the main API.
+portable ADL descriptor is the stable cross-compiler layer. Inherited and
+diamond members are supported experimentally through the opt-in ADL
+`reflect_bases` hook returning `reflect::engine::base<Base>` descriptors
+(experimental, opt-in API; see `docs/usage.md`).
 
 ## SIMD and ISA dispatch
 
@@ -459,9 +461,9 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 - test code must stay at least 2x library code LOC (enforced by the style check)
 - every behavior has a named focused test registered with CTest
 - labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`,
-  `validate`, `parser`, `serializer`, `reflection`, `format`, `builder`, `io`,
-  `patch`, `dom_api`, `stability`, `final`, `perf_dom`, `perf_typed`,
-  `perf_simd`, `api`, `clean`, `style`, and `architecture`
+  `validate`, `parser`, `serializer`, `reflection`, `inheritance`, `format`,
+  `builder`, `io`, `patch`, `dom_api`, `stability`, `final`, `perf_dom`,
+  `perf_typed`, `perf_simd`, `api`, `clean`, `style`, and `architecture`
 
 CI is smart about what it runs:
 

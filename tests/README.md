@@ -5,9 +5,9 @@ The test suite is intentionally large and focused.
 - Every test is a named `// @test <name>` marker and is registered with CTest.
 - Test names start with a suite label: `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
-  `reflection`, `format`, `clean`, `builder`, `io`, `patch`, `dom_api`,
-  `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `style`,
-  or `architecture`.
+  `reflection`, `inheritance`, `format`, `clean`, `builder`, `io`, `patch`,
+  `dom_api`, `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`,
+  `api`, `style`, or `architecture`.
 - Test code must remain at least 2x the library code LOC.
 - A dependency-free harness lives in `test_harness.cppm` and `test_harness.cpp`.
 - Architecture tests check module files, umbrella exports, format-agnostic
@@ -21,6 +21,14 @@ The test suite is intentionally large and focused.
   owning streams).
 - `test_validate.cpp` covers `reflect.json.validate` (`validate`, `is_valid`,
   stream validation, and the top-level clean convenience wrappers).
+- `test_reflection.cpp` covers flat ADL reflection breadth, metadata dispatch,
+  string_view lifetime, conversion errors, maps/fixed sequences, and enums.
+- `test_reflection_inheritance.cpp` covers `reflect_bases` inheritance:
+  single/multiple/multilevel/virtual/non-virtual/mixed-access/private/repeated
+  base handling, hollow bases, diamonds, nested containers, compile-time
+  duplicate traits/static_asserts and runtime duplicate rejection, string_view
+  trait propagation, and DOM/on-demand/builder/get_path parity including
+  containers and enums.
 - `test_builder.cpp` covers `reflect.json.builder` (fluent objects, arrays,
   scalars, generic reflection values, duplicate-key policies, sticky misuse
   errors, depth limits, serialization options, and deterministic large builds).

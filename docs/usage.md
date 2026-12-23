@@ -397,7 +397,8 @@ Supported field types: booleans, integrals (range checked), floating point,
 `std::string`, `std::string_view`, `std::vector<T>`, `std::array<T, N>`,
 `std::pair<A, B>`, `std::tuple<Ts...>`, `std::map`/`std::unordered_map` with
 `std::string`/`std::string_view` keys, enums, `std::optional<T>`, and nested
-reflectable structs. Fixed-size sequences map to JSON arrays of exact length
+reflectable structs (including types with listed bases via `reflect_bases`).
+Fixed-size sequences map to JSON arrays of exact length
 (wrong length is `type_mismatch`); maps map to JSON objects, with unordered
 maps serialized sorted by key bytes for deterministic output. `std::optional`
 fields may be absent or `null`; missing non-optional fields are errors with the
@@ -447,8 +448,59 @@ do not retain source offsets; on-demand typed parsing locates errors against
 its source input. `reflect::json::to_document<T>`, `from_document<T>`, and
 `from_value<T>` are convenience wrappers over the engine reflection functions.
 
-Status note: reflection inheritance/diamond support (PR #19) is experimental
-and unmerged; it is not part of the main API on this branch.
+### Inherited and diamond members
+
+Status note: reflection inheritance/diamond support is experimental and
+opt-in through `reflect_bases`; the API may change.
+
+Portable ADL cannot enumerate base classes or check access, so inheritance is
+declared explicitly with `reflect_bases` returning `reflect::engine::base<T>`
+descriptors. List every public base in base-clause order; a listed base is
+visited depth first before the derived type's own fields and only once per
+root object, so virtual and non-virtual diamonds emit the shared base fields
+once through the first path. `constexpr` hooks also enable compile-time
+duplicate field-name detection across the hierarchy.
+
+```cpp
+struct entity {
+  int id = 0;
+};
+
+struct named : entity {
+  std::string name;
+};
+
+constexpr auto reflect_fields(const entity&) {
+  return std::tuple{reflect::engine::field{"id", &entity::id}};
+}
+constexpr auto reflect_fields(const named&) {
+  return std::tuple{reflect::engine::field{"name", &named::name}};
+}
+constexpr auto reflect_bases(const named&) {
+  return std::tuple{reflect::engine::base<entity>{}};
+}
+
+named value;
+value.id = 7;
+value.name = "Ada";
+// {"id":7,"name":"Ada"}
+std::string text = reflect::json::stringify(value);
+auto parsed = reflect::json::parse<named>(text); // DOM or ondemand
+```
+
+The same traversal and field ordering apply to DOM, on-demand, `get<T>`,
+`get_path<T>`, and `json::builder::value<T>`. Types with `reflect_bases` but
+no `reflect_fields` (base-only derived types) are supported; an empty
+`reflect_bases` tuple still selects the inherited traversal path.
+
+Compile-time duplicate-name detection requires constexpr-inspectable hooks
+(evaluable for a default-constructible `T`). For non-constexpr hooks, duplicate
+declared names in inherited hierarchies are rejected at runtime with
+`error_code::duplicate_key` during DOM/on-demand parsing and by
+`json::builder::value<T>` conversion; direct `engine::to_document<T>` and
+`stringify<T>` have no error channel and require constexpr-inspectable hooks
+to guarantee duplicate detection. Flat `reflect_fields` types without
+`reflect_bases` keep their existing field-matching behavior.
 
 ## On-demand mode (`reflect::json.ondemand`)
 
@@ -1025,8 +1077,9 @@ ctest --test-dir build/gcc-debug -R '^simd\.' --output-on-failure
 The test suite has named focused tests. Tests are named with `// @test`
 markers and grouped by labels: `engine`, `simd`, `lexer`, `scanner`,
 `ondemand`, `stream`, `validate`, `parser`, `serializer`, `reflection`,
-`format`, `clean`, `builder`, `io`, `patch`, `dom_api`, `stability`, `final`,
-`perf_dom`, `perf_typed`, `perf_simd`, `api`, `style`, and `architecture`. `scripts/ci/select_tests.py` maps changed paths to
+`inheritance`, `format`, `clean`, `builder`, `io`, `patch`, `dom_api`,
+`stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `style`,
+and `architecture`. `scripts/ci/select_tests.py` maps changed paths to
 labels for smart CI; `scripts/ci/style_check.py` enforces no emoji,
 modules-only library sources, format-agnostic engine/SIMD layers, umbrella
 exports, and test LOC at least 2x library LOC, while the

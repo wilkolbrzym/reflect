@@ -5,11 +5,12 @@
 - `engine.cppm`: flat arena-backed `document`, lightweight `value` views,
   bottom-up `builder`, `error_code`, `error`, `kind`, `number_type`, `result`,
   `locate_error`, and `format_error`.
-- `reflection.cppm`: ADL `reflect_fields`/`reflect_enum` descriptors
-  (`field`, `enum_entry`) plus `to_document`, `from_document`, and
-  `from_value` for scalars, strings, vectors, optionals, `std::array`,
-  `std::pair`, `std::tuple`, string-keyed maps/unordered_maps, enums, and
-  nested reflectable structs.
+- `reflection.cppm`: ADL `reflect_fields`/`reflect_bases`/`reflect_enum`
+  descriptors (`field`, `base`, `enum_entry`) plus `to_document`,
+  `from_document`, and `from_value` for scalars, strings, vectors, optionals,
+  `std::array`, `std::pair`, `std::tuple`, string-keyed
+  maps/unordered_maps, enums, and nested reflectable structs (including
+  inherited and diamond bases).
 - `format.cppm`: `reflect.engine.format`, the small format frontend contract.
   It defines `duplicate_keys`, `parse_options`, `hard_max_depth`,
   `effective_max_depth`, the `format_frontend` concept, and generic `parse`,
@@ -118,5 +119,7 @@ auto reflect_fields(const person&) {
 GCC 16 and GCC 17 implement P2996 `std::meta` with `-freflection`; Clang 23
 does not yet. The ADL layer is the portable cross-compiler interface. Unknown
 object keys are currently ignored; `error_code::unknown_field` is reserved.
-Reflection inheritance/diamond support (PR #19) is experimental and unmerged,
-and is not part of the exported API.
+Inherited and diamond members are declared with `reflect_bases` returning
+`std::tuple` of `reflect::engine::base<Base>` descriptors; listed bases are
+visited depth first before own fields and once per root object. Inheritance
+support is experimental and opt-in through `reflect_bases`.

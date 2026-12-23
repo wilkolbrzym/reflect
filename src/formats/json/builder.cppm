@@ -715,36 +715,39 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
       }
       return ok;
     }
-  } else if constexpr (builder_detail::reflectable<bare>) {
+  } else if constexpr (builder_detail::reflectable<bare> ||
+                       engine::has_reflect_bases_v<bare>) {
     if (depth >= limit) {
       problem = make_error(engine::error_code::max_depth,
                            "maximum nesting depth exceeded");
       return false;
     }
-    const auto& descriptors = reflect_fields(input);
-    using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
     out.type = engine::kind::object;
-    out.keys.reserve(std::tuple_size_v<descriptors_type>);
-    out.members.reserve(std::tuple_size_v<descriptors_type>);
     bool ok = true;
-    std::apply(
-        [&](const auto&... descriptor) {
-          auto add_field = [&](const auto& item) {
-            if (!ok) {
-              return;
-            }
-            staged_node child;
-            if (!convert_reflected(input.*(item.member), depth + 1, child,
-                                   problem)) {
+    std::vector<std::string_view> seen_names;
+    engine::detail::for_each_field(
+        input, [&](std::string_view name, const auto& item) {
+          if (!ok) {
+            return;
+          }
+          for (const std::string_view existing : seen_names) {
+            if (existing == name) {
+              problem = make_error(
+                  engine::error_code::duplicate_key,
+                  "duplicate reflected field name '" + std::string{name} + "'");
               ok = false;
               return;
             }
-            out.keys.emplace_back(item.name);
-            out.members.push_back(std::move(child));
-          };
-          (add_field(descriptor), ...);
-        },
-        descriptors);
+          }
+          seen_names.push_back(name);
+          staged_node child;
+          if (!convert_reflected(item, depth + 1, child, problem)) {
+            ok = false;
+            return;
+          }
+          out.keys.emplace_back(name);
+          out.members.push_back(std::move(child));
+        });
     return ok;
   } else {
     static_assert(builder_detail::unsupported<bare>,

@@ -31,8 +31,10 @@ roadmap records what exists and what comes next.
 - [x] Move-only document ownership.
 - [x] Format extension contract (`reflect.engine.format`) with ADL hooks and
       generic parse/stringify adapters.
-- [ ] Reflection inheritance/diamond support (PR #19): experimental, unmerged,
-      not part of the main API.
+- [x] Reflection inheritance/diamond support through ADL `reflect_bases`
+      (`engine::base<Base>` descriptors): experimental, merged opt-in API;
+      includes virtual/non-virtual diamonds, base-only derived types,
+      duplicate-name diagnostics, and DOM/on-demand/builder parity.
 - [ ] Allocator customization for large documents.
 - [ ] Zero-copy string views for unescaped input in DOM storage
       (on-demand already returns zero-copy views for unescaped input).

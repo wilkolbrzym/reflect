@@ -91,6 +91,18 @@ Patch, parity helpers, stability tests, and audit fixes).
   original/experimental, derived from external conventions/standards (RFC 6902,
   RFC 6901, RFC 7464, NDJSON, simdjson-like parity naming), or standard.
 
+### Added (reflection inheritance experiment)
+
+- Experimental reflection inheritance/diamond support through the opt-in ADL
+  `reflect_bases(const T&)` returning `reflect::engine::base<Base>` descriptors
+  (`base<T>`, `base_descriptor<T>` aliases). Bases are traversed depth first
+  before own fields and visited once per root object, so virtual and
+  non-virtual diamonds emit shared base members once. Includes compile-time
+  duplicate field-name checks for constexpr hooks, runtime duplicate rejection
+  in parsing and `json::builder`, cycle diagnostics, reflection breadth for
+  inherited DOM/on-demand/stream/typed conversions, and sanitizer-safe
+  constexpr deduplication. The API remains experimental and may change.
+
 ### Changed
 
 - DOM and on-demand numeric/parity helpers report exact integer ranges without
@@ -108,8 +120,6 @@ Patch, parity helpers, stability tests, and audit fixes).
 
 ### Intentionally not included
 
-- Reflection inheritance/diamond support (PR #19) remains experimental and
-  unmerged and is not present in the exported API.
 - No heuristic JSON repair, tolerant parser, or lenient fix function was
   added.
 - No new benchmark throughput claims are made for the new APIs. Existing
