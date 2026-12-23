@@ -59,6 +59,29 @@ entries short and concrete; delete nothing without a reason.
 
 ## P1 - Fair benchmarks and measurements
 
+- [ ] Audit benchmark fairness work equivalence (found in review):
+      `ondemand_parse` does full validation for Reflect/Glaze but simdjson
+      `iterate`+`count_elements` is lazy; `ondemand_traverse`/`index`/
+      `key_lookup` validate only Reflect (Glaze `validate_json` only in
+      parse, simdjson lazy); Glaze key lookup allocates `std::string` per
+      field while Reflect/simdjson use string views; simdjson reuses parser
+      and prebuilt `padded_string` while Reflect builds a fresh document each
+      iteration. Split validated vs lazy modes or equalize work explicitly
+      and document exact semantics per row.
+- [ ] Reduce shared-host timing noise: measure thread CPU time
+      (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`) alongside wall time, pin to
+      a CPU (`sched_setaffinity`) when available, use more warmup/iterations,
+      interleave libraries across rounds, report median-of-medians and
+      coefficient of variation, reject/diagnose stalls; current single
+      median of 10 shows large min/median spread.
+- [ ] Add large-file tier (16/64/128/256 MB JSON) with bounded memory and
+      RSS reporting; keep iterations low but stable; guard against OOM.
+- [ ] Add 10-15 realistic hard workloads across tiers (telemetry/API
+      records, pretty configs, GeoJSON-like nested coordinates, product
+      catalogs, unicode/escaped text, wide objects with hot key lookup,
+      numeric arrays, JSON Patch apply, clean/canonical/fingerprint,
+      validate/stream, DOM/on-demand/typed parse, stringify) — useful real
+      cases, not artificial micro-only tests.
 - [ ] Audit `bench_against_libs`: identical payloads, flags, iteration
       counts, warmup, median, checksum verification across Reflect, Glaze
       v9.1.0, and simdjson v5.5.0.
