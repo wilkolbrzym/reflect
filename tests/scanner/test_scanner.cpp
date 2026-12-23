@@ -2580,5 +2580,118 @@ std::vector<std::string> differential_corpus() {
       }
     }};
 
+
+// @test scanner.fuzz_differential_matrix
+[[maybe_unused]] static const registrar test_scanner_fuzz_differential{
+    "scanner.fuzz_differential_matrix", [] {
+      std::uint64_t state = 0xA5C31D7E9B2F4C81ULL;
+      const auto next = [&state]() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+      };
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      parse_options shallow;
+      shallow.max_depth = 2;
+      parse_options one;
+      one.max_depth = 1;
+      const parse_options variants[] = {parse_options{}, lenient, shallow, one};
+      static constexpr std::uint8_t specials[] = {
+          '"', '"', '\\', '\\', '\\', '[', ']', '{', '}', ',', ':', ' ',
+          '\t', '\n', '0', '1', '9', '-', '+', '.', 'e', 'E', 't', 'r',
+          'u', 'f', 'a', 'l', 's', 'n', 0x01, 0x1f, 0x7f, 0x80, 0xc0,
+          0xc3, 0xff};
+      for (int iter = 0; iter < 1200000; ++iter) {
+        std::string input;
+        const int mode = static_cast<int>(next() % 4U);
+        if (mode == 0) {
+          const std::size_t len = static_cast<std::size_t>(next() % 330U);
+          input.reserve(len);
+          for (std::size_t i = 0; i < len; ++i) {
+            input.push_back(static_cast<char>(
+                specials[static_cast<std::size_t>(next() %
+                                                  (sizeof(specials)))]));
+          }
+        } else if (mode == 1) {
+          const std::size_t pad = static_cast<std::size_t>(next() % 75U);
+          input.append(pad, ' ');
+          input.push_back('[');
+          const std::size_t count = static_cast<std::size_t>(next() % 9U);
+          for (std::size_t i = 0; i < count; ++i) {
+            if (i != 0) {
+              input.push_back(',');
+            }
+            const std::size_t kind = static_cast<std::size_t>(next() % 5U);
+            if (kind == 0) {
+              input.push_back('"');
+              const std::size_t body = static_cast<std::size_t>(next() % 90U);
+              for (std::size_t j = 0; j < body; ++j) {
+                const std::size_t pick = static_cast<std::size_t>(next() % 12U);
+                if (pick == 0) {
+                  input += "\\n";
+                } else if (pick == 1) {
+                  input += "\\\"";
+                } else if (pick == 2) {
+                  const std::size_t run = 1U + static_cast<std::size_t>(next() % 9U);
+                  input.append(run, '\\');
+                } else if (pick == 3) {
+                  input += "\\u00e9";
+                } else if (pick == 4) {
+                  input += "\\uD83D\\uDE00";
+                } else if (pick == 5) {
+                  input += "\xC3\xA9";
+                } else if (pick == 6) {
+                  input += "\\";
+                  input.push_back(static_cast<char>(
+                      specials[static_cast<std::size_t>(next() % 17U)]));
+                } else if (pick == 7) {
+                  input.push_back(static_cast<char>(0x80U + (next() & 0x7FU)));
+                } else {
+                  input.push_back(static_cast<char>('a' + (next() % 26U)));
+                }
+              }
+              input.push_back('"');
+            } else if (kind == 1) {
+              input += "true";
+            } else if (kind == 2) {
+              input += "-12.5e+3";
+            } else if (kind == 3) {
+              input += (next() & 1U) ? "null" : "false";
+            } else {
+              input += std::to_string(static_cast<long long>(next() & 0xFFFFU));
+            }
+          }
+          input.push_back(']');
+          const std::size_t tail = static_cast<std::size_t>(next() % 5U);
+          for (std::size_t i = 0; i < tail; ++i) {
+            input.push_back((next() & 1U) ? ' ' : '\n');
+          }
+          if ((next() & 7U) == 0U) {
+            input.push_back(static_cast<char>(specials[static_cast<std::size_t>(
+                next() % (sizeof(specials)))]));
+          }
+        } else {
+          const std::size_t len = static_cast<std::size_t>(next() % 300U);
+          input.reserve(len);
+          for (std::size_t i = 0; i < len; ++i) {
+            const std::size_t pick = static_cast<std::size_t>(next() % 20U);
+            if (pick < 8) {
+              input.push_back(static_cast<char>(specials[static_cast<std::size_t>(
+                  next() % (sizeof(specials)))]));
+            } else if (pick < 13) {
+              input.push_back('a');
+            } else if (pick < 16) {
+              input.push_back(static_cast<char>('0' + (next() % 10U)));
+            } else {
+              input.push_back('"');
+            }
+          }
+        }
+        const parse_options& options = variants[next() % 4U];
+        expect_same_as_legacy(input, options);
+      }
+    }};
 }  // namespace
 
