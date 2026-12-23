@@ -113,7 +113,14 @@ CI workflows:
 
 - `.github/workflows/ci.yml`: label-aware plan, label guidance, style and
   architecture checks, GCC 16 and Clang 23 builds, selected or full test suite,
-  aggregate required gate.
+  and the required `CI gate` job. The gate runs
+  `scripts/ci/ci_gate.py`, which reads the trusted base-branch
+  `.github/ci_manifest.json`, recomputes the required plan from live labels and
+  changed files, verifies the exact pull request head and completed job
+  results, and enforces mandatory type/area labels and merge policy labels.
+  Skipped, cancelled, timed-out, neutral, missing, stale, or superseded
+  expectations fail the gate. `scripts/ci/test_ci_gate.py` covers the gate and
+  manifest rules.
 - `.github/workflows/auto-label.yml`: deterministic path-based catalog labels
   in the base branch context without checking out pull request code.
 - `.github/workflows/benchmarks.yml`: native x86 ISA matrix, AVX-512 under
