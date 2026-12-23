@@ -34,6 +34,40 @@ std::string bytes(std::initializer_list<unsigned char> values) {
   return result;
 }
 
+std::uint64_t fnv1a64(std::string_view data) noexcept {
+  std::uint64_t hash = 14695981039346656037ULL;
+  for (const char value : data) {
+    hash ^= static_cast<unsigned char>(value);
+    hash *= 1099511628211ULL;
+  }
+  return hash;
+}
+
+std::string make_records_document(int count) {
+  std::string input;
+  input.reserve(static_cast<std::size_t>(count) * 64U + 2U);
+  input.push_back('[');
+  for (int i = 0; i < count; ++i) {
+    if (i != 0) {
+      input.push_back(',');
+    }
+    input += "{\"id\":";
+    input += std::to_string(i);
+    input += ",\"name\":\"user";
+    input += std::to_string(i);
+    input += "\",\"active\":";
+    input += (i % 2 == 0) ? "true" : "false";
+    input += ",\"score\":";
+    input += std::to_string(i % 100);
+    input.push_back('.');
+    input.push_back(static_cast<char>('0' + ((i * 7) % 100) / 10));
+    input.push_back(static_cast<char>('0' + ((i * 7) % 100) % 10));
+    input.push_back('}');
+  }
+  input.push_back(']');
+  return input;
+}
+
 document parse_ok(std::string_view input,
                   std::source_location location =
                       std::source_location::current()) {
@@ -2375,6 +2409,451 @@ void expect_error_depth_parity(
       if (zero) {
         check_eq(zero->root().as_double(), 0.0);
       }
+    }};
+
+// @test parser.perf_dom.large_records_fast_slow_checksum_parity
+[[maybe_unused]] static const registrar test_parser_perf_dom_large_records_fast_slow_checksum_parity{
+    "parser.perf_dom.large_records_fast_slow_checksum_parity", [] {
+      constexpr int count = 3000;
+      const std::string input = make_records_document(count);
+      const document fast = parse_ok(input);
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+      auto slow_result = reflect::json::parse(input, slow_options);
+      if (!slow_result) {
+        fail("slow parser failed on records: " + describe(slow_result.error()));
+        return;
+      }
+      const document& slow = *slow_result;
+      check_eq(fast.root().size(), static_cast<std::size_t>(count));
+      check_eq(slow.root().size(), fast.root().size());
+      check_eq(fast.node_count(), static_cast<std::size_t>(count) * 5U + 2U);
+      check_eq(slow.node_count(), fast.node_count());
+      check_eq(fast.root()[0]["name"].as_string(), std::string_view{"user0"});
+      check_eq(fast.root()[2999]["name"].as_string(),
+               std::string_view{"user2999"});
+      check_eq(fast.root()[2500]["score"].as_double(),
+               slow.root()[2500]["score"].as_double());
+      check_eq(fast.root()[2999]["score"].as_double(),
+               slow.root()[2999]["score"].as_double());
+      const std::string fast_text = reflect::json::stringify(fast);
+      const std::string slow_text = reflect::json::stringify(slow);
+      check_eq(fast_text.size(), slow_text.size());
+      const std::uint64_t fast_hash = fnv1a64(fast_text);
+      const std::uint64_t slow_hash = fnv1a64(slow_text);
+      check_eq(fast_hash, slow_hash);
+      check(fast_hash != 0U, "checksum is non-zero");
+      check(reflect::json::validate(input).has_value(),
+            "validation-only path accepts records");
+      check(reflect::json::validate(input, slow_options).has_value(),
+            "validation-only reject path accepts duplicate-free records");
+    }};
+
+// @test parser.perf_dom.duplicate_key_length_mask_semantics
+[[maybe_unused]] static const registrar test_parser_perf_dom_duplicate_key_length_mask_semantics{
+    "parser.perf_dom.duplicate_key_length_mask_semantics", [] {
+      const document nested =
+          parse_ok(R"({"meta":{"a":1,"a":2},"x":3,"y":4,"x":5})");
+      check_eq(nested.root().size(), std::size_t{3});
+      check_eq(nested.root()["meta"].size(), std::size_t{1});
+      check_eq(nested.root()["meta"]["a"].as_int64(), std::int64_t{2});
+      check_eq(nested.root()["x"].as_int64(), std::int64_t{5});
+      check_eq(nested.root()["y"].as_int64(), std::int64_t{4});
+
+      std::string long_keys = "{";
+      long_keys += "\"" + std::string(63, 'a') + "\":1,";
+      long_keys += "\"" + std::string(63, 'b') + "\":2,";
+      long_keys += "\"" + std::string(63, 'a') + "\":3,";
+      long_keys += "\"" + std::string(64, 'c') + "\":4,";
+      long_keys += "\"" + std::string(64, 'c') + "\":5,";
+      long_keys += "\"" + std::string(65, 'd') + "\":6,";
+      long_keys += "\"" + std::string(65, 'd') + "\":7}";
+      const document long_doc = parse_ok(long_keys);
+      check_eq(long_doc.root().size(), std::size_t{4});
+      check_eq(long_doc.root()[std::string(63, 'a')].as_int64(),
+               std::int64_t{3});
+      check_eq(long_doc.root()[std::string(63, 'b')].as_int64(),
+               std::int64_t{2});
+      check_eq(long_doc.root()[std::string(64, 'c')].as_int64(),
+               std::int64_t{5});
+      check_eq(long_doc.root()[std::string(65, 'd')].as_int64(),
+               std::int64_t{7});
+
+      const document empty_keys = parse_ok(R"({"":1,"":2,"a":3,"":4})");
+      check_eq(empty_keys.root().size(), std::size_t{2});
+      check_eq(empty_keys.root()[""].as_int64(), std::int64_t{4});
+      check_eq(empty_keys.root()["a"].as_int64(), std::int64_t{3});
+
+      const document escaped = parse_ok(R"({"a":1,"\u0061":2})");
+      check_eq(escaped.root().size(), std::size_t{1});
+      check_eq(escaped.root()["a"].as_int64(), std::int64_t{2});
+
+      std::string wide = "{";
+      constexpr int wide_count = 200;
+      for (int i = 0; i < wide_count; ++i) {
+        if (i != 0) {
+          wide.push_back(',');
+        }
+        wide += "\"k" + std::to_string(i) + "\":" + std::to_string(i);
+      }
+      wide += ",\"k0\":999}";
+      const document wide_doc = parse_ok(wide);
+      check_eq(wide_doc.root().size(), static_cast<std::size_t>(wide_count));
+      check_eq(wide_doc.root()["k0"].as_int64(), std::int64_t{999});
+      check_eq(wide_doc.root()["k199"].as_int64(), std::int64_t{199});
+
+      reflect::engine::format::parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first_result = reflect::json::parse(wide, first_wins);
+      check(first_result.has_value(), "first_wins parses wide duplicate");
+      if (first_result) {
+        check_eq(first_result->root().size(),
+                 static_cast<std::size_t>(wide_count));
+        check_eq(first_result->root()["k0"].as_int64(), std::int64_t{0});
+        check_eq(first_result->root()["k199"].as_int64(),
+                 std::int64_t{199});
+      }
+
+      reflect::engine::format::parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      const std::string duplicate_input = R"({"a":1,"bb":2,"a":3})";
+      auto rejected = reflect::json::parse(duplicate_input, reject);
+      check(!rejected.has_value(), "reject rejects duplicate");
+      if (!rejected) {
+        check_eq(rejected.error().offset, std::size_t{14});
+        check_eq(rejected.error().code,
+                 reflect::engine::error_code::duplicate_key);
+        check_eq(std::string_view{rejected.error().message},
+                 std::string_view{"duplicate object key"});
+      }
+    }};
+
+// @test parser.perf_dom.deep_nesting_boundary_offsets
+[[maybe_unused]] static const registrar test_parser_perf_dom_deep_nesting_boundary_offsets{
+    "parser.perf_dom.deep_nesting_boundary_offsets", [] {
+      for (const int depth : {127, 128, 129}) {
+        const std::string input =
+            std::string(static_cast<std::size_t>(depth), '[') + "42" +
+            std::string(static_cast<std::size_t>(depth), ']');
+        const document doc = parse_ok(input);
+        check_eq(doc.node_count(),
+                 static_cast<std::size_t>(depth) + 2U);
+        value current = doc.root();
+        for (int level = 0; level < depth; ++level) {
+          check(current.is_array(), "nested boundary level is array");
+          current = current[std::size_t{0}];
+        }
+        check_eq(current.as_int64(), std::int64_t{42});
+      }
+
+      const std::string broken =
+          std::string(129, '[') + "0" + std::string(128, ']');
+      auto fast_failure = reflect::json::parse(broken);
+      check(!fast_failure.has_value(), "deep missing close rejected");
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+      auto slow_failure = reflect::json::parse(broken, slow_options);
+      check(!slow_failure.has_value(), "slow deep missing close rejected");
+      if (!fast_failure && !slow_failure) {
+        check_eq(fast_failure.error().offset, broken.size());
+        check_eq(slow_failure.error().offset, fast_failure.error().offset);
+        check_eq(std::string_view{fast_failure.error().message},
+                 std::string_view{"expected ',' or ']'"});
+        check_eq(std::string_view{slow_failure.error().message},
+                 std::string_view{"expected ',' or ']'"});
+      }
+
+      reflect::engine::format::parse_options limit;
+      limit.max_depth = 130;
+      const std::string too_deep =
+          std::string(131, '[') + "0" + std::string(131, ']');
+      auto limited = reflect::json::parse(too_deep, limit);
+      check(!limited.has_value(), "configured depth limit rejects input");
+      limit.duplicates = reflect::engine::format::duplicate_keys::reject;
+      auto limited_slow = reflect::json::parse(too_deep, limit);
+      check(!limited_slow.has_value(), "slow parser obeys configured depth");
+      if (!limited && !limited_slow) {
+        check_eq(limited.error().offset, std::size_t{130});
+        check_eq(limited_slow.error().offset, limited.error().offset);
+        check_eq(std::string_view{limited.error().message},
+                 std::string_view{"maximum nesting depth exceeded"});
+        check_eq(std::string_view{limited_slow.error().message},
+                 std::string_view{"maximum nesting depth exceeded"});
+      }
+    }};
+
+// @test parser.perf_dom.malformed_large_error_offsets
+[[maybe_unused]] static const registrar test_parser_perf_dom_malformed_large_error_offsets{
+    "parser.perf_dom.malformed_large_error_offsets", [] {
+      const std::string valid = make_records_document(500);
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+
+      std::string bad_separator = valid;
+      bad_separator.back() = '}';
+      auto fast_sep = reflect::json::parse(bad_separator);
+      auto slow_sep = reflect::json::parse(bad_separator, slow_options);
+      check(!fast_sep.has_value(), "large bad separator rejected");
+      check(!slow_sep.has_value(), "slow large bad separator rejected");
+      if (!fast_sep && !slow_sep) {
+        check_eq(fast_sep.error().offset, bad_separator.size() - 1U);
+        check_eq(slow_sep.error().offset, fast_sep.error().offset);
+        check_eq(std::string_view{fast_sep.error().message},
+                 std::string_view{"expected ',' or ']'"});
+        check_eq(std::string_view{slow_sep.error().message},
+                 std::string_view{"expected ',' or ']'"});
+      }
+
+      std::string bad_value = valid.substr(0, valid.size() - 1U);
+      bad_value += ",invalid]";
+      const std::size_t bad_value_offset =
+          bad_value.size() - std::string_view{"invalid]"}.size();
+      auto fast_value = reflect::json::parse(bad_value);
+      auto slow_value = reflect::json::parse(bad_value, slow_options);
+      check(!fast_value.has_value(), "large bad value rejected");
+      check(!slow_value.has_value(), "slow large bad value rejected");
+      if (!fast_value && !slow_value) {
+        check_eq(fast_value.error().offset, bad_value_offset);
+        check_eq(slow_value.error().offset, fast_value.error().offset);
+        check_eq(std::string_view{fast_value.error().message},
+                 std::string_view{"expected value"});
+        check_eq(std::string_view{slow_value.error().message},
+                 std::string_view{"expected value"});
+      }
+
+      std::string unterminated = valid.substr(0, valid.size() - 1U);
+      unterminated += ",\"tail";
+      expect_error(unterminated, unterminated.size(), "unterminated string");
+
+      std::string wide = "{";
+      constexpr int wide_count = 200;
+      for (int i = 0; i < wide_count; ++i) {
+        if (i != 0) {
+          wide.push_back(',');
+        }
+        wide += "\"k" + std::to_string(i) + "\":" + std::to_string(i);
+      }
+      wide += ",\"k120\":7}";
+      const std::size_t duplicate_offset =
+          wide.size() - std::string_view{"\"k120\":7}"}.size();
+      auto wide_doc = reflect::json::parse(wide);
+      check(wide_doc.has_value(), "large object duplicate last_wins parses");
+      if (wide_doc) {
+        check_eq(wide_doc->root().size(), static_cast<std::size_t>(wide_count));
+        check_eq(wide_doc->root()["k120"].as_int64(), std::int64_t{7});
+      }
+      auto rejected = reflect::json::parse(wide, slow_options);
+      check(!rejected.has_value(), "large object duplicate reject fails");
+      if (!rejected) {
+        check_eq(rejected.error().offset, duplicate_offset);
+        check_eq(rejected.error().code,
+                 reflect::engine::error_code::duplicate_key);
+        check_eq(std::string_view{rejected.error().message},
+                 std::string_view{"duplicate object key"});
+      }
+    }};
+
+// @test parser.perf_dom.ndjson_multi_document_parity
+[[maybe_unused]] static const registrar test_parser_perf_dom_ndjson_multi_document_parity{
+    "parser.perf_dom.ndjson_multi_document_parity", [] {
+      constexpr int lines = 120;
+      std::string ndjson = "\n";
+      for (int i = 0; i < lines; ++i) {
+        ndjson += "{\"id\":";
+        ndjson += std::to_string(i);
+        ndjson += ",\"name\":\"line-";
+        ndjson += std::to_string(i);
+        ndjson += "\",\"ok\":";
+        ndjson += (i % 2 == 0) ? "true" : "false";
+        ndjson += "}\n";
+        if (i == 60) {
+          ndjson.push_back('\n');
+        }
+      }
+      const auto format = reflect::json::stream_format::newline_delimited;
+      auto documents = reflect::json::parse_many(ndjson, format);
+      std::size_t count = 0;
+      for (;;) {
+        auto next = documents.next();
+        if (!next) {
+          fail("parse_many failed on valid ndjson: " +
+               describe(next.error()));
+          break;
+        }
+        if (!*next) {
+          break;
+        }
+        const auto id = (*next)->get<std::int64_t>("id");
+        if (!id) {
+          fail("stream document id lookup failed: " + describe(id.error()));
+        } else {
+          check_eq(*id, static_cast<std::int64_t>(count));
+        }
+        check_eq((*next)->index(), count);
+        const std::string_view source = (*next)->source();
+        auto dom = reflect::json::parse(source);
+        if (!dom) {
+          fail("DOM parse of stream source failed: " +
+               describe(dom.error()));
+        } else {
+          check_eq(dom->root()["id"].as_int64(),
+                   static_cast<std::int64_t>(count));
+          check_eq(dom->root()["ok"].as_bool(), count % 2U == 0U);
+        }
+        ++count;
+      }
+      check_eq(count, static_cast<std::size_t>(lines));
+      auto validated = reflect::json::validate_many(ndjson, format);
+      check(validated.has_value(), "validate_many accepts ndjson");
+      if (validated) {
+        check_eq(*validated, static_cast<std::size_t>(lines));
+      }
+      auto validated_spaced = reflect::json::validate_many(
+          ndjson, reflect::json::stream_format::whitespace_delimited);
+      check(validated_spaced.has_value(),
+            "validate_many accepts whitespace-delimited json");
+      if (validated_spaced) {
+        check_eq(*validated_spaced, static_cast<std::size_t>(lines));
+      }
+
+      const std::string_view bad_doc = "{\"id\":120,}";
+      auto bad_line = reflect::json::parse(bad_doc);
+      check(!bad_line.has_value(), "malformed final document rejected");
+      const std::size_t last_start = ndjson.size();
+      const std::string bad = ndjson + std::string{bad_doc} + "\n";
+      auto bad_documents = reflect::json::parse_many(bad, format);
+      bool stream_failed = false;
+      for (;;) {
+        auto next = bad_documents.next();
+        if (!next) {
+          stream_failed = true;
+          if (!bad_line) {
+            check_eq(next.error().offset,
+                     last_start + bad_line.error().offset);
+            check_eq(std::string_view{next.error().message},
+                     std::string_view{bad_line.error().message});
+          }
+          break;
+        }
+        if (!*next) {
+          break;
+        }
+      }
+      check(stream_failed, "parse_many reports malformed final document");
+      auto bad_validated = reflect::json::validate_many(bad, format);
+      check(!bad_validated.has_value(),
+            "validate_many rejects malformed final document");
+      if (!bad_validated && !bad_line) {
+        check_eq(bad_validated.error().offset,
+                 last_start + bad_line.error().offset);
+        check_eq(std::string_view{bad_validated.error().message},
+                 std::string_view{bad_line.error().message});
+      }
+    }};
+
+// @test parser.perf_dom.validation_only_parity
+[[maybe_unused]] static const registrar test_parser_perf_dom_validation_only_parity{
+    "parser.perf_dom.validation_only_parity", [] {
+      const struct {
+        std::string_view input;
+        bool expected;
+      } cases[] = {
+          {"[1,2,3]", true},
+          {"{\"a\":{\"b\":[true,false,null]},\"c\":\"text\"}", true},
+          {"  { \"a\" : [ 1 , 2 ] }  ", true},
+          {"[1,2,]", false},
+          {"{\"a\" 1}", false},
+          {"\"unterminated", false},
+          {"01", false},
+          {"[1 2]", false},
+          {"{\"a\":1} extra", false},
+          {"-", false},
+      };
+      for (const auto& entry : cases) {
+        const auto parsed = reflect::json::parse(entry.input);
+        const auto validated = reflect::json::validate(entry.input);
+        check_eq(parsed.has_value(), entry.expected);
+        check_eq(validated.has_value(), entry.expected);
+        if (!parsed && !validated) {
+          check_eq(parsed.error().offset, validated.error().offset);
+        }
+      }
+      const std::string records = make_records_document(50);
+      check(reflect::json::validate(records).has_value(),
+            "validate accepts records payload");
+      check(reflect::json::parse(records).has_value(),
+            "parse accepts records payload");
+    }};
+
+// @test parser.perf_dom.swar_integer_parity
+[[maybe_unused]] static const registrar test_parser_perf_dom_swar_integer_parity{
+    "parser.perf_dom.swar_integer_parity", [] {
+      const char* const tokens[] = {
+          "12345678",
+          "87654321",
+          "99999999",
+          "10000000",
+          "1234567",
+          "123456789",
+          "123456789012345",
+          "1234567890123456",
+          "12345678901234567",
+          "123456789012345678",
+          "9223372036854775807",
+          "-9223372036854775808",
+          "12345678.5",
+          "1234567890123456789.25",
+          "12345678e2",
+      };
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+      for (const char* token : tokens) {
+        const std::string input{token};
+        auto fast = reflect::json::parse(input);
+        auto slow = reflect::json::parse(input, slow_options);
+        check(fast.has_value(), "fast parses integer boundary token");
+        check(slow.has_value(), "slow parses integer boundary token");
+        if (fast && slow) {
+          check_eq(fast->root().is_double(), slow->root().is_double());
+          if (fast->root().is_double()) {
+            check_eq(fast->root().as_double(), slow->root().as_double());
+          } else {
+            check_eq(fast->root().as_int64(), slow->root().as_int64());
+          }
+        }
+      }
+      const document twenty_digits = parse_ok("12345678901234567890");
+      check(twenty_digits.root().is_double(), "20-digit integer is double");
+      const auto too_big = reflect::json::parse("1" + std::string(400, '0'));
+      check(!too_big.has_value(), "400-digit number out of range");
+    }};
+
+// @test parser.perf_dom.large_numeric_array_arena_growth
+[[maybe_unused]] static const registrar test_parser_perf_dom_large_numeric_array_arena_growth{
+    "parser.perf_dom.large_numeric_array_arena_growth", [] {
+      constexpr int count = 40000;
+      std::string input;
+      input.reserve(static_cast<std::size_t>(count) * 6U + 2U);
+      input.push_back('[');
+      for (int i = 0; i < count; ++i) {
+        if (i != 0) {
+          input.push_back(',');
+        }
+        input += std::to_string(i);
+      }
+      input.push_back(']');
+      const document doc = parse_ok(input);
+      check_eq(doc.root().size(), static_cast<std::size_t>(count));
+      check_eq(doc.node_count(), static_cast<std::size_t>(count) + 2U);
+      check(doc.capacity() >= doc.node_count(), "capacity covers node growth");
+      check_eq(doc.root()[0].as_int64(), std::int64_t{0});
+      check_eq(doc.root()[count / 2].as_int64(),
+               static_cast<std::int64_t>(count / 2));
+      check_eq(doc.root()[count - 1].as_int64(),
+               static_cast<std::int64_t>(count - 1));
+      check(reflect::json::is_valid(input),
+            "validation-only path accepts numeric array");
     }};
 
 }  // namespace
