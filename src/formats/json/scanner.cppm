@@ -11,11 +11,76 @@ module;
 #include <utility>
 #include <vector>
 
+#if defined(__AVX2__) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
+#include <immintrin.h>
+#define REFLECT_SCANNER_AVX2_WRITER 1
+#endif
+
+#if defined(__clang__)
+#define REFLECT_SCANNER_NO_VECTORIZE _Pragma("clang loop vectorize(disable)")
+#elif defined(__GNUC__)
+#define REFLECT_SCANNER_NO_VECTORIZE _Pragma("GCC novector")
+#else
+#define REFLECT_SCANNER_NO_VECTORIZE
+#endif
+
 export module reflect.json.scanner;
 
 import reflect.engine;
 import reflect.engine.format;
 import reflect.simd;
+
+#if defined(REFLECT_SCANNER_AVX2_WRITER)
+#if defined(__clang__)
+#define REFLECT_SCANNER_TARGET_AVX2 __attribute__((target("avx2")))
+#else
+#define REFLECT_SCANNER_TARGET_AVX2
+#endif
+
+// Intrinsic-typed event writer kept in a non-exported namespace so Clang
+// module interface checks stay clean.
+namespace reflect::json::scanner::simd_writer {
+
+struct alignas(16) bit_offset_table {
+  std::uint8_t bytes[256][8];
+  constexpr bit_offset_table() noexcept : bytes{} {
+    for (std::uint32_t mask = 0; mask < 256; ++mask) {
+      std::uint32_t slot = 0;
+      for (std::uint32_t bit = 0; bit < 8; ++bit) {
+        if ((mask & (1U << bit)) != 0U) {
+          bytes[mask][slot++] = static_cast<std::uint8_t>(bit);
+        }
+      }
+    }
+  }
+};
+inline constexpr bit_offset_table kBitOffsets{};
+
+[[gnu::always_inline]] REFLECT_SCANNER_TARGET_AVX2 inline void
+write_bits_avx2(std::uint32_t*& tail, std::uint32_t base,
+                std::uint64_t bits) noexcept {
+  if (bits == 0) {
+    return;
+  }
+  std::uint32_t* dst = tail;
+  __m256i base_vec = _mm256_set1_epi32(static_cast<int>(base));
+  const __m256i eight = _mm256_set1_epi32(8);
+  while (bits != 0) {
+    const unsigned int low = static_cast<unsigned int>(bits & 0xFFU);
+    const __m128i packed = _mm_loadl_epi64(
+        reinterpret_cast<const __m128i*>(kBitOffsets.bytes[low]));
+    const __m256i offsets = _mm256_cvtepu8_epi32(packed);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst),
+                        _mm256_add_epi32(base_vec, offsets));
+    dst += static_cast<std::size_t>(std::popcount(low));
+    base_vec = _mm256_add_epi32(base_vec, eight);
+    bits >>= 8;
+  }
+  tail = dst;
+}
+
+}  // namespace reflect::json::scanner::simd_writer
+#endif
 
 export namespace reflect::json::scanner {
 
@@ -1151,6 +1216,9 @@ struct tape_builder {
 // Fast-path validation/classification helpers. Any false result sends the
 // document through the legacy tokenizer/tape builder so diagnostics keep
 // their exact offsets, messages, and error precedence.
+// Scalar runs in the benchmark payloads are short (1-10 bytes). Keep the
+// digit scans as cheap scalar loops; auto-vectorizing them adds a large
+// runtime overlap/setup prologue that dominates for short numbers.
 inline bool validate_number_fast(const char* data,
                                  std::size_t size) noexcept {
   std::size_t i = 0;
@@ -1169,6 +1237,7 @@ inline bool validate_number_fast(const char* data,
   } else if (first >= static_cast<unsigned char>('1') &&
              first <= static_cast<unsigned char>('9')) {
     ++i;
+    REFLECT_SCANNER_NO_VECTORIZE
     while (i < size && is_digit(data[i])) {
       ++i;
     }
@@ -1181,6 +1250,7 @@ inline bool validate_number_fast(const char* data,
       return false;
     }
     ++i;
+    REFLECT_SCANNER_NO_VECTORIZE
     while (i < size && is_digit(data[i])) {
       ++i;
     }
@@ -1194,6 +1264,7 @@ inline bool validate_number_fast(const char* data,
       return false;
     }
     ++i;
+    REFLECT_SCANNER_NO_VECTORIZE
     while (i < size && is_digit(data[i])) {
       ++i;
     }
@@ -1414,28 +1485,16 @@ inline constexpr std::uint32_t kEscapedFlag = 1U << 30;
 inline constexpr std::uint32_t kNonAsciiFlag = 1U << 31;
 inline constexpr std::size_t kMaxFastInput = std::size_t{1} << 26;
 
-inline std::uint64_t bits_below(std::size_t bit) noexcept {
-  return bit == 0 ? std::uint64_t{0}
-                  : ((std::uint64_t{1} << bit) - std::uint64_t{1});
-}
-
-inline unsigned popcount64(std::uint64_t value) noexcept {
-  value -= (value >> 1) & 0x5555555555555555ULL;
-  value = (value & 0x3333333333333333ULL) +
-          ((value >> 2) & 0x3333333333333333ULL);
-  value = (value + (value >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-  return static_cast<unsigned>((value * 0x0101010101010101ULL) >> 56);
-}
-
-// Writes the set bit positions of a 64-byte block in groups of four,
-// mirroring simdjson's bit indexer. Padding writes past the reported count are
-// safe because callers guarantee at least 64 slots beyond the tail, and the
-// next call overwrites them before advancing the tail.
-inline void write_event_bits(std::uint32_t*& tail, std::uint32_t base,
-                             std::uint64_t bits) noexcept {
+// Writes the set bit positions of one 64-byte event mask in ascending order.
+// Callers guarantee at least 8 slots of slack beyond the reported tail.
+[[gnu::always_inline]] inline void write_event_bits(
+    std::uint32_t*& tail, std::uint32_t base, std::uint64_t bits) noexcept {
   if (bits == 0) {
     return;
   }
+#if defined(REFLECT_SCANNER_AVX2_WRITER)
+  simd_writer::write_bits_avx2(tail, base, bits);
+#else
   std::uint32_t* const start = tail;
   std::uint32_t* dst = start;
   const unsigned int count = static_cast<unsigned int>(std::popcount(bits));
@@ -1452,6 +1511,20 @@ inline void write_event_bits(std::uint32_t*& tail, std::uint32_t base,
     --groups;
   } while (groups != 0U);
   tail = start + count;
+#endif
+}
+
+inline std::uint64_t bits_below(std::size_t bit) noexcept {
+  return bit == 0 ? std::uint64_t{0}
+                  : ((std::uint64_t{1} << bit) - std::uint64_t{1});
+}
+
+inline unsigned popcount64(std::uint64_t value) noexcept {
+  value -= (value >> 1) & 0x5555555555555555ULL;
+  value = (value & 0x3333333333333333ULL) +
+          ((value >> 2) & 0x3333333333333333ULL);
+  value = (value + (value >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+  return static_cast<unsigned>((value * 0x0101010101010101ULL) >> 56);
 }
 
 // Stage 1: block-at-a-time structural indexer. Produces a sorted array of
@@ -1486,7 +1559,7 @@ class stage1_indexer {
       const std::size_t count =
           blocks < kBatchBlocks ? blocks : kBatchBlocks;
       simd::classify_blocks(data_ + pos, count, batch);
-      ensure_space(count * 64);
+      ensure_space(count * 64 + 16);
       for (std::size_t block = 0; block < count; ++block) {
         if (!process_block<true>(batch[block], pos + block * 64,
                                  ~std::uint64_t{0})) {
@@ -1499,7 +1572,7 @@ class stage1_indexer {
       const std::size_t tail = size_ - pos;
       const simd::block_masks masks =
           simd::classify_tail(data_ + pos, tail);
-      ensure_space(64);
+      ensure_space(80);
       if (!process_block<false>(masks, pos, valid_mask(tail))) {
         return false;
       }
@@ -1801,28 +1874,37 @@ class fast_stage2 {
         tape_(tape) {}
 
   bool run() {
-    capacity_ = event_count_ / 2 + 128;
-    tape_.reserve(capacity_);
+    const char* const data = data_;
+    const std::size_t size = size_;
+    const std::uint32_t* const events = events_;
+    const std::uint32_t* const closes = closes_;
+    const std::size_t close_count = close_count_;
+    const std::uint32_t event_limit =
+        static_cast<std::uint32_t>(event_count_);
+    const std::uint32_t validation_mask =
+        validate_utf8_ ? (kEscapedFlag | kNonAsciiFlag) : kEscapedFlag;
+    // Every token consumes one event, so the event count is a safe capacity
+    // upper bound and removes per-token bounds checks.
+    tape_.reserve(static_cast<std::size_t>(event_limit) + 16);
     out_ = tape_.data();
     written_ = 0;
     static thread_local fast_frame frames[engine::format::hard_max_depth + 2];
+    fast_frame* const frame_stack = frames;
     std::uint32_t state = kRootExpect;
     std::uint32_t count = 0;
     std::uint32_t container_index = 0;
     std::size_t depth = 0;
-    const std::uint32_t event_limit =
-        static_cast<std::uint32_t>(event_count_);
     std::uint32_t i = 0;
     std::uint32_t close_cursor = 0;
     while (i < event_limit) {
-      const std::uint32_t entry = events_[i];
+      const std::uint32_t entry = events[i];
       const std::uint32_t pos = entry & kPositionMask;
-      const char c = data_[pos];
+      const char c = data[pos];
       if (c == '"') {
-        if (close_cursor >= close_count_) {
+        if (close_cursor >= close_count) {
           return false;
         }
-        const std::uint32_t close_pos = closes_[close_cursor++];
+        const std::uint32_t close_pos = closes[close_cursor++];
         ++i;
         const std::uint32_t action = kStringAction.values[state];
         if (action == kActionInvalid) {
@@ -1833,17 +1915,15 @@ class fast_stage2 {
           ++count;
         }
         const bool escaped = (entry & kEscapedFlag) != 0;
-        const bool non_ascii = (entry & kNonAsciiFlag) != 0;
-        if (escaped || (non_ascii && validate_utf8_)) {
-          if (!validate_string_span(pos, close_pos + 1)) {
+        if ((entry & validation_mask) != 0) {
+          if (!validate_string_span(data, pos, close_pos + 1,
+                                    validate_utf8_)) {
             return false;
           }
         }
         const token_kind kind =
             escaped ? token_kind::string_escaped : token_kind::string;
-        if (!append(token{pos, close_pos + 1, 0, 0, kind})) {
-          return false;
-        }
+        push(token{pos, close_pos + 1, 0, 0, kind});
         continue;
       }
       const std::uint16_t action =
@@ -1863,17 +1943,15 @@ class fast_stage2 {
         if (depth + 1 > max_depth_) {
           return false;
         }
-        fast_frame& parent = frames[depth];
+        fast_frame& parent = frame_stack[depth];
         parent.tape_index = container_index;
         parent.count = count;
         parent.state = next;
         ++depth;
         state = next;
         const std::uint32_t tape_index = written_;
-        if (!append(token{pos, pos, 0, 0,
-                          object ? token_kind::object : token_kind::array})) {
-          return false;
-        }
+        push(token{pos, pos, 0, 0,
+                   object ? token_kind::object : token_kind::array});
         container_index = tape_index;
         count = 0;
         state = object ? kObjectFirst : kArrayFirst;
@@ -1886,29 +1964,27 @@ class fast_stage2 {
         container.subtree_end = written_;
         container.count = count;
         --depth;
-        const fast_frame& parent = frames[depth];
+        const fast_frame& parent = frame_stack[depth];
         state = parent.state;
         count = parent.count;
         container_index = parent.tape_index;
         ++i;
         continue;
       }
-      std::uint32_t end =
-          i + 1 < event_limit ? (events_[i + 1] & kPositionMask)
-                              : static_cast<std::uint32_t>(size_);
-      while (end > pos && is_json_whitespace(data_[end - 1])) {
+      std::uint32_t end = i + 1 < event_limit
+                              ? (events[i + 1] & kPositionMask)
+                              : static_cast<std::uint32_t>(size);
+      while (end > pos && is_json_whitespace(data[end - 1])) {
         --end;
       }
       token_kind kind = token_kind::null_value;
       if (!classify_scalar_fast(
-              data_ + pos, static_cast<std::size_t>(end - pos), kind)) {
+              data + pos, static_cast<std::size_t>(end - pos), kind)) {
         return false;
       }
       state = action & 0x0FU;
       ++count;
-      if (!append(token{pos, end, 0, 0, kind})) {
-        return false;
-      }
+      push(token{pos, end, 0, 0, kind});
       ++i;
     }
     if (depth != 0 || state != kRootDone) {
@@ -1918,21 +1994,19 @@ class fast_stage2 {
   }
 
  private:
-  [[gnu::always_inline]] inline bool append(const token& value) {
-    if (written_ >= capacity_) {
-      return false;
-    }
+  [[gnu::always_inline]] inline void push(const token& value) {
     tape_.push_back(value);
     ++written_;
-    return true;
   }
 
-  [[gnu::noinline]] bool validate_string_span(std::uint32_t begin,
-                                              std::uint32_t end) {
+  [[gnu::noinline]] static bool validate_string_span(const char* data,
+                                                      std::uint32_t begin,
+                                                      std::uint32_t end,
+                                                      bool validate_utf8) {
     const std::string_view body{
-        data_ + begin + 1,
+        data + begin + 1,
         static_cast<std::size_t>(end - begin) - 2};
-    return validate_string_body_fast(body, validate_utf8_);
+    return validate_string_body_fast(body, validate_utf8);
   }
 
   const char* data_;
@@ -1945,7 +2019,6 @@ class fast_stage2 {
   std::size_t max_depth_;
   std::vector<token>& tape_;
   token* out_ = nullptr;
-  std::size_t capacity_ = 0;
   std::uint32_t written_ = 0;
 };
 
@@ -1975,7 +2048,7 @@ inline bool run_fast_scan(std::string_view input,
     return false;
   }
   const std::size_t event_count = stage1.count();
-  tape.reserve(event_count / 2 + 128);
+  tape.reserve(event_count + 16);
   fast_stage2 stage2{input, options, stage1.events(), event_count,
                      stage1.closes(), stage1.close_count(), tape};
   const bool ok = stage2.run();
