@@ -1941,4 +1941,30 @@ auto reflect_fields(const w3_dynamic_dup_t& input) {
       check(threw_message, "enum serialization error names hook");
     }};
 
+struct reflection_typed_double_t {
+  double score = 0.0;
+};
+
+constexpr auto reflect_fields(const reflection_typed_double_t&) {
+  return std::tuple{field{"score", &reflection_typed_double_t::score}};
+}
+
+// @test reflection.audit.typed_underflow_policy
+[[maybe_unused]] static const registrar test_reflection_typed_underflow{
+    "reflection.audit.typed_underflow_policy", [] {
+      const std::string text = R"({"score":1e-400})";
+      auto dom = reflect::json::parse<reflection_typed_double_t>(text);
+      check(!dom.has_value(), "DOM typed struct rejects underflow");
+      if (!dom) {
+        check_eq(dom.error().code,
+                 reflect::engine::error_code::number_out_of_range);
+        check_eq(dom.error().offset, text.find("1e-400"));
+      }
+      auto od = reflect::json::ondemand::parse<reflection_typed_double_t>(text);
+      check(od.has_value(), "on-demand typed struct parses underflow to zero");
+      if (od) {
+        check_eq(od->score, 0.0);
+      }
+    }};
+
 }  // namespace

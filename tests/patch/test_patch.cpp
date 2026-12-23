@@ -1443,4 +1443,133 @@ void expect_diff_structure(const document& patch_document,
       }
     }};
 
+// @test patch.deep_path_and_stack_boundaries
+[[maybe_unused]] static const registrar test_patch_deep_boundaries{
+    "patch.deep_path_and_stack_boundaries", [] {
+      const auto repeat = [](std::string_view unit, std::size_t count) {
+        std::string out;
+        out.reserve(unit.size() * count);
+        for (std::size_t index = 0; index < count; ++index) {
+          out += unit;
+        }
+        return out;
+      };
+      for (const std::size_t depth :
+           {std::size_t{7}, std::size_t{8}, std::size_t{9},
+            std::size_t{15}, std::size_t{16}, std::size_t{17},
+            std::size_t{18}}) {
+        reflect::engine::builder left_builder;
+        std::uint32_t left_root = left_builder.make_int64(1);
+        reflect::engine::builder right_builder;
+        std::uint32_t right_root = right_builder.make_int64(2);
+        for (std::size_t level = 0; level < depth; ++level) {
+          left_root = left_builder.make_array({left_root});
+          right_root = right_builder.make_array({right_root});
+        }
+        const document left = left_builder.finish(left_root);
+        const document right = right_builder.finish(right_root);
+        auto difference = diff(left, right);
+        if (!difference) {
+          fail("deep array diff failed: " +
+               describe(difference.error()));
+        }
+        const value operations = difference->root();
+        expect_equal(operations.size(), std::size_t{1});
+        const std::string expected_path = repeat("/0", depth);
+        expect_equal(operations[0]["path"].as_string(), expected_path,
+                     "deep array diff path around inline boundaries");
+        expect_equal(operations[0]["value"].as_int64(), std::int64_t{2});
+        auto applied = apply_patch(left, *difference);
+        check(applied.has_value(), "deep array diff applies");
+        if (applied) {
+          auto residual = diff(*applied, right);
+          check(residual.has_value() && render(*residual) == "[]",
+                "deep array roundtrip has no residual diff");
+        }
+        auto same = diff(left, left);
+        check(same.has_value() && render(*same) == "[]",
+              "deep array identity diff is empty");
+
+        reflect::engine::builder equal_builder;
+        std::uint32_t equal_root = equal_builder.make_double(1.0);
+        for (std::size_t level = 0; level < depth; ++level) {
+          equal_root = equal_builder.make_array({equal_root});
+        }
+        const document numerically_equal = equal_builder.finish(equal_root);
+        auto equal_diff = diff(left, numerically_equal);
+        check(equal_diff.has_value() && render(*equal_diff) == "[]",
+              "deep numeric equality sees int as double");
+
+        reflect::engine::builder object_left;
+        reflect::engine::builder object_right;
+        std::uint32_t object_left_root = object_left.make_int64(1);
+        std::uint32_t object_right_root = object_right.make_int64(2);
+        for (std::size_t level = 0; level < depth; ++level) {
+          object_left_root =
+              object_left.make_object({{"k~", object_left_root}});
+          object_right_root =
+              object_right.make_object({{"k~", object_right_root}});
+        }
+        const document object_left_doc = object_left.finish(object_left_root);
+        const document object_right_doc =
+            object_right.finish(object_right_root);
+        auto object_diff = diff(object_left_doc, object_right_doc);
+        check(object_diff.has_value(), "deep escaped object diff succeeds");
+        if (object_diff) {
+          const value object_operations = object_diff->root();
+          expect_equal(object_operations.size(), std::size_t{1});
+          expect_equal(object_operations[0]["path"].as_string(),
+                       repeat("/k~0", depth),
+                       "deep escaped object path");
+          auto applied_object =
+              apply_patch(object_left_doc, *object_diff);
+          check(applied_object.has_value(), "deep escaped object applies");
+          if (applied_object) {
+            auto residual = diff(*applied_object, object_right_doc);
+            check(residual.has_value() && render(*residual) == "[]",
+                  "deep escaped object roundtrip");
+          }
+        }
+      }
+
+      constexpr std::size_t branch_depth = 18;
+      reflect::engine::builder branch_left;
+      reflect::engine::builder branch_right;
+      std::uint32_t branch_left_leaf = branch_left.make_int64(1);
+      branch_left_leaf = branch_left.make_array({branch_left_leaf,
+                                                 branch_left.make_int64(2)});
+      std::uint32_t branch_right_leaf = branch_right.make_int64(1);
+      branch_right_leaf = branch_right.make_array(
+          {branch_right_leaf, branch_right.make_int64(3),
+           branch_right.make_int64(4)});
+      for (std::size_t level = 0; level < branch_depth; ++level) {
+        branch_left_leaf = branch_left.make_array({branch_left_leaf});
+        branch_right_leaf = branch_right.make_array({branch_right_leaf});
+      }
+      const document branch_left_doc = branch_left.finish(branch_left_leaf);
+      const document branch_right_doc = branch_right.finish(branch_right_leaf);
+      auto branch_diff = diff(branch_left_doc, branch_right_doc);
+      check(branch_diff.has_value(), "deep branching diff succeeds");
+      if (branch_diff) {
+        const std::string base = repeat("/0", branch_depth);
+        const value operations = branch_diff->root();
+        expect_equal(operations.size(), std::size_t{2});
+        expect_equal(operations[0]["op"].as_string(),
+                     std::string_view{"replace"});
+        expect_equal(operations[0]["path"].as_string(), base + "/1");
+        expect_equal(operations[0]["value"].as_int64(), std::int64_t{3});
+        expect_equal(operations[1]["op"].as_string(),
+                     std::string_view{"add"});
+        expect_equal(operations[1]["path"].as_string(), base + "/-");
+        expect_equal(operations[1]["value"].as_int64(), std::int64_t{4});
+        auto applied_branch = apply_patch(branch_left_doc, *branch_diff);
+        check(applied_branch.has_value(), "deep branching diff applies");
+        if (applied_branch) {
+          auto residual = diff(*applied_branch, branch_right_doc);
+          check(residual.has_value() && render(*residual) == "[]",
+                "deep branching diff roundtrip");
+        }
+      }
+    }};
+
 }  // namespace

@@ -2346,4 +2346,35 @@ void expect_error_depth_parity(
           "DOM rejects depth 1025 with max_depth 1025");
     }};
 
+// @test parser.lazy_numbers.exponent_saturation_fallback
+[[maybe_unused]] static const registrar test_parser_lazy_numbers_exponent_saturation_fallback{
+    "parser.lazy_numbers.exponent_saturation_fallback", [] {
+      const std::string overflow =
+          "0." + std::string(1000000, '0') + "1e10001000";
+      expect_error(overflow, 0, "number out of range");
+      const std::string underflow =
+          "1" + std::string(999999, '0') + "e-10001000";
+      expect_error(underflow, 0, "number out of range");
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      for (const std::string& input : {overflow, underflow}) {
+        const auto slow = reflect::json::parse(input, slow_options);
+        check(!slow.has_value(),
+              "slow parser rejects saturated exponent range error");
+        if (!slow) {
+          check_eq(slow.error().code,
+                   reflect::engine::error_code::number_out_of_range);
+          check_eq(std::string_view{slow.error().message},
+                   std::string_view{"number out of range"});
+        }
+      }
+      const auto zero =
+          reflect::json::parse("0e999999999999999999999");
+      check(zero.has_value(), "zero saturated exponent still accepted");
+      if (zero) {
+        check_eq(zero->root().as_double(), 0.0);
+      }
+    }};
+
 }  // namespace

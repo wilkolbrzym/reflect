@@ -3964,7 +3964,7 @@ engine::result<T> read_token_ctx(const read_context& ctx,
                                  std::uint32_t token_index);
 
 template <class T>
-engine::result<T> read_object_legacy(const document* doc,
+engine::result<T> read_object_legacy(const read_context& ctx,
                                      std::uint32_t token_index);
 
 template <class T>
@@ -4112,6 +4112,47 @@ bool read_fixed_element_tokens(const read_context& ctx,
   return true;
 }
 
+inline bool map_key_matches(const read_context& ctx,
+                            const scanner::token& key_token,
+                            std::string_view key) {
+  if (!key_token.is_string()) {
+    return false;
+  }
+  if (key_token.kind == scanner::token_kind::string) {
+    const std::size_t length =
+        static_cast<std::size_t>(key_token.end - key_token.begin - 2);
+    const char* const stored = ctx.data + key_token.begin + 1;
+    return length == key.size() &&
+           (length == 0 ||
+            (stored[0] == key.front() &&
+             bytes_equal(stored, key.data(), length)));
+  }
+  const std::string_view decoded = token_content(ctx, key_token);
+  return decoded.size() == key.size() &&
+         (key.size() == 0 ||
+          (decoded.front() == key.front() &&
+           bytes_equal(decoded.data(), key.data(), key.size())));
+}
+
+inline bool has_later_map_key(const read_context& ctx, std::uint32_t start,
+                              std::uint32_t end, std::string_view key) {
+  const scanner::token* const tokens = ctx.tokens;
+  std::uint32_t current = start;
+  while (current < end) {
+    if (current + 1 >= end) {
+      return false;
+    }
+    const scanner::token* key_token = tokens + current;
+    const scanner::token* value_token = tokens + current + 1;
+    if (map_key_matches(ctx, *key_token, key)) {
+      return true;
+    }
+    current = value_token->is_container() ? value_token->subtree_end
+                                          : current + 2;
+  }
+  return false;
+}
+
 template <class T>
 engine::result<T> read_map_tokens(const read_context& ctx,
                                   std::uint32_t token_index,
@@ -4149,6 +4190,14 @@ engine::result<T> read_map_tokens(const read_context& ctx,
     engine::result<mapped_type> parsed =
         read_token_ctx<mapped_type>(ctx, current + 1);
     if (!parsed) {
+      const std::uint32_t next =
+          value_token->is_container() ? value_token->subtree_end
+                                      : current + 2;
+      if (!ctx.first_wins &&
+          has_later_map_key(ctx, next, end, key_text)) {
+        current = next;
+        continue;
+      }
       engine::error problem = std::move(parsed.error());
       std::string message = "field '";
       message.append(key_text.data(), key_text.size());
@@ -4608,7 +4657,7 @@ engine::result<T> read_token_ctx(const read_context& ctx,
         return out;
       }
     }
-    return read_object_legacy<bare>(ctx.doc, token_index);
+    return read_object_legacy<bare>(ctx, token_index);
   } else {
     static_assert(unsupported<bare>, unsupported_type_message<bare>());
     return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
@@ -4672,10 +4721,10 @@ bool direct_parse(std::string_view input,
 }
 
 template <class T>
-engine::result<T> read_object_legacy(const document* doc,
+engine::result<T> read_object_legacy(const read_context& ctx,
                                      std::uint32_t token_index) {
   using bare = bare_t<T>;
-  const value input{doc, token_index};
+  const value input{ctx.doc, token_index};
   bare out{};
   const auto& descriptors = reflect_fields(out);
   engine::error current;
@@ -4705,8 +4754,8 @@ engine::result<T> read_object_legacy(const document* doc,
             }
             return;
           }
-          engine::result<member_type> parsed =
-              read_ondemand<member_type>(*found);
+          engine::result<member_type> parsed = read_token_ctx<member_type>(
+              ctx, value_access::index_of(*found));
           if (!parsed) {
             engine::error problem = std::move(parsed.error());
             std::string detail_message = std::move(problem.message);
@@ -4773,8 +4822,8 @@ engine::result<T> read_inherited_object(const read_context& ctx,
           }
           return true;
         }
-        engine::result<member_type> parsed =
-            read_ondemand<member_type>(*found);
+        engine::result<member_type> parsed = read_token_ctx<member_type>(
+            ctx, value_access::index_of(*found));
         if (!parsed) {
           engine::error problem = std::move(parsed.error());
           std::string detail_message = std::move(problem.message);

@@ -1,5 +1,7 @@
 module;
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -163,6 +165,41 @@ inline void set_member_value(node& member, node&& value) {
   member.key = std::move(preserved_key);
 }
 
+// LIFO stack with inline storage for the common shallow case and a heap
+// overflow for deep documents. Keeps iterative traversals stack-safe without
+// allocating on every small conversion.
+template <class T, std::size_t Inline>
+class small_stack {
+ public:
+  bool empty() const noexcept { return count_ == 0 && overflow_.empty(); }
+  T& top() noexcept {
+    return overflow_.empty() ? *slots_[count_ - 1] : overflow_.back();
+  }
+
+  void push(T value) {
+    if (overflow_.empty() && count_ < Inline) {
+      slots_[count_].emplace(std::move(value));
+      ++count_;
+      return;
+    }
+    overflow_.push_back(std::move(value));
+  }
+
+  void pop() noexcept {
+    if (!overflow_.empty()) {
+      overflow_.pop_back();
+      return;
+    }
+    --count_;
+    slots_[count_].reset();
+  }
+
+ private:
+  std::array<std::optional<T>, Inline> slots_{};
+  std::size_t count_ = 0;
+  std::vector<T> overflow_;
+};
+
 inline bool initialize_node_from_value(node& out, const engine::value& input) {
   out.kind = input.type();
   switch (out.kind) {
@@ -203,33 +240,33 @@ inline node from_value(const engine::value& input) {
   if (!initialize_node_from_value(root, input)) {
     return root;
   }
-  std::vector<convert_frame> stack;
-  stack.reserve(64);
-  stack.push_back(convert_frame{input, &root, 0,
-                                root.kind == engine::kind::object, {}});
-  if (stack.back().object) {
-    stack.back().index_by_key.reserve(input.size());
+  small_stack<convert_frame, 8> stack;
+  stack.push(convert_frame{input, &root, 0,
+                           root.kind == engine::kind::object, {}});
+  if (stack.top().object) {
+    stack.top().index_by_key.reserve(input.size());
   }
   while (!stack.empty()) {
-    if (stack.back().next >= stack.back().source.size()) {
-      stack.pop_back();
+    if (stack.top().next >= stack.top().source.size()) {
+      stack.pop();
       continue;
     }
-    const std::size_t index = stack.back().next;
-    const engine::value child_source = stack.back().source[index];
-    const bool is_object = stack.back().object;
+    const std::size_t index = stack.top().next;
+    const engine::value child_source = stack.top().source[index];
+    const bool is_object = stack.top().object;
     std::string key;
     if (is_object) {
-      key = std::string{stack.back().source.key_at(index)};
+      const std::string_view key_view = stack.top().source.key_at(index);
+      key.assign(key_view.data(), key_view.size());
     }
-    ++stack.back().next;
+    ++stack.top().next;
 
     node child;
     const bool child_is_container =
         initialize_node_from_value(child, child_source);
     node* child_target = nullptr;
     if (is_object) {
-      convert_frame& top = stack.back();
+      convert_frame& top = stack.top();
       const auto found = top.index_by_key.find(key);
       if (found != top.index_by_key.end()) {
         node& member = top.target->object[found->second];
@@ -243,7 +280,7 @@ inline node from_value(const engine::value& input) {
         top.index_by_key.emplace(key, position);
       }
     } else {
-      convert_frame& top = stack.back();
+      convert_frame& top = stack.top();
       top.target->array.push_back(std::move(child));
       child_target = &top.target->array.back();
     }
@@ -256,7 +293,7 @@ inline node from_value(const engine::value& input) {
       if (frame.object) {
         frame.index_by_key.reserve(child_source.size());
       }
-      stack.push_back(std::move(frame));
+      stack.push(std::move(frame));
     }
   }
   return root;
@@ -295,12 +332,11 @@ inline engine::document to_document(const node& input) {
       input.kind != engine::kind::object) {
     return out.finish(emit_scalar_node(out, input));
   }
-  std::vector<emit_frame> stack;
-  stack.reserve(64);
-  stack.push_back(emit_frame{&input, 0, {}, {}});
+  small_stack<emit_frame, 8> stack;
+  stack.push(emit_frame{&input, 0, {}, {}});
   std::uint32_t root = 0;
   while (!stack.empty()) {
-    emit_frame& top = stack.back();
+    emit_frame& top = stack.top();
     const node* source = top.source;
     const std::size_t count = source->kind == engine::kind::array
                                   ? source->array.size()
@@ -312,7 +348,7 @@ inline engine::document to_document(const node& input) {
                               : &source->object[index];
       if (child->kind == engine::kind::array ||
           child->kind == engine::kind::object) {
-        stack.push_back(emit_frame{child, 0, {}, {}});
+        stack.push(emit_frame{child, 0, {}, {}});
       } else {
         const std::uint32_t id = emit_scalar_node(out, *child);
         if (source->kind == engine::kind::array) {
@@ -331,11 +367,11 @@ inline engine::document to_document(const node& input) {
       id = out.make_object(std::move(top.members));
     }
     const node* completed = top.source;
-    stack.pop_back();
+    stack.pop();
     if (stack.empty()) {
       root = id;
     } else {
-      emit_frame& parent = stack.back();
+      emit_frame& parent = stack.top();
       if (parent.source->kind == engine::kind::array) {
         parent.elements.push_back(id);
       } else {
@@ -385,98 +421,104 @@ inline bool int_equals_double(std::int64_t integer, double floating) noexcept {
   return static_cast<std::int64_t>(floating) == integer;
 }
 
+inline bool leaf_equal(const node& left, const node& right) noexcept {
+  const bool left_number = left.kind == engine::kind::integer ||
+                           left.kind == engine::kind::floating;
+  const bool right_number = right.kind == engine::kind::integer ||
+                            right.kind == engine::kind::floating;
+  if (left_number && right_number) {
+    if (left.kind == engine::kind::integer &&
+        right.kind == engine::kind::integer) {
+      return left.integer == right.integer;
+    }
+    if (left.kind == engine::kind::floating &&
+        right.kind == engine::kind::floating) {
+      return left.floating == right.floating;
+    }
+    if (left.kind == engine::kind::integer) {
+      return int_equals_double(left.integer, right.floating);
+    }
+    return int_equals_double(right.integer, left.floating);
+  }
+  if (left.kind != right.kind) {
+    return false;
+  }
+  switch (left.kind) {
+    case engine::kind::null_value:
+      return true;
+    case engine::kind::boolean:
+      return left.boolean == right.boolean;
+    case engine::kind::string:
+      return left.string == right.string;
+    case engine::kind::array:
+    case engine::kind::object:
+      return false;
+    case engine::kind::integer:
+    case engine::kind::floating:
+      return false;
+  }
+  return false;
+}
+
+struct equal_frame {
+  const node* left = nullptr;
+  const node* right = nullptr;
+  std::size_t next = 0;
+  bool object = false;
+};
+
 inline bool equal(const node& left_root, const node& right_root) {
-  std::vector<std::pair<const node*, const node*>> pairs;
-  pairs.reserve(64);
-  pairs.emplace_back(&left_root, &right_root);
-  while (!pairs.empty()) {
-    const auto [left_ptr, right_ptr] = pairs.back();
-    pairs.pop_back();
-    const node& left = *left_ptr;
-    const node& right = *right_ptr;
-    const bool left_number = left.kind == engine::kind::integer ||
-                             left.kind == engine::kind::floating;
-    const bool right_number = right.kind == engine::kind::integer ||
-                              right.kind == engine::kind::floating;
-    if (left_number && right_number) {
-      if (left.kind == engine::kind::integer &&
-          right.kind == engine::kind::integer) {
-        if (left.integer != right.integer) {
-          return false;
-        }
-        continue;
-      }
-      if (left.kind == engine::kind::floating &&
-          right.kind == engine::kind::floating) {
-        if (left.floating != right.floating) {
-          return false;
-        }
-        continue;
-      }
-      if (left.kind == engine::kind::integer) {
-        if (!int_equals_double(left.integer, right.floating)) {
-          return false;
-        }
-        continue;
-      }
-      if (!int_equals_double(right.integer, left.floating)) {
+  small_stack<equal_frame, 16> frames;
+  const node* left = &left_root;
+  const node* right = &right_root;
+  for (;;) {
+    if (left->kind == engine::kind::object &&
+        right->kind == engine::kind::object) {
+      if (left->object.size() != right->object.size()) {
         return false;
       }
-      continue;
-    }
-    if (left.kind != right.kind) {
+      frames.push(equal_frame{left, right, 0, true});
+    } else if (left->kind == engine::kind::array &&
+               right->kind == engine::kind::array) {
+      if (left->array.size() != right->array.size()) {
+        return false;
+      }
+      frames.push(equal_frame{left, right, 0, false});
+    } else if (!leaf_equal(*left, *right)) {
       return false;
     }
-    switch (left.kind) {
-      case engine::kind::null_value:
-        continue;
-      case engine::kind::boolean:
-        if (left.boolean != right.boolean) {
+
+    bool descended = false;
+    while (!frames.empty()) {
+      equal_frame& frame = frames.top();
+      if (frame.object) {
+        if (frame.next >= frame.left->object.size()) {
+          frames.pop();
+          continue;
+        }
+        const node& entry = frame.left->object[frame.next++];
+        const node* other = find_member(*frame.right, entry.key);
+        if (other == nullptr) {
           return false;
         }
-        continue;
-      case engine::kind::string:
-        if (left.string != right.string) {
-          return false;
+        left = &entry;
+        right = other;
+      } else {
+        if (frame.next >= frame.left->array.size()) {
+          frames.pop();
+          continue;
         }
-        continue;
-      case engine::kind::array:
-        if (left.array.size() != right.array.size()) {
-          return false;
-        }
-        for (std::size_t index = 0; index < left.array.size(); ++index) {
-          pairs.emplace_back(&left.array[index], &right.array[index]);
-        }
-        continue;
-      case engine::kind::object: {
-        if (left.object.size() != right.object.size()) {
-          return false;
-        }
-        std::vector<bool> matched(right.object.size(), false);
-        for (const node& entry : left.object) {
-          bool found = false;
-          for (std::size_t index = 0; index < right.object.size();
-               ++index) {
-            if (matched[index] || right.object[index].key != entry.key) {
-              continue;
-            }
-            matched[index] = true;
-            pairs.emplace_back(&entry, &right.object[index]);
-            found = true;
-            break;
-          }
-          if (!found) {
-            return false;
-          }
-        }
-        continue;
+        const std::size_t index = frame.next++;
+        left = &frame.left->array[index];
+        right = &frame.right->array[index];
       }
-      case engine::kind::integer:
-      case engine::kind::floating:
-        return false;
+      descended = true;
+      break;
+    }
+    if (!descended) {
+      return true;
     }
   }
-  return true;
 }
 
 inline std::unexpected<engine::error> failure(engine::error_code code,
@@ -780,18 +822,61 @@ inline std::string escape_token(std::string_view token) {
   return out;
 }
 
-inline std::string child_path(const std::string& base,
-                              std::string_view token) {
-  std::string out = base;
-  out.push_back('/');
-  out += escape_token(token);
-  return out;
-}
+struct path_node {
+  std::size_t parent = 0;
+  std::string token;
+};
 
-inline std::string index_path(const std::string& base, std::size_t index) {
-  std::string out = base;
-  out.push_back('/');
-  out += std::to_string(index);
+// Append-only path table. Tasks store an index instead of copying the full
+// pointer text at every level, keeping deep diff paths linear in total token
+// bytes. The inline slots avoid heap allocation for small documents.
+class path_arena {
+ public:
+  std::size_t add(std::size_t parent, std::string token) {
+    path_node node{parent, std::move(token)};
+    if (total_ < inline_capacity) {
+      slots_[total_] = std::move(node);
+      return ++total_;
+    }
+    overflow_.push_back(std::move(node));
+    return ++total_;
+  }
+
+  const path_node& at(std::size_t id) const noexcept {
+    const std::size_t index = id - 1;
+    if (index < inline_capacity) {
+      return slots_[index];
+    }
+    return overflow_[index - inline_capacity];
+  }
+
+ private:
+  static constexpr std::size_t inline_capacity = 16;
+  std::array<path_node, inline_capacity> slots_{};
+  std::size_t total_ = 0;
+  std::vector<path_node> overflow_;
+};
+
+inline std::string build_path(const path_arena& paths,
+                              std::string_view root_path, std::size_t id) {
+  std::size_t total = root_path.size();
+  for (std::size_t current = id; current != 0;
+       current = paths.at(current).parent) {
+    total += 1 + paths.at(current).token.size();
+  }
+  std::string out;
+  out.resize(total);
+  std::copy(root_path.begin(), root_path.end(), out.begin());
+  std::size_t position = total;
+  for (std::size_t current = id; current != 0;
+       current = paths.at(current).parent) {
+    const std::string& token = paths.at(current).token;
+    position -= token.size();
+    std::copy(token.begin(), token.end(),
+              out.begin() + static_cast<std::ptrdiff_t>(position));
+    --position;
+    out[position] = '/';
+  }
   return out;
 }
 
@@ -824,63 +909,75 @@ struct diff_task {
   diff_task_kind kind = diff_task_kind::compare;
   const node* left = nullptr;
   const node* right = nullptr;
-  std::string path;
+  std::size_t path_id = 0;
 };
 
 inline void diff_nodes(const node& left_root, const node& right_root,
                        const std::string& root_path,
                        std::vector<node>& operations) {
-  std::vector<diff_task> stack;
-  stack.reserve(64);
-  stack.push_back(diff_task{diff_task_kind::compare, &left_root, &right_root,
-                            root_path});
-  std::vector<diff_task> pending;
+  if (equal(left_root, right_root)) {
+    return;
+  }
+  path_arena paths;
+  small_stack<diff_task, 8> stack;
+  stack.push(diff_task{diff_task_kind::compare, &left_root, &right_root, 0});
   while (!stack.empty()) {
-    diff_task task = std::move(stack.back());
-    stack.pop_back();
+    const diff_task task = stack.top();
+    stack.pop();
     if (task.kind == diff_task_kind::emit_remove) {
-      operations.push_back(
-          make_operation("remove", std::move(task.path), nullptr));
+      operations.push_back(make_operation(
+          "remove", build_path(paths, root_path, task.path_id), nullptr));
       continue;
     }
     if (task.kind == diff_task_kind::emit_add) {
-      operations.push_back(
-          make_operation("add", std::move(task.path), task.right));
+      operations.push_back(make_operation(
+          "add", build_path(paths, root_path, task.path_id), task.right));
       continue;
     }
     if (task.kind == diff_task_kind::emit_replace) {
-      operations.push_back(
-          make_operation("replace", std::move(task.path), task.right));
+      operations.push_back(make_operation(
+          "replace", build_path(paths, root_path, task.path_id), task.right));
       continue;
     }
     const node& left = *task.left;
     const node& right = *task.right;
-    if (equal(left, right)) {
-      continue;
-    }
     if (left.kind == engine::kind::object &&
         right.kind == engine::kind::object) {
-      pending.clear();
-      for (const node& entry : left.object) {
-        const std::string member_path = child_path(task.path, entry.key);
+      // Push right-only adds first so left-side work executes before them.
+      for (std::size_t i = right.object.size(); i-- > 0;) {
+        const node& entry = right.object[i];
+        if (find_member(left, entry.key) == nullptr) {
+          const std::size_t id =
+              paths.add(task.path_id, escape_token(entry.key));
+          stack.push(diff_task{diff_task_kind::emit_add, nullptr, &entry, id});
+        }
+      }
+      for (std::size_t i = left.object.size(); i-- > 0;) {
+        const node& entry = left.object[i];
         const node* other = find_member(right, entry.key);
         if (other == nullptr) {
-          pending.push_back(diff_task{diff_task_kind::emit_remove, nullptr,
-                                      nullptr, member_path});
-        } else {
-          pending.push_back(diff_task{diff_task_kind::compare, &entry, other,
-                                      member_path});
+          const std::size_t id =
+              paths.add(task.path_id, escape_token(entry.key));
+          stack.push(
+              diff_task{diff_task_kind::emit_remove, nullptr, nullptr, id});
+          continue;
         }
-      }
-      for (const node& entry : right.object) {
-        if (find_member(left, entry.key) == nullptr) {
-          pending.push_back(diff_task{
-              diff_task_kind::emit_add, nullptr, &entry,
-              child_path(task.path, entry.key)});
+        const bool left_container = entry.kind == engine::kind::array ||
+                                    entry.kind == engine::kind::object;
+        const bool right_container = other->kind == engine::kind::array ||
+                                     other->kind == engine::kind::object;
+        if (left_container && right_container &&
+            entry.kind == other->kind) {
+          const std::size_t id =
+              paths.add(task.path_id, escape_token(entry.key));
+          stack.push(
+              diff_task{diff_task_kind::compare, &entry, other, id});
+        } else if (!leaf_equal(entry, *other)) {
+          const std::size_t id =
+              paths.add(task.path_id, escape_token(entry.key));
+          stack.push(
+              diff_task{diff_task_kind::emit_replace, nullptr, other, id});
         }
-      }
-      for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
-        stack.push_back(std::move(*it));
       }
       continue;
     }
@@ -889,30 +986,45 @@ inline void diff_nodes(const node& left_root, const node& right_root,
       const std::size_t common =
           left.array.size() < right.array.size() ? left.array.size()
                                                  : right.array.size();
-      pending.clear();
-      for (std::size_t index = 0; index < common; ++index) {
-        pending.push_back(diff_task{
-            diff_task_kind::compare, &left.array[index],
-            &right.array[index], index_path(task.path, index)});
-      }
-      if (left.array.size() > common) {
-        for (std::size_t index = left.array.size(); index > common; --index) {
-          pending.push_back(diff_task{
-              diff_task_kind::emit_remove, nullptr, nullptr,
-              index_path(task.path, index - 1)});
+      if (right.array.size() > common) {
+        const std::size_t add_path_id =
+            paths.add(task.path_id, std::string{"-"});
+        for (std::size_t i = right.array.size(); i-- > common;) {
+          stack.push(diff_task{diff_task_kind::emit_add, nullptr,
+                               &right.array[i], add_path_id});
         }
       }
-      for (std::size_t index = common; index < right.array.size(); ++index) {
-        pending.push_back(diff_task{
-            diff_task_kind::emit_add, nullptr, &right.array[index],
-            task.path + "/-"});
+      for (std::size_t i = common; i < left.array.size(); ++i) {
+        const std::size_t id = paths.add(task.path_id, std::to_string(i));
+        stack.push(
+            diff_task{diff_task_kind::emit_remove, nullptr, nullptr, id});
       }
-      for (auto it = pending.rbegin(); it != pending.rend(); ++it) {
-        stack.push_back(std::move(*it));
+      for (std::size_t i = common; i-- > 0;) {
+        const node& left_child = left.array[i];
+        const node& right_child = right.array[i];
+        const bool left_container = left_child.kind == engine::kind::array ||
+                                    left_child.kind == engine::kind::object;
+        const bool right_container = right_child.kind == engine::kind::array ||
+                                     right_child.kind == engine::kind::object;
+        if (left_container && right_container &&
+            left_child.kind == right_child.kind) {
+          const std::size_t id =
+              paths.add(task.path_id, std::to_string(i));
+          stack.push(diff_task{diff_task_kind::compare, &left_child,
+                               &right_child, id});
+        } else if (!leaf_equal(left_child, right_child)) {
+          const std::size_t id =
+              paths.add(task.path_id, std::to_string(i));
+          stack.push(diff_task{diff_task_kind::emit_replace, nullptr,
+                               &right_child, id});
+        }
       }
       continue;
     }
-    operations.push_back(make_operation("replace", task.path, &right));
+    if (!leaf_equal(left, right)) {
+      operations.push_back(make_operation(
+          "replace", build_path(paths, root_path, task.path_id), &right));
+    }
   }
 }
 
