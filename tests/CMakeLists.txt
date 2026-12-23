@@ -33,6 +33,7 @@ target_sources(
     test_io.cpp
     test_patch.cpp
     test_dom_api.cpp
+    test_perf_typed.cpp
     test_api_modern.cpp
     test_api_edge.cpp
 )

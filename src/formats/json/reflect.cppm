@@ -109,6 +109,10 @@ engine::result<T> parse(std::string_view input, const parse_options& options) {
       "reflect::json::parse<T> cannot return string_view members: the parsed "
       "document is temporary; use from_document<T>/get with a live document "
       "or store strings as std::string");
+  T direct{};
+  if (reflect::json::ondemand::detail::direct_parse(input, options, direct)) {
+    return direct;
+  }
   engine::result<engine::document> parsed = parser::parse(input, options);
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};
