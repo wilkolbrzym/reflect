@@ -85,9 +85,13 @@ jobs:
           - name: Clang 23
             compiler: clang
             preset: clang-debug
+          # GCC 16 Release can ICE in nonnull_arg_p while compiling
+          # src/formats/json/scanner.cppm; use the same workaround as the
+          # benchmark workflow.
           - name: GCC 16 Release
             compiler: gcc
             preset: gcc-release
+            cxx_flags: -DCMAKE_CXX_FLAGS=-fno-builtin-memcpy
           - name: Clang 23 Release
             compiler: clang
             preset: clang-release
@@ -127,6 +131,7 @@ jobs:
       - name: Configure
         run: >-
           cmake --preset ${{ matrix.preset }}
+          ${{ matrix.cxx_flags }}
           -DREFLECT_BUILD_EXAMPLES=OFF
           -DREFLECT_BUILD_BENCHMARKS=OFF
 

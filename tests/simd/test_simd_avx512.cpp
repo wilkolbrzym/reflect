@@ -43,6 +43,8 @@ bool avx512_available() {
 #endif
 }
 
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
+    defined(_M_IX86)
 std::uint64_t mix_hash(std::uint64_t seed, std::uint64_t value) noexcept {
   seed ^= value + 0x9E3779B97F4A7C15ULL + (seed << 6) + (seed >> 2);
   return seed;
@@ -234,6 +236,7 @@ void fill_whitespace(std::string& text, std::uint64_t seed) {
     character = kWhitespace[(state >> 32) % kWhitespace.size()];
   }
 }
+#endif
 
 struct override_scope {
   override_scope() { clear_isa_override(); }
@@ -330,10 +333,9 @@ class page_guard_buffer {
         return;
       }
       override_scope scope;
-      const std::vector<std::string> blocks = build_blocks();
-
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
     defined(_M_IX86)
+      const std::vector<std::string> blocks = build_blocks();
       const bool has_avx2 = is_isa_supported(isa::avx2);
       check(set_isa_override(isa::avx512), "set avx512 override");
       check_eq(active_isa(), isa::avx512);
