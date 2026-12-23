@@ -27,6 +27,7 @@ set(REFLECT_MODULE_SOURCES
   src/engine/engine.cppm
   src/engine/reflection.cppm
   src/engine/format.cppm
+  src/sanitize/sanitize.cppm
   src/formats/json/scanner.cppm
   src/formats/json/clean.cppm
   src/formats/json/ondemand.cppm

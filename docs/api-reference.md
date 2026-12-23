@@ -47,6 +47,7 @@ directly.
 | `reflect.engine` | [core/engine.md](api/core/engine.md) |
 | `reflect.engine.reflection` | [core/reflection.md](api/core/reflection.md) |
 | `reflect.engine.format` | [core/format.md](api/core/format.md) |
+| `reflect.sanitize` | [sanitize.md](api/sanitize.md) |
 | `reflect.json` | [json/README.md](api/json/README.md) |
 | `reflect.json.scanner` | [json/scanner.md](api/json/scanner.md) |
 | `reflect.json.clean` | [json/clean.md](api/json/clean.md) |

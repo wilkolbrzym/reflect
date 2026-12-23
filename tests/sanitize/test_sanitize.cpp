@@ -1,0 +1,473 @@
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <initializer_list>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+import reflect.engine;
+import reflect.sanitize;
+import reflect.test.harness;
+
+using reflect::sanitize::category;
+using reflect::sanitize::check_dom;
+using reflect::sanitize::check_tape;
+using reflect::sanitize::check_text_range;
+using reflect::sanitize::check_utf8;
+using reflect::sanitize::code;
+using reflect::sanitize::code_name;
+using reflect::sanitize::diagnostic;
+using reflect::sanitize::dom_witness;
+using reflect::sanitize::member_witness;
+using reflect::sanitize::node_witness;
+using reflect::sanitize::no_value;
+using reflect::sanitize::report_builder;
+using reflect::sanitize::render_report_json;
+using reflect::sanitize::tape_kind;
+using reflect::sanitize::tape_token;
+using reflect::test::check;
+using reflect::test::check_eq;
+using reflect::test::fail;
+using reflect::test::registrar;
+
+namespace {
+
+std::string make_bytes(std::initializer_list<unsigned char> bytes) {
+  std::string out;
+  out.reserve(bytes.size());
+  for (const unsigned char byte : bytes) {
+    out.push_back(static_cast<char>(byte));
+  }
+  return out;
+}
+
+dom_witness valid_dom() {
+  static constexpr node_witness nodes[] = {
+      node_witness{reflect::engine::kind::null_value, false, 0, 0},
+      node_witness{reflect::engine::kind::string, false, 0, 3},
+      node_witness{reflect::engine::kind::array, false, 0, 2},
+      node_witness{reflect::engine::kind::integer, false, 0, 0},
+      node_witness{reflect::engine::kind::boolean, true, 0, 0},
+      node_witness{reflect::engine::kind::object, false, 0, 1},
+  };
+  static constexpr std::uint32_t elements[] = {3, 4};
+  static constexpr member_witness members[] = {
+      member_witness{0, 1, 4},
+  };
+  return dom_witness{nodes, elements, members, 3, 5};
+}
+
+void expect_ok(const std::expected<void, diagnostic>& result,
+               std::string_view what) {
+  if (!result) {
+    fail(std::string{what} + " unexpectedly failed with " +
+         std::string{code_name(result.error().code_id)});
+  }
+}
+
+void expect_code(const std::expected<void, diagnostic>& result, code expected,
+                 std::string_view what) {
+  if (result) {
+    fail(std::string{what} + " unexpectedly passed");
+  }
+  check_eq(result.error().code_id, expected);
+}
+
+// @test sanitize.text.range_valid_and_invalid
+[[maybe_unused]] static const registrar test_sanitize_text_range{
+    "sanitize.text.range_valid_and_invalid", [] {
+      expect_ok(check_text_range(16, 0, 0), "empty range at zero");
+      expect_ok(check_text_range(16, 16, 0), "empty range at end");
+      expect_ok(check_text_range(16, 7, 9), "full suffix range");
+      expect_ok(check_text_range(0, 0, 0), "empty arena");
+      const auto offset = check_text_range(16, 17, 0);
+      expect_code(offset, code::text_offset_out_of_range, "offset past end");
+      check_eq(offset.error().offset, std::size_t{17});
+      check_eq(offset.error().limit, std::size_t{16});
+      const auto length = check_text_range(16, 10, 7);
+      expect_code(length, code::text_range_out_of_bounds, "length overflow");
+      check_eq(length.error().offset, std::size_t{10});
+      check_eq(length.error().length, std::size_t{7});
+      check_eq(length.error().limit, std::size_t{16});
+      expect_code(check_text_range(0, 0, 1), code::text_range_out_of_bounds,
+                  "length past empty arena");
+      // A 32-bit range must not wrap when widened to size_t.
+      expect_code(check_text_range(1024, 1023, 0xFFFFFFFFU),
+                  code::text_range_out_of_bounds, "wrapped length");
+    }};
+
+// @test sanitize.dom.valid_document
+[[maybe_unused]] static const registrar test_sanitize_dom_valid{
+    "sanitize.dom.valid_document", [] {
+      const dom_witness witness = valid_dom();
+      expect_ok(check_dom(witness), "valid document");
+      expect_ok(check_dom(dom_witness{}), "degenerate empty document");
+      const auto raw_float = dom_witness{
+          std::span<const node_witness>{witness.nodes},
+          witness.elements,
+          witness.members,
+          3,
+          1,
+      };
+      // Root is a string; its text range is still valid.
+      expect_ok(check_dom(raw_float), "string root document");
+    }};
+
+// @test sanitize.dom.invalid_node_table
+[[maybe_unused]] static const registrar test_sanitize_dom_invalid_nodes{
+    "sanitize.dom.invalid_node_table", [] {
+      const dom_witness base = valid_dom();
+      node_witness nodes[6] = {base.nodes[0], base.nodes[1], base.nodes[2],
+                               base.nodes[3], base.nodes[4], base.nodes[5]};
+      dom_witness witness = base;
+      witness.nodes = nodes;
+      witness.root_index = 6;
+      const auto root = check_dom(witness);
+      expect_code(root, code::dom_root_out_of_range, "root past node count");
+      check_eq(root.error().limit, std::size_t{6});
+      witness.root_index = 5;
+
+      nodes[0] = node_witness{reflect::engine::kind::boolean, true, 0, 0};
+      expect_code(check_dom(witness), code::dom_node_zero_not_null,
+                  "node zero not null");
+      nodes[0] = base.nodes[0];
+
+      nodes[1] = node_witness{static_cast<reflect::engine::kind>(99), false,
+                              0, 0};
+      expect_code(check_dom(witness), code::dom_node_kind_invalid,
+                  "invalid node kind");
+      nodes[1] = base.nodes[1];
+
+      nodes[1] = node_witness{reflect::engine::kind::string, true, 0, 3};
+      expect_code(check_dom(witness), code::dom_flag_invalid,
+                  "flag on string node");
+      nodes[1] = base.nodes[1];
+
+      nodes[1] = node_witness{reflect::engine::kind::string, false, 1, 3};
+      const auto text = check_dom(witness);
+      expect_code(text, code::dom_node_range_out_of_bounds,
+                  "string range past text");
+      check_eq(text.error().index, std::size_t{1});
+      check_eq(text.error().offset, std::size_t{1});
+      check_eq(text.error().length, std::size_t{3});
+      check_eq(text.error().limit, std::size_t{3});
+    }};
+
+// @test sanitize.dom.invalid_children_and_members
+[[maybe_unused]] static const registrar test_sanitize_dom_children{
+    "sanitize.dom.invalid_children_and_members", [] {
+      const dom_witness base = valid_dom();
+      std::uint32_t elements[2] = {3, 1};
+      dom_witness witness = base;
+      witness.elements = elements;
+      elements[1] = 6;
+      const auto child = check_dom(witness);
+      expect_code(child, code::dom_child_index_out_of_range,
+                  "element child index past node count");
+      check_eq(child.error().index, std::size_t{1});
+      check_eq(child.error().offset, std::size_t{6});
+      check_eq(child.error().limit, std::size_t{6});
+      elements[1] = 4;
+
+      node_witness nodes[6] = {base.nodes[0], base.nodes[1], base.nodes[2],
+                               base.nodes[3], base.nodes[4], base.nodes[5]};
+      nodes[2] = node_witness{reflect::engine::kind::array, false, 1, 2};
+      witness.nodes = nodes;
+      const auto array = check_dom(witness);
+      expect_code(array, code::dom_node_range_out_of_bounds,
+                  "array slice past elements");
+      check_eq(array.error().limit, std::size_t{2});
+      nodes[2] = base.nodes[2];
+
+      nodes[5] = node_witness{reflect::engine::kind::object, false, 0, 2};
+      const auto object = check_dom(witness);
+      expect_code(object, code::dom_node_range_out_of_bounds,
+                  "object slice past members");
+      check_eq(object.error().limit, std::size_t{1});
+      nodes[5] = base.nodes[5];
+
+      member_witness members[1] = {member_witness{4, 0, 4}};
+      witness.members = members;
+      const auto key_offset = check_dom(witness);
+      expect_code(key_offset, code::dom_key_offset_out_of_range,
+                  "key offset past text");
+      members[0] = member_witness{2, 2, 4};
+      const auto key_range = check_dom(witness);
+      expect_code(key_range, code::dom_key_range_out_of_bounds,
+                  "key length past text");
+      check_eq(key_range.error().index, std::size_t{0});
+      check_eq(key_range.error().offset, std::size_t{2});
+      check_eq(key_range.error().length, std::size_t{2});
+      members[0] = member_witness{0, 1, 6};
+      const auto value = check_dom(witness);
+      expect_code(value, code::dom_child_index_out_of_range,
+                  "member value past node count");
+      check_eq(value.error().index, std::size_t{0});
+      check_eq(value.error().offset, std::size_t{6});
+    }};
+
+// @test sanitize.tape.valid_documents
+[[maybe_unused]] static const registrar test_sanitize_tape_valid{
+    "sanitize.tape.valid_documents", [] {
+      const std::string_view input = "{\"a\":[1,true]}";
+      const std::vector<tape_token> tokens{
+          tape_token{0, 14, 5, 1, tape_kind::object},
+          tape_token{1, 4, 0, 0, tape_kind::string},
+          tape_token{5, 13, 5, 2, tape_kind::array},
+          tape_token{6, 7, 0, 0, tape_kind::number},
+          tape_token{8, 12, 0, 0, tape_kind::true_value},
+      };
+      expect_ok(check_tape(tokens, input), "nested object and array");
+
+      const std::string_view scalar = "null";
+      const std::vector<tape_token> one{
+          tape_token{0, 4, 0, 0, tape_kind::null_value},
+      };
+      expect_ok(check_tape(one, scalar), "single scalar root");
+
+      const std::string_view empty_array = "[]";
+      const std::vector<tape_token> empty{
+          tape_token{0, 2, 1, 0, tape_kind::array},
+      };
+      expect_ok(check_tape(empty, empty_array), "empty array");
+
+      const std::string_view escaped = "\"a\\nb\"";
+      const std::vector<tape_token> string_token{
+          tape_token{0, 6, 0, 0, tape_kind::string_escaped},
+      };
+      expect_ok(check_tape(string_token, escaped), "escaped string token");
+    }};
+
+// @test sanitize.tape.invalid_ranges_and_tokens
+[[maybe_unused]] static const registrar test_sanitize_tape_invalid_ranges{
+    "sanitize.tape.invalid_ranges_and_tokens", [] {
+      const std::string_view input = "[]";
+      expect_code(check_tape({}, input), code::tape_empty, "empty tape");
+
+      std::vector<tape_token> tokens{
+          tape_token{0, 2, 1, 0, static_cast<tape_kind>(99)},
+      };
+      expect_code(check_tape(tokens, input), code::tape_kind_invalid,
+                  "invalid tape kind");
+
+      tokens[0] = tape_token{2, 1, 1, 0, tape_kind::array};
+      expect_code(check_tape(tokens, input), code::tape_range_invalid,
+                  "end before begin");
+
+      tokens[0] = tape_token{0, 3, 1, 0, tape_kind::array};
+      expect_code(check_tape(tokens, input), code::tape_offset_out_of_range,
+                  "end past input");
+
+      tokens[0] = tape_token{0, 1, 1, 0, tape_kind::array};
+      expect_code(check_tape(tokens, input), code::tape_range_invalid,
+                  "container shorter than delimiters");
+
+      const std::string_view braces = "{}";
+      tokens[0] = tape_token{0, 2, 1, 0, tape_kind::array};
+      expect_code(check_tape(tokens, braces), code::tape_delimiter_mismatch,
+                  "delimiter mismatch");
+
+      const std::string_view quoted = "\"x\"";
+      std::vector<tape_token> string_tokens{
+          tape_token{0, 3, 0, 0, tape_kind::string},
+      };
+      expect_ok(check_tape(string_tokens, quoted), "quoted string");
+      string_tokens[0].begin = 1;
+      string_tokens[0].end = 3;
+      expect_code(check_tape(string_tokens, quoted),
+                  code::tape_literal_invalid, "string missing opening quote");
+      string_tokens[0] = tape_token{0, 1, 0, 0, tape_kind::string};
+      expect_code(check_tape(string_tokens, quoted), code::tape_range_invalid,
+                  "string shorter than two quotes");
+
+      const std::string_view number = "12";
+      std::vector<tape_token> number_tokens{
+          tape_token{0, 2, 0, 0, tape_kind::true_value},
+      };
+      expect_code(check_tape(number_tokens, number),
+                  code::tape_literal_invalid, "true literal mismatch");
+      number_tokens[0] = tape_token{0, 2, 0, 0, tape_kind::number};
+      expect_ok(check_tape(number_tokens, number), "number token");
+      const std::string_view bad_number = "+1";
+      expect_code(check_tape(number_tokens, bad_number),
+                  code::tape_literal_invalid, "number prefix");
+    }};
+
+// @test sanitize.tape.invalid_structure
+[[maybe_unused]] static const registrar test_sanitize_tape_structure{
+    "sanitize.tape.invalid_structure", [] {
+      const std::string_view input = "{\"a\":1}";
+      std::vector<tape_token> tokens{
+          tape_token{0, 7, 3, 1, tape_kind::object},
+          tape_token{1, 4, 0, 0, tape_kind::string},
+          tape_token{5, 6, 0, 0, tape_kind::number},
+      };
+      expect_ok(check_tape(tokens, input), "valid object");
+      tokens[0].subtree_end = 0;
+      expect_code(check_tape(tokens, input), code::tape_subtree_range_invalid,
+                  "subtree_end at token index");
+      tokens[0].subtree_end = 4;
+      expect_code(check_tape(tokens, input), code::tape_subtree_range_invalid,
+                  "subtree_end past tape");
+      tokens[0].subtree_end = 3;
+      tokens[0].count = 2;
+      const auto count =
+          check_tape(tokens, input);
+      expect_code(count, code::tape_child_count_mismatch,
+                  "object member count mismatch");
+      check_eq(count.error().offset, std::size_t{1});
+      check_eq(count.error().limit, std::size_t{2});
+      tokens[0].count = 1;
+      tokens[1] = tape_token{5, 6, 0, 0, tape_kind::number};
+      expect_code(check_tape(tokens, input), code::tape_object_member_invalid,
+                  "non-string object key");
+      tokens[1] = tape_token{1, 4, 0, 0, tape_kind::string};
+
+      const std::string_view array_input = "[1]";
+      std::vector<tape_token> array_tokens{
+          tape_token{0, 3, 2, 1, tape_kind::array},
+          tape_token{1, 2, 0, 0, tape_kind::number},
+      };
+      expect_ok(check_tape(array_tokens, array_input), "valid array");
+      array_tokens[0].count = 0;
+      expect_code(check_tape(array_tokens, array_input),
+                  code::tape_child_count_mismatch,
+                  "array element count mismatch");
+      array_tokens[0].count = 1;
+      array_tokens[0].subtree_end = 0;
+      expect_code(check_tape(array_tokens, array_input),
+                  code::tape_subtree_range_invalid,
+                  "array subtree ends at token index");
+
+      const std::string_view trailing = "[] []";
+      std::vector<tape_token> trailing_tokens{
+          tape_token{0, 2, 1, 0, tape_kind::array},
+      };
+      // Adding a second root token is a trailing-token violation.
+      const std::string_view two_roots = "[][]";
+      trailing_tokens[0].end = 2;
+      trailing_tokens.push_back(tape_token{2, 4, 3, 0, tape_kind::array});
+      expect_code(check_tape(trailing_tokens, two_roots),
+                  code::tape_trailing_tokens, "two root tokens");
+      check(trailing.size() == 5, "input fixture length is stable");
+
+      const std::string_view nested = "[[[]]]";
+      const std::vector<tape_token> nested_tokens{
+          tape_token{0, 6, 3, 1, tape_kind::array},
+          tape_token{1, 5, 3, 1, tape_kind::array},
+          tape_token{2, 4, 3, 0, tape_kind::array},
+      };
+      expect_ok(check_tape(nested_tokens, nested, 3), "depth at limit");
+      expect_code(check_tape(nested_tokens, nested, 2),
+                  code::tape_depth_limit, "depth over limit");
+    }};
+
+// @test sanitize.utf8.valid_and_invalid
+[[maybe_unused]] static const registrar test_sanitize_utf8{
+    "sanitize.utf8.valid_and_invalid", [] {
+      expect_ok(check_utf8(""), "empty");
+      expect_ok(check_utf8("hello"), "ascii");
+      expect_ok(check_utf8(make_bytes({0xC2, 0xA2})), "two-byte sequence");
+      expect_ok(check_utf8(make_bytes({0xE2, 0x82, 0xAC})),
+                "three-byte sequence");
+      expect_ok(check_utf8(make_bytes({0xF0, 0x9F, 0x98, 0x80})),
+                "four-byte sequence");
+      expect_ok(check_utf8(make_bytes({0xED, 0x9F, 0xBF})),
+                "largest non-surrogate");
+
+      const auto truncated =
+          check_utf8(make_bytes({0xE2, 0x82}));
+      expect_code(truncated, code::utf8_truncated, "truncated");
+      check_eq(truncated.error().offset, std::size_t{0});
+      expect_code(check_utf8(make_bytes({0x80})), code::utf8_invalid_lead,
+                  "continuation lead");
+      const auto continuation =
+          check_utf8(make_bytes({0x41, 0xC3, 0x41}));
+      expect_code(continuation, code::utf8_invalid_continuation,
+                  "bad continuation");
+      check_eq(continuation.error().offset, std::size_t{1});
+      check_eq(continuation.error().index, std::size_t{2});
+      expect_code(check_utf8(make_bytes({0xC0, 0xAF})), code::utf8_overlong,
+                  "overlong lead");
+      expect_code(check_utf8(make_bytes({0xE0, 0x80, 0x80})),
+                  code::utf8_overlong, "overlong three-byte");
+      expect_code(check_utf8(make_bytes({0xF0, 0x80, 0x80, 0x80})),
+                  code::utf8_overlong, "overlong four-byte");
+      expect_code(check_utf8(make_bytes({0xED, 0xA0, 0x80})),
+                  code::utf8_surrogate, "surrogate");
+      expect_code(check_utf8(make_bytes({0xF4, 0x90, 0x80, 0x80})),
+                  code::utf8_codepoint_out_of_range, "above U+10FFFF");
+      expect_code(check_utf8(make_bytes({0xF5, 0x80, 0x80, 0x80})),
+                  code::utf8_codepoint_out_of_range, "invalid lead above F4");
+    }};
+
+// @test sanitize.report.deterministic_json_and_dedup
+[[maybe_unused]] static const registrar test_sanitize_report_json{
+    "sanitize.report.deterministic_json_and_dedup", [] {
+      report_builder report;
+      const diagnostic first{code::dom_child_index_out_of_range, 2, 3,
+                             no_value, 5, "child index exceeds node table"};
+      report.add(7, first);
+      report.add(7, first);
+      const diagnostic second{code::tape_empty, no_value, no_value, no_value,
+                              no_value, "tape is empty"};
+      report.add(9, second);
+      check_eq(report.entries().size(), std::size_t{2});
+      check_eq(report.dropped_count(), std::size_t{1});
+      check_eq(report.entries()[0].sequence, std::uint64_t{0});
+      check_eq(report.entries()[1].sequence, std::uint64_t{2});
+      check_eq(category_name(category_of(first.code_id)),
+               std::string_view{"reflect"});
+      const std::string json = render_report_json(report, 128);
+      const std::string expected =
+          "{\"schema\":\"reflectsan.report.v1\",\"input_size\":128,"
+          "\"error_count\":2,\"dropped_count\":1,\"errors\":["
+          "{\"sequence\":0,\"site_id\":7,\"category\":\"reflect\","
+          "\"code\":1007,\"name\":\"dom_child_index_out_of_range\","
+          "\"index\":2,\"offset\":3,\"length\":null,\"limit\":5,"
+          "\"detail\":\"child index exceeds node table\"},"
+          "{\"sequence\":2,\"site_id\":9,\"category\":\"reflect\","
+          "\"code\":1010,\"name\":\"tape_empty\",\"index\":null,"
+          "\"offset\":null,\"length\":null,\"limit\":null,"
+          "\"detail\":\"tape is empty\"}]}\n";
+      check_eq(json, expected);
+      check_eq(render_report_json(report, 128), json);
+      check_eq(render_report_json(report), std::string{
+          "{\"schema\":\"reflectsan.report.v1\",\"input_size\":null,"
+          "\"error_count\":2,\"dropped_count\":1,\"errors\":["
+          "{\"sequence\":0,\"site_id\":7,\"category\":\"reflect\","
+          "\"code\":1007,\"name\":\"dom_child_index_out_of_range\","
+          "\"index\":2,\"offset\":3,\"length\":null,\"limit\":5,"
+          "\"detail\":\"child index exceeds node table\"},"
+          "{\"sequence\":2,\"site_id\":9,\"category\":\"reflect\","
+          "\"code\":1010,\"name\":\"tape_empty\",\"index\":null,"
+          "\"offset\":null,\"length\":null,\"limit\":null,"
+          "\"detail\":\"tape is empty\"}]}\n"});
+    }};
+
+// @test sanitize.report.cap_and_escaping
+[[maybe_unused]] static const registrar test_sanitize_report_cap{
+    "sanitize.report.cap_and_escaping", [] {
+      report_builder capped(1);
+      const diagnostic error{code::utf8_truncated, 1, 1, no_value, 2,
+                             "quote \" and \\ and \n"};
+      capped.add(3, error);
+      capped.add(4, diagnostic{code::utf8_invalid_lead, 0, 0, no_value, 1,
+                               "other"});
+      capped.add(3, error);
+      check_eq(capped.entries().size(), std::size_t{1});
+      check_eq(capped.dropped_count(), std::size_t{2});
+      const std::string json = render_report_json(capped);
+      check(json.find("quote \\\" and \\\\ and \\n") != std::string::npos,
+            "report escaping");
+      check(json.find("\"error_count\":1") != std::string::npos,
+            "report count");
+      check(json.find("\"dropped_count\":2") != std::string::npos,
+            "report dropped count");
+      check_eq(std::string{code_name(code::utf8_truncated)}, "utf8_truncated");
+      check_eq(std::string{category_name(category::reflect)}, "reflect");
+    }};
+
+}  // namespace

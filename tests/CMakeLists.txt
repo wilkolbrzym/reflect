@@ -22,6 +22,7 @@ target_sources(
     architecture/test_architecture.cpp
     conformance/test_conformance.cpp
     engine/test_format.cpp
+    sanitize/test_sanitize.cpp
     simd/test_simd.cpp
     simd/test_simd_avx512.cpp
     scanner/test_scanner.cpp

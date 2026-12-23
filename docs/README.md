@@ -29,6 +29,8 @@ without notice. This page indexes the project documentation.
   proposal and implementation reconciliation notes.
 - [design/engine-simd-design.md](design/engine-simd-design.md): original SIMD
   and engine architecture design proposal.
+- [design/reflectsan.md](design/reflectsan.md): ReflectSan fused sanitizer
+  design, deterministic guarantees, prototype scope, and rollout plan.
 
 ## Project status and benchmarks
 
