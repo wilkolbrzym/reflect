@@ -65,3 +65,46 @@ if(REFLECT_COMPARE_DEPS_DIR)
       "${REFLECT_SIMDJSON_INCLUDE}"
   )
 endif()
+
+# Optional head-to-head adaptation of the pinned Glaze v9.1.0 benchmark suite.
+# Configure with -DREFLECT_GLAZE_INCLUDE=<dir containing glaze/glaze.hpp>, or
+# reuse the pinned checkout from -DREFLECT_COMPARE_DEPS_DIR=<dir>.
+set(
+  REFLECT_GLAZE_INCLUDE
+  ""
+  CACHE STRING "Directory containing the pinned Glaze include/ directory"
+)
+if(NOT REFLECT_GLAZE_INCLUDE AND REFLECT_COMPARE_DEPS_DIR)
+  set(REFLECT_GLAZE_INCLUDE "${REFLECT_COMPARE_DEPS_DIR}/glaze/include")
+endif()
+if(REFLECT_GLAZE_INCLUDE)
+  if(NOT EXISTS "${REFLECT_GLAZE_INCLUDE}/glaze/glaze.hpp")
+    message(
+      FATAL_ERROR
+      "REFLECT_GLAZE_INCLUDE must point to a Glaze include/ directory"
+    )
+  endif()
+  add_executable(reflect_bench_glaze_suite
+                 glaze_suite/glaze_suite_bench.cpp)
+  target_link_libraries(
+    reflect_bench_glaze_suite
+    PRIVATE
+      reflect_bench_support
+      reflect::reflect
+  )
+  target_include_directories(
+    reflect_bench_glaze_suite
+    SYSTEM
+    PRIVATE
+      "${REFLECT_GLAZE_INCLUDE}"
+  )
+  target_compile_definitions(
+    reflect_bench_glaze_suite
+    PRIVATE
+      REFLECT_GLAZE_SUITE_GLAZE_INCLUDE="${REFLECT_GLAZE_INCLUDE}"
+      REFLECT_GLAZE_SUITE_FLAGS="${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELEASE}"
+  )
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(reflect_bench_glaze_suite PRIVATE -fno-builtin-memcpy)
+  endif()
+endif()

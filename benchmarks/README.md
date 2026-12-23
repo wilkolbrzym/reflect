@@ -33,6 +33,16 @@ positional indexing, and key lookup for Reflect `ondemand`, simdjson
 `ondemand::parser`, and Glaze `lazy_json`, alongside the existing DOM, typed,
 and stringify rows.
 
+A separate adaptation of the Glaze `v9.1.0` benchmark suite (`generic`,
+`lazy`, `skip_ws`, `utf8`, `string_write`, `float_write`, and
+`simple_float` workloads, with the remaining Glaze benchmark families marked
+N/A) is documented in [GLAZE_SUITE.md](GLAZE_SUITE.md). It builds the
+`reflect_bench_glaze_suite` target when configured with
+`-DREFLECT_GLAZE_INCLUDE=<glaze include dir>` or
+`-DREFLECT_COMPARE_DEPS_DIR=<pinned dependency dir>` and runs both libraries on
+identical inputs with semantic verification, wall and thread-CPU timing, and
+GCC/Clang result tables.
+
 ## Executables
 
 - `reflect_bench_parse`: DOM `reflect::json::parse` and `stringify`.
