@@ -22,6 +22,7 @@ target_sources(
     architecture/test_architecture.cpp
     engine/test_format.cpp
     simd/test_simd.cpp
+    simd/test_simd_avx512.cpp
     scanner/test_scanner.cpp
     ondemand/test_ondemand.cpp
     stream/test_stream.cpp

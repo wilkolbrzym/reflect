@@ -99,6 +99,19 @@ inline bool cpu_supports_avx512() noexcept {
   return false;
 #endif
 }
+
+// AVX-512 is developer-only for now: the kernels remain compiled and
+// testable, but normal dispatch keeps AVX2/SSE/SWAR as the supported surface.
+// Set REFLECT_ENABLE_AVX512=1 to opt in when both the CPU and an explicit ISA
+// override request AVX-512.
+inline bool avx512_dev_enabled() noexcept {
+  const char* raw = std::getenv("REFLECT_ENABLE_AVX512");
+  return raw != nullptr && raw[0] == '1' && raw[1] == '\0';
+}
+
+inline bool avx512_available() noexcept {
+  return cpu_supports_avx512() && avx512_dev_enabled();
+}
 #endif
 
 }  // namespace detail
@@ -143,9 +156,6 @@ inline bool parse_isa_name(std::string_view name, isa& out) noexcept {
 inline isa best_isa() noexcept {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
   detail::init_cpu();
-  if (detail::cpu_supports_avx512()) {
-    return isa::avx512;
-  }
   if (detail::cpu_supports_avx2()) {
     return isa::avx2;
   }
@@ -174,7 +184,7 @@ inline bool is_isa_supported(isa candidate) noexcept {
     case isa::avx2:
       return detail::cpu_supports_avx2();
     case isa::avx512:
-      return detail::cpu_supports_avx512();
+      return detail::avx512_available();
     case isa::neon:
       return false;
     case isa::swar:

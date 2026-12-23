@@ -51,31 +51,27 @@ namespace reflect::json::detail {
 
 inline constexpr char hex_digits[] = "0123456789abcdef";
 
-// Returns a mask with bit 7 set in every byte that must be escaped: control
-// bytes (< 0x20), '"' or '\\'. Bits are only used to locate the first byte.
-inline std::uint64_t escape_mask(std::uint64_t word) noexcept {
-  constexpr std::uint64_t high_bits = 0x8080808080808080ULL;
-  constexpr std::uint64_t low_bits = 0x0101010101010101ULL;
-  constexpr std::uint64_t space_bytes = 0x2020202020202020ULL;
-  constexpr std::uint64_t quote_bytes = 0x2222222222222222ULL;
-  constexpr std::uint64_t backslash_bytes = 0x5C5C5C5C5C5C5C5CULL;
+// Returns a mask with bit 7 set in every byte of a word that must be
+// escaped: control bytes (< 0x20), '"' or '\\'. Bits are only used to locate
+// the first byte. Widths below 64 bits operate on the low bytes of the word.
+template <class Word>
+REFLECT_SERIALIZER_INLINE Word escape_mask_word(Word word) noexcept {
+  constexpr Word high_bits = static_cast<Word>(0x8080808080808080ULL);
+  constexpr Word low_bits = static_cast<Word>(0x0101010101010101ULL);
+  constexpr Word space_bytes = static_cast<Word>(0x2020202020202020ULL);
+  constexpr Word quote_bytes = static_cast<Word>(0x2222222222222222ULL);
+  constexpr Word backslash_bytes = static_cast<Word>(0x5C5C5C5C5C5C5C5CULL);
 
-  const std::uint64_t control =
-      (word - space_bytes) & ~word & high_bits;
-  const std::uint64_t quoted = word ^ quote_bytes;
-  const std::uint64_t quote =
-      (quoted - low_bits) & ~quoted & high_bits;
-  const std::uint64_t slashed = word ^ backslash_bytes;
-  const std::uint64_t backslash =
-      (slashed - low_bits) & ~slashed & high_bits;
-  return control | quote | backslash;
+  const Word control = (word - space_bytes) & ~word & high_bits;
+  const Word quoted = word ^ quote_bytes;
+  const Word quote = (quoted - low_bits) & ~quoted & high_bits;
+  const Word slashed = word ^ backslash_bytes;
+  const Word backslash = (slashed - low_bits) & ~slashed & high_bits;
+  return static_cast<Word>(control | quote | backslash);
 }
 
-inline std::uint64_t low_bytes_mask(std::size_t count) noexcept {
-  if (count >= 8U) {
-    return ~std::uint64_t{0};
-  }
-  return (std::uint64_t{1} << (count * 8U)) - std::uint64_t{1};
+inline std::uint64_t escape_mask(std::uint64_t word) noexcept {
+  return escape_mask_word(word);
 }
 
 // Copies a short run into the internal buffer without reading past the end of
@@ -357,11 +353,88 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_slow(
   out.put('"');
 }
 
+REFLECT_SERIALIZER_INLINE void copy_short_bytes(char* destination,
+                                                const char* source,
+                                                std::size_t length) noexcept {
+  if (length >= 4U) {
+    std::memcpy(destination, source, 4U);
+    if (length > 4U) {
+      std::memcpy(destination + length - 4U, source + length - 4U, 4U);
+    }
+  } else if (length >= 2U) {
+    std::memcpy(destination, source, 2U);
+    if (length == 3U) {
+      destination[2] = source[2];
+    }
+  } else if (length == 1U) {
+    destination[0] = source[0];
+  }
+}
+
+// Tests a string of at most eight bytes for characters that need escaping,
+// using overlapping fixed-width loads so no byte outside the string is read.
+// The two overlapping windows are packed into one word and checked together.
+REFLECT_SERIALIZER_INLINE bool short_has_escape(const char* data,
+                                                std::size_t size) noexcept {
+  if (size >= 4U) {
+    std::uint32_t head = 0;
+    std::uint32_t tail = 0;
+    std::memcpy(&head, data, 4U);
+    std::memcpy(&tail, data + size - 4U, 4U);
+    const std::uint64_t word =
+        (static_cast<std::uint64_t>(tail) << 32U) | head;
+    return escape_mask_word(word) != 0U;
+  }
+  if (size >= 2U) {
+    std::uint16_t head = 0;
+    std::uint16_t tail = 0;
+    std::memcpy(&head, data, 2U);
+    std::memcpy(&tail, data + size - 2U, 2U);
+    const std::uint32_t word =
+        (static_cast<std::uint32_t>(tail) << 16U) | head;
+    return escape_mask_word(word) != 0U;
+  }
+  if (size == 1U) {
+    const unsigned char byte = static_cast<unsigned char>(data[0]);
+    return byte < 0x20U || byte == 0x22U || byte == 0x5CU;
+  }
+  return false;
+}
+
+REFLECT_SERIALIZER_INLINE void write_quoted_short(output_buffer& out,
+                                                  const char* data,
+                                                  std::size_t size) {
+  char* const start = out.reserve_head(size + 2U);
+  start[0] = '"';
+  copy_short_bytes(start + 1U, data, size);
+  start[size + 1U] = '"';
+  out.commit(start + size + 2U);
+}
+
 REFLECT_SERIALIZER_INLINE void append_escaped_plain(output_buffer& out,
                                                     std::string_view text) {
   const char* const data = text.data();
   const std::size_t size = text.size();
+  if (size <= 8U) {
+    if (short_has_escape(data, size)) {
+      append_escaped_plain_slow(out, text);
+      return;
+    }
+    write_quoted_short(out, data, size);
+    return;
+  }
   std::size_t pos = 0;
+  while (size - pos >= 16U) {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    std::memcpy(&first, data + pos, sizeof(first));
+    std::memcpy(&second, data + pos + 8U, sizeof(second));
+    if ((escape_mask(first) | escape_mask(second)) != 0U) {
+      append_escaped_plain_slow(out, text);
+      return;
+    }
+    pos += 16U;
+  }
   while (size - pos >= 8U) {
     std::uint64_t word = 0;
     std::memcpy(&word, data + pos, sizeof(word));
@@ -371,14 +444,9 @@ REFLECT_SERIALIZER_INLINE void append_escaped_plain(output_buffer& out,
     }
     pos += 8U;
   }
-  if (pos < size) {
-    std::uint64_t word = 0;
-    const std::size_t remaining = size - pos;
-    std::memcpy(&word, data + pos, remaining);
-    if ((escape_mask(word) & low_bytes_mask(remaining)) != 0U) {
-      append_escaped_plain_slow(out, text);
-      return;
-    }
+  if (pos < size && short_has_escape(data + pos, size - pos)) {
+    append_escaped_plain_slow(out, text);
+    return;
   }
   if (size <= output_buffer::kCapacity - 2U) {
     char* const start = out.reserve_head(size + 2U);
@@ -441,6 +509,28 @@ inline void append_escaped_ascii_only(output_buffer& out,
 }
 
 template <bool EscapeNonAscii>
+REFLECT_SERIALIZER_INLINE void append_escaped_key(output_buffer& out,
+                                                  std::string_view text) {
+  if constexpr (!EscapeNonAscii) {
+    const char* const data = text.data();
+    const std::size_t size = text.size();
+    if (size <= 8U && !short_has_escape(data, size)) {
+      char* const start = out.reserve_head(size + 3U);
+      start[0] = '"';
+      copy_short_bytes(start + 1U, data, size);
+      start[size + 1U] = '"';
+      start[size + 2U] = ':';
+      out.commit(start + size + 3U);
+      return;
+    }
+    append_escaped_plain(out, text);
+  } else {
+    append_escaped_ascii_only(out, text);
+  }
+  out.put(':');
+}
+
+template <bool EscapeNonAscii>
 REFLECT_SERIALIZER_INLINE void append_escaped(output_buffer& out,
                                               std::string_view text) {
   if constexpr (EscapeNonAscii) {
@@ -450,19 +540,155 @@ REFLECT_SERIALIZER_INLINE void append_escaped(output_buffer& out,
   }
 }
 
+inline constexpr char digit_pairs[] =
+    "0001020304050607080910111213141516171819"
+    "2021222324252627282930313233343536373839"
+    "4041424344454647484950515253545556575859"
+    "6061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
 REFLECT_SERIALIZER_INLINE void append_int64(output_buffer& out,
                                             std::int64_t number) {
-  char* const start = out.reserve_head(32U);
-  const auto [ptr, ec] = std::to_chars(start, out.limit(), number);
-  if (ec == std::errc{}) {
-    out.commit(ptr);
-  } else {
-    out.write_bytes("null", 4U);
+  char* const start = out.reserve_head(20U);
+  char* const finish = start + 20U;
+  char* cursor = finish;
+  const bool negative = number < 0;
+  std::uint64_t magnitude = negative
+                                ? static_cast<std::uint64_t>(-(number + 1)) +
+                                      1ULL
+                                : static_cast<std::uint64_t>(number);
+  while (magnitude >= 100ULL) {
+    const std::uint64_t quotient = magnitude / 100ULL;
+    const std::uint32_t remainder =
+        static_cast<std::uint32_t>(magnitude - quotient * 100ULL) * 2U;
+    cursor -= 2;
+    cursor[0] = digit_pairs[remainder];
+    cursor[1] = digit_pairs[remainder + 1U];
+    magnitude = quotient;
   }
+  if (magnitude >= 10ULL) {
+    const std::uint32_t pair = static_cast<std::uint32_t>(magnitude) * 2U;
+    cursor -= 2;
+    cursor[0] = digit_pairs[pair];
+    cursor[1] = digit_pairs[pair + 1U];
+  } else {
+    *--cursor = static_cast<char>('0' + magnitude);
+  }
+  if (negative) {
+    *--cursor = '-';
+  }
+  const std::size_t length = static_cast<std::size_t>(finish - cursor);
+  if (cursor != start) {
+    for (std::size_t index = 0; index < length; ++index) {
+      start[index] = cursor[index];
+    }
+  }
+  out.commit(start + length);
+}
+
+inline char* write_uint32(char* buffer, std::uint32_t value) noexcept {
+  if (value >= 10000U) {
+    const std::uint32_t high = value / 10000U;
+    value %= 10000U;
+    if (high >= 10U) {
+      buffer[0] = static_cast<char>('0' + high / 10U);
+      buffer[1] = static_cast<char>('0' + high % 10U);
+      buffer += 2;
+    } else {
+      *buffer++ = static_cast<char>('0' + high);
+    }
+    const std::uint32_t first = (value / 100U) * 2U;
+    const std::uint32_t second = (value % 100U) * 2U;
+    buffer[0] = digit_pairs[first];
+    buffer[1] = digit_pairs[first + 1U];
+    buffer[2] = digit_pairs[second];
+    buffer[3] = digit_pairs[second + 1U];
+    return buffer + 4;
+  }
+  if (value >= 100U) {
+    const std::uint32_t high = value / 100U;
+    const std::uint32_t low = (value % 100U) * 2U;
+    if (high >= 10U) {
+      const std::uint32_t pair = high * 2U;
+      buffer[0] = digit_pairs[pair];
+      buffer[1] = digit_pairs[pair + 1U];
+      buffer += 2;
+    } else {
+      *buffer++ = static_cast<char>('0' + high);
+    }
+    buffer[0] = digit_pairs[low];
+    buffer[1] = digit_pairs[low + 1U];
+    return buffer + 2;
+  }
+  if (value >= 10U) {
+    const std::uint32_t pair = value * 2U;
+    buffer[0] = digit_pairs[pair];
+    buffer[1] = digit_pairs[pair + 1U];
+    return buffer + 2;
+  }
+  *buffer++ = static_cast<char>('0' + value);
+  return buffer;
+}
+
+// Formats the common small decimal values without the general shortest
+// conversion routine. Every candidate is verified to round exactly to the
+// input double, and the value is range-limited so the fixed decimal spelling
+// is the same one std::to_chars(general) chooses. Returns false when the
+// general routine is required.
+REFLECT_SERIALIZER_INLINE bool append_double_small(output_buffer& out,
+                                                   double number) {
+  if (!std::isfinite(number)) {
+    return false;
+  }
+  const bool negative = std::signbit(number);
+  const double magnitude = negative ? -number : number;
+  if (!(magnitude < 100000.0)) {
+    return false;
+  }
+  const double truncated =
+      static_cast<double>(static_cast<std::int64_t>(magnitude));
+  if (truncated == magnitude) {
+    char* const start = out.reserve_head(16U);
+    char* cursor = start;
+    if (negative) {
+      *cursor++ = '-';
+    }
+    cursor = write_uint32(cursor, static_cast<std::uint32_t>(magnitude));
+    out.commit(cursor);
+    return true;
+  }
+  const std::int64_t hundredths =
+      static_cast<std::int64_t>(magnitude * 100.0 + 0.5);
+  if (static_cast<double>(hundredths) / 100.0 != magnitude) {
+    return false;
+  }
+  char* const start = out.reserve_head(16U);
+  char* cursor = start;
+  if (negative) {
+    *cursor++ = '-';
+  }
+  cursor = write_uint32(cursor, static_cast<std::uint32_t>(hundredths / 100));
+  const std::uint32_t fraction =
+      static_cast<std::uint32_t>(hundredths % 100);
+  if (fraction != 0U) {
+    *cursor++ = '.';
+    if (fraction % 10U == 0U) {
+      *cursor++ = static_cast<char>('0' + fraction / 10U);
+    } else {
+      const std::uint32_t pair = fraction * 2U;
+      *cursor++ = digit_pairs[pair];
+      *cursor++ = digit_pairs[pair + 1U];
+    }
+  }
+  out.commit(cursor);
+  return true;
 }
 
 REFLECT_SERIALIZER_INLINE void append_double(output_buffer& out,
                                              double number) {
+  if (append_double_small(out, number)) {
+    return;
+  }
   if (!std::isfinite(number)) {
     out.write_bytes("null", 4U);
     return;
@@ -496,6 +722,8 @@ class serializer {
   }
 
  private:
+  using access = engine::detail::value_access;
+
   REFLECT_SERIALIZER_INLINE void write_item(const engine::value& current,
                                             std::size_t depth) {
     switch (current.type()) {
@@ -503,20 +731,20 @@ class serializer {
         out_.write_bytes("null", 4U);
         return;
       case engine::kind::boolean:
-        if (current.as_bool()) {
+        if (access::bool_of(current)) {
           out_.write_bytes("true", 4U);
         } else {
           out_.write_bytes("false", 5U);
         }
         return;
       case engine::kind::integer:
-        append_int64(out_, current.as_int64());
+        append_int64(out_, access::int_of(current));
         return;
       case engine::kind::floating:
-        append_double(out_, current.as_double());
+        append_double(out_, access::double_of(current));
         return;
       case engine::kind::string:
-        append_escaped<EscapeNonAscii>(out_, current.as_string());
+        append_escaped<EscapeNonAscii>(out_, access::string_of(current));
         return;
       case engine::kind::array:
         write_array(current, depth);
@@ -537,7 +765,8 @@ class serializer {
 
   REFLECT_SERIALIZER_NOINLINE void write_array(const engine::value& current,
                                                std::size_t depth) {
-    const std::size_t count = current.size();
+    const access::container view = access::array_children(current);
+    const std::size_t count = view.count;
     out_.put('[');
     if (count == 0U) {
       out_.put(']');
@@ -549,15 +778,14 @@ class serializer {
           out_.put(',');
         }
         newline_indent(depth + 1U);
-        write_item(current[index], depth + 1U);
+        write_item(access::array_child(view, index), depth + 1U);
       }
       newline_indent(depth);
     } else {
-      for (std::size_t index = 0; index < count; ++index) {
-        if (index != 0U) {
-          out_.put(',');
-        }
-        write_item(current[index], depth + 1U);
+      write_item(access::array_child(view, 0), depth + 1U);
+      for (std::size_t index = 1; index < count; ++index) {
+        out_.put(',');
+        write_item(access::array_child(view, index), depth + 1U);
       }
     }
     out_.put(']');
@@ -565,14 +793,15 @@ class serializer {
 
   REFLECT_SERIALIZER_NOINLINE void write_object(const engine::value& current,
                                                 std::size_t depth) {
-    const std::size_t count = current.size();
+    const access::container view = access::object_children(current);
+    const std::size_t count = view.count;
     out_.put('{');
     if (count == 0U) {
       out_.put('}');
       return;
     }
     if (sort_keys_) {
-      write_object_sorted(current, depth, count);
+      write_object_sorted(view, depth, count);
       return;
     }
     if constexpr (Pretty) {
@@ -581,27 +810,26 @@ class serializer {
           out_.put(',');
         }
         newline_indent(depth + 1U);
-        append_escaped<EscapeNonAscii>(out_, current.key_at(index));
+        append_escaped<EscapeNonAscii>(out_, access::object_key(view, index));
         out_.put(':');
         out_.put(' ');
-        write_item(current[index], depth + 1U);
+        write_item(access::object_child(view, index), depth + 1U);
       }
       newline_indent(depth);
     } else {
-      for (std::size_t index = 0; index < count; ++index) {
-        if (index != 0U) {
-          out_.put(',');
-        }
-        append_escaped<EscapeNonAscii>(out_, current.key_at(index));
-        out_.put(':');
-        write_item(current[index], depth + 1U);
+      append_escaped_key<EscapeNonAscii>(out_, access::object_key(view, 0));
+      write_item(access::object_child(view, 0), depth + 1U);
+      for (std::size_t index = 1; index < count; ++index) {
+        out_.put(',');
+        append_escaped_key<EscapeNonAscii>(out_, access::object_key(view, index));
+        write_item(access::object_child(view, index), depth + 1U);
       }
     }
     out_.put('}');
   }
 
   REFLECT_SERIALIZER_NOINLINE void write_object_sorted(
-      const engine::value& current, std::size_t depth, std::size_t count) {
+      const access::container& view, std::size_t depth, std::size_t count) {
     struct keyed_member {
       std::string_view key;
       std::size_t index;
@@ -609,7 +837,7 @@ class serializer {
     std::vector<keyed_member> ordered;
     ordered.reserve(count);
     for (std::size_t index = 0; index < count; ++index) {
-      ordered.push_back(keyed_member{current.key_at(index), index});
+      ordered.push_back(keyed_member{access::object_key(view, index), index});
     }
     if (count > 1U) {
       std::stable_sort(ordered.begin(), ordered.end(),
@@ -624,13 +852,14 @@ class serializer {
       }
       if constexpr (Pretty) {
         newline_indent(depth + 1U);
-      }
-      append_escaped<EscapeNonAscii>(out_, ordered[position].key);
-      out_.put(':');
-      if constexpr (Pretty) {
+        append_escaped<EscapeNonAscii>(out_, ordered[position].key);
+        out_.put(':');
         out_.put(' ');
+      } else {
+        append_escaped_key<EscapeNonAscii>(out_, ordered[position].key);
       }
-      write_item(current[ordered[position].index], depth + 1U);
+      write_item(access::object_child(view, ordered[position].index),
+                 depth + 1U);
     }
     if constexpr (Pretty) {
       newline_indent(depth);
@@ -1023,44 +1252,34 @@ class typed_serializer {
     } else if constexpr (is_typed_vector_v<bare>) {
       using element_type = typename typed_vector_traits<bare>::value_type;
       out_.put('[');
-      bool first = true;
-      if constexpr (std::is_same_v<element_type, bool>) {
-        for (const bool item : input) {
-          if (!first) {
-            out_.put(',');
-          }
-          first = false;
-          if (item) {
+      auto it = input.begin();
+      if (it != input.end()) {
+        if constexpr (std::is_same_v<element_type, bool>) {
+          if (*it) {
             out_.write_bytes("true", 4U);
           } else {
             out_.write_bytes("false", 5U);
           }
-        }
-      } else {
-        for (const auto& item : input) {
-          if (!first) {
+          for (++it; it != input.end(); ++it) {
             out_.put(',');
+            if (*it) {
+              out_.write_bytes("true", 4U);
+            } else {
+              out_.write_bytes("false", 5U);
+            }
           }
-          first = false;
-          write_node(item);
+        } else {
+          write_node(*it);
+          for (++it; it != input.end(); ++it) {
+            out_.put(',');
+            write_node(*it);
+          }
         }
       }
       out_.put(']');
     } else if constexpr (is_typed_fixed_sequence_v<bare>) {
       out_.put('[');
-      bool first = true;
-      std::apply(
-          [&](const auto&... item) {
-            auto one = [&](const auto& element) {
-              if (!first) {
-                out_.put(',');
-              }
-              first = false;
-              write_node(element);
-            };
-            (one(item), ...);
-          },
-          input);
+      write_fixed(input, std::make_index_sequence<std::tuple_size_v<bare>>{});
       out_.put(']');
     } else if constexpr (is_typed_map_v<bare>) {
       using key_type = typename typed_map_traits<bare>::key_type;
@@ -1086,19 +1305,19 @@ class typed_serializer {
               out_.put(',');
             }
             first = false;
-            append_escaped<false>(out_, typed_map_key_view(entry->first));
-            out_.put(':');
+            append_escaped_key<false>(out_, typed_map_key_view(entry->first));
             write_node(entry->second);
           }
         } else {
-          for (const auto& entry : input) {
-            if (!first) {
+          auto it = input.begin();
+          if (it != input.end()) {
+            append_escaped_key<false>(out_, typed_map_key_view(it->first));
+            write_node(it->second);
+            for (++it; it != input.end(); ++it) {
               out_.put(',');
+              append_escaped_key<false>(out_, typed_map_key_view(it->first));
+              write_node(it->second);
             }
-            first = false;
-            append_escaped<false>(out_, typed_map_key_view(entry.first));
-            out_.put(':');
-            write_node(entry.second);
           }
         }
         out_.put('}');
@@ -1125,31 +1344,50 @@ class typed_serializer {
       }
     } else if constexpr (typed_reflectable<bare>) {
       const auto& descriptors = reflect_fields(input);
+      using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
       out_.put('{');
-      bool first = true;
-      std::apply(
-          [&](const auto&... descriptor) {
-            auto one = [&](const auto& item) {
-              using member_type =
-                  typed_bare_t<decltype(input.*(item.member))>;
-              static_assert(typed_supported<member_type>(),
-                            "type is not supported by reflection");
-              if (!first) {
-                out_.put(',');
-              }
-              first = false;
-              append_escaped<false>(out_, item.name);
-              out_.put(':');
-              write_node(input.*(item.member));
-            };
-            (one(descriptor), ...);
-          },
-          descriptors);
+      write_members(input, descriptors,
+                    std::make_index_sequence<
+                        std::tuple_size_v<descriptors_type>>{});
       out_.put('}');
     } else {
       static_assert(typed_supported<bare>(),
                     "type is not supported by reflection");
     }
+  }
+
+  template <std::size_t Index, class T, class Descriptor>
+  REFLECT_SERIALIZER_INLINE void write_member_field(
+      const T& input, const Descriptor& item) {
+    using member_type = typed_bare_t<decltype(input.*(item.member))>;
+    static_assert(typed_supported<member_type>(),
+                  "type is not supported by reflection");
+    if constexpr (Index != 0U) {
+      out_.put(',');
+    }
+    append_escaped_key<false>(out_, item.name);
+    write_node(input.*(item.member));
+  }
+
+  template <class T, class Tuple, std::size_t... Index>
+  REFLECT_SERIALIZER_INLINE void write_members(
+      const T& input, const Tuple& descriptors,
+      std::index_sequence<Index...>) {
+    (write_member_field<Index>(input, std::get<Index>(descriptors)), ...);
+  }
+
+  template <std::size_t Index, class T>
+  REFLECT_SERIALIZER_INLINE void write_fixed_element(const T& input) {
+    if constexpr (Index != 0U) {
+      out_.put(',');
+    }
+    write_node(std::get<Index>(input));
+  }
+
+  template <class T, std::size_t... Index>
+  REFLECT_SERIALIZER_INLINE void write_fixed(
+      const T& input, std::index_sequence<Index...>) {
+    (write_fixed_element<Index>(input), ...);
   }
 
   output_buffer& out_;
