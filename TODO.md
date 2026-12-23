@@ -1,0 +1,164 @@
+# Reflect TODO
+
+Living list of optimization, correctness, API, benchmark, and delivery work.
+Agents append findings and completed items under the matching section. Keep
+entries short and concrete; delete nothing without a reason.
+
+## P0 - On-demand throughput (primary target)
+
+- [ ] Profile `bench_ondemand` and `bench_against_libs` on every payload
+      (`records`, `strings`, `numbers`, `nested`) and record hot functions.
+- [ ] Stage-1/stage-2 scanner: single-pass fused structural scan, bit-index
+      extraction, remove redundant quote/escape scans.
+- [ ] Stage-2 tape building: unroll literal-key quote checks, avoid per-token
+      scalar state-machine work, keep structural indexes in registers.
+- [ ] On-demand document/value: cache scalar lookups, reduce iterator setup
+      cost, avoid rebuilding spans for untouched members.
+- [ ] Field lookup: compile-time field table or hash index instead of linear
+      member scans; memoize last object and key for repeated reads.
+- [ ] Typed on-demand `parse<T>`: direct schema extraction with zero DOM
+      materialization, reserve vectors once, parse numbers/strings in place.
+- [ ] String path: SIMD falls back scan for strings without escapes, escape
+      detection mask, deferred decode, avoid copying unescaped spans.
+- [ ] Number path: 8-digit SWAR/digit table fast path, exact int64/uint64,
+      overflow-safe float fallback, no `strtod` per value.
+- [ ] Literal key matching: exact-length compare plus SIMD first-8-byte check;
+      reject shapes that silently drop fields (simdjson #3244).
+- [ ] Reflection metadata caching to reduce compile time (simdjson #3242);
+      inherited/diamond support tracked separately (PR #19 stays unmerged
+      without explicit approval).
+- [ ] Verify all optimized paths report identical errors, codes, offsets,
+      paths, duplicate policies, and depth limits as the generic path.
+
+## P0 - DOM throughput
+
+- [ ] Parser: direct tape/staging consumption, fused whitespace skipping,
+      reduced bounds checks, single-pass scalar decoding.
+- [ ] Strings: in-place unescape fast path, SIMD escape detection, exact
+      length/arena reservation, avoid intermediate buffers.
+- [ ] Numbers: integer fast path, exact float parser, grammar validation
+      without double parsing.
+- [ ] Engine: compact node layout, arena growth policy, reserve heuristics,
+      avoid repeated reallocations on large arrays/objects.
+- [ ] Typed DOM `parse<T>` and reflection: skip linear key scans, cache field
+      descriptors, build typed values directly from arena nodes.
+- [ ] Serializer: SIMD string escape scanning, fast integer/double formatting,
+      pretty/sort_keys hot paths, buffer reuse via `stringify_to`.
+
+## P0 - SIMD and dispatch
+
+- [ ] AVX2 kernels: classification, whitespace, quote/escape, structural
+      masks, digit checks; benchmark against scalar/SWAR baseline.
+- [ ] AVX-512 kernels: implement/verify same kernels under Intel SDE 10.17
+      (`-spr`); host is AMD EPYC 7763 (Zen 3, AVX2 native, no AVX-512).
+- [ ] SSE2/SSE4.2/SWAR/NEON parity: no regression, clean fallbacks.
+- [ ] Runtime dispatch: avoid indirect-call overhead in per-block loops,
+      force-ISA override works in benchmarks and tests.
+- [ ] Unit tests for every kernel/ISA including tail bytes and unaligned
+      inputs; architecture tests keep format/engine boundaries clean.
+
+## P1 - Fair benchmarks and measurements
+
+- [ ] Audit `bench_against_libs`: identical payloads, flags, iteration
+      counts, warmup, median, checksum verification across Reflect, Glaze
+      v9.1.0, and simdjson v5.5.0.
+- [ ] Expand coverage: DOM parse, DOM parse+checksum, DOM typed, on-demand
+      parse/index, field traversal, typed on-demand, stringify, clean
+      (`minify`/`pretty`/`canonical`/`fingerprint`), validate/stream,
+      SIMD kernels, payload sizes (64 KiB, 256 KiB, 1 MiB, 4 MiB).
+- [ ] Prevent noisy/optimized-away measurements (checksum output consumed,
+      warmup, multiple rounds, min/median reporting, CPU pinning if usable).
+- [ ] Store pinned dependency paths and reproducible script; document exact
+      host/toolchain/date in `docs/results.md` and
+      `benchmarks/COMPARISON.md`.
+- [ ] Add a short results snapshot to `CHANGELOG.md` and README when numbers
+      improve.
+
+## P1 - Stability, correctness, and API
+
+- [ ] Audit every module for bounds checks, overflow/underflow, UTF-8 and
+      escape validation, duplicate policies, max depth (hard clamp), trailing
+      data, malformed numbers, and error-path consistency.
+- [ ] Fix any dangling `string_view`, use-after-free, aliasing, or exception
+      safety issue found; add regression tests.
+- [ ] API ergonomics review: keep DOM/on-demand lookups consistent, clear
+      error diagnostics with line/column/path, checked `get`/`get_path`,
+      writer options, and one obvious way to do common tasks.
+- [ ] Builder/io/stream/validate/clean: correct edge cases, reserve/aliasing
+      issues, deterministic output, identical checksums.
+- [ ] Compile-time hygiene: reduce unnecessary includes/imports, keep module
+      boundaries, verify GCC 16 and Clang 23 warnings-as-errors.
+
+## P2 - Tests, CI, and documentation
+
+- [ ] Keep test/library LOC ratio near 2.0x (currently 2.10x); add focused
+      regression tests for each optimization and bug fix.
+- [ ] Fix Clang 23 build failure in `tests/test_reflection.cpp:1337`:
+      `static_assert(unsupported_type_message<int*>().find("int*") != npos)`
+      fails because Clang's `__PRETTY_FUNCTION__` omits the template argument
+      in that context; make the diagnostic include the type portably.
+- [ ] Run GCC 16 Debug/Release, Clang 23, ASan/UBSan, and AVX-512 under SDE;
+      keep all named tests green.
+- [ ] Update `scripts/ci/select_tests.py` mappings for new files.
+- [ ] Keep CI workarounds documented: PPA GCC 16 snapshot ICE on benchmark
+      TUs/scanner needs `-fno-builtin-memcpy`; Clang `-Werror` unused test
+      helpers need `[[maybe_unused]]`.
+- [ ] PR delivery: professional branch names, each PR <= 5000 LOC, thematic
+      or stacked splits, green CI gate, complete docs/changelog.
+- [ ] Keep `README.md`, `CHANGELOG.md`, `docs/results.md`,
+      `docs/api-reference.md`, `docs/usage.md`, and module READMEs accurate.
+- [ ] No new formats; no heuristic functions; no emoji in repository text.
+
+## Measured baseline (2026-12-22, AMD EPYC 7763, GCC 16 Release)
+
+`reflect_bench_against_libs --iterations 10 --bytes 262144`
+(`-O3 -DNDEBUG -march=native -fno-builtin-memcpy`, checksums identical):
+
+| Mode / payload | Reflect | simdjson v5.5.0 | Glaze v9.1.0 |
+| --- | ---: | ---: | ---: |
+| dom_parse records | 546.19 MiB/s | 562.94 | 105.22 |
+| dom_parse_checksum records | 256.60 | 373.42 | 93.30 |
+| dom_parse strings | 480.28 | 1289.91 | 208.15 |
+| dom_parse numbers | 638.94 | 572.28 | 330.45 |
+| dom_parse nested | 273.14 | 493.83 | 89.98 |
+| dom_parse_checksum strings | 267.18 | 464.03 | 172.27 |
+| dom_parse_checksum nested | 134.06 | 237.94 | 65.56 |
+| dom_stringify records | 205.80 | - | 238.31 |
+| dom_stringify_to records | 210.15 | - | 238.93 |
+| typed DOM typed_records | 662.09 | 330.16 (ondemand) | 313.35 |
+| ondemand typed typed_records | 623.94 | 330.16 | 313.35 |
+| typed_stringify records | 176.10 | - | 454.02 |
+| typed_stringify_to records | 137.83 | - | 460.48 |
+
+Priorities from baseline: DOM strings/nested/checksum traversal, typed
+stringify, remaining on-demand parse/traverse gaps, stringify buffer paths.
+
+Internal on-demand baseline (same host, `reflect_bench_ondemand`, 10
+iterations, 262144 bytes):
+- `ondemand_parse` records: 333.26 MiB/s
+- `ondemand_traverse` records: 250.94 MiB/s
+- SIMD AVX2 kernels (`reflect_bench_simd`, 64 KiB, 20 iterations):
+  classify 7527.95 MiB/s, scan_plain 32492.85 MiB/s, skip_whitespace
+  42720.44 MiB/s, parse_u64_digits 3814.58 MiB/s.
+
+## Progress log
+
+- 2026-12-22 wave 1: scanner/SIMD optimization committed (`a5e7c28`):
+  signed-compare plain masks for SSE2/AVX2, AVX-512 scan_plain and
+  skip_whitespace wired into dispatch, stage1 capacity limit pointers,
+  inline scalar classification in stage 2. Release build and 1100/1100
+  tests pass. AVX-512 verified under Intel SDE 10.17 (`--isa avx512`,
+  checksums identical to AVX2).
+- 2026-12-23 wave 2: Clang 23 static_assert fix committed (`95b0f42`);
+  benchmark timing stats min/p95/checksum_stable committed (`e1f87f2`).
+
+## Environment notes (not TODO)
+
+- Host: AMD EPYC 7763 (Zen 3), 4 vCPU, 16 GB RAM, DDR4 platform, no native
+  AVX-512 (AVX2 max).
+- Toolchain: `g++-16` (PPA snapshot 16-20260315), `clang++-23`, CMake 4.4.3
+  (`/usr/local/bin/cmake`), Intel SDE 10.17 at `/tmp/sde/.../sde64`, pinned
+  Glaze v9.1.0 and simdjson v5.5.0 at `/tmp/bench-deps-pinned`.
+- Builds live in `/tmp/reflect-build` to protect the 22 GB overlay; serialize
+  builds/tests with `flock /tmp/reflect-build.lock` and `nice -n 10`,
+  `--parallel 2` maximum.

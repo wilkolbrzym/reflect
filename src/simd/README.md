@@ -27,12 +27,15 @@ from CPU detection and cached override state.
 
 The exported helpers include:
 
+- `is_x86` and `is_arm64` compile-time target indicators
 - `best_isa()`, `active_isa()`, `is_isa_supported()`, `isa_name()`, and
   `parse_isa_name()`
 - `set_isa_override()` and `clear_isa_override()` for tests and benchmarks
-- `classify_block()`, `classify_tail()`, `scan_plain_run()`,
-  `skip_whitespace()`, `parse_u64_digits()`, `parse_i64_fast()`, and
-  `prefix_mask()`
+- `classify_block()`, `classify_blocks()`, `classify_tail()`,
+  `scan_plain_run()`, `skip_whitespace()`, `parse_u64_digits()`, and
+  `parse_i64_fast()`
+- internal-only helpers (not public API), including `prefix_mask()` and
+  per-ISA partition kernels
 
 `REFLECT_ISA` sets a process-level override. Unsupported or malformed override
 values fall back to the best available ISA. Format scanners import
