@@ -1666,6 +1666,30 @@ std::string_view view(std::string_view text) { return text; }
       check(!b.text_range_equals(9999, 3, key, 3), "out of range false");
     }};
 
+// @test engine.builder.malformed_member_ranges_rejected
+[[maybe_unused]] static const registrar test_engine_builder_malformed_member_ranges{
+    "engine.builder.malformed_member_ranges_rejected", [] {
+      builder b;
+      const std::uint32_t key = b.append_text("key");
+      const auto value = b.make_int64(7);
+      b.push_member_range(key, 3, value);
+      b.push_member_range(9999, 3, value);
+      b.push_member_range(100, 0, value);
+      check_eq(b.member_key(0), std::string_view{"key"});
+      check_eq(b.member_key(1), std::string_view{});
+      check_eq(b.member_key(2), std::string_view{});
+      check_eq(b.find_member_duplicate(0, 3, key, 3), std::size_t{0});
+      check_eq(b.find_member_duplicate(1, 3, key, 3), std::size_t{3});
+      const std::uint32_t empty = b.append_text("");
+      check_eq(b.find_member_duplicate(2, 3, empty, 0), std::size_t{2});
+      check(!b.member_key_equals(0, nullptr, 3),
+            "null bytes never compare equal to a non-empty key");
+      check(b.member_key_equals(2, nullptr, 0),
+            "empty key compares equal with null and zero length");
+      check(!b.text_range_equals(9999, 3, key, 3),
+            "out-of-range text compare is false");
+    }};
+
 // @test engine.pool.thread_teardown_ordering
 [[maybe_unused]] static const registrar test_engine_pool_thread_teardown_ordering{
     "engine.pool.thread_teardown_ordering", [] {
