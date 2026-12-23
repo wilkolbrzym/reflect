@@ -886,12 +886,56 @@ inline bool builder::convert_value(const engine::value& input,
       out.type = engine::kind::object;
       out.keys.reserve(input.size());
       out.members.reserve(input.size());
+      const bool reject =
+          options_.duplicates == engine::format::duplicate_keys::reject;
+      const bool use_index = input.size() > 8;
+      std::unordered_map<std::string, std::size_t> index_by_key;
+      if (use_index) {
+        index_by_key.reserve(input.size());
+      }
       for (std::size_t index = 0; index < input.size(); ++index) {
-        out.keys.emplace_back(input.key_at(index));
+        const std::string_view key_view = input.key_at(index);
+        std::size_t existing = out.keys.size();
+        bool duplicate = false;
+        std::string map_key;
+        if (use_index) {
+          map_key.assign(key_view.data(), key_view.size());
+          const auto found = index_by_key.find(map_key);
+          if (found != index_by_key.end()) {
+            duplicate = true;
+            existing = found->second;
+          }
+        } else {
+          for (std::size_t member = 0; member < out.keys.size(); ++member) {
+            if (out.keys[member] == key_view) {
+              duplicate = true;
+              existing = member;
+              break;
+            }
+          }
+        }
+        if (duplicate && reject) {
+          problem = make_error(
+              engine::error_code::duplicate_key,
+              "duplicate object key '" + std::string{key_view} + "'");
+          return false;
+        }
         staged_node child;
         if (!convert_value(input[index], depth + 1, child, problem)) {
           return false;
         }
+        if (duplicate) {
+          if (options_.duplicates ==
+              engine::format::duplicate_keys::first_wins) {
+            continue;
+          }
+          out.members[existing] = std::move(child);
+          continue;
+        }
+        if (use_index) {
+          index_by_key.emplace(std::move(map_key), out.keys.size());
+        }
+        out.keys.emplace_back(key_view);
         out.members.push_back(std::move(child));
       }
       return true;

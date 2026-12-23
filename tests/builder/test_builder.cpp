@@ -2471,4 +2471,93 @@ void expect_builder_error(const builder& input, error_code code,
       b.clear();
     }};
 
+// @test builder.value.duplicate_policies_document
+[[maybe_unused]] static const registrar test_builder_value_duplicate_document{
+    "builder.value.duplicate_policies_document", [] {
+      engine::builder raw;
+      const auto one = raw.make_int64(1);
+      const auto two = raw.make_int64(2);
+      const auto three = raw.make_int64(3);
+      const document duplicate_document = raw.finish(raw.make_object(
+          {{"a", one}, {"b", two}, {"a", three}}));
+
+      builder rejected;
+      rejected.value(duplicate_document);
+      expect_builder_error(rejected, error_code::duplicate_key,
+                           "duplicate object key 'a'");
+      auto rejected_build = rejected.build();
+      expect_build_error(rejected_build, error_code::duplicate_key,
+                         "duplicate object key 'a'");
+
+      builder_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      builder first(first_options);
+      first.value(duplicate_document);
+      const document first_doc = build_ok(first);
+      check_eq(reflect::json::stringify(first_doc),
+               std::string{R"json({"a":1,"b":2})json"});
+
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+      builder last(last_options);
+      last.value(duplicate_document);
+      const document last_doc = build_ok(last);
+      check_eq(reflect::json::stringify(last_doc),
+               std::string{R"json({"a":3,"b":2})json"});
+
+      engine::builder nested_raw;
+      const auto inner_one = nested_raw.make_int64(1);
+      const auto inner_two = nested_raw.make_int64(2);
+      const auto inner_object = nested_raw.make_object(
+          {{"x", inner_one}, {"x", inner_two}});
+      const auto outer_one = nested_raw.make_int64(4);
+      const document nested_document = nested_raw.finish(
+          nested_raw.make_object({{"a", outer_one}, {"nested", inner_object}}));
+
+      builder nested_reject;
+      nested_reject.value(nested_document);
+      expect_builder_error(nested_reject, error_code::duplicate_key,
+                           "duplicate object key 'x'");
+      nested_reject.clear();
+
+      builder nested_last(last_options);
+      nested_last.value(nested_document);
+      const document nested_last_doc = build_ok(nested_last);
+      check_eq(reflect::json::stringify(nested_last_doc),
+               std::string{R"json({"a":4,"nested":{"x":2}})json"});
+
+      engine::builder large_raw;
+      std::vector<std::string> large_keys;
+      large_keys.reserve(12);
+      std::vector<engine::builder::object_entry> large_entries;
+      for (int index = 0; index < 12; ++index) {
+        large_keys.push_back("k" + std::to_string(index));
+        large_entries.push_back(
+            {large_keys.back(), large_raw.make_int64(index)});
+      }
+      const auto duplicate_value = large_raw.make_int64(99);
+      large_entries.push_back({"k3", duplicate_value});
+      const document large_document =
+          large_raw.finish(large_raw.make_object(std::move(large_entries)));
+
+      builder large_reject;
+      large_reject.value(large_document);
+      expect_builder_error(large_reject, error_code::duplicate_key,
+                           "duplicate object key 'k3'");
+      large_reject.clear();
+
+      builder large_first(first_options);
+      large_first.value(large_document);
+      const document large_first_doc = build_ok(large_first);
+      check_eq(large_first_doc.root()["k3"].as_int64(), std::int64_t{3});
+      check_eq(large_first_doc.root().size(), std::size_t{12});
+
+      builder large_last(last_options);
+      large_last.value(large_document);
+      const document large_last_doc = build_ok(large_last);
+      check_eq(large_last_doc.root()["k3"].as_int64(), std::int64_t{99});
+      check_eq(large_last_doc.root().size(), std::size_t{12});
+      check_eq(large_last_doc.root().key_at(3), std::string_view{"k3"});
+    }};
+
 }  // namespace
