@@ -4,7 +4,7 @@ project(
   reflect
   VERSION 0.1.0
   DESCRIPTION "Experimental C++26 engine and format modules"
-  LANGUAGES CXX
+  LANGUAGES C CXX
 )
 
 set(CMAKE_CXX_STANDARD 26)

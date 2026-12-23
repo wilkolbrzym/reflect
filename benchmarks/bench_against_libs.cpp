@@ -3,6 +3,25 @@
 #include <glaze/glaze.hpp>
 #include <simdjson.h>
 
+#ifdef REFLECT_BENCH_EXT_LIBS
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wtemplate-body"
+#endif
+#include <nlohmann/json.hpp>
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
+#include <yyjson.h>
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+#endif
+
+#ifdef REFLECT_BENCH_JSONIFIER
+#include <jsonifier>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -11,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,6 +48,19 @@ struct record {
   bool active = false;
   double score = 0.0;
 };
+
+}  // namespace bench_cmp
+
+#ifdef REFLECT_BENCH_JSONIFIER
+template <> struct jsonifier::core<bench_cmp::record> {
+  using value_type = bench_cmp::record;
+  static constexpr auto parseValue = jsonifier::createValue<
+      &value_type::id, &value_type::name, &value_type::active,
+      &value_type::score>();
+};
+#endif
+
+namespace bench_cmp {
 
 auto reflect_fields(const record&) {
   return std::tuple{
@@ -243,6 +276,255 @@ bool hash_glaze_value(const glz::generic& value, std::uint64_t& hash) {
   return false;
 }
 
+#ifdef REFLECT_BENCH_EXT_LIBS
+constexpr unsigned kRapidJsonParseFlags =
+    static_cast<unsigned>(rapidjson::kParseFullPrecisionFlag) |
+    static_cast<unsigned>(rapidjson::kParseValidateEncodingFlag);
+
+struct yyjson_doc_deleter {
+  void operator()(yyjson_doc* doc) const noexcept { yyjson_doc_free(doc); }
+};
+using yyjson_doc_ptr = std::unique_ptr<yyjson_doc, yyjson_doc_deleter>;
+
+yyjson_doc_ptr parse_yyjson(std::string_view payload) {
+  return yyjson_doc_ptr{
+      yyjson_read(payload.data(), payload.size(), YYJSON_READ_NOFLAG)};
+}
+
+bool parse_rapidjson(rapidjson::Document& document, std::string_view payload) {
+  document.Parse<kRapidJsonParseFlags>(payload.data(), payload.size());
+  return !document.HasParseError();
+}
+
+template <class Json>
+Json parse_nlohmann(std::string_view payload) {
+  return Json::parse(payload.data(), payload.data() + payload.size());
+}
+
+std::size_t yyjson_root_size(const yyjson_val* root) {
+  if (yyjson_is_arr(root)) {
+    return yyjson_arr_size(root);
+  }
+  if (yyjson_is_obj(root)) {
+    return yyjson_obj_size(root);
+  }
+  return 0;
+}
+
+template <class Json>
+std::size_t nlohmann_root_size(const Json& document) {
+  return document.is_array() || document.is_object() ? document.size() : 0;
+}
+
+std::size_t rapidjson_root_size(const rapidjson::Document& document) {
+  if (document.IsArray()) {
+    return static_cast<std::size_t>(document.Size());
+  }
+  if (document.IsObject()) {
+    return static_cast<std::size_t>(document.MemberCount());
+  }
+  return 0;
+}
+
+bool hash_yyjson_value(const yyjson_val* value, std::uint64_t& hash) {
+  if (value == nullptr) {
+    return false;
+  }
+  switch (yyjson_get_type(value)) {
+    case YYJSON_TYPE_NULL:
+      hash_tag(hash, 0);
+      return true;
+    case YYJSON_TYPE_BOOL:
+      hash_tag(hash, 1);
+      hash_tag(hash, yyjson_get_bool(value) ? 1 : 0);
+      return true;
+    case YYJSON_TYPE_NUM:
+      hash_tag(hash, 2);
+      if (yyjson_is_uint(value)) {
+        hash_double(hash, static_cast<double>(yyjson_get_uint(value)));
+      } else if (yyjson_is_sint(value)) {
+        hash_double(hash, static_cast<double>(yyjson_get_sint(value)));
+      } else {
+        hash_double(hash, yyjson_get_real(value));
+      }
+      return true;
+    case YYJSON_TYPE_STR:
+      hash_tag(hash, 3);
+      hash_bytes(hash, std::string_view{yyjson_get_str(value),
+                                       yyjson_get_len(value)});
+      return true;
+    case YYJSON_TYPE_ARR: {
+      hash_tag(hash, 4);
+      hash_u64(hash, static_cast<std::uint64_t>(yyjson_arr_size(value)));
+      std::size_t index = 0;
+      std::size_t max = 0;
+      yyjson_val* child = nullptr;
+      yyjson_arr_foreach(value, index, max, child) {
+        if (!hash_yyjson_value(child, hash)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case YYJSON_TYPE_OBJ: {
+      hash_tag(hash, 5);
+      hash_u64(hash, static_cast<std::uint64_t>(yyjson_obj_size(value)));
+      std::size_t index = 0;
+      std::size_t max = 0;
+      yyjson_val* key = nullptr;
+      yyjson_val* child = nullptr;
+      yyjson_obj_foreach(value, index, max, key, child) {
+        hash_bytes(hash, std::string_view{yyjson_get_str(key),
+                                          yyjson_get_len(key)});
+        if (!hash_yyjson_value(child, hash)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+template <class Json>
+bool hash_nlohmann_value(const Json& value, std::uint64_t& hash) {
+  if (value.is_null()) {
+    hash_tag(hash, 0);
+    return true;
+  }
+  if (value.is_boolean()) {
+    hash_tag(hash, 1);
+    hash_tag(hash, value.template get<bool>() ? 1 : 0);
+    return true;
+  }
+  if (value.is_number_unsigned()) {
+    hash_tag(hash, 2);
+    hash_double(hash,
+                static_cast<double>(value.template get<std::uint64_t>()));
+    return true;
+  }
+  if (value.is_number_integer()) {
+    hash_tag(hash, 2);
+    hash_double(hash,
+                static_cast<double>(value.template get<std::int64_t>()));
+    return true;
+  }
+  if (value.is_number_float()) {
+    hash_tag(hash, 2);
+    hash_double(hash, value.template get<double>());
+    return true;
+  }
+  if (value.is_string()) {
+    hash_tag(hash, 3);
+    hash_bytes(hash, value.template get_ref<const std::string&>());
+    return true;
+  }
+  if (value.is_array()) {
+    hash_tag(hash, 4);
+    hash_u64(hash, static_cast<std::uint64_t>(value.size()));
+    for (const auto& child : value) {
+      if (!hash_nlohmann_value(child, hash)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (value.is_object()) {
+    hash_tag(hash, 5);
+    hash_u64(hash, static_cast<std::uint64_t>(value.size()));
+    for (auto it = value.begin(); it != value.end(); ++it) {
+      hash_bytes(hash, it.key());
+      if (!hash_nlohmann_value(it.value(), hash)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+bool hash_rapidjson_value(const rapidjson::Value& value,
+                          std::uint64_t& hash) {
+  if (value.IsNull()) {
+    hash_tag(hash, 0);
+    return true;
+  }
+  if (value.IsBool()) {
+    hash_tag(hash, 1);
+    hash_tag(hash, value.GetBool() ? 1 : 0);
+    return true;
+  }
+  if (value.IsNumber()) {
+    hash_tag(hash, 2);
+    hash_double(hash, value.GetDouble());
+    return true;
+  }
+  if (value.IsString()) {
+    hash_tag(hash, 3);
+    hash_bytes(hash, std::string_view{value.GetString(),
+                                      value.GetStringLength()});
+    return true;
+  }
+  if (value.IsArray()) {
+    hash_tag(hash, 4);
+    hash_u64(hash, static_cast<std::uint64_t>(value.Size()));
+    for (rapidjson::Value::ConstValueIterator it = value.Begin();
+         it != value.End(); ++it) {
+      if (!hash_rapidjson_value(*it, hash)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (value.IsObject()) {
+    hash_tag(hash, 5);
+    hash_u64(hash, static_cast<std::uint64_t>(value.MemberCount()));
+    for (rapidjson::Value::ConstMemberIterator it = value.MemberBegin();
+         it != value.MemberEnd(); ++it) {
+      hash_bytes(hash, std::string_view{it->name.GetString(),
+                                        it->name.GetStringLength()});
+      if (!hash_rapidjson_value(it->value, hash)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+template <class Fn>
+bool for_each_ndjson_line(std::string_view payload, Fn&& fn) {
+  std::size_t start = 0;
+  while (start < payload.size()) {
+    const std::size_t newline = payload.find('\n', start);
+    const std::size_t end =
+        newline == std::string_view::npos ? payload.size() : newline;
+    if (end > start && !fn(payload.substr(start, end - start))) {
+      return false;
+    }
+    if (newline == std::string_view::npos) {
+      break;
+    }
+    start = newline + 1;
+  }
+  return true;
+}
+
+std::optional<std::uint64_t> semantic_hash_json(std::string_view output) {
+  try {
+    const auto document = parse_nlohmann<nlohmann::json>(output);
+    std::uint64_t hash = 1469598103934665603ULL;
+    if (!hash_nlohmann_value(document, hash)) {
+      return std::nullopt;
+    }
+    return hash;
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+#endif
+
 inline void hash_lookup_null(std::uint64_t& hash) {
   hash_tag(hash, 0);
 }
@@ -419,6 +701,12 @@ bool hash_simdjson_ondemand(simdjson::ondemand::value value,
 }
 
 template <class View>
+bool glaze_lazy_string_has_escape(const View& view) {
+  const std::string_view raw = view.raw_json();
+  return raw.find('\\') != std::string_view::npos;
+}
+
+template <class View>
 bool hash_glaze_lazy(const View& view, std::uint64_t& hash) {
   if (view.has_error()) {
     return false;
@@ -444,11 +732,19 @@ bool hash_glaze_lazy(const View& view, std::uint64_t& hash) {
     return true;
   }
   if (view.is_string()) {
-    const auto parsed = view.template get<std::string>();
-    if (!parsed) {
-      return false;
+    if (glaze_lazy_string_has_escape(view)) {
+      const auto parsed = view.template get<std::string>();
+      if (!parsed) {
+        return false;
+      }
+      hash_lookup_string(hash, *parsed);
+    } else {
+      const auto parsed = view.template get<std::string_view>();
+      if (!parsed) {
+        return false;
+      }
+      hash_lookup_string(hash, *parsed);
     }
-    hash_lookup_string(hash, *parsed);
     return true;
   }
   if (view.is_array()) {
@@ -567,6 +863,24 @@ std::optional<std::uint64_t> lookup_reflect_ondemand(
       }
       hash_lookup_int(hash, level.as_int64());
       hash_lookup_string(hash, label.as_string());
+    } else if (payload_name == "wide_objects") {
+      const auto id = element["id"];
+      const auto name = element["name"];
+      const auto score = element["score"];
+      const auto email = element["email"];
+      const auto status = element["status"];
+      const auto updated_at = element["updated_at"];
+      if (!id.is_int64() || !name.is_string() || !score.is_number() ||
+          !email.is_string() || !status.is_string() ||
+          !updated_at.is_int64()) {
+        return std::nullopt;
+      }
+      hash_lookup_int(hash, id.as_int64());
+      hash_lookup_string(hash, name.as_string());
+      hash_lookup_number(hash, score.as_double());
+      hash_lookup_string(hash, email.as_string());
+      hash_lookup_string(hash, status.as_string());
+      hash_lookup_int(hash, updated_at.as_int64());
     } else {
       return std::nullopt;
     }
@@ -629,6 +943,23 @@ std::optional<std::uint64_t> lookup_simdjson_ondemand(
         hash_lookup_int(hash, info.find_field("level").get_int64());
         hash_lookup_string(hash,
                            info.find_field("label").get_string());
+      } else if (payload_name == "wide_objects") {
+        const std::int64_t id = object.find_field("id").get_int64();
+        const std::string_view name =
+            object.find_field("name").get_string();
+        const double score = object.find_field("score").get_double();
+        const std::string_view email =
+            object.find_field("email").get_string();
+        const std::string_view status =
+            object.find_field("status").get_string();
+        const std::int64_t updated_at =
+            object.find_field("updated_at").get_int64();
+        hash_lookup_int(hash, id);
+        hash_lookup_string(hash, name);
+        hash_lookup_number(hash, score);
+        hash_lookup_string(hash, email);
+        hash_lookup_string(hash, status);
+        hash_lookup_int(hash, updated_at);
       } else {
         return std::nullopt;
       }
@@ -651,12 +982,32 @@ std::optional<std::uint64_t> lookup_glaze_lazy(
   if (!root.is_array()) {
     return std::nullopt;
   }
+  auto read_string = [](const auto& view, std::string& storage)
+      -> std::optional<std::string_view> {
+    if (view.has_error() || !view.is_string()) {
+      return std::nullopt;
+    }
+    if (glaze_lazy_string_has_escape(view)) {
+      const auto parsed = view.template get<std::string>();
+      if (!parsed) {
+        return std::nullopt;
+      }
+      storage = std::move(*parsed);
+      return std::string_view{storage};
+    }
+    const auto parsed = view.template get<std::string_view>();
+    if (!parsed) {
+      return std::nullopt;
+    }
+    return *parsed;
+  };
   std::uint64_t hash = kHashSeed;
   std::size_t count = 0;
   for (const auto element : root) {
+    std::string storage;
     if (payload_name == "records") {
       const auto id = element["id"].template get<std::int64_t>();
-      const auto name = element["name"].template get<std::string>();
+      const auto name = read_string(element["name"], storage);
       const auto active = element["active"].template get<bool>();
       const auto score = element["score"].template get<double>();
       if (!id || !name || !active || !score) {
@@ -667,14 +1018,20 @@ std::optional<std::uint64_t> lookup_glaze_lazy(
       hash_lookup_bool(hash, *active);
       hash_lookup_number(hash, *score);
     } else if (payload_name == "strings") {
-      const auto key = element["key"].template get<std::string>();
-      const auto value = element["value"].template get<std::string>();
-      const auto repeat = element["repeat"].template get<std::string>();
-      if (!key || !value || !repeat) {
+      const auto key = read_string(element["key"], storage);
+      if (!key) {
         return std::nullopt;
       }
       hash_lookup_string(hash, *key);
+      const auto value = read_string(element["value"], storage);
+      if (!value) {
+        return std::nullopt;
+      }
       hash_lookup_string(hash, *value);
+      const auto repeat = read_string(element["repeat"], storage);
+      if (!repeat) {
+        return std::nullopt;
+      }
       hash_lookup_string(hash, *repeat);
     } else if (payload_name == "nested") {
       const auto id = element["id"].template get<std::int64_t>();
@@ -687,7 +1044,7 @@ std::optional<std::uint64_t> lookup_glaze_lazy(
         return std::nullopt;
       }
       for (const auto tag : tags) {
-        const auto text = tag.template get<std::string>();
+        const auto text = read_string(tag, storage);
         if (!text) {
           return std::nullopt;
         }
@@ -718,12 +1075,29 @@ std::optional<std::uint64_t> lookup_glaze_lazy(
         return std::nullopt;
       }
       const auto level = info["level"].template get<std::int64_t>();
-      const auto label = info["label"].template get<std::string>();
+      const auto label = read_string(info["label"], storage);
       if (!level || !label) {
         return std::nullopt;
       }
       hash_lookup_int(hash, *level);
       hash_lookup_string(hash, *label);
+    } else if (payload_name == "wide_objects") {
+      const auto id = element["id"].template get<std::int64_t>();
+      const auto name = read_string(element["name"], storage);
+      const auto score = element["score"].template get<double>();
+      const auto email = read_string(element["email"], storage);
+      const auto status = read_string(element["status"], storage);
+      const auto updated_at =
+          element["updated_at"].template get<std::int64_t>();
+      if (!id || !name || !score || !email || !status || !updated_at) {
+        return std::nullopt;
+      }
+      hash_lookup_int(hash, *id);
+      hash_lookup_string(hash, *name);
+      hash_lookup_number(hash, *score);
+      hash_lookup_string(hash, *email);
+      hash_lookup_string(hash, *status);
+      hash_lookup_int(hash, *updated_at);
     } else {
       return std::nullopt;
     }
@@ -731,6 +1105,43 @@ std::optional<std::uint64_t> lookup_glaze_lazy(
   }
   hash_u64(hash, count);
   return hash;
+}
+
+std::optional<std::uint64_t> simdjson_ondemand_root_size(
+    simdjson::ondemand::parser& parser,
+    const simdjson::padded_string& padded) {
+  try {
+    simdjson::ondemand::document document = parser.iterate(padded);
+    simdjson::ondemand::json_type type;
+    if (document.type().get(type) != simdjson::SUCCESS) {
+      return std::nullopt;
+    }
+    if (type == simdjson::ondemand::json_type::array) {
+      std::size_t count = 0;
+      if (document.count_elements().get(count) != simdjson::SUCCESS) {
+        return std::nullopt;
+      }
+      return static_cast<std::uint64_t>(count);
+    }
+    if (type == simdjson::ondemand::json_type::object) {
+      simdjson::ondemand::object object;
+      if (document.get_object().get(object) != simdjson::SUCCESS) {
+        return std::nullopt;
+      }
+      std::size_t count = 0;
+      for (auto field : object) {
+        std::string_view key;
+        if (field.unescaped_key().get(key) != simdjson::SUCCESS) {
+          return std::nullopt;
+        }
+        ++count;
+      }
+      return static_cast<std::uint64_t>(count);
+    }
+    return std::uint64_t{0};
+  } catch (...) {
+    return std::nullopt;
+  }
 }
 
 struct simdjson_ondemand_state {
@@ -743,19 +1154,46 @@ struct simdjson_ondemand_state {
 
 struct row {
   std::string library;
+  std::string tier;
   std::string mode;
   std::string payload;
   std::size_t bytes = 0;
+  int iterations = 0;
+  int rounds = 0;
+  std::uint64_t rss_peak_bytes = 0;
+  std::uint64_t semantic_checksum = 0;
+  bool byte_identical = true;
   bench::timing timing;
 };
 
+bool is_stringify_mode(std::string_view mode) {
+  return mode.find("stringify") != std::string_view::npos;
+}
+
+bool supports_key_lookup(std::string_view payload_name) {
+  return payload_name == "records" || payload_name == "strings" ||
+         payload_name == "nested" || payload_name == "wide_objects";
+}
+
+bool supports_array_index(std::string_view payload_name) {
+  return payload_name == "records" || payload_name == "strings" ||
+         payload_name == "numbers" || payload_name == "nested" ||
+         payload_name == "telemetry" || payload_name == "products" ||
+         payload_name == "events" || payload_name == "unicode_escaped" ||
+         payload_name == "long_strings" || payload_name == "deep_nesting" ||
+         payload_name == "wide_objects" || payload_name == "numeric_stress";
+}
+
 struct outcome {
   bool ok = false;
+  bool skipped = false;
   bench::timing timing;
 };
 
 template <class Fn>
 outcome measure(const bench::options& opts, std::size_t bytes, Fn&& fn) {
+  bench::gc_release_memory();
+  bench::reset_peak_rss();
   outcome result;
   bool ok = true;
   result.timing = bench::measure(
@@ -767,9 +1205,35 @@ outcome measure(const bench::options& opts, std::size_t bytes, Fn&& fn) {
         }
         return *value;
       },
-      opts.iterations > 0 ? opts.iterations : 50, opts.warmup, bytes);
+      opts.iterations > 0 ? opts.iterations : 50, opts.warmup, bytes,
+      opts.rounds);
   result.ok = ok;
   return result;
+}
+
+bool memory_guard_skips(std::string_view library, std::size_t bytes) {
+  constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+  if (bytes < 128ULL * kMiB) {
+    return false;
+  }
+  const bool nlohmann =
+      library.find("nlohmann") != std::string_view::npos;
+  const std::uint64_t multiplier = nlohmann ? 28ULL : 20ULL;
+  const std::uint64_t needed =
+      static_cast<std::uint64_t>(bytes) * multiplier + 1024ULL * kMiB;
+  return bench::read_memory_status().available_bytes < needed;
+}
+
+template <class Fn>
+outcome measure_guarded(const bench::options& opts, std::size_t bytes,
+                        std::string_view library, Fn&& fn) {
+  if (memory_guard_skips(library, bytes)) {
+    outcome skipped;
+    skipped.ok = true;
+    skipped.skipped = true;
+    return skipped;
+  }
+  return measure(opts, bytes, std::forward<Fn>(fn));
 }
 
 std::string json_escape(std::string_view text) {
@@ -800,160 +1264,460 @@ std::string json_escape(std::string_view text) {
   return out;
 }
 
-bool parse_size_list(std::string_view text, std::vector<std::size_t>& out) {
-  if (text.empty()) {
-    return false;
-  }
-  std::size_t start = 0;
-  while (start <= text.size()) {
-    const std::size_t comma = text.find(',', start);
-    const std::size_t end = comma == std::string_view::npos ? text.size() : comma;
-    const std::string_view token = text.substr(start, end - start);
-    if (token.empty()) {
-      return false;
-    }
-    std::size_t value = 0;
-    bool ok = true;
-    for (const char c : token) {
-      if (c < '0' || c > '9') {
-        ok = false;
-        break;
-      }
-      const std::size_t digit = static_cast<std::size_t>(c - '0');
-      if (value > (static_cast<std::size_t>(-1) - digit) / 10) {
-        ok = false;
-        break;
-      }
-      value = value * 10 + digit;
-    }
-    if (!ok || value == 0) {
-      return false;
-    }
-    out.push_back(value);
-    if (comma == std::string_view::npos) {
-      break;
-    }
-    start = comma + 1;
-  }
-  return true;
-}
 
 }  // namespace bench_cmp
 
 int main(int argc, char** argv) {
   bench::options opts;
-  opts.iterations = 50;
   opts.warmup = 5;
   opts.bytes = 262144;
-  bool json_output = false;
-  std::vector<std::size_t> sizes;
-  for (int index = 1; index < argc; ++index) {
-    const std::string_view arg{argv[index]};
-    if (arg == "--json") {
-      json_output = true;
-    } else if (arg == "--iterations" && index + 1 < argc) {
-      opts.iterations = std::atoi(argv[++index]);
-    } else if (arg == "--warmup" && index + 1 < argc) {
-      opts.warmup = std::atoi(argv[++index]);
-    } else if (arg == "--bytes" && index + 1 < argc) {
-      opts.bytes = static_cast<std::size_t>(
-          std::strtoull(argv[++index], nullptr, 10));
-    } else if (arg == "--sizes" && index + 1 < argc) {
-      if (!bench_cmp::parse_size_list(argv[++index], sizes)) {
-        std::fprintf(stderr,
-                     "error: --sizes requires comma-separated positive integers\n");
-        return 1;
-      }
-    } else if (arg == "--help" || arg == "-h") {
-      std::printf(
-          "usage: reflect_bench_against_libs [--iterations N] [--warmup N] "
-          "[--bytes N] [--sizes N[,N...]] [--json]\n");
-      return 0;
-    } else {
-      std::fprintf(stderr, "unknown argument: %.*s\n",
-                   static_cast<int>(arg.size()), arg.data());
-      return 1;
-    }
-  }
-  if (sizes.empty()) {
-    sizes.push_back(opts.bytes);
-  }
-  for (std::size_t& size : sizes) {
-    if (size < 1024) {
-      size = 1024;
-    }
-  }
-  if (opts.iterations < 1) {
-    opts.iterations = 1;
+  const int status = bench::parse_common_args(argc, argv, opts);
+  if (status >= 0) {
+    return status;
   }
   if (opts.warmup < 0) {
     opts.warmup = 0;
   }
 
-  std::printf("Reflect vs Glaze v9.1.0 vs simdjson v5.5.0\n");
-  std::printf("Compiler: %s | flags: -O3 -DNDEBUG -march=native | "
-              "iterations=%d warmup=%d sizes=",
-              bench::compiler_info().c_str(), opts.iterations, opts.warmup);
-  for (std::size_t i = 0; i < sizes.size(); ++i) {
-    std::printf("%s%zu", i == 0 ? "" : ",", sizes[i]);
+  const std::vector<std::string> all_payloads = {
+      "records",         "strings",        "numbers",
+      "nested",          "telemetry",      "config",
+      "geojson",         "products",       "events",
+      "ndjson",          "unicode_escaped", "numeric_arrays",
+      "wide_objects",    "long_strings",   "deep_nesting",
+      "whitespace_stress", "numeric_stress", "patch_target"};
+  std::vector<std::string> standard_payloads;
+  if (opts.payload_set) {
+    if (opts.payload == "all") {
+      standard_payloads = all_payloads;
+    } else {
+      standard_payloads.push_back(opts.payload);
+    }
+  } else {
+    standard_payloads = {"records", "strings", "numbers", "nested"};
   }
-  std::printf("\n");
+  const std::vector<std::string> hard_payloads = bench::hard_payload_names();
+  const std::vector<bench::run_case> plan =
+      bench::build_run_plan(opts, standard_payloads, 50, hard_payloads);
+  if (plan.empty()) {
+    std::fprintf(stderr, "error: no benchmark cases selected\n");
+    return 1;
+  }
+
+  if (!opts.json) {
+#ifdef REFLECT_BENCH_JSONIFIER
+    std::printf(
+        "Reflect vs Glaze v9.1.0 vs simdjson v5.5.0 vs yyjson 0.13.0 vs "
+        "nlohmann/json v3.12.0 vs RapidJSON v1.1.0 vs Jsonifier v1.0.2\n");
+#else
+    std::printf(
+        "Reflect vs Glaze v9.1.0 vs simdjson v5.5.0 vs yyjson 0.13.0 vs "
+        "nlohmann/json v3.12.0 vs RapidJSON v1.1.0\n");
+#endif
+    std::printf("Compiler: %s | flags: -O3 -DNDEBUG -march=native | "
+                "tier=%s warmup=%d rounds=%d pinned_cpu=%d\n",
+                bench::compiler_info().c_str(), opts.tier.c_str(),
+                opts.warmup, opts.rounds, opts.pinned_cpu);
+  }
 
   std::vector<bench_cmp::row> rows;
-  std::map<std::tuple<std::string, std::string, std::size_t>, std::uint64_t>
+  std::map<std::tuple<std::string, std::string, std::string, std::size_t>,
+           std::uint64_t>
       expected;
   bool all_ok = true;
+  std::string current_tier;
 
   const auto add_row = [&](const std::string& library,
                            const std::string& mode,
                            const std::string& payload,
                            std::size_t bytes,
-                           const bench_cmp::outcome& result) {
+                           const bench_cmp::outcome& result,
+                           std::optional<std::uint64_t> semantic_checksum =
+                               std::nullopt) {
+    if (result.skipped) {
+      const auto memory = bench::read_memory_status();
+      std::fprintf(stderr,
+                   "SKIPPED (memory guard): %s / %s / %s / %s / %zu "
+                   "(available %llu MiB)\n",
+                   library.c_str(), current_tier.c_str(), mode.c_str(),
+                   payload.c_str(), bytes,
+                   static_cast<unsigned long long>(
+                       memory.available_bytes / (1024ULL * 1024ULL)));
+      return;
+    }
     if (!result.ok) {
-      std::fprintf(stderr, "FAILED: %s / %s / %s / %zu\n", library.c_str(),
-                   mode.c_str(), payload.c_str(), bytes);
+      std::fprintf(stderr, "FAILED: %s / %s / %s / %s / %zu\n",
+                   library.c_str(), current_tier.c_str(), mode.c_str(),
+                   payload.c_str(), bytes);
       all_ok = false;
       return;
     }
     if (!result.timing.checksum_stable) {
       std::fprintf(stderr,
-                   "UNSTABLE CHECKSUM: %s / %s / %s / %zu\n",
-                   library.c_str(), mode.c_str(), payload.c_str(), bytes);
+                   "UNSTABLE CHECKSUM: %s / %s / %s / %s / %zu\n",
+                   library.c_str(), current_tier.c_str(), mode.c_str(),
+                   payload.c_str(), bytes);
       all_ok = false;
     }
     bench_cmp::row entry;
     entry.library = library;
+    entry.tier = current_tier;
     entry.mode = mode;
     entry.payload = payload;
     entry.bytes = bytes;
+    entry.iterations = opts.iterations;
+    entry.rounds = opts.rounds;
+    entry.rss_peak_bytes = bench::read_memory_status().peak_rss_bytes;
     entry.timing = result.timing;
+    entry.semantic_checksum =
+        semantic_checksum.value_or(result.timing.checksum);
     rows.push_back(std::move(entry));
-    const auto key = std::make_tuple(mode, payload, bytes);
+    const auto key = std::make_tuple(current_tier, mode, payload, bytes);
     const auto found = expected.find(key);
     if (found == expected.end()) {
-      expected.emplace(key, entry.timing.checksum);
-    } else if (found->second != entry.timing.checksum) {
+      expected.emplace(key, entry.semantic_checksum);
+    } else if (found->second != entry.semantic_checksum) {
       std::fprintf(stderr,
-                   "CHECKSUM MISMATCH: %s / %s / %s / %zu: got %llu expected %llu\n",
-                   library.c_str(), mode.c_str(), payload.c_str(), bytes,
-                   static_cast<unsigned long long>(entry.timing.checksum),
+                   "CHECKSUM MISMATCH: %s / %s / %s / %s / %zu: got %llu expected %llu\n",
+                   library.c_str(), current_tier.c_str(), mode.c_str(),
+                   payload.c_str(), bytes,
+                   static_cast<unsigned long long>(entry.semantic_checksum),
                    static_cast<unsigned long long>(found->second));
       all_ok = false;
     }
   };
 
-  for (const std::size_t target_size : sizes) {
-    for (const std::string payload_name :
-         {"records", "strings", "numbers", "nested"}) {
-      const std::string payload =
-          bench::generate_payload(payload_name, target_size);
-      if (payload.empty()) {
-        std::fprintf(stderr, "failed to generate payload %s\n",
-                     payload_name.c_str());
-        return 1;
-      }
-      const std::size_t bytes = payload.size();
-      bench_cmp::simdjson_ondemand_state simd_state(payload);
+  for (const bench::run_case& run : plan) {
+    current_tier = run.tier;
+    opts.iterations = run.iterations;
+    const std::size_t target_size = run.bytes < 1024 ? 1024 : run.bytes;
+    const std::string& payload_name = run.payload;
+    bench::reset_peak_rss();
+    const std::string payload =
+        bench::generate_payload(payload_name, target_size);
+    if (payload.empty()) {
+      std::fprintf(stderr, "failed to generate payload %s\n",
+                   payload_name.c_str());
+      return 1;
+    }
+    const std::size_t bytes = payload.size();
+    const bool run_all_modes = run.tier != "large";
+    bench_cmp::simdjson_ondemand_state simd_state(payload);
+#ifdef REFLECT_BENCH_JSONIFIER
+    jsonifier::jsonifier_core<> jsonifier_parser;
+#endif
+
+    if (payload_name == "ndjson") {
+      // JSON Lines: parse every delimited document into the library's DOM.
+      add_row("reflect DOM", "dom_parse", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                std::uint64_t count = 0;
+                const bool ok = bench_cmp::for_each_ndjson_line(
+                    payload, [&](std::string_view line) {
+                      auto doc = reflect::json::parse(line);
+                      if (!doc) {
+                        return false;
+                      }
+                      ++count;
+                      return true;
+                    });
+                if (!ok) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{count};
+              }));
+      add_row("simdjson DOM", "dom_parse", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                try {
+                  simdjson::dom::document_stream stream;
+                  if (simd_state.dom_parser.parse_many(simd_state.padded)
+                          .get(stream) != simdjson::SUCCESS) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  std::uint64_t count = 0;
+                  for (auto result : stream) {
+                    simdjson::dom::element element;
+                    if (result.get(element) != simdjson::SUCCESS) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    ++count;
+                  }
+                  if (stream.truncated_bytes() != 0) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  return std::optional<std::uint64_t>{count};
+                } catch (...) {
+                  return std::optional<std::uint64_t>{};
+                }
+              }));
+      add_row("glaze generic DOM", "dom_parse", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                std::uint64_t count = 0;
+                const bool ok = bench_cmp::for_each_ndjson_line(
+                    payload, [&](std::string_view line) {
+                      glz::generic document;
+                      if (glz::read_json(document, line)) {
+                        return false;
+                      }
+                      ++count;
+                      return true;
+                    });
+                if (!ok) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{count};
+              }));
+#ifdef REFLECT_BENCH_EXT_LIBS
+      add_row("yyjson DOM", "dom_parse", payload_name, bytes,
+              bench_cmp::measure_guarded(opts, bytes, "yyjson DOM", [&]() {
+                std::uint64_t count = 0;
+                const bool ok = bench_cmp::for_each_ndjson_line(
+                    payload, [&](std::string_view line) {
+                      const auto doc = bench_cmp::parse_yyjson(line);
+                      if (!doc) {
+                        return false;
+                      }
+                      ++count;
+                      return true;
+                    });
+                if (!ok) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{count};
+              }));
+      add_row("nlohmann ordered_json", "dom_parse", payload_name, bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "nlohmann ordered_json", [&]() {
+                    std::uint64_t count = 0;
+                    bool ok = true;
+                    try {
+                      ok = bench_cmp::for_each_ndjson_line(
+                          payload, [&](std::string_view line) {
+                            const auto document =
+                                bench_cmp::parse_nlohmann<nlohmann::ordered_json>(
+                                    line);
+                            ++count;
+                            (void)document;
+                            return true;
+                          });
+                    } catch (...) {
+                      ok = false;
+                    }
+                    if (!ok) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    return std::optional<std::uint64_t>{count};
+                  }));
+      add_row("rapidjson DOM", "dom_parse", payload_name, bytes,
+              bench_cmp::measure_guarded(opts, bytes, "rapidjson DOM", [&]() {
+                std::uint64_t count = 0;
+                rapidjson::Document document;
+                const bool ok = bench_cmp::for_each_ndjson_line(
+                    payload, [&](std::string_view line) {
+                      if (!bench_cmp::parse_rapidjson(document, line)) {
+                        return false;
+                      }
+                      ++count;
+                      return true;
+                    });
+                if (!ok) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{count};
+              }));
+#endif
+
+      // Stream validation-only rows: validate every line-delimited document.
+      add_row("reflect ondemand", "ondemand_validate", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                const auto count = reflect::json::validate_many(
+                    payload, reflect::json::stream_format::newline_delimited);
+                if (!count) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{bench_cmp::kHashSeed ^
+                                                     bytes};
+              }));
+      add_row("simdjson ondemand", "ondemand_validate", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                try {
+                  simdjson::dom::document_stream stream;
+                  if (simd_state.dom_parser.parse_many(simd_state.padded)
+                          .get(stream) != simdjson::SUCCESS) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  for (auto result : stream) {
+                    simdjson::dom::element element;
+                    if (result.get(element) != simdjson::SUCCESS) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                  }
+                  if (stream.truncated_bytes() != 0) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  return std::optional<std::uint64_t>{bench_cmp::kHashSeed ^
+                                                       bytes};
+                } catch (...) {
+                  return std::optional<std::uint64_t>{};
+                }
+              }));
+      add_row("glaze lazy", "ondemand_validate", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                bool ok = true;
+                bench_cmp::for_each_ndjson_line(
+                    payload, [&](std::string_view line) {
+                      if (glz::validate_json(line)) {
+                        ok = false;
+                        return false;
+                      }
+                      return true;
+                    });
+                if (!ok) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{bench_cmp::kHashSeed ^
+                                                     bytes};
+              }));
+#ifdef REFLECT_BENCH_JSONIFIER
+      add_row("jsonifier", "ondemand_validate", payload_name, bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "jsonifier", [&]() {
+                    bool ok = true;
+                    bench_cmp::for_each_ndjson_line(
+                        payload, [&](std::string_view line) {
+                          if (!jsonifier_parser.validateJson(line)) {
+                            ok = false;
+                            return false;
+                          }
+                          return true;
+                        });
+                    if (!ok) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    return std::optional<std::uint64_t>{
+                        bench_cmp::kHashSeed ^ bytes};
+                  }));
+#endif
+
+      add_row("reflect DOM", "dom_parse_checksum", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                std::uint64_t hash = bench_cmp::kHashSeed;
+                const bool ok = bench_cmp::for_each_ndjson_line(
+                    payload, [&](std::string_view line) {
+                      auto doc = reflect::json::parse(line);
+                      if (!doc) {
+                        return false;
+                      }
+                      return bench_cmp::hash_reflect_value(doc->root(), hash);
+                    });
+                if (!ok) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{hash};
+              }));
+      add_row("simdjson DOM", "dom_parse_checksum", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                try {
+                  simdjson::dom::document_stream stream;
+                  if (simd_state.dom_parser.parse_many(simd_state.padded)
+                          .get(stream) != simdjson::SUCCESS) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  std::uint64_t hash = bench_cmp::kHashSeed;
+                  for (auto result : stream) {
+                    simdjson::dom::element element;
+                    if (result.get(element) != simdjson::SUCCESS) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    if (!bench_cmp::hash_simdjson_value(element, hash)) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                  }
+                  if (stream.truncated_bytes() != 0) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  return std::optional<std::uint64_t>{hash};
+                } catch (...) {
+                  return std::optional<std::uint64_t>{};
+                }
+              }));
+      add_row("glaze generic DOM", "dom_parse_checksum", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                std::uint64_t hash = bench_cmp::kHashSeed;
+                const bool ok = bench_cmp::for_each_ndjson_line(
+                    payload, [&](std::string_view line) {
+                      glz::generic document;
+                      if (glz::read_json(document, line)) {
+                        return false;
+                      }
+                      return bench_cmp::hash_glaze_value(document, hash);
+                    });
+                if (!ok) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{hash};
+              }));
+#ifdef REFLECT_BENCH_EXT_LIBS
+      add_row("yyjson DOM", "dom_parse_checksum", payload_name, bytes,
+              bench_cmp::measure_guarded(opts, bytes, "yyjson DOM", [&]() {
+                std::uint64_t hash = bench_cmp::kHashSeed;
+                const bool ok = bench_cmp::for_each_ndjson_line(
+                    payload, [&](std::string_view line) {
+                      const auto doc = bench_cmp::parse_yyjson(line);
+                      if (!doc) {
+                        return false;
+                      }
+                      return bench_cmp::hash_yyjson_value(
+                          yyjson_doc_get_root(doc.get()), hash);
+                    });
+                if (!ok) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{hash};
+              }));
+      add_row("nlohmann ordered_json", "dom_parse_checksum", payload_name,
+              bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "nlohmann ordered_json", [&]() {
+                    std::uint64_t hash = bench_cmp::kHashSeed;
+                    bool ok = true;
+                    try {
+                      ok = bench_cmp::for_each_ndjson_line(
+                          payload, [&](std::string_view line) {
+                            const auto document =
+                                bench_cmp::parse_nlohmann<nlohmann::ordered_json>(
+                                    line);
+                            return bench_cmp::hash_nlohmann_value(document,
+                                                                   hash);
+                          });
+                    } catch (...) {
+                      ok = false;
+                    }
+                    if (!ok) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    return std::optional<std::uint64_t>{hash};
+                  }));
+      add_row("rapidjson DOM", "dom_parse_checksum", payload_name, bytes,
+              bench_cmp::measure_guarded(opts, bytes, "rapidjson DOM", [&]() {
+                std::uint64_t hash = bench_cmp::kHashSeed;
+                rapidjson::Document document;
+                const bool ok = bench_cmp::for_each_ndjson_line(
+                    payload, [&](std::string_view line) {
+                      if (!bench_cmp::parse_rapidjson(document, line)) {
+                        return false;
+                      }
+                      return bench_cmp::hash_rapidjson_value(document, hash);
+                    });
+                if (!ok) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{hash};
+              }));
+#endif
+      bench::gc_release_memory();
+      continue;
+    }
 
       // DOM parse only: materialize each library's generic document.
       add_row("reflect DOM", "dom_parse", payload_name, bytes,
@@ -971,11 +1735,21 @@ int main(int argc, char** argv) {
                     simdjson::SUCCESS) {
                   return std::optional<std::uint64_t>{};
                 }
-                simdjson::dom::array array;
-                if (root.get_array().get(array) != simdjson::SUCCESS) {
-                  return std::optional<std::uint64_t>{};
+                std::uint64_t count = 0;
+                if (root.is_array()) {
+                  simdjson::dom::array array;
+                  if (root.get_array().get(array) != simdjson::SUCCESS) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  count = static_cast<std::uint64_t>(array.size());
+                } else if (root.is_object()) {
+                  simdjson::dom::object object;
+                  if (root.get_object().get(object) != simdjson::SUCCESS) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  count = static_cast<std::uint64_t>(object.size());
                 }
-                return std::optional<std::uint64_t>{array.size()};
+                return std::optional<std::uint64_t>{count};
               }));
       add_row("glaze generic DOM", "dom_parse", payload_name, bytes,
               bench_cmp::measure(opts, bytes, [&]() {
@@ -984,12 +1758,56 @@ int main(int argc, char** argv) {
                 if (error) {
                   return std::optional<std::uint64_t>{};
                 }
-                const auto* array = document.get_if<glz::generic::array_t>();
-                if (array == nullptr) {
-                  return std::optional<std::uint64_t>{};
+                std::uint64_t count = 0;
+                if (const auto* array =
+                        document.get_if<glz::generic::array_t>()) {
+                  count = static_cast<std::uint64_t>(array->size());
+                } else if (const auto* object =
+                               document.get_if<glz::generic::object_t>()) {
+                  count = static_cast<std::uint64_t>(object->size());
                 }
-                return std::optional<std::uint64_t>{array->size()};
+                return std::optional<std::uint64_t>{count};
               }));
+#ifdef REFLECT_BENCH_EXT_LIBS
+      add_row("yyjson DOM", "dom_parse", payload_name, bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "yyjson DOM", [&]() {
+                    const auto doc = bench_cmp::parse_yyjson(payload);
+                    if (!doc) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    return std::optional<std::uint64_t>{
+                        bench_cmp::yyjson_root_size(
+                            yyjson_doc_get_root(doc.get()))};
+                  }));
+      add_row("nlohmann ordered_json", "dom_parse", payload_name, bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "nlohmann ordered_json", [&]() {
+                    try {
+                      const auto document =
+                          bench_cmp::parse_nlohmann<nlohmann::ordered_json>(
+                              payload);
+                      return std::optional<std::uint64_t>{
+                          bench_cmp::nlohmann_root_size(document)};
+                    } catch (...) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                  }));
+      add_row("rapidjson DOM", "dom_parse", payload_name, bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "rapidjson DOM", [&]() {
+                    rapidjson::Document document;
+                    if (!bench_cmp::parse_rapidjson(document, payload)) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    return std::optional<std::uint64_t>{
+                        bench_cmp::rapidjson_root_size(document)};
+                  }));
+#endif
+      // Jsonifier is a compile-time typed reflection library. Its nominal
+      // generic container, raw_json_data, is documented as arbitrary JSON but
+      // v1.0.2 corrupts memory on several valid payloads and its object model
+      // is unordered_map; generic DOM modes are therefore N/A.
 
       // DOM parse plus recursive checksum over every key and value.
       add_row("reflect DOM", "dom_parse_checksum", payload_name, bytes,
@@ -1030,33 +1848,107 @@ int main(int argc, char** argv) {
                 }
                 return std::optional<std::uint64_t>{hash};
               }));
+#ifdef REFLECT_BENCH_EXT_LIBS
+      add_row("yyjson DOM", "dom_parse_checksum", payload_name, bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "yyjson DOM", [&]() {
+                    const auto doc = bench_cmp::parse_yyjson(payload);
+                    if (!doc) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    std::uint64_t hash = 1469598103934665603ULL;
+                    if (!bench_cmp::hash_yyjson_value(
+                            yyjson_doc_get_root(doc.get()), hash)) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    return std::optional<std::uint64_t>{hash};
+                  }));
+      add_row("nlohmann ordered_json", "dom_parse_checksum", payload_name,
+              bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "nlohmann ordered_json", [&]() {
+                    try {
+                      const auto document =
+                          bench_cmp::parse_nlohmann<nlohmann::ordered_json>(
+                              payload);
+                      std::uint64_t hash = 1469598103934665603ULL;
+                      if (!bench_cmp::hash_nlohmann_value(document, hash)) {
+                        return std::optional<std::uint64_t>{};
+                      }
+                      return std::optional<std::uint64_t>{hash};
+                    } catch (...) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                  }));
+      add_row("rapidjson DOM", "dom_parse_checksum", payload_name, bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "rapidjson DOM", [&]() {
+                    rapidjson::Document document;
+                    if (!bench_cmp::parse_rapidjson(document, payload)) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    std::uint64_t hash = 1469598103934665603ULL;
+                    if (!bench_cmp::hash_rapidjson_value(document, hash)) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    return std::optional<std::uint64_t>{hash};
+                  }));
+#endif
 
-      // On-demand parse/index plus root array count (identical to dom_parse).
+      // Validation-only row: every library validates the complete input.
+      add_row("reflect ondemand", "ondemand_validate", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                if (!reflect::json::validate(payload)) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{bench_cmp::kHashSeed ^
+                                                     bytes};
+              }));
+      add_row("simdjson ondemand", "ondemand_validate", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                simdjson::dom::element root;
+                if (simd_state.dom_parser.parse(simd_state.padded).get(root) !=
+                    simdjson::SUCCESS) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{bench_cmp::kHashSeed ^
+                                                     bytes};
+              }));
+      add_row("glaze lazy", "ondemand_validate", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                if (glz::validate_json(payload)) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{bench_cmp::kHashSeed ^
+                                                     bytes};
+              }));
+#ifdef REFLECT_BENCH_JSONIFIER
+      add_row("jsonifier", "ondemand_validate", payload_name, bytes,
+              bench_cmp::measure_guarded(
+                  opts, bytes, "jsonifier", [&]() {
+                    if (!jsonifier_parser.validateJson(payload)) {
+                      return std::optional<std::uint64_t>{};
+                    }
+                    return std::optional<std::uint64_t>{
+                        bench_cmp::kHashSeed ^ bytes};
+                  }));
+#endif
+
+      // On-demand parse/index: Reflect validates and builds its structural
+      // tape up front; simdjson scans lazily on count_elements; Glaze is
+      // pre-validated so all three do full validation plus a root count.
       add_row("reflect ondemand", "ondemand_parse", payload_name, bytes,
               bench_cmp::measure(opts, bytes, [&]() {
                 auto doc = reflect::json::ondemand::parse(payload);
                 if (!doc) {
                   return std::optional<std::uint64_t>{};
                 }
-                const auto root = doc->root();
-                if (!root.is_array()) {
-                  return std::optional<std::uint64_t>{};
-                }
-                return std::optional<std::uint64_t>{root.size()};
+                return std::optional<std::uint64_t>{doc->root().size()};
               }));
       add_row("simdjson ondemand", "ondemand_parse", payload_name, bytes,
               bench_cmp::measure(opts, bytes, [&]() {
-                try {
-                  simdjson::ondemand::document document =
-                      simd_state.ondemand_parser.iterate(simd_state.padded);
-                  std::size_t count = 0;
-                  if (document.count_elements().get(count) != simdjson::SUCCESS) {
-                    return std::optional<std::uint64_t>{};
-                  }
-                  return std::optional<std::uint64_t>{count};
-                } catch (...) {
-                  return std::optional<std::uint64_t>{};
-                }
+                return bench_cmp::simdjson_ondemand_root_size(
+                    simd_state.ondemand_parser, simd_state.padded);
               }));
       add_row("glaze lazy", "ondemand_parse", payload_name, bytes,
               bench_cmp::measure(opts, bytes, [&]() {
@@ -1067,11 +1959,31 @@ int main(int argc, char** argv) {
                 if (!lazy) {
                   return std::optional<std::uint64_t>{};
                 }
-                const auto root = lazy->root();
-                if (!root.is_array()) {
+                return std::optional<std::uint64_t>{lazy->root().size()};
+              }));
+
+      // Pure lazy parse/index split: Glaze skips whole-document validation;
+      // Reflect's API always validates up front, simdjson scans lazily.
+      add_row("reflect ondemand", "ondemand_parse_lazy", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                auto doc = reflect::json::ondemand::parse(payload);
+                if (!doc) {
                   return std::optional<std::uint64_t>{};
                 }
-                return std::optional<std::uint64_t>{root.size()};
+                return std::optional<std::uint64_t>{doc->root().size()};
+              }));
+      add_row("simdjson ondemand", "ondemand_parse_lazy", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                return bench_cmp::simdjson_ondemand_root_size(
+                    simd_state.ondemand_parser, simd_state.padded);
+              }));
+      add_row("glaze lazy", "ondemand_parse_lazy", payload_name, bytes,
+              bench_cmp::measure(opts, bytes, [&]() {
+                auto lazy = glz::lazy_json(payload);
+                if (!lazy) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{lazy->root().size()};
               }));
 
       // On-demand recursive traversal: lazily visit and consume every value.
@@ -1116,6 +2028,7 @@ int main(int argc, char** argv) {
               }));
 
       // On-demand positional index lookup of the first three elements.
+      if (run_all_modes && bench_cmp::supports_array_index(payload_name)) {
       add_row("reflect ondemand", "ondemand_index", payload_name, bytes,
               bench_cmp::measure(opts, bytes, [&]() {
                 auto doc = reflect::json::ondemand::parse(payload);
@@ -1171,9 +2084,10 @@ int main(int argc, char** argv) {
                 }
                 return std::optional<std::uint64_t>{hash};
               }));
+      }
 
       // On-demand key lookup by field name for object payloads.
-      if (payload_name != "numbers") {
+      if (run_all_modes && bench_cmp::supports_key_lookup(payload_name)) {
         add_row("reflect ondemand", "ondemand_key_lookup", payload_name, bytes,
                 bench_cmp::measure(opts, bytes, [&]() {
                   return bench_cmp::lookup_reflect_ondemand(payload_name,
@@ -1192,7 +2106,7 @@ int main(int argc, char** argv) {
                 }));
       }
 
-      if (payload_name == "records") {
+      if (run_all_modes && payload_name == "records") {
         // Reflect's DOM-backed typed path (parse into document, then extract)
         // alongside the documented on-demand typed path.
         add_row("reflect DOM typed", "typed_records", payload_name, bytes,
@@ -1252,54 +2166,38 @@ int main(int argc, char** argv) {
                   bench_cmp::hash_records(*parsed, hash);
                   return std::optional<std::uint64_t>{hash};
                 }));
+#ifdef REFLECT_BENCH_JSONIFIER
+        add_row("jsonifier typed", "typed_records", payload_name, bytes,
+                bench_cmp::measure(opts, bytes, [&]() {
+                  std::vector<bench_cmp::record> parsed;
+                  if (!jsonifier_parser.parseJson(parsed, payload)) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  std::uint64_t hash = 1469598103934665603ULL;
+                  bench_cmp::hash_records(parsed, hash);
+                  return std::optional<std::uint64_t>{hash};
+                }));
+#endif
 
-        // Stringify benchmarks on the same pre-parsed records document/values.
-        // simdjson has no serializer, so only Reflect and Glaze are compared.
-        auto reflect_doc = reflect::json::parse(payload);
-        glz::generic glaze_doc;
-        const auto glaze_doc_error = glz::read_json(glaze_doc, payload);
+        // Typed stringify benchmarks on the same pre-parsed records values.
+        // simdjson has no serializer, so only Reflect, Glaze, and Jsonifier are
+        // compared.
         auto reflect_rows = reflect::json::parse<
             std::vector<bench_cmp::record>>(payload);
         auto glaze_rows =
             glz::read_json<std::vector<bench_cmp::record>>(payload);
-        if (!reflect_doc || glaze_doc_error || !reflect_rows || !glaze_rows) {
+        if (!reflect_rows || !glaze_rows) {
           std::fprintf(stderr, "failed to prepare stringify inputs for records\n");
           return 1;
         }
-
-        add_row("reflect DOM", "dom_stringify", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  const std::string out = reflect::json::stringify(*reflect_doc);
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(out)};
-                }));
-        add_row("glaze generic DOM", "dom_stringify", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  auto out = glz::write_json(glaze_doc);
-                  if (!out) {
-                    return std::optional<std::uint64_t>{};
-                  }
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(*out)};
-                }));
-
-        std::string reflect_out;
-        std::string glaze_out;
-        add_row("reflect DOM", "dom_stringify_to", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  reflect::json::stringify_to(reflect_out, *reflect_doc);
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(reflect_out)};
-                }));
-        add_row("glaze generic DOM", "dom_stringify_to", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  const auto error = glz::write_json(glaze_doc, glaze_out);
-                  if (error) {
-                    return std::optional<std::uint64_t>{};
-                  }
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(glaze_out)};
-                }));
+#ifdef REFLECT_BENCH_JSONIFIER
+        std::vector<bench_cmp::record> jsonifier_rows;
+        if (!jsonifier_parser.parseJson(jsonifier_rows, payload)) {
+          std::fprintf(stderr,
+                       "failed to prepare jsonifier stringify inputs for records\n");
+          return 1;
+        }
+#endif
 
         add_row("reflect typed", "typed_stringify", payload_name, bytes,
                 bench_cmp::measure(opts, bytes, [&]() {
@@ -1317,6 +2215,17 @@ int main(int argc, char** argv) {
                   return std::optional<std::uint64_t>{
                       bench_cmp::hash_output(*out)};
                 }));
+#ifdef REFLECT_BENCH_JSONIFIER
+        add_row("jsonifier typed", "typed_stringify", payload_name, bytes,
+                bench_cmp::measure(opts, bytes, [&]() {
+                  std::string out;
+                  if (!jsonifier_parser.serializeJson(jsonifier_rows, out)) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  return std::optional<std::uint64_t>{
+                      bench_cmp::hash_output(out)};
+                }));
+#endif
 
         std::string reflect_typed_out;
         std::string glaze_typed_out;
@@ -1336,50 +2245,359 @@ int main(int argc, char** argv) {
                   return std::optional<std::uint64_t>{
                       bench_cmp::hash_output(glaze_typed_out)};
                 }));
+#ifdef REFLECT_BENCH_JSONIFIER
+        std::string jsonifier_typed_out;
+        add_row("jsonifier typed", "typed_stringify_to", payload_name, bytes,
+                bench_cmp::measure(opts, bytes, [&]() {
+                  if (!jsonifier_parser.serializeJson(jsonifier_rows,
+                                                       jsonifier_typed_out)) {
+                    return std::optional<std::uint64_t>{};
+                  }
+                  return std::optional<std::uint64_t>{
+                      bench_cmp::hash_output(jsonifier_typed_out)};
+                }));
+#endif
       }
+
+      if (run_all_modes) {
+        // DOM stringify on the same pre-parsed generic document. The measured
+        // checksum is the serialized output hash; exact byte identity across
+        // libraries is reported separately and a canonical semantic checksum
+        // (re-parsed and hashed with sorted object keys) is verified.
+        auto reflect_doc = reflect::json::parse(payload);
+        glz::generic glaze_doc;
+        const auto glaze_doc_error = glz::read_json(glaze_doc, payload);
+        if (!reflect_doc || glaze_doc_error) {
+          std::fprintf(stderr,
+                       "failed to prepare DOM stringify inputs for %s\n",
+                       payload_name.c_str());
+          return 1;
+        }
+        const auto add_serialized_row =
+            [&](const std::string& library, const std::string& mode,
+                const bench_cmp::outcome& result,
+                std::optional<std::uint64_t> semantic) {
+              if (!semantic) {
+                std::fprintf(
+                    stderr,
+                    "SEMANTIC CHECKSUM FAILED: %s / %s / %s / %s / %zu\n",
+                    library.c_str(), current_tier.c_str(), mode.c_str(),
+                    payload_name.c_str(), bytes);
+                all_ok = false;
+                return;
+              }
+              add_row(library, mode, payload_name, bytes, result, semantic);
+            };
+
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            const std::string out = reflect::json::stringify(*reflect_doc);
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(out)};
+          });
+          const std::string sample =
+              reflect::json::stringify(*reflect_doc);
+          add_serialized_row("reflect DOM", "dom_stringify", result,
+                             bench_cmp::semantic_hash_json(sample));
+        }
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            auto out = glz::write_json(glaze_doc);
+            if (!out) {
+              return std::optional<std::uint64_t>{};
+            }
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(*out)};
+          });
+          auto sample = glz::write_json(glaze_doc);
+          std::optional<std::uint64_t> semantic;
+          if (sample) {
+            semantic = bench_cmp::semantic_hash_json(*sample);
+          }
+          add_serialized_row("glaze generic DOM", "dom_stringify", result,
+                             semantic);
+        }
+#ifdef REFLECT_BENCH_EXT_LIBS
+        {
+          const auto yyjson_document = bench_cmp::parse_yyjson(payload);
+          if (!yyjson_document) {
+            std::fprintf(stderr,
+                         "failed to prepare yyjson DOM for %s\n",
+                         payload_name.c_str());
+            return 1;
+          }
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            std::size_t length = 0;
+            char* const out =
+                yyjson_write(yyjson_document.get(), YYJSON_WRITE_NOFLAG, &length);
+            if (out == nullptr) {
+              return std::optional<std::uint64_t>{};
+            }
+            const std::uint64_t hash = bench_cmp::hash_output(
+                std::string_view{out, length});
+            std::free(out);
+            return std::optional<std::uint64_t>{hash};
+          });
+          std::size_t length = 0;
+          char* const sample =
+              yyjson_write(yyjson_document.get(), YYJSON_WRITE_NOFLAG, &length);
+          std::optional<std::uint64_t> semantic;
+          if (sample != nullptr) {
+            semantic = bench_cmp::semantic_hash_json(
+                std::string_view{sample, length});
+            std::free(sample);
+          }
+          add_serialized_row("yyjson DOM", "dom_stringify", result, semantic);
+        }
+        {
+          std::optional<nlohmann::ordered_json> document;
+          try {
+            document = bench_cmp::parse_nlohmann<nlohmann::ordered_json>(
+                payload);
+          } catch (...) {
+            document.reset();
+          }
+          if (!document) {
+            std::fprintf(stderr,
+                         "failed to prepare nlohmann DOM for %s\n",
+                         payload_name.c_str());
+            return 1;
+          }
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            const std::string out = document->dump();
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(out)};
+          });
+          const std::string sample = document->dump();
+          add_serialized_row("nlohmann ordered_json", "dom_stringify", result,
+                             bench_cmp::semantic_hash_json(sample));
+        }
+        {
+          rapidjson::Document document;
+          if (!bench_cmp::parse_rapidjson(document, payload)) {
+            std::fprintf(stderr,
+                         "failed to prepare rapidjson DOM for %s\n",
+                         payload_name.c_str());
+            return 1;
+          }
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            rapidjson::StringBuffer buffer;
+            rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+            if (!document.Accept(writer)) {
+              return std::optional<std::uint64_t>{};
+            }
+            return std::optional<std::uint64_t>{bench_cmp::hash_output(
+                std::string_view{buffer.GetString(), buffer.GetSize()})};
+          });
+          rapidjson::StringBuffer sample_buffer;
+          rapidjson::Writer<rapidjson::StringBuffer> sample_writer(
+              sample_buffer);
+          std::optional<std::uint64_t> semantic;
+          if (document.Accept(sample_writer)) {
+            semantic = bench_cmp::semantic_hash_json(std::string_view{
+                sample_buffer.GetString(), sample_buffer.GetSize()});
+          }
+          add_serialized_row("rapidjson DOM", "dom_stringify", result,
+                             semantic);
+        }
+#endif
+
+        std::string reflect_out;
+        std::string glaze_out;
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            reflect::json::stringify_to(reflect_out, *reflect_doc);
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(reflect_out)};
+          });
+          add_serialized_row(
+              "reflect DOM", "dom_stringify_to", result,
+              result.ok ? bench_cmp::semantic_hash_json(reflect_out)
+                        : std::nullopt);
+        }
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            const auto error = glz::write_json(glaze_doc, glaze_out);
+            if (error) {
+              return std::optional<std::uint64_t>{};
+            }
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(glaze_out)};
+          });
+          add_serialized_row(
+              "glaze generic DOM", "dom_stringify_to", result,
+              result.ok ? bench_cmp::semantic_hash_json(glaze_out)
+                        : std::nullopt);
+        }
+#ifdef REFLECT_BENCH_EXT_LIBS
+        {
+          const auto yyjson_document = bench_cmp::parse_yyjson(payload);
+          if (!yyjson_document) {
+            std::fprintf(stderr,
+                         "failed to prepare yyjson DOM for %s\n",
+                         payload_name.c_str());
+            return 1;
+          }
+          std::vector<char> output(payload.size() * 8 + 65536, '\0');
+          std::size_t output_length = 0;
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            yyjson_write_err error{};
+            const std::size_t length = yyjson_write_buf(
+                output.data(), output.size(), yyjson_document.get(),
+                YYJSON_WRITE_NOFLAG, &error);
+            if (length == 0) {
+              return std::optional<std::uint64_t>{};
+            }
+            output_length = length;
+            return std::optional<std::uint64_t>{bench_cmp::hash_output(
+                std::string_view{output.data(), length})};
+          });
+          std::optional<std::uint64_t> semantic;
+          if (result.ok && output_length != 0) {
+            semantic = bench_cmp::semantic_hash_json(
+                std::string_view{output.data(), output_length});
+          }
+          add_serialized_row("yyjson DOM", "dom_stringify_to", result,
+                             semantic);
+        }
+        {
+          rapidjson::Document document;
+          if (!bench_cmp::parse_rapidjson(document, payload)) {
+            std::fprintf(stderr,
+                         "failed to prepare rapidjson DOM for %s\n",
+                         payload_name.c_str());
+            return 1;
+          }
+          rapidjson::StringBuffer buffer;
+          rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            buffer.Clear();
+            writer.Reset(buffer);
+            if (!document.Accept(writer)) {
+              return std::optional<std::uint64_t>{};
+            }
+            return std::optional<std::uint64_t>{bench_cmp::hash_output(
+                std::string_view{buffer.GetString(), buffer.GetSize()})};
+          });
+          std::optional<std::uint64_t> semantic;
+          if (result.ok) {
+            semantic = bench_cmp::semantic_hash_json(std::string_view{
+                buffer.GetString(), buffer.GetSize()});
+          }
+          add_serialized_row("rapidjson DOM", "dom_stringify_to", result,
+                             semantic);
+        }
+#endif
+        // Standalone string transforms are not part of this comparison:
+        // Jsonifier v1.0.2 minifyJson/prettifyJson fail or crash on
+        // deep_nesting (48 levels), so no equivalent-safe row is possible.
+      }
+    bench::gc_release_memory();
+  }
+
+  {
+    std::map<std::tuple<std::string, std::string, std::string, std::size_t>,
+             std::uint64_t>
+        first_output;
+    std::map<std::tuple<std::string, std::string, std::string, std::size_t>,
+             bool>
+        bytes_differ;
+    for (const auto& entry : rows) {
+      if (!bench_cmp::is_stringify_mode(entry.mode)) {
+        continue;
+      }
+      const auto key =
+          std::make_tuple(entry.tier, entry.mode, entry.payload, entry.bytes);
+      const auto inserted =
+          first_output.emplace(key, entry.timing.checksum);
+      if (!inserted.second &&
+          inserted.first->second != entry.timing.checksum) {
+        bytes_differ[key] = true;
+      }
+    }
+    for (auto& entry : rows) {
+      if (!bench_cmp::is_stringify_mode(entry.mode)) {
+        continue;
+      }
+      const auto key =
+          std::make_tuple(entry.tier, entry.mode, entry.payload, entry.bytes);
+      entry.byte_identical = bytes_differ.find(key) == bytes_differ.end();
     }
   }
 
-  if (json_output) {
+  if (opts.json) {
+    const std::string active_isa = bench::active_isa_name();
+    const std::string requested_isa =
+        opts.isa.empty() ? std::string{"auto"} : opts.isa;
     for (const auto& entry : rows) {
       std::printf(
           "{\"benchmark\":\"reflect_bench_against_libs\",\"library\":\"%s\","
-          "\"label\":\"external_compare\",\"mode\":\"%s\",\"payload\":\"%s\","
-          "\"isa\":\"auto\",\"requested_isa\":\"auto\","
-          "\"compiler\":\"%s\",\"build_type\":\"%s\","
-          "\"bytes\":%zu,\"iterations\":%d,\"warmup\":%d,"
+          "\"tier\":\"%s\",\"label\":\"external_compare\",\"mode\":\"%s\","
+          "\"payload\":\"%s\",\"isa\":\"%s\",\"requested_isa\":\"%s\","
+          "\"compiler\":\"%s\",\"build_type\":\"%s\",\"arch\":\"%s\","
+          "\"bytes\":%zu,\"iterations\":%d,\"warmup\":%d,\"rounds\":%d,"
+          "\"pinned_cpu\":%d,\"rss_peak_bytes\":%llu,"
           "\"min_mib_per_s\":%.3f,\"median_mib_per_s\":%.3f,"
           "\"p95_mib_per_s\":%.3f,\"mean_mib_per_s\":%.3f,"
           "\"min_ns_per_op\":%.3f,\"median_ns_per_op\":%.3f,"
           "\"p95_ns_per_op\":%.3f,\"mean_ns_per_op\":%.3f,"
-          "\"checksum\":%llu,\"checksum_stable\":%s}\n",
+          "\"min_cpu_mib_per_s\":%.3f,\"median_cpu_mib_per_s\":%.3f,"
+          "\"p95_cpu_mib_per_s\":%.3f,\"mean_cpu_mib_per_s\":%.3f,"
+          "\"min_cpu_ns_per_op\":%.3f,\"median_cpu_ns_per_op\":%.3f,"
+          "\"p95_cpu_ns_per_op\":%.3f,\"mean_cpu_ns_per_op\":%.3f,"
+          "\"cv_percent\":%.3f,\"cpu_cv_percent\":%.3f,"
+          "\"cpu_per_wall\":%.3f,\"stalled_iterations\":%zu,"
+          "\"samples\":%d,\"checksum\":%llu,\"semantic_checksum\":%llu,"
+          "\"byte_identical\":%s,\"checksum_stable\":%s}\n",
           bench_cmp::json_escape(entry.library).c_str(),
+          bench_cmp::json_escape(entry.tier).c_str(),
           bench_cmp::json_escape(entry.mode).c_str(),
           bench_cmp::json_escape(entry.payload).c_str(),
+          bench_cmp::json_escape(active_isa).c_str(),
+          bench_cmp::json_escape(requested_isa).c_str(),
           bench_cmp::json_escape(bench::compiler_info()).c_str(),
-          bench_cmp::json_escape(bench::build_type()).c_str(), entry.bytes,
-          opts.iterations, opts.warmup, entry.timing.min_mib_per_s,
-          entry.timing.median_mib_per_s, entry.timing.p95_mib_per_s,
-          entry.timing.mean_mib_per_s, entry.timing.min_ns_per_op,
-          entry.timing.median_ns_per_op, entry.timing.p95_ns_per_op,
-          entry.timing.mean_ns_per_op,
+          bench_cmp::json_escape(bench::build_type()).c_str(),
+          bench_cmp::json_escape(bench::target_arch()).c_str(), entry.bytes,
+          entry.iterations, opts.warmup, entry.rounds, opts.pinned_cpu,
+          static_cast<unsigned long long>(entry.rss_peak_bytes),
+          entry.timing.min_mib_per_s, entry.timing.median_mib_per_s,
+          entry.timing.p95_mib_per_s, entry.timing.mean_mib_per_s,
+          entry.timing.min_ns_per_op, entry.timing.median_ns_per_op,
+          entry.timing.p95_ns_per_op, entry.timing.mean_ns_per_op,
+          entry.timing.min_cpu_mib_per_s, entry.timing.median_cpu_mib_per_s,
+          entry.timing.p95_cpu_mib_per_s, entry.timing.mean_cpu_mib_per_s,
+          entry.timing.min_cpu_ns_per_op, entry.timing.median_cpu_ns_per_op,
+          entry.timing.p95_cpu_ns_per_op, entry.timing.mean_cpu_ns_per_op,
+          entry.timing.cv_percent, entry.timing.cpu_cv_percent,
+          entry.timing.cpu_per_wall, entry.timing.stalled_iterations,
+          entry.timing.samples,
           static_cast<unsigned long long>(entry.timing.checksum),
+          static_cast<unsigned long long>(entry.semantic_checksum),
+          entry.byte_identical ? "true" : "false",
           entry.timing.checksum_stable ? "true" : "false");
     }
   } else {
     std::printf(
-        "\n| Bytes | Library | Mode | Payload | Min MiB/s | Median MiB/s | "
-        "P95 MiB/s | Min ns/op | Median ns/op | P95 ns/op | Checksum | Stable |\n");
-    std::printf("| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |\n");
+        "\n| Tier | Bytes | Library | Mode | Payload | Median MiB/s | "
+        "Median CPU MiB/s | Min ns/op | Median ns/op | P95 ns/op | CV%% | "
+        "Checksum | Semantic | Bytes exact | Stable |\n");
+    std::printf(
+        "| --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |\n");
     for (const auto& entry : rows) {
+      const char* bytes_exact = "-";
+      if (bench_cmp::is_stringify_mode(entry.mode)) {
+        bytes_exact = entry.byte_identical ? "yes" : "no";
+      }
       std::printf(
-          "| %zu | %s | %s | %s | %.2f | %.2f | %.2f | %.1f | %.1f | %.1f | %llu | %s |\n",
-          entry.bytes, entry.library.c_str(), entry.mode.c_str(),
-          entry.payload.c_str(), entry.timing.min_mib_per_s,
-          entry.timing.median_mib_per_s, entry.timing.p95_mib_per_s,
+          "| %s | %zu | %s | %s | %s | %.2f | %.2f | %.1f | %.1f | %.1f | %.2f | %llu | %llu | %s | %s |\n",
+          entry.tier.c_str(), entry.bytes, entry.library.c_str(),
+          entry.mode.c_str(), entry.payload.c_str(),
+          entry.timing.median_mib_per_s, entry.timing.median_cpu_mib_per_s,
           entry.timing.min_ns_per_op, entry.timing.median_ns_per_op,
-          entry.timing.p95_ns_per_op,
+          entry.timing.p95_ns_per_op, entry.timing.cv_percent,
           static_cast<unsigned long long>(entry.timing.checksum),
+          static_cast<unsigned long long>(entry.semantic_checksum),
+          bytes_exact,
           entry.timing.checksum_stable ? "yes" : "no");
     }
   }
