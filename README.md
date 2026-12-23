@@ -24,6 +24,63 @@ on-demand mode. The engine provides a shared SIMD/SWAR layer, a compact arena
 document, typed reflection, and a small format extension contract. Future
 formats are added as modules on top of the same engine.
 
+## Performance snapshot
+
+Latest full AVX2 run on `main` (2026-12-23): AMD EPYC 7763 (Zen 3, 4 vCPU,
+AVX2 native), GCC 16.0.1 and Clang 23.1.8, Release `-O3 -DNDEBUG -march=native`,
+pinned CPU, 10 iterations x 3 rounds, median wall MiB/s (GCC / Clang). All 653
+standard, 333 hard, and 100 large-tier rows per compiler were checksum-stable
+and identical across compilers and libraries.
+
+`records` payload (262,150 bytes):
+
+| Mode | Reflect | simdjson 5.5.0 | Glaze 9.1.0 | yyjson 0.13.0 | nlohmann 3.12.0 | RapidJSON 1.1.0 | Jsonifier 1.0.2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DOM parse | 572.3 / 558.3 | 798.8 / 943.2 | 126.0 / 119.3 | 897.1 / 1122.6 | 75.4 / 71.6 | 297.1 / 225.9 | N/A |
+| DOM parse + checksum | 279.7 / 203.4 | 351.2 / 352.5 | 149.7 / 139.3 | 315.8 / 325.6 | 64.1 / 60.2 | 200.6 / 171.5 | N/A |
+| DOM stringify | 350.9 / 250.1 | N/A | 244.9 / 247.1 | 460.2 / 427.7 | 178.3 / 156.1 | 232.7 / 227.0 | N/A |
+| Typed records | 608.0 / 515.2 (DOM), 609.6 / 525.1 (on-demand) | 525.4 / 541.3 (on-demand) | 576.0 / 519.1 | N/A | N/A | N/A | 456.6 / 512.8 |
+| Typed stringify | 457.6 / 549.2 | N/A | 454.5 / 378.3 | N/A | N/A | N/A | 518.2 / 466.1 |
+| Typed stringify_to | 462.8 / 546.8 | N/A | 470.8 / 373.6 | N/A | N/A | N/A | 517.4 / 445.1 |
+
+On-demand `records`, Reflect / simdjson / Glaze (GCC / Clang):
+
+| Mode | Reflect | simdjson | Glaze |
+| --- | ---: | ---: | ---: |
+| Validate | 730.3 / 659.1 | 794.6 / 944.4 | 623.2 / 719.3 |
+| Parse | 729.1 / 657.0 | 1401.8 / 1925.8 | 395.6 / 440.8 |
+| Traverse | 227.7 / 219.9 | 315.1 / 329.7 | 168.2 / 194.0 |
+| Key lookup | 301.5 / 287.6 | 597.7 / 720.5 | 233.4 / 275.2 |
+| Index | 727.7 / 409.2 | 1858.7 / 2976.9 | 1048.4 / 1155.0 |
+
+- **256 MiB `records`, DOM parse (GCC / Clang MiB/s):** Reflect 279.8 / 214.3,
+  simdjson 818.5 / 774.2, yyjson 302.7 / 347.4, RapidJSON 297.5 / 233.1,
+  Glaze 129.0 / 121.0, nlohmann 72.4 / 69.9; worst-case peak RSS across the
+  suite 3.7 GiB with no OOM.
+- **Glaze benchmark suite (GCC / Clang MiB/s):** generic DOM parse large
+  665.7 / 639.8 vs Glaze 202.1 / 185.7; lazy large random access 714.4 / 651.0
+  vs 271.5 / 308.2; validate+parse large 792.8 / 728.3 vs 444.2 / 492.4;
+  contiguous whitespace 39.1 / 42.9 GiB/s vs 2.8 / 2.8. Glaze leads indented
+  whitespace (1455.7 / 1181.0 vs 2717.9 / 2899.4), string/float writing (float
+  write 70.5 / 242.6 vs 548.2 / 508.5), and scalar double parsing
+  (71.5 / 70.8 vs 491.7 / 519.1).
+- **Clean toolkit (GCC / Clang MiB/s):** minify 184.9 / 201.4, pretty
+  163.1 / 173.4, canonical 94.2 / 94.7, prune 155.1 / 134.8, merge
+  155.4 / 132.7, fingerprint 94.1 / 94.6, shape 61.2 / 61.4.
+- **Workloads (GCC / Clang MiB/s):** validate 721.1 / 658.2, validate_many
+  223.1 / 181.3, stream 178.5 / 151.4, patch apply 67.9 / 65.4.
+- **AVX2 SIMD kernels (64 KiB, GCC / Clang MiB/s):** classify 7706 / 4911,
+  scan_plain 32472 / 33183, skip_whitespace 40776 / 45994, parse_u64_digits
+  3274 / 3070.
+
+Full tables and methodology: [benchmarks/EXTERNAL.md](benchmarks/EXTERNAL.md)
+(7 libraries, 18 payloads, standard/hard/large tiers),
+[benchmarks/GLAZE_SUITE.md](benchmarks/GLAZE_SUITE.md),
+[benchmarks/COMPARISON.md](benchmarks/COMPARISON.md), and
+[docs/results.md](docs/results.md). Jsonifier v1.0.2 rows cover validation for
+all 18 payloads and typed records parse/serialize; its generic DOM/stream APIs
+are unavailable/unsafe and marked N/A.
+
 ## Status
 
 | Area | State |
