@@ -1,0 +1,54 @@
+name: Canary release
+
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+    inputs:
+      force_cadence:
+        description: "Release before 48 hours have elapsed. All check gates still apply."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  checks: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: canary-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Create Canary release
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Create verified Canary release
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FORCE_CADENCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_cadence == true }}
+        run: |
+          set -euo pipefail
+          args=(
+            --repository "${GITHUB_REPOSITORY}"
+            --wait-timeout-seconds 5400
+            --poll-seconds 30
+            --settle-polls 2
+          )
+          if [[ "${FORCE_CADENCE}" == "true" ]]; then
+            args+=(--force-cadence)
+          fi
+          python3 scripts/ci/canary_release.py "${args[@]}"

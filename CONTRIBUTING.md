@@ -133,6 +133,31 @@ labels:
 | `do not merge` | Hold the pull request even if checks pass. |
 | `codeql` | Run CodeQL code scanning on the pull request. |
 
+## Changelog and Canary releases
+
+Merged pull requests are recorded in `CHANGELOG.md` under `## Unreleased` by
+the `Changelog` workflow. Each entry is grouped by Keep a Changelog category,
+uses the `area:*` labels or areas inferred from changed files, and links the
+pull request by number. Text comes only from labels, changed files, and the
+pull request title and summary. Dependabot updates and changelog-only pull
+requests are omitted. Because `main` is protected, the workflow updates a
+`changelog/pending` branch and opens or updates a pull request labeled
+`type: docs`, `area: docs`, and `area: ci`. Maintainers review and merge that
+pull request like any other change. The workflow needs the repository setting
+"Allow GitHub Actions to create and approve pull requests" and dispatches
+`CI` for the pending branch so the `CI gate` check runs.
+
+The `Canary release` workflow runs daily at 00:00 UTC and creates a Canary
+release only after at least 48 hours have passed since the previous one. It
+resolves `main`, waits for all check runs on that commit (including `CI gate`
+and CodeQL `Analyze (actions)`, `Analyze (c-cpp)`, and `Analyze (python)`) to
+complete successfully, verifies that `main` has not moved, and then creates
+the next `v0.1.0-canary.N` tag as a prerelease with release notes built from
+the same merged pull request metadata. A manual `workflow_dispatch` run keeps
+the same gates and cadence unless `force_cadence` is explicitly set to true;
+use `force_cadence` only for testing. The workflow uses `GITHUB_TOKEN` with
+`contents: write`, `checks: read`, `actions: read`, and `pull-requests: read`.
+
 ## Commits
 
 Commits should be small, focused, and follow

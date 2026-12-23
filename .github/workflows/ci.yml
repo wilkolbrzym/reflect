@@ -74,6 +74,12 @@ jobs:
       - name: Test conformance checker
         run: python3 scripts/ci/test_conformance_check.py
 
+      - name: Test changelog generator
+        run: python3 scripts/ci/test_update_changelog.py
+
+      - name: Test Canary release script
+        run: python3 scripts/ci/test_canary_release.py
+
       - name: Select tests
         id: select
         shell: bash
