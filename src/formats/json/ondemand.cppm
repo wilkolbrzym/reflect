@@ -338,8 +338,9 @@ inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
 
 // Unsigned decimal parse used by number_type()/get_uint64(). Rejects signs,
 // fractions, exponents, and magnitudes above UINT64_MAX.
-// Short decimal integer fast path for validated number tokens. Falls back to
-// the SIMD parser for 19-digit magnitudes so boundary behavior stays exact.
+// Short decimal integer fast path for validated number tokens. Uses the SIMD
+// digit core; 19-digit magnitudes are delegated to parse_i64_fast so range
+// limits stay exact.
 [[gnu::always_inline]] inline bool parse_i64_ascii_short(
     const char* data, std::size_t size, std::int64_t& out) noexcept {
   if (size == 0) {
@@ -359,12 +360,8 @@ inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
     return false;
   }
   std::uint64_t value = 0;
-  for (; index < size; ++index) {
-    const unsigned digit = static_cast<unsigned char>(data[index] - '0');
-    if (digit > 9U) {
-      return false;
-    }
-    value = value * 10U + digit;
+  if (!reflect::simd::parse_u64_digits(data + index, digits, value)) {
+    return false;
   }
   out = negative ? -static_cast<std::int64_t>(value)
                  : static_cast<std::int64_t>(value);
@@ -375,6 +372,15 @@ inline bool parse_u64_lexeme(std::string_view lexeme,
                              std::uint64_t& out) noexcept {
   if (lexeme.empty() || lexeme.size() > 20) {
     return false;
+  }
+  if (lexeme.size() <= 19) {
+    std::uint64_t value = 0;
+    if (!reflect::simd::parse_u64_digits(lexeme.data(), lexeme.size(),
+                                         value)) {
+      return false;
+    }
+    out = value;
+    return true;
   }
   std::uint64_t value = 0;
   for (const char c : lexeme) {
@@ -396,13 +402,13 @@ inline std::optional<number_type> classify_number_lexeme(
   if (lexeme.empty()) {
     return std::nullopt;
   }
-  if (has_fraction_or_exponent(lexeme)) {
-    return number_type::floating_point;
-  }
   std::int64_t signed_value = 0;
   if (reflect::simd::parse_i64_fast(lexeme.data(), lexeme.size(),
                                     signed_value)) {
     return number_type::signed_integer;
+  }
+  if (has_fraction_or_exponent(lexeme)) {
+    return number_type::floating_point;
   }
   if (lexeme.front() == '-') {
     return number_type::floating_point;
@@ -1172,6 +1178,41 @@ inline bool fast_decimal_to_double(std::string_view text,
   }
   if (cursor == end || *cursor < '0' || *cursor > '9') {
     return false;
+  }
+  // Fast path for short fixed-point values with one to six integer digits
+  // and exactly two fraction digits, e.g. "0.00", "53.42", or "999.99".
+  // The mantissa fits exactly in a double, so dividing by 100.0 rounds the
+  // same way std::from_chars does.
+  const std::size_t length = static_cast<std::size_t>(end - cursor);
+  if (length >= 4 && length <= 9 && cursor[length - 3] == '.') {
+    const unsigned int fraction_hi =
+        static_cast<unsigned int>(static_cast<unsigned char>(
+            cursor[length - 2] - '0'));
+    const unsigned int fraction_lo =
+        static_cast<unsigned int>(static_cast<unsigned char>(
+            cursor[length - 1] - '0'));
+    const std::size_t integer_digits = length - 3;
+    if (fraction_hi <= 9U && fraction_lo <= 9U &&
+        !(cursor[0] == '0' && integer_digits != 1)) {
+      std::uint64_t whole = 0;
+      bool valid = true;
+      for (std::size_t i = 0; i < integer_digits; ++i) {
+        const unsigned int digit = static_cast<unsigned int>(
+            static_cast<unsigned char>(cursor[i] - '0'));
+        if (digit > 9U) {
+          valid = false;
+          break;
+        }
+        whole = whole * 10U + digit;
+      }
+      if (valid) {
+        const std::uint64_t mantissa =
+            whole * 100U + fraction_hi * 10U + fraction_lo;
+        const double value = static_cast<double>(mantissa) / 100.0;
+        out = negative ? -value : value;
+        return true;
+      }
+    }
   }
   std::uint64_t mantissa = 0;
   int significant = 0;
@@ -3127,17 +3168,20 @@ inline engine::result<std::uint64_t> value::get_uint64() const {
                            "expected unsigned integer");
   }
   const std::string_view text = doc_->slice(*item);
-  if (text.empty() || text.front() == '-' ||
-      detail::has_fraction_or_exponent(text)) {
+  if (text.empty() || text.front() == '-') {
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected unsigned integer");
   }
   std::uint64_t parsed = 0;
-  if (!detail::parse_u64_lexeme(text, parsed)) {
-    return detail::fail_on(*this, engine::error_code::out_of_range,
-                           "integer out of range");
+  if (detail::parse_u64_lexeme(text, parsed)) {
+    return parsed;
   }
-  return parsed;
+  if (detail::has_fraction_or_exponent(text)) {
+    return detail::fail_on(*this, engine::error_code::type_mismatch,
+                           "expected unsigned integer");
+  }
+  return detail::fail_on(*this, engine::error_code::out_of_range,
+                         "integer out of range");
 }
 
 inline engine::result<std::int32_t> value::get_int32() const {

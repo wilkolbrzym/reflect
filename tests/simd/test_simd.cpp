@@ -988,6 +988,142 @@ std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
       }
     }};
 
+// @test simd.parse_digits.isa_parity
+[[maybe_unused]] static const registrar test_simd_parse_digits_isa_parity{
+    "simd.parse_digits.isa_parity", [] {
+      auto reference_u64 = [](std::string_view text,
+                              std::uint64_t& value) noexcept {
+        if (text.empty() || text.size() > 19) {
+          return false;
+        }
+        std::uint64_t parsed = 0;
+        for (const char c : text) {
+          if (c < '0' || c > '9') {
+            return false;
+          }
+          parsed = parsed * 10U + static_cast<std::uint64_t>(c - '0');
+        }
+        value = parsed;
+        return true;
+      };
+      auto reference_i64 = [](std::string_view text,
+                              std::int64_t& value) noexcept {
+        if (text.empty()) {
+          return false;
+        }
+        const bool negative = text.front() == '-';
+        const std::string_view digits =
+            negative ? text.substr(1) : text;
+        if (digits.empty() || digits.size() > 19) {
+          return false;
+        }
+        std::uint64_t magnitude = 0;
+        for (const char c : digits) {
+          if (c < '0' || c > '9') {
+            return false;
+          }
+          magnitude =
+              magnitude * 10U + static_cast<std::uint64_t>(c - '0');
+        }
+        constexpr std::uint64_t positive_limit =
+            static_cast<std::uint64_t>(
+                std::numeric_limits<std::int64_t>::max());
+        constexpr std::uint64_t negative_limit = positive_limit + 1U;
+        if (negative) {
+          if (magnitude > negative_limit) {
+            return false;
+          }
+          value = magnitude == negative_limit
+                      ? std::numeric_limits<std::int64_t>::min()
+                      : -static_cast<std::int64_t>(magnitude);
+          return true;
+        }
+        if (magnitude > positive_limit) {
+          return false;
+        }
+        value = static_cast<std::int64_t>(magnitude);
+        return true;
+      };
+
+      std::vector<std::string> inputs{
+          "0", "9", "00", "0000000000000000000", "12345678",
+          "123456789", "1234567890123456", "12345678901234567",
+          "123456789012345678", "1234567890123456789",
+          "9999999999999999999", "1000000000000000000",
+          "9007199254740993", "18446744073709551615",
+          "18446744073709551616", "-0", "-1", "-9",
+          "-9223372036854775808", "-9223372036854775809",
+          "9223372036854775807", "9223372036854775808",
+          "00000000000000000000"};
+      for (std::size_t length = 1; length <= 19; ++length) {
+        std::string valid(length, '0');
+        for (std::size_t i = 0; i < length; ++i) {
+          valid[i] =
+              static_cast<char>('0' + ((i * 7U + length) % 10U));
+        }
+        if (length > 1 && valid[0] == '0') {
+          valid[0] = '1';
+        }
+        inputs.push_back(valid);
+        std::string bad_first = valid;
+        bad_first[0] = '/';
+        inputs.push_back(bad_first);
+        std::string bad_last = valid;
+        bad_last[length - 1] = ':';
+        inputs.push_back(bad_last);
+      }
+
+      override_scope scope;
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (const std::string& text : inputs) {
+          std::uint64_t expected_u = 0;
+          const bool expected_u_ok = reference_u64(text, expected_u);
+          std::uint64_t actual_u = 0x5A5A5A5A5A5A5A5AULL;
+          const bool actual_u_ok =
+              parse_u64_digits(text.data(), text.size(), actual_u);
+          check_eq(actual_u_ok, expected_u_ok);
+          if (expected_u_ok) {
+            check_eq(actual_u, expected_u);
+          } else {
+            check_eq(actual_u, std::uint64_t{0x5A5A5A5A5A5A5A5AULL});
+          }
+          std::int64_t expected_i = 0;
+          const bool expected_i_ok = reference_i64(text, expected_i);
+          std::int64_t actual_i = -0x123456789ABCDEFLL;
+          const bool actual_i_ok =
+              parse_i64_fast(text.data(), text.size(), actual_i);
+          check_eq(actual_i_ok, expected_i_ok);
+          if (expected_i_ok) {
+            check_eq(actual_i, expected_i);
+          } else {
+            check_eq(actual_i, -0x123456789ABCDEFLL);
+          }
+        }
+      }
+
+#if defined(__unix__) || defined(__APPLE__)
+      for (const char* text :
+           {"1234567890123456", "12345678901234567",
+            "123456789012345678", "1234567890123456789"}) {
+        const std::string_view view{text};
+        page_guard_buffer guarded(view);
+        if (!guarded.valid()) {
+          continue;
+        }
+        std::uint64_t value = 0;
+        check(parse_u64_digits(guarded.data(), view.size(), value),
+              "page-guarded digit parse");
+        std::uint64_t expected = 0;
+        check(reference_u64(view, expected), "reference page value");
+        check_eq(value, expected);
+      }
+#endif
+    }};
+
 // @test simd.guards.around_buffers
 [[maybe_unused]] static const registrar test_simd_guards_around_buffers{
     "simd.guards.around_buffers", [] {

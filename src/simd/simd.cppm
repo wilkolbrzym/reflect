@@ -510,15 +510,31 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
     }
     value = value * 10U + digit;
   }
-  while (index + 8 <= size) {
+  const std::size_t remaining = size - index;
+  if (remaining == 16) {
+    std::uint64_t high = 0;
+    std::uint64_t low = 0;
+    std::memcpy(&high, data + index, sizeof(high));
+    std::memcpy(&low, data + index + 8, sizeof(low));
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    const bool first_ok = detail::all_digits8(high, first);
+    const bool second_ok = detail::all_digits8(low, second);
+    if (!first_ok || !second_ok) {
+      return false;
+    }
+    out = value * 10000000000000000ULL + first * 100000000ULL + second;
+    return true;
+  }
+  if (remaining == 8) {
     std::uint64_t chunk = 0;
     std::memcpy(&chunk, data + index, sizeof(chunk));
     std::uint64_t parsed = 0;
     if (!detail::all_digits8(chunk, parsed)) {
       return false;
     }
-    value = value * 100000000ULL + parsed;
-    index += 8;
+    out = value * 100000000ULL + parsed;
+    return true;
   }
   out = value;
   return true;
