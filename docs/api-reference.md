@@ -249,10 +249,13 @@ are not part of the stable public construction API described above.
   included.
 - `[ORIGINAL-EXP]` `template <class T> inline constexpr bool field_names_unique_v;`
   and `has_duplicate_field_names_v`. When `reflect_fields`/`reflect_bases` are
-  `constexpr`-evaluable, duplicate field names across bases and the type are
-  detected at compile time and rejected by a `static_assert` during typed
-  serialization/parsing. With non-constexpr hooks, inherited deserialization
-  rejects duplicate declared names at runtime with `error_code::duplicate_key`.
+  `constexpr`-evaluable and `T` is default-constructible, duplicate field names
+  across bases and the type are detected at compile time and rejected by a
+  `static_assert` during typed serialization/parsing. With non-constexpr hooks,
+  inherited DOM/on-demand parsing and `json::builder::value<T>` reject duplicate
+  declared names at runtime with `error_code::duplicate_key`; direct
+  `engine::to_document<T>`/`stringify<T>` have no error channel and require
+  constexpr-inspectable hooks for a duplicate guarantee.
 
 Supported value types: `bool`, integral types (unsigned values above
 `INT64_MAX` become `double`; narrow/unsigned reads are range checked), floating
@@ -285,9 +288,9 @@ Messages preserve `missing field 'x'`, `field 'x': ...`, `expected ...`,
 `integer out of range`, and `number out of range`. Unknown object keys are
 ignored.
 
-Inheritance support is experimental (`[ORIGINAL-EXP]`) and opt-in through
-`reflect_bases`; types without that hook keep the flat `reflect_fields`
-behavior.
+Inheritance support is experimental (`[ORIGINAL-EXP]`, unmerged PR #19 and
+port PR #34) and opt-in through `reflect_bases`; types without that hook keep
+the flat `reflect_fields` behavior.
 
 ## `reflect.engine.format` - original/experimental
 

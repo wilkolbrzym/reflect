@@ -1503,6 +1503,12 @@ bool direct_parse(std::string_view input,
 template <class T>
 using field = reflect::engine::field<T>;
 
+template <class T>
+using base = reflect::engine::base<T>;
+
+template <class T>
+using base_descriptor = reflect::engine::base_descriptor<T>;
+
 template <class E>
 using enum_entry = reflect::engine::enum_entry<E>;
 

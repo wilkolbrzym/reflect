@@ -1363,6 +1363,24 @@ static_assert(!reflect::engine::contains_string_view_v<std::vector<inh_derived_t
                std::string{"duplicate reflected field name 'x'"});
       check_eq(od_bases.path, std::string{"/x"});
       check_eq(od_bases.offset, std::size_t{0});
+
+      static_assert(
+          std::is_same_v<reflect::json::ondemand::base<rt_base_t>,
+                         reflect::engine::base<rt_base_t>>);
+      static_assert(
+          std::is_same_v<reflect::json::ondemand::base_descriptor<rt_base_t>,
+                         reflect::engine::base_descriptor<rt_base_t>>);
+      const rt_dup_derived_t duplicate_value{};
+      reflect::json::builder duplicate_builder;
+      duplicate_builder.value(duplicate_value);
+      check(duplicate_builder.failed(),
+            "builder rejects duplicate reflected field names");
+      if (duplicate_builder.failed()) {
+        check_eq(duplicate_builder.error().code,
+                 reflect::engine::error_code::duplicate_key);
+        check_eq(std::string_view{duplicate_builder.error().message},
+                 std::string_view{"duplicate reflected field name 'x'"});
+      }
     }};
 
 // @test inheritance.extra_fields_and_unknown

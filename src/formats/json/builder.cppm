@@ -724,11 +724,22 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
     }
     out.type = engine::kind::object;
     bool ok = true;
+    std::vector<std::string_view> seen_names;
     engine::detail::for_each_field(
         input, [&](std::string_view name, const auto& item) {
           if (!ok) {
             return;
           }
+          for (const std::string_view existing : seen_names) {
+            if (existing == name) {
+              problem = make_error(
+                  engine::error_code::duplicate_key,
+                  "duplicate reflected field name '" + std::string{name} + "'");
+              ok = false;
+              return;
+            }
+          }
+          seen_names.push_back(name);
           staged_node child;
           if (!convert_reflected(item, depth + 1, child, problem)) {
             ok = false;

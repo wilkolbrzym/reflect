@@ -179,8 +179,10 @@ Inheritance is opt-in through ADL `reflect_bases(const T&)` returning
 `std::tuple` of `engine::base<Base>` descriptors. Listed bases are traversed
 depth first before own fields and each base type is visited once per root
 object, which deduplicates virtual and non-virtual diamonds; compile-time
-duplicate field-name checks and runtime duplicate rejection on inherited paths
-match the flat reflection diagnostics.
+duplicate field-name checks (for constexpr-inspectable hooks) and runtime
+duplicate rejection on inherited parsing/builder paths match the flat
+reflection diagnostics. This feature is experimental and unmerged (PR #19 and
+port PR #34) pending explicit maintainer approval.
 
 GCC 16 and GCC 17 implement P2996 `std::meta` reflection with `-freflection`.
 Clang 23 does not. The ADL layer keeps the public API portable; a GCC
@@ -342,8 +344,9 @@ made.
 - Test code must be at least 2x library code LOC; the style check enforces it.
 - Test labels match suite names such as `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
-  `reflection`, `format`, `builder`, `io`, `patch`, `dom_api`, `stability`,
-  `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `clean`, `style`, and
+  `reflection`, `inheritance`, `format`, `builder`, `io`, `patch`, `dom_api`,
+  `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `clean`,
+  `style`, and
   `architecture`.
 - `scripts/ci/select_tests.py` maps changed paths to labels and expands
   dependencies (for example, SIMD changes select scanner/on-demand/parser

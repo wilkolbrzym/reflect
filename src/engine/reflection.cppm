@@ -639,6 +639,11 @@ bool for_each_base_fields(T& object, const Bases& bases,
     } else {
       using base_type = bare_t<base_type_t<descriptor_type>>;
       static_assert(
+          !std::is_same_v<base_type, bare_t<T>> &&
+              !(std::is_same_v<base_type, bare_t<Ancestors>> || ...),
+          "reflect.engine.reflection: cyclic base class hierarchy in "
+          "reflect_bases");
+      static_assert(
           std::is_base_of_v<base_type, bare_t<T>>,
           "reflect.engine.reflection: reflect_bases(const T&) listed a type "
           "that is not a base class of T");

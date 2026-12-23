@@ -108,8 +108,9 @@ Patch, parity helpers, stability tests, and audit fixes).
 
 ### Intentionally not included
 
-- Reflection inheritance/diamond support (PR #19) remains experimental and
-  unmerged and is not present in the exported API.
+- Reflection inheritance/diamond support (PR #19 and its port PR #34) is
+  implemented experimentally on those unmerged branches; it is not merged into
+  main and requires explicit maintainer approval.
 - No heuristic JSON repair, tolerant parser, or lenient fix function was
   added.
 - No new benchmark throughput claims are made for the new APIs. Existing

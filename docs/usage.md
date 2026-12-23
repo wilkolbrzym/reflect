@@ -450,6 +450,10 @@ its source input. `reflect::json::to_document<T>`, `from_document<T>`, and
 
 ### Inherited and diamond members
 
+Status note: reflection inheritance/diamond support is experimental and
+unmerged (PR #19; ported to the latest stack in PR #34). Do not merge it
+without explicit maintainer approval; the API may change.
+
 Portable ADL cannot enumerate base classes or check access, so inheritance is
 declared explicitly with `reflect_bases` returning `reflect::engine::base<T>`
 descriptors. List every public base in base-clause order; a listed base is
@@ -467,10 +471,10 @@ struct named : entity {
   std::string name;
 };
 
-auto reflect_fields(const entity&) {
+constexpr auto reflect_fields(const entity&) {
   return std::tuple{reflect::engine::field{"id", &entity::id}};
 }
-auto reflect_fields(const named&) {
+constexpr auto reflect_fields(const named&) {
   return std::tuple{reflect::engine::field{"name", &named::name}};
 }
 constexpr auto reflect_bases(const named&) {
@@ -488,10 +492,16 @@ auto parsed = reflect::json::parse<named>(text); // DOM or ondemand
 The same traversal and field ordering apply to DOM, on-demand, `get<T>`,
 `get_path<T>`, and `json::builder::value<T>`. Types with `reflect_bases` but
 no `reflect_fields` (base-only derived types) are supported; an empty
-`reflect_bases` tuple still selects the inherited traversal path. For
-non-constexpr hooks, duplicate declared names in inherited hierarchies are
-rejected at runtime with `error_code::duplicate_key`; flat `reflect_fields`
-types without `reflect_bases` keep their existing field-matching behavior.
+`reflect_bases` tuple still selects the inherited traversal path.
+
+Compile-time duplicate-name detection requires constexpr-inspectable hooks
+(evaluable for a default-constructible `T`). For non-constexpr hooks, duplicate
+declared names in inherited hierarchies are rejected at runtime with
+`error_code::duplicate_key` during DOM/on-demand parsing and by
+`json::builder::value<T>` conversion; direct `engine::to_document<T>` and
+`stringify<T>` have no error channel and require constexpr-inspectable hooks
+to guarantee duplicate detection. Flat `reflect_fields` types without
+`reflect_bases` keep their existing field-matching behavior.
 
 ## On-demand mode (`reflect::json.ondemand`)
 
@@ -1068,8 +1078,9 @@ ctest --test-dir build/gcc-debug -R '^simd\.' --output-on-failure
 The test suite has named focused tests. Tests are named with `// @test`
 markers and grouped by labels: `engine`, `simd`, `lexer`, `scanner`,
 `ondemand`, `stream`, `validate`, `parser`, `serializer`, `reflection`,
-`format`, `clean`, `builder`, `io`, `patch`, `dom_api`, `stability`, `final`,
-`perf_dom`, `perf_typed`, `perf_simd`, `api`, `style`, and `architecture`. `scripts/ci/select_tests.py` maps changed paths to
+`inheritance`, `format`, `clean`, `builder`, `io`, `patch`, `dom_api`,
+`stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `style`,
+and `architecture`. `scripts/ci/select_tests.py` maps changed paths to
 labels for smart CI; `scripts/ci/style_check.py` enforces no emoji,
 modules-only library sources, format-agnostic engine/SIMD layers, umbrella
 exports, and test LOC at least 2x library LOC, while the
