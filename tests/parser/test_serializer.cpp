@@ -610,4 +610,164 @@ serializer_test_payload make_payload() {
       }
     }};
 
+
+struct serializer_test_view_holder {
+  std::string_view text;
+  int count = 0;
+};
+
+auto reflect_fields(const serializer_test_view_holder&) {
+  return std::tuple{
+      field{"text", &serializer_test_view_holder::text},
+      field{"count", &serializer_test_view_holder::count},
+  };
+}
+
+// @test serializer.typed.stringify_to_self_alias
+[[maybe_unused]] static const registrar test_serializer_typed_stringify_to_self_alias{
+    "serializer.typed.stringify_to_self_alias", [] {
+      std::string text = "self \" quote\\ control\x01";
+      const std::string expected = legacy_stringify_default(text);
+      reflect::json::stringify_to(text, text);
+      check_eq(text, expected);
+
+      std::string long_text = "begin ";
+      long_text.append(40000, 'x');
+      long_text += " end";
+      const std::string long_expected = legacy_stringify_default(long_text);
+      reflect::json::stringify_to(long_text, long_text);
+      check_eq(long_text, long_expected);
+
+      std::string view_target = "view \" text";
+      const std::string_view view_input = view_target;
+      const std::string view_expected = legacy_stringify_default(view_input);
+      reflect::json::stringify_to(view_target, view_input);
+      check_eq(view_target, view_expected);
+
+      std::string long_view_target = "view ";
+      long_view_target.append(40000, 'v');
+      const std::string_view long_view_input = long_view_target;
+      const std::string long_view_expected =
+          legacy_stringify_default(long_view_input);
+      reflect::json::stringify_to(long_view_target, long_view_input);
+      check_eq(long_view_target, long_view_expected);
+
+      std::string holder_target = "holder ";
+      holder_target.append(40000, 'h');
+      const serializer_test_view_holder holder{holder_target, 5};
+      const std::string holder_expected = legacy_stringify_default(holder);
+      reflect::json::stringify_to(holder_target, holder);
+      check_eq(holder_target, holder_expected);
+    }};
+
+struct serializer_test_tree {
+  int value = 0;
+  std::vector<serializer_test_tree> children;
+  serializer_test_mode mode = serializer_test_mode::fast;
+};
+
+auto reflect_fields(const serializer_test_tree&) {
+  return std::tuple{
+      field{"value", &serializer_test_tree::value},
+      field{"children", &serializer_test_tree::children},
+      field{"mode", &serializer_test_tree::mode},
+  };
+}
+
+// @test serializer.typed.recursive_reflection_equivalence
+[[maybe_unused]] static const registrar test_serializer_typed_recursive_reflection{
+    "serializer.typed.recursive_reflection_equivalence", [] {
+      serializer_test_tree tree;
+      tree.value = 1;
+      tree.children.push_back(serializer_test_tree{});
+      tree.children[0].value = 2;
+      tree.children[0].mode = serializer_test_mode::safe;
+      tree.children[0].children.push_back(serializer_test_tree{});
+      tree.children[0].children[0].value = 3;
+      const std::string expected = legacy_stringify_default(tree);
+      check_eq(reflect::json::stringify(tree), expected);
+      std::string out = "stale";
+      reflect::json::stringify_to(out, tree);
+      check_eq(out, expected);
+
+      tree.children[0].mode = static_cast<serializer_test_mode>(99);
+      std::string preserved = "keep";
+      bool threw = false;
+      try {
+        reflect::json::stringify_to(preserved, tree);
+      } catch (const std::invalid_argument&) {
+        threw = true;
+      }
+      check(threw, "recursive unlisted enum throws");
+      check_eq(preserved, std::string{"keep"});
+    }};
+
+
+
+// @test serializer.deep.document_nesting
+[[maybe_unused]] static const registrar test_serializer_deep_document_nesting{
+    "serializer.deep.document_nesting", [] {
+      constexpr std::size_t depth = 200000;
+      reflect::engine::builder b;
+      std::uint32_t root = b.make_int64(1);
+      for (std::size_t level = 0; level < depth; ++level) {
+        root = b.make_array({root});
+      }
+      const document doc = b.finish(root);
+      const std::string out = reflect::json::stringify(doc);
+      check_eq(out.size(), depth * 2 + 1);
+      check_eq(out.front(), '[');
+      check_eq(out.back(), ']');
+    }};
+
+// @test serializer.deep.option_parity
+[[maybe_unused]] static const registrar test_serializer_deep_option_parity{
+    "serializer.deep.option_parity", [] {
+      constexpr std::size_t depth = 300;
+      reflect::engine::builder array_builder;
+      std::uint32_t array_root = array_builder.make_int64(1);
+      for (std::size_t level = 0; level < depth; ++level) {
+        array_root = array_builder.make_array({array_root});
+      }
+      const document array_doc = array_builder.finish(array_root);
+
+      std::string compact;
+      compact.append(depth, '[');
+      compact.push_back('1');
+      compact.append(depth, ']');
+      check_eq(reflect::json::stringify(array_doc), compact);
+
+      std::string pretty;
+      for (std::size_t level = 0; level < depth; ++level) {
+        pretty += "[\n";
+      }
+      pretty.push_back('1');
+      for (std::size_t level = 0; level < depth; ++level) {
+        pretty += "\n]";
+      }
+      reflect::json::write_options pretty_options;
+      pretty_options.pretty = true;
+      pretty_options.indent = 0;
+      check_eq(reflect::json::stringify(array_doc, pretty_options), pretty);
+
+      reflect::engine::builder object_builder;
+      std::uint32_t object_root = object_builder.make_int64(1);
+      for (std::size_t level = 0; level < depth; ++level) {
+        const std::uint32_t key =
+            object_builder.make_int64(static_cast<std::int64_t>(level));
+        object_root = object_builder.make_object(
+            {{"b", key}, {"a", object_root}});
+      }
+      const document object_doc = object_builder.finish(object_root);
+      std::string sorted;
+      sorted = "1";
+      for (std::size_t level = 0; level < depth; ++level) {
+        sorted = "{\"a\":" + sorted + ",\"b\":" +
+                 std::to_string(level) + "}";
+      }
+      reflect::json::write_options sorted_options;
+      sorted_options.sort_keys = true;
+      check_eq(reflect::json::stringify(object_doc, sorted_options), sorted);
+    }};
+
 }  // namespace

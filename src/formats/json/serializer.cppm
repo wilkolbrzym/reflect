@@ -724,6 +724,22 @@ class serializer {
  private:
   using access = engine::detail::value_access;
 
+  struct keyed_member {
+    std::string_view key;
+    std::size_t index;
+  };
+
+  struct iterative_frame {
+    access::container view;
+    std::size_t next = 0;
+    std::size_t depth = 0;
+    std::size_t sorted_base = 0;
+    bool object = false;
+    bool sorted = false;
+  };
+
+  static constexpr std::size_t kIterativeDepth = 256U;
+
   REFLECT_SERIALIZER_INLINE void write_item(const engine::value& current,
                                             std::size_t depth) {
     switch (current.type()) {
@@ -765,6 +781,10 @@ class serializer {
 
   REFLECT_SERIALIZER_NOINLINE void write_array(const engine::value& current,
                                                std::size_t depth) {
+    if (depth >= kIterativeDepth) {
+      write_iterative(current, depth);
+      return;
+    }
     const access::container view = access::array_children(current);
     const std::size_t count = view.count;
     out_.put('[');
@@ -793,6 +813,10 @@ class serializer {
 
   REFLECT_SERIALIZER_NOINLINE void write_object(const engine::value& current,
                                                 std::size_t depth) {
+    if (depth >= kIterativeDepth) {
+      write_iterative(current, depth);
+      return;
+    }
     const access::container view = access::object_children(current);
     const std::size_t count = view.count;
     out_.put('{');
@@ -828,12 +852,120 @@ class serializer {
     out_.put('}');
   }
 
+  void begin_iterative_container(const engine::value& current,
+                                 engine::kind type, std::size_t depth,
+                                 std::vector<iterative_frame>& stack,
+                                 std::vector<keyed_member>& sorted_arena) {
+    const bool object = type == engine::kind::object;
+    const access::container view =
+        object ? access::object_children(current)
+               : access::array_children(current);
+    const std::size_t count = view.count;
+    out_.put(object ? '{' : '[');
+    if (count == 0U) {
+      out_.put(object ? '}' : ']');
+      return;
+    }
+    iterative_frame frame;
+    frame.view = view;
+    frame.depth = depth;
+    frame.object = object;
+    if (object && sort_keys_) {
+      frame.sorted = true;
+      frame.sorted_base = sorted_arena.size();
+      for (std::size_t index = 0; index < count; ++index) {
+        sorted_arena.push_back(
+            keyed_member{access::object_key(view, index), index});
+      }
+      if (count > 1U) {
+        std::stable_sort(
+            sorted_arena.begin() +
+                static_cast<std::ptrdiff_t>(frame.sorted_base),
+            sorted_arena.end(),
+            [](const keyed_member& left, const keyed_member& right) {
+              return left.key < right.key;
+            });
+      }
+    }
+    stack.push_back(frame);
+  }
+
+  // Iterative traversal keeps deep documents stack-safe. Normal documents
+  // stay on the recursive fast path below kIterativeDepth.
+  REFLECT_SERIALIZER_NOINLINE void write_iterative(const engine::value& root,
+                                                   std::size_t root_depth) {
+    std::vector<iterative_frame> stack;
+    std::vector<keyed_member> sorted_arena;
+    const engine::kind root_type = root.type();
+    if (root_type == engine::kind::array ||
+        root_type == engine::kind::object) {
+      begin_iterative_container(root, root_type, root_depth, stack,
+                                sorted_arena);
+    } else {
+      write_item(root, root_depth);
+    }
+    while (!stack.empty()) {
+      iterative_frame& top = stack.back();
+      if (top.next < top.view.count) {
+        const std::size_t index = top.next;
+        ++top.next;
+        if (index != 0U) {
+          out_.put(',');
+        }
+        const std::size_t child_depth = top.depth + 1U;
+        if constexpr (Pretty) {
+          newline_indent(child_depth);
+        }
+        engine::value child;
+        if (top.object) {
+          std::string_view key;
+          std::size_t child_index = index;
+          if (top.sorted) {
+            const keyed_member& entry =
+                sorted_arena[top.sorted_base + index];
+            key = entry.key;
+            child_index = entry.index;
+          } else {
+            key = access::object_key(top.view, index);
+          }
+          if constexpr (Pretty) {
+            append_escaped<EscapeNonAscii>(out_, key);
+            out_.put(':');
+            out_.put(' ');
+          } else {
+            append_escaped_key<EscapeNonAscii>(out_, key);
+          }
+          child = access::object_child(top.view, child_index);
+        } else {
+          child = access::array_child(top.view, index);
+        }
+        const engine::kind child_type = child.type();
+        if (child_type == engine::kind::array ||
+            child_type == engine::kind::object) {
+          begin_iterative_container(child, child_type, child_depth, stack,
+                                    sorted_arena);
+        } else {
+          write_item(child, child_depth);
+        }
+      } else {
+        const bool object = top.object;
+        const std::size_t depth = top.depth;
+        const bool sorted = top.sorted;
+        const std::size_t sorted_base = top.sorted_base;
+        if constexpr (Pretty) {
+          newline_indent(depth);
+        }
+        out_.put(object ? '}' : ']');
+        stack.pop_back();
+        if (sorted) {
+          sorted_arena.resize(sorted_base);
+        }
+      }
+    }
+  }
+
   REFLECT_SERIALIZER_NOINLINE void write_object_sorted(
       const access::container& view, std::size_t depth, std::size_t count) {
-    struct keyed_member {
-      std::string_view key;
-      std::size_t index;
-    };
     std::vector<keyed_member> ordered;
     ordered.reserve(count);
     for (std::size_t index = 0; index < count; ++index) {
@@ -905,6 +1037,28 @@ void stringify_into(std::string& out, const engine::value& root,
 
 template <class T>
 using typed_bare_t = std::remove_cvref_t<T>;
+
+template <class... Types>
+struct typed_type_list {};
+
+template <class T, class List>
+struct typed_type_list_contains : std::false_type {};
+
+template <class T, class... Rest>
+struct typed_type_list_contains<T, typed_type_list<T, Rest...>>
+    : std::true_type {};
+
+template <class T, class First, class... Rest>
+struct typed_type_list_contains<T, typed_type_list<First, Rest...>>
+    : typed_type_list_contains<T, typed_type_list<Rest...>> {};
+
+template <class T, class List>
+struct typed_type_list_prepend;
+
+template <class T, class... Types>
+struct typed_type_list_prepend<T, typed_type_list<Types...>> {
+  using type = typed_type_list<T, Types...>;
+};
 
 template <class T>
 struct typed_optional_traits : std::false_type {};
@@ -1023,13 +1177,13 @@ const auto& typed_enum_table() {
   return entries;
 }
 
-template <class T>
+template <class T, class SeenList = typed_type_list<>>
 consteval bool typed_supported();
 
-template <class T>
+template <class T, class SeenList = typed_type_list<>>
 consteval bool typed_contains_enum_table();
 
-template <class Tuple, std::size_t... Index>
+template <class Tuple, class SeenList, std::size_t... Index>
 consteval bool descriptor_members_typed_supported(std::index_sequence<Index...>) {
   return (... &&
           ([]() consteval {
@@ -1038,11 +1192,11 @@ consteval bool descriptor_members_typed_supported(std::index_sequence<Index...>)
                 std::declval<const descriptor_type&>().member);
             using member_type = typed_bare_t<
                 typename typed_member_pointer_value<pointer_type>::type>;
-            return typed_supported<member_type>();
+            return typed_supported<member_type, SeenList>();
           })());
 }
 
-template <class Tuple, std::size_t... Index>
+template <class Tuple, class SeenList, std::size_t... Index>
 consteval bool descriptor_members_have_enum_table(
     std::index_sequence<Index...>) {
   return (... ||
@@ -1052,39 +1206,46 @@ consteval bool descriptor_members_have_enum_table(
                 std::declval<const descriptor_type&>().member);
             using member_type = typed_bare_t<
                 typename typed_member_pointer_value<pointer_type>::type>;
-            return typed_contains_enum_table<member_type>();
+            return typed_contains_enum_table<member_type, SeenList>();
           })());
 }
 
-template <class Tuple, std::size_t... Index>
+template <class Tuple, class SeenList, std::size_t... Index>
 consteval bool fixed_elements_typed_supported(std::index_sequence<Index...>) {
   return (... &&
-          typed_supported<typed_bare_t<std::tuple_element_t<Index, Tuple>>>());
+          typed_supported<
+              typed_bare_t<std::tuple_element_t<Index, Tuple>>, SeenList>());
 }
 
-template <class Tuple, std::size_t... Index>
+template <class Tuple, class SeenList, std::size_t... Index>
 consteval bool fixed_elements_have_enum_table(
     std::index_sequence<Index...>) {
   return (... ||
           typed_contains_enum_table<
-              typed_bare_t<std::tuple_element_t<Index, Tuple>>>());
+              typed_bare_t<std::tuple_element_t<Index, Tuple>>, SeenList>());
 }
 
-template <class T>
+template <class T, class SeenList>
 consteval bool typed_supported() {
   using bare = typed_bare_t<T>;
-  if constexpr (std::is_same_v<bare, bool> || std::is_integral_v<bare> ||
-                std::is_floating_point_v<bare> ||
-                std::is_same_v<bare, std::string> ||
-                std::is_same_v<bare, std::string_view> ||
-                std::is_enum_v<bare>) {
+  if constexpr (typed_type_list_contains<bare, SeenList>::value) {
+    // Recursive type graphs use the full engine reflection conversion path.
+    return false;
+  } else if constexpr (std::is_same_v<bare, bool> ||
+                       std::is_integral_v<bare> ||
+                       std::is_floating_point_v<bare> ||
+                       std::is_same_v<bare, std::string> ||
+                       std::is_same_v<bare, std::string_view> ||
+                       std::is_enum_v<bare>) {
     return true;
   } else if constexpr (is_typed_optional_v<bare>) {
-    return typed_supported<typename typed_optional_traits<bare>::value_type>();
+    return typed_supported<
+        typename typed_optional_traits<bare>::value_type, SeenList>();
   } else if constexpr (is_typed_vector_v<bare>) {
-    return typed_supported<typename typed_vector_traits<bare>::value_type>();
+    return typed_supported<
+        typename typed_vector_traits<bare>::value_type, SeenList>();
   } else if constexpr (is_typed_fixed_sequence_v<bare>) {
-    return fixed_elements_typed_supported<bare>(
+    return fixed_elements_typed_supported<bare, SeenList>(
         std::make_index_sequence<std::tuple_size_v<bare>>{});
   } else if constexpr (is_typed_map_v<bare>) {
     using key_type = typename typed_map_traits<bare>::key_type;
@@ -1092,7 +1253,7 @@ consteval bool typed_supported() {
       return false;
     } else {
       return typed_supported<
-          typename typed_map_traits<bare>::mapped_type>();
+          typename typed_map_traits<bare>::mapped_type, SeenList>();
     }
   } else if constexpr (engine::has_reflect_bases_v<bare>) {
     // The flat typed serializer mirrors reflect_fields only; inherited types
@@ -1101,26 +1262,31 @@ consteval bool typed_supported() {
   } else if constexpr (typed_reflectable<bare>) {
     using descriptors_type = std::remove_cvref_t<
         decltype(reflect_fields(std::declval<const bare&>()))>;
-    return descriptor_members_typed_supported<descriptors_type>(
+    using next_seen =
+        typename typed_type_list_prepend<bare, SeenList>::type;
+    return descriptor_members_typed_supported<
+        descriptors_type, next_seen>(
         std::make_index_sequence<std::tuple_size_v<descriptors_type>>{});
   } else {
     return false;
   }
 }
 
-template <class T>
+template <class T, class SeenList>
 consteval bool typed_contains_enum_table() {
   using bare = typed_bare_t<T>;
   if constexpr (std::is_enum_v<bare>) {
     return typed_has_enum_table<bare>;
+  } else if constexpr (typed_type_list_contains<bare, SeenList>::value) {
+    return false;
   } else if constexpr (is_typed_optional_v<bare>) {
     return typed_contains_enum_table<
-        typename typed_optional_traits<bare>::value_type>();
+        typename typed_optional_traits<bare>::value_type, SeenList>();
   } else if constexpr (is_typed_vector_v<bare>) {
     return typed_contains_enum_table<
-        typename typed_vector_traits<bare>::value_type>();
+        typename typed_vector_traits<bare>::value_type, SeenList>();
   } else if constexpr (is_typed_fixed_sequence_v<bare>) {
-    return fixed_elements_have_enum_table<bare>(
+    return fixed_elements_have_enum_table<bare, SeenList>(
         std::make_index_sequence<std::tuple_size_v<bare>>{});
   } else if constexpr (is_typed_map_v<bare>) {
     using key_type = typename typed_map_traits<bare>::key_type;
@@ -1128,12 +1294,17 @@ consteval bool typed_contains_enum_table() {
       return false;
     } else {
       return typed_contains_enum_table<
-          typename typed_map_traits<bare>::mapped_type>();
+          typename typed_map_traits<bare>::mapped_type, SeenList>();
     }
+  } else if constexpr (engine::has_reflect_bases_v<bare>) {
+    return false;
   } else if constexpr (typed_reflectable<bare>) {
     using descriptors_type = std::remove_cvref_t<
         decltype(reflect_fields(std::declval<const bare&>()))>;
-    return descriptor_members_have_enum_table<descriptors_type>(
+    using next_seen =
+        typename typed_type_list_prepend<bare, SeenList>::type;
+    return descriptor_members_have_enum_table<
+        descriptors_type, next_seen>(
         std::make_index_sequence<std::tuple_size_v<descriptors_type>>{});
   } else {
     return false;
@@ -1359,9 +1530,6 @@ class typed_serializer {
   template <std::size_t Index, class T, class Descriptor>
   REFLECT_SERIALIZER_INLINE void write_member_field(
       const T& input, const Descriptor& item) {
-    using member_type = typed_bare_t<decltype(input.*(item.member))>;
-    static_assert(typed_supported<member_type>(),
-                  "type is not supported by reflection");
     if constexpr (Index != 0U) {
       out_.put(',');
     }
@@ -1396,6 +1564,91 @@ class typed_serializer {
 inline bool is_default_write_options(const write_options& options) noexcept {
   return !options.pretty && options.indent == 2U && !options.sort_keys &&
          !options.escape_non_ascii && !options.trailing_newline;
+}
+
+inline bool output_overlaps_view(const std::string& out,
+                                 std::string_view view) noexcept {
+  if (out.empty() || view.empty()) {
+    return false;
+  }
+  const auto out_begin = reinterpret_cast<std::uintptr_t>(out.data());
+  const auto out_end = out_begin + out.size();
+  const auto view_begin = reinterpret_cast<std::uintptr_t>(view.data());
+  if (view_begin >= out_begin) {
+    return view_begin < out_end;
+  }
+  return out_begin - view_begin < view.size();
+}
+
+template <class T>
+bool view_aliases_output(const T& input, const std::string& out) noexcept {
+  using bare = typed_bare_t<T>;
+  if constexpr (std::is_same_v<bare, std::string_view>) {
+    return output_overlaps_view(out, input);
+  } else if constexpr (std::is_same_v<bare, std::string>) {
+    return static_cast<const void*>(&input) ==
+           static_cast<const void*>(&out);
+  } else if constexpr (is_typed_optional_v<bare>) {
+    return input.has_value() && view_aliases_output(*input, out);
+  } else if constexpr (is_typed_vector_v<bare>) {
+    using element_type = typename typed_vector_traits<bare>::value_type;
+    if constexpr (std::is_same_v<element_type, bool>) {
+      return false;
+    } else {
+      for (const auto& item : input) {
+        if (view_aliases_output(item, out)) {
+          return true;
+        }
+      }
+      return false;
+    }
+  } else if constexpr (is_typed_fixed_sequence_v<bare>) {
+    bool result = false;
+    std::apply(
+        [&](const auto&... item) {
+          auto check = [&](const auto& element) {
+            if (view_aliases_output(element, out)) {
+              result = true;
+            }
+          };
+          (check(item), ...);
+        },
+        input);
+    return result;
+  } else if constexpr (is_typed_map_v<bare>) {
+    using key_type = typename typed_map_traits<bare>::key_type;
+    if constexpr (!is_typed_string_key_v<key_type>) {
+      return false;
+    } else {
+      for (const auto& entry : input) {
+        if constexpr (std::is_same_v<typed_bare_t<key_type>, std::string_view>) {
+          if (output_overlaps_view(out, entry.first)) {
+            return true;
+          }
+        }
+        if (view_aliases_output(entry.second, out)) {
+          return true;
+        }
+      }
+      return false;
+    }
+  } else if constexpr (typed_reflectable<bare>) {
+    const auto& descriptors = reflect_fields(input);
+    bool result = false;
+    std::apply(
+        [&](const auto&... descriptor) {
+          auto check = [&](const auto& item) {
+            if (view_aliases_output(input.*(item.member), out)) {
+              result = true;
+            }
+          };
+          (check(descriptor), ...);
+        },
+        descriptors);
+    return result;
+  } else {
+    return false;
+  }
 }
 
 template <class T>
@@ -1460,6 +1713,19 @@ void stringify_to(std::string& out, const T& input,
     if (detail::is_default_write_options(options)) {
       if constexpr (detail::typed_contains_enum_table_v<T>) {
         detail::validate_enum_tables(input);
+      }
+      bool aliases = false;
+      if constexpr (std::is_same_v<detail::typed_bare_t<T>, std::string>) {
+        aliases = static_cast<const void*>(&input) ==
+                  static_cast<const void*>(&out);
+      } else if constexpr (engine::contains_string_view_v<T>) {
+        aliases = detail::view_aliases_output(input, out);
+      }
+      if (aliases) {
+        std::string serialized;
+        detail::write_typed_into(serialized, input);
+        out = std::move(serialized);
+        return;
       }
       out.clear();
       detail::write_typed_into(out, input);
