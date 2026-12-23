@@ -35,6 +35,86 @@ from pathlib import Path
 FULL = "__all__"
 CATALOG_PATH = Path(__file__).resolve().parents[2] / ".github" / "labels.json"
 
+# Adaptive test budgets in minutes. A zero budget means that no build or test
+# job runs for the plan; it is never used to skip a required check. Budgets are
+# deterministic caps: a timeout is a failure and makes the CI gate red.
+BUDGET_KINDS = ("normal", "asan", "ubsan", "reflectsan", "fuzz", "stress")
+BUDGET_FLOORS = {
+    "normal": 10,
+    "asan": 10,
+    "ubsan": 10,
+    "reflectsan": 15,
+    "fuzz": 2,
+    "stress": 15,
+}
+BUDGET_CEILINGS = {
+    "normal": 60,
+    "asan": 60,
+    "ubsan": 60,
+    "reflectsan": 70,
+    "fuzz": 15,
+    "stress": 120,
+}
+BUDGET_ROWS = {
+    "docs-only": {
+        "normal": 0,
+        "asan": 0,
+        "ubsan": 0,
+        "reflectsan": 0,
+        "fuzz": 0,
+        "stress": 0,
+    },
+    "benchmark-only": {
+        "normal": 15,
+        "asan": 15,
+        "ubsan": 15,
+        "reflectsan": 20,
+        "fuzz": 2,
+        "stress": 20,
+    },
+    "targeted": {
+        "normal": 20,
+        "asan": 20,
+        "ubsan": 20,
+        "reflectsan": 25,
+        "fuzz": 2,
+        "stress": 30,
+    },
+    "core-targeted": {
+        "normal": 30,
+        "asan": 30,
+        "ubsan": 30,
+        "reflectsan": 40,
+        "fuzz": 5,
+        "stress": 45,
+    },
+    "full-core-build": {
+        "normal": 40,
+        "asan": 40,
+        "ubsan": 40,
+        "reflectsan": 50,
+        "fuzz": 5,
+        "stress": 60,
+    },
+    "ci-tooling-full": {
+        "normal": 30,
+        "asan": 25,
+        "ubsan": 25,
+        "reflectsan": 35,
+        "fuzz": 3,
+        "stress": 30,
+    },
+}
+PRIORITY_BUDGET_BONUS = {
+    "normal": 10,
+    "asan": 10,
+    "ubsan": 10,
+    "reflectsan": 10,
+    "fuzz": 3,
+    "stress": 30,
+}
+JOB_SETUP_MINUTES = 20
+
 # Files whose change requires the complete suite.
 FULL_TRIGGERS = {
     "CMakeLists.txt",
