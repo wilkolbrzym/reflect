@@ -1,4 +1,7 @@
 #include <array>
+#include <bit>
+#include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -2770,6 +2773,210 @@ auto reflect_fields(const od_w3_dup_t& input) {
             "on-demand map first_wins keeps valid first value");
       if (first) {
         check_eq(first->at("k"), 1);
+      }
+    }};
+
+// @test ondemand.numeric.lexeme_parity
+[[maybe_unused]] static const registrar test_ondemand_numeric_lexeme_parity{
+    "ondemand.numeric.lexeme_parity", [] {
+      constexpr std::array<std::string_view, 29> double_cases{{
+          "0", "-0", "0.0", "-0.0", "0.00", "-0.00", "0.01", "-0.01",
+          "0.05", "0.99", "1.00", "1.2", "3.5", "9.99", "10.00",
+          "53.42", "99.99", "100.00", "999.99", "-999.99", "-53.42",
+          "123456.78", "999999.99", "1234567.89", "0.00123",
+          "1.25e+10", "-6.02e-23", "1e2", "5e-324",
+      }};
+      for (const std::string_view lexeme : double_cases) {
+        double expected = 0.0;
+        const auto [ptr, ec] = std::from_chars(
+            lexeme.data(), lexeme.data() + lexeme.size(), expected,
+            std::chars_format::general);
+        check(ec == std::errc{} && ptr == lexeme.data() + lexeme.size(),
+              "double reference from_chars");
+        const document doc = parse_doc(lexeme);
+        const double actual = doc.root().as_double();
+        check_eq(std::bit_cast<std::uint64_t>(actual),
+                 std::bit_cast<std::uint64_t>(expected));
+        const auto typed =
+            reflect::json::ondemand::parse<double>(lexeme);
+        check(typed.has_value(), "typed double parse");
+        if (typed) {
+          check_eq(std::bit_cast<std::uint64_t>(*typed),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+        const auto got = doc.root().get_double();
+        check(got.has_value(), "get_double parse");
+        if (got) {
+          check_eq(std::bit_cast<std::uint64_t>(*got),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+      }
+
+      const document huge = parse_doc("1e400");
+      check(std::isinf(huge.root().as_double()), "as_double overflow inf");
+      const auto huge_get = huge.root().get_double();
+      check(!huge_get.has_value(), "get_double overflow rejected");
+      if (!huge_get) {
+        check_eq(huge_get.error().code, error_code::number_out_of_range);
+      }
+      const document underflow = parse_doc("1e-400");
+      check_eq(underflow.root().as_double(), 0.0);
+      const document negative_underflow = parse_doc("-1e-400");
+      check(std::signbit(negative_underflow.root().as_double()),
+            "negative underflow keeps sign");
+      const document negative_zero = parse_doc("-0.00");
+      check(std::signbit(negative_zero.root().as_double()),
+            "negative zero fixed point keeps sign");
+
+      const std::string integer_input =
+          "{\"i0\":0,\"i1\":9,\"i8\":12345678,\"i9\":123456789,"
+          "\"i16\":1234567890123456,\"i17\":12345678901234567,"
+          "\"i18\":123456789012345678,\"i19\":1234567890123456789,"
+          "\"neg19\":-9223372036854775808,"
+          "\"max\":9223372036854775807,\"min\":-9223372036854775808,"
+          "\"u63\":9223372036854775808,"
+          "\"umax\":18446744073709551615,\"neg0\":-0}";
+      const document integers = parse_doc(integer_input);
+      const value int_root = integers.root();
+      struct integer_expect {
+        std::string_view key;
+        bool int_ok;
+        std::int64_t int_value;
+        bool uint_ok;
+        std::uint64_t uint_value;
+        number_type type;
+      };
+      constexpr std::array<integer_expect, 13> integer_cases{{
+          {"i0", true, 0, true, 0, number_type::signed_integer},
+          {"i1", true, 9, true, 9, number_type::signed_integer},
+          {"i8", true, 12345678, true, 12345678,
+           number_type::signed_integer},
+          {"i9", true, 123456789, true, 123456789,
+           number_type::signed_integer},
+          {"i16", true, 1234567890123456, true, 1234567890123456ULL,
+           number_type::signed_integer},
+          {"i17", true, 12345678901234567, true, 12345678901234567ULL,
+           number_type::signed_integer},
+          {"i18", true, 123456789012345678, true, 123456789012345678ULL,
+           number_type::signed_integer},
+          {"i19", true, 1234567890123456789, true,
+           1234567890123456789ULL, number_type::signed_integer},
+          {"neg19", true, std::numeric_limits<std::int64_t>::min(), false,
+           0, number_type::signed_integer},
+          {"max", true, std::numeric_limits<std::int64_t>::max(), true,
+           static_cast<std::uint64_t>(
+               std::numeric_limits<std::int64_t>::max()),
+           number_type::signed_integer},
+          {"min", true, std::numeric_limits<std::int64_t>::min(), false, 0,
+           number_type::signed_integer},
+          {"u63", false, 0, true, 9223372036854775808ULL,
+           number_type::unsigned_integer},
+          {"umax", false, 0, true, 18446744073709551615ULL,
+           number_type::unsigned_integer},
+      }};
+      for (const integer_expect& item : integer_cases) {
+        const value entry = int_root[item.key];
+        const auto classified = entry.number_type();
+        check(classified.has_value(), "number_type present");
+        if (classified) {
+          check_eq(static_cast<int>(*classified),
+                   static_cast<int>(item.type));
+        }
+        check_eq(entry.as_int64(), item.int_ok ? item.int_value : 0);
+        const auto got_int = entry.get_int64();
+        check_eq(got_int.has_value(), item.int_ok);
+        if (item.int_ok) {
+          check_eq(*got_int, item.int_value);
+        } else if (!got_int) {
+          check_eq(got_int.error().code, error_code::out_of_range);
+        }
+        const auto got_uint = entry.get_uint64();
+        check_eq(got_uint.has_value(), item.uint_ok);
+        if (item.uint_ok) {
+          check_eq(*got_uint, item.uint_value);
+        } else if (!got_uint) {
+          check_eq(got_uint.error().code, error_code::type_mismatch);
+        }
+      }
+      check_eq(int_root["neg0"].as_int64(), std::int64_t{0});
+      check_eq(*int_root["neg0"].get_int64(), std::int64_t{0});
+      check(!int_root["neg0"].get_uint64().has_value(),
+            "negative zero rejected as unsigned");
+
+      const document uint_edge = parse_doc(
+          "{\"f\":1.5,\"e\":1e3,\"big\":18446744073709551616}");
+      const value uint_root = uint_edge.root();
+      const auto fractional_u = uint_root["f"].get_uint64();
+      const auto exponent_u = uint_root["e"].get_uint64();
+      const auto overflow_u = uint_root["big"].get_uint64();
+      check(!fractional_u.has_value(), "fraction unsigned rejected");
+      if (!fractional_u) {
+        check_eq(fractional_u.error().code, error_code::type_mismatch);
+      }
+      check(!exponent_u.has_value(), "exponent unsigned rejected");
+      if (!exponent_u) {
+        check_eq(exponent_u.error().code, error_code::type_mismatch);
+      }
+      check(!overflow_u.has_value(), "overflow unsigned rejected");
+      if (!overflow_u) {
+        check_eq(overflow_u.error().code, error_code::out_of_range);
+      }
+      const auto big_type = uint_root["big"].number_type();
+      check(big_type.has_value(), "big number_type present");
+      if (big_type) {
+        check_eq(static_cast<int>(*big_type),
+                 static_cast<int>(number_type::floating_point));
+      }
+
+      const std::string parity_input =
+          "[0,9,-0,12345678,123456789,1234567890123456,"
+          "12345678901234567,123456789012345678,"
+          "1234567890123456789,-9223372036854775808,"
+          "9223372036854775807,9223372036854775808,"
+          "18446744073709551615,0.00,-0.00,0.05,53.42,"
+          "999.99,123456.78,1.25e+10,-6.02e-23,3.141592653589793]";
+      auto snapshot = [&](std::string_view input) {
+        std::vector<std::uint64_t> out;
+        const document doc = parse_doc(input);
+        const value root = doc.root();
+        for (std::size_t i = 0; i < root.size(); ++i) {
+          const value item = root[i];
+          const auto type = item.number_type();
+          out.push_back(type ? static_cast<std::uint64_t>(
+                                   static_cast<int>(*type))
+                             : 99U);
+          out.push_back(
+              std::bit_cast<std::uint64_t>(item.as_double()));
+          out.push_back(static_cast<std::uint64_t>(item.as_int64()));
+          const auto u64 = item.get_uint64();
+          out.push_back(u64 ? *u64 : 0xFFFFFFFFFFFFFFFFULL);
+          out.push_back(u64 ? 1U : 0U);
+        }
+        return out;
+      };
+      const std::vector<std::uint64_t> baseline =
+          snapshot(parity_input);
+      struct override_reset {
+        ~override_reset() { reflect::simd::clear_isa_override(); }
+      };
+      override_reset reset;
+      constexpr std::array<reflect::simd::isa, 6> isas{
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512, reflect::simd::isa::neon};
+      for (const reflect::simd::isa candidate : isas) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set supported isa");
+        const std::vector<std::uint64_t> current =
+            snapshot(parity_input);
+        check_eq(current.size(), baseline.size());
+        for (std::size_t i = 0; i < baseline.size() && i < current.size();
+             ++i) {
+          check_eq(current[i], baseline[i]);
+        }
       }
     }};
 
