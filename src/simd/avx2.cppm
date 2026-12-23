@@ -31,17 +31,9 @@ inline constexpr avx2_splat make_avx2_splat(std::uint8_t value) noexcept {
   return out;
 }
 
-inline constexpr avx2_splat kAvx2Splat0F = make_avx2_splat(0x0F);
-inline constexpr avx2_splat kAvx2Splat03 = make_avx2_splat(0x03);
-inline constexpr avx2_splat kAvx2Splat1C = make_avx2_splat(0x1C);
 inline constexpr avx2_splat kAvx2Splat1F = make_avx2_splat(0x1F);
 inline constexpr avx2_splat kAvx2SplatQuote = make_avx2_splat('"');
 inline constexpr avx2_splat kAvx2SplatBackslash = make_avx2_splat('\\');
-inline constexpr avx2_splat kAvx2Splat20 = make_avx2_splat(0x20);
-inline constexpr avx2_splat kAvx2Splat5F = make_avx2_splat(0x5F);
-inline constexpr avx2_splat kAvx2SplatTab = make_avx2_splat('\t');
-inline constexpr avx2_splat kAvx2SplatNl = make_avx2_splat('\n');
-inline constexpr avx2_splat kAvx2SplatCr = make_avx2_splat('\r');
 
 inline constexpr avx2_splat make_avx2_table(
     const std::uint8_t (&entries)[16]) noexcept {
@@ -134,7 +126,8 @@ export namespace reflect::simd::detail {
   return _mm256_load_si256(reinterpret_cast<const __m256i*>(splat.bytes));
 }
 
-inline REFLECT_SIMD_TARGET_AVX2 block_masks classify_block_avx2(
+[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 block_masks
+classify_block_avx2(
     const char* data) noexcept {
   const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
   const __m256i op_table = load_avx2_splat(kAvx2OpTable);
@@ -174,7 +167,8 @@ inline REFLECT_SIMD_TARGET_AVX2 block_masks classify_block_avx2(
 // Scans for the first byte outside the plain ASCII range 0x20..0x7F, except
 // quote and backslash. Processing one 32-byte vector per step returns as soon
 // as a stop byte is found.
-REFLECT_SIMD_TARGET_AVX2 std::size_t scan_plain_run_avx2(
+[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 std::size_t
+scan_plain_run_avx2(
     std::string_view text, std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
@@ -231,7 +225,8 @@ REFLECT_SIMD_TARGET_AVX2 std::size_t scan_plain_run_avx2(
 
 // Skips the four whitespace bytes one 32-byte lane at a time using a single
 // low-nibble shuffle compare.
-REFLECT_SIMD_TARGET_AVX2 std::size_t skip_whitespace_avx2(
+[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 std::size_t
+skip_whitespace_avx2(
     std::string_view text, std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
