@@ -1312,6 +1312,355 @@ def main() -> int:
     check(parsed_budgets(perf_docs) == expected_rows["targeted"], "area performance docs budget")
     check(perf_docs["budget_row"] == "targeted", "area performance docs row")
 
+    # Core targeted, core full, build full, and CI/tooling full budgets.
+    for core_path in (
+        "src/engine/reflection.cppm",
+        "src/formats/json/scanner.cppm",
+        "src/formats/json/ondemand.cppm",
+        "src/formats/json/parser.cppm",
+        "src/formats/json/serializer.cppm",
+        "src/formats/json/stream.cppm",
+        "src/formats/json/patch.cppm",
+        "src/formats/json/clean.cppm",
+        "src/simd/simd.cppm",
+    ):
+        expect_budget_plan(
+            [core_path],
+            None,
+            "core",
+            "targeted",
+            "core-targeted",
+            expected_rows["core-targeted"],
+            f"core targeted {core_path}",
+        )
+    for core_full_path in (
+        "src/reflect.cppm",
+        "src/engine/engine.cppm",
+        "src/future_module.cppm",
+    ):
+        full_core = expect_budget_plan(
+            [core_full_path],
+            None,
+            "core",
+            "full",
+            "full-core-build",
+            expected_rows["full-core-build"],
+            f"core full {core_full_path}",
+        )
+        check(
+            "full selection" in full_core["budget_reasons"],
+            f"{core_full_path}: full selection reason missing",
+        )
+    for build_path in (
+        "CMakeLists.txt",
+        "CMakePresets.json",
+        "requirements.txt",
+        "tests/CMakeLists.txt",
+        "tests/framework/test_harness.cpp",
+    ):
+        expect_budget_plan(
+            [build_path],
+            None,
+            "build",
+            "full",
+            "full-core-build",
+            expected_rows["full-core-build"],
+            f"build full {build_path}",
+        )
+    for ci_path in (".github/workflows/ci.yml", "scripts/ci/select_tests.py"):
+        ci_budget = expect_budget_plan(
+            [ci_path],
+            None,
+            "ci",
+            "full",
+            "ci-tooling-full",
+            expected_rows["ci-tooling-full"],
+            f"ci full {ci_path}",
+        )
+        check(
+            "full selection for CI or tooling change" in ci_budget["budget_reasons"],
+            f"{ci_path}: ci full reason missing",
+        )
+    tooling_full = expect_budget_plan(
+        ["scripts/tool.py"],
+        ["needs tests"],
+        "tooling",
+        "full",
+        "ci-tooling-full",
+        expected_rows["ci-tooling-full"],
+        "tooling full via needs tests",
+    )
+    check(
+        "label triggers: needs tests" in tooling_full["budget_reasons"],
+        "tooling full label trigger reason missing",
+    )
+    docs_full = expect_budget_plan(
+        ["docs/usage.md"],
+        ["needs tests"],
+        "docs-only",
+        "full",
+        "full-core-build",
+        expected_rows["full-core-build"],
+        "docs full via needs tests",
+    )
+    check(
+        "label triggers: needs tests" in docs_full["budget_reasons"],
+        "docs full label trigger reason missing",
+    )
+    for label_name in ("type: breaking", "type: build", "regression", "area: build"):
+        labeled_full = run_selector(["docs/usage.md"], label_list=[label_name])
+        check(labeled_full["budget_row"] == "full-core-build", f"{label_name}: full budget row")
+        check(parsed_budgets(labeled_full) == expected_rows["full-core-build"], f"{label_name}: full budgets")
+    unknown_test_path = run_selector(["tests/misc/test_unknown.cpp"])
+    check(unknown_test_path["budget_row"] == "full-core-build", "unknown test full row")
+    check(parsed_budgets(unknown_test_path) == expected_rows["full-core-build"], "unknown test full budgets")
+
+    # Combined path precedence budgets.
+    expect_budget_plan(
+        ["docs/usage.md", "src/formats/json/patch.cppm"],
+        None,
+        "core",
+        "targeted",
+        "core-targeted",
+        expected_rows["core-targeted"],
+        "docs plus core path",
+    )
+    expect_budget_plan(
+        ["docs/usage.md", "benchmarks/bench_parse.cpp"],
+        None,
+        "benchmark-only",
+        "targeted",
+        "benchmark-only",
+        expected_rows["benchmark-only"],
+        "docs plus benchmark path",
+    )
+    expect_budget_plan(
+        ["docs/usage.md", ".github/workflows/ci.yml"],
+        None,
+        "ci",
+        "full",
+        "ci-tooling-full",
+        expected_rows["ci-tooling-full"],
+        "docs plus ci path",
+    )
+
+    # Priority bonuses and conflicts.
+    def with_bonus(row_name: str) -> dict[str, int]:
+        return {
+            kind: expected_rows[row_name][kind] + expected_bonus[kind]
+            for kind in select_tests.BUDGET_KINDS
+        }
+
+    for priority_label in ("priority: high", "priority: critical"):
+        priority_name = priority_label.split(": ", 1)[1]
+        result = expect_budget_plan(
+            ["src/formats/json/patch.cppm"],
+            [priority_label],
+            "core",
+            "targeted",
+            "core-targeted",
+            with_bonus("core-targeted"),
+            f"core targeted {priority_label}",
+        )
+        check(result["priority"] == priority_name, f"{priority_label}: priority output")
+        check(
+            f"priority={priority_name} adds bonus minutes" in result["budget_reasons"],
+            f"{priority_label}: budget reason missing",
+        )
+    expect_budget_plan(
+        ["src/reflect.cppm"],
+        ["priority: critical"],
+        "core",
+        "full",
+        "full-core-build",
+        with_bonus("full-core-build"),
+        "core full critical priority",
+    )
+    expect_budget_plan(
+        [".github/workflows/ci.yml"],
+        ["priority: high"],
+        "ci",
+        "full",
+        "ci-tooling-full",
+        with_bonus("ci-tooling-full"),
+        "ci full high priority",
+    )
+    expect_budget_plan(
+        ["benchmarks/bench_parse.cpp"],
+        ["priority: high"],
+        "benchmark-only",
+        "targeted",
+        "benchmark-only",
+        with_bonus("benchmark-only"),
+        "benchmark high priority",
+    )
+    expect_budget_plan(
+        ["tests/parser/test_parser.cpp"],
+        ["priority: high"],
+        "tests",
+        "targeted",
+        "targeted",
+        with_bonus("targeted"),
+        "tests high priority",
+    )
+    for priority_label in ("priority: medium", "priority: low", "priority: backlog"):
+        result = run_selector(
+            ["src/formats/json/patch.cppm"], label_list=[priority_label]
+        )
+        check(parsed_budgets(result) == expected_rows["core-targeted"], f"{priority_label}: no bonus")
+        check("adds bonus minutes" not in result["budget_reasons"], f"{priority_label}: unexpected bonus reason")
+    conflict = expect_budget_plan(
+        ["src/formats/json/patch.cppm"],
+        ["priority: low", "priority: critical", "priority: high"],
+        "core",
+        "targeted",
+        "core-targeted",
+        with_bonus("core-targeted"),
+        "priority conflict highest wins",
+    )
+    check(conflict["priority"] == "critical", "priority conflict selected critical")
+    check("priority conflict" in conflict["label_notes"], "priority conflict note missing")
+    docs_conflict = run_selector(
+        ["docs/usage.md"],
+        label_list=["priority: low", "priority: critical", "priority: high"],
+    )
+    check(parsed_budgets(docs_conflict) == expected_rows["docs-only"], "docs priority conflict zero")
+    check("priority conflict" in docs_conflict["label_notes"], "docs priority conflict note")
+
+    # Compiler and platform hints are reported but do not change test budgets.
+    hint_result = expect_budget_plan(
+        ["src/formats/json/patch.cppm"],
+        ["compiler: msvc", "platform: macos", "platform: windows"],
+        "core",
+        "targeted",
+        "core-targeted",
+        expected_rows["core-targeted"],
+        "compiler and platform hints",
+    )
+    check(
+        "compiler hints do not change budgets: gcc,clang,msvc"
+        in hint_result["budget_reasons"],
+        f"compiler hint reason missing: {hint_result['budget_reasons']!r}",
+    )
+    check(
+        "platform hints do not change budgets: linux,macos,windows"
+        in hint_result["budget_reasons"],
+        f"platform hint reason missing: {hint_result['budget_reasons']!r}",
+    )
+    combined_hint_priority = expect_budget_plan(
+        ["src/formats/json/patch.cppm"],
+        ["compiler: msvc", "platform: macos", "priority: high"],
+        "core",
+        "targeted",
+        "core-targeted",
+        with_bonus("core-targeted"),
+        "hints plus priority bonus",
+    )
+    check(
+        "compiler hints do not change budgets: gcc,clang,msvc"
+        in combined_hint_priority["budget_reasons"],
+        "combined hint reason missing",
+    )
+    check(
+        "priority=high adds bonus minutes" in combined_hint_priority["budget_reasons"],
+        "combined priority reason missing",
+    )
+
+    # Fuzzing and hold-merge labels keep active budgets and selection.
+    core_fuzz = expect_budget_plan(
+        ["src/formats/json/patch.cppm"],
+        ["needs fuzzing"],
+        "core",
+        "targeted",
+        "core-targeted",
+        expected_rows["core-targeted"],
+        "core targeted needs fuzzing",
+    )
+    check(core_fuzz["run_fuzzing"] == "true", "needs fuzzing flag")
+    check(
+        "fuzzing label requested; fuzz budget from scope row"
+        in core_fuzz["budget_reasons"],
+        "fuzzing requested reason missing",
+    )
+    hold_core = expect_budget_plan(
+        ["src/formats/json/patch.cppm"],
+        ["do not merge", "merge when green"],
+        "core",
+        "targeted",
+        "core-targeted",
+        expected_rows["core-targeted"],
+        "hold merge must not zero budgets",
+    )
+    check(hold_core["hold_merge"] == "true", "hold merge flag")
+    check(hold_core["run_build"] == "true", "hold merge must not skip build")
+    merge_conflict_core = expect_budget_plan(
+        ["src/formats/json/patch.cppm"],
+        ["merge: squash", "merge: rebase"],
+        "core",
+        "targeted",
+        "core-targeted",
+        expected_rows["core-targeted"],
+        "merge conflict must not zero budgets",
+    )
+    check(merge_conflict_core["merge_policy"] == "conflict", "merge conflict policy")
+
+    # Unknown labels are ignored without changing scope, selection, or budgets.
+    unknown_budget = expect_budget_plan(
+        ["src/formats/json/patch.cppm"],
+        ["foo", "area: nonexistent", "priority: urgent", "compiler: unknown", "platform: unknown"],
+        "core",
+        "targeted",
+        "core-targeted",
+        expected_rows["core-targeted"],
+        "unknown labels core budget",
+    )
+    check("unknown labels ignored:" in unknown_budget["label_notes"], "unknown label note missing")
+    check("adds bonus minutes" not in unknown_budget["budget_reasons"], "unknown priority got bonus")
+    check("compiler hints do not change budgets" not in unknown_budget["budget_reasons"], "unknown compiler hint applied")
+    check("platform hints do not change budgets" not in unknown_budget["budget_reasons"], "unknown platform hint applied")
+    unknown_docs = expect_budget_plan(
+        ["docs/usage.md"],
+        ["unknown-label"],
+        "docs-only",
+        "targeted",
+        "docs-only",
+        expected_rows["docs-only"],
+        "unknown labels docs budget",
+    )
+    check(unknown_docs["run_build"] == "false", "unknown label docs must not build")
+
+    # Output formatting and JSON shapes are stable across plans.
+    check(
+        set(parsed_budgets(docs_budget)) == set(select_tests.BUDGET_KINDS),
+        "budgets JSON keys",
+    )
+    check(
+        set(parsed_timeouts(docs_budget))
+        == {"test", "arm64", "sanitize", "reflectsan", "fuzz", "stress"},
+        "job_timeout_minutes JSON keys",
+    )
+    for kind in select_tests.BUDGET_KINDS:
+        check(
+            parsed_budgets(core_fuzz)[kind]
+            == int(core_fuzz[f"budget_{kind}"]),
+            f"{kind}: flat budget output mismatch",
+        )
+    for job, minutes in parsed_timeouts(core_fuzz).items():
+        check(
+            minutes == int(core_fuzz[f"job_timeout_{job}"]),
+            f"{job}: flat timeout output mismatch",
+        )
+    check(
+        "budgets: normal=30m asan=30m ubsan=30m reflectsan=40m fuzz=5m stress=45m"
+        in core_fuzz["summary"],
+        f"core summary budget formatting: {core_fuzz['summary']!r}",
+    )
+    check(
+        "scope=core, selection=targeted, row=core-targeted"
+        in core_fuzz["summary"],
+        f"core summary scope formatting: {core_fuzz['summary']!r}",
+    )
+
     for failure in failures:
         print(f"FAIL: {failure}")
     print(f"selector self-test: {passed} passed, {len(failures)} failed (labels: {len(labels)})")
