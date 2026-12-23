@@ -187,6 +187,15 @@ iterations, 262144 bytes):
   803.2 / 122.0; checksum records 241.5 -> 287.9 / 352.8 / 94.5; strings
   682.9 -> 692.2 / 1355.6 / 283.3; nested 465.6 -> 459.6 / 657.6 / 149.2;
   numbers 571.2 -> 564.7 / 602.5 / 294.8.
+- 2026-12-23 wave 3 SIMD/AVX2 (`d8ab7b5`, `22e9299`, `6cc6ea6`, `ac8cfe7`):
+  batched hoisted AVX2 classifier with shuffle-table whitespace/structural/
+  digit lookups, 4x-unrolled plain/whitespace scans, paired leading-digit
+  parse, simdjson-style 4-at-a-time stage1 bit-index emission, batch capacity
+  reservation, direct stage2 token append. AVX2 `reflect_bench_simd` medians
+  (before -> after MiB/s): classify 5978 -> 8388; scan_plain 26394 -> 45662;
+  skip_whitespace 27681 -> 62391; parse_u64_digits ~3244 -> 3218 (noise).
+  On-demand records parse 350.9 -> 629.4 MiB/s, traverse 175.4 -> 263.9;
+  all ISA/checksum checks identical.
 - 2026-12-23 wave 4 on-demand (`5d1e059`, `40d3486`): SWAR word-scan key
   matching and overflow-safe `match_key`, inlined `find_key_scan`/fixed-size
   byte compares, exact Eisel-Lemire 128-bit power-of-five scaling for decimal
