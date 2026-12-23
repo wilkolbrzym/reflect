@@ -89,10 +89,10 @@ claim.
 
 Verified on 2026-12-23 in the current tree:
 
-- The suite contains 1231 `// @test` markers, grouped by domain under
+- The suite contains 1237 `// @test` markers, grouped by domain under
   `tests/<domain>/` and registered with CTest by `tests/CMakeLists.txt`.
-- `scripts/ci/style_check.py` reports 2.21x test/library LOC (41,520 test LOC /
-  18,775 library LOC) and enforces at least 2.0x.
+- `scripts/ci/style_check.py` reports 2.20x test/library LOC (41,904 test LOC /
+  19,087 library LOC) and enforces at least 2.0x.
 - CI covers GCC 16 and Clang 23 Debug/Release builds with warnings as errors,
   GCC 16 and Clang 23 ASan+UBSan selected tests, native ARM64 NEON tests, and
   conformance/style/selector self-tests.

@@ -32,6 +32,11 @@ All notable changes to Reflect are recorded here. Dates are UTC.
   underflow diagnostics, saturated lazy-exponent validation, on-demand
   `last_wins` map duplicates, and builder duplicate policies when embedding
   low-level documents.
+- Serializer stability fixes: `stringify_to` detects direct and view-based
+  self-aliasing (including reflected/container fields), recursive reflected
+  type graphs are cycle-safe and fall back to full engine conversion, and deep
+  builder documents serialize iteratively past depth 256 while preserving all
+  write options.
 
 ### Changed
 
@@ -43,8 +48,8 @@ All notable changes to Reflect are recorded here. Dates are UTC.
   automatic dispatch selects AVX2/SSE/SWAR (or NEON on AArch64) and AVX-512
   requires both CPU support and `REFLECT_ENABLE_AVX512=1` plus an explicit ISA
   override. It is never auto-dispatched.
-- Current verification metrics: 1231 focused CTest tests; style check reports
-  2.21x test/library LOC (41,520 test LOC / 18,775 library LOC).
+- Current verification metrics: 1237 focused CTest tests; style check reports
+  2.20x test/library LOC (41,904 test LOC / 19,087 library LOC).
 
 ## 2026-12-23 - Patch, parity, streams, validation, builder, I/O, reflection breadth
 
