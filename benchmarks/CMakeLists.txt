@@ -23,6 +23,7 @@ reflect_add_benchmark(reflect_bench_ondemand bench_ondemand.cpp)
 reflect_add_benchmark(reflect_bench_simd bench_simd.cpp)
 reflect_add_benchmark(reflect_bench_typed bench_typed.cpp)
 reflect_add_benchmark(reflect_bench_clean bench_clean.cpp)
+reflect_add_benchmark(reflect_bench_workloads bench_workloads.cpp)
 
 # Optional fair comparison harness against pinned Glaze and simdjson releases.
 # Configure with -DREFLECT_COMPARE_DEPS_DIR=<dir containing glaze/ and simdjson/>.
