@@ -133,6 +133,37 @@ labels:
 | `do not merge` | Hold the pull request even if checks pass. |
 | `codeql` | Run CodeQL code scanning on the pull request. |
 
+## Changelog and Canary releases
+
+Merged pull requests are recorded in `CHANGELOG.md` under `## Unreleased` by
+the `Changelog` workflow. Each entry is grouped by Keep a Changelog category,
+uses the `area:*` labels or areas inferred from changed files, and links the
+pull request by number. Text comes only from labels, changed files, and the
+pull request title and summary. Dependabot updates, changelog-only pull
+requests, pull requests labeled `skip-changelog`, and generic titles without
+a summary are omitted. Because `main` is protected, the workflow updates a
+`changelog/pending` branch and opens or updates a pull request labeled
+`type: docs`, `area: docs`, and `area: ci`. Maintainers review and merge that
+pull request like any other change. While a changelog pull request is open,
+the workflow merges `main` into `changelog/pending` so the branch stays
+current under protected-branch rules; when no changelog pull request is open,
+the branch is recreated from `main`. The workflow needs the repository setting
+"Allow GitHub Actions to create and approve pull requests" and dispatches
+`CI` for the pending branch so the `CI gate` check runs.
+
+The `Canary release` workflow runs daily at 00:00 UTC and creates a Canary
+release only after at least 48 hours have passed since the previous one. It
+resolves `main`, waits for all check runs on that commit (including `CI gate`
+and CodeQL `Analyze (actions)`, `Analyze (c-cpp)`, and `Analyze (python)`) to
+complete successfully, verifies that `main` has not moved, and then creates
+the next `v0.1.0-canary.N` tag as a prerelease with release notes built from
+the same merged pull request metadata. If `main` moves while checks are
+pending, during the post-check verification, or before release creation, the
+run aborts without creating a release. A manual `workflow_dispatch` run keeps
+the same gates and cadence unless `force_cadence` is explicitly set to true;
+use `force_cadence` only for testing. The workflow uses `GITHUB_TOKEN` with
+`contents: write`, `checks: read`, `actions: read`, and `pull-requests: read`.
+
 ## Commits
 
 Commits should be small, focused, and follow
