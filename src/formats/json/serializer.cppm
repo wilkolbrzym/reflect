@@ -1,20 +1,31 @@
 module;
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <map>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 export module reflect.json.serializer;
 
 import reflect.engine;
+import reflect.engine.reflection;
 
 export namespace reflect::json {
 
@@ -655,6 +666,504 @@ void stringify_into(std::string& out, const engine::value& root,
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Direct typed serialization
+//
+// Mirror engine::to_document's value encoding for the default write options
+// without materializing an intermediate document. Non-default options and
+// types outside this fast path keep using the document path.
+
+template <class T>
+using typed_bare_t = std::remove_cvref_t<T>;
+
+template <class T>
+struct typed_optional_traits : std::false_type {};
+
+template <class T>
+struct typed_optional_traits<std::optional<T>> : std::true_type {
+  using value_type = T;
+};
+
+template <class T>
+inline constexpr bool is_typed_optional_v = typed_optional_traits<T>::value;
+
+template <class T>
+struct typed_vector_traits : std::false_type {};
+
+template <class T, class Allocator>
+struct typed_vector_traits<std::vector<T, Allocator>> : std::true_type {
+  using value_type = T;
+};
+
+template <class T>
+inline constexpr bool is_typed_vector_v = typed_vector_traits<T>::value;
+
+template <class T>
+struct typed_array_traits : std::false_type {};
+
+template <class T, std::size_t N>
+struct typed_array_traits<std::array<T, N>> : std::true_type {
+  using value_type = T;
+};
+
+template <class T>
+inline constexpr bool is_typed_array_v = typed_array_traits<T>::value;
+
+template <class T>
+struct typed_pair_traits : std::false_type {};
+
+template <class A, class B>
+struct typed_pair_traits<std::pair<A, B>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_typed_pair_v = typed_pair_traits<T>::value;
+
+template <class T>
+struct typed_tuple_traits : std::false_type {};
+
+template <class... Ts>
+struct typed_tuple_traits<std::tuple<Ts...>> : std::true_type {};
+
+template <class T>
+inline constexpr bool is_typed_tuple_v = typed_tuple_traits<T>::value;
+
+template <class T>
+inline constexpr bool is_typed_fixed_sequence_v =
+    is_typed_array_v<T> || is_typed_pair_v<T> || is_typed_tuple_v<T>;
+
+template <class T>
+struct typed_map_traits : std::false_type {};
+
+template <class Key, class Mapped, class Compare, class Allocator>
+struct typed_map_traits<std::map<Key, Mapped, Compare, Allocator>>
+    : std::true_type {
+  using key_type = Key;
+  using mapped_type = Mapped;
+  static constexpr bool is_unordered = false;
+};
+
+template <class Key, class Mapped, class Hash, class Equal, class Allocator>
+struct typed_map_traits<std::unordered_map<Key, Mapped, Hash, Equal, Allocator>>
+    : std::true_type {
+  using key_type = Key;
+  using mapped_type = Mapped;
+  static constexpr bool is_unordered = true;
+};
+
+template <class T>
+inline constexpr bool is_typed_map_v = typed_map_traits<T>::value;
+
+template <class T>
+inline constexpr bool is_typed_string_key_v =
+    std::is_same_v<typed_bare_t<T>, std::string> ||
+    std::is_same_v<typed_bare_t<T>, std::string_view>;
+
+inline std::string_view typed_map_key_view(const std::string& key) noexcept {
+  return key;
+}
+
+inline std::string_view typed_map_key_view(std::string_view key) noexcept {
+  return key;
+}
+
+template <class M>
+struct typed_member_pointer_value {};
+
+template <class M, class C>
+struct typed_member_pointer_value<M C::*> {
+  using type = M;
+};
+
+template <class T>
+constexpr auto reflect_fields(const T&) = delete;
+
+template <class T>
+concept typed_reflectable = requires(const T& value) {
+  reflect_fields(value);
+};
+
+template <class E>
+concept typed_has_enum_table = std::is_enum_v<E> && requires(const E& value) {
+  reflect_enum(value);
+};
+
+template <class E>
+const auto& typed_enum_table() {
+  static const auto entries = reflect_enum(E{});
+  return entries;
+}
+
+template <class T>
+consteval bool typed_supported();
+
+template <class T>
+consteval bool typed_contains_enum_table();
+
+template <class Tuple, std::size_t... Index>
+consteval bool descriptor_members_typed_supported(std::index_sequence<Index...>) {
+  return (... &&
+          ([]() consteval {
+            using descriptor_type = std::tuple_element_t<Index, Tuple>;
+            using pointer_type = decltype(
+                std::declval<const descriptor_type&>().member);
+            using member_type = typed_bare_t<
+                typename typed_member_pointer_value<pointer_type>::type>;
+            return typed_supported<member_type>();
+          })());
+}
+
+template <class Tuple, std::size_t... Index>
+consteval bool descriptor_members_have_enum_table(
+    std::index_sequence<Index...>) {
+  return (... ||
+          ([]() consteval {
+            using descriptor_type = std::tuple_element_t<Index, Tuple>;
+            using pointer_type = decltype(
+                std::declval<const descriptor_type&>().member);
+            using member_type = typed_bare_t<
+                typename typed_member_pointer_value<pointer_type>::type>;
+            return typed_contains_enum_table<member_type>();
+          })());
+}
+
+template <class Tuple, std::size_t... Index>
+consteval bool fixed_elements_typed_supported(std::index_sequence<Index...>) {
+  return (... &&
+          typed_supported<typed_bare_t<std::tuple_element_t<Index, Tuple>>>());
+}
+
+template <class Tuple, std::size_t... Index>
+consteval bool fixed_elements_have_enum_table(
+    std::index_sequence<Index...>) {
+  return (... ||
+          typed_contains_enum_table<
+              typed_bare_t<std::tuple_element_t<Index, Tuple>>>());
+}
+
+template <class T>
+consteval bool typed_supported() {
+  using bare = typed_bare_t<T>;
+  if constexpr (std::is_same_v<bare, bool> || std::is_integral_v<bare> ||
+                std::is_floating_point_v<bare> ||
+                std::is_same_v<bare, std::string> ||
+                std::is_same_v<bare, std::string_view> ||
+                std::is_enum_v<bare>) {
+    return true;
+  } else if constexpr (is_typed_optional_v<bare>) {
+    return typed_supported<typename typed_optional_traits<bare>::value_type>();
+  } else if constexpr (is_typed_vector_v<bare>) {
+    return typed_supported<typename typed_vector_traits<bare>::value_type>();
+  } else if constexpr (is_typed_fixed_sequence_v<bare>) {
+    return fixed_elements_typed_supported<bare>(
+        std::make_index_sequence<std::tuple_size_v<bare>>{});
+  } else if constexpr (is_typed_map_v<bare>) {
+    using key_type = typename typed_map_traits<bare>::key_type;
+    if constexpr (!is_typed_string_key_v<key_type>) {
+      return false;
+    } else {
+      return typed_supported<
+          typename typed_map_traits<bare>::mapped_type>();
+    }
+  } else if constexpr (typed_reflectable<bare>) {
+    using descriptors_type = std::remove_cvref_t<
+        decltype(reflect_fields(std::declval<const bare&>()))>;
+    return descriptor_members_typed_supported<descriptors_type>(
+        std::make_index_sequence<std::tuple_size_v<descriptors_type>>{});
+  } else {
+    return false;
+  }
+}
+
+template <class T>
+consteval bool typed_contains_enum_table() {
+  using bare = typed_bare_t<T>;
+  if constexpr (std::is_enum_v<bare>) {
+    return typed_has_enum_table<bare>;
+  } else if constexpr (is_typed_optional_v<bare>) {
+    return typed_contains_enum_table<
+        typename typed_optional_traits<bare>::value_type>();
+  } else if constexpr (is_typed_vector_v<bare>) {
+    return typed_contains_enum_table<
+        typename typed_vector_traits<bare>::value_type>();
+  } else if constexpr (is_typed_fixed_sequence_v<bare>) {
+    return fixed_elements_have_enum_table<bare>(
+        std::make_index_sequence<std::tuple_size_v<bare>>{});
+  } else if constexpr (is_typed_map_v<bare>) {
+    using key_type = typename typed_map_traits<bare>::key_type;
+    if constexpr (!is_typed_string_key_v<key_type>) {
+      return false;
+    } else {
+      return typed_contains_enum_table<
+          typename typed_map_traits<bare>::mapped_type>();
+    }
+  } else if constexpr (typed_reflectable<bare>) {
+    using descriptors_type = std::remove_cvref_t<
+        decltype(reflect_fields(std::declval<const bare&>()))>;
+    return descriptor_members_have_enum_table<descriptors_type>(
+        std::make_index_sequence<std::tuple_size_v<descriptors_type>>{});
+  } else {
+    return false;
+  }
+}
+
+template <class T>
+inline constexpr bool typed_supported_v = typed_supported<T>();
+
+template <class T>
+inline constexpr bool typed_contains_enum_table_v =
+    typed_contains_enum_table<T>();
+
+template <class E>
+std::optional<std::string_view> lookup_enum_name(const E& value) {
+  const auto& entries = typed_enum_table<E>();
+  std::optional<std::string_view> result;
+  std::apply(
+      [&](const auto&... entry) {
+        auto check = [&](const auto& item) {
+          if (!result.has_value() && item.value == value) {
+            result = item.name;
+          }
+        };
+        (check(entry), ...);
+      },
+      entries);
+  return result;
+}
+
+template <class T>
+void validate_enum_tables(const T& input) {
+  using bare = typed_bare_t<T>;
+  if constexpr (std::is_enum_v<bare>) {
+    if constexpr (typed_has_enum_table<bare>) {
+      if (!lookup_enum_name(input).has_value()) {
+        throw std::invalid_argument(
+            "enum value is not listed in reflect_enum");
+      }
+    }
+  } else if constexpr (is_typed_optional_v<bare>) {
+    if (input.has_value()) {
+      validate_enum_tables(*input);
+    }
+  } else if constexpr (is_typed_vector_v<bare>) {
+    using element_type = typename typed_vector_traits<bare>::value_type;
+    if constexpr (!std::is_same_v<element_type, bool>) {
+      for (const auto& item : input) {
+        validate_enum_tables(item);
+      }
+    }
+  } else if constexpr (is_typed_fixed_sequence_v<bare>) {
+    std::apply(
+        [&](const auto&... item) {
+          (validate_enum_tables(item), ...);
+        },
+        input);
+  } else if constexpr (is_typed_map_v<bare>) {
+    for (const auto& entry : input) {
+      validate_enum_tables(entry.second);
+    }
+  } else if constexpr (typed_reflectable<bare>) {
+    const auto& descriptors = reflect_fields(input);
+    std::apply(
+        [&](const auto&... descriptor) {
+          (validate_enum_tables(input.*(descriptor.member)), ...);
+        },
+        descriptors);
+  }
+}
+
+class typed_serializer {
+ public:
+  explicit typed_serializer(output_buffer& out) noexcept : out_(out) {}
+
+  template <class T>
+  void write(const T& input) {
+    write_node(input);
+  }
+
+ private:
+  template <class T>
+  REFLECT_SERIALIZER_INLINE void write_node(const T& input) {
+    using bare = typed_bare_t<T>;
+    if constexpr (std::is_same_v<bare, bool>) {
+      if (input) {
+        out_.write_bytes("true", 4U);
+      } else {
+        out_.write_bytes("false", 5U);
+      }
+    } else if constexpr (std::is_integral_v<bare>) {
+      if constexpr (std::is_signed_v<bare>) {
+        append_int64(out_, static_cast<std::int64_t>(input));
+      } else if (input <= static_cast<bare>(
+                             std::numeric_limits<std::int64_t>::max())) {
+        append_int64(out_, static_cast<std::int64_t>(input));
+      } else {
+        append_double(out_, static_cast<double>(input));
+      }
+    } else if constexpr (std::is_floating_point_v<bare>) {
+      const double narrowed = static_cast<double>(input);
+      if (!std::isfinite(narrowed)) {
+        out_.write_bytes("null", 4U);
+      } else {
+        append_double(out_, narrowed);
+      }
+    } else if constexpr (std::is_same_v<bare, std::string> ||
+                         std::is_same_v<bare, std::string_view>) {
+      append_escaped<false>(out_, std::string_view{input});
+    } else if constexpr (is_typed_optional_v<bare>) {
+      if (!input.has_value()) {
+        out_.write_bytes("null", 4U);
+      } else {
+        write_node(*input);
+      }
+    } else if constexpr (is_typed_vector_v<bare>) {
+      using element_type = typename typed_vector_traits<bare>::value_type;
+      out_.put('[');
+      bool first = true;
+      if constexpr (std::is_same_v<element_type, bool>) {
+        for (const bool item : input) {
+          if (!first) {
+            out_.put(',');
+          }
+          first = false;
+          if (item) {
+            out_.write_bytes("true", 4U);
+          } else {
+            out_.write_bytes("false", 5U);
+          }
+        }
+      } else {
+        for (const auto& item : input) {
+          if (!first) {
+            out_.put(',');
+          }
+          first = false;
+          write_node(item);
+        }
+      }
+      out_.put(']');
+    } else if constexpr (is_typed_fixed_sequence_v<bare>) {
+      out_.put('[');
+      bool first = true;
+      std::apply(
+          [&](const auto&... item) {
+            auto one = [&](const auto& element) {
+              if (!first) {
+                out_.put(',');
+              }
+              first = false;
+              write_node(element);
+            };
+            (one(item), ...);
+          },
+          input);
+      out_.put(']');
+    } else if constexpr (is_typed_map_v<bare>) {
+      using key_type = typename typed_map_traits<bare>::key_type;
+      if constexpr (!is_typed_string_key_v<key_type>) {
+        static_assert(typed_supported<bare>(),
+                      "map key type must be std::string or std::string_view");
+      } else {
+        out_.put('{');
+        bool first = true;
+        if constexpr (typed_map_traits<bare>::is_unordered) {
+          std::vector<const typename bare::value_type*> ordered;
+          ordered.reserve(input.size());
+          for (const auto& entry : input) {
+            ordered.push_back(&entry);
+          }
+          std::sort(ordered.begin(), ordered.end(),
+                    [](const auto* left, const auto* right) {
+                      return typed_map_key_view(left->first) <
+                             typed_map_key_view(right->first);
+                    });
+          for (const auto* entry : ordered) {
+            if (!first) {
+              out_.put(',');
+            }
+            first = false;
+            append_escaped<false>(out_, typed_map_key_view(entry->first));
+            out_.put(':');
+            write_node(entry->second);
+          }
+        } else {
+          for (const auto& entry : input) {
+            if (!first) {
+              out_.put(',');
+            }
+            first = false;
+            append_escaped<false>(out_, typed_map_key_view(entry.first));
+            out_.put(':');
+            write_node(entry.second);
+          }
+        }
+        out_.put('}');
+      }
+    } else if constexpr (std::is_enum_v<bare>) {
+      if constexpr (typed_has_enum_table<bare>) {
+        const auto name = lookup_enum_name(input);
+        if (!name.has_value()) {
+          throw std::invalid_argument(
+              "enum value is not listed in reflect_enum");
+        }
+        append_escaped<false>(out_, *name);
+      } else {
+        using underlying = std::underlying_type_t<bare>;
+        if constexpr (std::is_same_v<underlying, bool>) {
+          if (static_cast<underlying>(input)) {
+            out_.write_bytes("true", 4U);
+          } else {
+            out_.write_bytes("false", 5U);
+          }
+        } else {
+          write_node(static_cast<underlying>(input));
+        }
+      }
+    } else if constexpr (typed_reflectable<bare>) {
+      const auto& descriptors = reflect_fields(input);
+      out_.put('{');
+      bool first = true;
+      std::apply(
+          [&](const auto&... descriptor) {
+            auto one = [&](const auto& item) {
+              using member_type =
+                  typed_bare_t<decltype(input.*(item.member))>;
+              static_assert(typed_supported<member_type>(),
+                            "type is not supported by reflection");
+              if (!first) {
+                out_.put(',');
+              }
+              first = false;
+              append_escaped<false>(out_, item.name);
+              out_.put(':');
+              write_node(input.*(item.member));
+            };
+            (one(descriptor), ...);
+          },
+          descriptors);
+      out_.put('}');
+    } else {
+      static_assert(typed_supported<bare>(),
+                    "type is not supported by reflection");
+    }
+  }
+
+  output_buffer& out_;
+};
+
+inline bool is_default_write_options(const write_options& options) noexcept {
+  return !options.pretty && options.indent == 2U && !options.sort_keys &&
+         !options.escape_non_ascii && !options.trailing_newline;
+}
+
+template <class T>
+void write_typed_into(std::string& out, const T& input) {
+  output_buffer buffer(out);
+  typed_serializer writer(buffer);
+  writer.write(input);
+  buffer.flush();
+}
+
 }  // namespace reflect::json::detail
 
 export namespace reflect::json {
@@ -687,6 +1196,36 @@ void stringify_to(std::string& out, const engine::value& root,
   out.clear();
   out.reserve(std::size_t{32});
   detail::stringify_into(out, root, options);
+}
+
+template <class T>
+std::string stringify(const T& input, const write_options& options = {}) {
+  if constexpr (detail::typed_supported_v<T>) {
+    if (detail::is_default_write_options(options)) {
+      std::string out;
+      detail::write_typed_into(out, input);
+      return out;
+    }
+  }
+  const engine::document doc = engine::to_document(input);
+  return reflect::json::stringify(doc, options);
+}
+
+template <class T>
+void stringify_to(std::string& out, const T& input,
+                  const write_options& options = {}) {
+  if constexpr (detail::typed_supported_v<T>) {
+    if (detail::is_default_write_options(options)) {
+      if constexpr (detail::typed_contains_enum_table_v<T>) {
+        detail::validate_enum_tables(input);
+      }
+      out.clear();
+      detail::write_typed_into(out, input);
+      return;
+    }
+  }
+  const engine::document doc = engine::to_document(input);
+  reflect::json::stringify_to(out, doc, options);
 }
 
 }  // namespace reflect::json
