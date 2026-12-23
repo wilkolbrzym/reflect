@@ -45,7 +45,7 @@ formats are added as modules on top of the same engine.
 | Reflection inheritance | Experimental opt-in `reflect_bases` support |
 | Focused CTest suite | Named per-behavior tests, including modern API, clean, patch, parity, stream, builder, io, stability, inheritance, and conformance suites |
 | CI matrix and test selection | GCC 16 and Clang 23 (Debug/Release), x86_64 and ARM64, path-selected tests, conformance checks, ASan+UBSan |
-| Focused test metrics | 1231 CTest tests; 2.21x test/library LOC (41,520 / 18,775 code lines) |
+| Focused test metrics | 1237 CTest tests; 2.20x test/library LOC (41,904 / 19,087 code lines) |
 | Multi-ISA benchmark CI | Native x86 GCC 16 and Clang 23, AVX-512 under Intel SDE, QEMU x86 CPU models, ARM64 NEON |
 | Additional formats | Planned (see `docs/format-guide.md`) |
 
@@ -462,13 +462,13 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 
 ## Tests and CI
 
-- 1231 named per-behavior CTest tests (verified in the current tree), grouped
+- 1237 named per-behavior CTest tests (verified in the current tree), grouped
   by domain under `tests/<domain>/`, including `api.*`, `clean.*`, `patch.*`,
   `dom_api.*`, `stability.*`, `stream.*`, `validate.*`, `builder.*`, `io.*`,
   `inheritance.*`, and `conformance.*` suites
 - AArch64 NEON tests and benchmarks run natively on ARM64 CI runners
 - test code must stay at least 2x library code LOC; the style check currently
-  reports 2.21x (41,520 test LOC / 18,775 library LOC)
+  reports 2.20x (41,904 test LOC / 19,087 library LOC)
 - every behavior has a named focused test registered with CTest
 - labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`,
   `validate`, `parser`, `serializer`, `reflection`, `inheritance`, `format`,
