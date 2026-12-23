@@ -1,0 +1,195 @@
+name: Changelog
+
+# Records each merged pull request in CHANGELOG.md. Main is protected and
+# requires a pull request plus the CI gate check, so updates are pushed to a
+# pending branch and proposed as a pull request. This workflow uses
+# pull_request_target only to read merged pull request metadata; it checks out
+# the base branch and never executes code from the pull request head.
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-updates
+  cancel-in-progress: false
+
+jobs:
+  changelog:
+    name: Record merged pull request
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    steps:
+      - name: Check out base branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Collect pull request metadata
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename' > "${RUNNER_TEMP}/files.txt"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          event = json.loads(
+              Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8")
+          )
+          pull = event["pull_request"]
+          files_file = Path(os.environ["RUNNER_TEMP"]) / "files.txt"
+          files = [
+              line.strip()
+              for line in files_file.read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          ]
+          metadata = {
+              "number": pull["number"],
+              "title": pull.get("title") or "",
+              "body": pull.get("body") or "",
+              "labels": [
+                  label["name"]
+                  for label in pull.get("labels", [])
+                  if label.get("name")
+              ],
+              "files": files,
+              "merged_at": pull.get("merged_at"),
+              "merge_commit_sha": pull.get("merge_commit_sha"),
+              "author": (pull.get("user") or {}).get("login") or "",
+              "branch": (pull.get("head") or {}).get("ref") or "",
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "url": pull.get("html_url") or "",
+          }
+          Path(os.environ["RUNNER_TEMP"], "pr-metadata.json").write_text(
+              json.dumps(metadata), encoding="utf-8"
+          )
+          PY
+
+      - name: Update changelog on pending branch
+        id: update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          open_pr="$(gh pr list --repo "${REPOSITORY}" --head changelog/pending --state open --json number --jq '.[0].number // empty')"
+          pushed=0
+          for attempt in 1 2 3; do
+            changed=0
+            remote_ref=""
+            if git ls-remote --exit-code --heads origin changelog/pending >/dev/null 2>&1; then
+              git fetch origin changelog/pending
+              remote_ref="$(git rev-parse origin/changelog/pending)"
+            fi
+            if [[ -n "${open_pr}" && -n "${remote_ref}" ]]; then
+              # Keep the open pull request branch current with main so the
+              # protected branch's required up-to-date check can pass.
+              git checkout -B changelog/pending origin/changelog/pending
+              git merge --no-edit origin/main
+              if [[ "$(git rev-parse HEAD)" != "${remote_ref}" ]]; then
+                changed=1
+              fi
+            else
+              # No open pull request: start from current main. Force push below
+              # replaces any stale branch left by a previously merged update.
+              git checkout -B changelog/pending origin/main
+            fi
+            python3 scripts/ci/update_changelog.py \
+              --input "${RUNNER_TEMP}/pr-metadata.json" \
+              --changelog CHANGELOG.md \
+              --repository "${REPOSITORY}"
+            if ! git diff --quiet -- CHANGELOG.md; then
+              git add CHANGELOG.md
+              git commit -m "docs(changelog): add entry for #${PR_NUMBER}"
+              changed=1
+            fi
+            if [[ "${changed}" -eq 0 ]]; then
+              echo "No changelog change for PR #${PR_NUMBER}; nothing to push."
+              echo "pushed=0" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            push_ok=0
+            if [[ -n "${open_pr}" ]]; then
+              if git push origin HEAD:refs/heads/changelog/pending; then
+                push_ok=1
+              fi
+            elif git push --force origin HEAD:refs/heads/changelog/pending; then
+              push_ok=1
+            fi
+            if [[ "${push_ok}" -eq 1 ]]; then
+              pushed=1
+              break
+            fi
+            echo "Push raced with another changelog update; retrying (${attempt}/3)."
+            sleep 2
+          done
+          if [[ "${pushed}" -ne 1 ]]; then
+            echo "ERROR: could not update changelog/pending after 3 attempts." >&2
+            exit 1
+          fi
+          echo "pushed=1" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure changelog pull request exists
+        if: steps.update.outputs.pushed == '1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          existing="$(gh pr list --repo "${REPOSITORY}" --head changelog/pending --state open --json number --jq '.[0].number // empty')"
+          if [[ -z "${existing}" ]]; then
+            if ! gh pr create \
+              --repo "${REPOSITORY}" \
+              --base main \
+              --head changelog/pending \
+              --title "docs(changelog): update CHANGELOG.md" \
+              --body "Records merged pull requests in CHANGELOG.md. Entries are grouped by type, include area labels and pull request links, and keep full history." \
+              --label "type: docs" \
+              --label "area: docs" \
+              --label "area: ci"; then
+              echo "ERROR: could not create the changelog pull request. Enable the repository setting 'Allow GitHub Actions to create and approve pull requests'." >&2
+              exit 1
+            fi
+          else
+            gh pr edit "${existing}" \
+              --repo "${REPOSITORY}" \
+              --add-label "type: docs" \
+              --add-label "area: docs" \
+              --add-label "area: ci"
+          fi
+
+      - name: Trigger CI for the changelog pull request
+        if: steps.update.outputs.pushed == '1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh workflow run ci.yml --repo "${REPOSITORY}" --ref changelog/pending; then
+            echo "ERROR: could not dispatch CI for changelog/pending; the CI gate check will not start automatically." >&2
+            exit 1
+          fi
