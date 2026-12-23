@@ -11,9 +11,8 @@
 #include <utility>
 #include <vector>
 
+import reflect;
 import reflect.engine;
-import reflect.engine.format;
-import reflect.json.parser;
 import reflect.test.harness;
 
 using reflect::engine::builder;
@@ -34,7 +33,7 @@ std::uint64_t double_bits(double value) {
 document parse_ok(std::string_view input,
                   const reflect::engine::format::parse_options& options = {},
                   std::string_view what = "parse") {
-  auto parsed = reflect::json::parser::parse(input, options);
+  auto parsed = reflect::json::parse(input, options);
   if (!parsed) {
     fail(std::string{what} + " failed: " +
          reflect::test::describe(parsed.error()));
@@ -47,7 +46,7 @@ void expect_parse_error(std::string_view input, std::size_t offset,
                         std::string_view what,
                         const reflect::engine::format::parse_options&
                             options = {}) {
-  auto parsed = reflect::json::parser::parse(input, options);
+  auto parsed = reflect::json::parse(input, options);
   if (parsed) {
     fail(std::string{what} + " unexpectedly parsed");
   }
@@ -265,7 +264,7 @@ void expect_parse_error(std::string_view input, std::size_t offset,
         const auto [ptr, ec] = std::from_chars(
             text.data(), text.data() + text.size(), expected,
             std::chars_format::general);
-        auto parsed = reflect::json::parser::parse(text);
+        auto parsed = reflect::json::parse(text);
         if (ec == std::errc{} && ptr == text.data() + text.size() &&
             std::isfinite(expected)) {
           if (!parsed) {
@@ -343,7 +342,7 @@ void expect_parse_error(std::string_view input, std::size_t offset,
         const auto [ptr, ec] = std::from_chars(
             text.data(), text.data() + text.size(), expected,
             std::chars_format::general);
-        auto parsed = reflect::json::parser::parse(text);
+        auto parsed = reflect::json::parse(text);
         const bool expected_ok = ec == std::errc{} &&
                                  ptr == text.data() + text.size() &&
                                  std::isfinite(expected);
