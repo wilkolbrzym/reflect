@@ -164,7 +164,8 @@ syntax. See each domain page for exact per-function behavior.
 - `ondemand::document` borrows its input and owns the structural tape; the
   caller must keep the input alive and unmoved. Escaped strings are decoded
   into a per-document stable cache. `ondemand::owning_document` owns its
-  input in move-stable storage and keeps views valid across moves.
+  input string and rebinds its internal document on move; reacquire views
+  after moving an owning document.
 - `stream::document_stream` borrows its input; `owning_document_stream` owns
   it. `stream_document` owns its per-document on-demand tape; string views
   refer into the stream input and stay valid while the document and input are
@@ -178,13 +179,16 @@ syntax. See each domain page for exact per-function behavior.
 
 ### Thread safety
 
-Read-only operations on an immutable parsed document or structural tape are
+Read-only operations on an immutable engine document or structural tape are
 safe from multiple threads when the underlying input remains alive and
-unmodified. Each `builder`, `lexer::cursor`, `ondemand::document`,
-`document_stream`, and `structural_index` is an independent object and does
-not share mutable state across calls. Document storage uses a process-wide
-pool with atomic synchronization, so allocations from independent threads are
-safe. `reflect::simd` dispatch state is process-wide and atomic, but
-`set_isa_override`/`clear_isa_override` change global routing and are not
-isolated per thread. `reflect_fields`/`reflect_bases`/`reflect_enum` hooks
-must be safe for concurrent calls if user types are converted concurrently.
+unmodified. On-demand documents perform lazy escaped-string caching; see
+[json/ondemand.md](json/ondemand.md) for its concurrency caveat. Each
+`builder`, `lexer::cursor`, `ondemand::document`, `document_stream`, and
+`structural_index` is an independent object and does not share mutable state
+across instances; concurrent mutation of the same instance is not safe.
+Document storage uses a process-wide pool with atomic synchronization, so
+allocations from independent threads are safe. `reflect::simd` dispatch state
+is process-wide and atomic, but `set_isa_override`/`clear_isa_override` change
+global routing and are not isolated per thread.
+`reflect_fields`/`reflect_bases`/`reflect_enum` hooks must be safe for
+concurrent calls if user types are converted concurrently.

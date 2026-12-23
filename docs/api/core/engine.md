@@ -1,0 +1,464 @@
+# `reflect.engine` API reference
+
+Module: `reflect.engine` (`import reflect.engine;`). Namespace:
+`reflect::engine`. Experimental project API.
+
+The engine owns the format-neutral error model, flat document storage, view
+type, and bottom-up builder. It imports no format module. Names in the exported
+`reflect::engine::detail` namespace (pool storage, `value_access`, numeric
+helpers) are implementation details shared with sibling modules, not stable
+public API.
+
+## Error model and diagnostics
+
+### `kind`
+
+```cpp
+enum class kind : std::uint8_t {
+  null_value,
+  boolean,
+  integer,
+  floating,
+  string,
+  array,
+  object,
+};
+```
+
+`integer` is stored as `std::int64_t`; `floating` is stored as `double`.
+Integer lexemes outside `int64_t` are stored as `double` and reported as
+`floating`.
+
+### `number_type`
+
+```cpp
+enum class number_type : std::uint8_t {
+  signed_integer,
+  unsigned_integer,
+  floating_point,
+};
+```
+
+Numeric classification reported by `value::number_type()`:
+
+- `signed_integer`: `kind::integer` (`int64_t` storage).
+- `floating_point`: `kind::floating` (fractions, exponents, non-finite values,
+  and integer lexemes outside `int64_t`).
+- `unsigned_integer`: reserved for API parity with the on-demand module and
+  never reported by the DOM `value::number_type()`.
+
+Non-numbers and default/invalid handles return `std::nullopt`.
+
+### `error_code`
+
+```cpp
+enum class error_code : std::uint16_t {
+  syntax = 0,
+  unexpected_eof,
+  invalid_literal,
+  invalid_string,
+  invalid_escape,
+  invalid_utf8,
+  invalid_number,
+  number_out_of_range,
+  max_depth,
+  trailing_data,
+  type_mismatch,
+  missing_key,
+  missing_field,
+  unknown_field,
+  duplicate_key,
+  out_of_range,
+  invalid_pointer,
+  conflict,
+  custom,
+};
+```
+
+- Syntax/structure codes come from scanners, parsers, lexers, on-demand
+  parsing, and `clean`: `syntax`, `unexpected_eof`, `invalid_literal`,
+  `invalid_string`, `invalid_escape`, `invalid_utf8`, `invalid_number`,
+  `number_out_of_range`, `max_depth`, `trailing_data`, `duplicate_key`.
+- Reflection and checked access add `type_mismatch`, `missing_key`,
+  `missing_field`, `out_of_range`, `invalid_pointer`, and `conflict`.
+- `unknown_field` is reserved for future schema extensions; current reflection
+  ignores unknown object keys and does not emit it.
+- `custom` covers non-syntax failures such as input larger than 32-bit offsets
+  (`"input too large"`), filesystem failures in `reflect.json.io`, unexpected
+  conversion exceptions in `reflect.json.builder`, and an unknown stream format.
+
+```cpp
+inline constexpr std::string_view error_code_name(error_code) noexcept;
+```
+
+Returns the enumerator name. An unknown numeric value returns `"custom"`.
+
+### `error`
+
+```cpp
+struct error {
+  std::size_t offset = 0;
+  std::string message;
+  error_code code = error_code::syntax;
+  std::uint32_t line = 0;
+  std::uint32_t column = 0;
+  std::string path;
+
+  error() = default;
+  error(std::size_t offset, std::string message);
+  error(std::size_t offset, std::string message, error_code code,
+        std::uint32_t line = 0, std::uint32_t column = 0,
+        std::string path = {});
+};
+```
+
+- `offset`: byte offset into the original input.
+- `message`: human-readable diagnostic.
+- `code`: failure classification (default `syntax`).
+- `line`/`column`: 1-based line and 1-based byte column; `0` until located.
+  Columns count bytes, not Unicode code points; only `\n` starts a new line.
+- `path`: pointer-like path with `~0` for `~` and `~1` for `/`, for example
+  `/address/zip` or `/scores/1`.
+
+### `locate_error`
+
+```cpp
+inline void locate_error(std::string_view input, error& value) noexcept;
+```
+
+Fills `line` and `column` from `value.offset`. If `value.line != 0`, the call
+returns immediately and preserves existing location fields. Offsets beyond
+`input.size()` are treated as `input.size()` for line/column calculation; the
+stored `error::offset` itself is not modified. An empty input with offset 0
+locates at line 1, column 1. Column values saturate at
+`std::uint32_t` max. This function is pure and thread-safe.
+
+### `format_error`
+
+```cpp
+inline std::string format_error(std::string_view input, const error& value);
+```
+
+Renders a format-neutral diagnostic:
+
+- When `line != 0`: `line L, column C (byte B): message`.
+- Otherwise: `byte B: message`.
+- Appends ` at <path>` when `path` is nonempty.
+- If the source line containing the byte is nonempty, appends a newline, two
+  spaces, the source line, a newline, two spaces, spaces up to the failing
+  byte, and `^`. Offsets beyond input are clamped for the caret. An empty
+  source line produces no snippet/caret.
+
+Malformed or unlocated errors are handled without validation exceptions;
+memory allocation failures can propagate as `std::bad_alloc`.
+
+### `result`
+
+```cpp
+template <class T>
+using result = std::expected<T, error>;
+```
+
+All fallible APIs return `result<T>`; malformed input does not throw.
+
+### Error path conventions
+
+- Scanner, DOM parser, lexer, on-demand parse, and all `clean` functions carry
+  syntax/structure codes with byte offsets and located line/column.
+- Reflection and checked access use `type_mismatch`, `missing_key`,
+  `missing_field`, `out_of_range`, `number_out_of_range`, `invalid_pointer`,
+  and `conflict`; paths are prefixed with each object key or array index.
+- DOM `get`/`get_path` and engine `from_value` conversion errors are created
+  from DOM nodes that do not retain source offsets: they have `offset == 0`,
+  `line == 0`, `column == 0`, and a populated `path`. `format_error` renders
+  the byte-0 fallback with path and caret.
+
+## Document and value
+
+### `class document`
+
+Move-only owning document. Node 0 is the initial null node. The default
+constructor creates an empty document whose `root()` is an invalid null view
+(`node_count() == 0`).
+
+```cpp
+class document {
+ public:
+  document() = default;
+  document(document&&) noexcept = default;
+  document& operator=(document&&) noexcept = default;
+  document(const document&) = delete;
+  document& operator=(const document&) = delete;
+
+  value root() const noexcept;
+  std::size_t node_count() const noexcept;
+  std::size_t capacity() const noexcept;
+  std::size_t size() const noexcept;
+  bool empty() const noexcept;
+  kind type() const noexcept;
+  bool contains(std::string_view key) const noexcept;
+  value operator[](std::string_view key) const noexcept;
+  value operator[](std::size_t index) const noexcept;
+
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value operator[](I index) const noexcept;
+};
+```
+
+- `root()` returns a view of the root node; an empty document returns a
+  default null view.
+- `node_count()` is the number of stored nodes; `capacity()` is node arena
+  capacity; `size()` is `root().size()`; `empty()` is `size() == 0`.
+- `contains(key)` tests the root object; other kinds return false.
+- `operator[](key)` looks up a root object member; `operator[](index)` selects
+  an array element or an object member by position. Missing keys, wrong kinds,
+  and out-of-range indices return a null view.
+- The integral overload excludes `bool` and `char` so `doc[0]` selects the
+  positional overload unambiguously. Negative signed values convert to
+  `std::size_t` and therefore miss.
+- The document owns node, element, member, and text arenas. Moving transfers
+  ownership; the moved-from document is valid but unspecified and can be
+  reused by move assignment. Document storage uses 32-bit offsets; parser,
+  scanner, and on-demand inputs larger than `uint32_t` byte offsets are
+  rejected with `error_code::custom` and message `"input too large"`.
+- `document` is immutable after construction. Concurrent read-only access to
+  the same document is safe; views and key/string slices remain valid while the
+  owning document is alive.
+
+### `class value`
+
+Copyable, lightweight, non-owning view into a document node. A
+default-constructed or failed lookup handle is a null view.
+
+```cpp
+class value {
+ public:
+  value() noexcept = default;
+
+  kind type() const noexcept;
+  bool is_null() const noexcept;
+  bool is_bool() const noexcept;
+  bool is_int64() const noexcept;
+  bool is_double() const noexcept;
+  bool is_number() const noexcept;
+  bool is_string() const noexcept;
+  bool is_array() const noexcept;
+  bool is_object() const noexcept;
+  bool is_scalar() const noexcept;
+  std::optional<number_type> number_type() const noexcept;
+  std::optional<number_type> get_number_type() const noexcept; // alias
+  bool is_number_type(number_type expected) const noexcept;
+  bool is_negative() const noexcept;
+
+  bool as_bool() const noexcept;
+  std::int64_t as_int64() const noexcept;
+  double as_double() const noexcept;
+  std::string_view as_string() const noexcept;
+
+  std::size_t size() const noexcept;
+  bool empty() const noexcept;
+  bool contains(std::string_view key) const noexcept;
+  value operator[](std::string_view key) const noexcept;
+  value operator[](std::size_t index) const noexcept;
+
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value operator[](I index) const noexcept;
+
+  std::string_view key_at(std::size_t index) const noexcept;
+  std::optional<value> find(std::string_view key) const noexcept;
+};
+```
+
+Type checks and parity helpers:
+
+- `is_null` through `is_object` test the node kind. `is_scalar()` is true for
+  null, boolean, number, and string; false for arrays and objects. Default and
+  out-of-range handles are null and therefore scalar.
+- `number_type()` returns `signed_integer` for `kind::integer`,
+  `floating_point` for `kind::floating`, and `nullopt` otherwise.
+  `get_number_type()` and `is_number_type()` are convenience aliases.
+- `is_negative()`: integer values are negative when stored `< 0`, so integer
+  `-0` is stored as 0 and is not negative; floating values use
+  `std::signbit(as_double())`, so `-0.0` is negative; non-numbers are false.
+
+Unchecked conversions:
+
+- `as_bool()` returns true only for a boolean node with value true.
+- `as_int64()` returns the stored integer, or 0 for other kinds.
+- `as_double()` returns the stored floating value (lazily decoded for
+  `make_double_range` nodes) or converts a stored integer; other kinds return
+  `0.0`.
+- `as_string()` returns a view into document text storage, or an empty view for
+  other kinds.
+
+Structure:
+
+- `size()` is the array/object element count or the string byte length; scalars
+  have size 0.
+- `operator[](std::size_t)` reads an array element or an object member by
+  position. Missing keys, wrong kinds, and out-of-range indices return a null
+  view. For low-level documents that retain duplicate object members, key
+  lookup returns the first matching member; parsed documents already resolved
+  duplicates according to the parse policy.
+- `key_at(index)` returns the object key at a position, or an empty view for
+  non-objects/out-of-range indices.
+- `find(key)` returns `std::optional<value>` for object keys, `nullopt`
+  otherwise.
+- Key and string views refer into document-owned storage while the document is
+  alive.
+
+## `class builder`
+
+Bottom-up document construction. The builder owns an internal `document`;
+node indices are 0-based and node 0 is always the initial null node.
+
+```cpp
+class builder {
+ public:
+  builder();
+
+  std::uint32_t make_null();
+  std::uint32_t make_bool(bool value);
+  std::uint32_t make_int64(std::int64_t value);
+  std::uint32_t make_double(double value);
+  std::uint32_t make_string(std::string_view value);
+
+  struct object_entry {
+    std::string_view key;
+    std::uint32_t value;
+  };
+
+  void reserve(std::size_t nodes, std::size_t text_bytes = 0,
+               std::size_t elements = 0, std::size_t members = 0);
+
+  std::uint32_t make_array(std::vector<std::uint32_t> elements);
+  std::uint32_t make_array_from(const std::uint32_t* elements,
+                                std::size_t count);
+  std::uint32_t make_object(std::vector<object_entry> members);
+  std::uint32_t make_object_from(const object_entry* members,
+                                 std::size_t count);
+
+  document finish(std::uint32_t root_index);
+};
+```
+
+- `make_*` methods append a node and return its index. Strings and object keys
+  are copied into the document text arena; `make_array_from` and
+  `make_object_from` treat a null pointer as count 0 and copy the supplied
+  entries/elements.
+- `reserve` only grows capacity for non-zero capacities larger than current
+  capacity.
+- `finish(root_index)` moves the document out. If no nodes exist, a null node 0
+  is created. Root indices outside the node range fall back to 0. Unreachable
+  nodes are retained. A moved-from builder can be reused; the unattached state
+  starts with a fresh null node on the next append.
+- The builder is not thread-safe; use one builder per thread. A separate
+  builder's `finish` result is immutable and safe for concurrent reads.
+
+### Low-level parser support methods
+
+The builder also exports methods used by the JSON parser and differential
+tests. They are part of the module interface but are not the stable public
+construction surface; callers constructing documents directly should prefer
+`make_*`, `reserve`, and `finish`.
+
+```cpp
+std::uint32_t make_double_range(std::uint32_t offset, std::uint32_t length);
+
+std::uint32_t bind_source(std::string_view source);
+std::uint32_t make_string_range(std::uint32_t offset, std::uint32_t length);
+std::uint32_t append_text(std::string_view text);
+std::string_view text_view(std::uint32_t offset,
+                           std::uint32_t length) const noexcept;
+
+std::size_t element_mark() const noexcept;
+void push_element(std::uint32_t index);
+std::uint32_t element_at(std::size_t index) const noexcept;
+std::uint32_t make_array_since(std::size_t mark);
+
+std::size_t member_mark() const noexcept;
+void push_member(std::string_view key, std::uint32_t value);
+void push_member_range(std::uint32_t key_offset, std::uint32_t key_length,
+                       std::uint32_t value);
+std::uint32_t make_object_since(std::size_t mark);
+
+struct range_entry {
+  std::uint32_t key_offset = 0;
+  std::uint32_t key_length = 0;
+  std::uint32_t value_index = 0;
+};
+std::uint32_t make_object_from_ranges(const range_entry* entries,
+                                      std::size_t count);
+
+std::size_t member_count() const noexcept;
+std::string_view member_key(std::size_t index) const noexcept;
+bool member_key_equals(std::size_t index, const char* bytes,
+                       std::size_t length) const noexcept;
+std::size_t find_member_duplicate(std::size_t begin, std::size_t end,
+                                  std::uint32_t key_offset,
+                                  std::uint32_t key_length) const noexcept;
+bool text_range_equals(std::uint32_t left_offset, std::uint32_t left_length,
+                       std::uint32_t right_offset,
+                       std::uint32_t right_length) const noexcept;
+std::uint32_t member_key_offset(std::size_t index) const noexcept;
+std::uint32_t member_key_length(std::size_t index) const noexcept;
+std::uint32_t member_value_index(std::size_t index) const noexcept;
+void set_member_value_index(std::size_t index, std::uint32_t value) noexcept;
+```
+
+Semantics and caveats:
+
+- `bind_source` copies source bytes into the text arena and returns the base
+  offset; ranges created with `make_string_range`/`push_member_range` refer to
+  that arena. `append_text` copies text and returns its base offset. Text
+  ranges remain valid while the finished document is alive, including across
+  moves.
+- `make_double_range` creates a floating node whose `double` is lazily decoded
+  from the bound text range on each `as_double()` read. Invalid, non-finite,
+  or out-of-bounds ranges read as `0.0`. Negative zero keeps its sign.
+- Marks snapshot the current element/member store size. `push_element` and
+  `push_member` append directly. `make_array_since(mark)` and
+  `make_object_since(mark)` turn entries appended since `mark` into a
+  container; `element_at` returns 0 out of range. Callers must not let a nested
+  container append to the same store between a mark and its `make_*_since`.
+- `member_key`/`member_key_equals` validate bounds; `member_key_equals`
+  returns true for an empty key and `length == 0`. `find_member_duplicate`
+  searches `[begin, end)` and returns the first matching member index or
+  `end`; out-of-range arguments return `end`. `text_range_equals` returns false
+  for unmatched lengths or out-of-bounds ranges, and true for equal empty
+  lengths. `member_*` accessors return empty/0 no-ops out of range.
+  `make_object_from_ranges` copies `range_entry` records into members without
+  copying key text.
+
+## Typical usage
+
+```cpp
+import reflect;
+
+using namespace reflect;
+
+int main() {
+  engine::builder b;
+  const auto name = b.make_string("demo");
+  const auto count = b.make_int64(3);
+  const auto root = b.make_object({{"name", name}, {"count", count}});
+  engine::document doc = b.finish(root);
+
+  engine::value value = doc.root();
+  if (value.is_object() && value.contains("count")) {
+    const std::int64_t n = value["count"].as_int64();
+    (void)n;
+  }
+
+  auto parsed = json::parse(R"({"items":[1,2,3]})");
+  if (!parsed) {
+    auto text = engine::format_error(R"({"items":[1,2,3]})",
+                                     parsed.error());
+    (void)text;
+  }
+}
+```
