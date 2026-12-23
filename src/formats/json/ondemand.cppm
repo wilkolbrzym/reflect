@@ -546,12 +546,7 @@ template <std::size_t Size>
 // unpadded input slices are both safe. Equal byte strings always hash equal.
 [[gnu::always_inline]] inline std::uint32_t hash_key_bytes(
     const char* data, std::size_t size) noexcept {
-  std::uint64_t hash = 0x9e3779b97f4a7c15ULL ^
-                       static_cast<std::uint64_t>(size);
-  if (size == 0) {
-    hash ^= hash >> 32;
-    return static_cast<std::uint32_t>(hash);
-  }
+  constexpr std::uint64_t mix_constant = 0xbf58476d1ce4e5b9ULL;
   if (size <= 8) {
     std::uint64_t word = 0;
     if (size >= 4) {
@@ -567,26 +562,34 @@ template <std::size_t Size>
                 << (8U * index);
       }
     }
-    hash ^= word * 0x9e3779b97f4a7c15ULL;
-    hash ^= hash >> 32;
-    return static_cast<std::uint32_t>(hash);
+    word ^= (static_cast<std::uint64_t>(size) << 56) ^
+            (static_cast<std::uint64_t>(size) << 40);
+    word ^= word >> 23;
+    word *= mix_constant;
+    word ^= word >> 29;
+    return static_cast<std::uint32_t>((word >> 32) ^ word);
   }
+  std::uint64_t hash = 0x9e3779b97f4a7c15ULL ^
+                       static_cast<std::uint64_t>(size);
   std::size_t offset = 0;
   while (offset + 8 <= size) {
     std::uint64_t word = 0;
     std::memcpy(&word, data + offset, 8);
     hash ^= word;
-    hash *= 0x9e3779b97f4a7c15ULL;
+    hash ^= hash >> 23;
+    hash *= mix_constant;
+    hash ^= hash >> 29;
     offset += 8;
   }
   if (offset < size) {
     std::uint64_t word = 0;
     std::memcpy(&word, data + size - 8, 8);
     hash ^= word;
-    hash *= 0x9e3779b97f4a7c15ULL;
+    hash ^= hash >> 23;
+    hash *= mix_constant;
+    hash ^= hash >> 29;
   }
-  hash ^= hash >> 32;
-  return static_cast<std::uint32_t>(hash);
+  return static_cast<std::uint32_t>((hash >> 32) ^ hash);
 }
 
 // Cached per-type field lookup metadata. Built once per descriptor tuple on
@@ -3984,9 +3987,7 @@ inline bool document::lookup_cache_rebuild(
     if (cursor > stop) {
       return false;
     }
-    std::size_t needed =
-        static_cast<std::size_t>(object.count) +
-        (static_cast<std::size_t>(object.count) + 2U) / 3U;
+    std::size_t needed = static_cast<std::size_t>(object.count) * 2U;
     if (needed < 8U) {
       needed = 8U;
     }
