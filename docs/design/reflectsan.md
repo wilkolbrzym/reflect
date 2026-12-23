@@ -1,7 +1,9 @@
 # ReflectSan design: fused, deterministic sanitizer for Reflect
 
-Status: design proposal for issue #68. This document separates the small pure
-invariant-checking prototype implemented in `reflect.sanitize` from the
+Status: design proposal for issue #68 with implemented core/runtime layers
+and opt-in witness hooks. This document separates the implemented
+`reflect.sanitize.core`, `reflect.sanitize.runtime`, complete
+`reflectsan.report.v1` writer, and opt-in Reflect witness hooks from the
 compiler pass, shadow runtime, CLI, and CI integration that remain proposed.
 Unless a section is explicitly marked "Implemented", the artifacts described
 here do not exist yet.
@@ -180,14 +182,23 @@ Components, all proposed unless marked implemented:
   rules and metadata contract. If the plugin is unavailable or unsupported on
   a platform, ReflectSan still provides witness checks and the runtime
   contract, but full automatic instrumentation is not claimed.
+- `src/sanitize/core.cppm` and `src/sanitize/runtime.cppm` (`reflect.sanitize.core`
+  and `reflect.sanitize.runtime`, implemented): range-based category catalog,
+  complete `reflectsan.report.v1` schema with site metadata and provenance,
+  deduplication including limit/path/provenance, contiguous retained
+  sequences, strict option parsing with `unsigned_overflow`, compiled/runtime
+  mode compatibility, per-category policy, deterministic thread registry, and
+  site key/id helpers.
 - Runtime library `reflectsan_rt`, proposed: shadow map, allocation and
   lifetime tables, provenance table, quarantine ring, recursive-safe
-  reporting, and JSON serialization. It is compiled without ReflectSan
+  allocation-free fatal path, and C ABI. It is compiled without ReflectSan
   instrumentation and without AVX2-only requirements.
-- Reflect-aware hooks, proposed: out-of-line witness calls inserted at
-  engine, scanner, on-demand, parser, stream, patch, and builder boundaries
-  in sanitizer builds. Witness calls never change return values or checksums
-  when validation succeeds.
+- Reflect-aware hooks, partially implemented behind `REFLECTSAN_WITNESS=ON`:
+  engine builder finish/text views, scanner tape build, parser completion,
+  serializer document stringify, and on-demand decoded string insertion.
+  Stream, patch, and remaining builder/SIMD boundaries remain proposed.
+  Witness calls never change return values or checksums when validation
+  succeeds.
 
 Build separation rule: a sanitizer configuration is a separate build tree
 with consistent compile options for every module interface unit, module
@@ -243,12 +254,12 @@ are proposed to be called from sanitizer builds at the listed boundaries.
 | Engine DOM nodes | non-empty document has node 0 of kind null, `root_index < nodes.size()`, each kind is valid, `flag` is set only for boolean or floating raw-token nodes | `builder::finish`, DOM parse completion | Implemented as `check_dom` |
 | DOM containers | array slice lies in `elements`; every element index is `< nodes.size()`; object slice lies in `members`; every member key range lies in text; every value index is `< nodes.size()` | DOM parse, serializer traversal, patch conversion, reflective conversion | Implemented as `check_dom` |
 | Scanner tape | every token range satisfies `begin <= end <= input.size()`; container delimiters match kind; scalar lexemes are non-empty and match literal/quote shape; `subtree_end` is one past the subtree and lies in `(index, token_count]`; container `count` equals direct element count or member count; object children alternate key string and value; depth does not exceed configured limit | `scanner::structural_index::build`, on-demand document parse | Implemented as `check_tape` |
-| On-demand views | token pointer lies in the document token array; token index used by decoded cache is in range; decoded result is valid UTF-8; `current_depth` walk stays inside the token array | on-demand value construction and decode cache lookup | Proposed (uses `check_tape` plus token witness) |
-| Parser offsets | `pos_ <= input.size()`, `source_base_ + offset` does not exceed `UINT32_MAX`, pending marks and member indexes are in range, depth never exceeds `max_depth` | parser value, member, and finish paths | Proposed |
+| On-demand views | token pointer lies in the document token array; token index used by decoded cache is in range; decoded result is valid UTF-8; `current_depth` walk stays inside the token array | on-demand value construction and decode cache lookup | Partially implemented: decoded UTF-8 hook at decode insertion; token pointer/index and depth walk proposed |
+| Parser offsets | `pos_ <= input.size()`, `source_base_ + offset` does not exceed `UINT32_MAX`, pending marks and member indexes are in range, depth never exceeds `max_depth` | parser value, member, and finish paths | Partially implemented: position, source base overflow, pending-empty hook at run completion; depth and per-value boundaries proposed |
 | UTF-8 and escape decode | output bytes are valid UTF-8 for escaped and raw string paths; accepted escapes reject overlong forms, surrogates, and values above U+10FFFF | scanner decode, on-demand decode, parser decode | UTF-8 validation implemented as `check_utf8`; decode witnesses proposed |
 | Patch traversal | operation paths decode to valid pointers, frame `next <= source.size()`, array indices parse without overflow, copied node conversion indexes stay in range | `apply_patch`, `diff` conversion | Proposed |
 | Stream framing | each document segment is within input capacity, rebased offsets do not overflow, document index paths are consistent | `document_stream` boundaries | Proposed |
-| Builder and arena | LIFO marks monotonic; pushed node indexes fit `uint32_t`; pool allocator size class is in range; reserved sizes and text appends do not truncate `uint32_t` | `engine::builder` push/mark/append | Proposed |
+| Builder and arena | LIFO marks monotonic; pushed node indexes fit `uint32_t`; pool allocator size class is in range; reserved sizes and text appends do not truncate `uint32_t` | `engine::builder` push/mark/append | Partially implemented: `builder::finish` DOM and `text_view` range hooks; marks, push overflow, pool class, and append truncation proposed |
 | SIMD scanning | block reads stay within size or guarded tail; mask popcounts match emitted indices; parser guarded AVX2 path reads only within `size - index >= 32` | SIMD kernels, parser fast paths | Proposed with ordinary bounds checks in `full`; checksum identity tested |
 
 These invariants are derived from the current implementation, including
@@ -394,17 +405,23 @@ a certificate names the single deciding rule.
   No random naming or timestamps are used; the file name is the SHA-256 of
   the input plus options plus schema version.
 - `ci`: `full` plus deterministic option normalization (`seed` is rejected
-  if supplied; ordering is fixed), an aggregated JSON summary at process
+  in every mode; ordering is fixed), an aggregated JSON summary at process
   exit, and exit status 2 for any recorded violation.
+- Build versus runtime mode (implemented in runtime): `fast` builds accept
+  only `fast` runtime options; `full`, `fuzz`, and `ci` share full
+  instrumentation and accept every runtime mode. Incompatible combinations
+  are configuration errors with exit code 3. `unsigned_overflow=true` is
+  accepted in `full`, `fuzz`, and `ci` and rejected in `fast`.
 
 ### 9.2 Options and initialization
 
 Options come from the CLI wrapper, an environment variable, or a runtime
 configuration call, in that precedence order. Keys are fixed and validated
 strictly: `mode`, `quarantine_bytes`, `report_limit`, `continue_mode`,
-`exit_on_error`, `artifact_dir`, `symbolize`, `flush_each_report`. Unknown
-keys or duplicate conflicting keys are a configuration error reported with a
-stable diagnostic rather than ignored. Initialization runs once before the
+`exit_on_error`, `artifact_dir`, `symbolize`, `flush_each_report`,
+`unsigned_overflow`. Unknown keys, duplicate conflicting keys, `seed`, and
+incompatible modes are configuration errors reported with a stable diagnostic
+rather than ignored. Identical duplicate values are accepted. Initialization runs once before the
 first instrumented check on a thread; initialization itself is not
 instrumented with ReflectSan.
 
@@ -479,9 +496,10 @@ Rules:
   symbolization of runtime frames, when enabled, lives in a separate
   informational field excluded from ordering and dedup.
 - JSON output uses fixed key order, no insignificant whitespace switching,
-  lowercase hex escapes, and a trailing newline. The implemented prototype
-  writer in `reflect.sanitize` covers the deterministic subset of this
-  schema; the runtime-only fields are proposed.
+  lowercase hex escapes, and a trailing newline. The implemented writer in
+  `reflect.sanitize.core` emits this complete schema, including mode,
+  thread_id, source site metadata, path, and provenance. Unavailable optional
+  values render as `null`; report text is copied into owned storage.
 
 ### 9.5 Replay corpus
 
@@ -497,43 +515,43 @@ deduplicate deterministically. Corpus promotion is manual: reduced inputs and
 their expected first error are checked into tests or the fuzz seed list only
 after review.
 
-## 10. Implemented prototype in this change
+## 10. Implemented status
 
-Implemented in `src/sanitize/sanitize.cppm` (module `reflect.sanitize`,
-namespace `reflect::sanitize`):
+Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`, and
+`src/sanitize/sanitize.cppm` (modules `reflect.sanitize.core`,
+`reflect.sanitize.runtime`, and `reflect.sanitize`):
 
-- `category`, `code`, `code_name`, `category_name`, and `diagnostic` with
-  `std::size_t` sentinel `no_value` for unavailable index/offset/length/limit.
-- `check_text_range(arena_size, offset, length)`: exact text arena range
-  validation in fixed order: offset against arena size first, then length
-  against the remaining size, using subtraction to avoid overflow.
-- `check_dom(dom_witness)`: validates a flat document witness:
-  degenerate empty document; root index; node 0 null; valid node kinds;
-  `flag` restricted to boolean and raw-token floating nodes; text, element,
-  and member slice bounds; element child indexes; member key ranges and value
-  indexes. Checks run in fixed node, element, then member order.
-- `check_tape(tokens, input, max_depth)`: validates preorder token metadata:
-  non-empty tape, token kind, range order and input bounds, scalar lexical
-  shape (quoted strings, number prefix, exact literals), container delimiter
-  matching, `subtree_end` placement, object key/value alternation, direct
-  child/member counts, single root, no trailing tokens, and nesting depth.
-- `check_utf8(text)`: RFC 3629 validation with exact rejection codes for
-  truncated sequences, invalid leads, invalid continuations, overlong forms,
-  surrogates, and code points above U+10FFFF. It reports the sequence start
-  offset and the offending byte index where applicable.
-- `report_builder` and `render_report_json`: deterministic builder with
-  monotonic sequence numbers, exact dedup key, configurable entry cap, and
-  fixed-field JSON output with stable escaping.
+- Range-based category catalog and frozen numeric code ranges, including
+  reflect witness codes 1027+ and config/runtime codes 6000+.
+- `category`, `code`, `code_name`, `category_name`, `category_of`, and
+  `diagnostic` with optional path and provenance plus owned report copies.
+- `check_text_range`, `check_dom`, `check_tape`, `check_utf8`, and
+  `check_parser` with fixed first-failure order.
+- `report_builder` with contiguous retained sequences, deduplication over
+  limit/path/provenance, cap and duplicate accounting, and the complete
+  `reflectsan.report.v1` writer including mode, thread_id, site metadata,
+  path, and provenance.
+- Runtime modes, strict `key=value` option layers, CLI/environment/config
+  precedence, `unsigned_overflow` validation, compiled/runtime mode
+  compatibility, per-category policy with exit 2/3/abort, deterministic thread
+  registry, site key/id helpers, known site metadata, and hook entry points.
+- Opt-in MACRO `REFLECTSAN_WITNESS` hooks at engine `builder::finish` and
+  `builder::text_view`, scanner `structural_index::build`, parser `run`
+  completion, serializer document stringify, and on-demand decoded string
+  insertion. Normal builds compile hooks out.
 
-Tests live in `tests/sanitize/test_sanitize.cpp` and cover each validator's
-success and failure paths, check ordering, UTF-8 edge cases, dedup/cap
-behavior, and byte-identical repeated JSON output.
+Tests live in `tests/sanitize/test_sanitize.cpp`,
+`tests/sanitize/test_runtime.cpp`, and `tests/sanitize/test_witness.cpp` and
+cover validators, ordering, ranges, schema bytes, metadata/provenance copies,
+dedup/cap/sequence behavior, option parsing, mode compatibility, policy
+precedence, site identities, and hook fixtures with unchanged outputs.
 
-Not implemented here and remaining proposed: the Clang and GCC passes, shadow
-memory, allocation state machine, provenance, quarantine, compiler-emitted
-site tables, the runtime library, CLI binary, Reflect hook call sites, CI
-jobs, fuzzer integration, and performance measurements. No normal build
-target depends on ReflectSan instrumentation or changes behavior.
+Remaining proposed: Clang and GCC compiler passes, shadow memory, allocation
+state machine, provenance propagation, quarantine ring, compiled single
+`reflectsan_rt` library with allocation-free fatal path, replay artifacts,
+CLI binary, remaining stream/patch/builder/SIMD/row hooks, CI jobs, fuzzer
+integration, and performance measurements. No normal build target depends on
+ReflectSan instrumentation or changes behavior.
 
 ## 11. CLI and build modes
 
@@ -604,9 +622,15 @@ Proposed hook placement keeps normal builds untouched:
 
 Hook calls are deterministic library calls with fixed argument order. They
 report through the same runtime and JSON schema; they never alter returned
-values or error objects when the witness holds. In `fast` mode only the
-highest-value checks are enabled (DOM ranges and tape token bounds), and the
-set is documented and fixed rather than chosen by cost heuristics.
+values or error objects when the witness holds. Implemented hooks cover
+engine builder finish/text views, scanner tape build, parser completion,
+serializer document stringify, and on-demand decoded string insertion. Stream,
+patch, and the remaining builder and SIMD boundaries remain proposed. Hook
+site constants use repository-relative source paths and 1-based source lines;
+site location lookup attaches file, line, column, and function to report
+entries. In `fast` mode only the highest-value checks are enabled (DOM ranges
+and tape token bounds), and the set is documented and fixed rather than chosen
+by cost heuristics.
 
 ## 13. CI matrix and ground truth
 

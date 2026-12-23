@@ -1,29 +1,37 @@
-# `reflect.sanitize` (prototype)
+# `reflect.sanitize` (core and runtime)
 
-Status: experimental prototype for ReflectSan. This module provides pure,
-deterministic witness validators and a deterministic JSON report writer. The
-compiler pass, shadow runtime, CLI, and automatic hooks described in
-[../design/reflectsan.md](../design/reflectsan.md) are not part of this
-module yet.
+Status: experimental, opt-in ReflectSan layers. `reflect.sanitize.core` and
+`reflect.sanitize.runtime` provide pure deterministic witness validators,
+the complete `reflectsan.report.v1` JSON report writer, strict option
+parsing, and thread-local runtime state. Reflect-aware witness hooks compile
+only when `REFLECTSAN_WITNESS=ON`; normal builds do not import or run them.
+The compiler pass, shadow memory runtime, quarantine ring, and CLI binary
+described in [../design/reflectsan.md](../design/reflectsan.md) remain
+proposed.
 
-## Scope
+## Modules and exports
+
+`reflect.sanitize.core` exports the std-only validators and report writer;
+`reflect.sanitize.runtime` exports modes, option layers, site identities,
+the runtime state, and hook entry points. `reflect.sanitize` keeps the
+engine-kind `check_dom` wrapper and re-exports the core API.
 
 | Export | Purpose |
 | --- | --- |
-| `category`, `category_name` | Stable report category (`address`, `temporal`, `arithmetic`, `type`, `reflect`) |
-| `code`, `code_name`, `category_of` | Stable numeric diagnostic codes and snake_case names |
-| `diagnostic`, `validation_result` | First-violation description with `std::size_t` fields and `no_value` sentinel |
+| `category`, `category_name`, `category_of` | Range-based category (`reflect`, `address`, `temporal`, `arithmetic`, `type`, `config`) |
+| `code`, `code_name` | Stable numeric diagnostic codes and snake_case names across reserved ranges |
+| `diagnostic`, `provenance_entry`, `site_location`, `validation_result` | First-violation description with optional path, provenance, and site metadata |
+| `parser_witness`, `check_parser` | Parser boundary witness: position, source offset overflow, pending member state |
 | `check_text_range` | Validate a 32-bit text arena slice against an arena size |
 | `check_dom` | Validate flat document node, element, member, and text invariants |
 | `check_tape` | Validate preorder structural tape tokens against the source input |
 | `check_utf8` | RFC 3629 UTF-8 validation with exact failure codes |
-| `report_builder`, `render_report_json` | Deterministic deduplicating report builder and fixed-field JSON writer |
+| `report_builder`, `render_report_json` | Deduplicating report builder and complete fixed-field v1 JSON writer |
 
-All validators are allocation-free except `check_tape`'s local stack and
-return the first violation in a documented fixed order. None consult the
-clock, random state, allocation addresses, or environment.
+All validators return the first violation in a documented fixed order. None
+consult the clock, random state, allocation addresses, or environment.
 
-## Diagnostic fields
+## Diagnostic fields and code ranges
 
 `diagnostic` fields use `no_value` (`std::numeric_limits<std::size_t>::max`)
 when not applicable:
@@ -32,6 +40,12 @@ when not applicable:
 - `offset` and `length`: offending byte range or scalar value.
 - `limit`: actual bound that was exceeded.
 - `detail`: static ASCII description used as part of deduplication.
+- `path` and `provenance`: optional witness context, copied into report
+  storage when added.
+
+Numeric code ranges are frozen and never reused: 1000-1999 reflect witnesses,
+2000-2999 address, 3000-3999 temporal, 4000-4999 arithmetic, 5000-5999 type,
+6000-6999 config/runtime. `category_of` classifies by range.
 
 `check_text_range` checks offset first (`text_offset_out_of_range`), then
 length using subtraction (`text_range_out_of_bounds`), so a full-width length
@@ -52,29 +66,70 @@ subtree containment, object key/value alternation, and direct child/member
 counts when a container subtree closes. `count` is the direct element count
 for arrays and the member count for objects.
 
+`check_parser` validates parser position against input size, source base plus
+input size against uint32 offset capacity, and that no pending member indexes
+remain at a value boundary.
+
 `check_utf8` reports the sequence start in `offset`, the offending byte in
 `index`, and input size in `limit`. It distinguishes truncated sequences,
 invalid leads, invalid continuations, overlong forms, surrogates, and code
 points above U+10FFFF.
 
+## Runtime and options
+
+`parse_option_layer` parses strict `key=value` tokens separated by commas or
+ASCII whitespace. Supported keys are `mode`, `quarantine_bytes`,
+`report_limit`, `continue_mode`, `exit_on_error`, `symbolize`,
+`flush_each_report`, `unsigned_overflow`, and `artifact_dir`. Unknown keys,
+empty values, invalid values, conflicting duplicates, `seed`, and a missing
+`artifact_dir` in `fuzz` mode are stable configuration errors. Identical
+duplicates are accepted. `unsigned_overflow=true` is available in `full`,
+`fuzz`, and `ci` modes only. `resolve_option_layers` applies CLI, environment,
+then runtime configuration precedence; `resolve_from_environment` reads
+`REFLECTSAN_OPTIONS`.
+
+Build mode fixes the compiled check set: a `fast` build accepts only `fast`
+runtime options while `full`, `fuzz`, and `ci` builds share full
+instrumentation and accept every runtime mode. Normal builds without
+ReflectSan definitions do not enforce a compiled restriction.
+
+`runtime_state::policy(code)` is per category. Configuration codes fail closed
+with exit code 3. In `continue_mode` or with `exit_on_error=false`, only
+Reflect witness codes are collected (`record_only`); address, temporal,
+arithmetic, and type categories stay fatal. In `ci` mode fatal categories
+return `exit_two`, otherwise `abort_process`. The process-wide thread registry
+assigns thread id 0 to the first thread touching the runtime and later ids in
+registration order.
+
 ## Report writer
 
-`report_builder` assigns a monotonic `sequence` to every `add` call. A
-diagnostic is a duplicate when `(site_id, code, index, offset, length, limit,
-detail)` matches an existing entry; the first occurrence wins and increments
-`dropped_count`. Entries past the configured cap are also counted in
-`dropped_count`.
+`report_builder` retains an entry only after duplicate and cap checks, so
+sequence numbers are contiguous over retained entries. A diagnostic is a
+duplicate when `(site_id, thread_id, code, index, offset, length, limit, path,
+detail, provenance)` matches an existing entry; the first occurrence wins and
+increments `dropped_count`. Entries past the configured cap are also counted
+in `dropped_count`. Detail, path, file, function, and provenance strings are
+copied into report storage, so temporary caller strings remain safe.
 
-`render_report_json(report, input_size)` returns compact JSON with fixed field
-order and a trailing newline:
+`render_report_json(report, mode, input_size)` returns compact JSON with fixed
+field order and a trailing newline:
 
 ```json
-{"schema":"reflectsan.report.v1","input_size":null,"error_count":0,"dropped_count":0,"errors":[]}
+{"schema":"reflectsan.report.v1","mode":"full","input_size":null,"error_count":0,"dropped_count":0,"errors":[]}
 ```
 
-Each error entry contains `sequence`, `site_id`, `category`, `code`, `name`,
-`index`, `offset`, `length`, `limit`, and `detail` in that order. Unavailable
-numeric fields are `null`; string fields use deterministic escapes with
-lowercase hex for control and non-ASCII bytes. The larger runtime schema in
-the design document adds site source locations, function, path, provenance,
-and mode fields.
+Each error entry contains `sequence`, `thread_id`, `site_id`, `category`,
+`code`, `name`, `index`, `offset`, `length`, `limit`, `file`, `line`,
+`column`, `function`, `path`, `detail`, and `provenance` in that order.
+Unavailable optional fields are `null`; string fields use deterministic
+escapes with lowercase hex for control and non-ASCII bytes. Provenance is an
+ordered array of `{\"kind\",\"site_id\",\"detail\"}` objects or `null`.
+
+## Opt-in witness hooks
+
+With `REFLECTSAN_WITNESS=ON`, hooks call the runtime at deterministic site
+identities for engine builder finish and text views, scanner tape build,
+parser run completion, serializer document stringify, and on-demand decoded
+string insertion. Hook failures report the first witness diagnostic without
+changing library return values; valid inputs keep identical serialization and
+checksums. Normal builds compile the hooks out.
