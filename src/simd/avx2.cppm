@@ -70,18 +70,17 @@ inline constexpr avx2_splat kAvx2DigitTable = make_avx2_table(kAvx2DigitEntries)
 
 }  // namespace reflect::simd::detail
 
-// Keep intrinsic-typed code inside the AVX2 translation unit; importers are
-// compiled without AVX enabled.
-#define REFLECT_LOAD_AVX2(splat) \
-  _mm256_load_si256(reinterpret_cast<const __m256i*>((splat).bytes))
-
-export namespace reflect::simd::detail {
+// Intrinsic-typed helpers stay in a non-exported namespace inside the AVX2
+// module translation unit. Exporting them would expose TU-local intrinsic
+// entities through the module interface on Clang.
+namespace reflect::simd::detail {
 
 // AVX2 classifier core: two 32-byte lanes per 64-byte block. Whitespace
 // and structural bytes come from low-nibble shuffle lookups compared against
 // the byte itself; digits use two signed range compares. Control bytes use
 // the same unsigned saturating compare as the portable reference.
-[[gnu::always_inline]] inline block_masks classify_block_core_avx2(
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline block_masks
+classify_block_core_avx2(
     const char* data, __m256i ws_table, __m256i op_table,
     __m256i digit_table, __m256i curl_mask,
     __m256i quote_char, __m256i backslash_char) noexcept {
@@ -121,10 +120,38 @@ export namespace reflect::simd::detail {
   return masks;
 }
 
-[[gnu::always_inline]] inline __m256i load_avx2_splat(
-    const avx2_splat& splat) noexcept {
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline __m256i
+load_avx2_splat(const avx2_splat& splat) noexcept {
   return _mm256_load_si256(reinterpret_cast<const __m256i*>(splat.bytes));
 }
+
+// Returns the stop mask for one 32-byte lane of the plain-run scan.
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline std::uint32_t
+scan_plain_stop_mask_avx2(const char* lane, __m256i lower_limit,
+                          __m256i special_table) noexcept {
+  const __m256i v =
+      _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lane));
+  // Signed compare accepts exactly 0x20..0x7F (non-ASCII is negative).
+  const __m256i plain = _mm256_cmpgt_epi8(v, lower_limit);
+  const __m256i special =
+      _mm256_cmpeq_epi8(v, _mm256_shuffle_epi8(special_table, v));
+  const __m256i allowed = _mm256_andnot_si256(special, plain);
+  return ~static_cast<std::uint32_t>(_mm256_movemask_epi8(allowed));
+}
+
+// Returns the non-whitespace mask for one 32-byte lane of the whitespace skip.
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline std::uint32_t
+whitespace_stop_mask_avx2(const char* lane, __m256i ws_table) noexcept {
+  const __m256i v =
+      _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lane));
+  const __m256i whitespace =
+      _mm256_cmpeq_epi8(v, _mm256_shuffle_epi8(ws_table, v));
+  return ~static_cast<std::uint32_t>(_mm256_movemask_epi8(whitespace));
+}
+
+}  // namespace reflect::simd::detail
+
+export namespace reflect::simd::detail {
 
 [[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 block_masks
 classify_block_avx2(
@@ -177,21 +204,15 @@ scan_plain_run_avx2(
   const char* const data = text.data();
   const __m256i lower_limit = load_avx2_splat(kAvx2Splat1F);
   const __m256i special_table = load_avx2_splat(kAvx2SpecialTable);
-  const auto stop_mask = [&](std::size_t offset) noexcept -> std::uint32_t {
-    const __m256i v = _mm256_loadu_si256(
-        reinterpret_cast<const __m256i*>(data + pos + offset));
-    // Signed compare accepts exactly 0x20..0x7F (non-ASCII is negative).
-    const __m256i plain = _mm256_cmpgt_epi8(v, lower_limit);
-    const __m256i special =
-        _mm256_cmpeq_epi8(v, _mm256_shuffle_epi8(special_table, v));
-    const __m256i allowed = _mm256_andnot_si256(special, plain);
-    return ~static_cast<std::uint32_t>(_mm256_movemask_epi8(allowed));
-  };
   while (size - pos >= 128) {
-    const std::uint32_t bad0 = stop_mask(0);
-    const std::uint32_t bad1 = stop_mask(32);
-    const std::uint32_t bad2 = stop_mask(64);
-    const std::uint32_t bad3 = stop_mask(96);
+    const std::uint32_t bad0 = scan_plain_stop_mask_avx2(
+        data + pos, lower_limit, special_table);
+    const std::uint32_t bad1 = scan_plain_stop_mask_avx2(
+        data + pos + 32, lower_limit, special_table);
+    const std::uint32_t bad2 = scan_plain_stop_mask_avx2(
+        data + pos + 64, lower_limit, special_table);
+    const std::uint32_t bad3 = scan_plain_stop_mask_avx2(
+        data + pos + 96, lower_limit, special_table);
     if ((bad0 | bad1 | bad2 | bad3) != 0U) {
       if (bad0 != 0U) {
         return pos + static_cast<std::size_t>(std::countr_zero(bad0));
@@ -207,7 +228,8 @@ scan_plain_run_avx2(
     pos += 128;
   }
   while (size - pos >= 32) {
-    const std::uint32_t bad = stop_mask(0);
+    const std::uint32_t bad =
+        scan_plain_stop_mask_avx2(data + pos, lower_limit, special_table);
     if (bad != 0U) {
       return pos + static_cast<std::size_t>(std::countr_zero(bad));
     }
@@ -234,18 +256,15 @@ skip_whitespace_avx2(
   }
   const char* const data = text.data();
   const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
-  const auto stop_mask = [&](std::size_t offset) noexcept -> std::uint32_t {
-    const __m256i v = _mm256_loadu_si256(
-        reinterpret_cast<const __m256i*>(data + pos + offset));
-    const __m256i whitespace =
-        _mm256_cmpeq_epi8(v, _mm256_shuffle_epi8(ws_table, v));
-    return ~static_cast<std::uint32_t>(_mm256_movemask_epi8(whitespace));
-  };
   while (size - pos >= 128) {
-    const std::uint32_t bad0 = stop_mask(0);
-    const std::uint32_t bad1 = stop_mask(32);
-    const std::uint32_t bad2 = stop_mask(64);
-    const std::uint32_t bad3 = stop_mask(96);
+    const std::uint32_t bad0 =
+        whitespace_stop_mask_avx2(data + pos, ws_table);
+    const std::uint32_t bad1 =
+        whitespace_stop_mask_avx2(data + pos + 32, ws_table);
+    const std::uint32_t bad2 =
+        whitespace_stop_mask_avx2(data + pos + 64, ws_table);
+    const std::uint32_t bad3 =
+        whitespace_stop_mask_avx2(data + pos + 96, ws_table);
     if ((bad0 | bad1 | bad2 | bad3) != 0U) {
       if (bad0 != 0U) {
         return pos + static_cast<std::size_t>(std::countr_zero(bad0));
@@ -261,7 +280,7 @@ skip_whitespace_avx2(
     pos += 128;
   }
   while (size - pos >= 32) {
-    const std::uint32_t bad = stop_mask(0);
+    const std::uint32_t bad = whitespace_stop_mask_avx2(data + pos, ws_table);
     if (bad != 0U) {
       return pos + static_cast<std::size_t>(std::countr_zero(bad));
     }
@@ -279,7 +298,6 @@ skip_whitespace_avx2(
 
 }  // namespace reflect::simd::detail
 
-#undef REFLECT_LOAD_AVX2
 #if defined(__clang__)
 #undef REFLECT_SIMD_TARGET_AVX2
 #endif
