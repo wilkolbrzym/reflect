@@ -542,10 +542,13 @@ by `get<T>(key)` / `get_path<T>`.
 - `get_path<T>(pointer)` resolves the pointer and converts; conversion error
   path is `pointer + nested_path`. Pointer lookup errors use `invalid_pointer`,
   `missing_key`, `out_of_range`, or `type_mismatch` with `path = pointer`.
-  Pointer syntax is validated before traversal (escapes, leading `/`, array
-  indices without leading zeros), matching the DOM pointer helpers. Errors are
-  located against the document source at the relevant value token (or root for
-  pointer/root errors); `at()`/`at_pointer()` return invalid handles instead.
+  An invalid root handle fails before pointer syntax and the empty-pointer root
+  shortcut with `missing_key`, message `invalid root value`, matching DOM
+  checked pointer lookup. Pointer syntax is validated before traversal
+  (escapes, leading `/`, array indices without leading zeros), matching the DOM
+  pointer helpers. Errors are located against the document source at the
+  relevant value token (or root for pointer/root errors); `at()`/`at_pointer()`
+  return invalid handles instead.
 
 ## Typed conversion
 
