@@ -1,0 +1,111 @@
+# `reflect.json.validate` API reference
+
+Module: `reflect.json.validate` (`import reflect.json.validate;`). Namespace:
+`reflect::json`. Experimental project API.
+
+This module provides validation entry points over the scanner and stream
+frontends and exports convenience aliases/wrappers for the deterministic
+`clean` toolkit.
+
+## Validation functions
+
+```cpp
+engine::result<void> validate(
+    std::string_view input,
+    const engine::format::parse_options& options = {});
+
+bool is_valid(std::string_view input,
+              const engine::format::parse_options& options = {});
+
+engine::result<std::size_t> validate_many(
+    std::string_view input, const stream::stream_options& options = {});
+engine::result<std::size_t> validate_many(
+    std::string_view input, stream::stream_format format,
+    const engine::format::parse_options& options = {});
+
+bool is_valid_many(std::string_view input,
+                   const stream::stream_options& options = {});
+bool is_valid_many(std::string_view input, stream::stream_format format,
+                   const engine::format::parse_options& options = {});
+```
+
+- `validate(input, options)` validates one complete JSON text through
+  `scanner::structural_index::build(input, options)` (the scanner allocates a
+  structural tape). On failure the returned error carries the absolute byte
+  `offset`, 1-based located `line`/`column`, scanner diagnostic `message`, and
+  `code`; `path` is empty. On success returns `result<void>` with no value.
+- Because validation is scanner-based, number range is not checked: inputs such
+  as `1e999999` are valid JSON grammar and validate successfully. Options are
+  forwarded unchanged (depth clamped to `hard_max_depth`, trailing policy,
+  UTF-8, duplicate reject).
+- `is_valid` is a boolean wrapper over `validate`. It still allocates the
+  structural tape; prefer `validate()` when the diagnostic is needed.
+- `validate_many(input, options)` creates a `stream::parse_many` stream and
+  consumes every document, returning the document count. Empty/whitespace input
+  returns 0. On the first error it returns the stream diagnostic: absolute in
+  the stream input, located line/column, and path `/<document-index>...` for a
+  malformed document or `/<next-document-index>` for a framing error, followed
+  by any nested pointer segments. Format/value options are forwarded through
+  `stream_options`.
+- The `(input, format, options)` overloads construct `stream_options` from the
+  format and per-document `parse_options`.
+- `is_valid_many` is the boolean wrapper over `validate_many`.
+
+## Clean convenience aliases and wrappers
+
+```cpp
+using pretty_options = clean::pretty_options;
+using canonical_options = clean::canonical_options;
+using prune_options = clean::prune_options;
+using merge_options = clean::merge_options;
+using conflict_policy = clean::conflict_policy;
+using digest = clean::digest;
+```
+
+These alias the types in `reflect::json::clean`; see
+[clean.md](clean.md) for fields and contracts. The clean namespace remains the
+authoritative implementation.
+
+```cpp
+engine::result<std::string> minify(std::string_view input);
+engine::result<std::string> pretty(std::string_view input);
+template <class Options>
+  requires std::same_as<std::remove_cvref_t<Options>, pretty_options>
+engine::result<std::string> pretty(std::string_view input,
+                                   const Options& options);
+
+engine::result<std::string> canonical(std::string_view input);
+template <class Options>
+  requires std::same_as<std::remove_cvref_t<Options>, canonical_options>
+engine::result<std::string> canonical(std::string_view input,
+                                      const Options& options);
+
+engine::result<std::string> prune(std::string_view input);
+template <class Options>
+  requires std::same_as<std::remove_cvref_t<Options>, prune_options>
+engine::result<std::string> prune(std::string_view input,
+                                  const Options& options);
+
+engine::result<std::string> merge(std::string_view left,
+                                  std::string_view right);
+template <class Options>
+  requires std::same_as<std::remove_cvref_t<Options>, merge_options>
+engine::result<std::string> merge(std::string_view left,
+                                  std::string_view right,
+                                  const Options& options);
+
+engine::result<digest> fingerprint(std::string_view input);
+engine::result<std::string> shape(std::string_view input);
+```
+
+- Every wrapper forwards to the corresponding `clean::` function with the same
+  validation, output, and error contract.
+- The options overloads accept exactly the aliased option type (after removing
+  cv/ref). Default-overload calls use default options.
+
+## Ownership and thread safety
+
+All functions use local state and return new values; concurrent calls are
+safe. Validation allocates a structural tape (or per-document on-demand tapes
+for `validate_many`). Malformed input does not throw; allocation failures can
+propagate as `std::bad_alloc`.

@@ -1,0 +1,260 @@
+# `reflect.engine.reflection` API reference
+
+Module: `reflect.engine.reflection` (`import reflect.engine.reflection;`).
+Namespace: `reflect::engine`. Experimental project API.
+
+This module provides ADL descriptors and typed conversions between engine
+documents/values and C++ types. It imports `reflect.engine` and is imported by
+`reflect.engine.format` and the JSON typed adapters. Names in the exported
+`reflect::engine::detail` namespace are implementation details shared with
+sibling modules, not stable public API.
+
+## Descriptors
+
+```cpp
+template <class T>
+struct field {
+  std::string_view name;
+  T member;
+};
+
+template <class T>
+struct base {
+  using type = T;
+};
+
+template <class T>
+using base_descriptor = base<T>;
+
+template <class E>
+struct enum_entry {
+  E value;
+  std::string_view name;
+};
+```
+
+### ADL hooks
+
+Define hooks in the namespace of `T`:
+
+```cpp
+auto reflect_fields(const T&) {
+  return std::tuple{
+      reflect::engine::field{"name", &T::name},
+      reflect::engine::field{"value", &T::value},
+  };
+}
+
+// Optional: list every public base in base-clause order.
+auto reflect_bases(const Derived&) {
+  return std::tuple{
+      reflect::engine::base<BaseA>{},
+      reflect::engine::base<BaseB>{},
+  };
+}
+
+// Optional enum name table.
+auto reflect_enum(const Mode&) {
+  return std::tuple{
+      reflect::engine::enum_entry<Mode>{Mode::fast, "fast"},
+      reflect::engine::enum_entry<Mode>{Mode::safe, "safe"},
+  };
+}
+```
+
+- `reflect_fields` returns a tuple of `field` descriptors whose `member` is a
+  member pointer. Field order is serialization order.
+- `reflect_bases` returns a tuple of `base<Base>` descriptors. Only listed
+  bases are traversed; list every public base in base-clause order. ADL cannot
+  see bases or access control, so an omitted base silently contributes no
+  fields.
+- Bases are visited depth first before the type's own fields. Each base type
+  is visited once per root object, so virtual and non-virtual diamonds
+  serialize the shared base once through the first path. Non-listed bases
+  (including non-public bases) and other non-virtual diamond subobjects are not
+  part of the typed view. A listed base without reflection hooks is a valid
+  hollow base. Cycles in `reflect_bases` are diagnosed by compile-time
+  `static_assert`s during traversal.
+- `reflect_enum` returns a tuple of `enum_entry<E>`. The table is detected with
+  ADL `reflect_enum(E{})` and cached in a function-local static per enum type
+  on first use; the returned tuple must be stable for the lifetime of the
+  process.
+- Descriptor `name` string_views are used during conversion; they may refer to
+  runtime storage, but must remain valid for the duration of each conversion
+  call. Cached per-descriptor metadata stores only name length/first-byte shapes
+  and verifies live bytes during lookup.
+
+Compile-time validation of `reflect_bases` and `reflect_fields` rejects
+malformed tuple results, non-base descriptors, cyclic base hierarchies, and
+listed bases that are not base classes of `T` with `static_assert` messages
+prefixed `reflect.engine.reflection:`.
+
+## Traits
+
+```cpp
+template <class T>
+inline constexpr bool contains_string_view_v;
+template <class T>
+inline constexpr bool has_string_view_members_v; // alias of contains_string_view_v
+
+template <class T>
+inline constexpr bool has_reflect_bases_v;
+
+template <class T>
+inline constexpr bool field_names_unique_v;
+template <class T>
+inline constexpr bool has_duplicate_field_names_v;
+```
+
+- `contains_string_view_v` / `has_string_view_members_v`: true when `T` or a
+  nested/inherited reflected member contains `std::string_view` (including
+  through `optional`, `vector`, `array`, `pair`, `tuple`, maps, and reflected
+  types). Used by typed parse entry points to reject transient `string_view`
+  members at compile time.
+- `has_reflect_bases_v`: true when `reflect_bases(const T&)` is found by ADL.
+- `field_names_unique_v`: true when all serialized field names across bases and
+  the type are unique. When `reflect_fields`/`reflect_bases` are
+  `constexpr`-evaluable and `T` is default-constructible, uniqueness is
+  inspected at compile time; otherwise the trait reports true (no guarantee is
+  possible) and runtime duplicate checks apply where available.
+- `has_duplicate_field_names_v`: `!field_names_unique_v`.
+
+Duplicate field name behavior:
+
+- When names are compile-time-inspectable and duplicated, typed serialization,
+  parsing, and reflection traversal hit `static_assert`s.
+- With non-inspectable hooks, inherited DOM/on-demand parsing and
+  `json::builder::value<T>` reject duplicate declared names at runtime with
+  `error_code::duplicate_key`; direct `engine::to_document<T>` has no error
+  channel and requires constexpr-inspectable hooks for a duplicate guarantee.
+  Flat non-inherited runtime parsing follows the normal descriptor tuple; do
+  not declare duplicate names.
+- Runtime inherited duplicate errors use message
+  `duplicate reflected field name '<name>'` and path `/<escaped name>`.
+
+## Conversion API
+
+```cpp
+template <class T>
+document to_document(const T& input);
+
+template <class T>
+result<T> from_document(const document& doc);
+
+template <class T>
+result<T> from_value(const value& input);
+```
+
+- `to_document` builds a new owning document from a C++ value. It reserves
+  storage from a size pass and is deterministic.
+- `from_document` converts the root value; `from_value` converts a value view.
+  Both return `result<T>` with reflection errors (offset 0, line 0, column 0,
+  populated path).
+- `to_document` can throw `std::invalid_argument` with message
+  `enum value is not listed in reflect_enum` when an enum with a
+  `reflect_enum` table has an unlisted value; allocation failures can also
+  propagate. All malformed-value errors on conversion are returned as values.
+- `json::builder::value<T>` and `json::stringify<T>` catch/serialize
+  conversion exceptions according to their own contracts (see
+  [builder](../json/builder.md) and [serializer](../json/serializer.md)).
+
+## Supported value types
+
+- `bool`.
+- Integral types. Signed values store as `int64_t`. Unsigned values at or
+  below `INT64_MAX` store as `int64_t`; unsigned values above `INT64_MAX`
+  become finite `double` (and are therefore read back as floating, not as
+  integers). Narrow and unsigned reads are range checked; out-of-range input
+  is `out_of_range` with message `integer out of range`. A JSON floating value
+  is not accepted for an integral target (`type_mismatch`, `expected integer`).
+- Floating-point types. Reading accepts any number (`is_number()`), converts
+  via `as_double`, and rejects non-finite results or non-finite narrowing with
+  `number_out_of_range` and message `number out of range`. Serializing a
+  non-finite floating value stores `null` on `to_document` rather than failing.
+- `std::string`, `std::string_view`. Reading a string_view returns a view into
+  the live document; the view is invalid after the document is destroyed or
+  moved away. `to_document` copies the characters.
+- `std::optional<T>`. `null` maps to `std::nullopt`; a present value converts
+  to `T`. A missing reflected field of optional type is also left as
+  `std::nullopt`.
+- `std::vector<T>` (including `std::vector<bool>`), `std::array<T, N>`,
+  `std::pair<A, B>`, `std::tuple<Ts...>`. Fixed-size sequences map to JSON
+  arrays of exact length; a wrong length fails with `type_mismatch` and message
+  `array size mismatch: expected N`. Element errors get `/index` path
+  segments.
+- `std::map<Key, V>` and `std::unordered_map<Key, V>` where `Key` is
+  `std::string` or `std::string_view`. Maps map to JSON objects. Map iteration
+  order is preserved on serialization; unordered maps are sorted by key bytes so
+  output is deterministic. Reading accepts an object and inserts or assigns
+  keys; duplicate object keys are resolved by the source document's parse
+  policy when parsed. Low-level documents with duplicate members are read in
+  member order, so map conversion assigns later occurrences over earlier ones.
+- Enums without `reflect_enum`: serialized and parsed as their underlying
+  integer; `bool`-underlying enums map to JSON booleans. Values are range
+  checked through the underlying integral conversion.
+- Enums with `reflect_enum`: serialized only by a listed string name and parsed
+  only from a listed string name. A non-string input fails with `type_mismatch`,
+  message `expected enum name`; an unknown name fails with `type_mismatch`,
+  message `unknown enum value '<x>'`. Serializing an unlisted value through
+  `to_document` throws `std::invalid_argument` naming `reflect_enum`.
+- Types with `reflect_fields`, optionally with listed bases via
+  `reflect_bases`. Unknown object keys are ignored. Missing required fields
+  fail with `missing_field`, message `missing field '<name>'`; missing optional
+  fields become `std::nullopt`. Conversion failures are wrapped with
+  `field '<name>': ...` and a path prefixed by `/<escaped name>`. Nested
+  object/map keys use `~0`/`~1` escaping; sequence indices use `/N`.
+
+## Error contract
+
+- Codes: `type_mismatch`, `missing_field`, `out_of_range`,
+  `number_out_of_range`, `custom`, and `duplicate_key` for runtime duplicate
+  inherited/reflected field names.
+- Messages preserve `missing field 'x'`, `field 'x': ...`, `expected ...`,
+  `integer out of range`, and `number out of range`.
+- `path` is assembled from field names, map/object keys, and vector/array
+  indices with `~0`/`~1` escaping for object keys.
+- Conversion errors have `offset == 0`, `line == 0`, `column == 0` because the
+  document model does not retain source token offsets.
+
+## Ownership, lifetime, and thread safety
+
+- `to_document` creates a fresh document and copies all scalar/string data.
+  `from_document`/`from_value` allocate the returned C++ value; string_view
+  members (and string_view map keys) borrow the live document.
+- Concurrent read-only conversions from the same immutable document are safe
+  if the user's ADL hooks only read shared state. Per-descriptor metadata and
+  enum tables are cached in function-local statics; their initialization is
+  thread-safe. Hooks must be thread-safe and must return stable enum tables
+  and descriptor names valid for the duration of each call.
+
+## Usage
+
+```cpp
+import reflect;
+
+#include <string>
+#include <tuple>
+#include <vector>
+
+struct item {
+  std::string name;
+  int count = 0;
+};
+
+auto reflect_fields(const item&) {
+  return std::tuple{
+      reflect::engine::field{"name", &item::name},
+      reflect::engine::field{"count", &item::count},
+  };
+}
+
+int main() {
+  const item value{"widget", 3};
+  reflect::engine::document doc = reflect::engine::to_document(value);
+  auto parsed = reflect::engine::from_document<item>(doc);
+  if (!parsed) {
+    auto& error = parsed.error(); // code, message, path
+    (void)error;
+  }
+}
+```

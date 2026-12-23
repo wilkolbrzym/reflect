@@ -1,0 +1,194 @@
+# Reflect API reference
+
+Reflect is experimental. Every Reflect-specific symbol documented here is
+experimental project API and may change without notice. Standard library
+types, C++ language mechanisms, RFC conventions, and benchmark-only tools are
+not part of the Reflect API surface.
+
+All library code under `src/` is consumed through C++26 named modules. The
+umbrella module is `import reflect;`, which exports `reflect.simd`,
+`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`, and
+`reflect.json`. A single format can also be imported directly, for example
+`import reflect.json.scanner;` or `import reflect.json.ondemand;`.
+
+## Contents
+
+### Core
+
+- [engine](core/engine.md): `reflect.engine` - flat arena document, `value`,
+  `builder`, `kind`, `number_type`, `error_code`, `error`, `result`,
+  diagnostics.
+- [reflection](core/reflection.md): `reflect.engine.reflection` - ADL
+  descriptors, `reflect_fields`/`reflect_bases`/`reflect_enum`, typed
+  `to_document`/`from_document`/`from_value`, traits.
+- [format](core/format.md): `reflect.engine.format` - `parse_options`,
+  duplicate policy, depth clamping, format frontend contract and adapters.
+- [simd](core/simd.md): `reflect.simd` - ISA detection, dispatch and
+  override, block masks, structural scans and integer parsing helpers.
+
+### JSON
+
+- [JSON overview and umbrella notes](json/README.md): module relationships,
+  import rules, and the `reflect.json` umbrella.
+- [scanner](json/scanner.md): `reflect.json.scanner` - strict validation,
+  compact structural tape, string decode/validate helpers.
+- [parser](json/parser.md): `reflect.json.parser` - DOM materialization and
+  parse options.
+- [lexer](json/lexer.md): `reflect.json.lexer` - low-level cursor and token
+  kinds.
+- [serializer](json/serializer.md): `reflect.json.serializer` -
+  `write_options`, DOM and typed serialization.
+- [JSON reflection](json/reflect.md): `reflect.json.reflect` - JSON aliases,
+  typed `parse<T>`, checked DOM access, parity helpers, pointer lookup.
+- [clean](json/clean.md): `reflect.json.clean` - deterministic minify, pretty,
+  canonical, prune, merge, fingerprint, shape.
+- [on-demand](json/ondemand.md): `reflect.json.ondemand` - lazy tape-backed
+  document/value, owning document, checked access, pointer lookup, typed get.
+- [stream](json/stream.md): `reflect.json.stream` - multi-document streams,
+  stream formats, owning and typed streams.
+- [validate](json/validate.md): `reflect.json.validate` - `validate`,
+  `is_valid`, `validate_many`, `is_valid_many`, top-level clean wrappers.
+- [builder](json/builder.md): `reflect.json.builder` - fluent,
+  exception-free construction with `builder_options`.
+- [I/O](json/io.md): `reflect.json.io` - binary-safe text and JSON file
+  helpers.
+- [patch](json/patch.md): `reflect.json.patch` - RFC 6902 `apply_patch` and
+  deterministic `diff`/`diff_json`.
+
+The module-level compatibility entry point is
+[api-reference.md](../api-reference.md).
+
+## Module map
+
+| Module | Import | Documentation |
+| --- | --- | --- |
+| `reflect` | `import reflect;` | [umbrella](#module-map) |
+| `reflect.simd` | `import reflect.simd;` | [core/simd.md](core/simd.md) |
+| `reflect.engine` | `import reflect.engine;` | [core/engine.md](core/engine.md) |
+| `reflect.engine.reflection` | `import reflect.engine.reflection;` | [core/reflection.md](core/reflection.md) |
+| `reflect.engine.format` | `import reflect.engine.format;` | [core/format.md](core/format.md) |
+| `reflect.json` | `import reflect.json;` | [json/README.md](json/README.md) |
+| `reflect.json.scanner` | `import reflect.json.scanner;` | [json/scanner.md](json/scanner.md) |
+| `reflect.json.clean` | `import reflect.json.clean;` | [json/clean.md](json/clean.md) |
+| `reflect.json.ondemand` | `import reflect.json.ondemand;` | [json/ondemand.md](json/ondemand.md) |
+| `reflect.json.lexer` | `import reflect.json.lexer;` | [json/lexer.md](json/lexer.md) |
+| `reflect.json.parser` | `import reflect.json.parser;` | [json/parser.md](json/parser.md) |
+| `reflect.json.serializer` | `import reflect.json.serializer;` | [json/serializer.md](json/serializer.md) |
+| `reflect.json.reflect` | `import reflect.json.reflect;` | [json/reflect.md](json/reflect.md) |
+| `reflect.json.builder` | `import reflect.json.builder;` | [json/builder.md](json/builder.md) |
+| `reflect.json.io` | `import reflect.json.io;` | [json/io.md](json/io.md) |
+| `reflect.json.patch` | `import reflect.json.patch;` | [json/patch.md](json/patch.md) |
+| `reflect.json.stream` | `import reflect.json.stream;` | [json/stream.md](json/stream.md) |
+| `reflect.json.validate` | `import reflect.json.validate;` | [json/validate.md](json/validate.md) |
+
+`reflect.json.lexer` is a standalone partition module and is not exported by
+the `reflect.json` umbrella.
+
+## Classification
+
+- **Experimental project API**: all Reflect names and behavior documented
+  here, unless explicitly described as standard or external. Nullable/default
+  behavior, error messages, and limits are part of the documented contract but
+  remain experimental.
+- **Derived conventions**: JSON syntax follows RFC 8259, JSON Pointer follows
+  RFC 6901, JSON Patch follows RFC 6902, JSON text sequences follow the RFC
+  7464 record-separator convention, UTF-8 follows RFC 3629, and the stream
+  framing modes cover common NDJSON/JSON Lines conventions. The APIs are
+  project code, not external dependencies.
+- **Standard elements**: C++ standard library types and language mechanisms
+  such as `std::expected`, `std::string_view`, `std::optional`,
+  `std::filesystem::path`, `std::from_chars`, `std::to_chars`, structured
+  bindings, designated initializers, concepts, and C++26 modules. FNV-1a is a
+  public non-cryptographic hash algorithm used unchanged by `fingerprint`.
+  Glaze, simdjson, Intel SDE, QEMU, CMake, Ninja, and CTest are benchmark or
+  CI tools only and are not linked into the library.
+
+## Shared conventions
+
+### Errors and results
+
+Almost every fallible API returns `reflect::engine::result<T>` (an alias for
+`std::expected<T, reflect::engine::error>`). Malformed input and conversion
+failures are values, never exceptions. Allocation failures can still
+propagate as `std::bad_alloc`. One documented value-conversion exception is
+serializing an enum value absent from its `reflect_enum` table through
+`engine::to_document` or the fallback serialization paths; see
+[reflection](core/reflection.md) and [serializer](json/serializer.md).
+
+`error` carries a byte `offset`, human-readable `message`, `error_code code`,
+optional 1-based `line`/`column`, and pointer-like `path`. Path segments use
+`~0` for `~` and `~1` for `/`. Parser, scanner, on-demand, stream, and clean
+errors locate positions with `locate_error` when source input is available;
+errors produced from DOM nodes that do not retain offsets have `offset == 0`,
+`line == 0`, `column == 0`, and a populated `path`. `format_error` renders a
+diagnostic with a caret line.
+
+### Policy defaults
+
+| Option / policy | Default | Notes |
+| --- | --- | --- |
+| `parse_options::max_depth` | `512` | Effective value clamped to `hard_max_depth = 4096`. |
+| `parse_options::allow_trailing` | `false` | When true, trailing bytes after the first complete value are not validated. |
+| `parse_options::validate_utf8` | `true` | Raw non-ASCII bytes in strings; escape and surrogate validation always remain strict. |
+| `parse_options::duplicates` | `duplicate_keys::last_wins` | `first_wins` keeps the first value; `reject` fails with `duplicate_key`. |
+| `builder_options::duplicates` | `duplicate_keys::reject` | Builder differs from parser default. |
+| `builder_options::max_depth` | `512` | Counts open containers; clamped to `hard_max_depth`. `0` permits a scalar root only. |
+| `write_options` | compact | `pretty=false`, `indent=2`, `sort_keys=false`, `escape_non_ascii=false`, `trailing_newline=false`. |
+| `pretty_options` | `indent=2`, `sort_keys=false`, `trailing_newline=false` | Lexeme-preserving reformat. |
+| `canonical_options` | `duplicates=last_wins`, `ascii_only=false` | Deterministic re-encoding; not RFC 8785 JCS. |
+| `prune_options` | all removals `true` | `remove_nulls`, `remove_empty_arrays`, `remove_empty_objects`. |
+| `merge_options` | `policy=prefer_right`, `concat_arrays=false` | Conflicts return `conflict` on `reject`. |
+| `stream_options` | `whitespace_delimited`, default `value_options` | Framing mode and per-document parse options. |
+
+Depth limits: a value of `0` disallows containers at the root; a value of `N`
+allows `N` levels of container nesting. The recursive DOM parser additionally
+caps container nesting at `1024` regardless of a larger `max_depth`. The
+scanner, on-demand reader, stream reader, and builder accept up to the clamped
+`effective_max_depth` (at most `4096`). The `clean` toolkit takes no
+`parse_options`: its parser/scanner use the default `512` nesting limit and
+strict UTF-8 handling.
+
+Trailing data, duplicate keys, and UTF-8 policy are applied consistently by
+the scanner, DOM parser, on-demand parse, stream value parsing, and builder.
+The `clean` functions always reject trailing data and never repair malformed
+syntax. See each domain page for exact per-function behavior.
+
+### Ownership, lifetimes, and reuse
+
+- `engine::document` owns its node, element, member, and text arenas and is
+  move-only. `engine::value` is a lightweight view; keys and strings are views
+  into document storage and remain valid while the owning document is alive.
+- `json::parse` returns an owning `engine::document`; `engine::from_document`
+  and checked DOM getters return values copied from the document, except
+  `std::string_view` members, which borrow the live document.
+- `ondemand::document` borrows its input and owns the structural tape; the
+  caller must keep the input alive and unmoved. Escaped strings are decoded
+  into a per-document stable cache. `ondemand::owning_document` owns its
+  input string and rebinds its internal document on move; reacquire views
+  after moving an owning document.
+- `stream::document_stream` borrows its input; `owning_document_stream` owns
+  it. `stream_document` owns its per-document on-demand tape; string views
+  refer into the stream input and stay valid while the document and input are
+  alive.
+- `json::builder` stages values in frames and compiles to a document only in
+  `build()` or `str()`. Keys and strings are copied into staging. Successful
+  `build()`/`str()` resets the builder for reuse; `clear()` discards state,
+  including a latched error, while keeping options.
+- `clean` and `validate` functions return new strings or counts and share no
+  state between calls.
+
+### Thread safety
+
+Read-only operations on an immutable engine document or structural tape are
+safe from multiple threads when the underlying input remains alive and
+unmodified. On-demand documents perform lazy escaped-string caching; see
+[json/ondemand.md](json/ondemand.md) for its concurrency caveat. Each
+`builder`, `lexer::cursor`, `ondemand::document`, `document_stream`, and
+`structural_index` is an independent object and does not share mutable state
+across instances; concurrent mutation of the same instance is not safe.
+Document storage uses a process-wide pool with atomic synchronization, so
+allocations from independent threads are safe. `reflect::simd` dispatch state
+is process-wide and atomic, but `set_isa_override`/`clear_isa_override` change
+global routing and are not isolated per thread.
+`reflect_fields`/`reflect_bases`/`reflect_enum` hooks must be safe for
+concurrent calls if user types are converted concurrently.

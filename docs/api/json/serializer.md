@@ -1,0 +1,122 @@
+# `reflect.json.serializer` API reference
+
+Module: `reflect.json.serializer` (`import reflect.json.serializer;`).
+Namespace: `reflect::json`. Experimental project API.
+
+The serializer renders engine documents, engine values, and supported C++
+values as JSON.
+
+## `write_options`
+
+```cpp
+struct write_options {
+  bool pretty = false;
+  std::size_t indent = 2;
+  bool sort_keys = false;
+  bool escape_non_ascii = false;
+  bool trailing_newline = false;
+};
+```
+
+- `pretty`: when false, emit compact JSON. When true, emit newline-separated
+  indented output: each member/element starts on a new line with
+  `indent * depth` spaces; objects use `"key": value` (one space after the
+  colon); empty containers stay `{}`/`[]`; a scalar root is emitted as-is.
+- `indent`: spaces per pretty-printing depth level. `0` emits newlines with no
+  indentation spaces.
+- `sort_keys`: sort object keys recursively by decoded UTF-8 byte order
+  (unsigned byte comparison); stable for duplicate keys.
+- `escape_non_ascii`: emit non-ASCII code points as lowercase `\uXXXX`
+  escapes, with surrogate pairs above `U+FFFF`. Invalid UTF-8 bytes are each
+  escaped as `\u00XX` using the byte value. When false, valid non-ASCII UTF-8
+  bytes are passed through raw.
+- `trailing_newline`: append one `\n` at the end of the output.
+
+## Functions
+
+```cpp
+std::string stringify(const engine::document& doc,
+                      const write_options& options = {});
+std::string stringify(const engine::value& root,
+                      const write_options& options = {});
+void stringify_to(std::string& out, const engine::document& doc,
+                  const write_options& options = {});
+void stringify_to(std::string& out, const engine::value& root,
+                  const write_options& options = {});
+
+template <class T>
+std::string stringify(const T& input, const write_options& options = {});
+template <class T>
+void stringify_to(std::string& out, const T& input,
+                  const write_options& options = {});
+```
+
+- `stringify(document)` serializes the root; a default-constructed document
+  serializes as `null`.
+- `stringify(value)` serializes the value view; an invalid/default handle
+  serializes as `null` (an invalid view reports `kind::null_value`).
+- `stringify_to` clears `out`, reserves capacity for the expected output, and
+  reuses the `std::string`'s allocation. On success `out` contains only the
+  serialized document/value. It does not preserve any previous content.
+- `stringify(const T&)` and `stringify_to(out, const T&)` support the same
+  value categories as engine reflection: `bool`, integrals, floating point,
+  `std::string`/`std::string_view`, `std::optional`, `std::vector` (including
+  `vector<bool>`), `std::array`, `std::pair`, `std::tuple`, string-keyed
+  `std::map`/`std::unordered_map`, enums (numeric or `reflect_enum`), and
+  `reflect_fields` types (optionally with `reflect_bases`).
+- Every call uses local buffers; the serializer has no shared mutable state.
+
+## Encoding rules
+
+- Strings: `"` and `\` are escaped; `\b`, `\f`, `\n`, `\r`, `\t` use short
+  escapes; other bytes below `0x20` use lowercase `\u00xx`. `/` is not escaped.
+  UTF-8 bytes are passed through unless `escape_non_ascii` is true.
+- Numbers:
+  - Integers are emitted in decimal. A parsed integer `-0` stored as integer
+    zero emits `0`.
+  - Floating values are emitted with `std::to_chars` (shortest round-trip).
+    Floating negative zero emits `-0`; non-finite doubles emit `null`.
+    Integral double values emit their shortest spell (for example `1.0`
+    parses as double 1 and emits `1`).
+  - The serializer normalizes spellings; it does not preserve source lexemes
+    such as `1.0`, `1e+2`, or `\u00e9`. Use `clean::minify` or `clean::pretty`
+    for lexeme-preserving formatting.
+- Object member order is preserved unless `sort_keys` is true. Duplicate
+  members in a low-level document are emitted in order unless the document was
+  produced by a duplicate-resolving parser.
+- Non-finite floating values from low-level documents serialize as `null`.
+
+## Typed fast path and fallbacks
+
+For `stringify(const T&)` and `stringify_to(out, const T&)`:
+
+- When `T` is supported by the flat typed serializer and all `write_options`
+  are at their defaults, the serializer writes directly from the C++ value
+  without creating an intermediate `engine::document`. The flat typed
+  serializer supports `bool`, integrals, floating point, `std::string`/
+  `std::string_view`, `std::optional`, `std::vector`/`std::array`/`std::pair`/
+  `std::tuple`, string-keyed `std::map`/`std::unordered_map`, enums, and flat
+  `reflect_fields` types whose members are supported. Types with
+  `reflect_bases` are deliberately excluded from the flat path and use the DOM
+  path, preserving inherited field order.
+- Non-default `write_options`, unsupported direct types, and `reflect_bases`
+  types use `engine::to_document(input)` followed by DOM serialization. This
+  preserves the same value encoding (non-finite floating values become `null`,
+  unsigned integers above `INT64_MAX` become finite doubles converted to JSON
+  numbers, unordered maps are sorted by key bytes, and map order is preserved).
+- Enum values with a `reflect_enum` table must be listed. An unlisted enum
+  value throws `std::invalid_argument` with message
+  `enum value is not listed in reflect_enum` in both the direct typed path and
+  the DOM conversion path.
+- `stringify_to` validates enum tables before clearing `out` on the direct
+  path and builds the document before clearing `out` on the DOM path, so `out`
+  is not partially overwritten when an enum exception is thrown.
+- Allocation failures can propagate as `std::bad_alloc`.
+
+## Ownership and threading
+
+`stringify` returns a new string. `stringify_to` owns only the output buffer
+provided by the caller and may retain its capacity after clearing. Inputs are
+read-only; concurrent serialization of immutable documents or separate values
+is safe. Typed enum table caches are function-local statics initialized in a
+thread-safe manner.

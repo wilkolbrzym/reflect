@@ -1,0 +1,175 @@
+# `reflect.json.reflect` API reference
+
+Module: `reflect.json.reflect` (`import reflect.json.reflect;`). Namespace:
+`reflect::json`. Experimental project API.
+
+This module provides JSON aliases, typed `parse<T>`, checked DOM access,
+pointer lookup, and DOM parity helpers. It also export-imports
+`reflect.json.serializer`, so `write_options`, `stringify`, and `stringify_to`
+are available through this module (see [serializer.md](serializer.md)).
+
+## Aliases
+
+```cpp
+using parse_options = engine::format::parse_options;
+using document = engine::document;
+using value = engine::value;
+```
+
+## Parse entry points
+
+```cpp
+engine::result<engine::document> parse(std::string_view input);
+engine::result<engine::document> parse(std::string_view input,
+                                       const parse_options& options);
+
+template <class T>
+engine::result<T> parse(std::string_view input, const parse_options& options);
+template <class T>
+engine::result<T> parse(std::string_view input);
+```
+
+- Non-template `parse` forwards to `reflect.json.parser::parse`.
+- `parse<T>` first attempts a direct typed read over the scanned tape, then
+  falls back to `parser::parse` followed by `engine::from_document<T>`. Errors
+  follow the parser/reflection contracts (byte offsets and located line/column
+  for parse errors; conversion paths/codes for reflection errors). DOM numeric
+  range policy applies (overflow and nonzero underflow rejection).
+- `parse<T>` `static_assert`s that `T` does not contain `std::string_view`
+  members (including inherited/nested members); use `std::string` or store
+  views through a live document (`from_document<T>`/`get<T>`).
+- `parse<T>(input)` uses default parse options.
+
+## Typed conversion wrappers
+
+```cpp
+template <class T>
+engine::document to_document(const T& input);
+template <class T>
+engine::result<T> from_document(const engine::document& doc);
+template <class T>
+engine::result<T> from_value(const engine::value& input);
+```
+
+These delegate to `reflect::engine`. See
+[core/reflection.md](../core/reflection.md) for supported types, errors, and
+`to_document` enum exception behavior.
+
+## Checked DOM access
+
+```cpp
+template <class T>
+engine::result<T> get(const engine::document& doc);
+template <class T>
+engine::result<T> get(const engine::value& input);
+template <class T>
+engine::result<T> get(const engine::value& input, std::string_view key);
+template <class T>
+engine::result<T> get(const engine::document& doc, std::string_view key);
+```
+
+- Root overloads delegate to `engine::from_document<T>` /
+  `engine::from_value<T>`.
+- Key overloads:
+  - If the input is not an object: `type_mismatch`, message
+    `expected object`, path `"/" + escaped_key`, offset/line/column 0.
+  - If the key is absent: `missing_key`, message
+    `missing key '<key>'`, path `"/" + escaped_key`, offset/line/column 0.
+  - Conversion errors are prefixed with `"/" + escaped_key` (using `~0` for
+    `~`, `~1` for `/`).
+- DOM values do not retain token offsets, so these errors have zero location
+  and a populated path.
+
+## Pointer lookup
+
+```cpp
+engine::result<engine::value> find_path(const engine::value& root,
+                                        std::string_view pointer);
+engine::result<engine::value> find_path(const engine::document& doc,
+                                        std::string_view pointer);
+
+template <class T>
+engine::result<T> get_path(const engine::value& root,
+                           std::string_view pointer);
+template <class T>
+engine::result<T> get_path(const engine::document& doc,
+                           std::string_view pointer);
+```
+
+Pointer rules (RFC 6901):
+
+- `""` selects the whole document/value.
+- A nonempty pointer must start with `/`; otherwise `invalid_pointer`, message
+  `pointer must start with '/'`, path = pointer.
+- All `~` escapes are pre-validated across the entire pointer before
+  traversal; invalid escapes report `invalid_pointer`, message
+  `invalid pointer escape`, path = pointer, even if an earlier step would fail.
+  `~0` decodes to `~`, `~1` decodes to `/`; decode order is left to right.
+- Array indices are decimal without leading zeros (`"0"` or nonzero digit
+  followed by digits); leading zeros, signs, `-`, non-digits, and overflow
+  report `invalid_pointer` with message `invalid array index in pointer`.
+- Errors during traversal:
+  - Missing object key: `missing_key`, message `missing key '<key>'`, path =
+    pointer.
+  - Array index beyond size: `out_of_range`, message `array index out of
+    range`, path = pointer.
+  - Stepping into a scalar: `type_mismatch`, message
+    `pointer step into scalar value`, path = pointer.
+- `get_path<T>` resolves the pointer, then converts; conversion failures keep
+  the resolved error code/message and use `path = pointer + nested_path`
+  (for example `/a/1`).
+- All pointer/typed lookup errors created from DOM values have offset 0,
+  line 0, column 0, and the pointer string in `path`.
+
+## DOM parity helpers
+
+Project-original helpers with simdjson-like accessor naming. Each checked
+getter has a `(const engine::value&)` overload and a
+`(const engine::document&)` overload that forwards to the document root.
+
+```cpp
+engine::result<engine::value> get_array(const engine::value&);
+engine::result<engine::value> get_array(const engine::document&);
+
+engine::result<engine::value> get_object(const engine::value&);
+engine::result<engine::value> get_object(const engine::document&);
+
+engine::result<bool> get_bool(const engine::value&);
+engine::result<bool> get_bool(const engine::document&);
+
+engine::result<std::int64_t> get_int64(const engine::value&);
+engine::result<std::int64_t> get_int64(const engine::document&);
+
+engine::result<double> get_double(const engine::value&);
+engine::result<double> get_double(const engine::document&);
+
+engine::result<std::string_view> get_string(const engine::value&);
+engine::result<std::string_view> get_string(const engine::document&);
+
+std::size_t count_elements(const engine::value&) noexcept;
+std::size_t count_elements(const engine::document&) noexcept;
+```
+
+- Failures return `type_mismatch` with an empty path and messages:
+  `expected array`, `expected object`, `expected boolean`, `expected integer`,
+  `expected number`, `expected string`. Default/missing/out-of-range handles
+  are null, so checked container helpers report `type_mismatch` on them.
+- `get_int64` requires `kind::integer`; integers stored as double are
+  `type_mismatch`.
+- `get_double` accepts any number (integer or floating) and returns its double
+  value; non-finite values in low-level documents fail with
+  `number_out_of_range`, message `number out of range`.
+- `get_string` returns a view into live document storage; it remains valid
+  while the owning document is alive.
+- `count_elements` returns array/object arity and 0 for scalars (including
+  strings).
+- Errors created from DOM values have offset/line/column 0 and empty path.
+
+## Ownership, lifetime, and thread safety
+
+- Parsed documents own all storage. `get_string` and string_view conversion
+  results borrow the live document and must not outlive it.
+- `parse` and conversion calls use local state; concurrent read-only access to
+  the same immutable document is safe when user reflection hooks are
+  thread-safe. `parse<T>` direct extraction reads immutable input and writes
+  only the returned value.
