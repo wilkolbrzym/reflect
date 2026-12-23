@@ -9,6 +9,7 @@
 
 import reflect.engine;
 import reflect.engine.format;
+import reflect.json.ondemand;
 import reflect.json.scanner;
 import reflect.simd;
 import reflect.test.harness;
@@ -2807,6 +2808,256 @@ std::vector<std::string> differential_corpus() {
             check_eq(b.count, a.count);
             check_eq(static_cast<int>(b.kind), static_cast<int>(a.kind));
           }
+        }
+      }
+    }};
+
+// @test scanner.popcount_event_writer_boundaries
+[[maybe_unused]] static const registrar
+    test_scanner_popcount_event_writer_boundaries{
+        "scanner.popcount_event_writer_boundaries", [] {
+          std::vector<std::string> inputs;
+          // Event masks with 1..128 set bits across one or more 64-byte blocks.
+          for (const std::size_t tokens :
+               {std::size_t{1}, std::size_t{2}, std::size_t{4},
+                std::size_t{7}, std::size_t{8}, std::size_t{15},
+                std::size_t{16}, std::size_t{31}, std::size_t{32},
+                std::size_t{48}, std::size_t{63}, std::size_t{64},
+                std::size_t{65}, std::size_t{128}}) {
+            std::string input = "[";
+            for (std::size_t i = 0; i < tokens; ++i) {
+              if (i != 0) {
+                input.push_back(',');
+              }
+              input += (i & 1U) == 0U ? "0" : "\"k\"";
+            }
+            input.push_back(']');
+            inputs.push_back(std::move(input));
+          }
+          // Tails and block-boundary padding for event, close-quote, and
+          // scalar spans.
+          for (std::size_t pad = 0; pad <= 130; ++pad) {
+            std::string tail = "[";
+            tail.append(pad, ' ');
+            tail += "1,\"a\",true]";
+            inputs.push_back(std::move(tail));
+          }
+          for (const std::size_t pad :
+               {std::size_t{0}, std::size_t{1}, std::size_t{3},
+                std::size_t{4}, std::size_t{7}, std::size_t{8},
+                std::size_t{63}, std::size_t{64}}) {
+            std::string object = "{\"a\":[";
+            for (std::size_t i = 0; i < pad; ++i) {
+              object += "0,";
+            }
+            object += "\"tail\"]}";
+            inputs.push_back(std::move(object));
+          }
+          for (const std::string& input : inputs) {
+            expect_same_as_legacy(input, parse_options{});
+          }
+          // Error offset and message parity at block and tail boundaries.
+          for (std::size_t pad = 0; pad <= 66; ++pad) {
+            std::string control = "[\"";
+            control.append(pad, 'a');
+            control += "\n\"]";
+            expect_same_as_legacy(control, parse_options{});
+            std::string number = "[";
+            number.append(pad, ' ');
+            number += "01]";
+            expect_same_as_legacy(number, parse_options{});
+          }
+        }};
+
+// @test scanner.ondemand_path_parity
+[[maybe_unused]] static const registrar test_scanner_ondemand_path_parity{
+    "scanner.ondemand_path_parity", [] {
+      const std::string records =
+          " [ {\"id\":0,\"name\":\"alpha\",\"active\":true,\"score\":1.5},"
+          "{\"id\":-1,\"name\":\"beta\\n\\u00e9\",\"active\":false,"
+          "\"score\":-2.25},"
+          "{\"id\":2,\"name\":\"\",\"active\":true,\"score\":3e1} ] ";
+      const std::string edge =
+          " { \"empty\" : [ ] , \"nested\" : { \"k\" : [true,false,null,0,"
+          "-0.5e+2] } , \"utf8\":\"\xC3\xA9\xE2\x82\xAC\", "
+          "\"escaped\":\"a\\\"b\\\\c\\uD83D\\uDE00\", \"zero\":-0.0, "
+          "\"pad\":\"01234567890123456789012345678901234567890123456789"
+          "012345678901234567890123456789\" } ";
+      const std::string escaped_key = "{\"a\\u0062\":[1,2],\"c\":3}";
+      const std::vector<std::string> inputs = {records, edge, escaped_key};
+
+      for (const std::string& input : inputs) {
+        const auto baseline = build(input);
+        check(baseline.has_value(), "baseline scanner build succeeds");
+        const reflect::simd::isa candidates[] = {
+            reflect::simd::isa::swar, reflect::simd::isa::avx2};
+        for (const reflect::simd::isa candidate : candidates) {
+          if (!reflect::simd::is_isa_supported(candidate) ||
+              !reflect::simd::set_isa_override(candidate)) {
+            continue;
+          }
+          const auto scanned = build(input);
+          const auto parsed = reflect::json::ondemand::parse(input);
+          reflect::simd::clear_isa_override();
+          check(scanned.has_value(), "scanner build succeeds per ISA");
+          check(parsed.has_value(), "ondemand parse succeeds per ISA");
+          if (!scanned || !parsed) {
+            continue;
+          }
+          check_eq(scanned->size(), baseline->size());
+          check_eq(parsed->token_count(), scanned->size());
+          for (std::size_t i = 0; i < scanned->size(); ++i) {
+            const auto& a = baseline->at(i);
+            const auto& b = scanned->at(i);
+            check_eq(b.begin, a.begin);
+            check_eq(b.end, a.end);
+            check_eq(b.subtree_end, a.subtree_end);
+            check_eq(b.count, a.count);
+            check_eq(static_cast<int>(b.kind), static_cast<int>(a.kind));
+          }
+
+          // Preorder recursion over the on-demand views must reproduce the
+          // scanner tape exactly, including positional indexing, key lookup,
+          // element/member iteration, and count_elements().
+          const std::string_view input_view{input};
+          std::size_t token_pos = 0;
+          auto check_value = [&](auto&& self, const auto& value,
+                                 std::size_t& cursor) -> void {
+            check(cursor < scanned->size(), "token cursor in range");
+            if (cursor >= scanned->size()) {
+              return;
+            }
+            const auto& item = scanned->at(cursor);
+            check(value.valid(), "ondemand value valid");
+            const std::string_view slice =
+                input_view.substr(item.begin, item.end - item.begin);
+            check_eq(value.raw(), slice);
+            check_eq(value.count_elements(), item.count);
+            if (item.kind == token_kind::array) {
+              check(value.is_array(), "array token matches array view");
+              check_eq(value.size(), item.count);
+              std::size_t index = 0;
+              std::size_t child_cursor = cursor + 1;
+              for (const auto element : value.elements()) {
+                const std::size_t element_token = child_cursor;
+                const auto indexed = value[index];
+                check_eq(indexed.raw(),
+                         input_view.substr(scanned->at(element_token).begin,
+                                           scanned->at(element_token).end -
+                                               scanned->at(element_token).begin));
+                self(self, element, child_cursor);
+                check(child_cursor > element_token, "child cursor advances");
+                ++index;
+              }
+              check_eq(index, item.count);
+              check_eq(child_cursor, item.subtree_end);
+              cursor = item.subtree_end;
+            } else if (item.kind == token_kind::object) {
+              check(value.is_object(), "object token matches object view");
+              check_eq(value.size(), item.count);
+              std::size_t index = 0;
+              std::size_t child_cursor = cursor + 1;
+              for (const auto member : value.members()) {
+                const auto& key_token = scanned->at(child_cursor);
+                check(key_token.is_string(), "object key token is string");
+                const std::string_view key_body = input_view.substr(
+                    key_token.begin + 1,
+                    static_cast<std::size_t>(key_token.end -
+                                             key_token.begin - 2));
+                if (key_token.kind == token_kind::string_escaped) {
+                  std::string decoded;
+                  error decode_error;
+                  check(decode_string(key_body, key_token.begin + 1, decoded,
+                                      decode_error),
+                        "decode escaped key");
+                  check_eq(member.key, decoded);
+                } else {
+                  check_eq(member.key, key_body);
+                }
+                ++child_cursor;
+                self(self, member.value, child_cursor);
+                ++index;
+              }
+              check_eq(index, item.count);
+              check_eq(child_cursor, item.subtree_end);
+              cursor = item.subtree_end;
+            } else {
+              check(value.is_scalar(), "scalar token matches scalar view");
+              ++cursor;
+            }
+          };
+          const auto root = parsed->root();
+          check_value(check_value, root, token_pos);
+          check_eq(token_pos, scanned->size());
+
+          // Lazy field lookup and root arity on the parse path.
+          check_eq(parsed->count_elements(), root.size());
+          if (root.is_array()) {
+            check(root.size() >= 3, "records root array arity");
+            check_eq(root[std::size_t{1}]["id"].raw(), std::string_view{"-1"});
+          } else {
+            const auto nested = root["nested"];
+            check(nested.valid(), "lazy field lookup finds nested");
+            check(nested.is_object(), "lazy field lookup type");
+            check_eq(root.find("missing").has_value(), false);
+            check_eq(root["empty"].size(), std::size_t{0});
+            if (input == escaped_key) {
+              check_eq(root["ab"].raw(), std::string_view{"[1,2]"});
+            }
+          }
+        }
+      }
+
+      // Error precedence, offsets, and codes match between the scanner and
+      // on-demand parse across the ISA dispatches.
+      const std::string invalid_inputs[] = {
+          "",          " ",           "[1,]",      "{\"a\":1,}",
+          "{\"a\"}",   "[01]",        "[1.]",      "[1e+]",
+          "[tru]",     "[\"a\\q\"]",  "[\"a\n\"]", "[\"unterminated",
+          "[1 2]",     "{\"a\":1} x", "[false true]",
+      };
+      parse_options reject_options;
+      reject_options.duplicates = duplicate_keys::reject;
+      for (const reflect::simd::isa candidate :
+           {reflect::simd::isa::swar, reflect::simd::isa::avx2}) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        for (const std::string& input : invalid_inputs) {
+          if (!reflect::simd::set_isa_override(candidate)) {
+            break;
+          }
+          const auto scanned = build(input);
+          const auto parsed = reflect::json::ondemand::parse(input);
+          reflect::simd::clear_isa_override();
+          check(!scanned.has_value(), "scanner rejects invalid input");
+          check(!parsed.has_value(), "ondemand rejects invalid input");
+          if (scanned || parsed) {
+            continue;
+          }
+          const error& a = scanned.error();
+          const error& b = parsed.error();
+          check_eq(a.offset, b.offset);
+          check_eq(a.message, b.message);
+          check_eq(static_cast<int>(a.code), static_cast<int>(b.code));
+          check_eq(a.line, b.line);
+          check_eq(a.column, b.column);
+        }
+        const std::string duplicate = "{\"a\":1,\"b\":2,\"a\":3}";
+        if (!reflect::simd::set_isa_override(candidate)) {
+          continue;
+        }
+        const auto scanned_dup = build(duplicate, reject_options);
+        const auto parsed_dup =
+            reflect::json::ondemand::parse(duplicate, reject_options);
+        reflect::simd::clear_isa_override();
+        check(!scanned_dup.has_value(), "scanner rejects duplicate keys");
+        check(!parsed_dup.has_value(), "ondemand rejects duplicate keys");
+        if (!scanned_dup && !parsed_dup) {
+          check_eq(scanned_dup.error().offset, parsed_dup.error().offset);
+          check_eq(scanned_dup.error().message, parsed_dup.error().message);
+          check_eq(static_cast<int>(scanned_dup.error().code),
+                   static_cast<int>(parsed_dup.error().code));
         }
       }
     }};
