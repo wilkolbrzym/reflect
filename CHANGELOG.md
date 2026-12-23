@@ -37,6 +37,13 @@ All notable changes to Reflect are recorded here. Dates are UTC.
   type graphs are cycle-safe and fall back to full engine conversion, and deep
   builder documents serialize iteratively past depth 256 while preserving all
   write options.
+- Serializer traversal optimization: container views are acquired once and
+  scalar writes are inlined in the iterative path, improving normal-payload
+  stringify throughput by 22-31% versus the previous revision with identical
+  output checksums.
+- Engine member helper bounds checks reject out-of-arena text ranges and
+  null-byte comparisons; deterministic scanner fast/legacy differential fuzz
+  matrix added.
 
 ### Changed
 
@@ -48,8 +55,8 @@ All notable changes to Reflect are recorded here. Dates are UTC.
   automatic dispatch selects AVX2/SSE/SWAR (or NEON on AArch64) and AVX-512
   requires both CPU support and `REFLECT_ENABLE_AVX512=1` plus an explicit ISA
   override. It is never auto-dispatched.
-- Current verification metrics: 1237 focused CTest tests; style check reports
-  2.20x test/library LOC (41,904 test LOC / 19,087 library LOC).
+- Current verification metrics: 1239 focused CTest tests; style check reports
+  2.20x test/library LOC (42,037 test LOC / 19,112 library LOC).
 
 ## 2026-12-23 - Patch, parity, streams, validation, builder, I/O, reflection breadth
 
