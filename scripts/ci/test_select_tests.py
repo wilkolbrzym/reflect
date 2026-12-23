@@ -2,7 +2,7 @@
 """Deterministic self-tests for scripts/ci/select_tests.py.
 
 The tests derive the set of CTest labels directly from the ``// @test`` markers
-in tests/test_*.cpp, so they stay in sync with the suite without needing a
+in tests/**/test_*.cpp, so they stay in sync with the suite without needing a
 configured build directory.
 """
 
@@ -25,7 +25,7 @@ spec.loader.exec_module(select_tests)
 
 def discovered_labels() -> set[str]:
     labels = {"unit"}
-    for path in sorted((ROOT / "tests").glob("test_*.cpp")):
+    for path in sorted((ROOT / "tests").rglob("test_*.cpp")):
         for line in path.read_text(encoding="utf-8").splitlines():
             if not line.startswith("// @test "):
                 continue
@@ -126,9 +126,9 @@ def main() -> int:
         "CMakePresets.json",
         "src/reflect.cppm",
         "tests/CMakeLists.txt",
-        "tests/test_harness.cpp",
-        "tests/test_harness.cppm",
-        "tests/test_main.cpp",
+        "tests/framework/test_harness.cpp",
+        "tests/framework/test_harness.cppm",
+        "tests/framework/test_main.cpp",
         "scripts/ci/select_tests.py",
         "scripts/ci/style_check.py",
         ".github/workflows/ci.yml",
@@ -144,9 +144,37 @@ def main() -> int:
 
     # New wave-5 source and test file mappings.
     expect_labels("src/formats/json/patch.cppm", {"patch", "parser", "reflection", "api"})
-    expect_labels("tests/test_patch.cpp", {"patch"})
-    expect_labels("tests/test_dom_api.cpp", {"dom_api"})
-    expect_labels("tests/test_perf_typed.cpp", {"perf_typed"})
+    expect_labels("tests/patch/test_patch.cpp", {"patch"})
+    expect_labels("tests/ondemand/test_dom_api.cpp", {"dom_api"})
+    expect_labels("tests/ondemand/test_perf_typed.cpp", {"perf_typed"})
+
+    # Nested domain subfolders map to the same suites as the old flat layout.
+    expect_labels("tests/engine/test_engine.cpp", {"engine"})
+    expect_labels("tests/engine/test_format.cpp", {"format"})
+    expect_labels("tests/engine/test_reflection.cpp", {"reflection"})
+    expect_labels("tests/simd/test_simd.cpp", {"simd"})
+    expect_labels("tests/simd/test_perf_simd.cpp", {"perf_simd"})
+    expect_labels("tests/parser/test_parser.cpp", {"parser"})
+    expect_labels("tests/parser/test_lexer.cpp", {"lexer"})
+    expect_labels("tests/parser/test_serializer.cpp", {"serializer"})
+    expect_labels("tests/parser/test_perf_dom.cpp", {"perf_dom"})
+    expect_labels("tests/scanner/test_scanner.cpp", {"scanner"})
+    expect_labels("tests/ondemand/test_ondemand.cpp", {"ondemand"})
+    expect_labels("tests/clean/test_clean.cpp", {"clean"})
+    expect_labels("tests/clean/test_clean_edge.cpp", {"clean"})
+    expect_labels("tests/builder/test_builder.cpp", {"builder"})
+    expect_labels("tests/builder/test_io.cpp", {"io"})
+    expect_labels("tests/stream/test_stream.cpp", {"stream"})
+    expect_labels("tests/stream/test_validate.cpp", {"validate"})
+    expect_labels("tests/api/test_api_modern.cpp", {"api"})
+    expect_labels("tests/api/test_api_edge.cpp", {"api"})
+    expect_labels("tests/stability/test_stability.cpp", {"stability"})
+    expect_labels("tests/stability/test_final_edge.cpp", {"final"})
+    expect_labels("tests/architecture/test_architecture.cpp", {"style", "architecture"})
+
+    # Unmapped nested test files still fall back to the full suite.
+    expect_full(["tests/misc/test_unknown.cpp"], "unmapped nested test file")
+    expect_full(["tests/test_legacy_flat.cpp"], "unmapped root test file")
 
     # New represented DOM helpers and typed tests must be selected for the
     # modules they exercise.
@@ -195,7 +223,7 @@ def main() -> int:
         )
 
     # Every existing focused test file must map to its own suite labels.
-    for path in sorted((ROOT / "tests").glob("test_*.cpp")):
+    for path in sorted((ROOT / "tests").rglob("test_*.cpp")):
         rel = path.relative_to(ROOT).as_posix()
         if rel in select_tests.FULL_TRIGGERS:
             expect_full([rel], rel)

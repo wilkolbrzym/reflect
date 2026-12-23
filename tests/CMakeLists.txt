@@ -5,40 +5,40 @@ target_sources(
   PRIVATE
     FILE_SET CXX_MODULES
     FILES
-      test_harness.cppm
+      framework/test_harness.cppm
 )
 
 target_sources(
   reflect_tests
   PRIVATE
-    test_harness.cpp
-    test_main.cpp
-    test_engine.cpp
-    test_lexer.cpp
-    test_parser.cpp
-    test_serializer.cpp
-    test_reflection.cpp
-    test_reflection_inheritance.cpp
-    test_architecture.cpp
-    test_format.cpp
-    test_simd.cpp
-    test_scanner.cpp
-    test_ondemand.cpp
-    test_stream.cpp
-    test_validate.cpp
-    test_clean.cpp
-    test_api_modern.cpp
-    test_clean_edge.cpp
-    test_api_edge.cpp
-    test_stability.cpp
-    test_dom_api.cpp
-    test_patch.cpp
-    test_perf_dom.cpp
-    test_perf_typed.cpp
-    test_perf_simd.cpp
-    test_final_edge.cpp
-    test_builder.cpp
-    test_io.cpp
+    framework/test_harness.cpp
+    framework/test_main.cpp
+    engine/test_engine.cpp
+    parser/test_lexer.cpp
+    parser/test_parser.cpp
+    parser/test_serializer.cpp
+    engine/test_reflection.cpp
+    engine/test_reflection_inheritance.cpp
+    architecture/test_architecture.cpp
+    engine/test_format.cpp
+    simd/test_simd.cpp
+    scanner/test_scanner.cpp
+    ondemand/test_ondemand.cpp
+    stream/test_stream.cpp
+    stream/test_validate.cpp
+    clean/test_clean.cpp
+    api/test_api_modern.cpp
+    clean/test_clean_edge.cpp
+    api/test_api_edge.cpp
+    stability/test_stability.cpp
+    ondemand/test_dom_api.cpp
+    patch/test_patch.cpp
+    parser/test_perf_dom.cpp
+    ondemand/test_perf_typed.cpp
+    simd/test_perf_simd.cpp
+    stability/test_final_edge.cpp
+    builder/test_builder.cpp
+    builder/test_io.cpp
 )
 
 target_link_libraries(reflect_tests PRIVATE reflect::reflect)
@@ -53,7 +53,7 @@ target_compile_definitions(
 # select individual tests or suites with -R.
 set(reflect_test_names "")
 file(
-  GLOB
+  GLOB_RECURSE
   reflect_test_sources
   CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/test_*.cpp"
