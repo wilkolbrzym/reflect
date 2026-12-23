@@ -113,11 +113,16 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
           source_root / "src/engine/format.cppm",
           source_root / "src/formats/json/scanner.cppm",
           source_root / "src/formats/json/ondemand.cppm",
+          source_root / "src/formats/json/stream.cppm",
+          source_root / "src/formats/json/validate.cppm",
           source_root / "src/formats/json/lexer.cppm",
           source_root / "src/formats/json/parser.cppm",
           source_root / "src/formats/json/serializer.cppm",
           source_root / "src/formats/json/reflect.cppm",
           source_root / "src/formats/json/clean.cppm",
+          source_root / "src/formats/json/builder.cppm",
+          source_root / "src/formats/json/io.cppm",
+          source_root / "src/formats/json/patch.cppm",
           source_root / "src/formats/json/json.cppm",
           source_root / "src/simd/common.cppm",
           source_root / "src/simd/swar.cppm",
@@ -200,6 +205,133 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
       check(text.find("export import reflect.json.clean;") !=
                 std::string::npos,
             "json exports clean module");
+      check(text.find("export import reflect.json.stream;") !=
+                std::string::npos,
+            "json exports stream module");
+      check(text.find("export import reflect.json.validate;") !=
+                std::string::npos,
+            "json exports validate module");
+      check(text.find("export import reflect.json.builder;") !=
+                std::string::npos,
+            "json exports builder module");
+      check(text.find("export import reflect.json.io;") !=
+                std::string::npos,
+            "json exports io module");
+      check(text.find("export import reflect.json.patch;") !=
+                std::string::npos,
+            "json exports patch module");
+    }};
+
+// @test architecture.json.patch_boundaries
+[[maybe_unused]] static const registrar test_architecture_json_patch_boundaries{
+    "architecture.json.patch_boundaries", [] {
+      const std::string patch =
+          read_file(source_root / "src/formats/json/patch.cppm");
+      check(patch.find("export module reflect.json.patch;") !=
+                std::string::npos,
+            "patch module name");
+      check(patch.find("import reflect.engine;") != std::string::npos,
+            "patch imports engine");
+      check(patch.find("import reflect.engine.format;") != std::string::npos,
+            "patch imports format options");
+      check(patch.find("import reflect.json.parser;") != std::string::npos,
+            "patch imports parser");
+      check(patch.find("import reflect.json.serializer") == std::string::npos,
+            "patch does not import serializer");
+      check(patch.find("import reflect.json.reflect") == std::string::npos,
+            "patch does not import reflection adapter");
+      check(patch.find("import reflect.json;") == std::string::npos,
+            "patch does not import the json umbrella");
+      check(patch.find("export namespace reflect::json::patch") !=
+                std::string::npos,
+            "patch exports its namespace");
+    }};
+
+// @test architecture.json.stream_and_validate_boundaries
+[[maybe_unused]] static const registrar test_architecture_json_stream_and_validate_boundaries{
+    "architecture.json.stream_and_validate_boundaries", [] {
+      const std::string stream =
+          read_file(source_root / "src/formats/json/stream.cppm");
+      check(stream.find("export module reflect.json.stream;") !=
+                std::string::npos,
+            "stream module name");
+      check(stream.find("import reflect.engine;") != std::string::npos,
+            "stream imports engine");
+      check(stream.find("import reflect.engine.format;") !=
+                std::string::npos,
+            "stream imports format options");
+      check(stream.find("import reflect.json.ondemand;") != std::string::npos,
+            "stream imports on-demand view");
+      check(stream.find("import reflect.json.parser") == std::string::npos,
+            "stream does not import parser");
+      check(stream.find("import reflect.json.serializer") ==
+                std::string::npos,
+            "stream does not import serializer");
+      check(stream.find("import reflect.json.reflect") ==
+                std::string::npos,
+            "stream does not import reflection adapter");
+      check(stream.find("import reflect.json.clean") == std::string::npos,
+            "stream does not import clean module");
+      check(stream.find("import reflect.json;") == std::string::npos,
+            "stream does not import the json umbrella");
+
+      const std::string validate =
+          read_file(source_root / "src/formats/json/validate.cppm");
+      check(validate.find("export module reflect.json.validate;") !=
+                std::string::npos,
+            "validate module name");
+      check(validate.find("import reflect.engine;") != std::string::npos,
+            "validate imports engine");
+      check(validate.find("import reflect.json.scanner;") !=
+                std::string::npos,
+            "validate imports scanner");
+      check(validate.find("import reflect.json.clean;") != std::string::npos,
+            "validate wraps clean toolkit");
+      check(validate.find("import reflect.json.stream;") !=
+                std::string::npos,
+            "validate imports stream");
+      check(validate.find("import reflect.json;") == std::string::npos,
+            "validate does not import the json umbrella");
+    }};
+
+// @test architecture.json.builder_and_io_boundaries
+[[maybe_unused]] static const registrar test_architecture_json_builder_and_io_boundaries{
+    "architecture.json.builder_and_io_boundaries", [] {
+      const std::string builder =
+          read_file(source_root / "src/formats/json/builder.cppm");
+      check(builder.find("export module reflect.json.builder;") !=
+                std::string::npos,
+            "builder module name");
+      check(builder.find("import reflect.engine;") != std::string::npos,
+            "builder imports engine");
+      check(builder.find("import reflect.engine.format;") !=
+                std::string::npos,
+            "builder imports format options");
+      check(builder.find("import reflect.engine.reflection;") !=
+                std::string::npos,
+            "builder imports reflection adapter");
+      check(builder.find("import reflect.json.serializer;") !=
+                std::string::npos,
+            "builder imports serializer");
+      check(builder.find("import reflect.json.parser") == std::string::npos,
+            "builder does not import parser");
+      check(builder.find("import reflect.json;") == std::string::npos,
+            "builder does not import the json umbrella");
+
+      const std::string io =
+          read_file(source_root / "src/formats/json/io.cppm");
+      check(io.find("export module reflect.json.io;") != std::string::npos,
+            "io module name");
+      check(io.find("import reflect.engine;") != std::string::npos,
+            "io imports engine");
+      check(io.find("import reflect.engine.format;") != std::string::npos,
+            "io imports format options");
+      check(io.find("import reflect.json.parser;") != std::string::npos,
+            "io imports parser");
+      check(io.find("import reflect.json.serializer;") != std::string::npos,
+            "io imports serializer");
+      check(io.find("import reflect.json;") == std::string::npos,
+            "io does not import the json umbrella");
     }};
 
 // @test architecture.format.depends_only_on_engine
