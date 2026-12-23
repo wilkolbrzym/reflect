@@ -377,111 +377,87 @@ consteval std::string_view unsupported_field_message() {
   return __PRETTY_FUNCTION__;
 }
 
-template <class T, class = void>
-struct contains_string_view : std::false_type {};
+template <class T, class SeenList = base_type_list<>>
+constexpr bool type_contains_string_view();
 
-template <>
-struct contains_string_view<std::string_view, void> : std::true_type {};
-
-template <class T>
-struct contains_string_view<std::optional<T>, void>
-    : contains_string_view<bare_t<T>> {};
-
-template <class T, class Allocator>
-struct contains_string_view<std::vector<T, Allocator>, void>
-    : contains_string_view<bare_t<T>> {};
-
-template <class T, std::size_t N>
-struct contains_string_view<std::array<T, N>, void>
-    : contains_string_view<bare_t<T>> {};
-
-template <class A, class B>
-struct contains_string_view<std::pair<A, B>, void>
-    : std::bool_constant<contains_string_view<bare_t<A>>::value ||
-                         contains_string_view<bare_t<B>>::value> {};
-
-template <class Tuple, std::size_t... Index>
-constexpr bool tuple_contains_string_view_types(
-    std::index_sequence<Index...>) {
-  return (contains_string_view<
-              bare_t<std::tuple_element_t<Index, Tuple>>>::value ||
-          ...);
-}
-
-template <class... Ts>
-struct contains_string_view<std::tuple<Ts...>, void>
-    : std::bool_constant<
-          tuple_contains_string_view_types<std::tuple<Ts...>>(
-              std::index_sequence_for<Ts...>{})> {};
-
-template <class Key, class Mapped, class Compare, class Allocator>
-struct contains_string_view<std::map<Key, Mapped, Compare, Allocator>, void>
-    : std::bool_constant<contains_string_view<bare_t<Key>>::value ||
-                         contains_string_view<bare_t<Mapped>>::value> {};
-
-template <class Key, class Mapped, class Hash, class Equal, class Allocator>
-struct contains_string_view<
-    std::unordered_map<Key, Mapped, Hash, Equal, Allocator>, void>
-    : std::bool_constant<contains_string_view<bare_t<Key>>::value ||
-                         contains_string_view<bare_t<Mapped>>::value> {};
-
-template <class Descriptor, class = void>
+template <class Descriptor, class SeenList, class = void>
 struct descriptor_contains_string_view : std::false_type {};
 
-template <class Pointer>
+template <class Pointer, class SeenList>
 struct descriptor_contains_string_view<
-    field<Pointer>,
+    field<Pointer>, SeenList,
     std::void_t<typename member_pointer_value<Pointer>::type>>
-    : contains_string_view<
-          bare_t<typename member_pointer_value<Pointer>::type>> {};
+    : std::bool_constant<type_contains_string_view<
+          bare_t<typename member_pointer_value<Pointer>::type>,
+          SeenList>()> {};
 
-template <class Tuple, std::size_t... Index>
+template <class Tuple, class SeenList, std::size_t... Index>
 constexpr bool tuple_contains_string_view(std::index_sequence<Index...>) {
   return (descriptor_contains_string_view<
-              std::tuple_element_t<Index, Tuple>>::value ||
+              std::tuple_element_t<Index, Tuple>, SeenList>::value ||
           ...);
 }
 
-template <class T, class... Seen>
-constexpr bool object_contains_string_view();
-
 template <class Descriptor, class SeenList>
-struct base_descriptor_contains_string_view : std::false_type {};
-
-template <class Descriptor, class... Seen>
-struct base_descriptor_contains_string_view<
-    Descriptor, base_type_list<Seen...>> {
-  static constexpr bool value = [] {
-    if constexpr (base_descriptor_type<Descriptor>) {
-      using base_type = bare_t<base_type_t<Descriptor>>;
-      return object_contains_string_view<base_type, Seen...>();
-    } else {
-      return false;
-    }
-  }();
-};
+constexpr bool base_descriptor_contains_string_view() {
+  if constexpr (base_descriptor_type<Descriptor>) {
+    using base_type = bare_t<base_type_t<Descriptor>>;
+    return type_contains_string_view<base_type, SeenList>();
+  } else {
+    return false;
+  }
+}
 
 template <class Bases, class SeenList, std::size_t... Index>
 constexpr bool base_tuple_contains_string_view(
     std::index_sequence<Index...>) {
   return (base_descriptor_contains_string_view<
-              std::tuple_element_t<Index, Bases>, SeenList>::value ||
+              std::tuple_element_t<Index, Bases>, SeenList>() ||
           ...);
 }
 
-template <class T, class... Seen>
-constexpr bool object_contains_string_view() {
+template <class T, class SeenList, std::size_t... Index>
+constexpr bool fixed_contains_string_view(std::index_sequence<Index...>) {
+  return (type_contains_string_view<
+              bare_t<std::tuple_element_t<Index, T>>, SeenList>() ||
+          ...);
+}
+
+template <class T, class SeenList>
+constexpr bool type_contains_string_view() {
   using bare = bare_t<T>;
-  if constexpr ((std::is_same_v<bare, Seen> || ...)) {
+  if constexpr (std::is_same_v<bare, std::string_view>) {
+    return true;
+  } else if constexpr (base_type_list_contains<bare, SeenList>::value) {
+    // Recursive member type: its fields are already being inspected by the
+    // outer occurrence, so this branch contributes no new string_view.
     return false;
-  } else {
+  } else if constexpr (is_optional_v<bare>) {
+    return type_contains_string_view<
+        typename optional_traits<bare>::value_type, SeenList>();
+  } else if constexpr (is_vector_v<bare>) {
+    return type_contains_string_view<
+        typename vector_traits<bare>::value_type, SeenList>();
+  } else if constexpr (is_array_v<bare>) {
+    return type_contains_string_view<
+        typename array_traits<bare>::value_type, SeenList>();
+  } else if constexpr (is_fixed_sequence_v<bare>) {
+    return fixed_contains_string_view<bare, SeenList>(
+        std::make_index_sequence<std::tuple_size_v<bare>>{});
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    return type_contains_string_view<key_type, SeenList>() ||
+           type_contains_string_view<
+               typename map_traits<bare>::mapped_type, SeenList>();
+  } else if constexpr (reflectable<bare> || has_bases<bare>) {
+    using next_seen = typename base_type_list_prepend<bare, SeenList>::type;
     bool result = false;
     if constexpr (reflectable<bare>) {
       using descriptors_type = std::remove_cvref_t<
           decltype(reflect_fields(std::declval<const bare&>()))>;
       if constexpr (tuple_like_type<descriptors_type>) {
         result = result ||
-                 tuple_contains_string_view<descriptors_type>(
+                 tuple_contains_string_view<descriptors_type, next_seen>(
                      std::make_index_sequence<
                          std::tuple_size_v<descriptors_type>>{});
       }
@@ -491,25 +467,20 @@ constexpr bool object_contains_string_view() {
           decltype(reflect_bases(std::declval<const bare&>()))>;
       if constexpr (tuple_like_type<bases_type>) {
         result = result ||
-                 base_tuple_contains_string_view<
-                     bases_type, base_type_list<Seen..., bare>>(
+                 base_tuple_contains_string_view<bases_type, next_seen>(
                      std::make_index_sequence<
                          std::tuple_size_v<bases_type>>{});
       }
     }
     return result;
+  } else {
+    return false;
   }
 }
 
-template <class T>
-struct contains_string_view<
-    T, std::enable_if_t<(reflectable<T> || has_bases<T>) &&
-                        !is_optional_v<T> && !is_vector_v<T> &&
-                        !is_array_v<T> && !is_pair_v<T> && !is_tuple_v<T> &&
-                        !is_map_v<T> &&
-                        !std::is_same_v<T, std::string_view>>> {
-  static constexpr bool value = object_contains_string_view<T>();
-};
+template <class T, class = void>
+struct contains_string_view
+    : std::bool_constant<type_contains_string_view<T>()> {};
 
 template <class T>
 struct reflection_type_tag {

@@ -2744,4 +2744,146 @@ static_assert(!reflect::engine::contains_string_view_v<modern_derived_t>);
       }
     }};
 
+// Recursive inherited types: reflection must terminate on the cycle in trait
+// checks while still traversing finite values at runtime.
+struct rec_tree_base;
+struct rec_tree_node;
+struct rec_tree_base {
+  std::vector<rec_tree_node> children;
+};
+
+struct rec_tree_node : rec_tree_base {
+  int value = 0;
+};
+
+inline constexpr auto reflect_fields(const rec_tree_base&) {
+  return std::tuple{field{"children", &rec_tree_base::children}};
+}
+
+inline constexpr auto reflect_fields(const rec_tree_node&) {
+  return std::tuple{field{"value", &rec_tree_node::value}};
+}
+
+inline constexpr auto reflect_bases(const rec_tree_node&) {
+  return std::tuple{base<rec_tree_base>{}};
+}
+
+// Recursive member first, string_view later: cycle handling must not hide the
+// later member from the string_view trait.
+struct rec_sv_base;
+struct rec_sv_node;
+struct rec_sv_base {
+  std::vector<rec_sv_node> children;
+  std::string_view label;
+};
+
+struct rec_sv_node : rec_sv_base {
+  int id = 0;
+};
+
+[[maybe_unused]] inline constexpr auto reflect_fields(const rec_sv_base&) {
+  return std::tuple{
+      field{"children", &rec_sv_base::children},
+      field{"label", &rec_sv_base::label},
+  };
+}
+
+[[maybe_unused]] inline constexpr auto reflect_fields(const rec_sv_node&) {
+  return std::tuple{field{"id", &rec_sv_node::id}};
+}
+
+[[maybe_unused]] inline constexpr auto reflect_bases(const rec_sv_node&) {
+  return std::tuple{base<rec_sv_base>{}};
+}
+
+static_assert(!reflect::engine::contains_string_view_v<rec_tree_base>);
+static_assert(!reflect::engine::contains_string_view_v<rec_tree_node>);
+static_assert(
+    !reflect::engine::contains_string_view_v<std::vector<rec_tree_node>>);
+static_assert(
+    !reflect::engine::contains_string_view_v<std::optional<rec_tree_node>>);
+static_assert(reflect::engine::field_names_unique_v<rec_tree_node>);
+static_assert(reflect::engine::detail::reflection_supported<rec_tree_node>());
+static_assert(reflect::engine::contains_string_view_v<rec_sv_base>);
+static_assert(reflect::engine::contains_string_view_v<rec_sv_node>);
+static_assert(
+    reflect::engine::contains_string_view_v<std::vector<rec_sv_node>>);
+static_assert(
+    reflect::engine::contains_string_view_v<std::optional<rec_sv_node>>);
+
+// @test inheritance.recursive.traits_and_roundtrip
+[[maybe_unused]] static const registrar test_inheritance_recursive_tree{
+    "inheritance.recursive.traits_and_roundtrip", [] {
+      rec_tree_node tree;
+      tree.value = 1;
+      tree.children.push_back(rec_tree_node{});
+      tree.children[0].value = 2;
+      tree.children[0].children.push_back(rec_tree_node{});
+      tree.children[0].children[0].value = 3;
+      const std::string tree_json =
+          R"({"children":[{"children":[{"children":[],"value":3}],"value":2}],"value":1})";
+      check_eq(stringify_of(tree), tree_json);
+
+      const auto dom = dom_parse_ok<rec_tree_node>(tree_json);
+      check_eq(dom.value, 1);
+      check_eq(dom.children[0].value, 2);
+      check_eq(dom.children[0].children[0].value, 3);
+      const auto od = ondemand_parse_ok<rec_tree_node>(tree_json);
+      check_eq(od.value, 1);
+      check_eq(od.children[0].children[0].value, 3);
+
+      const document doc = reflect::engine::to_document(tree);
+      const auto from_doc = reflect::engine::from_document<rec_tree_node>(doc);
+      check(from_doc.has_value(), "recursive inherited from_document");
+      if (from_doc) {
+        check_eq(from_doc->children[0].children[0].value, 3);
+      }
+      const auto from_val = reflect::engine::from_value<rec_tree_node>(doc.root());
+      check(from_val.has_value(), "recursive inherited from_value");
+      if (from_val) {
+        check_eq(from_val->children[0].value, 2);
+      }
+
+      reflect::json::builder staged;
+      staged.value(tree);
+      auto staged_doc = staged.build();
+      check(staged_doc.has_value(), "recursive inherited builder");
+      if (staged_doc) {
+        check_eq(reflect::json::stringify(*staged_doc), tree_json);
+      }
+
+      const auto records =
+          reflect::json::parse_many_typed<rec_tree_node>(tree_json + "\n");
+      check(records.has_value(), "recursive inherited stream parse");
+      if (records) {
+        check_eq(records->size(), std::size_t{1});
+        check_eq((*records)[0].children[0].value, 2);
+      }
+
+      const std::string missing_child_value =
+          R"({"children":[{"children":[]}],"value":1})";
+      const auto dom_err = dom_parse_error<rec_tree_node>(missing_child_value);
+      check_eq(dom_err.code, reflect::engine::error_code::missing_field);
+      check(dom_err.message.find("missing field 'value'") != std::string::npos,
+            "recursive inherited DOM missing field diagnostic");
+      check_eq(dom_err.path, std::string{"/children/0/value"});
+      const auto od_err =
+          ondemand_parse_error<rec_tree_node>(missing_child_value);
+      check_eq(od_err.code, reflect::engine::error_code::missing_field);
+      check_eq(od_err.path, std::string{"/children/0/value"});
+    }};
+
+// @test inheritance.numeric.underflow_policy
+[[maybe_unused]] static const registrar test_inheritance_underflow_policy{
+    "inheritance.numeric.underflow_policy", [] {
+      const std::string text =
+          R"({"id":1,"tag":"t","bonus":2,"score":1e-400})";
+      const auto dom = dom_parse_error<inh_derived_t>(text);
+      check_eq(dom.code, reflect::engine::error_code::number_out_of_range);
+      check_eq(dom.offset, text.find("1e-400"));
+      const auto od = ondemand_parse_ok<inh_derived_t>(text);
+      check_eq(od.score, 0.0);
+      check_eq(od.id, 1);
+    }};
+
 }  // namespace
