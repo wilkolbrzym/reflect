@@ -362,7 +362,19 @@ made.
   `architecture`.
 - `scripts/ci/select_tests.py` maps changed paths to labels and expands
   dependencies (for example, SIMD changes select scanner/on-demand/parser
-  tests; format contract changes select format and reflection tests).
+  tests; format contract changes select format and reflection tests). Pull
+  request labels are fed through `--labels` or `--labels-file` and processed
+  by the same deterministic plan: `area:*` labels add suites, full-suite labels
+  such as `needs tests`, `regression`, `area: build`, and `type: breaking`,
+  `type: build`, `type: revert`, or `type: security` select `__all__`, and
+  labels never remove path-selected coverage. The plan also emits benchmark,
+  fuzzing, docs, CodeQL, conformance, compiler, platform, priority, and merge
+  hints.
+- `scripts/ci/auto_label.py` is a deterministic path-to-label mapper for
+  missing catalog labels. The `Auto-label pull requests` workflow runs in the
+  base branch context, reads changed file names through the GitHub API, never
+  checks out or executes pull request code, and never removes or replaces
+  existing labels. Label events rerun the CI plan.
 - `scripts/ci/style_check.py` enforces no emoji, modules-only library source,
   format-agnostic engine/SIMD layers, umbrella exports, repository text
   hygiene (BOM/CRLF/tabs/trailing whitespace), and the test LOC ratio; the
@@ -373,10 +385,12 @@ made.
   mandatory PR labels, module documentation coverage, build presets,
   deterministic library sources, and CI coverage.
 - Documentation-only changes run style and conformance checks; code changes
-  run selected labels plus style/architecture; pushes to `main` run everything.
-- Four Clang libFuzzer targets under `tests/fuzz/` and two long-running
-  ASan+UBSan stress workflows are configured as described in the repository
-  workflows.
+  run selected labels plus style/architecture; label-selected suites and full
+  triggers expand that baseline; pushes to `main` run everything.
+- The `Fuzz` workflow runs 2 minutes per target on pull requests labeled
+  `needs fuzzing`, or 60 minutes per target on manual dispatch. Four Clang
+  libFuzzer targets under `tests/fuzz/` and two long-running ASan+UBSan stress
+  workflows are configured as described in the repository workflows.
 - CodeQL scans `actions`, `c-cpp`, and `python` on pushes to `main`, in a full
   repository run every Sunday (03:23 UTC), and on pull requests carrying the
   `codeql` label; Dependabot checks GitHub Actions and the CI CMake requirement

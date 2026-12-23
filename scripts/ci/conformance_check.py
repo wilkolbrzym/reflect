@@ -258,9 +258,12 @@ def check_ci(root: Path, errors: list[str]) -> None:
         "clang-release",
         "gcc-release",
         "test_select_tests.py",
+        "test_auto_label.py",
         "test_style_check.py",
         "test_conformance_check.py",
         "conformance_check.py",
+        "--labels-file",
+        "Label guidance",
     ):
         if required not in ci:
             errors.append(f"ci.yml missing required coverage item: {required}")
@@ -268,6 +271,20 @@ def check_ci(root: Path, errors: list[str]) -> None:
         errors.append("ci.yml missing ASan+UBSan coverage")
     if ci.count("compiler: clang") < 2:
         errors.append("ci.yml must cover Clang in test and sanitizer jobs")
+    fuzz = read(root / ".github" / "workflows" / "fuzz.yml")
+    if "pull_request:" not in fuzz or "needs fuzzing" not in fuzz:
+        errors.append("fuzz workflow must support the needs fuzzing label")
+    auto_label = read(root / ".github" / "workflows" / "auto-label.yml")
+    for required in (
+        "pull_request_target:",
+        "persist-credentials: false",
+        "auto_label.py",
+        "--existing-file",
+    ):
+        if required not in auto_label:
+            errors.append(f"auto-label.yml missing required item: {required}")
+    if "pull_request.head" in auto_label:
+        errors.append("auto-label.yml must not check out pull request head code")
 
 
 def collect_errors(root: Path = ROOT) -> list[str]:

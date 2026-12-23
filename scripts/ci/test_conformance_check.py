@@ -148,6 +148,18 @@ def main() -> int:
         ),
         "PR template missing mandatory labels checklist item",
     )
+    expect_error(
+        "auto-label checks out head",
+        lambda root: (root / ".github" / "workflows" / "auto-label.yml").write_text(
+            (root / ".github" / "workflows" / "auto-label.yml").read_text(
+                encoding="utf-8"
+            )
+            .replace("persist-credentials: false", "persist-credentials: true")
+            + "\n# github.event.pull_request.head\n",
+            encoding="utf-8",
+        ),
+        "auto-label.yml must not check out pull request head code",
+    )
 
     if failures:
         for failure in failures:

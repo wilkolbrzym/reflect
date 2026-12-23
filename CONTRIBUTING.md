@@ -68,12 +68,18 @@ Tests are intentionally large and focused.
 - Test code must stay at least 2x the library code LOC.
 - Do not test only what cannot change. Test boundaries, errors, exact offsets,
   roundtrips, and regressions.
-- CI selects tests by changed paths; labels include `engine`, `simd`,
-  `scanner`, `ondemand`, `lexer`, `parser`, `serializer`, `reflection`,
-  `format`, `style`, and `architecture`.
+- CI selects tests by changed paths and pull request labels; labels include
+  `engine`, `simd`, `scanner`, `ondemand`, `lexer`, `parser`, `serializer`,
+  `reflection`, `format`, `style`, and `architecture`.
+- Changed paths establish the baseline selection. Labels can add suites or
+  force the full suite, but never remove coverage selected by changed paths.
+- The plan emits hints for benchmarks, fuzzing, documentation, CodeQL,
+  conformance, compiler and platform labels. See
+  [docs/usage/development.md](docs/usage/development.md) for the label rules.
 
 The style and architecture checks live in `scripts/ci/style_check.py`; smart
-test selection lives in `scripts/ci/select_tests.py`.
+test selection lives in `scripts/ci/select_tests.py`; deterministic path
+auto-labeling lives in `scripts/ci/auto_label.py`.
 
 ## Labels
 
@@ -84,8 +90,32 @@ automation, changelog generation, and release notes from losing changes; the
 `Pull request labels` workflow enforces this contract. Add additional labels
 such as `compiler: gcc`, `compiler: clang`, `compiler: msvc`,
 `platform: linux`, `platform: macos`, `platform: windows`, `needs tests`,
-`needs fuzzing`, `codeql`, or `merge when green` when applicable.
-Labels are mandatory even when a pull request is closed without merging.
+`needs benchmark`, `needs fuzzing`, `needs docs`, `codeql`, or `merge when
+green` when applicable. Labels are mandatory even when a pull request is closed
+without merging.
+
+Label-driven CI rules:
+
+- `area:*` labels add the matching CTest suites, for example `area: parser`,
+  `area: simd`, `area: reflection`, or `area: json`.
+- `needs tests`, `regression`, `area: build`, and `type: breaking`, `type:
+  build`, `type: revert`, or `type: security` select the full suite.
+- `needs benchmark`, `type: performance`, and `area: performance` select the
+  performance suites and set the benchmark hint. The benchmark matrix remains a
+  manual or path-triggered workflow.
+- `needs fuzzing` runs the Fuzz workflow for 2 minutes per target on the pull
+  request. Manual dispatches keep the 60-minute default.
+- `needs docs`, `codeql`, `compiler:*`, `platform:*`, `priority:*`, and merge
+  labels produce plan outputs and guidance. Higher priority wins when several
+  `priority:*` labels are present; conflicting `merge:*` labels report a
+  conflict; `do not merge` overrides `merge when green` without skipping CI.
+- Labels never suppress path-based coverage. `compiler: msvc` and `platform:
+  macos` or `platform: windows` are reported as hints because only Linux
+  runners are configured.
+
+The `Auto-label pull requests` workflow adds missing catalog labels from
+changed paths without removing or replacing existing labels. It runs in the
+base branch context and never executes pull request code.
 
 The label catalog is in [.github/labels.json](.github/labels.json). Important
 labels:

@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Deterministic self-tests for scripts/ci/auto_label.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+AUTO_LABEL = Path(__file__).resolve().parent / "auto_label.py"
+
+spec = importlib.util.spec_from_file_location("auto_label", AUTO_LABEL)
+assert spec is not None and spec.loader is not None
+auto_label = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(auto_label)
+
+CATALOG = auto_label.load_catalog()
+
+
+def run_auto(
+    changed: list[str],
+    existing: list[str] | None = None,
+    existing_mode: str = "json",
+) -> tuple[int, list[str], str]:
+    args = [sys.executable, str(AUTO_LABEL)]
+    with tempfile.TemporaryDirectory() as directory:
+        changed_path = Path(directory) / "changed.txt"
+        changed_path.write_text("\n".join(changed) + "\n", encoding="utf-8")
+        args.append(str(changed_path))
+        if existing is not None:
+            existing_path = Path(directory) / "existing.txt"
+            if existing_mode == "json":
+                existing_path.write_text(json.dumps(existing), encoding="utf-8")
+            else:
+                existing_path.write_text("\n".join(existing) + "\n", encoding="utf-8")
+            args.extend(["--existing-file", str(existing_path)])
+        proc = subprocess.run(
+            args,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    return proc.returncode, proc.stdout.splitlines(), proc.stderr
+
+
+def main() -> int:
+    failures: list[str] = []
+    passed = 0
+
+    def check(condition: bool, message: str) -> None:
+        nonlocal passed
+        if condition:
+            passed += 1
+        else:
+            failures.append(message)
+
+    def expect(changed: list[str], expected: set[str], why: str) -> None:
+        code, labels, stderr = run_auto(changed)
+        check(code == 0, f"{why}: exit code {code}, stderr {stderr!r}")
+        check(set(labels) == expected, f"{why}: expected {sorted(expected)}, got {labels}")
+        unknown = set(labels) - CATALOG
+        check(not unknown, f"{why}: emitted labels outside catalog {sorted(unknown)}")
+
+    # Empty input and ordinary files add nothing.
+    expect([], set(), "empty change set")
+    check(run_auto(["unknown/path.bin"])[1] == [], "unknown path should not add labels")
+
+    # Documentation-only changes select docs area and docs type.
+    expect(["docs/usage.md"], {"area: docs", "type: docs"}, "docs markdown")
+    expect(["README.md", "assets/logo.png"], {"area: docs", "type: docs"}, "docs files")
+
+    # Source mappings.
+    expect(["src/formats/json/parser.cppm"], {"area: parser"}, "json parser")
+    expect(["src/formats/json/lexer.cppm"], {"area: lexer"}, "json lexer")
+    expect(["src/formats/json/serializer.cppm"], {"area: serializer"}, "json serializer")
+    expect(["src/formats/json/reflect.cppm"], {"area: reflection"}, "json reflect")
+    expect(["src/formats/json/json.cppm"], {"area: json"}, "json umbrella")
+    expect(["src/formats/json/patch.cppm"], {"area: json"}, "json patch")
+    expect(["src/simd/common.cppm"], {"area: simd"}, "simd")
+    expect(["src/engine/engine.cppm"], {"area: api"}, "engine core")
+    expect(["src/reflect.cppm"], {"area: api"}, "reflect umbrella")
+    expect(["src/engine/reflection.cppm"], {"area: reflection"}, "engine reflection")
+
+    # Test mappings also carry area: tests.
+    expect(
+        ["tests/parser/test_parser.cpp"],
+        {"area: parser", "area: tests", "type: tests"},
+        "parser test",
+    )
+    expect(
+        ["tests/parser/test_lexer.cpp"],
+        {"area: lexer", "area: tests", "type: tests"},
+        "lexer test",
+    )
+    expect(
+        ["tests/simd/test_simd.cpp"],
+        {"area: simd", "area: tests", "type: tests"},
+        "simd test",
+    )
+    expect(
+        ["tests/ondemand/test_ondemand.cpp"],
+        {"area: json", "area: tests", "type: tests"},
+        "ondemand test",
+    )
+    expect(
+        ["tests/CMakeLists.txt"],
+        {"area: build", "area: tests", "type: tests"},
+        "test CMake file",
+    )
+
+    # CI, tooling, repository, build, and benchmark mappings.
+    expect(
+        [".github/workflows/ci.yml"],
+        {"area: ci", "type: ci"},
+        "workflow file",
+    )
+    expect(
+        ["scripts/ci/select_tests.py"],
+        {"area: ci", "area: tooling", "type: ci"},
+        "CI script",
+    )
+    expect([".github/dependabot.yml"], {"area: ci", "type: ci"}, "dependabot config")
+    expect(
+        [".github/pull_request_template.md"],
+        {"area: repo", "type: docs"},
+        "pull request template",
+    )
+    expect(["CMakeLists.txt"], {"area: build", "type: build"}, "root CMake")
+    expect(
+        ["requirements.txt"],
+        {"area: build", "area: ci", "type: build"},
+        "requirements file",
+    )
+    expect(
+        ["benchmarks/bench_parse.cpp"],
+        {"area: performance", "type: performance"},
+        "benchmark file",
+    )
+
+    # Mixed changes add their structural areas but do not infer a type.
+    expect(
+        ["docs/usage.md", "src/formats/json/parser.cppm"],
+        {"area: docs", "area: parser"},
+        "docs plus parser",
+    )
+    expect(
+        ["docs/usage.md", ".github/workflows/ci.yml"],
+        {"area: docs", "area: ci"},
+        "docs plus workflow",
+    )
+
+    # Existing labels are preserved and never duplicated or replaced.
+    code, labels, _ = run_auto(
+        [".github/workflows/ci.yml"],
+        existing=["type: dependencies", "area: ci"],
+    )
+    check(code == 0 and labels == [], f"dependabot workflow labels: got {labels}")
+    code, labels, _ = run_auto(
+        ["requirements.txt"],
+        existing=["type: dependencies", "area: ci"],
+    )
+    check(
+        code == 0 and labels == ["area: build"],
+        f"dependabot requirements labels: got {labels}",
+    )
+    code, labels, _ = run_auto(
+        [".github/workflows/ci.yml"],
+        existing=["type: bug"],
+    )
+    check(
+        code == 0 and labels == ["area: ci"],
+        f"existing type must not get a second type: got {labels}",
+    )
+    code, labels, _ = run_auto(
+        ["src/formats/json/parser.cppm"],
+        existing=["Area: Parser", "area: docs"],
+        existing_mode="newline",
+    )
+    check(
+        code == 0 and labels == [],
+        f"case-insensitive existing area: got {labels}",
+    )
+    code, labels, _ = run_auto(
+        ["src/formats/json/parser.cppm"],
+        existing=["area: docs", "Type: Bug"],
+        existing_mode="newline",
+    )
+    check(
+        code == 0 and labels == ["area: parser"],
+        f"existing labels in text file: got {labels}",
+    )
+
+    # Order of changed paths does not affect output, and duplicates collapse.
+    first = run_auto(["tests/simd/test_simd.cpp", "src/simd/common.cppm"])[1]
+    second = run_auto(["src/simd/common.cppm", "tests/simd/test_simd.cpp"])[1]
+    third = run_auto(["src/simd/common.cppm", "src/simd/common.cppm"])[1]
+    check(first == second, f"order dependence: {first} != {second}")
+    check(set(first) == {"area: simd", "area: tests"}, f"mixed simd: {first}")
+    check(third == ["area: simd"], f"duplicates collapse: {third}")
+
+    # Invalid label files and missing catalogs fail explicitly.
+    with tempfile.TemporaryDirectory() as directory:
+        bad = Path(directory) / "bad.json"
+        bad.write_text("[not json", encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(AUTO_LABEL), "--existing-file", str(bad)],
+            input="docs/usage.md\n",
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        check(proc.returncode == 2, f"invalid JSON should exit 2, got {proc.returncode}")
+        missing = Path(directory) / "missing.json"
+        proc = subprocess.run(
+            [sys.executable, str(AUTO_LABEL), "--catalog", str(missing)],
+            input="docs/usage.md\n",
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        check(proc.returncode == 2, f"missing catalog should exit 2, got {proc.returncode}")
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}")
+    print(f"auto-label self-test: {passed} passed, {len(failures)} failed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

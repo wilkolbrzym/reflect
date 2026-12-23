@@ -83,6 +83,26 @@ Changes under `examples/` require a build and select the `examples` label
 Documentation changes under `docs/`, including `docs/usage/`, do not trigger a
 build. `scripts/ci/test_select_tests.py` verifies these mappings.
 
+Pull request labels are part of the same plan and take precedence only by
+adding coverage: changed files set the baseline, and labels can add suites or
+force the full suite, but never remove path-selected tests. `area:*` labels add
+the matching suites; `needs tests`, `regression`, `area: build`, and `type:
+breaking`, `type: build`, `type: revert`, or `type: security` select the full
+suite. `needs benchmark`, `type: performance`, and `area: performance` select the
+performance suites and set the benchmark hint. `needs fuzzing` runs the Fuzz
+workflow for 2 minutes per target on pull requests. `needs docs`, `codeql`,
+`compiler:*`, `platform:*`, `priority:*`, and merge labels produce deterministic
+plan outputs consumed by the `Label guidance` job; conflicting priorities select
+the highest (`critical`, `high`, `medium`, `low`, `backlog`), conflicting
+`merge:*` labels report `conflict`, and `do not merge` overrides `merge when
+green` without skipping CI. Unknown labels are ignored with a plan note.
+
+`scripts/ci/auto_label.py` deterministically adds missing catalog labels from
+changed paths and preserves existing labels. The `Auto-label pull requests`
+workflow runs in the base branch context and never executes pull request code.
+`scripts/ci/test_auto_label.py` verifies path mappings, Dependabot labels,
+existing-label handling, and fallbacks.
+
 `scripts/ci/style_check.py` enforces no emoji, no tabs/trailing whitespace,
 modules-only library sources, format-agnostic engine/SIMD layers, umbrella
 exports, and test LOC at least 2x library LOC. The `style.*` and
@@ -91,11 +111,16 @@ and module/architecture rules.
 
 CI workflows:
 
-- `.github/workflows/ci.yml`: style/architecture, GCC 16 and Clang 23 builds,
-  selected or full test suite, aggregate required gate.
+- `.github/workflows/ci.yml`: label-aware plan, label guidance, style and
+  architecture checks, GCC 16 and Clang 23 builds, selected or full test suite,
+  aggregate required gate.
+- `.github/workflows/auto-label.yml`: deterministic path-based catalog labels
+  in the base branch context without checking out pull request code.
 - `.github/workflows/benchmarks.yml`: native x86 ISA matrix, AVX-512 under
   Intel SDE 10.17, QEMU x86 CPU models, native ARM64 NEON, and aggregate
   benchmark summary.
+- `.github/workflows/fuzz.yml`: manual 60-minute libFuzzer runs and bounded
+  2-minute runs per target on pull requests labeled `needs fuzzing`.
 
 ## Cross-compiling for AArch64 NEON
 

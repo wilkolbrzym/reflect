@@ -9,6 +9,8 @@ configured build directory.
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -36,31 +38,64 @@ def discovered_labels() -> set[str]:
     return labels
 
 
-def run_selector(changed: list[str] | None, use_stdin: bool = False) -> dict[str, str]:
+def run_selector(
+    changed: list[str] | None,
+    use_stdin: bool = False,
+    label_list: list[str] | None = None,
+    label_mode: str = "file-json",
+    env_labels: str | None = None,
+    check: bool = True,
+) -> dict[str, str] | subprocess.CompletedProcess[str]:
     args = [sys.executable, str(SELECTOR)]
     stdin = None
-    temp_path: Path | None = None
-    if use_stdin:
-        stdin = "\n".join(changed or []) + "\n"
-    else:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", suffix=".txt", delete=False
-        ) as handle:
-            handle.write("\n".join(changed or []) + "\n")
-            temp_path = Path(handle.name)
-        args.append(str(temp_path))
-    try:
+    env = os.environ.copy()
+    env.pop("PR_LABELS", None)
+    env.pop("CI_PR_LABELS", None)
+    with tempfile.TemporaryDirectory() as directory:
+        temp_dir = Path(directory)
+        if use_stdin:
+            stdin = "\n".join(changed or []) + "\n"
+        else:
+            changed_path = temp_dir / "changed.txt"
+            changed_path.write_text(
+                "\n".join(changed or []) + "\n", encoding="utf-8"
+            )
+            args.append(str(changed_path))
+        if label_list is not None:
+            if label_mode == "file-json":
+                labels_path = temp_dir / "labels.json"
+                labels_path.write_text(json.dumps(label_list), encoding="utf-8")
+                args.extend(["--labels-file", str(labels_path)])
+            elif label_mode == "file-newline":
+                labels_path = temp_dir / "labels.txt"
+                labels_path.write_text("\n".join(label_list) + "\n", encoding="utf-8")
+                args.extend(["--labels-file", str(labels_path)])
+            elif label_mode == "arg-json":
+                args.extend(["--labels", json.dumps(label_list)])
+            elif label_mode == "arg-newline":
+                args.extend(["--labels", "\n".join(label_list)])
+            elif label_mode == "repeat":
+                for label in label_list:
+                    args.extend(["--labels", label])
+            elif label_mode == "env-json":
+                env["PR_LABELS"] = json.dumps(label_list)
+            elif label_mode == "env-newline":
+                env["PR_LABELS"] = "\n".join(label_list)
+            else:
+                raise ValueError(f"unknown label mode: {label_mode}")
+        if env_labels is not None:
+            env["PR_LABELS"] = env_labels
         proc = subprocess.run(
             args,
             input=stdin,
             cwd=ROOT,
             capture_output=True,
             text=True,
-            check=True,
+            check=check,
+            env=env,
         )
-    finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
+    if not check:
+        return proc
     result: dict[str, str] = {}
     for line in proc.stdout.splitlines():
         if "=" in line:
@@ -290,6 +325,513 @@ def main() -> int:
     stdin_result = run_selector(["docs/usage.md"], use_stdin=True)
     check(stdin_result.get("run_build") == "false", "stdin docs-only should not build")
     check(stdin_result.get("labels") == "", "stdin docs-only should emit empty labels")
+
+    required_keys = {
+        "labels",
+        "run_build",
+        "summary",
+        "run_benchmarks",
+        "run_fuzzing",
+        "docs_required",
+        "tests_required",
+        "run_codeql",
+        "conformance_hint",
+        "compilers",
+        "platforms",
+        "priority",
+        "merge_policy",
+        "hold_merge",
+        "label_notes",
+    }
+
+    def output_labels(result: dict[str, str]) -> set[str]:
+        text = result.get("labels", "")
+        return set(text.split("|")) if text else set()
+
+    def expect_label_build(
+        changed: list[str],
+        label_input: list[str],
+        required: set[str],
+        why: str,
+        mode: str = "file-json",
+    ) -> dict[str, str]:
+        result = run_selector(changed, label_list=label_input, label_mode=mode)
+        check("labels" in result, f"{why}: missing labels output")
+        check(result.get("run_build") == "true", f"{why}: expected run_build=true")
+        selected_out = output_labels(result)
+        unknown = selected_out - labels
+        check(not unknown, f"{why}: unknown CTest labels {sorted(unknown)}")
+        missing = required - selected_out
+        check(not missing, f"{why}: missing CTest labels {sorted(missing)}")
+        check(select_tests.FULL not in selected_out, f"{why}: unexpectedly full suite")
+        check("style" in selected_out, f"{why}: style label missing")
+        check("architecture" in selected_out, f"{why}: architecture label missing")
+        return result
+
+    def expect_label_full(
+        changed: list[str],
+        label_input: list[str],
+        why: str,
+    ) -> dict[str, str]:
+        result = run_selector(changed, label_list=label_input)
+        check(
+            result.get("labels") == "__all__",
+            f"{why}: expected __all__, got {result.get('labels')!r}",
+        )
+        check(result.get("run_build") == "true", f"{why}: expected run_build=true")
+        return result
+
+    # Default plan outputs and metadata are stable for an unlabeled docs change.
+    default_result = run_selector(["docs/usage.md"])
+    check(required_keys <= set(default_result), f"missing plan outputs: {sorted(required_keys - set(default_result))}")
+    for key, value in default_result.items():
+        check("\n" not in value, f"{key}: output must be single line")
+    check(default_result["run_benchmarks"] == "false", "default run_benchmarks")
+    check(default_result["run_fuzzing"] == "false", "default run_fuzzing")
+    check(default_result["docs_required"] == "false", "default docs_required")
+    check(default_result["tests_required"] == "false", "default tests_required")
+    check(default_result["run_codeql"] == "false", "default run_codeql")
+    check(default_result["conformance_hint"] == "false", "default conformance_hint")
+    check(default_result["compilers"] == "gcc,clang", "default compilers")
+    check(default_result["platforms"] == "linux", "default platforms")
+    check(default_result["priority"] == "", "default priority")
+    check(default_result["merge_policy"] == "squash", "default merge policy")
+    check(default_result["hold_merge"] == "false", "default hold merge")
+    check(default_result["label_notes"] == "", "default label notes")
+
+    # Empty label inputs match no labels across every input mode.
+    for mode, label_input in (
+        ("file-json", []),
+        ("file-newline", []),
+        ("arg-json", []),
+        ("arg-newline", []),
+        ("env-json", []),
+        ("env-newline", []),
+    ):
+        empty_result = run_selector(
+            ["docs/usage.md"], label_list=label_input, label_mode=mode
+        )
+        check(
+            empty_result == default_result,
+            f"empty labels via {mode} differ: {empty_result}",
+        )
+
+    # Label-only changes on docs paths pull in the matching suites and a build.
+    expect_label_build(
+        ["docs/usage.md"],
+        ["area: parser"],
+        {"lexer", "parser"},
+        "label-only area parser",
+    )
+    expect_label_build(
+        ["docs/usage.md"],
+        ["area: lexer"],
+        {"lexer"},
+        "label-only area lexer",
+    )
+    expect_label_build(
+        ["docs/usage.md"],
+        ["area: serializer"],
+        {"serializer"},
+        "label-only area serializer",
+    )
+    expect_label_build(
+        ["docs/usage.md"],
+        ["area: json"],
+        {
+            "builder",
+            "clean",
+            "io",
+            "ondemand",
+            "parser",
+            "patch",
+            "reflection",
+            "scanner",
+            "serializer",
+            "stream",
+            "validate",
+        },
+        "label-only area json",
+    )
+    expect_label_build(
+        ["docs/usage.md"],
+        ["area: simd"],
+        {"simd"},
+        "label-only area simd",
+    )
+    expect_label_build(
+        ["docs/usage.md"],
+        ["area: diagnostics"],
+        {"api", "lexer", "parser"},
+        "label-only area diagnostics",
+    )
+    expect_label_build(
+        ["docs/usage.md"],
+        ["area: unicode"],
+        {"lexer", "parser", "scanner"},
+        "label-only area unicode",
+    )
+    expect_label_build(
+        ["docs/usage.md"],
+        ["area: numbers"],
+        {"lexer", "ondemand", "parser"},
+        "label-only area numbers",
+    )
+    expect_label_build(
+        ["docs/usage.md"],
+        ["area: tests"],
+        {"conformance"},
+        "label-only area tests",
+    )
+    expect_label_build(
+        ["docs/usage.md"],
+        ["type: tests"],
+        {"conformance"},
+        "label-only type tests",
+    )
+
+    # Performance labels and needs benchmark select performance suites and a hint.
+    for label_input, why in (
+        (["area: performance"], "area performance"),
+        (["type: performance"], "type performance"),
+        (["needs benchmark"], "needs benchmark"),
+    ):
+        result = expect_label_build(
+            ["docs/usage.md"],
+            label_input,
+            {"perf_dom", "perf_typed", "perf_simd"},
+            why,
+        )
+        check(result["run_benchmarks"] == "true", f"{why}: benchmark hint")
+    benchmark_result = run_selector(["docs/usage.md"], label_list=["needs benchmark"])
+    check(
+        "Benchmarks workflow manually" in benchmark_result["label_notes"],
+        f"needs benchmark note missing: {benchmark_result['label_notes']!r}",
+    )
+
+    # Full-suite label triggers.
+    for label_name in (
+        "needs tests",
+        "regression",
+        "area: build",
+        "type: breaking",
+        "type: build",
+        "type: revert",
+        "type: security",
+    ):
+        full_result = expect_label_full(
+            ["docs/usage.md"], [label_name], f"full trigger {label_name}"
+        )
+        check(
+            required_keys <= set(full_result),
+            f"{label_name}: full result missing plan outputs",
+        )
+    check(
+        run_selector(["docs/usage.md"], label_list=["needs tests"])["tests_required"]
+        == "true",
+        "needs tests should set tests_required",
+    )
+    for label_name in ("area: build", "regression", "type: breaking", "type: build"):
+        check(
+            run_selector(["docs/usage.md"], label_list=[label_name])["conformance_hint"]
+            == "true",
+            f"{label_name}: expected conformance_hint",
+        )
+
+    # Docs, fuzzing, CodeQL, and metadata labels do not build docs-only changes.
+    docs_required = run_selector(["docs/usage.md"], label_list=["needs docs"])
+    check(docs_required["run_build"] == "false", "needs docs must not build docs-only")
+    check(docs_required["docs_required"] == "true", "needs docs flag")
+    fuzz_result = run_selector(["docs/usage.md"], label_list=["needs fuzzing"])
+    check(fuzz_result["run_build"] == "false", "needs fuzzing must not build CI suite")
+    check(fuzz_result["run_fuzzing"] == "true", "needs fuzzing flag")
+    check(
+        "Fuzz workflow" in fuzz_result["label_notes"],
+        "needs fuzzing note missing",
+    )
+    codeql_result = run_selector(["docs/usage.md"], label_list=["codeql"])
+    check(codeql_result["run_build"] == "false", "codeql must not build docs-only")
+    check(codeql_result["run_codeql"] == "true", "codeql flag")
+    check(codeql_result["conformance_hint"] == "true", "codeql conformance hint")
+
+    for label_name in (
+        "area: ci",
+        "area: repo",
+        "area: tooling",
+        "type: ci",
+    ):
+        result = run_selector(["docs/usage.md"], label_list=[label_name])
+        check(result["run_build"] == "false", f"{label_name}: docs-only must not build")
+        check(result["labels"] == "", f"{label_name}: docs-only must have no labels")
+        check(result["conformance_hint"] == "true", f"{label_name}: conformance hint")
+        check(result["label_notes"] == "", f"{label_name}: unexpected notes")
+
+    for label_name in ("area: docs", "type: docs"):
+        result = run_selector(["docs/usage.md"], label_list=[label_name])
+        check(result["run_build"] == "false", f"{label_name}: docs-only must not build")
+        check(result["docs_required"] == "false", f"{label_name}: not needs docs")
+        check(result["labels"] == "", f"{label_name}: no labels")
+
+    # Priority, merge, and review metadata labels do not change selection.
+    metadata_result = run_selector(
+        ["docs/usage.md"],
+        label_list=[
+            "priority: low",
+            "merge: rebase",
+            "review: approved",
+            "status: ready",
+            "c++26",
+            "blocked upstream",
+            "discussion",
+        ],
+    )
+    check(metadata_result["run_build"] == "false", "metadata labels must not build")
+    check(metadata_result["priority"] == "low", "metadata priority")
+    check(metadata_result["merge_policy"] == "rebase", "metadata merge policy")
+    check(metadata_result["label_notes"] == "", f"metadata notes: {metadata_result['label_notes']!r}")
+
+    # Labels never suppress path-based coverage.
+    docs_and_code = run_selector(
+        ["src/formats/json/parser.cppm"],
+        label_list=["type: docs", "area: docs"],
+    )
+    check(docs_and_code["run_build"] == "true", "type: docs must not suppress build")
+    check("parser" in output_labels(docs_and_code), "type: docs must keep parser label")
+    source_with_needs_docs = run_selector(
+        ["src/formats/json/parser.cppm"], label_list=["needs docs"]
+    )
+    check(source_with_needs_docs["run_build"] == "true", "needs docs must not suppress build")
+    check(source_with_needs_docs["docs_required"] == "true", "needs docs flag with source")
+
+    # Documented label conflicts resolve deterministically.
+    priority_conflict = run_selector(
+        ["docs/usage.md"],
+        label_list=["priority: low", "priority: critical", "priority: high"],
+    )
+    check(priority_conflict["priority"] == "critical", "priority conflict selection")
+    check(
+        "priority conflict" in priority_conflict["label_notes"],
+        f"priority conflict note missing: {priority_conflict['label_notes']!r}",
+    )
+    check(priority_conflict["run_build"] == "false", "priority conflict must not build")
+
+    merge_conflict = run_selector(
+        ["docs/usage.md"],
+        label_list=["merge: squash", "merge: rebase"],
+    )
+    check(merge_conflict["merge_policy"] == "conflict", "merge conflict policy")
+    check(
+        "merge label conflict" in merge_conflict["label_notes"],
+        f"merge conflict note missing: {merge_conflict['label_notes']!r}",
+    )
+    merge_hold = run_selector(
+        ["docs/usage.md"],
+        label_list=["do not merge", "merge when green"],
+    )
+    check(merge_hold["hold_merge"] == "true", "do not merge hold flag")
+    check(
+        "do not merge overrides merge when green" in merge_hold["label_notes"],
+        f"hold note missing: {merge_hold['label_notes']!r}",
+    )
+    hold_full = expect_label_full(
+        ["docs/usage.md"],
+        ["do not merge", "needs tests"],
+        "do not merge plus needs tests",
+    )
+    check(hold_full["hold_merge"] == "true", "do not merge must not skip tests")
+    for merge_label, expected_policy in (
+        ("merge: squash", "squash"),
+        ("merge: rebase", "rebase"),
+        ("merge: merge commit", "merge_commit"),
+    ):
+        result = run_selector(["docs/usage.md"], label_list=[merge_label])
+        check(
+            result["merge_policy"] == expected_policy,
+            f"{merge_label}: expected {expected_policy}, got {result['merge_policy']}",
+        )
+
+    # Compiler and platform labels produce matrix hints without narrowing.
+    compiler_result = run_selector(
+        ["docs/usage.md"], label_list=["compiler: gcc", "compiler: msvc"]
+    )
+    check(compiler_result["compilers"] == "gcc,clang,msvc", "compiler hints union")
+    check(compiler_result["run_build"] == "false", "compiler hints must not build")
+    check(
+        "compiler: msvc has no configured CI runner" in compiler_result["label_notes"],
+        f"msvc note missing: {compiler_result['label_notes']!r}",
+    )
+    platform_result = run_selector(
+        ["docs/usage.md"],
+        label_list=["platform: linux", "platform: macos", "platform: windows"],
+    )
+    check(
+        platform_result["platforms"] == "linux,macos,windows",
+        "platform hints union",
+    )
+    check(platform_result["run_build"] == "false", "platform hints must not build")
+    check(
+        "platform: macos has no configured CI runner" in platform_result["label_notes"],
+        f"macos note missing: {platform_result['label_notes']!r}",
+    )
+    check(
+        "platform: windows has no configured CI runner" in platform_result["label_notes"],
+        f"windows note missing: {platform_result['label_notes']!r}",
+    )
+    combined_hints = expect_label_build(
+        ["docs/usage.md"],
+        ["area: parser", "compiler: msvc", "platform: windows"],
+        {"parser"},
+        "area plus matrix hints",
+    )
+    check(combined_hints["compilers"] == "gcc,clang,msvc", "combined compiler hints")
+    check(combined_hints["platforms"] == "linux,windows", "combined platform hints")
+
+    # Dependabot-style labels and paths.
+    dependabot_workflow = run_selector(
+        [".github/workflows/ci.yml"],
+        label_list=["type: dependencies", "area: ci"],
+    )
+    check(dependabot_workflow["labels"] == "__all__", "dependabot workflow full")
+    check(dependabot_workflow["run_build"] == "true", "dependabot workflow build")
+    check(
+        dependabot_workflow["conformance_hint"] == "true",
+        "dependabot workflow conformance hint",
+    )
+    dependabot_requirements = run_selector(
+        ["requirements.txt"],
+        label_list=["type: dependencies", "area: ci"],
+    )
+    check(dependabot_requirements["labels"] == "__all__", "requirements full")
+    check(dependabot_requirements["run_build"] == "true", "requirements build")
+    dependabot_config = run_selector(
+        [".github/dependabot.yml"],
+        label_list=["type: dependencies", "area: ci"],
+    )
+    check(dependabot_config["run_build"] == "false", "dependabot config no build")
+    check(dependabot_config["labels"] == "", "dependabot config no labels")
+    check(
+        dependabot_config["conformance_hint"] == "true",
+        "dependabot config conformance hint",
+    )
+    dependabot_docs = run_selector(
+        ["docs/usage.md"], label_list=["type: dependencies", "area: ci"]
+    )
+    check(dependabot_docs["run_build"] == "false", "dependabot labels on docs")
+    dependabot_empty = run_selector(
+        [], label_list=["type: dependencies", "area: ci"]
+    )
+    check(dependabot_empty["labels"] == "__all__", "empty diff fallback full")
+    check(dependabot_empty["run_build"] == "true", "empty diff fallback build")
+
+    # Label order, duplicates, whitespace, and case do not change the plan.
+    labeled_docs = ["docs/usage.md"]
+    label_combination = [
+        "area: parser",
+        "area: serializer",
+        "area: simd",
+        "needs benchmark",
+        "compiler: msvc",
+        "priority: high",
+    ]
+    forward = run_selector(labeled_docs, label_list=label_combination)
+    reverse = run_selector(labeled_docs, label_list=list(reversed(label_combination)))
+    check(forward == reverse, f"label order changed plan: {forward} != {reverse}")
+    required_union = {"parser", "serializer", "simd", "perf_dom", "perf_typed", "perf_simd"}
+    check(
+        required_union <= output_labels(forward),
+        f"combination missing labels: {required_union - output_labels(forward)}",
+    )
+    check(forward["run_benchmarks"] == "true", "combination benchmark hint")
+    check(forward["compilers"] == "gcc,clang,msvc", "combination compiler hint")
+    check(forward["priority"] == "high", "combination priority")
+    duplicated = run_selector(
+        labeled_docs,
+        label_list=[" Area:  Parser ", "area: parser", "", "  "],
+    )
+    single = run_selector(labeled_docs, label_list=["area: parser"])
+    check(duplicated == single, "duplicates and whitespace must collapse")
+
+    # Every label input mode produces the same plan.
+    mode_labels = ["area: parser", "needs benchmark", "compiler: msvc"]
+    mode_results = []
+    for mode in (
+        "file-json",
+        "file-newline",
+        "arg-json",
+        "arg-newline",
+        "repeat",
+        "env-json",
+        "env-newline",
+    ):
+        mode_results.append(
+            run_selector(labeled_docs, label_list=mode_labels, label_mode=mode)
+        )
+    check(
+        all(item == mode_results[0] for item in mode_results[1:]),
+        f"label input modes differ: {mode_results}",
+    )
+
+    # Unknown labels are ignored with deterministic notes and safe fallback.
+    unknown_result = run_selector(
+        ["docs/usage.md"],
+        label_list=[
+            "foo",
+            "area: nonexistent",
+            "type: nonexistent",
+            "priority: urgent",
+            "compiler: unknown",
+            "platform: unknown",
+        ],
+    )
+    check(unknown_result["run_build"] == "false", "unknown labels must not build")
+    check(unknown_result["labels"] == "", "unknown labels must not select tests")
+    check(unknown_result["priority"] == "", "unknown priority must be ignored")
+    check(unknown_result["compilers"] == "gcc,clang", "unknown compiler ignored")
+    check(unknown_result["platforms"] == "linux", "unknown platform ignored")
+    check(
+        "unknown labels ignored:" in unknown_result["label_notes"],
+        f"unknown note missing: {unknown_result['label_notes']!r}",
+    )
+    for label_name in ("area: nonexistent", "foo", "priority: urgent"):
+        check(
+            label_name in unknown_result["label_notes"],
+            f"unknown label {label_name} not listed: {unknown_result['label_notes']!r}",
+        )
+    unknown_source = run_selector(
+        ["src/engine/engine.cppm"], label_list=["unknown-label"]
+    )
+    check(unknown_source["labels"] == "__all__", "unmapped label fallback keeps full")
+    check("unknown labels ignored:" in unknown_source["label_notes"], "unknown note with full")
+
+    # Full-suite metadata remains visible when paths force the full suite.
+    full_metadata = run_selector(
+        ["src/reflect.cppm"],
+        label_list=["needs benchmark", "compiler: msvc"],
+    )
+    check(full_metadata["labels"] == "__all__", "path full with labels")
+    check(full_metadata["run_benchmarks"] == "true", "path full benchmark hint")
+    check(full_metadata["compilers"] == "gcc,clang,msvc", "path full compiler hint")
+    full_with_trigger = run_selector(
+        ["src/reflect.cppm"], label_list=["needs tests"]
+    )
+    check(full_with_trigger["labels"] == "__all__", "path full plus full label")
+    check(
+        "label triggers: needs tests" in full_with_trigger["summary"],
+        f"full summary missing label trigger: {full_with_trigger['summary']!r}",
+    )
+    explicit_full_with_label = run_selector(
+        ["__all__"], label_list=["area: parser"]
+    )
+    check(explicit_full_with_label["labels"] == "__all__", "explicit full marker")
+    check(explicit_full_with_label["run_build"] == "true", "explicit full build")
+
+    # Invalid label JSON exits with a clear failure instead of selecting tests.
+    invalid = run_selector(
+        ["docs/usage.md"], env_labels="[not json", check=False
+    )
+    assert isinstance(invalid, subprocess.CompletedProcess)
+    check(invalid.returncode == 2, f"invalid labels env should exit 2, got {invalid.returncode}")
+    check(invalid.stdout == "", f"invalid labels env produced output: {invalid.stdout!r}")
 
     for failure in failures:
         print(f"FAIL: {failure}")
