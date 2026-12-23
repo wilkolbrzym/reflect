@@ -143,6 +143,8 @@ class FakeClient:
         jobs: list[dict] | None = None,
         runs: list[dict] | None = None,
         checks: list[dict] | None = None,
+        compare_files: list[str] | None = None,
+        run_event: str = "pull_request",
         run_error: bool = False,
     ) -> None:
         self.active_manifest = manifest() if active_manifest is None else active_manifest
@@ -155,6 +157,8 @@ class FakeClient:
         self.jobs = jobs or make_jobs(self.active_manifest, False)
         self.runs = runs or []
         self.checks = checks or []
+        self.compare_files = compare_files or []
+        self.run_event = run_event
         self.run_error = run_error
 
     def get_file_content(self, path: str, ref: str) -> str | None:
@@ -165,6 +169,9 @@ class FakeClient:
 
     def get_pull_files(self, pr_number: int) -> list:
         return [{"filename": item} for item in self.files]
+
+    def get_compare_files(self, base_sha: str, head_sha: str) -> list:
+        return list(self.compare_files)
 
     def get_live_labels(self, pr_number: int) -> list:
         if not self.label_sequence:
@@ -179,7 +186,7 @@ class FakeClient:
         return {
             "id": run_id,
             "head_sha": HEAD_SHA,
-            "event": "pull_request",
+            "event": self.run_event,
             "path": ".github/workflows/ci.yml",
         }
 
@@ -316,6 +323,22 @@ def main() -> int:
     empty_plan = plan_for(base_manifest, [], DOC_LABELS)
     check(empty_plan["full"] is True and empty_plan["run_build"] is True, "empty diff fails closed full")
 
+    push_docs = ci_gate.compute_plan(
+        base_manifest,
+        ["docs/usage.md"],
+        [],
+        event="push",
+    )
+    check(push_docs["run_build"] is False and push_docs["full"] is False, "push docs plan targeted")
+    check(push_docs["missing_mandatory"] == [], "push does not require PR labels")
+    push_marker = ci_gate.compute_plan(
+        base_manifest,
+        ["__all__"],
+        [],
+        event="push",
+    )
+    check(push_marker["full"] is True and push_marker["run_build"] is True, "push full marker")
+
     conflict_plan = plan_for(
         base_manifest,
         ["docs/usage.md"],
@@ -364,6 +387,29 @@ def main() -> int:
     check("Result: PASS" in summary_text, "summary output includes PASS")
 
     # Green targeted build and full build runs.
+    push_run = {
+        "id": RUN_ID,
+        "head_sha": HEAD_SHA,
+        "event": "push",
+        "path": ".github/workflows/ci.yml",
+    }
+    push_summary = ci_gate.evaluate_gate(
+        base_manifest,
+        event="push",
+        run_id=RUN_ID,
+        pr_number=None,
+        head_sha=HEAD_SHA,
+        base_sha=BASE_SHA,
+        executed_plan=ci_gate.parse_executed_plan("", "false"),
+        trusted_plan=push_docs,
+        live_plan=push_docs,
+        run_info=push_run,
+        pr_info=None,
+        jobs=make_jobs(base_manifest, False),
+        newer_runs=[],
+    )
+    check(push_summary["ok"] is True, f"green push gate: {push_summary['reasons']!r}")
+
     green_build = evaluate(
         base_manifest,
         changed=["src/formats/json/patch.cppm"],
@@ -624,6 +670,19 @@ def main() -> int:
         changed=["docs/usage.md"],
         labels=DOC_LABELS,
         run_info={
+            "id": RUN_ID,
+            "head_sha": HEAD_SHA,
+            "event": "push",
+            "path": ".github/workflows/ci.yml",
+        },
+    )
+    expect_reason("run event mismatch", expr, "run-mismatch:event")
+
+    expr = evaluate(
+        base_manifest,
+        changed=["docs/usage.md"],
+        labels=DOC_LABELS,
+        run_info={
             "id": RUN_ID + 1,
             "head_sha": HEAD_SHA,
             "event": "pull_request",
@@ -799,6 +858,25 @@ def main() -> int:
     )
     check(result["ok"] is True, f"run_gate bootstrap manifest: {result.get('reasons')}")
     check(result.get("manifest", {}).get("bootstrap") is True, "run_gate bootstrap flag")
+
+    push_client = FakeClient(
+        compare_files=["docs/usage.md"],
+        jobs=make_jobs(base_manifest, False),
+        run_event="push",
+    )
+    result = ci_gate.run_gate(
+        push_client,
+        repo="wilkolbrzym/reflect",
+        run_id=RUN_ID,
+        pr_number=None,
+        head_sha=HEAD_SHA,
+        base_sha=BASE_SHA,
+        event="push",
+        executed_labels="",
+        executed_run_build="false",
+        local_manifest_text=json.dumps(base_manifest),
+    )
+    check(result["ok"] is True, f"run_gate push green: {result.get('reasons')}")
 
     error_client = FakeClient(run_error=True)
     result = run_gate(error_client, executed_labels="", executed_run_build="false")

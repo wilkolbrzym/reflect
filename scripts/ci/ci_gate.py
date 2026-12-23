@@ -428,16 +428,21 @@ def compute_plan(
     suites: set[str] = set()
     scopes: list[str] = []
 
-    if event != "pull_request":
+    if event not in {"pull_request", "push"}:
         full = True
         run_build = True
         reasons.append(f"full-event:{event}")
-    if not normalized_files and event == "pull_request":
+    if FULL in normalized_files:
+        full = True
+        run_build = True
+        reasons.append("full-marker")
+    changed_paths = [path for path in normalized_files if path != FULL]
+    if not normalized_files:
         full = True
         run_build = True
         reasons.append("full-empty-diff")
 
-    for path in normalized_files:
+    for path in changed_paths:
         requirement = path_requirement(manifest, path)
         if requirement["build"]:
             run_build = True
@@ -474,13 +479,16 @@ def compute_plan(
         order = manifest["scope_order"]
         scope = max(scopes, key=lambda item: order.index(item))
 
+    missing_mandatory = (
+        list(policy["missing_mandatory"]) if event == "pull_request" else []
+    )
     if policy["hold_merge"]:
         reasons.append("hold-merge")
     if policy["merge_policy"] == manifest["labels"]["merge_conflict"]:
         reasons.append("merge-conflict")
     elif policy["merge_policy"] != manifest["labels"]["default_merge_policy"]:
         reasons.append(f"merge-policy:{policy['merge_policy']}")
-    for prefix in policy["missing_mandatory"]:
+    for prefix in missing_mandatory:
         reasons.append(f"missing-label:{prefix}")
     for label in policy["external_requirements"]:
         reasons.append(f"external:{label}")
@@ -501,7 +509,7 @@ def compute_plan(
         "hold_merge": policy["hold_merge"],
         "merge_when_green": policy["merge_when_green"],
         "unsupported_merge_labels": policy["unsupported_merge_labels"],
-        "missing_mandatory": policy["missing_mandatory"],
+        "missing_mandatory": missing_mandatory,
         "external_requirements": policy["external_requirements"],
         "reasons": reasons,
     }
@@ -723,7 +731,7 @@ def evaluate_gate(
         if run_info.get("head_sha") != head_sha:
             add("run-mismatch:head-sha")
         run_event = run_info.get("event")
-        if pr_number is not None and run_event != "pull_request":
+        if run_event != event:
             add("run-mismatch:event")
         run_path = run_info.get("path")
         if isinstance(run_path, str) and run_path:
@@ -749,15 +757,16 @@ def evaluate_gate(
         add(f"stale-plan:{missing}")
 
     missing_mandatory = live_plan.get("missing_mandatory") or []
-    if missing_mandatory:
-        add("policy:labels:" + ",".join(missing_mandatory))
-    if live_plan.get("hold_merge"):
-        add("policy:hold")
-    if live_plan.get("merge_policy") == manifest["labels"]["merge_conflict"]:
-        add("policy:merge-conflict")
-    unsupported_merge = live_plan.get("unsupported_merge_labels") or []
-    if unsupported_merge:
-        add("policy:merge-unsupported:" + ",".join(unsupported_merge))
+    if pr_number is not None:
+        if missing_mandatory:
+            add("policy:labels:" + ",".join(missing_mandatory))
+        if live_plan.get("hold_merge"):
+            add("policy:hold")
+        if live_plan.get("merge_policy") == manifest["labels"]["merge_conflict"]:
+            add("policy:merge-conflict")
+        unsupported_merge = live_plan.get("unsupported_merge_labels") or []
+        if unsupported_merge:
+            add("policy:merge-unsupported:" + ",".join(unsupported_merge))
 
     statuses = external_status or {}
     for requirement in live_plan.get("external_requirements") or []:
@@ -992,6 +1001,29 @@ class GitHubClient:
 
     def get_pull_files(self, pr_number: int) -> list:
         return self.get_paginated(f"repos/{self.repo}/pulls/{pr_number}/files")
+
+    def get_compare_files(self, base_sha: str, head_sha: str) -> list:
+        data = self.request(
+            f"repos/{self.repo}/compare/{urllib.parse.quote(base_sha, safe='')}"
+            f"...{urllib.parse.quote(head_sha, safe='')}"
+        )
+        if not isinstance(data, dict):
+            raise ApiError("GitHub API compare response is not an object")
+        files = data.get("files")
+        if not isinstance(files, list):
+            raise ApiError("GitHub API compare response is missing files")
+        names = sorted(
+            {
+                entry["filename"]
+                for entry in files
+                if isinstance(entry, dict)
+                and isinstance(entry.get("filename"), str)
+                and entry["filename"].strip()
+            }
+        )
+        if len(files) >= 300:
+            return [FULL]
+        return names
 
     def get_live_labels(self, pr_number: int) -> list:
         entries = self.get_paginated(f"repos/{self.repo}/issues/{pr_number}/labels")
@@ -1240,8 +1272,10 @@ def run_gate(
         else:
             pr_info = None
             changed_files = []
+            if event == "push" and base_sha and set(base_sha) != {"0"}:
+                changed_files = client.get_compare_files(base_sha, head_sha)
             initial_labels = []
-            trusted_plan = compute_plan(manifest, [], [], event=event)
+            trusted_plan = compute_plan(manifest, changed_files, [], event=event)
 
         extra_reasons: list[str] = []
         try:
@@ -1266,7 +1300,7 @@ def run_gate(
             runs = client.get_workflow_runs(workflow, event="pull_request")
             newer_runs = filter_newer_runs(runs, run_id, head_sha, pr_number)
         else:
-            live_plan = compute_plan(manifest, [], [], event=event)
+            live_plan = compute_plan(manifest, changed_files, [], event=event)
             newer_runs = []
 
         external_status: dict[str, dict] = {}
