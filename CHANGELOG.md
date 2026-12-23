@@ -8,6 +8,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 
 - **serializer, simd, tests:** Performance: Use AVX2 plain-run scan in string escaping ([#81](https://github.com/wilkolbrzym/reflect/pull/81)).
 - **simd, tests:** Performance: Streamline dispatch fast path and cover clear/resolve entries ([#95](https://github.com/wilkolbrzym/reflect/pull/95)).
+- **ci:** CI: Grant auto-label workflow pull request write permission ([#92](https://github.com/wilkolbrzym/reflect/pull/92)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
