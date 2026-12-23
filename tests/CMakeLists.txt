@@ -31,6 +31,7 @@ target_sources(
     test_final_edge.cpp
     test_builder.cpp
     test_io.cpp
+    test_dom_api.cpp
     test_api_modern.cpp
     test_api_edge.cpp
 )

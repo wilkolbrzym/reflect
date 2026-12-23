@@ -1599,4 +1599,54 @@ void expect_number_failure(std::string_view input,
       check_eq(out.back(), '\n');
     }};
 
+
+// @test lexer.c2.block_boundary_masks
+[[maybe_unused]] static const registrar test_lexer_c2_block_boundary_masks{
+    "lexer.c2.block_boundary_masks", [] {
+      std::string whitespace(63, ' ');
+      whitespace += "\n\t\r ";
+      whitespace += "7";
+      cursor ws_state{whitespace, 0};
+      ws_state.skip_whitespace();
+      check_eq(ws_state.pos, std::size_t{67});
+      check_eq(ws_state.peek(), '7');
+
+      std::string escaped;
+      escaped.push_back('"');
+      escaped.append(70, 'a');
+      escaped += "\\t";
+      escaped.append(70, 'b');
+      escaped.push_back('"');
+      cursor string_state{escaped, 0};
+      std::string out;
+      error failure;
+      check(string_state.scan_string(out, failure), "block string scanned");
+      check_eq(out.size(), std::size_t{141});
+      check_eq(out[70], '\t');
+      check_eq(string_state.pos, escaped.size());
+
+      std::string digits(70, '1');
+      std::string number_input = digits + ".";
+      number_input.append(70, '2');
+      number_input += "e+10";
+      cursor number_state{number_input, 0};
+      std::string_view raw;
+      check(number_state.scan_number(raw, failure), "block number scanned");
+      check_eq(raw, std::string_view{number_input});
+
+      std::string lenient = "\"";
+      lenient.append(64, '\xC3');
+      lenient.push_back('"');
+      cursor loose{lenient, 0};
+      loose.validate_utf8 = false;
+      std::string loose_out;
+      check(loose.scan_string(loose_out, failure), "lenient utf8 scanned");
+      check_eq(loose_out.size(), std::size_t{64});
+      cursor strict{lenient, 0};
+      check(!strict.scan_string(loose_out, failure), "strict rejects invalid utf8");
+      check_eq(failure.offset, std::size_t{2});
+      check_eq(std::string_view{failure.message},
+               std::string_view{"invalid UTF-8"});
+    }};
+
 }  // namespace
