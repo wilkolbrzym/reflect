@@ -548,18 +548,25 @@ CI is smart about what it runs:
 - the `Sanitizer stress` workflow runs two 60-minute full-suite ASan+UBSan
   loops (Clang 23 and GCC 16) on all available cores
 - pull requests require at least one `type:*` and one `area:*` label, enforced
-  by the label guard workflow
+  by the label guard workflow; labels also drive test selection, full-suite
+  triggers, and benchmark, fuzzing, docs, CodeQL, compiler, and platform plan
+  hints without removing path-selected coverage
+- Auto-label applies missing catalog labels from changed paths in the base
+  branch context without executing pull request code; label changes rerun the
+  CI plan
 - CodeQL scans actions, C/C++, and Python on pushes to `main`, weekly on Sunday,
   and on pull requests labeled `codeql`
+- pull requests labeled `needs fuzzing` run the Fuzz workflow for 2 minutes per
+  target; manual dispatches keep the 60-minute default
 - Dependabot checks GitHub Actions and the CI CMake requirement daily;
   vulnerability alerts, security updates, secret scanning, push protection, and
   private vulnerability reporting are enabled
 - benchmark workflow runs the ISA/emulation matrix separately
 
-The selection logic lives in `scripts/ci/select_tests.py`; repository-level
-style and LOC rules live in `scripts/ci/style_check.py`; repository
-conformance invariants live in `scripts/ci/conformance_check.py` and the
-`conformance.*` CTest suite. The `style.*`/`architecture.*` CTest tests enforce
+The selection logic lives in `scripts/ci/select_tests.py`; path auto-labeling
+lives in `scripts/ci/auto_label.py`; repository-level style and LOC rules live
+in `scripts/ci/style_check.py`; repository conformance invariants live in
+`scripts/ci/conformance_check.py` and the `conformance.*` CTest suite. The `style.*`/`architecture.*` CTest tests enforce
 source formatting and module boundaries.
 
 ## Repository layout

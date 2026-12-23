@@ -1,24 +1,45 @@
 #!/usr/bin/env python3
-"""Select CTest labels for the changed files.
+"""Select CTest labels and CI hints for changed files and pull request labels.
 
 The output is written as GitHub Actions step outputs:
 labels=...
 run_build=true|false
 summary=...
+run_benchmarks=...
+run_fuzzing=...
+docs_required=...
+tests_required=...
+run_codeql=...
+conformance_hint=...
+compilers=...
+platforms=...
+priority=...
+merge_policy=...
+hold_merge=...
+merge_when_green=...
+label_notes=...
+
+Changed files establish the baseline selection. Labels can add CTest labels,
+force the full suite, or set workflow and matrix hints, but never remove
+coverage selected by changed files.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
 FULL = "__all__"
+CATALOG_PATH = Path(__file__).resolve().parents[2] / ".github" / "labels.json"
 
 # Files whose change requires the complete suite.
 FULL_TRIGGERS = {
     "CMakeLists.txt",
     "CMakePresets.json",
+    "requirements.txt",
     "src/reflect.cppm",
     "tests/CMakeLists.txt",
     "tests/framework/test_harness.cpp",
@@ -38,6 +59,7 @@ DOC_FILES = {
     "CONTRIBUTING.md",
     "SECURITY.md",
     ".github/labels.json",
+    ".github/dependabot.yml",
     ".github/pull_request_template.md",
     ".gitignore",
     ".gitattributes",
@@ -455,20 +477,315 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
     return False, set()
 
 
+# Labels that opt into the complete suite. Labels are monotonic: they can add
+# coverage or plan hints, but never remove coverage selected by changed files.
+FULL_LABEL_REASONS = frozenset(
+    {
+        "needs tests",
+        "regression",
+        "area: build",
+        "type: breaking",
+        "type: build",
+        "type: revert",
+        "type: security",
+    }
+)
+
+PERFORMANCE_LABELS = frozenset({"perf_dom", "perf_typed", "perf_simd"})
+
+# area:* labels select the CTest suites that cover the named area. Mapping a
+# label to a suite label also requires a build for that suite.
+AREA_LABEL_TESTS = {
+    "area: json": {
+        "builder",
+        "clean",
+        "io",
+        "ondemand",
+        "parser",
+        "patch",
+        "reflection",
+        "scanner",
+        "serializer",
+        "stream",
+        "validate",
+    },
+    "area: lexer": {"lexer"},
+    "area: parser": {"lexer", "parser"},
+    "area: serializer": {"serializer"},
+    "area: diagnostics": {"api", "lexer", "parser"},
+    "area: reflection": {"reflection"},
+    "area: api": {"api"},
+    "area: performance": PERFORMANCE_LABELS,
+    "area: simd": {"simd"},
+    "area: unicode": {"lexer", "parser", "scanner"},
+    "area: numbers": {"lexer", "ondemand", "parser"},
+    "area: tests": {"conformance"},
+}
+
+TYPE_LABEL_TESTS = {
+    "type: performance": PERFORMANCE_LABELS,
+    "type: tests": {"conformance"},
+}
+
+CONFORMANCE_HINT_LABELS = frozenset(
+    {
+        "area: build",
+        "area: ci",
+        "area: repo",
+        "area: tests",
+        "area: tooling",
+        "codeql",
+        "regression",
+        "type: build",
+        "type: ci",
+        "type: breaking",
+        "type: tests",
+    }
+)
+
+COMPILER_ORDER = ("gcc", "clang", "msvc")
+PLATFORM_ORDER = ("linux", "macos", "windows")
+PRIORITY_ORDER = ("critical", "high", "medium", "low", "backlog")
+MERGE_LABELS = {
+    "merge: squash": "squash",
+    "merge: rebase": "rebase",
+    "merge: merge commit": "merge_commit",
+}
+
+
+def load_catalog(path: Path | None = None) -> set[str]:
+    target = CATALOG_PATH if path is None else path
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    if not isinstance(data, list):
+        return set()
+    return {
+        entry["name"].strip().lower()
+        for entry in data
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+
+
+def parse_label_text(text: str) -> list[str]:
+    """Parse labels from a JSON array or newline/comma-separated text."""
+    stripped = text.strip()
+    if not stripped:
+        return []
+    if stripped.startswith("["):
+        try:
+            data = json.loads(stripped)
+        except json.JSONDecodeError as problem:
+            raise ValueError(f"invalid JSON label list: {problem}") from problem
+        if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
+            raise ValueError("JSON label list must be an array of strings")
+        raw = data
+    else:
+        raw = []
+        for line in stripped.splitlines():
+            raw.extend(part for part in line.split(","))
+    labels = []
+    for item in raw:
+        label = " ".join(item.strip().split()).lower()
+        if label:
+            labels.append(label)
+    return sorted(set(labels))
+
+
+def compute_label_plan(labels: list[str]) -> dict[str, object]:
+    """Translate pull request labels into selection and workflow hints."""
+    catalog = load_catalog()
+    unknown: set[str] = set()
+    full_reasons: set[str] = set()
+    ctest_labels: set[str] = set()
+    run_benchmarks = False
+    run_fuzzing = False
+    docs_required = False
+    tests_required = False
+    run_codeql = False
+    conformance_hint = False
+    compilers = {"gcc", "clang"}
+    platforms = {"linux"}
+    priorities: list[str] = []
+    merge_labels: set[str] = set()
+    hold_merge = False
+    merge_when_green = False
+    notes: set[str] = set()
+
+    for label in labels:
+        if catalog and label not in catalog:
+            unknown.add(label)
+            continue
+        if label in FULL_LABEL_REASONS:
+            full_reasons.add(label)
+        if label in AREA_LABEL_TESTS:
+            ctest_labels |= set(AREA_LABEL_TESTS[label])
+        if label in TYPE_LABEL_TESTS:
+            ctest_labels |= set(TYPE_LABEL_TESTS[label])
+        if label in {"area: performance", "type: performance"}:
+            run_benchmarks = True
+        if label in CONFORMANCE_HINT_LABELS:
+            conformance_hint = True
+        if label == "needs benchmark":
+            run_benchmarks = True
+            ctest_labels |= set(PERFORMANCE_LABELS)
+            notes.add("needs benchmark: run the Benchmarks workflow manually")
+        elif label == "needs fuzzing":
+            run_fuzzing = True
+            notes.add("needs fuzzing: pull requests run the Fuzz workflow for 2 minutes per target")
+        elif label == "needs docs":
+            docs_required = True
+        elif label == "needs tests":
+            tests_required = True
+        elif label == "codeql":
+            run_codeql = True
+        elif label in {"area: tests", "type: tests"}:
+            tests_required = True
+        elif label == "do not merge":
+            hold_merge = True
+        elif label == "merge when green":
+            merge_when_green = True
+        elif label in MERGE_LABELS:
+            merge_labels.add(label)
+        elif label.startswith("priority: "):
+            priority = label[len("priority: ") :]
+            if priority in PRIORITY_ORDER:
+                priorities.append(priority)
+        elif label.startswith("compiler: "):
+            compiler = label[len("compiler: ") :]
+            if compiler in COMPILER_ORDER:
+                compilers.add(compiler)
+        elif label.startswith("platform: "):
+            platform = label[len("platform: ") :]
+            if platform in PLATFORM_ORDER:
+                platforms.add(platform)
+
+    if unknown:
+        notes.add("unknown labels ignored: " + ", ".join(sorted(unknown)))
+
+    if priorities:
+        selected_priority = min(priorities, key=PRIORITY_ORDER.index)
+        if len(set(priorities)) > 1:
+            notes.add(
+                "priority conflict: "
+                + ", ".join(sorted(set(priorities)))
+                + f" (selected {selected_priority})"
+            )
+    else:
+        selected_priority = ""
+
+    if len(merge_labels) > 1:
+        merge_policy = "conflict"
+        notes.add(
+            "merge label conflict: "
+            + ", ".join(sorted(merge_labels))
+            + " (selected conflict)"
+        )
+    elif merge_labels:
+        merge_policy = MERGE_LABELS[next(iter(merge_labels))]
+    else:
+        merge_policy = "squash"
+
+    if hold_merge and merge_when_green:
+        notes.add("do not merge overrides merge when green")
+
+    if "msvc" in compilers:
+        notes.add("compiler: msvc has no configured CI runner")
+    for platform in ("macos", "windows"):
+        if platform in platforms:
+            notes.add(f"platform: {platform} has no configured CI runner")
+
+    return {
+        "full_reasons": full_reasons,
+        "ctest_labels": ctest_labels,
+        "run_benchmarks": run_benchmarks,
+        "run_fuzzing": run_fuzzing,
+        "docs_required": docs_required,
+        "tests_required": tests_required,
+        "run_codeql": run_codeql,
+        "conformance_hint": conformance_hint,
+        "compilers": [item for item in COMPILER_ORDER if item in compilers],
+        "platforms": [item for item in PLATFORM_ORDER if item in platforms],
+        "priority": selected_priority,
+        "merge_policy": merge_policy,
+        "hold_merge": hold_merge,
+        "merge_when_green": merge_when_green and not hold_merge,
+        "notes": sorted(notes),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("changed_file", nargs="?")
+    parser.add_argument(
+        "--labels",
+        action="append",
+        default=[],
+        help="Label list as JSON array or newline/comma-separated text; repeatable.",
+    )
+    parser.add_argument(
+        "--labels-file",
+        help="File containing a JSON array or newline/comma-separated labels.",
+    )
     args = parser.parse_args()
 
+    try:
+        collected: list[str] = []
+        if args.labels_file:
+            collected.extend(
+                parse_label_text(Path(args.labels_file).read_text(encoding="utf-8"))
+            )
+        for item in args.labels:
+            collected.extend(parse_label_text(item))
+        if not args.labels_file and not args.labels:
+            env_labels = os.environ.get("PR_LABELS") or os.environ.get("CI_PR_LABELS") or ""
+            if env_labels:
+                collected.extend(parse_label_text(env_labels))
+    except (OSError, ValueError) as problem:
+        print(f"select_tests: {problem}", file=sys.stderr)
+        return 2
+    labels = sorted(set(collected))
+    plan = compute_label_plan(labels)
+
     changed = read_changed(args.changed_file)
-    if not changed or FULL in changed:
-        print(f"labels={FULL}")
-        print("run_build=true")
-        print("summary=full suite (all changed paths)")
+    output: dict[str, str] = {
+        "run_benchmarks": "true" if plan["run_benchmarks"] else "false",
+        "run_fuzzing": "true" if plan["run_fuzzing"] else "false",
+        "docs_required": "true" if plan["docs_required"] else "false",
+        "tests_required": "true" if plan["tests_required"] else "false",
+        "run_codeql": "true" if plan["run_codeql"] else "false",
+        "conformance_hint": "true" if plan["conformance_hint"] else "false",
+        "compilers": ",".join(plan["compilers"]),
+        "platforms": ",".join(plan["platforms"]),
+        "priority": plan["priority"],
+        "merge_policy": plan["merge_policy"],
+        "hold_merge": "true" if plan["hold_merge"] else "false",
+        "merge_when_green": "true" if plan["merge_when_green"] else "false",
+        "label_notes": "; ".join(plan["notes"]),
+    }
+
+    def finish(label_text: str, run_build: bool, summary: str) -> int:
+        print(f"labels={label_text}")
+        print(f"run_build={'true' if run_build else 'false'}")
+        print(f"summary={summary}")
+        for key, value in output.items():
+            print(f"{key}={value}")
         return 0
 
+    if not changed or FULL in changed:
+        if not changed:
+            summary = "full suite (all changed paths)"
+        elif FULL in changed:
+            summary = "full suite (explicit full marker)"
+        else:
+            summary = f"full suite ({len(changed)} changed files)"
+        if plan["full_reasons"]:
+            summary += "; label triggers: " + ", ".join(sorted(plan["full_reasons"]))
+        return finish(FULL, True, summary)
+
     needs_build = False
-    labels: set[str] = set()
+    selected: set[str] = set()
     full = False
 
     for path in changed:
@@ -477,31 +794,35 @@ def main() -> int:
         if FULL in file_labels:
             full = True
             break
-        labels |= file_labels
+        selected |= file_labels
 
     if full:
-        print(f"labels={FULL}")
-        print("run_build=true")
-        print(f"summary=full suite ({len(changed)} changed files)")
-        return 0
+        summary = f"full suite ({len(changed)} changed files)"
+        if plan["full_reasons"]:
+            summary += "; label triggers: " + ", ".join(sorted(plan["full_reasons"]))
+        return finish(FULL, True, summary)
+
+    if plan["full_reasons"]:
+        summary = "full suite (labels: " + ", ".join(sorted(plan["full_reasons"])) + ")"
+        return finish(FULL, True, summary)
+
+    if plan["ctest_labels"]:
+        needs_build = True
+        selected |= set(plan["ctest_labels"])
 
     if needs_build:
         # The lightweight style and architecture checks run for every build.
-        labels |= {"style", "architecture"}
+        selected |= {"style", "architecture"}
         expanded: set[str] = set()
-        for label in labels:
+        for label in selected:
             expanded |= dependencies(label)
-        labels = expanded
-        label_text = "|".join(sorted(labels)) if labels else "style|architecture"
-        print("labels=" + label_text)
-        print("run_build=true")
-        print(f"summary=selected labels: {label_text} ({len(changed)} changed files)")
-    else:
-        print("labels=")
-        print("run_build=false")
-        print(f"summary=style and architecture check only ({len(changed)} doc files)")
+        label_text = "|".join(sorted(expanded)) if expanded else "style|architecture"
+        summary = f"selected labels: {label_text} ({len(changed)} changed files)"
+        if plan["ctest_labels"]:
+            summary += "; label selections: " + ", ".join(sorted(plan["ctest_labels"]))
+        return finish(label_text, True, summary)
 
-    return 0
+    return finish("", False, f"style and architecture check only ({len(changed)} doc files)")
 
 
 if __name__ == "__main__":

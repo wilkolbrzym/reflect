@@ -50,7 +50,9 @@ inline constexpr std::uint32_t kAvx2Code =
 
 // Low byte: explicit override code (0 none). Next byte: resolved ISA code.
 // Both fields are updated in one atomic store so override updates and lazy
-// default resolution never overwrite each other.
+// default resolution never overwrite each other. Code 0 means the default is
+// not resolved yet; dispatch tables map code 0 to the slow resolver so the
+// hot path only needs the resolved code load and one AVX2 comparison.
 struct dispatch_state {
   std::atomic<std::uint32_t> bits{0U};
 };
@@ -240,7 +242,11 @@ inline isa default_isa() noexcept {
   }
 }
 
-inline constexpr classify_fn kClassifyTable[6] = {
+inline block_masks classify_block_slow(const char* data) noexcept;
+
+// Index 0 is the unresolved default; entries 1..6 correspond to isa codes.
+inline constexpr classify_fn kClassifyTable[7] = {
+    &classify_block_slow,
     &classify_block_swar,
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     &classify_block_sse2,
@@ -263,20 +269,15 @@ inline constexpr classify_fn kClassifyTable[6] = {
 #endif
 };
 
-[[gnu::noinline]] inline block_masks classify_block_slow(const char* data) noexcept {
+inline block_masks classify_block_slow(const char* data) noexcept {
   const isa selected = resolve_isa_slow();
-  const std::uint32_t index = static_cast<std::uint32_t>(selected);
-  return kClassifyTable[index](data);
+  return kClassifyTable[encode_isa(selected)](data);
 }
 
 inline std::uint32_t resolved_isa_code() noexcept {
   const std::uint32_t bits =
       dispatch().bits.load(std::memory_order_relaxed);
-  const std::uint32_t code = (bits >> kResolvedShift) & kCodeMask;
-  if (code != 0U) {
-    return code;
-  }
-  return encode_isa(resolve_isa_slow());
+  return (bits >> kResolvedShift) & kCodeMask;
 }
 
 inline std::size_t scan_plain_run_scalar(std::string_view text,
@@ -298,7 +299,11 @@ inline std::size_t scan_plain_run_scalar(std::string_view text,
 
 using run_fn = std::size_t (*)(std::string_view, std::size_t) noexcept;
 
-inline constexpr run_fn kScanPlainTable[6] = {
+inline std::size_t scan_plain_run_slow(
+    std::string_view text, std::size_t pos) noexcept;
+
+inline constexpr run_fn kScanPlainTable[7] = {
+    &scan_plain_run_slow,
     &scan_plain_run_scalar,
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     &scan_plain_run_sse2,
@@ -321,7 +326,17 @@ inline constexpr run_fn kScanPlainTable[6] = {
 #endif
 };
 
-inline constexpr run_fn kWhitespaceTable[6] = {
+inline std::size_t scan_plain_run_slow(
+    std::string_view text, std::size_t pos) noexcept {
+  const isa selected = resolve_isa_slow();
+  return kScanPlainTable[encode_isa(selected)](text, pos);
+}
+
+inline std::size_t skip_whitespace_slow(
+    std::string_view text, std::size_t pos) noexcept;
+
+inline constexpr run_fn kWhitespaceTable[7] = {
+    &skip_whitespace_slow,
     &skip_whitespace_swar,
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
     &skip_whitespace_sse2,
@@ -343,6 +358,12 @@ inline constexpr run_fn kWhitespaceTable[6] = {
     &skip_whitespace_swar,
 #endif
 };
+
+inline std::size_t skip_whitespace_slow(
+    std::string_view text, std::size_t pos) noexcept {
+  const isa selected = resolve_isa_slow();
+  return kWhitespaceTable[encode_isa(selected)](text, pos);
+}
 
 inline std::uint64_t prefix_mask(std::size_t count) noexcept {
   if (count >= 64) {
@@ -378,10 +399,10 @@ inline isa active_isa() noexcept {
   }
   const std::uint32_t resolved =
       (bits >> detail::kResolvedShift) & detail::kCodeMask;
-  if (resolved != 0U) {
-    return detail::decode_isa(resolved);
+  if (resolved == 0U) {
+    return detail::resolve_isa_slow();
   }
-  return detail::resolve_isa_slow();
+  return detail::decode_isa(resolved);
 }
 
 inline bool set_isa_override(isa requested) noexcept {
@@ -403,15 +424,12 @@ inline block_masks classify_block(const char* data) noexcept {
       detail::dispatch().bits.load(std::memory_order_relaxed);
   const std::uint32_t code =
       (bits >> detail::kResolvedShift) & detail::kCodeMask;
-  if (code != 0U) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    if (code == detail::kAvx2Code) {
-      return detail::classify_block_avx2(data);
-    }
-#endif
-    return detail::kClassifyTable[code - 1U](data);
+  if (code == detail::kAvx2Code) {
+    return detail::classify_block_avx2(data);
   }
-  return detail::classify_block_slow(data);
+#endif
+  return detail::kClassifyTable[code](data);
 }
 
 // Classifies block_count consecutive 64-byte blocks and writes one result per
@@ -421,14 +439,18 @@ inline void classify_blocks(const char* data, std::size_t block_count,
   if (block_count == 0 || out == nullptr) {
     return;
   }
-  const std::uint32_t code = detail::resolved_isa_code();
+  std::uint32_t code = detail::resolved_isa_code();
+  if (code == 0U) {
+    (void)detail::resolve_isa_slow();
+    code = detail::resolved_isa_code();
+  }
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
   if (code == detail::kAvx2Code) {
     detail::classify_blocks_avx2(data, block_count, out);
     return;
   }
 #endif
-  const detail::classify_fn kernel = detail::kClassifyTable[code - 1U];
+  const detail::classify_fn kernel = detail::kClassifyTable[code];
   for (std::size_t index = 0; index < block_count; ++index) {
     out[index] = kernel(data + index * 64);
   }
@@ -457,32 +479,24 @@ inline block_masks classify_tail(const char* data, std::size_t size) noexcept {
 
 inline std::size_t scan_plain_run(std::string_view text,
                                   std::size_t pos) noexcept {
-  const std::size_t size = text.size();
-  if (pos >= size) {
-    return size;
-  }
   const std::uint32_t code = detail::resolved_isa_code();
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
   if (code == detail::kAvx2Code) {
     return detail::scan_plain_run_avx2(text, pos);
   }
 #endif
-  return detail::kScanPlainTable[code - 1U](text, pos);
+  return detail::kScanPlainTable[code](text, pos);
 }
 
 inline std::size_t skip_whitespace(std::string_view text,
                                    std::size_t pos) noexcept {
-  const std::size_t size = text.size();
-  if (pos >= size) {
-    return size;
-  }
   const std::uint32_t code = detail::resolved_isa_code();
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
   if (code == detail::kAvx2Code) {
     return detail::skip_whitespace_avx2(text, pos);
   }
 #endif
-  return detail::kWhitespaceTable[code - 1U](text, pos);
+  return detail::kWhitespaceTable[code](text, pos);
 }
 
 inline bool parse_u64_digits(const char* data, std::size_t size,
@@ -510,15 +524,31 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
     }
     value = value * 10U + digit;
   }
-  while (index + 8 <= size) {
+  const std::size_t remaining = size - index;
+  if (remaining == 16) {
+    std::uint64_t high = 0;
+    std::uint64_t low = 0;
+    std::memcpy(&high, data + index, sizeof(high));
+    std::memcpy(&low, data + index + 8, sizeof(low));
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    const bool first_ok = detail::all_digits8(high, first);
+    const bool second_ok = detail::all_digits8(low, second);
+    if (!first_ok || !second_ok) {
+      return false;
+    }
+    out = value * 10000000000000000ULL + first * 100000000ULL + second;
+    return true;
+  }
+  if (remaining == 8) {
     std::uint64_t chunk = 0;
     std::memcpy(&chunk, data + index, sizeof(chunk));
     std::uint64_t parsed = 0;
     if (!detail::all_digits8(chunk, parsed)) {
       return false;
     }
-    value = value * 100000000ULL + parsed;
-    index += 8;
+    out = value * 100000000ULL + parsed;
+    return true;
   }
   out = value;
   return true;

@@ -1,4 +1,7 @@
 #include <array>
+#include <bit>
+#include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -2770,6 +2773,641 @@ auto reflect_fields(const od_w3_dup_t& input) {
             "on-demand map first_wins keeps valid first value");
       if (first) {
         check_eq(first->at("k"), 1);
+      }
+    }};
+
+// @test ondemand.numeric.lexeme_parity
+[[maybe_unused]] static const registrar test_ondemand_numeric_lexeme_parity{
+    "ondemand.numeric.lexeme_parity", [] {
+      constexpr std::array<std::string_view, 29> double_cases{{
+          "0", "-0", "0.0", "-0.0", "0.00", "-0.00", "0.01", "-0.01",
+          "0.05", "0.99", "1.00", "1.2", "3.5", "9.99", "10.00",
+          "53.42", "99.99", "100.00", "999.99", "-999.99", "-53.42",
+          "123456.78", "999999.99", "1234567.89", "0.00123",
+          "1.25e+10", "-6.02e-23", "1e2", "5e-324",
+      }};
+      for (const std::string_view lexeme : double_cases) {
+        double expected = 0.0;
+        const auto [ptr, ec] = std::from_chars(
+            lexeme.data(), lexeme.data() + lexeme.size(), expected,
+            std::chars_format::general);
+        check(ec == std::errc{} && ptr == lexeme.data() + lexeme.size(),
+              "double reference from_chars");
+        const document doc = parse_doc(lexeme);
+        const double actual = doc.root().as_double();
+        check_eq(std::bit_cast<std::uint64_t>(actual),
+                 std::bit_cast<std::uint64_t>(expected));
+        const auto typed =
+            reflect::json::ondemand::parse<double>(lexeme);
+        check(typed.has_value(), "typed double parse");
+        if (typed) {
+          check_eq(std::bit_cast<std::uint64_t>(*typed),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+        const auto got = doc.root().get_double();
+        check(got.has_value(), "get_double parse");
+        if (got) {
+          check_eq(std::bit_cast<std::uint64_t>(*got),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+      }
+
+      const document huge = parse_doc("1e400");
+      check(std::isinf(huge.root().as_double()), "as_double overflow inf");
+      const auto huge_get = huge.root().get_double();
+      check(!huge_get.has_value(), "get_double overflow rejected");
+      if (!huge_get) {
+        check_eq(huge_get.error().code, error_code::number_out_of_range);
+      }
+      const document underflow = parse_doc("1e-400");
+      check_eq(underflow.root().as_double(), 0.0);
+      const document negative_underflow = parse_doc("-1e-400");
+      check(std::signbit(negative_underflow.root().as_double()),
+            "negative underflow keeps sign");
+      const document negative_zero = parse_doc("-0.00");
+      check(std::signbit(negative_zero.root().as_double()),
+            "negative zero fixed point keeps sign");
+
+      const std::string integer_input =
+          "{\"i0\":0,\"i1\":9,\"i8\":12345678,\"i9\":123456789,"
+          "\"i16\":1234567890123456,\"i17\":12345678901234567,"
+          "\"i18\":123456789012345678,\"i19\":1234567890123456789,"
+          "\"neg19\":-9223372036854775808,"
+          "\"max\":9223372036854775807,\"min\":-9223372036854775808,"
+          "\"u63\":9223372036854775808,"
+          "\"umax\":18446744073709551615,\"neg0\":-0}";
+      const document integers = parse_doc(integer_input);
+      const value int_root = integers.root();
+      struct integer_expect {
+        std::string_view key;
+        bool int_ok;
+        std::int64_t int_value;
+        bool uint_ok;
+        std::uint64_t uint_value;
+        number_type type;
+      };
+      constexpr std::array<integer_expect, 13> integer_cases{{
+          {"i0", true, 0, true, 0, number_type::signed_integer},
+          {"i1", true, 9, true, 9, number_type::signed_integer},
+          {"i8", true, 12345678, true, 12345678,
+           number_type::signed_integer},
+          {"i9", true, 123456789, true, 123456789,
+           number_type::signed_integer},
+          {"i16", true, 1234567890123456, true, 1234567890123456ULL,
+           number_type::signed_integer},
+          {"i17", true, 12345678901234567, true, 12345678901234567ULL,
+           number_type::signed_integer},
+          {"i18", true, 123456789012345678, true, 123456789012345678ULL,
+           number_type::signed_integer},
+          {"i19", true, 1234567890123456789, true,
+           1234567890123456789ULL, number_type::signed_integer},
+          {"neg19", true, std::numeric_limits<std::int64_t>::min(), false,
+           0, number_type::signed_integer},
+          {"max", true, std::numeric_limits<std::int64_t>::max(), true,
+           static_cast<std::uint64_t>(
+               std::numeric_limits<std::int64_t>::max()),
+           number_type::signed_integer},
+          {"min", true, std::numeric_limits<std::int64_t>::min(), false, 0,
+           number_type::signed_integer},
+          {"u63", false, 0, true, 9223372036854775808ULL,
+           number_type::unsigned_integer},
+          {"umax", false, 0, true, 18446744073709551615ULL,
+           number_type::unsigned_integer},
+      }};
+      for (const integer_expect& item : integer_cases) {
+        const value entry = int_root[item.key];
+        const auto classified = entry.number_type();
+        check(classified.has_value(), "number_type present");
+        if (classified) {
+          check_eq(static_cast<int>(*classified),
+                   static_cast<int>(item.type));
+        }
+        check_eq(entry.as_int64(), item.int_ok ? item.int_value : 0);
+        const auto got_int = entry.get_int64();
+        check_eq(got_int.has_value(), item.int_ok);
+        if (item.int_ok) {
+          check_eq(*got_int, item.int_value);
+        } else if (!got_int) {
+          check_eq(got_int.error().code, error_code::out_of_range);
+        }
+        const auto got_uint = entry.get_uint64();
+        check_eq(got_uint.has_value(), item.uint_ok);
+        if (item.uint_ok) {
+          check_eq(*got_uint, item.uint_value);
+        } else if (!got_uint) {
+          check_eq(got_uint.error().code, error_code::type_mismatch);
+        }
+      }
+      check_eq(int_root["neg0"].as_int64(), std::int64_t{0});
+      check_eq(*int_root["neg0"].get_int64(), std::int64_t{0});
+      check(!int_root["neg0"].get_uint64().has_value(),
+            "negative zero rejected as unsigned");
+
+      const document uint_edge = parse_doc(
+          "{\"f\":1.5,\"e\":1e3,\"big\":18446744073709551616}");
+      const value uint_root = uint_edge.root();
+      const auto fractional_u = uint_root["f"].get_uint64();
+      const auto exponent_u = uint_root["e"].get_uint64();
+      const auto overflow_u = uint_root["big"].get_uint64();
+      check(!fractional_u.has_value(), "fraction unsigned rejected");
+      if (!fractional_u) {
+        check_eq(fractional_u.error().code, error_code::type_mismatch);
+      }
+      check(!exponent_u.has_value(), "exponent unsigned rejected");
+      if (!exponent_u) {
+        check_eq(exponent_u.error().code, error_code::type_mismatch);
+      }
+      check(!overflow_u.has_value(), "overflow unsigned rejected");
+      if (!overflow_u) {
+        check_eq(overflow_u.error().code, error_code::out_of_range);
+      }
+      const auto big_type = uint_root["big"].number_type();
+      check(big_type.has_value(), "big number_type present");
+      if (big_type) {
+        check_eq(static_cast<int>(*big_type),
+                 static_cast<int>(number_type::floating_point));
+      }
+
+      const std::string parity_input =
+          "[0,9,-0,12345678,123456789,1234567890123456,"
+          "12345678901234567,123456789012345678,"
+          "1234567890123456789,-9223372036854775808,"
+          "9223372036854775807,9223372036854775808,"
+          "18446744073709551615,0.00,-0.00,0.05,53.42,"
+          "999.99,123456.78,1.25e+10,-6.02e-23,3.141592653589793]";
+      auto snapshot = [&](std::string_view input) {
+        std::vector<std::uint64_t> out;
+        const document doc = parse_doc(input);
+        const value root = doc.root();
+        for (std::size_t i = 0; i < root.size(); ++i) {
+          const value item = root[i];
+          const auto type = item.number_type();
+          out.push_back(type ? static_cast<std::uint64_t>(
+                                   static_cast<int>(*type))
+                             : 99U);
+          out.push_back(
+              std::bit_cast<std::uint64_t>(item.as_double()));
+          out.push_back(static_cast<std::uint64_t>(item.as_int64()));
+          const auto u64 = item.get_uint64();
+          out.push_back(u64 ? *u64 : 0xFFFFFFFFFFFFFFFFULL);
+          out.push_back(u64 ? 1U : 0U);
+        }
+        return out;
+      };
+      const std::vector<std::uint64_t> baseline =
+          snapshot(parity_input);
+      struct override_reset {
+        ~override_reset() { reflect::simd::clear_isa_override(); }
+      };
+      override_reset reset;
+      constexpr std::array<reflect::simd::isa, 6> isas{
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512, reflect::simd::isa::neon};
+      for (const reflect::simd::isa candidate : isas) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set supported isa");
+        const std::vector<std::uint64_t> current =
+            snapshot(parity_input);
+        check_eq(current.size(), baseline.size());
+        for (std::size_t i = 0; i < baseline.size() && i < current.size();
+             ++i) {
+          check_eq(current[i], baseline[i]);
+        }
+      }
+    }};
+
+constexpr char od_simd_long_key_text[] =
+    "simd-long-key-0123456789-abcdefghijklmnopqrstuvwxyz-"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789-"
+    "tail-boundary-key-sentinel";
+
+constexpr char od_simd_utf8_key_text[] =
+    "simd-key-caf\xC3\xA9-euro-\xE2\x82\xAC-cjk-\xE4\xB8\xAD-"
+    "long-suffix-0123456789-abcdefghijklmnopqrstuvwxyz";
+
+struct od_simd_long_key_record_t {
+  int value = 0;
+  std::string label;
+};
+
+auto reflect_fields(const od_simd_long_key_record_t&) {
+  return std::tuple{
+      field{std::string_view{od_simd_long_key_text},
+            &od_simd_long_key_record_t::value},
+      field{std::string_view{od_simd_utf8_key_text},
+            &od_simd_long_key_record_t::label},
+  };
+}
+
+std::string od_simd_replace_utf8_e_acute(std::string_view text) {
+  std::string out;
+  out.reserve(text.size() + 8U);
+  for (std::size_t i = 0; i < text.size();) {
+    if (i + 1U < text.size() &&
+        static_cast<unsigned char>(text[i]) == 0xC3U &&
+        static_cast<unsigned char>(text[i + 1U]) == 0xA9U) {
+      out += "\\u00e9";
+      i += 2U;
+    } else {
+      out.push_back(text[i]);
+      ++i;
+    }
+  }
+  return out;
+}
+
+// @test ondemand.simd.string_scan_parity
+[[maybe_unused]] static const registrar test_ondemand_simd_string_scan_parity{
+    "ondemand.simd.string_scan_parity", [] {
+      using reflect::engine::format::parse_options;
+      auto ok_snapshot = [](const od_text_record_t& parsed) {
+        std::string out{"ok:"};
+        out += std::to_string(parsed.code);
+        out.push_back(':');
+        out.append(parsed.text);
+        return out;
+      };
+      auto error_snapshot = [](const error& problem) {
+        std::string out{"err:"};
+        out += std::to_string(problem.offset);
+        out.push_back(':');
+        out += std::to_string(static_cast<int>(problem.code));
+        out.push_back(':');
+        out += problem.message;
+        out.push_back(':');
+        out += problem.path;
+        return out;
+      };
+      auto typed_snapshot = [&](std::string_view input,
+                                const parse_options& opts) {
+        auto parsed =
+            reflect::json::ondemand::parse<od_text_record_t>(input, opts);
+        if (parsed) {
+          return ok_snapshot(*parsed);
+        }
+        return error_snapshot(parsed.error());
+      };
+      auto document_snapshot = [&](std::string_view input,
+                                   const parse_options& opts) {
+        auto parsed = reflect::json::ondemand::parse(input, opts);
+        if (!parsed) {
+          return error_snapshot(parsed.error());
+        }
+        auto extracted = parsed->root().get<od_text_record_t>();
+        if (!extracted) {
+          return error_snapshot(extracted.error());
+        }
+        return ok_snapshot(*extracted);
+      };
+      auto wrap_text = [](std::string_view payload, int code) {
+        std::string out{"{\"text\":\""};
+        out.append(payload);
+        out += "\",\"code\":";
+        out += std::to_string(code);
+        out.push_back('}');
+        return out;
+      };
+
+      std::vector<std::string> valid_inputs;
+      constexpr std::size_t ascii_lengths[] = {
+          0U,   1U,   2U,   7U,   8U,   9U,   15U,  16U,  23U,  24U,  25U,
+          31U,  32U,  33U,  47U,  48U,  63U,  64U,  65U,  79U,  80U,  95U,
+          96U,  97U,  111U, 112U, 127U, 128U, 129U, 191U, 192U, 193U, 255U,
+          256U, 257U, 511U, 512U, 513U, 1023U, 1024U, 4095U};
+      for (const std::size_t length : ascii_lengths) {
+        const std::string payload(
+            length,
+            static_cast<char>('a' + static_cast<int>(length % 26U)));
+        valid_inputs.push_back(wrap_text(payload, static_cast<int>(length)));
+      }
+      const std::array<std::string, 3> utf8_sequences{
+          bytes({0xC3, 0xA9}), bytes({0xE2, 0x82, 0xAC}),
+          bytes({0xF0, 0x9F, 0x98, 0x80})};
+      constexpr std::size_t utf8_prefixes[] = {0U,  1U,  7U,  31U, 63U, 64U,
+                                              65U, 95U, 96U, 97U, 127U, 128U};
+      constexpr std::size_t utf8_suffixes[] = {0U,  1U,  7U,  8U,  31U,
+                                              32U, 63U, 64U, 97U, 129U};
+      for (const std::size_t prefix : utf8_prefixes) {
+        for (const std::size_t suffix : utf8_suffixes) {
+          for (const std::string& sequence : utf8_sequences) {
+            std::string payload(prefix, 'a');
+            payload += sequence;
+            payload.append(suffix, 'b');
+            valid_inputs.push_back(
+                wrap_text(payload, static_cast<int>(prefix + suffix)));
+          }
+        }
+      }
+      {
+        std::string payload(70U, 'a');
+        payload += bytes({0xC3, 0xA9});
+        payload.append(150U, 'b');
+        payload += bytes({0xF0, 0x9F, 0x98, 0x80});
+        payload.append(80U, 'c');
+        valid_inputs.push_back(wrap_text(payload, 77));
+      }
+      constexpr std::size_t escape_prefixes[] = {0U, 63U, 64U, 96U, 128U};
+      constexpr std::string_view escapes[] = {
+          "\\n", "\\\"", "\\\\", "\\u20ac", "\\/", "\\t"};
+      for (const std::size_t prefix : escape_prefixes) {
+        for (const std::string_view escape : escapes) {
+          std::string payload(prefix, 'a');
+          payload += escape;
+          payload.append(prefix + 32U, 'b');
+          valid_inputs.push_back(wrap_text(
+              payload, static_cast<int>(prefix * 2U + escape.size())));
+        }
+      }
+
+      std::vector<std::string> invalid_inputs;
+      invalid_inputs.push_back("{\"text\":\"" + std::string(100U, 'a'));
+      constexpr std::size_t bad_positions[] = {0U, 63U, 64U, 95U, 96U, 127U,
+                                               128U};
+      const std::array<std::string, 6> bad_sequences{
+          bytes({0xC0, 0x80}), bytes({0x80}), bytes({0xE2, 0x82}),
+          bytes({0xED, 0xA0, 0x80}), bytes({0xF4, 0x90, 0x80, 0x80}),
+          bytes({0xC2})};
+      for (const std::size_t position : bad_positions) {
+        std::string control(position, 'a');
+        control.push_back(static_cast<char>(0x1F));
+        control.append(80U, 'b');
+        invalid_inputs.push_back(wrap_text(control, 1));
+        for (const std::string& sequence : bad_sequences) {
+          std::string payload(position, 'a');
+          payload += sequence;
+          payload.append(80U, 'b');
+          invalid_inputs.push_back(wrap_text(payload, 2));
+        }
+        std::string bad_escape(position, 'a');
+        bad_escape += "\\x";
+        bad_escape.append(80U, 'b');
+        invalid_inputs.push_back(wrap_text(bad_escape, 3));
+        std::string trailing_slash(position, 'a');
+        trailing_slash.push_back('\\');
+        invalid_inputs.push_back(wrap_text(trailing_slash, 4));
+      }
+
+      std::vector<std::string> raw_utf8_inputs;
+      constexpr std::size_t raw_positions[] = {0U, 63U, 64U, 96U, 128U};
+      for (const std::size_t position : raw_positions) {
+        std::string payload(position, 'a');
+        payload += bytes({0xFF, 0x80, 0xC0, 0xAF});
+        payload.append(96U, 'b');
+        raw_utf8_inputs.push_back(wrap_text(payload, 5));
+        std::string valid_utf8(position, 'c');
+        valid_utf8 += bytes({0xE2, 0x82, 0xAC});
+        valid_utf8.append(96U, 'd');
+        raw_utf8_inputs.push_back(wrap_text(valid_utf8, 6));
+      }
+
+      const parse_options default_options{};
+      parse_options utf8_disabled{};
+      utf8_disabled.validate_utf8 = false;
+
+      std::vector<std::string> expected_valid;
+      expected_valid.reserve(valid_inputs.size());
+      for (const std::string& input : valid_inputs) {
+        const std::string expected = document_snapshot(input, default_options);
+        check(expected.rfind("ok:", 0U) == 0U,
+              "valid string payload scans in canonical parser");
+        expected_valid.push_back(expected);
+      }
+      std::vector<std::string> expected_invalid;
+      expected_invalid.reserve(invalid_inputs.size());
+      for (const std::string& input : invalid_inputs) {
+        const std::string expected = document_snapshot(input, default_options);
+        check(expected.rfind("err:", 0U) == 0U,
+              "invalid string payload rejected by canonical parser");
+        expected_invalid.push_back(expected);
+      }
+      std::vector<std::string> expected_raw_utf8;
+      expected_raw_utf8.reserve(raw_utf8_inputs.size());
+      for (const std::string& input : raw_utf8_inputs) {
+        const std::string expected =
+            document_snapshot(input, utf8_disabled);
+        check(expected.rfind("ok:", 0U) == 0U,
+              "utf8-disabled payload scans in canonical parser");
+        expected_raw_utf8.push_back(expected);
+      }
+
+      struct override_reset {
+        ~override_reset() { reflect::simd::clear_isa_override(); }
+      };
+      override_reset reset;
+      constexpr std::array<reflect::simd::isa, 6> isas{
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512, reflect::simd::isa::neon};
+      for (const reflect::simd::isa candidate : isas) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set supported isa");
+        for (std::size_t i = 0; i < valid_inputs.size(); ++i) {
+          check_eq(typed_snapshot(valid_inputs[i], default_options),
+                   expected_valid[i]);
+        }
+        for (std::size_t i = 0; i < invalid_inputs.size(); ++i) {
+          check_eq(typed_snapshot(invalid_inputs[i], default_options),
+                   expected_invalid[i]);
+        }
+        for (std::size_t i = 0; i < raw_utf8_inputs.size(); ++i) {
+          check_eq(typed_snapshot(raw_utf8_inputs[i], utf8_disabled),
+                   expected_raw_utf8[i]);
+        }
+      }
+    }};
+
+// @test ondemand.simd.long_key_lookup
+[[maybe_unused]] static const registrar test_ondemand_simd_long_key_lookup{
+    "ondemand.simd.long_key_lookup", [] {
+      const std::string long_key{od_simd_long_key_text};
+      const std::string utf8_key{od_simd_utf8_key_text};
+      const std::string escaped_utf8_key =
+          od_simd_replace_utf8_e_acute(od_simd_utf8_key_text);
+      const std::string struct_input =
+          "{\"" + long_key + "\":42,\"" + utf8_key + "\":\"plain-ok\"}";
+      const std::string escaped_struct_input =
+          "{\"" + long_key + "\":43,\"" + escaped_utf8_key +
+          "\":\"escaped-ok\"}";
+      const std::string map_input =
+          "{\"" + long_key + "\":1,\"short\":2,\"" + utf8_key + "\":3}";
+      std::string long_text(180U, 'x');
+      long_text += bytes({0xC3, 0xA9});
+      long_text.append(140U, 'y');
+      const std::string vector_input =
+          "[\"" + long_text + "\",\"" + long_key + "\",\"" +
+          bytes({0xE2, 0x82, 0xAC}) + "escape\\nend\",\"short\"]";
+      const std::string plain_vector_input =
+          "[\"" + long_text + "\",\"" + long_key + "\",\"short\"]";
+      const std::string lookup_input =
+          "{\"" + long_key + "\":7,\"" + escaped_utf8_key + "\":9}";
+      const std::string malformed_invalid_utf8 =
+          "{\"" + std::string(90U, 'k') + bytes({0xC0, 0x80}) + "\":1}";
+
+      auto record_snapshot = [](auto&& parsed) {
+        if (!parsed) {
+          const error problem = parsed.error();
+          std::string out{"err:"};
+          out += std::to_string(problem.offset);
+          out.push_back(':');
+          out += problem.message;
+          return out;
+        }
+        std::string out{"ok:"};
+        out += std::to_string(parsed->value);
+        out.push_back(':');
+        out += parsed->label;
+        return out;
+      };
+      auto typed_record = [&](std::string_view input) {
+        return record_snapshot(
+            reflect::json::ondemand::parse<od_simd_long_key_record_t>(input));
+      };
+      auto document_record = [&](std::string_view input) {
+        auto doc = reflect::json::ondemand::parse(input);
+        if (!doc) {
+          const error problem = doc.error();
+          std::string out{"err:"};
+          out += std::to_string(problem.offset);
+          out.push_back(':');
+          out += problem.message;
+          return out;
+        }
+        return record_snapshot(
+            doc->root().get<od_simd_long_key_record_t>());
+      };
+
+      auto format_vector = [](const std::vector<std::string>& items) {
+        std::string out;
+        for (const std::string& item : items) {
+          out += std::to_string(item.size());
+          out.push_back(':');
+          out.append(item);
+          out.push_back('|');
+        }
+        return out;
+      };
+      auto format_map = [](const std::map<std::string, int>& entries) {
+        std::string out;
+        for (const auto& [key, value] : entries) {
+          out += std::to_string(key.size());
+          out.push_back(':');
+          out.append(key);
+          out.push_back('=');
+          out += std::to_string(value);
+          out.push_back('|');
+        }
+        return out;
+      };
+      auto vector_snapshot = [&](std::string_view input) {
+        auto parsed =
+            reflect::json::ondemand::parse<std::vector<std::string>>(input);
+        if (!parsed) {
+          return std::string{"err"};
+        }
+        return format_vector(*parsed);
+      };
+      auto map_snapshot = [&](std::string_view input) {
+        auto parsed = reflect::json::ondemand::parse<
+            std::map<std::string, int>>(input);
+        if (!parsed) {
+          return std::string{"err"};
+        }
+        return format_map(*parsed);
+      };
+      auto document_vector_snapshot = [&](std::string_view input) {
+        auto doc = reflect::json::ondemand::parse(input);
+        if (!doc) {
+          return std::string{"err"};
+        }
+        auto parsed = doc->root().get<std::vector<std::string>>();
+        if (!parsed) {
+          return std::string{"err"};
+        }
+        return format_vector(*parsed);
+      };
+      auto document_map_snapshot = [&](std::string_view input) {
+        auto doc = reflect::json::ondemand::parse(input);
+        if (!doc) {
+          return std::string{"err"};
+        }
+        auto parsed =
+            doc->root().get<std::map<std::string, int>>();
+        if (!parsed) {
+          return std::string{"err"};
+        }
+        return format_map(*parsed);
+      };
+
+      const std::string expected_struct = document_record(struct_input);
+      const std::string expected_escaped =
+          document_record(escaped_struct_input);
+      const std::string expected_malformed =
+          document_record(malformed_invalid_utf8);
+      const std::string expected_vector =
+          document_vector_snapshot(vector_input);
+      const std::string expected_plain_vector =
+          document_vector_snapshot(plain_vector_input);
+      const std::string expected_map =
+          document_map_snapshot(map_input);
+
+      struct override_reset {
+        ~override_reset() { reflect::simd::clear_isa_override(); }
+      };
+      override_reset reset;
+      constexpr std::array<reflect::simd::isa, 6> isas{
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512, reflect::simd::isa::neon};
+      for (const reflect::simd::isa candidate : isas) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set supported isa");
+        const std::string struct_snapshot = typed_record(struct_input);
+        check_eq(struct_snapshot, expected_struct);
+        check(struct_snapshot.rfind("ok:42:plain-ok", 0U) == 0U,
+              "long plain key struct parse");
+        const std::string escaped_snapshot =
+            typed_record(escaped_struct_input);
+        check_eq(escaped_snapshot, expected_escaped);
+        check(escaped_snapshot.rfind("ok:43:escaped-ok", 0U) == 0U,
+              "long escaped key struct parse");
+        check_eq(typed_record(malformed_invalid_utf8),
+                 expected_malformed);
+        check_eq(vector_snapshot(vector_input), expected_vector);
+        check_eq(vector_snapshot(plain_vector_input),
+                 expected_plain_vector);
+        check_eq(map_snapshot(map_input), expected_map);
+
+        const document key_doc = parse_doc(lookup_input);
+        const value key_root = key_doc.root();
+        check_eq(key_root[od_simd_long_key_text].as_int64(),
+                 std::int64_t{7});
+        check_eq(key_root[std::string_view{long_key}].as_int64(),
+                 std::int64_t{7});
+        check_eq(key_root[od_simd_utf8_key_text].as_int64(),
+                 std::int64_t{9});
+        check(key_root.contains(std::string_view{utf8_key}),
+              "long escaped key contains");
+        const auto found =
+            key_root.find(std::string_view{utf8_key});
+        check(found.has_value(), "long escaped key find");
+        if (found) {
+          check_eq(found->as_int64(), std::int64_t{9});
+        }
+        std::string mismatch_key{long_key};
+        mismatch_key.back() = 'Z';
+        const value missing =
+            key_root[std::string_view{mismatch_key}];
+        check(!missing.valid(), "long key trailing mismatch rejected");
       }
     }};
 
