@@ -660,6 +660,157 @@ auto reflect_fields(const serializer_test_view_holder&) {
       check_eq(holder_target, holder_expected);
     }};
 
+struct serializer_test_alias_holder {
+  std::string name;
+  int count = 0;
+  std::vector<std::string> tags;
+  std::optional<std::string> note;
+};
+
+auto reflect_fields(const serializer_test_alias_holder&) {
+  return std::tuple{
+      field{"name", &serializer_test_alias_holder::name},
+      field{"count", &serializer_test_alias_holder::count},
+      field{"tags", &serializer_test_alias_holder::tags},
+      field{"note", &serializer_test_alias_holder::note},
+  };
+}
+
+struct serializer_test_alias_child {
+  std::string label;
+};
+
+auto reflect_fields(const serializer_test_alias_child&) {
+  return std::tuple{
+      field{"label", &serializer_test_alias_child::label},
+  };
+}
+
+struct serializer_test_alias_parent {
+  serializer_test_alias_child child;
+  std::string other;
+};
+
+auto reflect_fields(const serializer_test_alias_parent&) {
+  return std::tuple{
+      field{"child", &serializer_test_alias_parent::child},
+      field{"other", &serializer_test_alias_parent::other},
+  };
+}
+
+// @test serializer.typed.stringify_to_nested_string_alias
+[[maybe_unused]] static const registrar test_serializer_typed_nested_string_alias{
+    "serializer.typed.stringify_to_nested_string_alias", [] {
+      {
+        std::vector<std::string> values{"alpha", "beta"};
+        const std::string expected = reflect::json::stringify(values);
+        reflect::json::stringify_to(values[0], values);
+        check_eq(values[0], expected);
+        check_eq(values[1], std::string{"beta"});
+      }
+      {
+        std::vector<std::string> values{"", "beta"};
+        const std::string expected = reflect::json::stringify(values);
+        reflect::json::stringify_to(values[0], values);
+        check_eq(values[0], expected);
+        check_eq(values[1], std::string{"beta"});
+      }
+      {
+        std::vector<std::string> values{std::string(200, 'a'), "tail"};
+        const std::string expected = reflect::json::stringify(values);
+        reflect::json::stringify_to(values[1], values);
+        check_eq(values[1], expected);
+        check_eq(values[0], std::string(200, 'a'));
+      }
+      {
+        std::pair<std::string, int> item{"hello", 1};
+        const std::string expected = reflect::json::stringify(item);
+        reflect::json::stringify_to(item.first, item);
+        check_eq(item.first, expected);
+        check_eq(item.second, 1);
+      }
+      {
+        std::pair<std::string, std::string> item{"hello",
+                                                 std::string(300, 'b')};
+        const std::string expected = reflect::json::stringify(item);
+        reflect::json::stringify_to(item.second, item);
+        check_eq(item.second, expected);
+        check_eq(item.first, std::string{"hello"});
+      }
+      {
+        std::array<std::string, 2> items{"left", "right"};
+        const std::string expected = reflect::json::stringify(items);
+        reflect::json::stringify_to(items[1], items);
+        check_eq(items[1], expected);
+        check_eq(items[0], std::string{"left"});
+      }
+      {
+        std::tuple<int, std::string> item{7, "tuple"};
+        const std::string expected = reflect::json::stringify(item);
+        reflect::json::stringify_to(std::get<1>(item), item);
+        check_eq(std::get<1>(item), expected);
+        check_eq(std::get<0>(item), 7);
+      }
+      {
+        std::optional<std::string> item = std::string("hello");
+        const std::string expected = reflect::json::stringify(item);
+        reflect::json::stringify_to(*item, item);
+        check_eq(*item, expected);
+      }
+      {
+        std::optional<std::string> item = std::string(400, 'c');
+        const std::string expected = reflect::json::stringify(item);
+        reflect::json::stringify_to(*item, item);
+        check_eq(*item, expected);
+      }
+      {
+        serializer_test_alias_holder holder{"hello", 1, {"a", "b"},
+                                            std::string("note")};
+        const std::string expected = reflect::json::stringify(holder);
+        reflect::json::stringify_to(holder.name, holder);
+        check_eq(holder.name, expected);
+        check_eq(holder.count, 1);
+        check_eq(holder.tags.size(), std::size_t{2});
+      }
+      {
+        serializer_test_alias_holder holder{"hello", 1, {"a", "b"},
+                                            std::string("note")};
+        const std::string expected = reflect::json::stringify(holder);
+        reflect::json::stringify_to(holder.tags[1], holder);
+        check_eq(holder.tags[1], expected);
+        check_eq(holder.tags[0], std::string{"a"});
+      }
+      {
+        serializer_test_alias_holder holder{"hello", 1, {"a", "b"},
+                                            std::string("note")};
+        const std::string expected = reflect::json::stringify(holder);
+        reflect::json::stringify_to(*holder.note, holder);
+        check_eq(*holder.note, expected);
+        check_eq(holder.name, std::string{"hello"});
+      }
+      {
+        serializer_test_alias_parent parent{{"child"}, "top"};
+        const std::string expected = reflect::json::stringify(parent);
+        reflect::json::stringify_to(parent.child.label, parent);
+        check_eq(parent.child.label, expected);
+        check_eq(parent.other, std::string{"top"});
+      }
+      {
+        std::map<std::string, std::string> item{{"key", "value"}};
+        const std::string expected = reflect::json::stringify(item);
+        reflect::json::stringify_to(item.begin()->second, item);
+        check_eq(item.begin()->second, expected);
+      }
+      {
+        std::unordered_map<std::string, std::vector<std::string>> item{
+            {"key", {"first", "second"}}};
+        const std::string expected = reflect::json::stringify(item);
+        reflect::json::stringify_to(item.begin()->second[0], item);
+        check_eq(item.begin()->second[0], expected);
+        check_eq(item.begin()->second[1], std::string{"second"});
+      }
+    }};
+
 struct serializer_test_tree {
   int value = 0;
   std::vector<serializer_test_tree> children;
