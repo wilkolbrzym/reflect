@@ -19,8 +19,10 @@ All notable changes to Reflect are recorded here. Dates are UTC.
   `REFLECT_BUILD_FUZZERS=ON` and run by the 60-minute `Fuzz` workflow.
 - `Sanitizer stress` workflow: two 60-minute full-suite ASan+UBSan loops on
   GCC 16 and Clang 23, using all available cores.
-- CI coverage for GCC 16 and Clang 23 Debug/Release builds, Clang 23
-  ASan+UBSan, and native ARM64 NEON tests.
+- CI coverage for GCC 16 and Clang 23 Debug/Release builds, GCC 16 and
+  Clang 23 ASan+UBSan, and native ARM64 NEON tests; benchmark workflow covers
+  native GCC 16 and Clang 23 x86, Intel SDE AVX-512, QEMU x86 CPU models, and
+  native ARM64 NEON.
 - Mandatory pull request labels (`type:*` and `area:*`) enforced by the label
   guard workflow and documented in `CONTRIBUTING.md`, `AGENTS.md`, and the PR
   template.
@@ -38,15 +40,18 @@ All notable changes to Reflect are recorded here. Dates are UTC.
   whitespace in repository text files.
 - Reflection inheritance status and documentation are updated for the
   experimental opt-in API.
-- Benchmark workflow opts into AVX-512 only for Intel SDE AVX-512 runs; native
-  and QEMU runs keep the developer gate off.
+- AVX-512 remains developer-mode only: kernels are compiled and testable, but
+  automatic dispatch selects AVX2/SSE/SWAR (or NEON on AArch64) and AVX-512
+  requires both CPU support and `REFLECT_ENABLE_AVX512=1` plus an explicit ISA
+  override. It is never auto-dispatched.
+- Current verification metrics: 1231 focused CTest tests; style check reports
+  2.21x test/library LOC (41,520 test LOC / 18,775 library LOC).
 
 ## 2026-12-23 - Patch, parity, streams, validation, builder, I/O, reflection breadth
 
-This update consolidates waves 3-5 on `feat/ondemand-simdjson-parity` and the
-merged remote commits (scanner/on-demand/DOM optimizations, direct typed
-parser, reflection container breadth, builder/io/stream/validate modules, JSON
-Patch, parity helpers, stability tests, and audit fixes).
+This update adds scanner/on-demand/DOM optimizations, direct typed parsing,
+reflection container breadth, builder/io/stream/validate modules, JSON Patch,
+parity helpers, stability tests, and audit fixes.
 
 ### Added
 
@@ -161,9 +166,9 @@ Patch, parity helpers, stability tests, and audit fixes).
 
 - No heuristic JSON repair, tolerant parser, or lenient fix function was
   added.
-- No new benchmark throughput claims are made for the new APIs. Existing
-  measured tables and the 2026-12-22 baseline recorded in `TODO.md` remain the
-  reference measurements.
+- No new benchmark throughput claims are made for the new APIs. Measured
+  tables and baselines are recorded in `docs/results.md` and
+  `benchmarks/COMPARISON.md`.
 
 ## 2026-12-20 - API modernization and clean toolkit
 
@@ -227,10 +232,10 @@ Patch, parity helpers, stability tests, and audit fixes).
     canonical output, with 16-character lowercase `hex()`.
   - `shape(input)`: deterministic compact JSON structural summary with merged
     array item shapes, sorted object fields, and `required` intersections.
-- Tests: new `tests/test_api_modern.cpp` (`api.*`) and `tests/test_clean.cpp`
-  (`clean.*`) suites covering error codes/diagnostics, options and duplicate
-  policies, ergonomic and checked access, serializer options, and all clean
-  contracts.
+- Tests: new `tests/api/test_api_modern.cpp` (`api.*`) and
+  `tests/clean/test_clean.cpp` (`clean.*`) suites covering error
+  codes/diagnostics, options and duplicate policies, ergonomic and checked
+  access, serializer options, and all clean contracts.
 - Documentation: updated `README.md`, `docs/api-reference.md`, `docs/usage.md`,
   `docs/architecture.md`, `docs/format-guide.md`, `docs/design/api-design.md`
   (implementation reconciliation), `docs/roadmap.md`, and module READMEs.
@@ -259,8 +264,9 @@ Patch, parity helpers, stability tests, and audit fixes).
 ### Added
 
 - `reflect.simd`: runtime-dispatched SIMD/SWAR layer with SWAR, SSE2, SSE4.2,
-  AVX2, AVX-512BW, and NEON classifiers; plain-run scan, whitespace skip,
-  SWAR integer parsing; `REFLECT_ISA` and programmatic ISA overrides.
+  AVX2, and NEON classifiers (AVX-512BW is developer-mode opt-in, added later
+  and never auto-dispatched); plain-run scan, whitespace skip, SWAR integer
+  parsing; `REFLECT_ISA` and programmatic ISA overrides.
 - `reflect.json.scanner`: SIMD structural pass, full syntax/UTF-8/escape/number
   validation, and compact preorder tape.
 - `reflect.json.ondemand`: lazy zero-copy document/value API, array/object

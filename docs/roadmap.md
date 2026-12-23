@@ -65,17 +65,27 @@ roadmap records what exists and what comes next.
       pointers and deterministic `diff`/`diff_json`.
 - [x] DOM/on-demand parity and typed on-demand scalar accessors.
 - [x] Stability and final-edge regression suites.
+- [x] Repository conformance suite and deterministic CI checker self-tests.
 - [ ] Expanded conformance corpus.
-- [ ] Fuzzing.
+- [x] Four Clang libFuzzer targets for DOM/clean, on-demand, stream/patch, and
+      typed/builder/inheritance surfaces.
 - [x] Benchmark numbers against Glaze and simdjson in the current cycle
       (published in `benchmarks/COMPARISON.md` and `docs/results.md`).
+
 ## Phase 3: test and CI hardening
 
-- [x] Named CTest tests for every component.
-- [x] Test LOC at least 2x library LOC.
-- [x] Style and architecture checks.
+- [x] Named CTest tests for every component, grouped by domain under
+      `tests/<domain>/` (1231 tests at the time of this update).
+- [x] Test LOC at least 2x library LOC (currently 2.21x, enforced by style
+      checks).
+- [x] Style, architecture, and repository conformance checks.
 - [x] Smart path-based test selection in CI.
-- [x] Benchmark harness with parse, typed, on-demand, and SIMD scenarios.
+- [x] GCC 16 and Clang 23 Debug/Release CI, GCC/Clang ASan+UBSan, and native
+      ARM64 NEON tests.
+- [x] Four Clang libFuzzer targets and long-running sanitizer stress loops.
+- [x] Benchmark harness with parse, typed, on-demand, and SIMD scenarios;
+      native x86 GCC 16/Clang 23, Intel SDE AVX-512, QEMU CPU models, and
+      native ARM64 NEON CI matrix.
 - [ ] GCC 17 snapshot job with P2996 reflection experimenting.
 - [ ] MSVC CI job once the module build is verified on Windows.
 
@@ -91,9 +101,10 @@ roadmap records what exists and what comes next.
 
 - [ ] Evaluate P2996 compiler reflection as a GCC backend.
 - [ ] Evaluate allocator and zero-copy input strategies.
-- [ ] Add fuzzing for scanners, parsers, and format frontends.
+- [x] Add fuzzing for scanners, parsers, and format frontends (four Clang
+      libFuzzer targets under `tests/fuzz/`).
 - [x] Publish reproducible benchmark methodology and comparisons
-      (`benchmarks/COMPARISON.md`, `docs/results.md`, `TODO.md`).
+      (`benchmarks/COMPARISON.md`, `docs/results.md`).
 
 ## Rule
 
