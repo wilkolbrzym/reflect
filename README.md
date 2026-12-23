@@ -506,7 +506,7 @@ source formatting and module boundaries.
 .
 ├── .github/                CI, benchmark matrix, issue forms, PR policy
 ├── assets/                 C++ logo used in this README
-├── benchmarks/             JSON, on-demand, typed, SIMD benchmark harnesses
+├── benchmarks/             JSON, clean, on-demand, typed, SIMD benchmark harnesses
 ├── cmake/toolchains/       aarch64 cross-compilation toolchain file
 ├── docs/                   architecture, roadmap, format guide, design docs
 ├── examples/               buildable usage examples
