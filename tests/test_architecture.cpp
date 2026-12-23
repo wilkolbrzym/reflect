@@ -122,6 +122,7 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
           source_root / "src/formats/json/clean.cppm",
           source_root / "src/formats/json/builder.cppm",
           source_root / "src/formats/json/io.cppm",
+          source_root / "src/formats/json/patch.cppm",
           source_root / "src/formats/json/json.cppm",
           source_root / "src/simd/common.cppm",
           source_root / "src/simd/swar.cppm",
@@ -216,6 +217,34 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
       check(text.find("export import reflect.json.io;") !=
                 std::string::npos,
             "json exports io module");
+      check(text.find("export import reflect.json.patch;") !=
+                std::string::npos,
+            "json exports patch module");
+    }};
+
+// @test architecture.json.patch_boundaries
+[[maybe_unused]] static const registrar test_architecture_json_patch_boundaries{
+    "architecture.json.patch_boundaries", [] {
+      const std::string patch =
+          read_file(source_root / "src/formats/json/patch.cppm");
+      check(patch.find("export module reflect.json.patch;") !=
+                std::string::npos,
+            "patch module name");
+      check(patch.find("import reflect.engine;") != std::string::npos,
+            "patch imports engine");
+      check(patch.find("import reflect.engine.format;") != std::string::npos,
+            "patch imports format options");
+      check(patch.find("import reflect.json.parser;") != std::string::npos,
+            "patch imports parser");
+      check(patch.find("import reflect.json.serializer") == std::string::npos,
+            "patch does not import serializer");
+      check(patch.find("import reflect.json.reflect") == std::string::npos,
+            "patch does not import reflection adapter");
+      check(patch.find("import reflect.json;") == std::string::npos,
+            "patch does not import the json umbrella");
+      check(patch.find("export namespace reflect::json::patch") !=
+                std::string::npos,
+            "patch exports its namespace");
     }};
 
 // @test architecture.json.stream_and_validate_boundaries

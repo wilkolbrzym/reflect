@@ -12,3 +12,4 @@ export import reflect.json.serializer;
 export import reflect.json.reflect;
 export import reflect.json.builder;
 export import reflect.json.io;
+export import reflect.json.patch;

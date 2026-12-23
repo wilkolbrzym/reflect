@@ -130,16 +130,79 @@ jobs:
           echo "${{ needs.plan.outputs.summary }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Labels: \`${{ needs.plan.outputs.labels }}\`" >> "$GITHUB_STEP_SUMMARY"
 
+  sanitize:
+    name: GCC 16 ASan+UBSan
+    needs: [plan, style]
+    if: needs.plan.outputs.run_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install GCC 16
+        shell: bash
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-16
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build/asan-ubsan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=g++-16 \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DREFLECT_BUILD_TESTS=ON \
+            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_BENCHMARKS=OFF \
+            -DREFLECT_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build/asan-ubsan --parallel
+
+      - name: Run selected tests under sanitizers
+        shell: bash
+        run: |
+          labels="${{ needs.plan.outputs.labels }}"
+          echo "Selected labels: ${labels}"
+          if [[ "${labels}" == "__all__" ]]; then
+            ctest --test-dir build/asan-ubsan --output-on-failure
+          else
+            ctest --test-dir build/asan-ubsan -L "${labels}" --output-on-failure
+          fi
+
+      - name: Summary
+        shell: bash
+        run: |
+          echo "### GCC 16 ASan+UBSan" >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ needs.plan.outputs.summary }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Labels: \`${{ needs.plan.outputs.labels }}\`" >> "$GITHUB_STEP_SUMMARY"
+
   required:
     name: CI gate
     if: always()
-    needs: [plan, style, test]
+    needs: [plan, style, test, sanitize]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required jobs
         shell: bash
         run: |
-          echo "plan=${{ needs.plan.result }} style=${{ needs.style.result }} test=${{ needs.test.result }}"
+          echo "plan=${{ needs.plan.result }} style=${{ needs.style.result }} test=${{ needs.test.result }} sanitize=${{ needs.sanitize.result }}"
           if [[ "${{ needs.plan.result }}" != "success" ]]; then
             exit 1
           fi
@@ -147,5 +210,8 @@ jobs:
             exit 1
           fi
           if [[ "${{ needs.test.result }}" != "success" && "${{ needs.test.result }}" != "skipped" ]]; then
+            exit 1
+          fi
+          if [[ "${{ needs.sanitize.result }}" != "success" && "${{ needs.sanitize.result }}" != "skipped" ]]; then
             exit 1
           fi

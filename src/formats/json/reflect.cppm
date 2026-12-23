@@ -1,6 +1,7 @@
 module;
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <limits>
 #include <optional>
@@ -187,6 +188,67 @@ engine::result<T> get(const engine::value& input, std::string_view key) {
 template <class T>
 engine::result<T> get(const engine::document& doc, std::string_view key) {
   return get<T>(doc.root(), key);
+}
+
+// Checked scalar and container accessors mirroring the on-demand names.
+// Failures report type_mismatch with an empty path; string_view and value
+// handles stay valid while the underlying document is alive.
+inline engine::result<engine::value> get_array(const engine::value& input) {
+  if (!input.is_array()) {
+    return detail::pointer_failure(engine::error_code::type_mismatch,
+                                   "expected array", {});
+  }
+  return input;
+}
+
+inline engine::result<engine::value> get_object(const engine::value& input) {
+  if (!input.is_object()) {
+    return detail::pointer_failure(engine::error_code::type_mismatch,
+                                   "expected object", {});
+  }
+  return input;
+}
+
+inline engine::result<bool> get_bool(const engine::value& input) {
+  if (!input.is_bool()) {
+    return detail::pointer_failure(engine::error_code::type_mismatch,
+                                   "expected boolean", {});
+  }
+  return input.as_bool();
+}
+
+inline engine::result<std::int64_t> get_int64(const engine::value& input) {
+  if (!input.is_int64()) {
+    return detail::pointer_failure(engine::error_code::type_mismatch,
+                                   "expected integer", {});
+  }
+  return input.as_int64();
+}
+
+inline engine::result<double> get_double(const engine::value& input) {
+  if (!input.is_number()) {
+    return detail::pointer_failure(engine::error_code::type_mismatch,
+                                   "expected number", {});
+  }
+  return input.as_double();
+}
+
+inline engine::result<std::string_view> get_string(const engine::value& input) {
+  if (!input.is_string()) {
+    return detail::pointer_failure(engine::error_code::type_mismatch,
+                                   "expected string", {});
+  }
+  return input.as_string();
+}
+
+// Container arity: element or member count for arrays and objects, 0 for
+// scalars (including strings).
+inline std::size_t count_elements(const engine::value& input) noexcept {
+  return input.is_array() || input.is_object() ? input.size() : 0;
+}
+
+inline std::size_t count_elements(const engine::document& doc) noexcept {
+  return count_elements(doc.root());
 }
 
 // Checked pointer lookup: validates pointer syntax and reports the failing

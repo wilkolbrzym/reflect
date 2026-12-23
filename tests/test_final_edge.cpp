@@ -1,11 +1,14 @@
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -3383,6 +3386,719 @@ std::string shortest_double(double value) {
         if (legacy) {
           check_eq(*legacy, *od_ints);
         }
+      }
+    }};
+
+enum class final_edge_color : int { red = 1, green = 2 };
+
+auto reflect_enum(const final_edge_color&) {
+  return std::tuple{
+      reflect::engine::enum_entry<final_edge_color>{final_edge_color::red,
+                                                    "red"},
+      reflect::engine::enum_entry<final_edge_color>{final_edge_color::green,
+                                                    "green"},
+  };
+}
+
+enum class final_edge_plain : int { low = 1, high = 2 };
+
+struct final_edge_container {
+  std::int64_t id = 0;
+  double score = 0.0;
+  bool active = false;
+  std::string label;
+  std::array<int, 2> point{0, 0};
+  std::pair<std::string, int> pair_value;
+  std::tuple<int, bool> tuple_value;
+  std::map<std::string, int> table;
+  final_edge_color color = final_edge_color::red;
+  std::optional<int> extra;
+};
+
+auto reflect_fields(const final_edge_container&) {
+  return std::tuple{
+      reflect::engine::field{"id", &final_edge_container::id},
+      reflect::engine::field{"score", &final_edge_container::score},
+      reflect::engine::field{"active", &final_edge_container::active},
+      reflect::engine::field{"label", &final_edge_container::label},
+      reflect::engine::field{"point", &final_edge_container::point},
+      reflect::engine::field{"pair_value",
+                             &final_edge_container::pair_value},
+      reflect::engine::field{"tuple_value",
+                             &final_edge_container::tuple_value},
+      reflect::engine::field{"table", &final_edge_container::table},
+      reflect::engine::field{"color", &final_edge_container::color},
+      reflect::engine::field{"extra", &final_edge_container::extra},
+  };
+}
+
+struct final_stream_item {
+  int id = 0;
+  final_edge_color color = final_edge_color::red;
+};
+
+auto reflect_fields(const final_stream_item&) {
+  return std::tuple{
+      reflect::engine::field{"id", &final_stream_item::id},
+      reflect::engine::field{"color", &final_stream_item::color},
+  };
+}
+
+void check_edge_container_equal(const final_edge_container& left,
+                                const final_edge_container& right) {
+  check_eq(left.id, right.id);
+  check_eq(left.score, right.score);
+  check_eq(left.active, right.active);
+  check_eq(left.label, right.label);
+  check_eq(left.point[0], right.point[0]);
+  check_eq(left.point[1], right.point[1]);
+  check_eq(left.pair_value.first, right.pair_value.first);
+  check_eq(left.pair_value.second, right.pair_value.second);
+  check_eq(std::get<0>(left.tuple_value),
+           std::get<0>(right.tuple_value));
+  check_eq(std::get<1>(left.tuple_value),
+           std::get<1>(right.tuple_value));
+  check_eq(left.table.size(), right.table.size());
+  check(left.table == right.table, "tables equal");
+  check(left.color == right.color, "colors equal");
+  check(left.extra == right.extra, "extras equal");
+}
+
+// @test final.api.direct_typed.compact_fallback_edges
+[[maybe_unused]] static const registrar test_final_direct_typed_edges{
+    "final.api.direct_typed.compact_fallback_edges", [] {
+      const std::string compact =
+          R"({"id":5,"score":2.5,"active":true,"label":"alpha",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("table":{"x":5},"color":"green","extra":null})";
+      auto check_parsers = [&](const std::string& input,
+                               const parse_options& options,
+                               std::int64_t expected_id,
+                               std::string_view what) {
+        auto dom = reflect::json::parse<final_edge_container>(input, options);
+        auto od = reflect::json::ondemand::parse<final_edge_container>(
+            input, options);
+        auto doc = reflect::json::parse(input, options);
+        if (!dom || !od || !doc) {
+          fail(std::string{what} + ": expected all parsers to succeed");
+        }
+        check_eq(dom->id, expected_id);
+        check_edge_container_equal(*dom, *od);
+        auto legacy =
+            reflect::engine::from_document<final_edge_container>(*doc);
+        auto got = reflect::json::get<final_edge_container>(*doc);
+        auto from_value =
+            reflect::json::from_value<final_edge_container>(doc->root());
+        if (!legacy || !got || !from_value) {
+          fail(std::string{what} + ": expected reflection APIs to succeed");
+        }
+        check_edge_container_equal(*dom, *legacy);
+        check_edge_container_equal(*dom, *got);
+        check_edge_container_equal(*dom, *from_value);
+        const std::string reserialized = reflect::json::stringify(*dom);
+        auto reparsed = reflect::json::ondemand::parse<
+            final_edge_container>(reserialized);
+        check(reparsed.has_value(),
+              std::string{what} + ": reserialized reparses");
+        if (reparsed) {
+          check_edge_container_equal(*dom, *reparsed);
+        }
+      };
+      check_parsers(compact, parse_options{}, 5, "compact");
+      const std::string spaced =
+          R"( { "extra" : null , "color" : "green" , "table" : { "x" : 5 } ,)"
+          R"( "tuple_value" : [ 4 , false ] , "pair_value" : [ "k" , 3 ] ,)"
+          R"( "point" : [ 1 , 2 ] , "label" : "alpha" , "active" : true ,)"
+          R"( "score" : 2.5 , "id" : 5 } )";
+      check_parsers(spaced, parse_options{}, 5, "spaced");
+      const std::string escaped =
+          R"({"i\u0064":5,"score":-0.0,"active":true,"label":"a\u0062c",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("t\u0061ble":{"x":5},"color":"green","extra":7})";
+      auto escaped_dom =
+          reflect::json::parse<final_edge_container>(escaped);
+      auto escaped_od =
+          reflect::json::ondemand::parse<final_edge_container>(escaped);
+      check(escaped_dom.has_value() && escaped_od.has_value(),
+            "escaped keys parse");
+      if (escaped_dom && escaped_od) {
+        check_eq(escaped_dom->label, std::string{"abc"});
+        check_eq(escaped_dom->table.at("x"), 5);
+        check(std::signbit(escaped_dom->score), "negative zero DOM");
+        check(std::signbit(escaped_od->score), "negative zero ondemand");
+        check_edge_container_equal(*escaped_dom, *escaped_od);
+      }
+      const std::string unknown =
+          R"({"id":5,"score":2.5,"active":true,"label":"alpha",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("table":{"x":5},"color":"green","extra":null,)"
+          R"("unknown":{"deep":[1,2,3]}})";
+      check_parsers(unknown, parse_options{}, 5, "unknown field fallback");
+      const std::string duplicate =
+          R"({"id":1,"score":2.5,"active":true,"label":"alpha",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("table":{"x":5},"color":"green","extra":null,"id":9})";
+      check_parsers(duplicate, parse_options{}, 9, "duplicate last");
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      auto first_dom =
+          reflect::json::parse<final_edge_container>(duplicate, first);
+      auto first_od = reflect::json::ondemand::parse<final_edge_container>(
+          duplicate, first);
+      check(first_dom.has_value() && first_dom->id == 1, "first DOM");
+      check(first_od.has_value() && first_od->id == 1, "first ondemand");
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      auto reject_dom =
+          reflect::json::parse<final_edge_container>(duplicate, reject);
+      auto reject_od = reflect::json::ondemand::parse<final_edge_container>(
+          duplicate, reject);
+      check(!reject_dom.has_value() && !reject_od.has_value(),
+            "reject duplicate");
+      if (!reject_dom && !reject_od) {
+        check_eq(reject_dom.error().code, error_code::duplicate_key);
+        check_eq(reject_od.error().code, error_code::duplicate_key);
+      }
+      const std::vector<std::string> malformed = {
+          "",
+          "{",
+          R"({"id":5})",
+          R"({"id":5,"score":2.5,"active":true,"label":"alpha",)"
+          R"("point":[1],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("table":{"x":5},"color":"green","extra":null})",
+          R"({"id":5,"score":2.5,"active":true,"label":"alpha",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("table":{"x":5},"color":"oops","extra":null})",
+          R"({"id":5,"score":2.5,"active":true,"label":"alpha",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("table":{"x":"s"},"color":"green","extra":null})",
+          R"({"id":5,"score":1e999,"active":true,"label":"alpha",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("table":{"x":5},"color":"green","extra":null})",
+          R"({"id":5,"score":2.5,"active":true,"label":"alpha",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,2],)"
+          R"("table":{"x":5},"color":"green","extra":null})",
+          R"({"id":5,"score":2.5,"active":true,"label":"alpha",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("table":{"x":5},"color":"green","extra":1.5})",
+          R"({"id":5,"score":2.5,"active":true,"label":"alpha",)"
+          R"("point":[1,2],"pair_value":["k",3],"tuple_value":[4,false],)"
+          R"("table":{"x":5},"color":"green","extra":null} x)",
+      };
+      for (const std::string& input : malformed) {
+        for (const duplicate_keys policy :
+             {duplicate_keys::last_wins, duplicate_keys::reject}) {
+          parse_options options;
+          options.duplicates = policy;
+          auto dom = reflect::json::parse<final_edge_container>(input,
+                                                                 options);
+          auto od = reflect::json::ondemand::parse<final_edge_container>(
+              input, options);
+          check(!dom.has_value() && !od.has_value(),
+                "malformed typed rejected: " + input);
+          if (dom || od) {
+            continue;
+          }
+          auto doc = reflect::json::parse(input, options);
+          if (!doc) {
+            check_eq(error_key(dom.error()), error_key(doc.error()));
+          } else {
+            auto legacy =
+                reflect::engine::from_document<final_edge_container>(*doc);
+            if (legacy) {
+              fail("legacy DOM unexpectedly succeeded: " + input);
+            }
+            check_eq(error_key(dom.error()), error_key(legacy.error()));
+          }
+          auto od_doc = reflect::json::ondemand::parse(input, options);
+          if (!od_doc) {
+            check_eq(od.error().code, od_doc.error().code);
+            check_eq(od.error().offset, od_doc.error().offset);
+          } else {
+            auto legacy_od = od_doc->root().get<final_edge_container>();
+            if (legacy_od) {
+              fail("legacy ondemand unexpectedly succeeded: " + input);
+            }
+            check_eq(error_key(od.error()), error_key(legacy_od.error()));
+          }
+        }
+      }
+      parse_options shallow;
+      shallow.max_depth = 1;
+      auto depth_dom = reflect::json::parse<final_edge_container>(compact,
+                                                                  shallow);
+      auto depth_od = reflect::json::ondemand::parse<final_edge_container>(
+          compact, shallow);
+      auto depth_doc = reflect::json::parse(compact, shallow);
+      check(!depth_dom.has_value() && !depth_od.has_value() &&
+                !depth_doc.has_value(),
+            "shallow depth rejects nested record");
+      if (!depth_dom && !depth_od && !depth_doc) {
+        check_eq(depth_doc.error().code, error_code::max_depth);
+        check_eq(depth_dom.error().code, error_code::max_depth);
+        check_eq(depth_od.error().code, error_code::max_depth);
+      }
+
+      const auto arr = reflect::json::parse<std::array<int, 3>>("[1,2,3]");
+      check(arr.has_value() && (*arr)[1] == 2, "array breadth");
+      auto arr_bad = reflect::json::parse<std::array<int, 3>>("[1,2]");
+      check(!arr_bad.has_value(), "array size mismatch");
+      if (!arr_bad) {
+        check_eq(arr_bad.error().message,
+                 std::string{"array size mismatch: expected 3"});
+      }
+      const auto pair_value =
+          reflect::json::parse<std::pair<std::string, int>>(R"(["p",8])");
+      check(pair_value.has_value() && pair_value->second == 8,
+            "pair breadth");
+      const auto tuple_value =
+          reflect::json::parse<std::tuple<int, bool, std::string>>(
+              R"([9,false,"t"])");
+      check(tuple_value.has_value() && !std::get<1>(*tuple_value),
+            "tuple breadth");
+      const auto map_value =
+          reflect::json::parse<std::map<std::string, int>>(
+              R"({"z":2,"a":1})");
+      check(map_value.has_value(), "map breadth");
+      if (map_value) {
+        check_eq(reflect::json::stringify(*map_value),
+                 std::string{R"({"a":1,"z":2})"});
+      }
+      auto map_bad =
+          reflect::json::parse<std::map<std::string, int>>(R"({"a":"x"})");
+      check(!map_bad.has_value(), "map bad value");
+      if (!map_bad) {
+        check_eq(map_bad.error().path, std::string{"/a"});
+      }
+      const auto named_enum =
+          reflect::json::parse<final_edge_color>(R"("green")");
+      check(named_enum.has_value() && *named_enum == final_edge_color::green,
+            "named enum breadth");
+      auto enum_bad =
+          reflect::json::parse<final_edge_color>(R"("blue")");
+      check(!enum_bad.has_value(), "unknown enum breadth");
+      if (!enum_bad) {
+        check_eq(enum_bad.error().message,
+                 std::string{"unknown enum value 'blue'"});
+      }
+      const auto plain_enum =
+          reflect::json::parse<final_edge_plain>("2");
+      check(plain_enum.has_value() && *plain_enum == final_edge_plain::high,
+            "plain enum breadth");
+      auto sv_doc = reflect::json::parse(R"({"k":4,"m":5})");
+      check(sv_doc.has_value(), "map string_view document");
+      if (sv_doc) {
+        auto sv_map = reflect::engine::from_document<
+            std::map<std::string_view, int>>(*sv_doc);
+        check(sv_map.has_value(), "map string_view extraction");
+        if (sv_map) {
+          check_eq(sv_map->at("k"), 4);
+          check_eq(sv_map->at("m"), 5);
+        }
+      }
+      std::string serialized;
+      reflect::json::stringify_to(serialized, std::vector<int>{1, 2});
+      check_eq(serialized, std::string{"[1,2]"});
+      auto uint_value =
+          reflect::json::ondemand::parse<std::uint64_t>(
+              "18446744073709551615");
+      check(uint_value.has_value(), "ondemand uint64 max");
+      if (uint_value) {
+        check_eq(*uint_value, std::numeric_limits<std::uint64_t>::max());
+      }
+    }};
+
+// @test final.scanner.stage2.indexer_boundaries
+[[maybe_unused]] static const registrar test_final_scanner_stage2_indexer{
+    "final.scanner.stage2.indexer_boundaries", [] {
+      const parse_options legacy_options = [] {
+        parse_options options;
+        options.duplicates = duplicate_keys::reject;
+        return options;
+      }();
+      const std::string mixed =
+          R"([true,false,null,0,-12,1.5e-3,"s","a\u0042\n"])";
+      for (std::size_t shift = 0; shift <= 63; ++shift) {
+        const std::string input = std::string(shift, ' ') + mixed;
+        const structural_index fast = scan_ok(input, {}, "shift fast");
+        const structural_index legacy =
+            scan_ok(input, legacy_options, "shift legacy");
+        compare_tapes(input, fast, legacy,
+                      "bit indexer shift " + std::to_string(shift));
+        validate_tape(input, fast,
+                      "bit indexer shift " + std::to_string(shift));
+        check_eq(fast.at(0).kind, token_kind::array);
+        check_eq(fast.at(0).begin, static_cast<std::uint32_t>(shift));
+        check_eq(fast.at(0).count, std::uint32_t{8});
+        check_eq(fast.at(0).subtree_end, std::uint32_t{9});
+        check_eq(fast.at(8).kind, token_kind::string_escaped);
+        check_eq(fast.at(8).end,
+                 static_cast<std::uint32_t>(input.size() - 1));
+      }
+      std::string nested_object;
+      for (int depth = 0; depth < 64; ++depth) {
+        nested_object += "{\"k\":";
+      }
+      nested_object += "1";
+      nested_object.append(64, '}');
+      const structural_index nested_fast =
+          scan_ok(nested_object, {}, "nested objects fast");
+      const structural_index nested_legacy =
+          scan_ok(nested_object, legacy_options, "nested objects legacy");
+      compare_tapes(nested_object, nested_fast, nested_legacy,
+                    "nested 64 objects");
+      validate_tape(nested_object, nested_fast, "nested 64 objects");
+      check_eq(nested_fast.size(), std::size_t{129});
+      check_eq(nested_fast.at(0).kind, token_kind::object);
+      check_eq(nested_fast.at(0).end,
+               static_cast<std::uint32_t>(nested_object.size()));
+      check_eq(nested_fast.at(128).kind, token_kind::number);
+      check_eq(nested_fast.at(128).begin,
+               static_cast<std::uint32_t>(nested_object.size() - 65));
+      check_eq(nested_fast.at(128).end,
+               static_cast<std::uint32_t>(nested_object.size() - 64));
+
+      const std::string spaced_string =
+          "[\"" + std::string(60, 'a') + "\\ud83d\\ude00" + "\",123]";
+      const structural_index surrogate_fast =
+          scan_ok(spaced_string, {}, "surrogate fast");
+      const structural_index surrogate_legacy =
+          scan_ok(spaced_string, legacy_options, "surrogate legacy");
+      compare_tapes(spaced_string, surrogate_fast, surrogate_legacy,
+                    "surrogate pair across block");
+      validate_tape(spaced_string, surrogate_fast, "surrogate pair");
+      check_eq(surrogate_fast.at(1).kind, token_kind::string_escaped);
+      check_eq(surrogate_fast.at(1).end,
+               static_cast<std::uint32_t>(spaced_string.size() - 5));
+
+      for (const std::size_t count :
+           {std::size_t{63}, std::size_t{64}, std::size_t{65},
+            std::size_t{127}, std::size_t{128}, std::size_t{129}}) {
+        std::string array = "[";
+        for (std::size_t i = 0; i < count; ++i) {
+          if (i != 0) {
+            array.push_back(',');
+          }
+          array += (i % 3 == 0) ? "true" : (i % 3 == 1) ? "1.25" : "\"x\"";
+        }
+        array.push_back(']');
+        const structural_index fast = scan_ok(array, {}, "count fast");
+        const structural_index legacy =
+            scan_ok(array, legacy_options, "count legacy");
+        compare_tapes(array, fast, legacy,
+                      "count boundary " + std::to_string(count));
+        validate_tape(array, fast,
+                      "count boundary " + std::to_string(count));
+        check_eq(fast.size(), count + 1);
+        check_eq(fast.at(0).count, static_cast<std::uint32_t>(count));
+        check_eq(fast.at(0).subtree_end,
+                 static_cast<std::uint32_t>(count + 1));
+      }
+      const std::string root_scalar = "  true \t\n";
+      const structural_index scalar_tape =
+          scan_ok(root_scalar, {}, "root scalar whitespace");
+      check_eq(scalar_tape.size(), std::size_t{1});
+      check_eq(scalar_tape.at(0).kind, token_kind::true_value);
+      check_eq(scalar_tape.at(0).begin, std::uint32_t{2});
+      check_eq(scalar_tape.at(0).end, std::uint32_t{6});
+      const structural_index scalar_legacy =
+          scan_ok(root_scalar, legacy_options, "root scalar legacy");
+      compare_tapes(root_scalar, scalar_tape, scalar_legacy,
+                    "root scalar whitespace parity");
+      const std::string duplicate = R"({"a":1,"a":2})";
+      auto duplicate_reject =
+          reflect::json::scanner::build(duplicate, legacy_options);
+      check(!duplicate_reject.has_value(), "duplicate reject fails");
+      if (!duplicate_reject) {
+        check_eq(duplicate_reject.error().code, error_code::duplicate_key);
+      }
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      const structural_index trailing_tape =
+          scan_ok("[1] junk [", trailing, "trailing tape");
+      check_eq(trailing_tape.size(), std::size_t{2});
+      check_eq(trailing_tape.at(0).end, std::uint32_t{3});
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const std::string raw_utf8 = "[\"" + std::string(65, 'x') +
+                                   "\xFF\"]";
+      auto lenient_scan = reflect::json::scanner::build(raw_utf8, lenient);
+      auto strict_scan = reflect::json::scanner::build(raw_utf8);
+      check(lenient_scan.has_value(), "lenient utf8 tape");
+      check(!strict_scan.has_value(), "strict utf8 fails");
+      if (!strict_scan) {
+        check_eq(strict_scan.error().code, error_code::invalid_utf8);
+      }
+    }};
+
+// @test final.builder.io.stream_validate_edges
+[[maybe_unused]] static const registrar test_final_builder_io_stream_edges{
+    "final.builder.io.stream_validate_edges", [] {
+      using reflect::json::builder;
+      using reflect::json::builder_options;
+
+      struct guarded_chars {
+        char bytes[3] = {'a', 'b', 'c'};
+        char guard = 'Z';
+      };
+      guarded_chars guarded;
+      builder text;
+      text.value(guarded.bytes);
+      const document guarded_doc = ok(text.build(), "guarded char array");
+      check_eq(guarded_doc.root().as_string(), std::string_view{"abc"});
+      check_eq(guarded.guard, 'Z');
+      char terminated[4] = {'w', 'x', 'y', '\0'};
+      text.value(terminated);
+      const document terminated_doc =
+          ok(text.build(), "terminated char array");
+      check_eq(terminated_doc.root().as_string(), std::string_view{"wxy"});
+      const char bare[2] = {'m', 'n'};
+      text.value(bare);
+      const document bare_doc = ok(text.build(), "const char array");
+      check_eq(bare_doc.root().as_string(), std::string_view{"mn"});
+      char embedded[4] = {'a', '\0', 'b', 'c'};
+      text.value(embedded);
+      const document embedded_doc = ok(text.build(), "embedded nul array");
+      check_eq(embedded_doc.root().as_string(),
+               std::string_view{"a\0bc", 4});
+      const std::string encoded = reflect::json::stringify(embedded_doc);
+      check_eq(encoded, std::string{R"("a\u0000bc")"});
+      const document decoded = dom_ok(encoded);
+      check_eq(decoded.root().as_string(), std::string_view{"a\0bc", 4});
+      const char* null_pointer = nullptr;
+      text.value(null_pointer);
+      const document null_doc = ok(text.build(), "null char pointer");
+      check(null_doc.root().is_null(), "null char pointer builds null");
+      text.begin_array().value(embedded).value("lit").end_array();
+      const document array_doc = ok(text.build(), "char array container");
+      check_eq(array_doc.root().size(), std::size_t{2});
+      check_eq(array_doc.root()[1].as_string(), std::string_view{"lit"});
+
+      builder enums;
+      enums.value(final_edge_color::green);
+      const document named_doc = ok(enums.build(), "named enum");
+      check_eq(named_doc.root().as_string(), std::string_view{"green"});
+      enums.value(final_edge_plain::high);
+      const document plain_doc = ok(enums.build(), "plain enum");
+      check_eq(plain_doc.root().as_int64(), std::int64_t{2});
+      enums.value(std::vector<final_edge_color>{final_edge_color::red,
+                                                final_edge_color::green});
+      const document enum_vec_doc = ok(enums.build(), "enum vector");
+      check_eq(reflect::json::stringify(enum_vec_doc),
+               std::string{R"(["red","green"])"});
+      const final_edge_color invalid =
+          static_cast<final_edge_color>(7);
+      enums.begin_object().key("bad").value(invalid);
+      check(enums.failed(), "invalid enum latches");
+      check_eq(enums.error().code, error_code::type_mismatch);
+      check_eq(enums.error().message,
+               std::string{"enum value is not listed in reflect_enum"});
+      auto enum_build = enums.build();
+      check(!enum_build.has_value(), "invalid enum build fails");
+      enums.clear();
+      enums.value(final_edge_color::red);
+      const document enum_recovered = ok(enums.build(), "enum recovery");
+      check_eq(enum_recovered.root().as_string(), std::string_view{"red"});
+
+      builder numbers;
+      for (const double value :
+           {std::numeric_limits<double>::quiet_NaN(),
+            std::numeric_limits<double>::infinity(),
+            -std::numeric_limits<double>::infinity()}) {
+        numbers.clear();
+        numbers.number(value);
+        check(numbers.failed(), "non-finite number latches");
+        check_eq(numbers.error().code, error_code::number_out_of_range);
+        check_eq(numbers.error().message,
+                 std::string{"number() requires a finite double value"});
+        auto built = numbers.build();
+        check(!built.has_value(), "non-finite build fails");
+        if (!built) {
+          check_eq(built.error().code, error_code::number_out_of_range);
+        }
+      }
+      numbers.clear();
+      numbers.value(final_float_t{
+          std::numeric_limits<float>::infinity()});
+      check(numbers.failed(), "reflected non-finite latches");
+      check_eq(numbers.error().message,
+               std::string{"value contains a non-finite number"});
+      auto reflected_build = numbers.build();
+      check(!reflected_build.has_value(),
+            "reflected non-finite build fails");
+      numbers.clear();
+      numbers.value(std::vector<double>{
+          1.0, std::numeric_limits<double>::quiet_NaN()});
+      check(numbers.failed(), "vector non-finite latches");
+      numbers.clear();
+      numbers.value(-0.0);
+      const document negative_zero = ok(numbers.build(), "negative zero");
+      check(std::signbit(negative_zero.root().as_double()),
+            "builder negative zero preserved");
+
+      builder reject;
+      reject.begin_object();
+      for (int index = 0; index < 1024; ++index) {
+        reject.key("k" + std::to_string(index)).integer(index);
+      }
+      reject.key("k1000").integer(-1);
+      check(reject.failed(), "duplicate in large object latches");
+      check_eq(reject.error().code, error_code::duplicate_key);
+      check_eq(reject.error().message,
+               std::string{"duplicate object key 'k1000'"});
+      auto reject_build = reject.build();
+      check(!reject_build.has_value(), "duplicate build fails");
+      reject.clear();
+      reject.integer(4);
+      const document reject_recovered = ok(reject.build(), "reject recover");
+      check_eq(reject_recovered.root().as_int64(), std::int64_t{4});
+
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+      builder last(last_options);
+      last.begin_object();
+      for (int index = 0; index < 700; ++index) {
+        last.key("k" + std::to_string(index)).integer(index);
+      }
+      last.key("k0")
+          .begin_object()
+          .key("k0")
+          .integer(1)
+          .end_object()
+          .key("k0")
+          .integer(8)
+          .key("k699")
+          .integer(-2)
+          .end_object();
+      const document last_doc = ok(last.build(), "last wins large");
+      check_eq(last_doc.root().size(), std::size_t{700});
+      check_eq(last_doc.root().key_at(0), std::string_view{"k0"});
+      check_eq(last_doc.root()["k0"].as_int64(), std::int64_t{8});
+      check_eq(last_doc.root()["k699"].as_int64(), std::int64_t{-2});
+      check_eq(last_doc.root()["k350"].as_int64(), std::int64_t{350});
+
+      builder_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      builder first(first_options);
+      first.begin_object()
+          .key("same")
+          .integer(1)
+          .key("child")
+          .begin_object()
+          .key("same")
+          .integer(2)
+          .key("same")
+          .integer(3)
+          .end_object()
+          .key("same")
+          .integer(4)
+          .end_object();
+      const document first_doc = ok(first.build(), "first wins frames");
+      check_eq(reflect::json::stringify(first_doc),
+               std::string{R"({"same":1,"child":{"same":2}})"});
+
+      const std::filesystem::path empty;
+      auto read = reflect::json::io::read_text_file(empty);
+      check(!read.has_value(), "empty read path");
+      if (!read) {
+        check_eq(read.error().code, error_code::custom);
+        check_eq(read.error().message,
+                 std::string{"file does not exist: ''"});
+      }
+      auto parsed_file = reflect::json::io::parse_file(empty);
+      check(!parsed_file.has_value(), "empty parse path");
+      if (!parsed_file) {
+        check_eq(parsed_file.error().message,
+                 std::string{"file does not exist: ''"});
+      }
+      auto written = reflect::json::io::write_text_file(empty, "x");
+      check(!written.has_value(), "empty write path");
+      if (!written) {
+        check_eq(written.error().message,
+                 std::string{"cannot open file '' for writing"});
+      }
+      const document empty_doc = dom_ok("{}");
+      auto write_doc = reflect::json::io::write_file(empty, empty_doc);
+      auto write_val =
+          reflect::json::io::write_file(empty, empty_doc.root());
+      check(!write_doc.has_value() && !write_val.has_value(),
+            "empty write_file paths");
+      if (!write_doc && !write_val) {
+        check_eq(write_doc.error().message,
+                 std::string{"cannot open file '' for writing"});
+        check_eq(write_val.error().message, write_doc.error().message);
+      }
+
+      const std::string ndjson =
+          "{\"id\":1,\"color\":\"red\"}\r\n"
+          "{\"id\":2,\"color\":\"green\"}\n";
+      auto items = reflect::json::parse_many_typed<final_stream_item>(
+          ndjson, reflect::json::stream::stream_format::newline_delimited);
+      check(items.has_value(), "typed stream records");
+      if (items) {
+        check_eq(items->size(), std::size_t{2});
+        check_eq(items->at(1).id, 2);
+        check(items->at(1).color == final_edge_color::green,
+              "stream enum value");
+      }
+      const std::string sequence =
+          std::string{'\x1e'} + "{\"id\":3,\"color\":\"green\"}\n" +
+          std::string{'\x1e'} + "{\"id\":4,\"color\":\"red\"}\n";
+      auto sequence_items = reflect::json::parse_many_typed<final_stream_item>(
+          sequence, reflect::json::stream::stream_format::json_sequence);
+      check(sequence_items.has_value() && sequence_items->size() == 2,
+            "json_sequence typed records");
+      auto bad_sequence = reflect::json::parse_many_typed<final_stream_item>(
+          "{\"id\":3,\"color\":\"green\"}\n",
+          reflect::json::stream::stream_format::json_sequence);
+      check(!bad_sequence.has_value(), "json_sequence missing separator");
+      const std::string array_stream =
+          R"([{"id":5,"color":"red"},{"id":6,"color":"green"}])";
+      auto array_items = reflect::json::parse_many_typed<final_stream_item>(
+          array_stream,
+          reflect::json::stream::stream_format::comma_delimited_array);
+      check(array_items.has_value() && array_items->size() == 2,
+            "comma_delimited_array typed");
+      auto comma_items = reflect::json::parse_many_typed<final_stream_item>(
+          R"({"id":7,"color":"red"},{"id":8,"color":"green"})",
+          reflect::json::stream::stream_format::comma_delimited);
+      check(comma_items.has_value() && comma_items->size() == 2,
+            "comma_delimited typed");
+      auto owning = reflect::json::parse_many_owning(
+          std::string{"1\n2\n3\n"},
+          reflect::json::stream::stream_format::newline_delimited);
+      std::size_t owning_count = 0;
+      for (const auto& doc : owning) {
+        static_cast<void>(doc.type());
+        ++owning_count;
+      }
+      check_eq(owning_count, std::size_t{3});
+      check(!owning.failed(), "owning stream completes");
+      check(reflect::json::validate("[1,2,3]").has_value(),
+            "validate valid document");
+      check(!reflect::json::validate("{\"a\":}").has_value(),
+            "validate malformed document");
+      check(reflect::json::is_valid(R"({"a":1})"), "is_valid true");
+      check(!reflect::json::is_valid("1 2"), "is_valid false");
+      auto count = reflect::json::validate_many("1\n2\n3\n");
+      check(count.has_value() && *count == 3, "validate_many count");
+      check(reflect::json::is_valid_many("1 2 3"),
+            "is_valid_many true");
+      check(!reflect::json::is_valid_many("1 x"), "is_valid_many false");
+      auto bad_many = reflect::json::validate_many(
+          "{\"a\":1}\n{\"a\":}\n");
+      check(!bad_many.has_value(), "validate_many malformed");
+      if (!bad_many) {
+        check_eq(bad_many.error().code, error_code::syntax);
+        check_eq(std::string_view{bad_many.error().path},
+                 std::string_view{"/1"});
+      }
+      auto bad_typed = reflect::json::parse_many_typed<final_stream_item>(
+          "{\"id\":1,\"color\":\"red\"}\n{\"id\":2,\"color\":\"oops\"}\n",
+          reflect::json::stream::stream_format::newline_delimited);
+      check(!bad_typed.has_value(), "typed stream enum error");
+      if (!bad_typed) {
+        check_eq(bad_typed.error().code, error_code::type_mismatch);
       }
     }};
 

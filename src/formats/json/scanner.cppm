@@ -1784,9 +1784,23 @@ class fast_stage2 {
     std::size_t depth = 0;
     const std::uint32_t event_limit =
         static_cast<std::uint32_t>(event_count_);
-    static thread_local std::vector<std::uint32_t> scalar_indices;
+    constexpr std::size_t kScalarRetainLimit = std::size_t{1} << 20;
+    struct retained_scalar_indices {
+      std::vector<std::uint32_t> storage;
+      ~retained_scalar_indices() {
+        constexpr std::size_t kRetainLimit = std::size_t{1} << 20;
+        if (storage.capacity() > kRetainLimit) {
+          std::vector<std::uint32_t>().swap(storage);
+        }
+      }
+    };
+    static thread_local retained_scalar_indices retained_scalars;
+    std::vector<std::uint32_t>& scalar_indices = retained_scalars.storage;
     scalar_indices.clear();
-    scalar_indices.reserve(event_count_ / 2 + 64);
+    const std::size_t scalar_reserve_hint = event_count_ / 2 + 64;
+    if (scalar_reserve_hint <= kScalarRetainLimit) {
+      scalar_indices.reserve(scalar_reserve_hint);
+    }
     std::uint32_t i = 0;
     std::uint32_t close_cursor = 0;
     while (i < event_limit) {

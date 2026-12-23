@@ -689,6 +689,9 @@ inline bool fast_decimal_to_double(std::string_view text,
     }
     do {
       const unsigned digit = static_cast<unsigned>(*cursor - '0');
+      if (fraction_digits >= 100000) {
+        return false;
+      }
       ++fraction_digits;
       if (digit != 0 || any_nonzero) {
         if (significant >= 15) {
@@ -714,10 +717,14 @@ inline bool fast_decimal_to_double(std::string_view text,
     }
     int magnitude = 0;
     while (cursor != end && *cursor >= '0' && *cursor <= '9') {
-      if (magnitude < 1000) {
-        magnitude = magnitude * 10 + static_cast<int>(*cursor - '0');
+      if (magnitude > 100000) {
+        return false;
       }
+      magnitude = magnitude * 10 + static_cast<int>(*cursor - '0');
       ++cursor;
+    }
+    if (magnitude > 100022) {
+      return false;
     }
     exponent = exponent_negative ? -magnitude : magnitude;
   }
@@ -1010,6 +1017,9 @@ class direct_reader {
       }
       do {
         const unsigned digit = static_cast<unsigned>(*cursor - '0');
+        if (fraction_digits >= 100000) {
+          return false;
+        }
         ++fraction_digits;
         if (digit != 0 || any_nonzero) {
           if (significant >= 15U) {
@@ -1035,10 +1045,14 @@ class direct_reader {
       }
       int magnitude = 0;
       while (cursor < end && *cursor >= '0' && *cursor <= '9') {
-        if (magnitude < 1000) {
-          magnitude = magnitude * 10 + static_cast<int>(*cursor - '0');
+        if (magnitude > 100000) {
+          return false;
         }
+        magnitude = magnitude * 10 + static_cast<int>(*cursor - '0');
         ++cursor;
+      }
+      if (magnitude > 100022) {
+        return false;
       }
       exponent = exponent_negative ? -magnitude : magnitude;
     }
@@ -1199,6 +1213,7 @@ class direct_reader {
   template <class T>
   [[gnu::always_inline]] inline bool parse_vector(T& out) {
     using element_type = typename vector_traits<T>::value_type;
+    out.clear();
     if (!consume('[')) {
       return false;
     }
@@ -1254,6 +1269,7 @@ class direct_reader {
                   !std::is_same_v<bare_t<key_type>, std::string>) {
       return false;
     } else {
+      out.clear();
       if (!consume('{')) {
         return false;
       }

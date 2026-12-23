@@ -30,6 +30,8 @@ target_sources(
     test_clean_edge.cpp
     test_api_edge.cpp
     test_stability.cpp
+    test_dom_api.cpp
+    test_patch.cpp
     test_perf_dom.cpp
     test_perf_typed.cpp
     test_perf_simd.cpp

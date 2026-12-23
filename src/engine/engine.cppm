@@ -35,6 +35,16 @@ enum class kind : std::uint8_t {
   object,
 };
 
+// Numeric range classification for a value. The document model stores
+// integers in int64 and every lexeme outside that range as floating (double),
+// so unsigned_integer is reserved for API parity and is never reported by
+// value::number_type().
+enum class number_type : std::uint8_t {
+  signed_integer,
+  unsigned_integer,
+  floating_point,
+};
+
 enum class error_code : std::uint16_t {
   syntax = 0,
   unexpected_eof,
@@ -607,6 +617,23 @@ class value {
   bool is_string() const noexcept;
   bool is_array() const noexcept;
   bool is_object() const noexcept;
+  // True for null, boolean, number, and string values; false for arrays and
+  // objects. A default-constructed or out-of-range handle reports
+  // kind::null_value, so it is scalar.
+  bool is_scalar() const noexcept;
+  // Exact numeric classification; nullopt for non-number values.
+  // signed_integer: kind::integer (int64 storage).
+  // floating_point: kind::floating (including integer lexemes outside int64,
+  // which the document model stores as double).
+  // unsigned_integer: never produced by this document model.
+  std::optional<reflect::engine::number_type> number_type() const noexcept;
+  std::optional<reflect::engine::number_type> get_number_type() const noexcept {
+    return number_type();
+  }
+  bool is_number_type(reflect::engine::number_type expected) const noexcept;
+  // True for numbers with a negative sign. Integer -0 is stored as 0 and is
+  // not negative; floating -0.0 keeps its sign bit and is negative.
+  bool is_negative() const noexcept;
 
   bool as_bool() const noexcept;
   std::int64_t as_int64() const noexcept;
@@ -800,6 +827,44 @@ inline bool value::is_number() const noexcept {
 
 inline bool value::is_string() const noexcept {
   return type() == kind::string;
+}
+
+inline bool value::is_scalar() const noexcept {
+  const auto current = type();
+  return current != kind::array && current != kind::object;
+}
+
+inline std::optional<reflect::engine::number_type> value::number_type()
+    const noexcept {
+  const auto current = type();
+  if (current == kind::integer) {
+    return reflect::engine::number_type::signed_integer;
+  }
+  if (current == kind::floating) {
+    return reflect::engine::number_type::floating_point;
+  }
+  return std::nullopt;
+}
+
+inline bool value::is_number_type(
+    reflect::engine::number_type expected) const noexcept {
+  const std::optional<reflect::engine::number_type> classification =
+      number_type();
+  return classification.has_value() && *classification == expected;
+}
+
+inline bool value::is_negative() const noexcept {
+  const auto* node = raw();
+  if (node == nullptr) {
+    return false;
+  }
+  if (node->type == kind::integer) {
+    return node->data.integer < 0;
+  }
+  if (node->type == kind::floating) {
+    return std::signbit(as_double());
+  }
+  return false;
 }
 
 [[gnu::always_inline]] inline bool value::is_array() const noexcept {
