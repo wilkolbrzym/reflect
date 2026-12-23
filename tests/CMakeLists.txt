@@ -29,6 +29,8 @@ target_sources(
     test_clean.cpp
     test_clean_edge.cpp
     test_final_edge.cpp
+    test_builder.cpp
+    test_io.cpp
     test_api_modern.cpp
     test_api_edge.cpp
 )
