@@ -45,6 +45,8 @@ using classify_fn = block_masks (*)(const char*) noexcept;
 
 inline constexpr std::uint32_t kCodeMask = 0xFFU;
 inline constexpr std::uint32_t kResolvedShift = 8U;
+inline constexpr std::uint32_t kAvx2Code =
+    static_cast<std::uint32_t>(isa::avx2) + 1U;
 
 // Low byte: explicit override code (0 none). Next byte: resolved ISA code.
 // Both fields are updated in one atomic store so override updates and lazy
@@ -392,6 +394,11 @@ inline block_masks classify_block(const char* data) noexcept {
   const std::uint32_t code =
       (bits >> detail::kResolvedShift) & detail::kCodeMask;
   if (code != 0U) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    if (code == detail::kAvx2Code) {
+      return detail::classify_block_avx2(data);
+    }
+#endif
     return detail::kClassifyTable[code - 1U](data);
   }
   return detail::classify_block_slow(data);
@@ -405,6 +412,12 @@ inline void classify_blocks(const char* data, std::size_t block_count,
     return;
   }
   const std::uint32_t code = detail::resolved_isa_code();
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+  if (code == detail::kAvx2Code) {
+    detail::classify_blocks_avx2(data, block_count, out);
+    return;
+  }
+#endif
   const detail::classify_fn kernel = detail::kClassifyTable[code - 1U];
   for (std::size_t index = 0; index < block_count; ++index) {
     out[index] = kernel(data + index * 64);
@@ -439,6 +452,11 @@ inline std::size_t scan_plain_run(std::string_view text,
     return size;
   }
   const std::uint32_t code = detail::resolved_isa_code();
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+  if (code == detail::kAvx2Code) {
+    return detail::scan_plain_run_avx2(text, pos);
+  }
+#endif
   return detail::kScanPlainTable[code - 1U](text, pos);
 }
 
@@ -449,6 +467,11 @@ inline std::size_t skip_whitespace(std::string_view text,
     return size;
   }
   const std::uint32_t code = detail::resolved_isa_code();
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+  if (code == detail::kAvx2Code) {
+    return detail::skip_whitespace_avx2(text, pos);
+  }
+#endif
   return detail::kWhitespaceTable[code - 1U](text, pos);
 }
 

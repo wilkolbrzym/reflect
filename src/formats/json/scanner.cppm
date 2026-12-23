@@ -1427,17 +1427,31 @@ inline unsigned popcount64(std::uint64_t value) noexcept {
   return static_cast<unsigned>((value * 0x0101010101010101ULL) >> 56);
 }
 
-// Writes the set bit positions of a 64-byte block in groups of four, then
-// pairs and a final single index, mirroring simdjson's bit indexer.
+// Writes the set bit positions of a 64-byte block in groups of four,
+// mirroring simdjson's bit indexer. Padding writes past the reported count are
+// safe because callers guarantee at least 64 slots beyond the tail, and the
+// next call overwrites them before advancing the tail.
 inline void write_event_bits(std::uint32_t*& tail, std::uint32_t base,
                              std::uint64_t bits) noexcept {
-  std::uint32_t* dst = tail;
-  while (bits != 0) {
-    *dst = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    ++dst;
-    bits &= bits - 1;
+  if (bits == 0) {
+    return;
   }
-  tail = dst;
+  std::uint32_t* const start = tail;
+  std::uint32_t* dst = start;
+  const unsigned int count = static_cast<unsigned int>(std::popcount(bits));
+  unsigned int groups = (count + 3U) >> 2;
+  do {
+    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
+    bits &= bits - 1;
+    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
+    bits &= bits - 1;
+    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
+    bits &= bits - 1;
+    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
+    bits &= bits - 1;
+    --groups;
+  } while (groups != 0U);
+  tail = start + count;
 }
 
 // Stage 1: block-at-a-time structural indexer. Produces a sorted array of

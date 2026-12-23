@@ -11,7 +11,7 @@ export module reflect.simd:avx2;
 
 export import :common;
 
-#if defined(__clang__)
+#if defined(__clang__) || defined(__GNUC__)
 #define REFLECT_SIMD_TARGET_AVX2 __attribute__((target("avx2")))
 #else
 #define REFLECT_SIMD_TARGET_AVX2
@@ -43,6 +43,34 @@ inline constexpr avx2_splat kAvx2SplatTab = make_avx2_splat('\t');
 inline constexpr avx2_splat kAvx2SplatNl = make_avx2_splat('\n');
 inline constexpr avx2_splat kAvx2SplatCr = make_avx2_splat('\r');
 
+inline constexpr avx2_splat make_avx2_table(
+    const std::uint8_t (&entries)[16]) noexcept {
+  avx2_splat out{};
+  for (std::size_t index = 0; index < 32; ++index) {
+    out.bytes[index] = entries[index & 15U];
+  }
+  return out;
+}
+
+// Low-nibble lookups compared against the original byte are exact for all
+// byte values: the table byte carries its full high nibble, and shuffle
+// produces zero for bytes with the high bit set.
+inline constexpr std::uint8_t kAvx2WhitespaceEntries[16] = {
+    ' ', 100, 100, 100, 17, 100, 113, 2,
+    100, '\t', '\n', 112, 100, '\r', 100, 100,
+};
+inline constexpr std::uint8_t kAvx2SpecialEntries[16] = {
+    0, 0, '"', 0, 0, 0, 0, 0, 0, 0, 0, 0, '\\', 0, 0, 0,
+};
+inline constexpr std::uint8_t kAvx2OpEntries[16] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ':', '{', ',', '}', 0, 0,
+};
+inline constexpr avx2_splat kAvx2WhitespaceTable =
+    make_avx2_table(kAvx2WhitespaceEntries);
+inline constexpr avx2_splat kAvx2SpecialTable =
+    make_avx2_table(kAvx2SpecialEntries);
+inline constexpr avx2_splat kAvx2OpTable = make_avx2_table(kAvx2OpEntries);
+
 }  // namespace reflect::simd::detail
 
 // Keep intrinsic-typed code inside the AVX2 translation unit; importers are
@@ -52,96 +80,122 @@ inline constexpr avx2_splat kAvx2SplatCr = make_avx2_splat('\r');
 
 export namespace reflect::simd::detail {
 
-// AVX2 classifier: two 32-byte lanes per 64-byte block. Classification uses
-// two nibble lookups combined by AND, which keeps register pressure low.
-[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 block_masks
-classify_block_avx2(const char* data) noexcept {
+// AVX2 classifier core: two 32-byte lanes per 64-byte block. Whitespace
+// and structural bytes come from low-nibble shuffle lookups compared against
+// the byte itself; digits use two signed range compares. Control bytes use
+// the same unsigned saturating compare as the portable reference.
+[[gnu::always_inline]] inline block_masks classify_block_core_avx2(
+    const char* data, __m256i ws_table, __m256i op_table, __m256i curl_mask,
+    __m256i ctrl_limit, __m256i digit_low, __m256i digit_high,
+    __m256i quote_char, __m256i backslash_char) noexcept {
   const __m256i zero = _mm256_setzero_si256();
-  const __m256i nibble_mask = REFLECT_LOAD_AVX2(kAvx2Splat0F);
-  const __m256i low_table = _mm256_load_si256(
-      reinterpret_cast<const __m256i*>(kNibbleClassLow));
-  const __m256i high_table = _mm256_load_si256(
-      reinterpret_cast<const __m256i*>(kNibbleClassHigh));
-  const __m256i ws_bits = REFLECT_LOAD_AVX2(kAvx2Splat03);
-  const __m256i struct_bits = REFLECT_LOAD_AVX2(kAvx2Splat1C);
-  const __m256i ctrl_limit = REFLECT_LOAD_AVX2(kAvx2Splat1F);
-  const __m256i quote_char = REFLECT_LOAD_AVX2(kAvx2SplatQuote);
-  const __m256i backslash_char = REFLECT_LOAD_AVX2(kAvx2SplatBackslash);
-
   block_masks masks;
   for (std::size_t offset = 0; offset < 64; offset += 32) {
     const __m256i v =
         _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + offset));
-    const __m256i low = _mm256_and_si256(v, nibble_mask);
-    const __m256i high =
-        _mm256_and_si256(_mm256_srli_epi16(v, 4), nibble_mask);
-    const __m256i cls = _mm256_and_si256(
-        _mm256_shuffle_epi8(low_table, low),
-        _mm256_shuffle_epi8(high_table, high));
-
-    const std::uint32_t ws_raw = static_cast<std::uint32_t>(
-        _mm256_movemask_epi8(_mm256_cmpeq_epi8(
-            _mm256_and_si256(cls, ws_bits), zero)));
-    const std::uint32_t struct_raw = static_cast<std::uint32_t>(
-        _mm256_movemask_epi8(_mm256_cmpeq_epi8(
-            _mm256_and_si256(cls, struct_bits), zero)));
-    const std::uint32_t quote_raw = static_cast<std::uint32_t>(
-        _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, quote_char)));
-    const std::uint32_t backslash_raw = static_cast<std::uint32_t>(
-        _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, backslash_char)));
-    const std::uint32_t control_raw = static_cast<std::uint32_t>(
-        _mm256_movemask_epi8(_mm256_cmpeq_epi8(
-            _mm256_subs_epu8(v, ctrl_limit), zero)));
-    const std::uint32_t non_ascii_raw = static_cast<std::uint32_t>(
-        _mm256_movemask_epi8(v));
-    const std::uint32_t digits_raw = static_cast<std::uint32_t>(
-        _mm256_movemask_epi8(cls));
-
+    const __m256i ws = _mm256_cmpeq_epi8(
+        v, _mm256_shuffle_epi8(ws_table, v));
+    const __m256i op = _mm256_cmpeq_epi8(_mm256_or_si256(v, curl_mask),
+                                         _mm256_shuffle_epi8(op_table, v));
+    const __m256i control = _mm256_cmpeq_epi8(
+        _mm256_subs_epu8(v, ctrl_limit), zero);
+    const __m256i structural = _mm256_andnot_si256(control, op);
+    const __m256i digits = _mm256_and_si256(
+        _mm256_cmpgt_epi8(v, digit_low), _mm256_cmpgt_epi8(digit_high, v));
+    const __m256i quote = _mm256_cmpeq_epi8(v, quote_char);
+    const __m256i backslash = _mm256_cmpeq_epi8(v, backslash_char);
     const unsigned int shift = static_cast<unsigned int>(offset);
-    masks.whitespace |= static_cast<std::uint64_t>(~ws_raw) << shift;
-    masks.structural |= static_cast<std::uint64_t>(~struct_raw) << shift;
-    masks.quote |= static_cast<std::uint64_t>(quote_raw) << shift;
-    masks.backslash |= static_cast<std::uint64_t>(backslash_raw) << shift;
-    masks.control |= static_cast<std::uint64_t>(control_raw) << shift;
-    masks.non_ascii |= static_cast<std::uint64_t>(non_ascii_raw) << shift;
-    masks.digits |= static_cast<std::uint64_t>(digits_raw) << shift;
+    masks.whitespace |=
+        static_cast<std::uint64_t>(static_cast<std::uint32_t>(_mm256_movemask_epi8(ws))) << shift;
+    masks.structural |=
+        static_cast<std::uint64_t>(static_cast<std::uint32_t>(_mm256_movemask_epi8(structural))) << shift;
+    masks.quote |=
+        static_cast<std::uint64_t>(static_cast<std::uint32_t>(_mm256_movemask_epi8(quote))) << shift;
+    masks.backslash |=
+        static_cast<std::uint64_t>(static_cast<std::uint32_t>(_mm256_movemask_epi8(backslash))) << shift;
+    masks.control |=
+        static_cast<std::uint64_t>(static_cast<std::uint32_t>(_mm256_movemask_epi8(control))) << shift;
+    masks.non_ascii |=
+        static_cast<std::uint64_t>(static_cast<std::uint32_t>(_mm256_movemask_epi8(v))) << shift;
+    masks.digits |=
+        static_cast<std::uint64_t>(static_cast<std::uint32_t>(_mm256_movemask_epi8(digits))) << shift;
   }
   return masks;
 }
 
+[[gnu::always_inline]] inline __m256i load_avx2_splat(
+    const avx2_splat& splat) noexcept {
+  return _mm256_load_si256(reinterpret_cast<const __m256i*>(splat.bytes));
+}
+
+REFLECT_SIMD_TARGET_AVX2 block_masks classify_block_avx2(
+    const char* data) noexcept {
+  const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
+  const __m256i op_table = load_avx2_splat(kAvx2OpTable);
+  const __m256i curl_mask = _mm256_set1_epi8(0x20);
+  const __m256i ctrl_limit = load_avx2_splat(kAvx2Splat1F);
+  const __m256i digit_low = _mm256_set1_epi8('0' - 1);
+  const __m256i digit_high = _mm256_set1_epi8('9' + 1);
+  const __m256i quote_char = load_avx2_splat(kAvx2SplatQuote);
+  const __m256i backslash_char = load_avx2_splat(kAvx2SplatBackslash);
+  return classify_block_core_avx2(data, ws_table, op_table, curl_mask,
+                                  ctrl_limit, digit_low, digit_high, quote_char,
+                                  backslash_char);
+}
+
+// Classifies a batch of 64-byte blocks with the lookup constants loaded once.
+[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 void classify_blocks_avx2(
+    const char* data, std::size_t block_count, block_masks* out) noexcept {
+  const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
+  const __m256i op_table = load_avx2_splat(kAvx2OpTable);
+  const __m256i curl_mask = _mm256_set1_epi8(0x20);
+  const __m256i ctrl_limit = load_avx2_splat(kAvx2Splat1F);
+  const __m256i digit_low = _mm256_set1_epi8('0' - 1);
+  const __m256i digit_high = _mm256_set1_epi8('9' + 1);
+  const __m256i quote_char = load_avx2_splat(kAvx2SplatQuote);
+  const __m256i backslash_char = load_avx2_splat(kAvx2SplatBackslash);
+  std::size_t index = 0;
+  for (; index + 2 <= block_count; index += 2) {
+    out[index] = classify_block_core_avx2(
+        data + index * 64, ws_table, op_table, curl_mask, ctrl_limit,
+        digit_low, digit_high, quote_char, backslash_char);
+    out[index + 1] = classify_block_core_avx2(
+        data + (index + 1) * 64, ws_table, op_table, curl_mask, ctrl_limit,
+        digit_low, digit_high, quote_char, backslash_char);
+  }
+  if (index < block_count) {
+    out[index] = classify_block_core_avx2(
+        data + index * 64, ws_table, op_table, curl_mask, ctrl_limit,
+        digit_low, digit_high, quote_char, backslash_char);
+  }
+}
+
 // Scans for the first byte outside the plain ASCII range 0x20..0x7F, except
-// quote and backslash, using two 32-byte lanes per block.
-[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 std::size_t
-scan_plain_run_avx2(std::string_view text, std::size_t pos) noexcept {
+// quote and backslash. Processing one 32-byte vector per step returns as soon
+// as a stop byte is found.
+REFLECT_SIMD_TARGET_AVX2 std::size_t scan_plain_run_avx2(
+    std::string_view text, std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
     return size;
   }
   const char* const data = text.data();
-  const __m256i lower_limit = REFLECT_LOAD_AVX2(kAvx2Splat1F);
-  const __m256i quote_char = REFLECT_LOAD_AVX2(kAvx2SplatQuote);
-  const __m256i backslash_char = REFLECT_LOAD_AVX2(kAvx2SplatBackslash);
-
-  while (size - pos >= 64) {
-    std::uint64_t stop = 0;
-    for (std::size_t offset = 0; offset < 64; offset += 32) {
-      const __m256i v = _mm256_loadu_si256(
-          reinterpret_cast<const __m256i*>(data + pos + offset));
-      // Signed compare accepts exactly 0x20..0x7F (non-ASCII is negative).
-      const __m256i plain = _mm256_cmpgt_epi8(v, lower_limit);
-      const __m256i quote = _mm256_cmpeq_epi8(v, quote_char);
-      const __m256i backslash = _mm256_cmpeq_epi8(v, backslash_char);
-      const __m256i allowed =
-          _mm256_andnot_si256(backslash, _mm256_andnot_si256(quote, plain));
-      const std::uint32_t bad =
-          ~static_cast<std::uint32_t>(_mm256_movemask_epi8(allowed));
-      stop |= static_cast<std::uint64_t>(bad)
-              << static_cast<unsigned int>(offset);
+  const __m256i lower_limit = load_avx2_splat(kAvx2Splat1F);
+  const __m256i special_table = load_avx2_splat(kAvx2SpecialTable);
+  while (size - pos >= 32) {
+    const __m256i v = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(data + pos));
+    // Signed compare accepts exactly 0x20..0x7F (non-ASCII is negative).
+    const __m256i plain = _mm256_cmpgt_epi8(v, lower_limit);
+    const __m256i special =
+        _mm256_cmpeq_epi8(v, _mm256_shuffle_epi8(special_table, v));
+    const __m256i allowed = _mm256_andnot_si256(special, plain);
+    const std::uint32_t bad =
+        ~static_cast<std::uint32_t>(_mm256_movemask_epi8(allowed));
+    if (bad != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(bad));
     }
-    if (stop != 0U) {
-      return pos + static_cast<std::size_t>(std::countr_zero(stop));
-    }
-    pos += 64;
+    pos += 32;
   }
   while (pos < size) {
     const unsigned char byte = static_cast<unsigned char>(data[pos]);
@@ -153,38 +207,27 @@ scan_plain_run_avx2(std::string_view text, std::size_t pos) noexcept {
   return size;
 }
 
-// Skips the four whitespace bytes using two 32-byte lanes per block.
-[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 std::size_t
-skip_whitespace_avx2(std::string_view text, std::size_t pos) noexcept {
+// Skips the four whitespace bytes one 32-byte lane at a time using a single
+// low-nibble shuffle compare.
+REFLECT_SIMD_TARGET_AVX2 std::size_t skip_whitespace_avx2(
+    std::string_view text, std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
     return size;
   }
   const char* const data = text.data();
-  const __m256i sp_space = REFLECT_LOAD_AVX2(kAvx2Splat20);
-  const __m256i sp_tab = REFLECT_LOAD_AVX2(kAvx2SplatTab);
-  const __m256i sp_nl = REFLECT_LOAD_AVX2(kAvx2SplatNl);
-  const __m256i sp_cr = REFLECT_LOAD_AVX2(kAvx2SplatCr);
-
-  while (size - pos >= 64) {
-    std::uint64_t stop = 0;
-    for (std::size_t offset = 0; offset < 64; offset += 32) {
-      const __m256i v = _mm256_loadu_si256(
-          reinterpret_cast<const __m256i*>(data + pos + offset));
-      __m256i whitespace = _mm256_cmpeq_epi8(v, sp_space);
-      whitespace = _mm256_or_si256(whitespace,
-                                   _mm256_cmpeq_epi8(v, sp_tab));
-      whitespace = _mm256_or_si256(whitespace, _mm256_cmpeq_epi8(v, sp_nl));
-      whitespace = _mm256_or_si256(whitespace, _mm256_cmpeq_epi8(v, sp_cr));
-      const std::uint32_t bad =
-          ~static_cast<std::uint32_t>(_mm256_movemask_epi8(whitespace));
-      stop |= static_cast<std::uint64_t>(bad)
-              << static_cast<unsigned int>(offset);
+  const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
+  while (size - pos >= 32) {
+    const __m256i v = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(data + pos));
+    const __m256i whitespace =
+        _mm256_cmpeq_epi8(v, _mm256_shuffle_epi8(ws_table, v));
+    const std::uint32_t bad =
+        ~static_cast<std::uint32_t>(_mm256_movemask_epi8(whitespace));
+    if (bad != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(bad));
     }
-    if (stop != 0U) {
-      return pos + static_cast<std::size_t>(std::countr_zero(stop));
-    }
-    pos += 64;
+    pos += 32;
   }
   while (pos < size) {
     const char ch = data[pos];
