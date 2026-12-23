@@ -118,20 +118,17 @@ scan_plain_run_avx2(std::string_view text, std::size_t pos) noexcept {
     return size;
   }
   const char* const data = text.data();
-  const __m256i low_base = REFLECT_LOAD_AVX2(kAvx2Splat20);
-  const __m256i range_limit = REFLECT_LOAD_AVX2(kAvx2Splat5F);
+  const __m256i lower_limit = REFLECT_LOAD_AVX2(kAvx2Splat1F);
   const __m256i quote_char = REFLECT_LOAD_AVX2(kAvx2SplatQuote);
   const __m256i backslash_char = REFLECT_LOAD_AVX2(kAvx2SplatBackslash);
-  const __m256i zero = _mm256_setzero_si256();
 
   while (size - pos >= 64) {
     std::uint64_t stop = 0;
     for (std::size_t offset = 0; offset < 64; offset += 32) {
       const __m256i v = _mm256_loadu_si256(
           reinterpret_cast<const __m256i*>(data + pos + offset));
-      const __m256i shifted = _mm256_sub_epi8(v, low_base);
-      const __m256i excess = _mm256_subs_epu8(shifted, range_limit);
-      const __m256i plain = _mm256_cmpeq_epi8(excess, zero);
+      // Signed compare accepts exactly 0x20..0x7F (non-ASCII is negative).
+      const __m256i plain = _mm256_cmpgt_epi8(v, lower_limit);
       const __m256i quote = _mm256_cmpeq_epi8(v, quote_char);
       const __m256i backslash = _mm256_cmpeq_epi8(v, backslash_char);
       const __m256i allowed =

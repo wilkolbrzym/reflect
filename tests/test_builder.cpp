@@ -125,7 +125,7 @@ struct test_throwing_reflection {
   int value = 0;
 };
 
-[[maybe_unused]] auto reflect_fields(const test_throwing_reflection& input) {
+auto reflect_fields(const test_throwing_reflection& input) {
   if (input.value < 0) {
     throw std::invalid_argument("invalid argument hook");
   }
@@ -138,7 +138,7 @@ struct test_throwing_runtime {
   int value = 0;
 };
 
-[[maybe_unused]] auto reflect_fields(const test_throwing_runtime& input) {
+auto reflect_fields(const test_throwing_runtime& input) {
   if (input.value < 0) {
     throw std::runtime_error("runtime hook");
   }
@@ -2323,5 +2323,150 @@ void expect_builder_error(const builder& input, error_code code,
                std::string_view{"static-view"});
     }};
 
+// @test builder.value.reflected_hook_exceptions_latched
+[[maybe_unused]] static const registrar test_builder_value_reflected_hook_exceptions_latched{
+    "builder.value.reflected_hook_exceptions_latched", [] {
+      builder b;
+      b.value(test_throwing_reflection{5});
+      const document valid = build_ok(b);
+      check_eq(valid.root()["value"].as_int64(), std::int64_t{5});
+      b.value(test_throwing_runtime{8});
+      const document runtime_valid = build_ok(b);
+      check_eq(runtime_valid.root()["value"].as_int64(), std::int64_t{8});
+
+      b.begin_array().integer(1).value(test_throwing_reflection{-1});
+      expect_builder_error(b, error_code::type_mismatch,
+                           "value conversion failed: invalid argument hook");
+      check_eq(b.depth(), std::size_t{1});
+      check(!b.empty());
+      auto built = b.build();
+      expect_build_error(built, error_code::type_mismatch,
+                         "value conversion failed: invalid argument hook");
+      auto text = b.str();
+      expect_str_error(text, error_code::type_mismatch,
+                       "value conversion failed: invalid argument hook");
+      b.clear();
+      check(b.ok());
+
+      b.begin_object()
+          .key("ok")
+          .value(test_throwing_runtime{4})
+          .key("bad")
+          .value(test_throwing_runtime{-2});
+      expect_builder_error(b, error_code::custom,
+                           "value conversion failed: runtime hook");
+      check_eq(b.depth(), std::size_t{1});
+      auto runtime_built = b.build();
+      expect_build_error(runtime_built, error_code::custom,
+                         "value conversion failed: runtime hook");
+      b.clear();
+
+      b.value(std::vector<test_throwing_runtime>{
+          test_throwing_runtime{1}, test_throwing_runtime{-3}});
+      expect_builder_error(b, error_code::custom,
+                           "value conversion failed: runtime hook");
+      b.clear();
+      b.begin_array().value(test_throwing_reflection{2}).end_array();
+      check_eq(str_ok(b), std::string{"[{\"value\":2}]"});
+    }};
+
+// @test builder.object.hash_index_per_frame
+[[maybe_unused]] static const registrar test_builder_object_hash_index_per_frame{
+    "builder.object.hash_index_per_frame", [] {
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+      builder last(last_options);
+      last.begin_object()
+          .key("outer")
+          .integer(1)
+          .key("nested")
+          .begin_object()
+          .key("outer")
+          .integer(2)
+          .key("outer")
+          .integer(3)
+          .key("other")
+          .integer(4)
+          .end_object()
+          .key("outer")
+          .integer(5)
+          .end_object();
+      const document nested = build_ok(last);
+      check_eq(reflect::json::stringify(nested),
+               std::string{
+                   R"json({"outer":5,"nested":{"outer":3,"other":4}})json"});
+      check_eq(nested.root().key_at(0), std::string_view{"outer"});
+      check_eq(nested.root().key_at(1), std::string_view{"nested"});
+      check_eq(nested.root()["nested"].key_at(0),
+               std::string_view{"outer"});
+      check_eq(nested.root()["nested"].key_at(1),
+               std::string_view{"other"});
+
+      builder_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      builder first(first_options);
+      first.begin_object()
+          .key("dup")
+          .integer(1)
+          .key("nested")
+          .begin_object()
+          .key("dup")
+          .integer(2)
+          .key("dup")
+          .integer(3)
+          .end_object()
+          .key("dup")
+          .integer(4)
+          .end_object();
+      const document kept = build_ok(first);
+      check_eq(reflect::json::stringify(kept),
+               std::string{
+                   R"json({"dup":1,"nested":{"dup":2}})json"});
+
+      builder reject;
+      reject.begin_object()
+          .key("same")
+          .integer(1)
+          .key("child")
+          .begin_object()
+          .key("same")
+          .integer(2)
+          .key("same")
+          .integer(3);
+      expect_builder_error(reject, error_code::duplicate_key,
+                           "duplicate object key 'same'");
+      auto reject_built = reject.build();
+      expect_build_error(reject_built, error_code::duplicate_key,
+                         "duplicate object key 'same'");
+    }};
+
+// @test builder.value.reflected_optional_chain
+[[maybe_unused]] static const registrar test_builder_value_reflected_optional_chain{
+    "builder.value.reflected_optional_chain", [] {
+      builder b;
+      b.value(std::optional<std::optional<int>>{});
+      check_eq(str_ok(b), std::string{"null"});
+
+      b.value(std::optional<std::optional<int>>{
+          std::optional<int>{}});
+      check_eq(str_ok(b), std::string{"null"});
+
+      b.value(std::optional<std::optional<int>>{
+          std::optional<int>{7}});
+      check_eq(str_ok(b), std::string{"7"});
+
+      b.value(std::vector<std::optional<int>>{1, std::nullopt, 3});
+      check_eq(str_ok(b), std::string{"[1,null,3]"});
+
+      b.value(std::map<std::string, std::optional<double>>{
+          {"present", 1.5}, {"absent", std::nullopt}});
+      check_eq(str_ok(b), std::string{R"json({"absent":null,"present":1.5})json"});
+
+      const double invalid = std::numeric_limits<double>::quiet_NaN();
+      b.value(std::vector<std::optional<double>>{1.0, invalid});
+      expect_builder_error(b, error_code::number_out_of_range,
+                           "value contains a non-finite number");
+      b.clear();
+    }};
 
 }  // namespace

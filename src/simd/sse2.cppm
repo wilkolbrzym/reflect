@@ -84,20 +84,17 @@ export namespace reflect::simd::detail {
     return size;
   }
   const char* const data = text.data();
-  const __m128i low_base = _mm_set1_epi8(0x20);
-  const __m128i range_limit = _mm_set1_epi8(0x5F);
+  const __m128i lower_limit = _mm_set1_epi8(0x1F);
   const __m128i quote_char = _mm_set1_epi8('"');
   const __m128i backslash_char = _mm_set1_epi8('\\');
-  const __m128i zero = _mm_setzero_si128();
 
   while (size - pos >= 64) {
     std::uint64_t stop = 0;
     for (std::size_t offset = 0; offset < 64; offset += 16) {
       const __m128i v = _mm_loadu_si128(
           reinterpret_cast<const __m128i*>(data + pos + offset));
-      const __m128i shifted = _mm_sub_epi8(v, low_base);
-      const __m128i excess = _mm_subs_epu8(shifted, range_limit);
-      const __m128i plain = _mm_cmpeq_epi8(excess, zero);
+      // Signed compare accepts exactly 0x20..0x7F (non-ASCII is negative).
+      const __m128i plain = _mm_cmpgt_epi8(v, lower_limit);
       const __m128i quote = _mm_cmpeq_epi8(v, quote_char);
       const __m128i backslash = _mm_cmpeq_epi8(v, backslash_char);
       const __m128i allowed =

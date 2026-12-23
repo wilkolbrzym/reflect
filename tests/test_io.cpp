@@ -819,5 +819,76 @@ void expect_same_parse_error(std::string_view input,
       check_eq(parsed.error().column, direct.error().column);
     }};
 
+// @test io.text_file.symlink_and_unicode_path
+[[maybe_unused]] static const registrar test_io_text_file_symlink_and_unicode_path{
+    "io.text_file.symlink_and_unicode_path", [] {
+      const temp_dir dir;
+      const fs::path target = dir.file("target.json");
+      const std::string content = R"json({"value":"ok"})json";
+      check(write_text_file(target, content).has_value());
+
+      const fs::path link = dir.file("link.json");
+      std::error_code link_error;
+      fs::create_symlink(target, link, link_error);
+      if (link_error) {
+        fail("cannot create file symlink: " + link_error.message());
+      }
+      auto read_link = read_text_file(link);
+      check(read_link.has_value());
+      check_eq(*read_link, content);
+      auto parsed_link = parse_file(link);
+      check(parsed_link.has_value());
+      check_eq(parsed_link->root()["value"].as_string(),
+               std::string_view{"ok"});
+
+      const std::string replacement = R"json([1,2,3])json";
+      check(write_text_file(link, replacement).has_value());
+      auto read_target = read_text_file(target);
+      check(read_target.has_value());
+      check_eq(*read_target, replacement);
+      auto parsed_target = parse_file(target);
+      check(parsed_target.has_value());
+      check_eq(parsed_target->root().size(), std::size_t{3});
+
+      const fs::path broken_link = dir.file("broken-link.json");
+      std::error_code broken_error;
+      fs::create_symlink(dir.file("missing-target.json"), broken_link,
+                          broken_error);
+      if (broken_error) {
+        fail("cannot create broken symlink: " + broken_error.message());
+      }
+      auto read_broken = read_text_file(broken_link);
+      expect_io_failure(read_broken, "file does not exist");
+      auto parsed_broken = parse_file(broken_link);
+      expect_io_failure(parsed_broken, "file does not exist");
+
+      const fs::path directory_link = dir.file("dir-link");
+      std::error_code directory_error;
+      fs::create_directory_symlink(dir.path, directory_link, directory_error);
+      if (directory_error) {
+        fail("cannot create directory symlink: " +
+             directory_error.message());
+      }
+      auto read_directory_link = read_text_file(directory_link);
+      expect_io_failure(read_directory_link, "path is a directory");
+      auto parsed_directory_link = parse_file(directory_link);
+      expect_io_failure(parsed_directory_link, "path is a directory");
+
+      const fs::path unicode_path =
+          dir.file("za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87.json");
+      check(write_text_file(unicode_path, content).has_value());
+      auto unicode_read = read_text_file(unicode_path);
+      check(unicode_read.has_value());
+      check_eq(*unicode_read, content);
+      auto unicode_parsed = parse_file(unicode_path);
+      check(unicode_parsed.has_value());
+      check_eq(unicode_parsed->root()["value"].as_string(),
+               std::string_view{"ok"});
+      auto unicode_missing =
+          read_text_file(dir.file("missing-\xC3\xA9.json"));
+      expect_io_failure(unicode_missing, "file does not exist");
+      check(unicode_missing.error().message.find("\xC3\xA9") !=
+            std::string::npos);
+    }};
 
 }  // namespace

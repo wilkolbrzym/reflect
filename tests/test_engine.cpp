@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -5,6 +6,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -1573,6 +1575,176 @@ std::string_view view(std::string_view text) { return text; }
       document invalid = bounds.finish(std::numeric_limits<std::uint32_t>::max());
       check(invalid.root().is_null(), "max root index falls back null");
       check_eq(invalid.node_count(), std::size_t{2});
+    }};
+
+// @test engine.builder.double_range_lazy_decoding
+[[maybe_unused]] static const registrar test_engine_builder_double_range_lazy_decoding{
+    "engine.builder.double_range_lazy_decoding", [] {
+      builder b;
+      const std::uint32_t base = b.bind_source("12.5 -0.0 1e309");
+      const auto positive = b.make_double_range(base, 4);
+      const auto negative_zero = b.make_double_range(base + 5, 4);
+      const auto invalid = b.make_double_range(base + 10, 5);
+      const auto missing = b.make_double_range(9999, 4);
+      const auto root =
+          b.make_array({positive, negative_zero, invalid, missing});
+      document doc = b.finish(root);
+      check(doc.root()[0].is_double(), "range node is double");
+      check_eq(doc.root()[0].as_double(), 12.5);
+      check_eq(doc.root()[0].as_int64(), std::int64_t{0});
+      check_eq(doc.root()[0].size(), std::size_t{0});
+      const double zero = doc.root()[1].as_double();
+      check_eq(zero, 0.0);
+      check(std::signbit(zero), "range negative zero sign preserved");
+      check_eq(doc.root()[2].as_double(), 0.0);
+      check_eq(doc.root()[3].as_double(), 0.0);
+      document moved{std::move(doc)};
+      check_eq(moved.root()[0].as_double(), 12.5);
+    }};
+
+// @test engine.builder.member_key_equals
+[[maybe_unused]] static const registrar test_engine_builder_member_key_equals{
+    "engine.builder.member_key_equals", [] {
+      builder keys;
+      const auto value = keys.make_int64(2);
+      const auto object =
+          keys.make_object({{"alpha", value}, {"", value}, {"beta", value}});
+      check_eq(keys.member_key_equals(0, "alpha", 5), true);
+      check_eq(keys.member_key_equals(0, "alphb", 5), false);
+      check_eq(keys.member_key_equals(0, "alpha", 4), false);
+      check_eq(keys.member_key_equals(1, "", 0), true);
+      check_eq(keys.member_key_equals(2, "beta", 4), true);
+      check_eq(keys.member_key_equals(3, "beta", 4), false);
+      check_eq(keys.member_key_equals(0, nullptr, 0), false);
+      document doc = keys.finish(object);
+      check_eq(doc.root().size(), std::size_t{3});
+    }};
+
+
+// @test engine.value.double_range_cache_repeated_reads
+[[maybe_unused]] static const registrar test_engine_value_double_range_cache_repeated_reads{
+    "engine.value.double_range_cache_repeated_reads", [] {
+      builder b;
+      const std::uint32_t base = b.bind_source("12.5 -0.0 1e309 3.25e2");
+      const auto positive = b.make_double_range(base, 4);
+      const auto negative_zero = b.make_double_range(base + 5, 4);
+      const auto invalid = b.make_double_range(base + 10, 5);
+      const auto scaled = b.make_double_range(base + 16, 6);
+      document doc =
+          b.finish(b.make_array({positive, negative_zero, invalid, scaled}));
+      for (int round = 0; round < 4; ++round) {
+        check_eq(doc.root()[std::size_t{0}].as_double(), 12.5);
+        const double zero = doc.root()[std::size_t{1}].as_double();
+        check_eq(zero, 0.0);
+        check(std::signbit(zero), "negative zero sign kept across cache");
+        check_eq(doc.root()[std::size_t{2}].as_double(), 0.0);
+        check_eq(doc.root()[std::size_t{3}].as_double(), 325.0);
+      }
+      document moved{std::move(doc)};
+      check_eq(moved.root()[std::size_t{0}].as_double(), 12.5);
+      check_eq(moved.root()[std::size_t{3}].as_double(), 325.0);
+    }};
+
+// @test engine.builder.member_range_helpers
+[[maybe_unused]] static const registrar test_engine_builder_member_range_helpers{
+    "engine.builder.member_range_helpers", [] {
+      builder b;
+      const std::uint32_t key = b.append_text("key");
+      const std::uint32_t other = b.append_text("other");
+      const std::uint32_t same = b.append_text("key");
+      const auto value = b.make_int64(7);
+      b.push_member_range(key, 3, value);
+      b.push_member_range(other, 5, value);
+      check_eq(b.member_count(), std::size_t{2});
+      check_eq(b.find_member_duplicate(0, 2, same, 3), std::size_t{0});
+      check_eq(b.find_member_duplicate(0, 2, other, 5), std::size_t{1});
+      check_eq(b.find_member_duplicate(0, 2, key, 2), std::size_t{2});
+      check_eq(b.find_member_duplicate(1, 1, key, 3), std::size_t{1});
+      check(b.text_range_equals(key, 3, same, 3), "equal ranges match");
+      check(!b.text_range_equals(key, 3, other, 5), "different length");
+      check(!b.text_range_equals(key, 3, other, 3), "different bytes");
+      check(!b.text_range_equals(9999, 3, key, 3), "out of range false");
+    }};
+
+// @test engine.pool.thread_teardown_ordering
+[[maybe_unused]] static const registrar test_engine_pool_thread_teardown_ordering{
+    "engine.pool.thread_teardown_ordering", [] {
+      std::thread worker([] {
+        thread_local document held;
+        check_eq(held.node_count(), std::size_t{0});
+        builder b;
+        const auto key = b.append_text("a");
+        const auto value = b.make_int64(5);
+        b.push_member_range(key, 1, value);
+        held = b.finish(b.make_object_since(0));
+        check_eq(held.root()["a"].as_int64(), std::int64_t{5});
+      });
+      worker.join();
+      check(true, "thread-local document teardown succeeded");
+    }};
+
+
+// @test engine.value.double_range_concurrent_const_reads
+[[maybe_unused]] static const registrar test_engine_value_double_range_concurrent_const_reads{
+    "engine.value.double_range_concurrent_const_reads", [] {
+      builder b;
+      const std::uint32_t base = b.bind_source("-0.0 12.5 1.25e2");
+      const auto negative_zero = b.make_double_range(base, 4);
+      const auto positive = b.make_double_range(base + 5, 4);
+      const auto scaled = b.make_double_range(base + 10, 6);
+      document doc = b.finish(
+          b.make_array({negative_zero, positive, scaled}));
+      std::atomic<bool> ok{true};
+      auto reader = [&doc, &ok]() {
+        for (int round = 0; round < 200; ++round) {
+          const double zero = doc.root()[std::size_t{0}].as_double();
+          if (!(zero == 0.0 && std::signbit(zero))) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+          if (doc.root()[std::size_t{1}].as_double() != 12.5) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+          if (doc.root()[std::size_t{2}].as_double() != 125.0) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+        }
+      };
+      std::thread first(reader);
+      std::thread second(reader);
+      std::thread third(reader);
+      first.join();
+      second.join();
+      third.join();
+      check(ok.load(std::memory_order_relaxed),
+            "concurrent lazy double reads consistent");
+    }};
+
+// @test engine.pool.thread_churn_bounded
+[[maybe_unused]] static const registrar test_engine_pool_thread_churn_bounded{
+    "engine.pool.thread_churn_bounded", [] {
+      std::atomic<bool> ok{true};
+      for (int round = 0; round < 4; ++round) {
+        std::vector<std::thread> workers;
+        for (int worker = 0; worker < 4; ++worker) {
+          workers.emplace_back([&ok] {
+            builder b;
+            b.reserve(64, 256, 32, 32);
+            const auto text = b.make_string("payload");
+            const auto number = b.make_int64(9);
+            const auto object =
+                b.make_object({{"text", text}, {"number", number}});
+            document doc = b.finish(object);
+            if (doc.root()["text"].as_string() != std::string_view{"payload"} ||
+                doc.root()["number"].as_int64() != std::int64_t{9}) {
+              ok.store(false, std::memory_order_relaxed);
+            }
+          });
+        }
+        for (std::thread& worker : workers) {
+          worker.join();
+        }
+      }
+      check(ok.load(std::memory_order_relaxed), "thread pool churn completed");
     }};
 
 }  // namespace

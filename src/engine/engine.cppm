@@ -1,14 +1,22 @@
 module;
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
+#include <charconv>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <expected>
 #include <limits>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -25,6 +33,16 @@ enum class kind : std::uint8_t {
   string,
   array,
   object,
+};
+
+// Numeric range classification for a value. The document model stores
+// integers in int64 and every lexeme outside that range as floating (double),
+// so unsigned_integer is reserved for API parity and is never reported by
+// value::number_type().
+enum class number_type : std::uint8_t {
+  signed_integer,
+  unsigned_integer,
+  floating_point,
 };
 
 enum class error_code : std::uint16_t {
@@ -186,6 +204,346 @@ inline std::string format_error(std::string_view input, const error& value) {
 template <class T>
 using result = std::expected<T, error>;
 
+namespace detail {
+
+// Thread-local free lists for document storage. Repeated parses of similar
+// documents reuse the same blocks instead of returning pages to the system on
+// every document destruction, which avoids repeated page faults.
+inline constexpr std::size_t pool_min_bytes = 16;
+inline constexpr std::size_t pool_class_count = 19;
+inline constexpr std::size_t pool_blocks_per_class = 2;
+
+struct pool_state {
+  std::atomic_flag lock = ATOMIC_FLAG_INIT;
+  void* heads[pool_class_count] = {};
+  std::uint8_t counts[pool_class_count] = {};
+};
+
+inline pool_state* document_pool() noexcept {
+  // Process-wide bounded free list. The state is allocated once and never
+  // destroyed, so deallocation from thread_local destructors at thread exit
+  // remains safe; failure to allocate simply disables pooling.
+  static pool_state* const state = new (std::nothrow) pool_state();
+  return state;
+}
+
+inline void lock_pool(pool_state* state) noexcept {
+  while (state->lock.test_and_set(std::memory_order_acquire)) {
+  }
+}
+
+inline void unlock_pool(pool_state* state) noexcept {
+  state->lock.clear(std::memory_order_release);
+}
+
+// Returns the power-of-two size class index, or pool_class_count when the
+// request is larger than the largest pooled class.
+inline std::size_t pool_size_class(std::size_t bytes) noexcept {
+  std::size_t size = pool_min_bytes;
+  std::size_t index = 0;
+  while (size < bytes && index + 1 < pool_class_count) {
+    size <<= 1;
+    ++index;
+  }
+  return size >= bytes ? index : pool_class_count;
+}
+
+inline std::size_t pool_class_bytes(std::size_t index) noexcept {
+  return pool_min_bytes << index;
+}
+
+template <class T>
+class pooled_allocator {
+ public:
+  using value_type = T;
+  using propagate_on_container_move_assignment = std::true_type;
+  using is_always_equal = std::true_type;
+
+  pooled_allocator() noexcept = default;
+  template <class U>
+  pooled_allocator(const pooled_allocator<U>&) noexcept {}
+
+  T* allocate(std::size_t count) {
+    if (count > (static_cast<std::size_t>(-1) / sizeof(T))) {
+      throw std::bad_alloc{};
+    }
+    const std::size_t bytes = count * sizeof(T);
+    if (bytes == 0) {
+      return nullptr;
+    }
+    const std::size_t size_class = pool_size_class(bytes);
+    pool_state* const state = document_pool();
+    if (state != nullptr && size_class < pool_class_count) {
+      lock_pool(state);
+      void* block = state->heads[size_class];
+      if (block != nullptr) {
+        state->heads[size_class] = *static_cast<void**>(block);
+        --state->counts[size_class];
+        unlock_pool(state);
+        return static_cast<T*>(block);
+      }
+      unlock_pool(state);
+      void* fresh = std::malloc(pool_class_bytes(size_class));
+      if (fresh == nullptr) {
+        throw std::bad_alloc{};
+      }
+      return static_cast<T*>(fresh);
+    }
+    void* raw = std::malloc(bytes);
+    if (raw == nullptr) {
+      throw std::bad_alloc{};
+    }
+    return static_cast<T*>(raw);
+  }
+
+  void deallocate(T* pointer, std::size_t count) noexcept {
+    if (pointer == nullptr) {
+      return;
+    }
+    const std::size_t bytes = count * sizeof(T);
+    const std::size_t size_class = pool_size_class(bytes);
+    pool_state* const state = document_pool();
+    if (state != nullptr && size_class < pool_class_count) {
+      lock_pool(state);
+      if (state->counts[size_class] < pool_blocks_per_class) {
+        *reinterpret_cast<void**>(pointer) = state->heads[size_class];
+        state->heads[size_class] = pointer;
+        ++state->counts[size_class];
+        unlock_pool(state);
+        return;
+      }
+      unlock_pool(state);
+    }
+    std::free(pointer);
+  }
+
+  template <class U>
+  bool operator==(const pooled_allocator<U>&) const noexcept {
+    return true;
+  }
+};
+
+inline constexpr double decimal_scale_table[23] = {
+    1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+
+inline constexpr long double decimal_scale_extended[28] = {
+    1e0L,  1e1L,  1e2L,  1e3L,  1e4L,  1e5L,  1e6L,  1e7L,  1e8L,  1e9L,
+    1e10L, 1e11L, 1e12L, 1e13L, 1e14L, 1e15L, 1e16L, 1e17L, 1e18L, 1e19L,
+    1e20L, 1e21L, 1e22L, 1e23L, 1e24L, 1e25L, 1e26L, 1e27L};
+
+inline bool decimal_digit(char value) noexcept {
+  return value >= '0' && value <= '9';
+}
+
+enum class decimal_tail_result : std::uint8_t { ok, syntax, value };
+
+[[gnu::noinline]] inline bool decode_wide_decimal(
+    bool negative, std::uint64_t mantissa, std::int64_t total_exp,
+    double& out) noexcept {
+  long double extended = static_cast<long double>(mantissa);
+  if (total_exp > 0) {
+    extended *= decimal_scale_extended[total_exp];
+  } else if (total_exp < 0) {
+    extended /= decimal_scale_extended[-total_exp];
+  }
+  if (negative) {
+    extended = -extended;
+  }
+  const double narrowed = static_cast<double>(extended);
+  if (!std::isfinite(narrowed)) {
+    return false;
+  }
+  const long double restored = static_cast<long double>(narrowed);
+  if (extended != restored) {
+    using bits_type = std::uint64_t;
+    const bits_type bits = std::bit_cast<bits_type>(narrowed);
+    const bool negative_value = (bits >> 63U) != 0U;
+    const bool toward_positive = extended > restored;
+    bits_type neighbor_bits = bits;
+    if (toward_positive != negative_value) {
+      ++neighbor_bits;
+    } else {
+      --neighbor_bits;
+    }
+    const double neighbor = std::bit_cast<double>(neighbor_bits);
+    const long double midpoint =
+        (restored + static_cast<long double>(neighbor)) * 0.5L;
+    if (extended == midpoint) {
+      return false;
+    }
+  }
+  out = narrowed;
+  return true;
+}
+
+[[gnu::noinline]] inline double decode_double_slow(
+    std::string_view token) noexcept {
+  const char* const first = token.data();
+  const char* const last = first + token.size();
+  double parsed = 0.0;
+  const auto [ptr, ec] =
+      std::from_chars(first, last, parsed, std::chars_format::general);
+  if (ec != std::errc{} || ptr != last || !std::isfinite(parsed)) {
+    return 0.0;
+  }
+  return parsed;
+}
+
+inline bool validate_double_token(std::string_view token) noexcept {
+  const char* const first = token.data();
+  const char* const last = first + token.size();
+  double parsed = 0.0;
+  const auto [ptr, ec] =
+      std::from_chars(first, last, parsed, std::chars_format::general);
+  return ec == std::errc{} && ptr == last && std::isfinite(parsed);
+}
+
+[[gnu::noinline]] inline decimal_tail_result decode_decimal_tail(
+    bool negative, std::uint64_t mantissa, unsigned significant,
+    const char* p, const char* end, double& out) noexcept {
+  std::int64_t total_exp = 0;
+  bool has_fraction = false;
+  bool has_exponent = false;
+  bool value_ok = significant <= 18U;
+  if (p < end && *p == '.') {
+    has_fraction = true;
+    ++p;
+    const char* const fraction_begin = p;
+    while (p < end && decimal_digit(*p)) {
+      const unsigned digit = static_cast<unsigned>(*p - '0');
+      ++p;
+      --total_exp;
+      if (significant == 0 && digit == 0) {
+        continue;
+      }
+      if (significant < 18U) {
+        mantissa = mantissa * 10U + digit;
+        ++significant;
+      } else {
+        value_ok = false;
+        significant = 19U;
+      }
+    }
+    if (p == fraction_begin) {
+      return decimal_tail_result::syntax;
+    }
+  }
+  if (p < end && (*p == 'e' || *p == 'E')) {
+    has_exponent = true;
+    ++p;
+    bool exp_negative = false;
+    if (p < end && (*p == '+' || *p == '-')) {
+      exp_negative = (*p == '-');
+      ++p;
+    }
+    const char* const exp_begin = p;
+    std::int64_t exp_value = 0;
+    while (p < end && decimal_digit(*p)) {
+      if (exp_value <= 1000000) {
+        exp_value = exp_value * 10 + (*p - '0');
+      }
+      ++p;
+    }
+    if (p == exp_begin) {
+      return decimal_tail_result::syntax;
+    }
+    if (exp_value > 1000) {
+      value_ok = false;
+    }
+    total_exp += exp_negative ? -exp_value : exp_value;
+  }
+  if (p != end || (!has_fraction && !has_exponent) || !value_ok) {
+    return decimal_tail_result::value;
+  }
+  if (mantissa == 0) {
+    out = negative ? -0.0 : 0.0;
+    return decimal_tail_result::ok;
+  }
+  while (mantissa % 10U == 0U) {
+    mantissa /= 10U;
+    ++total_exp;
+  }
+  if (total_exp >= -22 && total_exp <= 22 &&
+      mantissa <= (std::uint64_t{1} << 53U)) {
+    double result = static_cast<double>(mantissa);
+    if (total_exp > 0) {
+      result *= decimal_scale_table[total_exp];
+    } else if (total_exp < 0) {
+      result /= decimal_scale_table[-total_exp];
+    }
+    if (negative) {
+      result = -result;
+    }
+    out = result;
+    return decimal_tail_result::ok;
+  }
+  if (total_exp >= -27 && total_exp <= 27) {
+    double result = 0.0;
+    if (!decode_wide_decimal(negative, mantissa, total_exp, result)) {
+      return decimal_tail_result::value;
+    }
+    out = result;
+    return decimal_tail_result::ok;
+  }
+  return decimal_tail_result::value;
+}
+
+// Decodes a validated floating token. The common decimal forms use exact
+// integer or extended precision arithmetic with the same rounding as the
+// general conversion routine; unusual forms fall back to that routine.
+inline double decode_double_token(std::string_view token) noexcept {
+  const char* p = token.data();
+  const char* const end = p + token.size();
+  bool negative = false;
+  if (p < end && *p == '-') {
+    negative = true;
+    ++p;
+  }
+  if (p >= end) {
+    return 0.0;
+  }
+  if (*p == '0') {
+    ++p;
+    if (p >= end) {
+      return negative ? -0.0 : 0.0;
+    }
+    if (*p != '.' && *p != 'e' && *p != 'E') {
+      return decode_double_slow(token);
+    }
+    double out = 0.0;
+    const decimal_tail_result result =
+        decode_decimal_tail(negative, 0, 0, p, end, out);
+    return result == decimal_tail_result::ok ? out : decode_double_slow(token);
+  }
+  if (*p < '1' || *p > '9') {
+    return decode_double_slow(token);
+  }
+  std::uint64_t mantissa = 0;
+  std::size_t digits = 0;
+  const char* scan = p;
+  while (scan < end && decimal_digit(*scan)) {
+    if (digits < 18U) {
+      mantissa = mantissa * 10U + static_cast<std::uint64_t>(*scan - '0');
+    }
+    ++digits;
+    ++scan;
+  }
+  if (scan < end && (*scan == '.' || *scan == 'e' || *scan == 'E')) {
+    const bool fits = digits <= 18U;
+    double out = 0.0;
+    const decimal_tail_result result = decode_decimal_tail(
+        negative, fits ? mantissa : 0, fits ? static_cast<unsigned>(digits) : 19U,
+        scan, end, out);
+    if (result == decimal_tail_result::ok) {
+      return out;
+    }
+  }
+  return decode_double_slow(token);
+}
+
+}  // namespace detail
+
 class value;
 
 class document {
@@ -223,7 +581,6 @@ class document {
     std::int64_t integer;
     double floating;
     slice range;
-    payload() noexcept : integer(0) {}
   };
 
   struct node {
@@ -240,10 +597,10 @@ class document {
     std::uint32_t value_index = 0;
   };
 
-  std::vector<node> nodes_;
-  std::vector<std::uint32_t> elements_;
-  std::vector<member> members_;
-  std::vector<char> text_;
+  std::vector<node, detail::pooled_allocator<node>> nodes_;
+  std::vector<std::uint32_t, detail::pooled_allocator<std::uint32_t>> elements_;
+  std::vector<member, detail::pooled_allocator<member>> members_;
+  std::vector<char, detail::pooled_allocator<char>> text_;
   std::uint32_t root_ = 0;
 };
 
@@ -260,6 +617,23 @@ class value {
   bool is_string() const noexcept;
   bool is_array() const noexcept;
   bool is_object() const noexcept;
+  // True for null, boolean, number, and string values; false for arrays and
+  // objects. A default-constructed or out-of-range handle reports
+  // kind::null_value, so it is scalar.
+  bool is_scalar() const noexcept;
+  // Exact numeric classification; nullopt for non-number values.
+  // signed_integer: kind::integer (int64 storage).
+  // floating_point: kind::floating (including integer lexemes outside int64,
+  // which the document model stores as double).
+  // unsigned_integer: never produced by this document model.
+  std::optional<reflect::engine::number_type> number_type() const noexcept;
+  std::optional<reflect::engine::number_type> get_number_type() const noexcept {
+    return number_type();
+  }
+  bool is_number_type(reflect::engine::number_type expected) const noexcept;
+  // True for numbers with a negative sign. Integer -0 is stored as 0 and is
+  // not negative; floating -0.0 keeps its sign bit and is negative.
+  bool is_negative() const noexcept;
 
   bool as_bool() const noexcept;
   std::int64_t as_int64() const noexcept;
@@ -305,6 +679,7 @@ class builder {
   std::uint32_t make_bool(bool value);
   std::uint32_t make_int64(std::int64_t value);
   std::uint32_t make_double(double value);
+  std::uint32_t make_double_range(std::uint32_t offset, std::uint32_t length);
   std::uint32_t make_string(std::string_view value);
 
   struct object_entry {
@@ -358,6 +733,14 @@ class builder {
   // Read/patch accessors for members already appended to the document.
   std::size_t member_count() const noexcept;
   std::string_view member_key(std::size_t index) const noexcept;
+  bool member_key_equals(std::size_t index, const char* bytes,
+                         std::size_t length) const noexcept;
+  std::size_t find_member_duplicate(std::size_t begin, std::size_t end,
+                                    std::uint32_t key_offset,
+                                    std::uint32_t key_length) const noexcept;
+  bool text_range_equals(std::uint32_t left_offset, std::uint32_t left_length,
+                         std::uint32_t right_offset,
+                         std::uint32_t right_length) const noexcept;
   std::uint32_t member_key_offset(std::size_t index) const noexcept;
   std::uint32_t member_key_length(std::size_t index) const noexcept;
   std::uint32_t member_value_index(std::size_t index) const noexcept;
@@ -416,7 +799,7 @@ inline const document::member* value::find_member(std::string_view key) const no
   return nullptr;
 }
 
-inline kind value::type() const noexcept {
+[[gnu::always_inline]] inline kind value::type() const noexcept {
   const auto* node = raw();
   return node == nullptr ? kind::null_value : node->type;
 }
@@ -446,30 +829,73 @@ inline bool value::is_string() const noexcept {
   return type() == kind::string;
 }
 
-inline bool value::is_array() const noexcept {
+inline bool value::is_scalar() const noexcept {
+  const auto current = type();
+  return current != kind::array && current != kind::object;
+}
+
+inline std::optional<reflect::engine::number_type> value::number_type()
+    const noexcept {
+  const auto current = type();
+  if (current == kind::integer) {
+    return reflect::engine::number_type::signed_integer;
+  }
+  if (current == kind::floating) {
+    return reflect::engine::number_type::floating_point;
+  }
+  return std::nullopt;
+}
+
+inline bool value::is_number_type(
+    reflect::engine::number_type expected) const noexcept {
+  const std::optional<reflect::engine::number_type> classification =
+      number_type();
+  return classification.has_value() && *classification == expected;
+}
+
+inline bool value::is_negative() const noexcept {
+  const auto* node = raw();
+  if (node == nullptr) {
+    return false;
+  }
+  if (node->type == kind::integer) {
+    return node->data.integer < 0;
+  }
+  if (node->type == kind::floating) {
+    return std::signbit(as_double());
+  }
+  return false;
+}
+
+[[gnu::always_inline]] inline bool value::is_array() const noexcept {
   return type() == kind::array;
 }
 
-inline bool value::is_object() const noexcept {
+[[gnu::always_inline]] inline bool value::is_object() const noexcept {
   return type() == kind::object;
 }
 
-inline bool value::as_bool() const noexcept {
+[[gnu::always_inline]] inline bool value::as_bool() const noexcept {
   const auto* node = raw();
   return node != nullptr && node->type == kind::boolean && node->flag;
 }
 
-inline std::int64_t value::as_int64() const noexcept {
+[[gnu::always_inline]] inline std::int64_t value::as_int64() const noexcept {
   const auto* node = raw();
   return node != nullptr && node->type == kind::integer ? node->data.integer : 0;
 }
 
-inline double value::as_double() const noexcept {
+[[gnu::always_inline]] inline double value::as_double() const noexcept {
   const auto* node = raw();
   if (node == nullptr) {
     return 0.0;
   }
   if (node->type == kind::floating) {
+    if (node->flag) {
+      const std::string_view raw = string_view_for(
+          node->data.range.offset, node->data.range.length);
+      return raw.empty() ? 0.0 : detail::decode_double_token(raw);
+    }
     return node->data.floating;
   }
   if (node->type == kind::integer) {
@@ -478,7 +904,7 @@ inline double value::as_double() const noexcept {
   return 0.0;
 }
 
-inline std::string_view value::as_string() const noexcept {
+[[gnu::always_inline]] inline std::string_view value::as_string() const noexcept {
   const auto* node = raw();
   if (node == nullptr || node->type != kind::string) {
     return {};
@@ -486,7 +912,7 @@ inline std::string_view value::as_string() const noexcept {
   return string_view_for(node->data.range.offset, node->data.range.length);
 }
 
-inline std::size_t value::size() const noexcept {
+[[gnu::always_inline]] inline std::size_t value::size() const noexcept {
   const auto* node = raw();
   if (node == nullptr) {
     return 0;
@@ -516,7 +942,7 @@ inline value value::operator[](std::string_view key) const noexcept {
   return value{doc_, 0};
 }
 
-inline value value::operator[](std::size_t index) const noexcept {
+[[gnu::always_inline]] inline value value::operator[](std::size_t index) const noexcept {
   const auto* node = raw();
   if (doc_ == nullptr || node == nullptr) {
     return {};
@@ -542,7 +968,7 @@ inline value value::operator[](std::size_t index) const noexcept {
   return {};
 }
 
-inline std::string_view value::key_at(std::size_t index) const noexcept {
+[[gnu::always_inline]] inline std::string_view value::key_at(std::size_t index) const noexcept {
   const auto* node = raw();
   if (doc_ == nullptr || node == nullptr || node->type != kind::object) {
     return {};
@@ -629,7 +1055,7 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   }
 }
 
-inline std::uint32_t builder::push(document::node node) {
+[[gnu::always_inline]] inline std::uint32_t builder::push(document::node node) {
   if (doc_.nodes_.empty()) {
     doc_.nodes_.push_back(document::node{});
   }
@@ -637,28 +1063,38 @@ inline std::uint32_t builder::push(document::node node) {
   return static_cast<std::uint32_t>(doc_.nodes_.size() - 1);
 }
 
-inline std::uint32_t builder::make_null() {
+[[gnu::always_inline]] inline std::uint32_t builder::make_null() {
   return push(document::node{});
 }
 
-inline std::uint32_t builder::make_bool(bool value) {
-  document::node node;
+[[gnu::always_inline]] inline std::uint32_t builder::make_bool(bool value) {
+  document::node node{};
   node.type = kind::boolean;
   node.flag = value;
   return push(node);
 }
 
-inline std::uint32_t builder::make_int64(std::int64_t value) {
-  document::node node;
+[[gnu::always_inline]] inline std::uint32_t builder::make_int64(std::int64_t value) {
+  document::node node{};
   node.type = kind::integer;
   node.data.integer = value;
   return push(node);
 }
 
-inline std::uint32_t builder::make_double(double value) {
-  document::node node;
+[[gnu::always_inline]] inline std::uint32_t builder::make_double(double value) {
+  document::node node{};
   node.type = kind::floating;
   node.data.floating = value;
+  return push(node);
+}
+
+[[gnu::always_inline]] inline std::uint32_t builder::make_double_range(std::uint32_t offset,
+                                                std::uint32_t length) {
+  document::node node{};
+  node.type = kind::floating;
+  node.flag = true;
+  node.data.range.offset = offset;
+  node.data.range.length = length;
   return push(node);
 }
 
@@ -668,7 +1104,7 @@ inline std::uint32_t builder::make_string(std::string_view value) {
     doc_.text_.insert(doc_.text_.end(), value.data(), value.data() + value.size());
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::string;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(value.size());
@@ -678,13 +1114,12 @@ inline std::uint32_t builder::make_string(std::string_view value) {
 inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
   const auto offset = static_cast<std::uint32_t>(doc_.elements_.size());
   const auto count = elements.size();
-  if (doc_.elements_.empty() && elements.capacity() > doc_.elements_.capacity()) {
-    doc_.elements_ = std::move(elements);
-  } else if (!elements.empty()) {
-    doc_.elements_.insert(doc_.elements_.end(), elements.begin(), elements.end());
+  if (!elements.empty()) {
+    doc_.elements_.insert(doc_.elements_.end(), elements.begin(),
+                          elements.end());
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::array;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
@@ -705,7 +1140,7 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
     doc_.members_.push_back(member);
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::object;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(members.size());
@@ -722,7 +1157,7 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
     doc_.elements_.insert(doc_.elements_.end(), elements, elements + count);
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::array;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
@@ -739,8 +1174,7 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
     const object_entry& entry = members[i];
     const auto key_offset = static_cast<std::uint32_t>(doc_.text_.size());
     if (!entry.key.empty()) {
-      doc_.text_.insert(doc_.text_.end(), entry.key.data(),
-                        entry.key.data() + entry.key.size());
+      doc_.text_.insert(doc_.text_.end(), entry.key.data(), entry.key.data() + entry.key.size());
     }
     document::member member;
     member.key_offset = key_offset;
@@ -749,7 +1183,7 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
     doc_.members_.push_back(member);
   }
 
-  document::node node;
+  document::node node{};
   node.type = kind::object;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
@@ -759,15 +1193,14 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
 inline std::uint32_t builder::bind_source(std::string_view source) {
   const auto base = static_cast<std::uint32_t>(doc_.text_.size());
   if (!source.empty()) {
-    doc_.text_.insert(doc_.text_.end(), source.data(),
-                      source.data() + source.size());
+    doc_.text_.insert(doc_.text_.end(), source.data(), source.data() + source.size());
   }
   return base;
 }
 
-inline std::uint32_t builder::make_string_range(std::uint32_t offset,
+[[gnu::always_inline]] inline std::uint32_t builder::make_string_range(std::uint32_t offset,
                                                 std::uint32_t length) {
-  document::node node;
+  document::node node{};
   node.type = kind::string;
   node.data.range.offset = offset;
   node.data.range.length = length;
@@ -791,30 +1224,30 @@ inline std::string_view builder::text_view(std::uint32_t offset,
   return std::string_view{doc_.text_.data() + offset, length};
 }
 
-inline std::size_t builder::element_mark() const noexcept {
+[[gnu::always_inline]] inline std::size_t builder::element_mark() const noexcept {
   return doc_.elements_.size();
 }
 
-inline void builder::push_element(std::uint32_t index) {
+[[gnu::always_inline]] inline void builder::push_element(std::uint32_t index) {
   doc_.elements_.push_back(index);
 }
 
-inline std::uint32_t builder::element_at(std::size_t index) const noexcept {
+[[gnu::always_inline]] inline std::uint32_t builder::element_at(std::size_t index) const noexcept {
   return index < doc_.elements_.size() ? doc_.elements_[index] : 0;
 }
 
-inline std::uint32_t builder::make_array_since(std::size_t mark) {
+[[gnu::always_inline]] inline std::uint32_t builder::make_array_since(std::size_t mark) {
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.elements_.size() ? doc_.elements_.size() - mark : 0;
-  document::node node;
+  document::node node{};
   node.type = kind::array;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
   return push(node);
 }
 
-inline std::size_t builder::member_mark() const noexcept {
+[[gnu::always_inline]] inline std::size_t builder::member_mark() const noexcept {
   return doc_.members_.size();
 }
 
@@ -830,7 +1263,7 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
   doc_.members_.push_back(entry);
 }
 
-inline void builder::push_member_range(std::uint32_t key_offset,
+[[gnu::always_inline]] inline void builder::push_member_range(std::uint32_t key_offset,
                                        std::uint32_t key_length,
                                        std::uint32_t value) {
   document::member entry;
@@ -840,18 +1273,18 @@ inline void builder::push_member_range(std::uint32_t key_offset,
   doc_.members_.push_back(entry);
 }
 
-inline std::uint32_t builder::make_object_since(std::size_t mark) {
+[[gnu::always_inline]] inline std::uint32_t builder::make_object_since(std::size_t mark) {
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.members_.size() ? doc_.members_.size() - mark : 0;
-  document::node node;
+  document::node node{};
   node.type = kind::object;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
   return push(node);
 }
 
-inline std::size_t builder::member_count() const noexcept {
+[[gnu::always_inline]] inline std::size_t builder::member_count() const noexcept {
   return doc_.members_.size();
 }
 
@@ -869,7 +1302,7 @@ inline std::uint32_t builder::make_object_from_ranges(
     entry.value_index = entries[i].value_index;
     doc_.members_.push_back(entry);
   }
-  document::node node;
+  document::node node{};
   node.type = kind::object;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
@@ -889,7 +1322,70 @@ inline std::string_view builder::member_key(std::size_t index) const noexcept {
                           entry.key_length};
 }
 
-inline std::uint32_t builder::member_key_offset(std::size_t index) const noexcept {
+inline bool builder::member_key_equals(std::size_t index, const char* bytes,
+                                       std::size_t length) const noexcept {
+  if (index >= doc_.members_.size()) {
+    return false;
+  }
+  const document::member& entry = doc_.members_[index];
+  if (entry.key_length != length) {
+    return false;
+  }
+  if (length == 0) {
+    return true;
+  }
+  if (entry.key_offset > doc_.text_.size() ||
+      length > doc_.text_.size() - entry.key_offset) {
+    return false;
+  }
+  return std::memcmp(doc_.text_.data() + entry.key_offset, bytes, length) == 0;
+}
+
+[[gnu::always_inline]] inline std::size_t builder::find_member_duplicate(
+    std::size_t begin, std::size_t end, std::uint32_t key_offset,
+    std::uint32_t key_length) const noexcept {
+  if (begin >= end || end > doc_.members_.size()) {
+    return end;
+  }
+  const std::size_t text_size = doc_.text_.size();
+  if (key_offset > text_size || key_length > text_size - key_offset) {
+    return end;
+  }
+  const char* const bytes = doc_.text_.data();
+  const char* const key = bytes + key_offset;
+  const document::member* const entries = doc_.members_.data();
+  for (std::size_t index = begin; index < end; ++index) {
+    const document::member& entry = entries[index];
+    if (entry.key_length != key_length) {
+      continue;
+    }
+    if (key_length == 0 ||
+        std::memcmp(bytes + entry.key_offset, key, key_length) == 0) {
+      return index;
+    }
+  }
+  return end;
+}
+
+[[gnu::always_inline]] inline bool builder::text_range_equals(
+    std::uint32_t left_offset, std::uint32_t left_length,
+    std::uint32_t right_offset, std::uint32_t right_length) const noexcept {
+  if (left_length != right_length) {
+    return false;
+  }
+  if (left_length == 0) {
+    return true;
+  }
+  const std::size_t text_size = doc_.text_.size();
+  if (left_offset > text_size || left_length > text_size - left_offset ||
+      right_offset > text_size || right_length > text_size - right_offset) {
+    return false;
+  }
+  return std::memcmp(doc_.text_.data() + left_offset,
+                     doc_.text_.data() + right_offset, left_length) == 0;
+}
+
+[[gnu::always_inline]] inline std::uint32_t builder::member_key_offset(std::size_t index) const noexcept {
   return index < doc_.members_.size() ? doc_.members_[index].key_offset : 0;
 }
 
