@@ -865,6 +865,10 @@ consteval bool typed_supported() {
       return typed_supported<
           typename typed_map_traits<bare>::mapped_type>();
     }
+  } else if constexpr (engine::has_reflect_bases_v<bare>) {
+    // The flat typed serializer mirrors reflect_fields only; inherited types
+    // use the full engine reflection conversion path instead.
+    return false;
   } else if constexpr (typed_reflectable<bare>) {
     using descriptors_type = std::remove_cvref_t<
         decltype(reflect_fields(std::declval<const bare&>()))>;
