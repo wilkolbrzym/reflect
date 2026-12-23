@@ -1607,9 +1607,22 @@ static_assert(
         auto from_root =
             reflect::json::get<reflection_breadth_t>(doc->root());
         check(from_root.has_value(), "get<value> root");
+        if (from_root) {
+          check_eq(from_root->triple[2], 3);
+          check_eq(from_root->pair_value.first, std::string{"k"});
+          check_eq(from_root->pair_value.second, 4);
+          check_eq(std::get<0>(from_root->tuple_value), 5);
+          check_eq(std::get<1>(from_root->tuple_value), false);
+          check_eq(std::get<2>(from_root->tuple_value), std::string{"z"});
+          check(from_root->mode == reflection_mode::safe, "from_root mode");
+        }
         auto from_value = reflect::json::from_value<reflection_breadth_t>(
             doc->root());
         check(from_value.has_value(), "from_value");
+        if (from_value) {
+          check_eq(from_value->triple[2], 3);
+          check(from_value->mode == reflection_mode::safe, "from_value mode");
+        }
         auto path_mode =
             reflect::json::get_path<reflection_mode>(*doc, "/mode");
         check(path_mode.has_value(), "get_path map-ish path");

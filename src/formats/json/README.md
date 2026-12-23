@@ -52,7 +52,9 @@ serialization works from values and normalizes numbers/strings, while
 
 - Every function validates strict RFC 8259 JSON with default options (except
   `canonical`, whose duplicate policy is configurable) and returns
-  `result<...>` with `code`, `offset`, `line`, and `column` on failure.
+  `result<...>` with `code`, `offset`, `line`, and `column` on failure
+  (semantic merge conflicts report offset/line/column 0 and carry their
+  conflict path and code).
 - `minify` and `pretty` preserve scalar/key lexemes, member order, duplicates,
   escapes, and number spellings.
 - `canonical` sorts decoded keys by unsigned UTF-8 bytes, deduplicates per
@@ -81,11 +83,12 @@ serialization works from values and normalizes numbers/strings, while
 on-demand names; failures return `type_mismatch` with an empty path. On-demand
 `document`/`value`/`owning_document` expose `number_type` (with
 `unsigned_integer` for `2^63..2^64-1`), `is_scalar`, `is_integer`,
-`is_negative`, `count_elements`, `current_depth`, `current_location`,
-checked scalar getters (`get_int8/16/32/64`, `get_uint8/16/32/64`, `get_bool`,
-`get_double`, `get_string`, `get_raw_json_string`), container getters
-(`get_array`, `get_object`), `find_field`/`find_field_unordered` aliases, and
-`to_debug_string`. `raw_string()` returns bytes between quotes with escapes
+`is_negative`, `count_elements`, `current_depth`, `current_location`, scalar
+getters (`get_int8/16/32/64`, `get_uint8/16/32/64`, `get_bool`, `get_double`,
+`get_string`), `find_field`/`find_field_unordered` aliases, and
+`to_debug_string`; `value`/`owning_document` also expose
+`get_raw_json_string`, `get_array`, and `get_object` (use `document::root()`
+for document access). `raw_string()` returns bytes between quotes with escapes
 intact; `raw()` returns the full token slice.
 
 ## Patch, streams, validation, builder, and I/O

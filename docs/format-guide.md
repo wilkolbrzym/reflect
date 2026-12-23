@@ -138,7 +138,7 @@ Recommended module dependencies:
 
 ```text
 reflect.simd -> reflect.ini.scanner -> reflect.ini.ondemand
-reflect.engine + reflect.ini.scanner -> reflect.ini.parser
+reflect.engine + reflect.ini.lexer (or scanner) -> reflect.ini.parser
 reflect.engine -> reflect.ini.serializer
 reflect.engine + reflect.ini.serializer -> reflect.ini.reflect
 all of the above -> reflect.ini umbrella
@@ -309,5 +309,6 @@ ctest --test-dir build/agent-c6 -L '<name>|style|architecture' --output-on-failu
 - Umbrella modules export format modules; they do not own format syntax.
 - Errors are values with byte offsets, codes, optional line/column, and paths;
   parsing and reflection do not throw for malformed input.
-- All project C++ is C++26 named modules with ASCII source and no project
-  headers.
+- All library sources under `src/` are C++26 named modules with ASCII source
+  and no project headers (examples and test translation units are ordinary
+  `.cpp` files).

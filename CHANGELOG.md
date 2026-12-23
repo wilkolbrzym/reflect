@@ -37,12 +37,13 @@ Patch, parity helpers, stability tests, and audit fixes).
   - On-demand parity/typed APIs on `document`, `value`, and `owning_document`:
     `is_scalar`, `is_integer`, `is_negative`, `number_type`,
     `get_number_type`, `is_number_type`, `count_elements`, `current_depth`,
-    `current_location`, `get_int8/16/32/64`, `get_uint8/16/32/64`,
-    `get_bool`, `get_double`, `get_string`, `get_raw_json_string`,
-    `get_array`, `get_object`, `find_field`/`find_field_unordered` aliases,
-    and `to_debug_string`. On-demand `number_type` distinguishes
-    `unsigned_integer` (`2^63..2^64-1`) from `floating_point`, unlike DOM
-    storage classification.
+    `current_location`, scalar getters (`get_int8/16/32/64`,
+    `get_uint8/16/32/64`, `get_bool`, `get_double`, `get_string`),
+    `find_field`/`find_field_unordered` aliases, and `to_debug_string`.
+    `value`/`owning_document` also expose `get_raw_json_string`, `get_array`,
+    and `get_object` (use `document::root()` for a document handle). On-demand
+    `number_type` distinguishes `unsigned_integer` (`2^63..2^64-1`) from
+    `floating_point`, unlike DOM storage classification.
 - Reflection breadth:
   - `std::array<T, N>`, `std::pair<A, B>`, and `std::tuple<Ts...>` convert to
     exact-length JSON arrays.

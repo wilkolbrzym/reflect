@@ -1634,7 +1634,9 @@ void expect_builder_error(const builder& input, error_code code,
           .key("b")
           .key("c");
       // The call above is invalid on purpose; verify recovery after clear.
-      check(last.failed());
+      expect_builder_error(
+          last, error_code::syntax,
+          "key() called before the previous key 'b' received a value");
       last.clear();
       last.begin_object()
           .key("a")

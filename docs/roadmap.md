@@ -33,7 +33,8 @@ roadmap records what exists and what comes next.
 - [ ] Reflection inheritance/diamond support (PR #19): experimental, unmerged,
       not part of the main API.
 - [ ] Allocator customization for large documents.
-- [ ] Zero-copy string views for unescaped input.
+- [ ] Zero-copy string views for unescaped input in DOM storage
+      (on-demand already returns zero-copy views for unescaped input).
 
 ## Phase 2: JSON format
 
@@ -63,7 +64,8 @@ roadmap records what exists and what comes next.
 - [x] Stability and final-edge regression suites.
 - [ ] Expanded conformance corpus.
 - [ ] Fuzzing.
-- [ ] Benchmark numbers against Glaze and simdjson in the current cycle.
+- [x] Benchmark numbers against Glaze and simdjson in the current cycle
+      (published in `benchmarks/COMPARISON.md` and `docs/results.md`).
 ## Phase 3: test and CI hardening
 
 - [x] Named CTest tests for every component.
@@ -87,7 +89,8 @@ roadmap records what exists and what comes next.
 - [ ] Evaluate P2996 compiler reflection as a GCC backend.
 - [ ] Evaluate allocator and zero-copy input strategies.
 - [ ] Add fuzzing for scanners, parsers, and format frontends.
-- [ ] Publish reproducible benchmark methodology and comparisons.
+- [x] Publish reproducible benchmark methodology and comparisons
+      (`benchmarks/COMPARISON.md`, `docs/results.md`, `TODO.md`).
 
 ## Rule
 
