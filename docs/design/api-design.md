@@ -18,9 +18,9 @@ only, and errors as values.
 ## Implementation status (2026-12-23)
 
 This document remains the original design proposal and is kept for history.
-The current branch implements a broad slice of it, including waves 3-5 and the
-merged remote commits; where this proposal and `docs/api-reference.md` differ,
-the API reference and source are authoritative.
+The current implementation covers a broad slice of it; where this proposal and
+the current API reference differ, the API reference and source are
+authoritative.
 
 Implemented:
 
@@ -591,9 +591,9 @@ auto doc = b.build(); // result<document>
 
 ## 9. Why this beats the alternatives
 
-Historical design rationale, not a measured performance claim; measured
-comparisons in `docs/results.md` currently show Reflect trailing Glaze and
-simdjson.
+Historical design rationale, not a measured performance claim; see
+`docs/results.md` and `benchmarks/COMPARISON.md` for current measurements,
+including where Reflect leads or trails each library by operation and payload.
 
 - vs simdjson: no `padded_string` ceremony (`ondemand::parse(string_view)`
   validates without requiring padding); no `simdjson_result` wrapper at every

@@ -24,8 +24,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
   native GCC 16 and Clang 23 x86, Intel SDE AVX-512, QEMU x86 CPU models, and
   native ARM64 NEON.
 - Mandatory pull request labels (`type:*` and `area:*`) enforced by the label
-  guard workflow and documented in `CONTRIBUTING.md`, `AGENTS.md`, and the PR
-  template.
+  guard workflow and documented in `CONTRIBUTING.md` and the PR template.
 - JSON Patch deep-document stack safety: iterative DOM conversion, equality,
   and diff traversal with linear deep-path work, inline stacks, and regression
   coverage at depth 4096 (arrays) and 2048 (objects) under Clang ASan+UBSan.
@@ -168,7 +167,7 @@ parity helpers, stability tests, and audit fixes.
   added.
 - No new benchmark throughput claims are made for the new APIs. Measured
   tables and baselines are recorded in `docs/results.md` and
-  `benchmarks/COMPARISON.md`.
+  `benchmarks/COMPARISON.md`, including the latest fair comparison snapshot.
 
 ## 2026-12-20 - API modernization and clean toolkit
 
@@ -314,13 +313,15 @@ Fair comparison on the 256 KiB `records` payload (GCC 16.2, `-O3 -DNDEBUG
 
 DOM parse improved from the 73.86 MiB/s baseline to 136.9 MiB/s in the
 internal benchmark; on-demand mode and the fair comparison harness were added.
-Reflect remains slower than Glaze and simdjson; see `docs/results.md` and
-`benchmarks/COMPARISON.md` for full data and next optimization targets.
+At the time of that update Reflect was slower than Glaze and simdjson; see
+`docs/results.md` and `benchmarks/COMPARISON.md` for the current snapshot and
+next optimization targets.
 
 ### Verification
 
 - GCC 16 Debug/Release: 621/621 tests.
 - Clang 23 Debug: 621/621 tests.
 - AArch64 GCC 16 cross + `qemu-aarch64` (NEON): 621/621 tests.
-- AVX-512 SIMD tests under Intel SDE `-spr`: pass.
+- AVX-512 SIMD tests under Intel SDE `-spr`: pass (historical pre-gate run;
+  AVX-512 is now developer-mode opt-in and never auto-dispatched).
 - `scripts/ci/style_check.py`: pass (4682 library LOC / 9413 test LOC, 2.01x).

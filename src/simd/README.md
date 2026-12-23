@@ -10,7 +10,7 @@ no format syntax and imports no engine or format module.
 - `sse2.cppm` (`reflect.simd:sse2`): x86 SSE2 kernel
 - `sse42.cppm` (`reflect.simd:sse42`): x86 SSE4.2 kernel
 - `avx2.cppm` (`reflect.simd:avx2`): x86 AVX2 kernel
-- `avx512.cppm` (`reflect.simd:avx512`): x86 AVX-512 kernel
+- `avx512.cppm` (`reflect.simd:avx512`): x86 AVX-512BW kernel (developer-mode only)
 - `neon.cppm` (`reflect.simd:neon`): aarch64 NEON kernel
 - `simd.cppm` (`reflect.simd`): umbrella export and runtime dispatch
 
@@ -21,9 +21,15 @@ partition on aarch64 targets. The SWAR partition is always available.
 
 Each classifier fills a 64-byte `block_masks` value with bit masks for
 whitespace, structural bytes, quotes, backslashes, control bytes, non-ASCII
-bytes, and digits. `classify_block` and `classify_tail` select the active
-implementation through `active_isa()`, which chooses the best supported ISA
-from CPU detection and cached override state.
+bytes, and digits. `classify_block` and `classify_tail` resolve the active
+implementation through the runtime dispatch state (`active_isa()`), which
+chooses the best supported ISA from CPU detection and any cached override.
+
+Automatic dispatch selects SWAR, SSE2, SSE4.2, or AVX2 on x86-64, NEON on
+AArch64, and SWAR elsewhere. AVX-512BW is developer-mode only and is never
+auto-selected: `is_isa_supported(isa::avx512)` requires both CPU support
+(AVX-512F and AVX-512BW) and `REFLECT_ENABLE_AVX512=1`, and selecting it
+requires an explicit `REFLECT_ISA=avx512` or `set_isa_override(isa::avx512)`.
 
 The exported helpers include:
 
@@ -38,7 +44,8 @@ The exported helpers include:
   per-ISA partition kernels
 
 `REFLECT_ISA` sets a process-level override. Unsupported or malformed override
-values fall back to the best available ISA. Format scanners import
+values fall back to the best available ISA; `REFLECT_ISA=avx512` is accepted
+only when the developer gate above is enabled. Format scanners import
 `reflect.simd` and keep syntax-specific logic in their own module.
 
 ## Compiler strategy
@@ -54,7 +61,8 @@ values fall back to the best available ISA. Format scanners import
 - **NEON**: the NEON partition is added to the build only on aarch64/arm64
   targets and selected at runtime when available.
 - **Overrides**: `REFLECT_ISA` and `set_isa_override()` allow tests and
-  benchmarks to pin an ISA without rebuilding. `clear_isa_override()` restores
+  benchmarks to pin a supported ISA without rebuilding; AVX-512 requires the
+  `REFLECT_ENABLE_AVX512=1` developer gate. `clear_isa_override()` restores
   automatic dispatch.
 
 ## Rules

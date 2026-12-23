@@ -94,7 +94,9 @@ format contract modules) and `reflect.simd`.
 
 All library sources under `src/` are written as C++26 named modules; there are
 no project headers. Examples and test translation units are ordinary `.cpp`
-files. SIMD intrinsic headers appear only in module partitions.
+files. SIMD intrinsic headers stay in module global module fragments and never
+appear in exported interfaces; the JSON parser also has a guarded AVX2 fast
+path when compiled with AVX2 enabled.
 
 ## Usage
 
@@ -364,8 +366,8 @@ AVX-512 is developer-mode only: `best_isa()` never selects it automatically,
 and AVX-512 kernels are compiled and testable but require both CPU support
 (AVX-512F and AVX-512BW) and the `REFLECT_ENABLE_AVX512=1` environment gate,
 after which `REFLECT_ISA=avx512` or `set_isa_override(isa::avx512)` can select
-them explicitly. The AVX-512 kernel path is exercised under Intel SDE in the
-benchmark workflow; NEON is verified on a native ARM64 runner.
+them explicitly. The benchmark workflow includes an Intel SDE AVX-512 job;
+NEON is verified on a native ARM64 runner.
 
 ## Performance direction and measurements
 

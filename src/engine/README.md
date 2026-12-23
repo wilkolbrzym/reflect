@@ -116,9 +116,10 @@ auto reflect_fields(const person&) {
 }
 ```
 
-GCC 16 and GCC 17 implement P2996 `std::meta` with `-freflection`; Clang 23
-does not yet. The ADL layer is the portable cross-compiler interface. Unknown
-object keys are currently ignored; `error_code::unknown_field` is reserved.
+GCC 16 and GCC 17 snapshots expose P2996 `std::meta` with `-freflection`.
+GCC 16/17 and Clang 23 are supported through the portable ADL layer, which
+remains the stable cross-compiler interface. Unknown object keys are currently
+ignored; `error_code::unknown_field` is reserved.
 Inherited and diamond members are declared with `reflect_bases` returning
 `std::tuple` of `reflect::engine::base<Base>` descriptors; listed bases are
 visited depth first before own fields and once per root object. Inheritance

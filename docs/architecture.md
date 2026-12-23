@@ -183,9 +183,10 @@ duplicate field-name checks (for constexpr-inspectable hooks) and runtime
 duplicate rejection on inherited parsing/builder paths match the flat
 reflection diagnostics. This feature is experimental and opt-in.
 
-GCC 16 and GCC 17 implement P2996 `std::meta` reflection with `-freflection`.
-Clang 23 does not. The ADL layer keeps the public API portable; a GCC
-compiler-reflection backend can be added without changing format modules.
+GCC 16 and GCC 17 snapshots expose P2996 `std::meta` reflection with
+`-freflection`. GCC 16/17 and Clang 23 are supported through the portable ADL
+layer; a GCC compiler-reflection backend can be added without changing format
+modules.
 
 ## Format contract
 
@@ -210,8 +211,9 @@ Generic adapters call those hooks:
 
 The contract is format-agnostic: it imports only the engine and engine
 reflection, and contains no concrete format code. New formats depend on the
-contract and engine; engine modules never depend on a format. `tests/engine/test_format.cpp` proves the path with an in-test key=value
-format and checks concept rejection for missing or malformed hooks.
+contract and engine; engine modules never depend on a format.
+`tests/engine/test_format.cpp` proves the path with an in-test key=value format
+and checks concept rejection for missing or malformed hooks.
 
 ## SIMD layer
 
@@ -335,7 +337,8 @@ Design choices aimed at compile time:
 - modules instead of textual headers
 - shallow templates and a tag-based format contract
 - format logic isolated in small modules
-- SIMD intrinsics confined to scanner/SIMD partitions
+- SIMD intrinsics confined to module implementation/global fragments (SIMD
+  partitions and guarded parser fast paths), never exported interfaces
 
 Measured numbers and comparisons belong in `benchmarks/` and the benchmark
 workflow matrix. No unmeasured claim of being faster than Glaze or simdjson is
