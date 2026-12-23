@@ -21,7 +21,8 @@ set -euo pipefail
 #   --help                  show this help
 #
 # Environment passed to run_benchmarks.sh: RUN_LABEL is set per suite,
-# BENCH_ARGS, PAYLOADS, ALLOW_FAILURES.
+# BENCH_ARGS, PAYLOADS, ALLOW_FAILURES. The Intel SDE suite additionally sets
+# REFLECT_ENABLE_AVX512=1 because AVX-512 is developer opt-in at runtime.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN_BENCHMARKS="$SCRIPT_DIR/run_benchmarks.sh"
@@ -126,12 +127,16 @@ run_suite() {
   local label="$1"
   local emulator="$2"
   local build_dir="$3"
-  shift 3
+  local opt_in_avx512="$4"
+  shift 4
   local -a benches=("$@")
+  local -a env_vars=(RUN_LABEL="$label" EMULATOR="$emulator")
+  if [[ "$opt_in_avx512" == "1" ]]; then
+    env_vars+=(REFLECT_ENABLE_AVX512=1)
+  fi
   log "$label" "running benches: ${benches[*]}"
   set +e
-  RUN_LABEL="$label" \
-    EMULATOR="$emulator" \
+  env "${env_vars[@]}" \
     "$RUN_BENCHMARKS" "$build_dir" "$OUT_DIR" "${benches[@]}"
   local rc=$?
   set -e
@@ -146,7 +151,7 @@ if [[ "$RUN_QEMU" -eq 1 && -n "$QEMU_X86" && -x "$QEMU_X86" ]]; then
   for cpu in "${CPU_LIST[@]}"; do
     label="qemu_${cpu}"
     log "$label" "using $QEMU_X86 -cpu $cpu"
-    run_suite "$label" "$QEMU_X86 -cpu $cpu" "$BUILD_DIR" "${BENCH_NAMES[@]}"
+    run_suite "$label" "$QEMU_X86 -cpu $cpu" "$BUILD_DIR" 0 "${BENCH_NAMES[@]}"
   done
 elif [[ "$RUN_QEMU" -eq 1 ]]; then
   log "qemu-x86" "SKIP qemu-x86_64 not found"
@@ -154,7 +159,7 @@ fi
 
 if [[ "$RUN_SDE" -eq 1 && -n "$SDE" && -x "$SDE" ]]; then
   log "sde" "using $SDE -spr --"
-  run_suite "sde_spr" "$SDE -spr --" "$BUILD_DIR" "${BENCH_NAMES[@]}"
+  run_suite "sde_spr" "$SDE -spr --" "$BUILD_DIR" 1 "${BENCH_NAMES[@]}"
 elif [[ "$RUN_SDE" -eq 1 ]]; then
   log "sde" "SKIP sde64 not found (run scripts/ci/install_sde.sh)"
 fi
@@ -162,7 +167,7 @@ fi
 if [[ -n "$ARM_BUILD_DIR" ]]; then
   if [[ -n "$QEMU_ARM" && -x "$QEMU_ARM" && -d "$ARM_BUILD_DIR" ]]; then
     log "qemu_aarch64" "using $QEMU_ARM -L $ARM_SYSROOT"
-    run_suite "qemu_aarch64" "$QEMU_ARM -L $ARM_SYSROOT" "$ARM_BUILD_DIR" "${BENCH_NAMES[@]}"
+    run_suite "qemu_aarch64" "$QEMU_ARM -L $ARM_SYSROOT" "$ARM_BUILD_DIR" 0 "${BENCH_NAMES[@]}"
   else
     log "qemu_aarch64" "SKIP missing qemu-aarch64 or arm build dir $ARM_BUILD_DIR"
   fi

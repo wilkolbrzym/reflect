@@ -15,6 +15,8 @@ set -euo pipefail
 #                    (default: records)
 #   BENCH_ARGS       extra arguments appended to every benchmark invocation
 #   ALLOW_FAILURES   set to 1 to report failures without a non-zero exit code
+#   REFLECT_ENABLE_AVX512  inherited by benchmark processes; set to 1 to opt
+#                    into AVX-512 ISA runs under Intel SDE
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BENCH_COMPARE="$SCRIPT_DIR/bench_compare.py"
