@@ -12,12 +12,26 @@ compiler, flags, iteration count, and identical checksums) is documented in
 [COMPARISON.md](COMPARISON.md) and can be reproduced with:
 
 ```bash
-bash scripts/ci/run_external_compare.sh --iterations 100
+COMPARE_DEPS_DIR=/tmp/bench-deps-pinned \
+  bash scripts/ci/run_external_compare.sh --iterations 10 --bytes 262144
+# Multi-size JSON Lines:
+COMPARE_DEPS_DIR=/tmp/bench-deps-pinned \
+  bash scripts/ci/run_external_compare.sh --iterations 10 \
+  --sizes 65536,262144,1048576 --json
 ```
 
 The comparison harness lives in `bench_against_libs.cpp` and is built only
 when configured with `-DREFLECT_COMPARE_DEPS_DIR=<dir containing glaze/ and
-simdjson/>`.
+simdjson/>`. It accepts `--iterations N`, `--warmup N`, `--bytes N`,
+`--sizes N[,N...]`, and `--json`; default output is a Markdown table with
+bytes, min/median/p95 MiB/s and ns/op, checksum, and checksum stability. JSON
+Lines output includes the same fields plus `library`, `bytes`, `compiler`,
+`build_type`, `iterations`, and `warmup`. The harness exits non-zero on a
+failed operation, an unstable checksum, or a checksum mismatch between
+libraries. Its on-demand rows cover parse/index, document iteration traversal,
+positional indexing, and key lookup for Reflect `ondemand`, simdjson
+`ondemand::parser`, and Glaze `lazy_json`, alongside the existing DOM, typed,
+and stringify rows.
 
 ## Executables
 
@@ -54,6 +68,8 @@ Common CLI options:
   200 for SIMD kernels).
 - `--warmup N`: warmup iterations (default 3).
 - `--bytes N`: target payload or buffer size in bytes.
+- `--sizes N[,N...]`: comparison harness only; run every payload at each
+  target size in one invocation.
 - `--payload <name|all>`: payload shape.
 - `--mode <name>`: benchmark-specific mode (for example `parse`, `stringify`,
   `both`, `traverse`, `typed`, `classify`, `all`).

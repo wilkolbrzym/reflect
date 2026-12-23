@@ -59,6 +59,29 @@ entries short and concrete; delete nothing without a reason.
 
 ## P1 - Fair benchmarks and measurements
 
+- [ ] Audit benchmark fairness work equivalence (found in review):
+      `ondemand_parse` does full validation for Reflect/Glaze but simdjson
+      `iterate`+`count_elements` is lazy; `ondemand_traverse`/`index`/
+      `key_lookup` validate only Reflect (Glaze `validate_json` only in
+      parse, simdjson lazy); Glaze key lookup allocates `std::string` per
+      field while Reflect/simdjson use string views; simdjson reuses parser
+      and prebuilt `padded_string` while Reflect builds a fresh document each
+      iteration. Split validated vs lazy modes or equalize work explicitly
+      and document exact semantics per row.
+- [ ] Reduce shared-host timing noise: measure thread CPU time
+      (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`) alongside wall time, pin to
+      a CPU (`sched_setaffinity`) when available, use more warmup/iterations,
+      interleave libraries across rounds, report median-of-medians and
+      coefficient of variation, reject/diagnose stalls; current single
+      median of 10 shows large min/median spread.
+- [ ] Add large-file tier (16/64/128/256 MB JSON) with bounded memory and
+      RSS reporting; keep iterations low but stable; guard against OOM.
+- [ ] Add 10-15 realistic hard workloads across tiers (telemetry/API
+      records, pretty configs, GeoJSON-like nested coordinates, product
+      catalogs, unicode/escaped text, wide objects with hot key lookup,
+      numeric arrays, JSON Patch apply, clean/canonical/fingerprint,
+      validate/stream, DOM/on-demand/typed parse, stringify) — useful real
+      cases, not artificial micro-only tests.
 - [ ] Audit `bench_against_libs`: identical payloads, flags, iteration
       counts, warmup, median, checksum verification across Reflect, Glaze
       v9.1.0, and simdjson v5.5.0.
@@ -76,6 +99,23 @@ entries short and concrete; delete nothing without a reason.
 
 ## P1 - Stability, correctness, and API
 
+- [ ] Fix audit P1: on-demand `value::as_string()`, `raw_json_string::value()`,
+      and `operator[]` are `noexcept` but escaped decoding allocates/inserts
+      into `decoded_cache_`; make decoding allocation-safe or fallible so OOM
+      cannot terminate.
+- [ ] Fix audit P1: verify `fast_decimal_to_double` / typed `read_double`
+      fast paths are exactly correctly rounded (1 ulp) vs `from_chars` for
+      <=15-digit exponents outside [-22,22]; use exact Eisel-Lemire or fall
+      back; add worst-case rounding/underflow tests.
+- [ ] Fix audit P2 bounds: `match_key` `length + 2U` overflow on pathological
+      descriptor names; validate child `subtree_end` bounds in
+      `find_key_scan`.
+- [ ] Fix audit P2 performance: `read_plain_string` rejects bytes >= 0x80
+      (forces UTF-8 onto slower canonical path); `current_depth()` is O(tokens
+      before); linear member scans dominate `ondemand_key_lookup`.
+- [ ] API consistency: enum serialization throws `std::invalid_argument` for
+      unlisted `reflect_enum` values while adjacent APIs return `result`
+      errors; decide/document or add fallible variant.
 - [ ] Audit every module for bounds checks, overflow/underflow, UTF-8 and
       escape validation, duplicate policies, max depth (hard clamp), trailing
       data, malformed numbers, and error-path consistency.
@@ -170,6 +210,41 @@ iterations, 262144 bytes):
   803.2 / 122.0; checksum records 241.5 -> 287.9 / 352.8 / 94.5; strings
   682.9 -> 692.2 / 1355.6 / 283.3; nested 465.6 -> 459.6 / 657.6 / 149.2;
   numbers 571.2 -> 564.7 / 602.5 / 294.8.
+- 2026-12-23 wave 4 DOM (`0b761cd`, `70ce05b`): dedicated AVX2 event scan
+  for long strings (quote/backslash/control/non-ASCII with UTF-8 validation)
+  behind a SWAR prefix and noinline slow path, plus in-parser fast
+  escaped-string decoder with full fallback for diagnostics; 1152/1152 tests
+  green, checksums identical. DOM parse strings 694 -> 774-795 MiB/s
+  (+12-15%), checksum strings 343 -> 358-363 (+4-6%), other payloads neutral.
+- 2026-12-23 wave 3 SIMD/AVX2 (`d8ab7b5`, `22e9299`, `6cc6ea6`, `ac8cfe7`):
+  batched hoisted AVX2 classifier with shuffle-table whitespace/structural/
+  digit lookups, 4x-unrolled plain/whitespace scans, paired leading-digit
+  parse, simdjson-style 4-at-a-time stage1 bit-index emission, batch capacity
+  reservation, direct stage2 token append. AVX2 `reflect_bench_simd` medians
+  (before -> after MiB/s): classify 5978 -> 8388; scan_plain 26394 -> 45662;
+  skip_whitespace 27681 -> 62391; parse_u64_digits ~3244 -> 3218 (noise).
+  On-demand records parse 350.9 -> 629.4 MiB/s, traverse 175.4 -> 263.9;
+  all ISA/checksum checks identical.
+- 2026-12-23 wave 4 on-demand (`5d1e059`, `40d3486`): SWAR word-scan key
+  matching and overflow-safe `match_key`, inlined `find_key_scan`/fixed-size
+  byte compares, exact Eisel-Lemire 128-bit power-of-five scaling for decimal
+  exponents [-342,308] with from_chars fallback, flat deque+open-address
+  decode cache with noexcept bad_alloc-safe decode, hardened subtree bounds.
+  Traverse records 212.2 -> ~252.8 MiB/s (+19%); parse records 604 -> 611
+  (scanner-bound); ondemand typed 613.8 vs simdjson 313.6 vs Glaze 333.6 in
+  agent run; 1154/1154 tests pass. Remaining: ondemand_index/key_lookup and
+  parse need scanner/stage1/stage2 improvements.
+- 2026-12-23 wave 4 benchmark expansion (`4f50fb2`, `46720c9`): fair
+  on-demand rows added for Reflect/simdjson/Glaze (`ondemand_parse`,
+  `ondemand_traverse`, `ondemand_index`, `ondemand_key_lookup`), multi-size
+  `--sizes`, `--warmup`, `--json`, min/median/p95 and checksum stability;
+  81 rows all checksum-identical and stable. Records MiB/s (Reflect /
+  simdjson / Glaze): ondemand_parse 604.3/1419.5/421.4; ondemand_traverse
+  212.2/316.5/162.9; ondemand_index 595.7/1895.3/914.7; ondemand_key_lookup
+  214.2/600.7/207.2; typed ondemand 710.4/518.2/570.6; DOM parse 503.0/
+  556.7/75.6; DOM checksum 281.7/348.3/96.9; dom_stringify 184.0/-/238.6;
+  typed_stringify 270.4/-/461.9. Remaining on-demand gaps: index/key
+  lookup/traverse vs simdjson, parse/index/numbers vs Glaze.
 - 2026-12-23 wave 3 serializer (`3123db3`, ex `0f1ac76`): direct
   typed-to-JSON fast path for default write options, falling back to the DOM
   path for non-default options/unsupported types; byte-identical outputs and

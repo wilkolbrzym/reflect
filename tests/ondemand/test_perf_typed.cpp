@@ -1107,4 +1107,77 @@ void check_person_equal(const perf_person_t& left,
       check(lenient_od.has_value(), "lenient utf8 direct fallback ondemand");
     }};
 
+// @test perf_typed.eisel_lemire_wide_exponents
+[[maybe_unused]] static const registrar test_perf_typed_eisel_wide{
+    "perf_typed.eisel_lemire_wide_exponents", [] {
+      auto check_lexeme = [](const std::string& lexeme) {
+        double expected = 0.0;
+        const auto [ptr, ec] = std::from_chars(
+            lexeme.data(), lexeme.data() + lexeme.size(), expected,
+            std::chars_format::general);
+        if (ec != std::errc{} || ptr != lexeme.data() + lexeme.size() ||
+            !std::isfinite(expected)) {
+          return;
+        }
+        const auto od = reflect::json::ondemand::parse<double>(lexeme);
+        check(od.has_value(), "wide exponent ondemand parse: " + lexeme);
+        if (od) {
+          check_eq(std::bit_cast<std::uint64_t>(*od),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+        const auto dom = reflect::json::parse<double>(lexeme);
+        check(dom.has_value(), "wide exponent DOM parse: " + lexeme);
+        if (dom) {
+          check_eq(std::bit_cast<std::uint64_t>(*dom),
+                   std::bit_cast<std::uint64_t>(expected));
+        }
+        auto doc = reflect::json::ondemand::parse(lexeme);
+        check(doc.has_value(), "wide exponent untyped parse: " + lexeme);
+        if (doc) {
+          check_eq(
+              std::bit_cast<std::uint64_t>(doc->root().as_double()),
+              std::bit_cast<std::uint64_t>(expected));
+        }
+      };
+      for (const std::string& lexeme :
+           std::vector<std::string>{
+               "1e23", "-1e23", "1e-23", "-6.02e-23", "1.25e-300",
+               "1e-300", "123456789012345e200", "123456789012345e-200",
+               "999999999999999e-300", "2.2250738585072014e-308",
+               "5e-324", "1.7976931348623157e308"}) {
+        check_lexeme(lexeme);
+      }
+      std::uint64_t state = 0xD1B54A32D192ED03ULL;
+      auto next = [&state]() {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return state;
+      };
+      for (int iteration = 0; iteration < 400; ++iteration) {
+        const int digits = static_cast<int>(next() % 15U) + 1;
+        std::string lexeme;
+        if ((next() & 1U) != 0U) {
+          lexeme.push_back('-');
+        }
+        lexeme.push_back(static_cast<char>('1' + static_cast<int>(next() % 9U)));
+        for (int i = 1; i < digits; ++i) {
+          lexeme.push_back(static_cast<char>('0' + static_cast<int>(next() % 10U)));
+        }
+        if ((next() & 1U) != 0U) {
+          lexeme.push_back('.');
+          const int fraction = static_cast<int>(next() % 3U) + 1;
+          for (int i = 0; i < fraction; ++i) {
+            lexeme.push_back(static_cast<char>('0' + static_cast<int>(next() % 10U)));
+          }
+        }
+        const int exponent = static_cast<int>(next() % 601U) - 330;
+        lexeme.push_back('e');
+        if (exponent < 0) {
+          lexeme.push_back('-');
+        }
+        const int magnitude = exponent < 0 ? -exponent : exponent;
+        lexeme += std::to_string(magnitude);
+        check_lexeme(lexeme);
+      }
+    }};
+
 }  // namespace

@@ -2693,4 +2693,47 @@ auto reflect_fields(const od_w3_dup_t& input) {
       check(!bad_double.has_value(), "wrong optional array type fails");
     }};
 
+// @test ondemand.escaped_decode_cache_stability
+[[maybe_unused]] static const registrar test_ondemand_decode_cache_stability{
+    "ondemand.escaped_decode_cache_stability", [] {
+      std::string payload = "[";
+      for (int i = 0; i < 64; ++i) {
+        if (i != 0) {
+          payload.push_back(',');
+        }
+        payload += "\"escaped-" + std::to_string(i) + "\\n\\tvalue\"";
+      }
+      payload.push_back(']');
+      auto parsed = reflect::json::ondemand::parse(payload);
+      check(parsed.has_value(), "escaped payload parse");
+      if (!parsed) {
+        return;
+      }
+      const auto root = parsed->root();
+      std::vector<std::string> expected;
+      std::vector<std::string_view> views;
+      expected.reserve(64);
+      views.reserve(64);
+      for (std::size_t i = 0; i < 64; ++i) {
+        const std::string_view view = root[i].as_string();
+        std::string text = "escaped-" + std::to_string(i) + "\n\tvalue";
+        expected.push_back(text);
+        views.push_back(view);
+      }
+      for (std::size_t i = 0; i < 64; ++i) {
+        check_eq(std::string{views[i]}, expected[i]);
+        const std::string_view again = root[i].as_string();
+        check(again.data() == views[i].data(), "cached view stable");
+        check_eq(std::string{again}, expected[i]);
+      }
+      const std::string escaped_key = R"({"k\u0065y":"a\nb"})";
+      auto keyed = reflect::json::ondemand::parse(escaped_key);
+      check(keyed.has_value(), "escaped key parse");
+      if (keyed) {
+        check(keyed->root()["key"].valid(), "escaped key lookup");
+        check_eq(std::string{keyed->root()["key"].as_string()},
+                 std::string{"a\nb"});
+      }
+    }};
+
 }  // namespace
