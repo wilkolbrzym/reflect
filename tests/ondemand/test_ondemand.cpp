@@ -1314,6 +1314,63 @@ auto reflect_fields(const od_limits_t&) {
       }
     }};
 
+// @test ondemand.api.unsigned_negative_zero
+[[maybe_unused]] static const registrar test_ondemand_api_unsigned_negative_zero{
+    "ondemand.api.unsigned_negative_zero", [] {
+      const document doc = parse_doc("-0");
+      const value root = doc.root();
+      check_eq(*root.get_uint64(), std::uint64_t{0});
+      check_eq(*root.get_uint32(), std::uint32_t{0});
+      check_eq(*root.get_uint16(), std::uint16_t{0});
+      check_eq(*root.get_uint8(), std::uint8_t{0});
+      check_eq(*doc.get_uint64(), std::uint64_t{0});
+      check_eq(*doc.root().get<std::uint64_t>(), std::uint64_t{0});
+      check_eq(*root.get<unsigned int>(), 0U);
+      check_eq(*root.get<std::uint8_t>(), std::uint8_t{0});
+      check_eq(*root.get_int64(), std::int64_t{0});
+
+      const auto typed64 = reflect::json::ondemand::parse<std::uint64_t>("-0");
+      check(typed64.has_value(), "typed -0 uint64 parses");
+      if (typed64) {
+        check_eq(*typed64, std::uint64_t{0});
+      }
+      const auto typed8 = reflect::json::ondemand::parse<std::uint8_t>("-0");
+      check(typed8.has_value(), "typed -0 uint8 parses");
+      if (typed8) {
+        check_eq(*typed8, std::uint8_t{0});
+      }
+
+      const document object_doc = parse_doc(R"({"z":-0})");
+      check_eq(*object_doc.root()["z"].get_uint64(), std::uint64_t{0});
+      check_eq(*object_doc.root().get<std::uint64_t>("z"), std::uint64_t{0});
+
+      const auto checked_negative = parse_doc("-1").root().get_uint64();
+      check(!checked_negative.has_value(), "checked -1 rejected");
+      if (!checked_negative) {
+        check_eq(checked_negative.error().code, error_code::type_mismatch);
+        check_eq(checked_negative.error().message,
+                 std::string{"expected unsigned integer"});
+      }
+      const auto checked_fraction = parse_doc("-0.0").root().get_uint64();
+      check(!checked_fraction.has_value(), "checked -0.0 rejected");
+      if (!checked_fraction) {
+        check_eq(checked_fraction.error().code, error_code::type_mismatch);
+        check_eq(checked_fraction.error().message,
+                 std::string{"expected unsigned integer"});
+      }
+      const auto typed_negative =
+          reflect::json::ondemand::parse<std::uint64_t>("-1");
+      check(!typed_negative.has_value(), "typed -1 rejected");
+      if (!typed_negative) {
+        check_eq(typed_negative.error().code, error_code::out_of_range);
+        check_eq(typed_negative.error().message,
+                 std::string{"integer out of range"});
+      }
+      const auto typed_fraction =
+          reflect::json::ondemand::parse<std::uint64_t>("-0.0");
+      check(!typed_fraction.has_value(), "typed -0.0 rejected");
+    }};
+
 // @test ondemand.api_raw_json_string
 [[maybe_unused]] static const registrar test_ondemand_api_raw_json_string{
     "ondemand.api_raw_json_string", [] {
@@ -2900,8 +2957,11 @@ auto reflect_fields(const od_w3_dup_t& input) {
       }
       check_eq(int_root["neg0"].as_int64(), std::int64_t{0});
       check_eq(*int_root["neg0"].get_int64(), std::int64_t{0});
-      check(!int_root["neg0"].get_uint64().has_value(),
-            "negative zero rejected as unsigned");
+      const auto neg0_uint = int_root["neg0"].get_uint64();
+      check(neg0_uint.has_value(), "negative zero accepted as unsigned");
+      if (neg0_uint) {
+        check_eq(*neg0_uint, std::uint64_t{0});
+      }
 
       const document uint_edge = parse_doc(
           "{\"f\":1.5,\"e\":1e3,\"big\":18446744073709551616}");

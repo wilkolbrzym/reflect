@@ -1316,6 +1316,31 @@ auto reflect_fields(const edge_bag&) {
       }
     }};
 
+// @test api.edge.numbers.negative_zero_unsigned
+[[maybe_unused]] static const registrar test_api_edge_negative_zero_unsigned{
+    "api.edge.numbers.negative_zero_unsigned", [] {
+      const document doc = parse_dom("-0");
+      check_eq(*reflect::json::get<std::uint64_t>(doc), std::uint64_t{0});
+      check_eq(*reflect::json::get_path<std::uint64_t>(doc, ""),
+               std::uint64_t{0});
+      check_eq(*reflect::json::get<std::int64_t>(doc), std::int64_t{0});
+      const auto negative =
+          reflect::json::get<std::uint64_t>(parse_dom("-1"));
+      expect_result_error(negative, error_code::out_of_range, "",
+                          "DOM unsigned get rejects -1");
+      if (!negative) {
+        check_eq(negative.error().message,
+                 std::string{"integer out of range"});
+      }
+      const auto fraction =
+          reflect::json::get<std::uint64_t>(parse_dom("-0.0"));
+      expect_result_error(fraction, error_code::type_mismatch, "",
+                          "DOM unsigned get rejects -0.0");
+      if (!fraction) {
+        check_eq(fraction.error().message, std::string{"expected integer"});
+      }
+    }};
+
 // @test api.edge.dom.get_path_typed
 [[maybe_unused]] static const registrar test_api_edge_get_path_typed{
     "api.edge.dom.get_path_typed", [] {

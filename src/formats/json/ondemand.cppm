@@ -3168,7 +3168,14 @@ inline engine::result<std::uint64_t> value::get_uint64() const {
                            "expected unsigned integer");
   }
   const std::string_view text = doc_->slice(*item);
-  if (text.empty() || text.front() == '-') {
+  if (text.empty()) {
+    return detail::fail_on(*this, engine::error_code::type_mismatch,
+                           "expected unsigned integer");
+  }
+  if (text.front() == '-') {
+    if (text.size() == 2 && text[1] == '0') {
+      return std::uint64_t{0};
+    }
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected unsigned integer");
   }
