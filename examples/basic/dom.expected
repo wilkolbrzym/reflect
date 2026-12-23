@@ -1,0 +1,13 @@
+name=Alice
+age=30
+tags=2
+tag=c++
+compact={"name":"Alice","age":30,"tags":["c++","simd"]}
+pretty={
+  "age": 30,
+  "name": "Alice",
+  "tags": [
+    "c++",
+    "simd"
+  ]
+}

@@ -24,7 +24,7 @@ spec.loader.exec_module(select_tests)
 
 
 def discovered_labels() -> set[str]:
-    labels = {"unit"}
+    labels = {"unit", "examples"}
     for path in sorted((ROOT / "tests").rglob("test_*.cpp")):
         for line in path.read_text(encoding="utf-8").splitlines():
             if not line.startswith("// @test "):
@@ -136,13 +136,13 @@ def main() -> int:
         expect_full([path], path)
 
     # Documentation-only changes do not trigger a build.
-    for path in ("docs/usage.md", "assets/logo.png", "README.md", "LICENSE"):
+    for path in ("docs/usage.md", "docs/usage/README.md", "assets/logo.png", "README.md", "LICENSE"):
         expect_doc_only([path], path)
     doc_and_source = run_selector(["docs/usage.md", "src/formats/json/patch.cppm"])
     check(doc_and_source.get("run_build") == "true", "docs + source must still build")
     check("patch" in doc_and_source.get("labels", "").split("|"), "docs + source must keep source labels")
 
-    # New wave-5 source and test file mappings.
+    # Source and test file mappings.
     expect_labels("src/formats/json/patch.cppm", {"patch", "parser", "reflection", "api"})
     expect_labels("tests/patch/test_patch.cpp", {"patch"})
     expect_labels("tests/ondemand/test_dom_api.cpp", {"dom_api"})
@@ -209,18 +209,34 @@ def main() -> int:
     expect_labels("src/formats/json/io.cppm", {"io", "perf_typed", "serializer"})
     expect_labels("src/formats/json/json.cppm", {"scanner", "ondemand", "stream", "validate", "parser", "serializer", "reflection", "clean", "builder", "io", "patch", "dom_api", "perf_typed"})
 
-    # examples/ and benchmarks/ changes build but run only style/architecture.
-    for path in ("examples/basic.cpp", "benchmarks/bench_parse.cpp"):
+    # examples/ changes build and run the example tests; benchmarks/ changes
+    # build but run only style/architecture.
+    for path in (
+        "examples/basic/dom.cpp",
+        "examples/clean/clean.cpp",
+        "examples/CMakeLists.txt",
+        "examples/README.md",
+    ):
         build, raw_labels = select_tests.labels_for_file(path)
         check(build, f"{path}: expected build")
-        check(raw_labels == set(), f"{path}: expected no raw labels, got {sorted(raw_labels)}")
+        check(raw_labels == {"examples"}, f"{path}: expected examples label, got {sorted(raw_labels)}")
         result = run_selector([path])
         check(result.get("run_build") == "true", f"{path}: expected run_build=true")
         output_labels = set(result.get("labels", "").split("|")) if result.get("labels") else set()
         check(
-            output_labels == {"style", "architecture"},
+            output_labels == {"examples", "style", "architecture"},
             f"{path}: got {result.get('labels')!r}",
         )
+    build, raw_labels = select_tests.labels_for_file("benchmarks/bench_parse.cpp")
+    check(build, "benchmarks/bench_parse.cpp: expected build")
+    check(raw_labels == set(), f"benchmarks/bench_parse.cpp: expected no raw labels, got {sorted(raw_labels)}")
+    result = run_selector(["benchmarks/bench_parse.cpp"])
+    check(result.get("run_build") == "true", "benchmarks/bench_parse.cpp: expected run_build=true")
+    output_labels = set(result.get("labels", "").split("|")) if result.get("labels") else set()
+    check(
+        output_labels == {"style", "architecture"},
+        f"benchmarks/bench_parse.cpp: got {result.get('labels')!r}",
+    )
 
     # Every existing focused test file must map to its own suite labels.
     for path in sorted((ROOT / "tests").rglob("test_*.cpp")):

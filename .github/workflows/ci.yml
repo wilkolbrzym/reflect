@@ -132,7 +132,7 @@ jobs:
         run: >-
           cmake --preset ${{ matrix.preset }}
           ${{ matrix.cxx_flags }}
-          -DREFLECT_BUILD_EXAMPLES=OFF
+          -DREFLECT_BUILD_EXAMPLES=ON
           -DREFLECT_BUILD_BENCHMARKS=OFF
 
       - name: Build
@@ -219,7 +219,7 @@ jobs:
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
             -DREFLECT_BUILD_TESTS=ON \
-            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_EXAMPLES=ON \
             -DREFLECT_BUILD_BENCHMARKS=OFF \
             -DREFLECT_WARNINGS_AS_ERRORS=ON
 
@@ -277,7 +277,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_COMPILER=g++-16 \
             -DREFLECT_BUILD_TESTS=ON \
-            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_EXAMPLES=ON \
             -DREFLECT_BUILD_BENCHMARKS=OFF \
             -DREFLECT_WARNINGS_AS_ERRORS=ON
 

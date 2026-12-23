@@ -1,0 +1,8 @@
+code=syntax
+line=3 column=1 byte=12
+line 3, column 1 (byte 12): expected string key
+  }
+  ^
+duplicate_code=duplicate_key
+missing_code=missing_key missing_path=/age
+byte 0: missing key 'age' at /age

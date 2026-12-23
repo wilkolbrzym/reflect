@@ -1,0 +1,4 @@
+built={"name":"Alice","age":30,"tags":["c++","simd"],"active":true,"score":9.5,"nothing":null,"items":[3,"four"]}
+widget={"id":42,"name":"widget"}
+parsed_id=42 parsed_name=widget
+low_level={"k":1}

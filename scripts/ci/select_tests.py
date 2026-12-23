@@ -346,6 +346,7 @@ def dependencies(label: str) -> set[str]:
         "inheritance": {
             "inheritance",
         },
+        "examples": {"examples"},
         "style": {"style"},
         "architecture": {"architecture"},
     }
@@ -445,7 +446,9 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, set(test_labels)
     if path.startswith("tests/"):
         return True, {FULL}
-    if path.startswith("examples/") or path.startswith("benchmarks/"):
+    if path.startswith("examples/"):
+        return True, {"examples"}
+    if path.startswith("benchmarks/"):
         return True, set()
     if path.startswith("src/") and path.endswith((".cppm", ".cpp", ".hpp", ".h")):
         return True, {FULL}

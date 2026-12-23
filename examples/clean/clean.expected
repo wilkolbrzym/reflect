@@ -1,0 +1,16 @@
+minify={"users":[{"name":"A","tags":[]}],"meta":null}
+pretty={
+  "meta": null,
+  "users": [
+    {
+      "name": "A",
+      "tags": []
+    }
+  ]
+}
+canonical={"meta":null,"users":[{"name":"A","tags":[]}]}
+prune={"users":[{"name":"A"}]}
+merge={"a":{"x":1,"y":2}}
+fingerprint=7923647b1feb0202
+fingerprint_len=16
+shape={"type":"array","items":{"type":"object","fields":{"a":{"type":"number"}},"required":["a"]}}

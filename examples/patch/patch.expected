@@ -1,0 +1,3 @@
+patched={"name":"Bob","tags":["c++","simd"],"age":30}
+diff=[{"op":"replace","path":"/b","value":3}]
+failure_code=conflict failure_path=/a

@@ -1,0 +1,6 @@
+valid=true
+is_valid=true
+invalid_code=syntax
+invalid_line=1 invalid_column=9 invalid_byte=8
+many_count=3
+is_valid_many=true
