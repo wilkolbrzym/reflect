@@ -183,9 +183,10 @@ duplicate field-name checks (for constexpr-inspectable hooks) and runtime
 duplicate rejection on inherited parsing/builder paths match the flat
 reflection diagnostics. This feature is experimental and opt-in.
 
-GCC 16 and GCC 17 implement P2996 `std::meta` reflection with `-freflection`.
-Clang 23 does not. The ADL layer keeps the public API portable; a GCC
-compiler-reflection backend can be added without changing format modules.
+GCC 16 and GCC 17 snapshots expose P2996 `std::meta` reflection with
+`-freflection`. GCC 16/17 and Clang 23 are supported through the portable ADL
+layer; a GCC compiler-reflection backend can be added without changing format
+modules.
 
 ## Format contract
 
@@ -210,9 +211,9 @@ Generic adapters call those hooks:
 
 The contract is format-agnostic: it imports only the engine and engine
 reflection, and contains no concrete format code. New formats depend on the
-contract and engine; engine modules never depend on a format. `tests/test_format.cpp`
-proves the path with an in-test key=value format and checks concept rejection
-for missing or malformed hooks.
+contract and engine; engine modules never depend on a format.
+`tests/engine/test_format.cpp` proves the path with an in-test key=value format
+and checks concept rejection for missing or malformed hooks.
 
 ## SIMD layer
 
@@ -229,9 +230,14 @@ for missing or malformed hooks.
   benchmarks, and `REFLECT_ISA` provides an environment override.
 
 The portable SWAR partition is always available. x86 partitions cover SSE2,
-SSE4.2, AVX2, and AVX-512; aarch64 provides a NEON partition. Runtime
-dispatch selects the best supported implementation, and unsupported ISA names
-are rejected. `src/simd/README.md` documents partition and compiler strategy.
+SSE4.2, AVX2, and AVX-512BW; aarch64 provides a NEON partition. Runtime
+dispatch automatically selects the best supported implementation from SWAR,
+SSE2, SSE4.2, AVX2, or NEON; unsupported ISA names are rejected. AVX-512 is
+developer-mode only: it is never auto-dispatched, and selecting it requires
+CPU support for AVX-512F and AVX-512BW, the `REFLECT_ENABLE_AVX512=1`
+environment gate, and an explicit override such as `REFLECT_ISA=avx512` or
+`set_isa_override(isa::avx512)`. `src/simd/README.md` documents partition and
+compiler strategy.
 
 ## JSON format
 
@@ -331,7 +337,8 @@ Design choices aimed at compile time:
 - modules instead of textual headers
 - shallow templates and a tag-based format contract
 - format logic isolated in small modules
-- SIMD intrinsics confined to scanner/SIMD partitions
+- SIMD intrinsics confined to module implementation/global fragments (SIMD
+  partitions and guarded parser fast paths), never exported interfaces
 
 Measured numbers and comparisons belong in `benchmarks/` and the benchmark
 workflow matrix. No unmeasured claim of being faster than Glaze or simdjson is
@@ -339,8 +346,14 @@ made.
 
 ## Tests and CI
 
-- Each behavior has a named test registered with CTest via a `// @test` marker.
-- Test code must be at least 2x library code LOC; the style check enforces it.
+- Tests are grouped by domain under `tests/<domain>/` (`engine`, `parser`,
+  `scanner`, `ondemand`, `clean`, `builder`, `stream`, `patch`, `api`,
+  `stability`, `simd`, `architecture`, `conformance`, plus `framework` and
+  `fuzz` harness directories).
+- Each behavior has a named test registered with CTest via a `// @test` marker;
+  the current tree registers 1231 focused tests.
+- Test code must be at least 2x library code LOC; the style check enforces it
+  and currently reports 2.21x (41,520 test LOC / 18,775 library LOC).
 - Test labels match suite names such as `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
   `reflection`, `inheritance`, `format`, `builder`, `io`, `patch`, `dom_api`,
@@ -351,14 +364,23 @@ made.
   dependencies (for example, SIMD changes select scanner/on-demand/parser
   tests; format contract changes select format and reflection tests).
 - `scripts/ci/style_check.py` enforces no emoji, modules-only library source,
-  format-agnostic engine/SIMD layers, umbrella exports, and the test LOC ratio;
-  the `style.*` and `architecture.*` tests enforce ASCII, tabs, line length,
+  format-agnostic engine/SIMD layers, umbrella exports, repository text
+  hygiene (BOM/CRLF/tabs/trailing whitespace), and the test LOC ratio; the
+  `style.*` and `architecture.*` tests enforce ASCII, tabs, line length,
   trailing whitespace, and module/architecture rules.
-- Documentation-only changes run the style check; code changes run selected
-  labels plus style/architecture; pushes to `main` run everything.
+- `scripts/ci/conformance_check.py` and the `conformance.*` suite check module
+  manifests, test registration and marker hygiene, fuzzing infrastructure,
+  mandatory PR labels, module documentation coverage, build presets,
+  deterministic library sources, and CI coverage.
+- Documentation-only changes run style and conformance checks; code changes
+  run selected labels plus style/architecture; pushes to `main` run everything.
+- Four Clang libFuzzer targets under `tests/fuzz/` and two long-running
+  ASan+UBSan stress workflows are configured as described in the repository
+  workflows.
 - Benchmark builds and ISA configurations are covered by the benchmark matrix
-  and recorded in `benchmarks/`; see the repository workflow and benchmark
-  README for the current command matrix.
+  (native x86 GCC 16/Clang 23, Intel SDE AVX-512, QEMU x86 CPU models, native
+  ARM64 NEON) and recorded in `benchmarks/`; see the repository workflow and
+  benchmark README for the current command matrix.
 
 ## Open questions
 
@@ -367,5 +389,5 @@ made.
 - Which parts of P2996 should become the GCC backend?
 - Should strings become zero-copy views into an owned input buffer?
 - What is the right allocator strategy for very large documents?
-- How should fuzzing and benchmark comparisons against Glaze and simdjson be
-  vendored and reproduced?
+- How should fuzzing corpora and benchmark baselines be versioned and
+  refreshed as the comparison suite evolves?

@@ -49,6 +49,7 @@ Dependency rules:
 - A format module must not import another format's modules.
 - Format-level helper modules (builder, io, patch, stream, validate, clean)
   sit above the format's parser/scanner/serializer and are exported by the
-  format umbrella; they do not change engine boundaries.
+  format umbrella; the low-level `reflect.json.lexer` module is not
+  re-exported by `reflect.json`. These modules do not change engine boundaries.
 - Future formats live under `src/formats/<format>/` and follow the same
   boundary; see `docs/format-guide.md`.

@@ -121,13 +121,20 @@ between quotes with escapes intact; `raw()` returns the full token slice.
 
 ## Boundaries
 
-The scanner imports the engine and SIMD layers; the on-demand module imports
-the scanner and engine reflection; neither imports the parser or serializer.
+The scanner imports the engine, format options, and SIMD layers; the on-demand
+module imports the engine, format options, engine reflection, scanner, and
+SIMD; neither imports the parser or serializer. `reflect.json.lexer` imports
+the engine and SIMD layers and is not re-exported by the `reflect.json`
+umbrella. `reflect.json.parser` imports the engine, format options, lexer, and
+SIMD. `reflect.json.reflect` imports the engine, format options, engine
+reflection, on-demand, and parser, and re-exports the serializer.
 `reflect.json.clean` sits above the scanner, parser, and serializer and is not
-imported by them. `reflect.json.patch` imports the parser;
-`reflect.json.stream` imports engine, format, engine reflection, and
-on-demand; `validate` imports scanner, clean, and stream; `builder` imports
-reflection and serializer; `io` imports parser and serializer. The engine never imports JSON
-or mentions format syntax. RFC 6902/6901, RFC 7464, NDJSON, and simdjson-like
-accessor names are external conventions; Reflect-specific error messages,
-deterministic diff ordering, and canonical/clean output are project decisions.
+imported by them. `reflect.json.patch` imports the engine, format options, and
+parser; `reflect.json.stream` imports engine, format, engine reflection, and
+on-demand; `validate` imports engine, format options, scanner, clean, and
+stream; `builder` imports engine, format options, engine reflection, and
+serializer; `io` imports engine, format options, parser, and serializer. The
+engine never imports JSON or mentions format syntax. RFC 6902/6901, RFC 7464,
+NDJSON, and simdjson-like accessor names are external conventions;
+Reflect-specific error messages, deterministic diff ordering, and
+canonical/clean output are project decisions.

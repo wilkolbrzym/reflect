@@ -4,9 +4,9 @@
 > Historical MVP contract, kept for reference. Its signatures predate the
 > current API; use `docs/api-reference.md` for current signatures and behavior.
 
-This is the implementation contract for the first working skeleton. The
-contract is deliberately small so that five coders can work on separate files
-without inventing incompatible APIs.
+This is the historical implementation contract for the first working
+skeleton. The contract was deliberately small so independent module
+workstreams could proceed without inventing incompatible APIs.
 
 ## Non-negotiables
 
@@ -22,16 +22,16 @@ without inventing incompatible APIs.
 
 ## Module and file map
 
-| Module | File | Owner |
+| Module | File | Initial responsibility |
 | --- | --- | --- |
-| `reflect.engine` | `src/engine/engine.cppm` | engine/build coder |
-| `reflect.engine.reflection` | `src/engine/reflection.cppm` | reflection/serializer coder |
-| `reflect.json.lexer` | `src/formats/json/lexer.cppm` | lexer coder |
-| `reflect.json.parser` | `src/formats/json/parser.cppm` | parser coder |
-| `reflect.json.serializer` | `src/formats/json/serializer.cppm` | reflection/serializer coder |
-| `reflect.json.reflect` | `src/formats/json/reflect.cppm` | reflection/serializer coder |
-| `reflect.json` | `src/formats/json/json.cppm` | parser coder |
-| `reflect` | `src/reflect.cppm` | engine/build coder |
+| `reflect.engine` | `src/engine/engine.cppm` | engine and build |
+| `reflect.engine.reflection` | `src/engine/reflection.cppm` | reflection and serialization |
+| `reflect.json.lexer` | `src/formats/json/lexer.cppm` | lexer |
+| `reflect.json.parser` | `src/formats/json/parser.cppm` | parser |
+| `reflect.json.serializer` | `src/formats/json/serializer.cppm` | reflection and serialization |
+| `reflect.json.reflect` | `src/formats/json/reflect.cppm` | reflection and serialization |
+| `reflect.json` | `src/formats/json/json.cppm` | parser |
+| `reflect` | `src/reflect.cppm` | engine and build |
 
 The umbrella module `reflect` exports the engine, reflection, and JSON modules.
 
@@ -134,10 +134,11 @@ Semantics:
 
 ## Engine reflection API
 
-GCC 16 and GCC 17 implement P2996 `std::meta` reflection with `-freflection`.
-Clang 23 does not implement P2996 yet. The stable cross-compiler layer is an
-ADL customization point: an explicit template specialization such as
-`reflect<T>::fields` is not visible across module boundaries.
+GCC 16 and GCC 17 snapshots expose P2996 `std::meta` reflection with
+`-freflection`. The stable cross-compiler layer is an ADL customization point:
+an explicit template specialization such as `reflect<T>::fields` is not
+visible across module boundaries, so GCC 16/17 and Clang 23 use the portable
+ADL layer.
 
 The user defines a function in the type's namespace:
 

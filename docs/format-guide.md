@@ -59,7 +59,7 @@ resolve duplicates using the selected `last_wins` or `first_wins` policy.
 `validate_utf8` controls raw byte validation only; escape validation remains
 strict. Honor `max_depth` (clamped through `effective_max_depth`/`hard_max_depth`
 for stack safety) and `allow_trailing` where the format has analogous
-structure. `tests/test_format.cpp` exercises option forwarding. The JSON
+structure. `tests/engine/test_format.cpp` exercises option forwarding. The JSON
 frontend shows how additional deterministic format-level modules can sit above
 the parser/serializer: `builder` (fluent construction), `io` (file helpers),
 `stream` (framing), `validate` (check-only APIs), and `patch` (RFC 6902/6901
@@ -102,9 +102,9 @@ render diagnostics with `reflect::engine::format_error(input, error)`.
 `error{offset, message}` remains valid, but new code should pass an
 `error_code` and path where known.
 
-`tests/test_format.cpp` contains a complete in-test key=value format that
-implements these hooks and exercises parse, stringify, typed roundtrips, option
-forwarding, offsets, and concept rejection.
+`tests/engine/test_format.cpp` contains a complete in-test key=value format
+that implements these hooks and exercises parse, stringify, typed roundtrips,
+option forwarding, offsets, and concept rejection.
 
 ## Module layout for a new format
 
@@ -241,8 +241,9 @@ A new format does not need a branch in the engine:
   `classify_block` returns 64-byte `block_masks` for whitespace, structural,
   quote, escape, control, non-ASCII, and digit bytes. `scan_plain_run`,
   `skip_whitespace`, `parse_u64_digits`, and `parse_i64_fast` cover common
-  scalar work. The dispatcher chooses SSE2, SSE4.2, AVX2, AVX-512, NEON, or
-  SWAR at runtime.
+  scalar work. Automatic dispatch chooses SSE2, SSE4.2, AVX2, NEON, or SWAR
+  at runtime; AVX-512BW kernels are developer-mode only and require
+  `REFLECT_ENABLE_AVX512=1` plus an explicit override on supported CPUs.
 - **Document construction**: use `reflect::engine::builder` in the parser.
   Append nodes bottom-up with `make_*`, then call `finish(root)`.
 - **Typed conversion**: rely on `reflect.engine.reflection` and ADL
@@ -262,7 +263,8 @@ instead of duplicating it in a format scanner. Keep format syntax out of
 
 ## Tests and benchmarks
 
-Add `tests/test_<name>.cpp` with unique test markers:
+Add `tests/<domain>/test_<name>.cpp` under the appropriate domain directory
+(for a new format, a new `tests/<name>/` directory) with unique test markers:
 
 ```cpp
 // @test ini.parse.basic
@@ -271,9 +273,11 @@ Add `tests/test_<name>.cpp` with unique test markers:
 // @test ini.stringify.canonical
 ```
 
-CMake discovers `tests/test_*.cpp` and registers every `// @test` marker as a
-CTest test with the suite label from the first name component. The style check
-requires total test code to stay at least 2x library code.
+CMake discovers `tests/**/test_*.cpp` recursively and registers every
+`// @test` marker as a CTest test with the suite label from the first name
+component. Add the test file to `tests/CMakeLists.txt` and map its path to the
+new label in `scripts/ci/select_tests.py` as described in the checklist. The
+style check requires total test code to stay at least 2x library code.
 
 Also add benchmark coverage under `benchmarks/` using the shared benchmark
 support, and record any new ISA or allocation path in the benchmark matrix.

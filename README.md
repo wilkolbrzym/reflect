@@ -28,7 +28,7 @@ formats are added as modules on top of the same engine.
 
 | Area | State |
 | --- | --- |
-| `reflect.simd` runtime dispatch | SWAR, SSE2, SSE4.2, AVX2, AVX-512BW, NEON |
+| `reflect.simd` runtime dispatch | SWAR, SSE2, SSE4.2, AVX2, NEON (AVX-512BW developer-only opt-in) |
 | `reflect.simd` kernels | Classification, plain scan, whitespace, SWAR numbers |
 | `reflect.engine` compact DOM | 16-byte nodes, reserved builder, typed views |
 | Engine error model | `error_code`, `locate_error`, `format_error`, path diagnostics |
@@ -45,14 +45,15 @@ formats are added as modules on top of the same engine.
 | Reflection inheritance | Experimental opt-in `reflect_bases` support |
 | Focused CTest suite | Named per-behavior tests, including modern API, clean, patch, parity, stream, builder, io, stability, inheritance, and conformance suites |
 | CI matrix and test selection | GCC 16 and Clang 23 (Debug/Release), x86_64 and ARM64, path-selected tests, conformance checks, ASan+UBSan |
-| Multi-ISA benchmark CI (SDE, QEMU, ARM64) | Implemented |
+| Focused test metrics | 1231 CTest tests; 2.21x test/library LOC (41,520 / 18,775 code lines) |
+| Multi-ISA benchmark CI | Native x86 GCC 16 and Clang 23, AVX-512 under Intel SDE, QEMU x86 CPU models, ARM64 NEON |
 | Additional formats | Planned (see `docs/format-guide.md`) |
 
 ## One engine, many formats
 
 ```mermaid
 flowchart LR
-  simd["reflect.simd<br/>SWAR/SSE2/SSE4.2/AVX2/AVX-512/NEON"]
+  simd["reflect.simd<br/>SWAR/SSE2/SSE4.2/AVX2/NEON"]
   engine["reflect.engine<br/>format-agnostic DOM + format contract"]
   json["reflect.json<br/>DOM + on-demand + scanner + clean"]
   future["reflect.&lt;format&gt;<br/>future formats"]
@@ -93,7 +94,9 @@ format contract modules) and `reflect.simd`.
 
 All library sources under `src/` are written as C++26 named modules; there are
 no project headers. Examples and test translation units are ordinary `.cpp`
-files. SIMD intrinsic headers appear only in module partitions.
+files. SIMD intrinsic headers stay in module global module fragments and never
+appear in exported interfaces; the JSON parser also has a guarded AVX2 fast
+path when compiled with AVX2 enabled.
 
 ## Usage
 
@@ -336,26 +339,35 @@ auto reflect_enum(const color&) {
 }
 ```
 
-GCC 16 and GCC 17 snapshots implement C++26 reflection (`std::meta`) with
-`-std=c++26 -freflection`. Clang 23 does not implement P2996 yet, so the
-portable ADL descriptor is the stable cross-compiler layer. Inherited and
-diamond members are supported experimentally through the opt-in ADL
-`reflect_bases` hook returning `reflect::engine::base<Base>` descriptors
-(experimental, opt-in API; see `docs/usage.md`).
+GCC 16 and GCC 17 snapshots implement P2996 C++26 reflection (`std::meta`)
+with `-std=c++26 -freflection`; Clang 23 is supported through the portable
+ADL descriptor layer, which remains the stable cross-compiler interface.
+Compiler-specific reflection backends can be added later without changing
+format modules. Inherited and diamond members are supported experimentally
+through the opt-in ADL `reflect_bases` hook returning
+`reflect::engine::base<Base>` descriptors (experimental, opt-in API; see
+`docs/usage.md`).
 
 ## SIMD and ISA dispatch
 
 `reflect.simd` compiles per-ISA classifier partitions:
 
-- x86-64: SSE2 baseline, SSE4.2, AVX2, AVX-512BW
+- x86-64: SSE2 baseline, SSE4.2, AVX2, and AVX-512BW (developer-only)
 - AArch64: NEON
 - portable fallback: SWAR word-at-a-time kernels
 
-Dispatch selects the best supported ISA at runtime and can be forced with
-`REFLECT_ISA=swar|sse2|sse42|avx2|avx512|neon` or `set_isa_override`. On GCC,
+Automatic dispatch selects the best supported ISA at runtime: AVX2, SSE4.2,
+SSE2, or SWAR on x86-64, NEON on AArch64, and SWAR elsewhere. It can be forced
+with `REFLECT_ISA=swar|sse2|sse42|avx2|neon` or `set_isa_override`. On GCC,
 ISA partitions are compiled with per-source flags; on Clang they use function
-target attributes. The AVX-512 path is verified in CI under Intel SDE; NEON is
-verified both on a native ARM64 runner and under `qemu-aarch64`.
+target attributes.
+
+AVX-512 is developer-mode only: `best_isa()` never selects it automatically,
+and AVX-512 kernels are compiled and testable but require both CPU support
+(AVX-512F and AVX-512BW) and the `REFLECT_ENABLE_AVX512=1` environment gate,
+after which `REFLECT_ISA=avx512` or `set_isa_override(isa::avx512)` can select
+them explicitly. The benchmark workflow includes an Intel SDE AVX-512 job;
+NEON is verified on a native ARM64 runner.
 
 ## Performance direction and measurements
 
@@ -368,69 +380,65 @@ The implementation is designed for throughput:
 - zero-copy unescaped strings in on-demand mode
 - compact serializer with reserved output and `std::to_chars`
 
-Measured on an Intel i5-6500T (2.5 GHz), GCC 16.2 Release, 262,150-byte
-generated `records` payload, median of 20 runs:
-
-| Benchmark | ISA | Throughput |
-| --- | --- | --- |
-| DOM parse | SWAR | 85.5 MiB/s |
-| DOM parse | SSE2 | 123.5 MiB/s |
-| DOM parse | SSE4.2 | 127.8 MiB/s |
-| DOM parse | AVX2 | 134.6 MiB/s |
-| DOM parse | auto (AVX2) | 136.9 MiB/s |
-| On-demand parse (index) | SWAR | 111.1 MiB/s |
-| On-demand parse (index) | AVX2 | 149.1 MiB/s |
-| On-demand field traversal | AVX2 | 96.0 MiB/s |
-| Typed `parse<T>` | AVX2 | 105.0 MiB/s |
-| SIMD classify kernel | AVX2 | 2730 MiB/s |
-
-The original baseline was 73.86 MiB/s for DOM parse. These are experimental
-numbers on one machine. Emulated SDE/QEMU throughput is useful for functional
-and relative ISA checks, not as a native performance claim.
+Earlier internal ISA and mode measurements are archived in
+[docs/results.md](docs/results.md). Emulated SDE/QEMU throughput is useful for
+functional and relative ISA checks, not as a native performance claim.
 
 ### Fair comparison with Glaze and simdjson
 
 A reproducible head-to-head benchmark against pinned Glaze `v9.1.0` and
 simdjson `v5.5.0` uses identical payloads, compiler, flags
 (`-O3 -DNDEBUG -march=native`), iteration count, and a checksum scheme verified
-to produce identical results across all three libraries. On the 256 KiB
-`records` payload (GCC 16.2, i5-6500T, median of 100 runs):
+to produce identical results across all three libraries. The latest documented
+snapshot (`benchmarks/COMPARISON.md`, 2026-12-23, AMD EPYC 7763, GCC 16.0.1
+Release, 10 iterations, median, 262,144-byte target payloads) reports:
 
-| Operation | Reflect | Glaze | simdjson |
+| Operation (`records`) | Reflect | Glaze | simdjson |
 | --- | ---: | ---: | ---: |
-| Generic DOM parse | 140.8 MiB/s | 181.8 MiB/s | 767.1 MiB/s |
-| DOM parse + full checksum | 115.2 MiB/s | 129.8 MiB/s | 325.9 MiB/s |
-| Typed `vector<record>` parse + checksum | 81.9 MiB/s | 435.6 MiB/s | 501.1 MiB/s |
+| Generic DOM parse | 503.0 MiB/s | 75.6 MiB/s | 556.7 MiB/s |
+| DOM parse + full checksum | 281.7 MiB/s | 96.9 MiB/s | 348.3 MiB/s |
+| On-demand parse | 604.3 MiB/s | 421.4 MiB/s | 1419.5 MiB/s |
+| On-demand key lookup | 214.2 MiB/s | 207.2 MiB/s | 600.7 MiB/s |
+| Typed `records` parse (DOM) | 704.3 MiB/s | 570.6 MiB/s | 518.2 MiB/s |
+| Typed `records` parse (on-demand) | 710.4 MiB/s | 570.6 MiB/s | 518.2 MiB/s |
+| DOM stringify | 184.0 MiB/s | 238.6 MiB/s | n/a |
+| Typed stringify | 270.4 MiB/s | 461.9 MiB/s | n/a |
 
-Reflect is currently slower than both mature libraries, especially in typed
-extraction. Full methodology, all payload shapes (`records`, `strings`,
-`numbers`, `nested`), and reproduction instructions are in
-[benchmarks/COMPARISON.md](benchmarks/COMPARISON.md):
+Full methodology, all payload shapes (`records`, `strings`, `numbers`,
+`nested`), every mode, and reproduction instructions are in
+[benchmarks/COMPARISON.md](benchmarks/COMPARISON.md) and
+[docs/results.md](docs/results.md):
 
 ```bash
 bash scripts/ci/run_external_compare.sh --iterations 100
 ```
 
 Benchmarks live in `benchmarks/` and emit machine-readable JSON. The
-`Benchmarks` GitHub Actions workflow runs native x86 forced-ISA benchmarks,
-AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`, `max`,
-`Skylake-Server`, `Nehalem`), and native ARM64 NEON benchmarks.
+`Benchmarks` GitHub Actions workflow runs native x86 forced-ISA benchmarks
+with GCC 16 and Clang 23 (plus the external Glaze/simdjson comparison with
+Clang 23), AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`,
+`max`, `Skylake-Server`, `Nehalem`), and native ARM64 NEON benchmarks.
 
 ## Documentation
 
-- [docs/usage.md](docs/usage.md): detailed usage for DOM, on-demand, typed
-  reflection, error diagnostics, options, serializer options, clean toolkit,
-  SIMD controls, formats, benchmarks, and tests.
-- [docs/api-reference.md](docs/api-reference.md): complete API reference with
-  original/derived/standard classification and exact clean, patch, stream,
-  builder, io, and validate contracts.
+- [docs/README.md](docs/README.md): documentation index covering API, usage,
+  design, architecture, benchmarks, roadmap, and changelog.
+- [docs/usage/README.md](docs/usage/README.md): structured usage guide for DOM,
+  on-demand, typed reflection, error diagnostics, options, serializer options,
+  clean toolkit, SIMD controls, formats, benchmarks, and tests. The
+  single-page [docs/usage.md](docs/usage.md) covers the same material.
+- [docs/api/README.md](docs/api/README.md): structured API reference with
+  original/experimental, derived, and standard classification and exact clean,
+  patch, stream, builder, io, and validate contracts. The single-page
+  [docs/api-reference.md](docs/api-reference.md) lists every symbol.
 - [docs/architecture.md](docs/architecture.md): engine, SIMD, scanner,
   on-demand, clean toolkit, reflection, and format boundaries.
 - [docs/format-guide.md](docs/format-guide.md): how to add a new format.
 - [docs/results.md](docs/results.md) and
   [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md): measured results and
   fair comparison against Glaze and simdjson.
-- [CHANGELOG.md](CHANGELOG.md): release notes for the 2026-12-23 update.
+- [docs/design/](docs/design/): historical API and SIMD/engine design notes.
+- [CHANGELOG.md](CHANGELOG.md): release notes and current capability history.
 
 ## Build and test
 
@@ -454,11 +462,13 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 
 ## Tests and CI
 
-- named per-behavior CTest tests, including `api.*`, `clean.*`, `patch.*`,
+- 1231 named per-behavior CTest tests (verified in the current tree), grouped
+  by domain under `tests/<domain>/`, including `api.*`, `clean.*`, `patch.*`,
   `dom_api.*`, `stability.*`, `stream.*`, `validate.*`, `builder.*`, `io.*`,
   `inheritance.*`, and `conformance.*` suites
 - AArch64 NEON tests and benchmarks run natively on ARM64 CI runners
-- test code must stay at least 2x library code LOC (enforced by the style check)
+- test code must stay at least 2x library code LOC; the style check currently
+  reports 2.21x (41,520 test LOC / 18,775 library LOC)
 - every behavior has a named focused test registered with CTest
 - labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`,
   `validate`, `parser`, `serializer`, `reflection`, `inheritance`, `format`,
@@ -496,7 +506,7 @@ source formatting and module boundaries.
 .
 ├── .github/                CI, benchmark matrix, issue forms, PR policy
 ├── assets/                 C++ logo used in this README
-├── benchmarks/             JSON, on-demand, typed, SIMD benchmark harnesses
+├── benchmarks/             JSON, clean, on-demand, typed, SIMD benchmark harnesses
 ├── cmake/toolchains/       aarch64 cross-compilation toolchain file
 ├── docs/                   architecture, roadmap, format guide, design docs
 ├── examples/               buildable usage examples
@@ -509,7 +519,10 @@ source formatting and module boundaries.
 │   │                       parser.cppm, serializer.cppm, reflect.cppm,
 │   │                       builder.cppm, io.cppm, patch.cppm, json.cppm
 │   └── reflect.cppm        project umbrella module
-├── tests/                  focused CTest suite
+├── tests/                  focused CTest suite, grouped by domain
+│   ├── engine/ parser/ scanner/ ondemand/ clean/ builder/ stream/
+│   ├── patch/ api/ stability/ simd/ architecture/ conformance/
+│   └── framework/ fuzz/
 ├── CMakeLists.txt
 ├── CMakePresets.json
 ├── CONTRIBUTING.md
@@ -522,7 +535,7 @@ source formatting and module boundaries.
 - [x] One format-agnostic engine with a compact flat document model
 - [x] C++26 modules-only layout
 - [x] JSON DOM lexer, parser, serializer, and reflection adapter
-- [x] SIMD/SWAR layer with SSE2, SSE4.2, AVX2, AVX-512BW, and NEON
+- [x] SIMD/SWAR layer with SSE2, SSE4.2, AVX2, and NEON; AVX-512BW developer-only opt-in
 - [x] JSON SIMD scanner and on-demand mode with typed extraction
 - [x] Structured error codes, located diagnostics, paths, parse options, and serializer options
 - [x] Deterministic JSON clean toolkit (no heuristic repair)

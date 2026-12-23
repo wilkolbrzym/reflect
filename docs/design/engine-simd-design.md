@@ -1,42 +1,58 @@
 # SIMD and Engine Architecture Design
 
-Status: proposed design; this document changes no source. README constraints
-apply: C++26 named modules only, standard library plus compiler intrinsic
-headers in SIMD modules only, no third-party runtime dependency, errors are
-`std::expected` values, no emoji. Current GCC 16 release baseline: 73.86 MiB/s
-(3.39 ms) for the 262 KB payload in `benchmarks/bench_parse.cpp`. All targets
-below are to verify, not claims.
+Status: historical design proposal kept for rationale; it does not describe
+the current module layout or API. The current implementation is under
+`src/simd/`, `src/engine/`, and `src/formats/json/`; see
+`docs/architecture.md` for the implemented boundaries and `docs/results.md`
+for current measurements. Names and mechanisms such as `padded_input`,
+`reflect.simd.dispatch`, `reflect.engine.tape`, and `REFLECT_FORCE_ISA` are
+proposal-stage ideas. The current runtime controls are `REFLECT_ISA` and the
+developer-only AVX-512 gate `REFLECT_ENABLE_AVX512=1` (AVX-512 is never
+auto-dispatched). The 73.86 MiB/s GCC 16 baseline below is the historical
+starting point, not a current claim.
+
 ## 1. Module layout
+
+The original proposal split dispatch and a generic tape into separate modules.
+The current implementation keeps the following actual module layout:
 
 | Module | File | Responsibility |
 | --- | --- | --- |
-| `reflect.simd` | `src/engine/simd/simd.cppm` | ISA enum/features, SWAR primitives, UTF-8 checker, `padded_input`, nibble tables |
-| `reflect.simd.dispatch` | `src/engine/simd/dispatch.cppm` | CPUID/XGETBV detection, `active_isa()`, forced-ISA override |
-| `reflect.engine` | `src/engine/engine.cppm` | Existing DOM API; 16-byte nodes, key interning, scratch-stack builder |
-| `reflect.engine.tape` | `src/engine/tape.cppm` | Format-neutral 8-byte tape, `padded_input`, navigation helpers |
-| `reflect.engine.format` | `src/engine/format.cppm` | Small format concept and `parse<Fmt>` forwarding |
-| `reflect.json.scanner` | `src/formats/json/scanner.cppm` | Stage 1 masks/tokens/UTF-8, stage 2 tape build, per-ISA tables |
-| `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` | Lazy `document`/`value`, key lookup, decode, lazy number parse |
-| `reflect.json.parser` | `src/formats/json/parser.cppm` | DOM parse on scanner stage 1+2, eager materialization |
-| `reflect.json.lexer` | `src/formats/json/lexer.cppm` | Kept as scalar reference for differential tests; API unchanged |
+| `reflect.simd:common` | `src/simd/common.cppm` | ISA enum, `block_masks`, shared nibble tables |
+| `reflect.simd` partitions | `src/simd/{swar,sse2,sse42,avx2,avx512,neon}.cppm` | Per-ISA classifiers and scans |
+| `reflect.simd` | `src/simd/simd.cppm` | Umbrella export, runtime dispatch, overrides |
+| `reflect.engine` | `src/engine/engine.cppm` | Flat arena DOM, values, builder, errors |
+| `reflect.engine.reflection` | `src/engine/reflection.cppm` | ADL descriptors and conversion |
+| `reflect.engine.format` | `src/engine/format.cppm` | Format contract and parse options |
+| `reflect.json.scanner` | `src/formats/json/scanner.cppm` | Structural pass, validation, compact tape |
+| `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` | Lazy document/value, key lookup, typed parse |
+| `reflect.json.parser` | `src/formats/json/parser.cppm` | Recursive-descent DOM parser over lexer and SIMD |
+| `reflect.json.lexer` | `src/formats/json/lexer.cppm` | Scalar/table reference lexer |
 
-Dependencies are acyclic: `reflect.simd <- reflect.simd.dispatch`,
-`reflect.engine <- reflect.engine.tape <- reflect.engine.format`,
-`reflect.simd <- reflect.json.scanner <- reflect.json.ondemand`, and
-`reflect.engine + reflect.json.scanner <- reflect.json.parser`.
+Dependencies are acyclic: `reflect.simd` exports its partitions;
+`reflect.engine.format` imports the engine and reflection; scanner imports the
+engine, format options, and SIMD; on-demand imports the engine, format options,
+engine reflection, scanner, and SIMD; the parser imports the engine, format
+options, lexer, and SIMD.
 
 Rules:
-- Only `reflect.simd`, `reflect.simd.dispatch`, and `reflect.json.scanner`
-  include compiler intrinsic headers (`<immintrin.h>`, `<arm_neon.h>`,
-  `<cpuid.h>`, MSVC `<intrin.h>`) in the global module fragment. No other
-  module sees an intrinsic type.
+- Compiler intrinsic headers (`<immintrin.h>`, `<arm_neon.h>`, MSVC
+  `<intrin.h>`) appear only in module global module fragments: the SIMD
+  partitions plus the parser's guarded AVX2 fast path. Exported interfaces
+  expose only plain value types.
 - Per-ISA kernels are non-template free functions (target-attributed templates
   are fragile across GCC/Clang). Each ISA file is its own translation unit so
   per-file `-mavx2` flags remain a fallback.
-- Format modules import `reflect.simd` + `reflect.simd.dispatch` and can use
-  the full ISA surface without engine changes.
+- Format modules import `reflect.simd` and can use the SIMD surface without
+  engine changes.
 
 ## 2. Runtime dispatch and compile-time override
+
+The sketch below is the original proposal. The current exported surface is
+`isa`, `block_masks`, `best_isa`, `active_isa`, `is_isa_supported`, `isa_name`,
+`parse_isa_name`, `set_isa_override`, `clear_isa_override`, and the scan
+helpers documented in `src/simd/README.md`; automatic dispatch never selects
+AVX-512, which requires `REFLECT_ENABLE_AVX512=1` plus an explicit override.
 
 ```cpp
 // reflect.simd
@@ -501,52 +517,26 @@ the boundary and anything more is overengineering.
 
 ## 8. CI benchmark matrix
 
-New `.github/workflows/simd.yml` (existing smart-test plan stays), triggered
-by changes under `src/engine/simd/**`, `src/formats/**`, `benchmarks/**`,
-`scripts/ci/**`, the workflow itself, plus `workflow_dispatch` and nightly.
+The original proposal described a separate `simd.yml` workflow. The current
+implementation uses `.github/workflows/benchmarks.yml`, triggered by changes
+under `src/**`, `benchmarks/**`, relevant `scripts/ci` runners,
+`cmake/toolchains/**`, and the workflow itself, plus `workflow_dispatch`. Its
+jobs cover:
 
-1. `native-x86` (`ubuntu-24.04`, GCC 16 and Clang 23 release): detect CPU
-   features; run tests/benchmarks for each available ISA
-   (`REFLECT_FORCE_ISA=scalar,sse2,sse4_2,avx2,avx512` if present); upload
-   `benchmark-<compiler>-<isa>.json`; gate correctness and scalar/AVX2
-   regressions against checked-in baselines.
-2. `avx512-emulated`: `qemu-x86_64 -cpu max` (or Intel SDE `sde64 -spr --`
-   when available) runs tests with `REFLECT_FORCE_ISA=avx512`; correctness
-   only, small corpus, no throughput gate.
-3. `neon-qemu`: cross-compile with Clang 23 targeting `aarch64-linux-gnu`
-   using cross `g++-aarch64-linux-gnu` libstdc++/sysroot (or a standalone
-   benchmark module if CMake cross module scanning fails); run a labelled
-   test subset and benchmark under `qemu-aarch64-static -L
-   /usr/aarch64-linux-gnu`; upload JSON. Optional `neon-native` job on
-   `ubuntu-24.04-arm` for real numbers.
-4. `bench-compare`: `scripts/ci/bench_compare.py --baseline
-   benchmarks/baseline/<key>.json --tolerance 0.08`, fail on native regression
-   and sanity `avx2 < scalar`; write a summary table. Emulated artifacts are
-   reported but not gated.
+1. `x86-native`: GCC 16 Release native benchmark matrix across payloads.
+2. `x86-clang-native`: Clang 23 Release native matrix plus the external
+   Glaze/simdjson comparison.
+3. `x86-avx512-sde`: Intel SDE 10.17 `-spr --` direct AVX-512 runs and the
+   emulated ISA matrix.
+4. `x86-qemu-cpu-models`: QEMU user-mode with `qemu64`, `max`,
+   `Skylake-Server`, and `Nehalem`.
+5. `arm64-neon-native`: native `ubuntu-24.04-arm` runner with GCC 16.
+6. `aggregate`: combined summary table and required-job check.
 
-```yaml
-  neon-qemu:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static
-          # install clang-23 as in ci.yml
-      - run: |
-          cmake -S . -B build/arm64 -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-linux-clang.cmake \
-            -DCMAKE_BUILD_TYPE=Release -DREFLECT_ISA=NEON
-          cmake --build build/arm64 --parallel
-          ctest --test-dir build/arm64 -L simd --output-on-failure
-          qemu-aarch64-static -L /usr/aarch64-linux-gnu \
-            build/arm64/benchmarks/reflect_bench_simd --mode dom --isa neon \
-            --iterations 5 --json bench-neon.json
-      - uses: actions/upload-artifact@v4
-        with: { name: benchmark-neon-qemu, path: bench-neon.json }
-```
+Forced-ISA runs use the benchmark `--isa` option backed by `REFLECT_ISA` or
+`set_isa_override`. AVX-512 requires CPU support plus the
+`REFLECT_ENABLE_AVX512=1` developer gate and an explicit override; it is never
+auto-selected.
 
 Pitfalls:
 - Cross-compiling modules needs `clang-scan-deps-23` and consistent
@@ -565,37 +555,28 @@ Pitfalls:
   job. Until self-hosted AVX-512 hardware exists, treat AVX-512 as best-effort
   correctness coverage while shared mask logic is unit-tested everywhere.
 
-## 9. Phased implementation plan and ownership
+## 9. Phased implementation plan (historical)
 
-The integrator alone edits shared build/CI files (`CMakeLists.txt`,
-`tests/CMakeLists.txt`, `benchmarks/CMakeLists.txt`, `.github/workflows/*`,
-`scripts/ci/*`). Each agent owns only its listed files.
+The original proposal divided work into phases while keeping shared build and
+CI files centrally edited. The current tree keeps those boundaries in
+`src/simd/`, `src/engine/`, `src/formats/json/`, `tests/<domain>/`,
+`benchmarks/`, `scripts/ci/`, and `.github/workflows/benchmarks.yml`:
 
-- Phase 0: Agent A owns `src/engine/simd/simd.cppm`,
-  `src/engine/simd/dispatch.cppm`, `tests/test_simd.cpp`,
-  `tests/test_padded_input.cpp`; integrator adds module lists and
-  `REFLECT_ISA`.
-- Phase 1a: Agent B owns `src/formats/json/scanner.cppm`,
-  `tests/test_scanner.cpp`, `tests/test_scanner_grammar.cpp`.
-- Phase 1b (parallel, depends on 1a): Agent C
-  `src/formats/json/scanner_avx2.cppm` + `tests/test_scanner_avx2.cpp`;
-  Agent D `scanner_sse42.cppm` + `tests/test_scanner_sse42.cpp`; Agent E
-  `scanner_avx512.cppm` + `tests/test_scanner_avx512.cpp`; Agent F
-  `scanner_neon.cppm` + `tests/test_scanner_neon.cpp`. `scanner.cppm`
-  declares one exported factory per ISA up front; the integrator wires tables.
-- Phase 2 (depends on 1a): Agent G owns `src/formats/json/ondemand.cppm`,
-  `tests/test_ondemand.cpp`, `tests/test_ondemand_errors.cpp`.
-- Phase 3: Agent H owns `src/engine/engine.cppm`,
-  `src/formats/json/parser.cppm`, `tests/test_engine.cpp`,
-  `tests/test_parser.cpp` (API stable); Agent I owns
-  `src/formats/json/serializer.cppm`, `tests/test_serializer.cpp`.
-- Phase 4 (depends on 2/3): Agent J + integrator own
-  `benchmarks/bench_simd.cpp`, `benchmarks/baseline/*.json`,
-  `scripts/ci/bench_compare.py`, `cmake/toolchains/aarch64-linux-clang.cmake`,
-  `.github/workflows/simd.yml`.
-- Phase 5 (optional): Agent K owns `src/engine/format.cppm`,
-  `tests/test_format_contract.cpp`, a minimal toy format proving no engine
-  edits are needed; update `docs/architecture.md` separately.
+- Phase 0: SIMD layer (`src/simd/*.cppm`) with SWAR, SSE2, SSE4.2, AVX2,
+  AVX-512BW, and NEON partitions; tests in `tests/simd/test_simd.cpp` and
+  `tests/simd/test_simd_avx512.cpp`.
+- Phase 1: scanner (`src/formats/json/scanner.cppm`) with tests in
+  `tests/scanner/test_scanner.cpp`.
+- Phase 2: on-demand reader (`src/formats/json/ondemand.cppm`) with tests in
+  `tests/ondemand/test_ondemand.cpp` and `tests/ondemand/test_dom_api.cpp`.
+- Phase 3: engine, parser, and serializer (`src/engine/engine.cppm`,
+  `src/formats/json/parser.cppm`, `src/formats/json/serializer.cppm`) with
+  tests in `tests/engine/test_engine.cpp`, `tests/parser/test_parser.cpp`, and
+  `tests/parser/test_serializer.cpp`.
+- Phase 4: benchmark harness and CI (`benchmarks/bench_simd.cpp`,
+  `scripts/ci/bench_compare.py`, `.github/workflows/benchmarks.yml`).
+- Phase 5: format contract (`src/engine/format.cppm`) with the in-test format
+  in `tests/engine/test_format.cpp` proving no engine edits are needed.
 
 Risks and fallbacks:
 - Target attributes in modules may fail or miscompile under `-Werror`; fall
