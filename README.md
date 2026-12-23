@@ -10,15 +10,15 @@
   <a href="https://en.cppreference.com/w/cpp/26"><img alt="C++26" src="https://img.shields.io/badge/C%2B%2B-26-00599C?style=for-the-badge&amp;logo=cplusplus&amp;logoColor=white"></a>
   <a href="https://en.cppreference.com/w/cpp/language/modules"><img alt="C++ modules" src="https://img.shields.io/badge/C%2B%2B-modules-00599C?style=for-the-badge"></a>
   <a href="https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2025/p2996r12.html"><img alt="Reflection" src="https://img.shields.io/badge/reflection-experimental-6f42c1?style=for-the-badge"></a>
-  <a href="#status"><img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-orange?style=for-the-badge"></a>
+  <a href="#status"><img alt="Status: Canary" src="https://img.shields.io/badge/status-Canary-f2c744?style=for-the-badge"></a>
 </p>
 
-> [!WARNING]
-> Reflect is fully experimental. It is a research sketch, not a production
-> library. The API, module layout, and performance claims may change without
-> notice. There are no releases and no compatibility promises.
+> [!NOTE]
+> Reflect is currently in **Canary** status: an early pre-release preview.
+> The API, module layout, and performance claims may still change without
+> notice. There are no stability or compatibility guarantees yet.
 
-Reflect is an experimental C++26 project for one format-agnostic engine with
+Reflect is a Canary-stage C++26 project for one format-agnostic engine with
 many format frontends. JSON is the first format, with both a DOM mode and an
 on-demand mode. The engine provides a shared SIMD/SWAR layer, a compact arena
 document, typed reflection, and a small format extension contract. Future
