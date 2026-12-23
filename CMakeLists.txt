@@ -14,6 +14,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(REFLECT_BUILD_TESTS "Build the Reflect test suite" ON)
 option(REFLECT_BUILD_EXAMPLES "Build the Reflect examples" ON)
 option(REFLECT_BUILD_BENCHMARKS "Build the Reflect benchmarks" ON)
+option(REFLECT_BUILD_FUZZERS "Build Clang libFuzzer harnesses" OFF)
 option(REFLECT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 add_library(reflect)
@@ -116,4 +117,8 @@ endif()
 
 if(REFLECT_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/CMakeLists.txt")
   add_subdirectory(benchmarks)
+endif()
+
+if(REFLECT_BUILD_FUZZERS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/CMakeLists.txt")
+  add_subdirectory(tests/fuzz)
 endif()

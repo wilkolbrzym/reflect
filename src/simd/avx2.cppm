@@ -17,7 +17,7 @@ export import :common;
 #define REFLECT_SIMD_TARGET_AVX2
 #endif
 
-export namespace reflect::simd::detail {
+namespace reflect::simd::detail {
 
 struct alignas(32) avx2_splat {
   std::uint8_t bytes[32];
@@ -75,13 +75,16 @@ inline constexpr avx2_splat kAvx2DigitTable = make_avx2_table(kAvx2DigitEntries)
 #define REFLECT_LOAD_AVX2(splat) \
   _mm256_load_si256(reinterpret_cast<const __m256i*>((splat).bytes))
 
-export namespace reflect::simd::detail {
+namespace reflect::simd::detail {
+
+namespace {
 
 // AVX2 classifier core: two 32-byte lanes per 64-byte block. Whitespace
 // and structural bytes come from low-nibble shuffle lookups compared against
 // the byte itself; digits use two signed range compares. Control bytes use
 // the same unsigned saturating compare as the portable reference.
-[[gnu::always_inline]] inline block_masks classify_block_core_avx2(
+[[gnu::always_inline]] inline REFLECT_SIMD_TARGET_AVX2 block_masks
+classify_block_core_avx2(
     const char* data, __m256i ws_table, __m256i op_table,
     __m256i digit_table, __m256i curl_mask,
     __m256i quote_char, __m256i backslash_char) noexcept {
@@ -121,10 +124,16 @@ export namespace reflect::simd::detail {
   return masks;
 }
 
-[[gnu::always_inline]] inline __m256i load_avx2_splat(
-    const avx2_splat& splat) noexcept {
+[[gnu::always_inline]] inline REFLECT_SIMD_TARGET_AVX2 __m256i
+load_avx2_splat(const avx2_splat& splat) noexcept {
   return _mm256_load_si256(reinterpret_cast<const __m256i*>(splat.bytes));
 }
+
+}  // namespace
+
+}  // namespace reflect::simd::detail
+
+export namespace reflect::simd::detail {
 
 [[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 block_masks
 classify_block_avx2(
@@ -177,7 +186,8 @@ scan_plain_run_avx2(
   const char* const data = text.data();
   const __m256i lower_limit = load_avx2_splat(kAvx2Splat1F);
   const __m256i special_table = load_avx2_splat(kAvx2SpecialTable);
-  const auto stop_mask = [&](std::size_t offset) noexcept -> std::uint32_t {
+  const auto stop_mask =
+      [&](std::size_t offset) REFLECT_SIMD_TARGET_AVX2 noexcept -> std::uint32_t {
     const __m256i v = _mm256_loadu_si256(
         reinterpret_cast<const __m256i*>(data + pos + offset));
     // Signed compare accepts exactly 0x20..0x7F (non-ASCII is negative).
@@ -234,7 +244,8 @@ skip_whitespace_avx2(
   }
   const char* const data = text.data();
   const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
-  const auto stop_mask = [&](std::size_t offset) noexcept -> std::uint32_t {
+  const auto stop_mask =
+      [&](std::size_t offset) REFLECT_SIMD_TARGET_AVX2 noexcept -> std::uint32_t {
     const __m256i v = _mm256_loadu_si256(
         reinterpret_cast<const __m256i*>(data + pos + offset));
     const __m256i whitespace =
