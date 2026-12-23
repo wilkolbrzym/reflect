@@ -23,6 +23,10 @@ using reflect::sanitize::dom_witness;
 using reflect::sanitize::member_witness;
 using reflect::sanitize::node_witness;
 using reflect::sanitize::no_value;
+using reflect::sanitize::provenance_entry;
+using reflect::sanitize::site_location;
+using reflect::sanitize::category_name;
+using reflect::sanitize::category_of;
 using reflect::sanitize::report_builder;
 using reflect::sanitize::render_report_json;
 using reflect::sanitize::tape_kind;
@@ -417,34 +421,48 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
       check_eq(report.entries().size(), std::size_t{2});
       check_eq(report.dropped_count(), std::size_t{1});
       check_eq(report.entries()[0].sequence, std::uint64_t{0});
-      check_eq(report.entries()[1].sequence, std::uint64_t{2});
+      check_eq(report.entries()[1].sequence, std::uint64_t{1});
       check_eq(category_name(category_of(first.code_id)),
                std::string_view{"reflect"});
-      const std::string json = render_report_json(report, 128);
+      const std::string json = render_report_json(report, "full", 128);
       const std::string expected =
-          "{\"schema\":\"reflectsan.report.v1\",\"input_size\":128,"
-          "\"error_count\":2,\"dropped_count\":1,\"errors\":["
-          "{\"sequence\":0,\"site_id\":7,\"category\":\"reflect\","
-          "\"code\":1007,\"name\":\"dom_child_index_out_of_range\","
+          "{\"schema\":\"reflectsan.report.v1\",\"mode\":\"full\","
+          "\"input_size\":128,\"error_count\":2,\"dropped_count\":1,"
+          "\"errors\":["
+          "{\"sequence\":0,\"thread_id\":0,\"site_id\":7,"
+          "\"category\":\"reflect\",\"code\":1007,"
+          "\"name\":\"dom_child_index_out_of_range\","
           "\"index\":2,\"offset\":3,\"length\":null,\"limit\":5,"
-          "\"detail\":\"child index exceeds node table\"},"
-          "{\"sequence\":2,\"site_id\":9,\"category\":\"reflect\","
-          "\"code\":1010,\"name\":\"tape_empty\",\"index\":null,"
+          "\"file\":null,\"line\":null,\"column\":null,"
+          "\"function\":null,\"path\":null,"
+          "\"detail\":\"child index exceeds node table\",\"provenance\":null},"
+          "{\"sequence\":1,\"thread_id\":0,\"site_id\":9,"
+          "\"category\":\"reflect\",\"code\":1010,"
+          "\"name\":\"tape_empty\",\"index\":null,"
           "\"offset\":null,\"length\":null,\"limit\":null,"
-          "\"detail\":\"tape is empty\"}]}\n";
+          "\"file\":null,\"line\":null,\"column\":null,"
+          "\"function\":null,\"path\":null,"
+          "\"detail\":\"tape is empty\",\"provenance\":null}]}\n";
       check_eq(json, expected);
-      check_eq(render_report_json(report, 128), json);
-      check_eq(render_report_json(report), std::string{
-          "{\"schema\":\"reflectsan.report.v1\",\"input_size\":null,"
-          "\"error_count\":2,\"dropped_count\":1,\"errors\":["
-          "{\"sequence\":0,\"site_id\":7,\"category\":\"reflect\","
-          "\"code\":1007,\"name\":\"dom_child_index_out_of_range\","
+      check_eq(render_report_json(report, "full", 128), json);
+      check_eq(render_report_json(report, "full"), std::string{
+          "{\"schema\":\"reflectsan.report.v1\",\"mode\":\"full\","
+          "\"input_size\":null,\"error_count\":2,\"dropped_count\":1,"
+          "\"errors\":["
+          "{\"sequence\":0,\"thread_id\":0,\"site_id\":7,"
+          "\"category\":\"reflect\",\"code\":1007,"
+          "\"name\":\"dom_child_index_out_of_range\","
           "\"index\":2,\"offset\":3,\"length\":null,\"limit\":5,"
-          "\"detail\":\"child index exceeds node table\"},"
-          "{\"sequence\":2,\"site_id\":9,\"category\":\"reflect\","
-          "\"code\":1010,\"name\":\"tape_empty\",\"index\":null,"
+          "\"file\":null,\"line\":null,\"column\":null,"
+          "\"function\":null,\"path\":null,"
+          "\"detail\":\"child index exceeds node table\",\"provenance\":null},"
+          "{\"sequence\":1,\"thread_id\":0,\"site_id\":9,"
+          "\"category\":\"reflect\",\"code\":1010,"
+          "\"name\":\"tape_empty\",\"index\":null,"
           "\"offset\":null,\"length\":null,\"limit\":null,"
-          "\"detail\":\"tape is empty\"}]}\n"});
+          "\"file\":null,\"line\":null,\"column\":null,"
+          "\"function\":null,\"path\":null,"
+          "\"detail\":\"tape is empty\",\"provenance\":null}]}\n"});
     }};
 
 // @test sanitize.report.cap_and_escaping
@@ -459,7 +477,7 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
       capped.add(3, error);
       check_eq(capped.entries().size(), std::size_t{1});
       check_eq(capped.dropped_count(), std::size_t{2});
-      const std::string json = render_report_json(capped);
+      const std::string json = render_report_json(capped, "full");
       check(json.find("quote \\\" and \\\\ and \\n") != std::string::npos,
             "report escaping");
       check(json.find("\"error_count\":1") != std::string::npos,
@@ -468,6 +486,105 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
             "report dropped count");
       check_eq(std::string{code_name(code::utf8_truncated)}, "utf8_truncated");
       check_eq(std::string{category_name(category::reflect)}, "reflect");
+      check_eq(std::string{category_name(category::config)}, "config");
+      check(category_of(code::utf8_truncated) == category::reflect,
+            "reflect code range");
+      check(category_of(code::parser_pos_out_of_bounds) == category::reflect,
+            "new reflect code range");
+      check(category_of(static_cast<code>(2000)) == category::address,
+            "address range");
+      check(category_of(static_cast<code>(3000)) == category::temporal,
+            "temporal range");
+      check(category_of(static_cast<code>(4000)) == category::arithmetic,
+            "arithmetic range");
+      check(category_of(static_cast<code>(5000)) == category::type,
+            "type range");
+      check(category_of(code::config_unknown_option) == category::config,
+            "config range");
+      check_eq(std::string{code_name(code::parser_pos_out_of_bounds)},
+               "parser_pos_out_of_bounds");
+      check_eq(std::string{code_name(code::config_mode_mismatch)},
+               "config_mode_mismatch");
+    }};
+
+// @test sanitize.report.site_metadata_dedup_and_copies
+[[maybe_unused]] static const registrar test_sanitize_report_metadata{
+    "sanitize.report.site_metadata_dedup_and_copies", [] {
+      report_builder report(8);
+      std::string detail = "first detail";
+      std::string path = "/items/0";
+      std::string provenance_detail = "allocation 12";
+      const provenance_entry provenance[] = {
+          provenance_entry{"alloc", 11, provenance_detail},
+      };
+      diagnostic error{code::parser_pos_out_of_bounds, 1, 2, 3, 4, detail,
+                       path, provenance};
+      const site_location location{"src/a.cppm", 12, 3,
+                                   "reflect::detail::parse"};
+      report.add(5, error, location, 0);
+      // Mutate caller storage; the report owns its normalized copies.
+      detail = "mutated";
+      path = "/mutated";
+      provenance_detail = "mutated";
+      error.detail = detail;
+      error.path = path;
+      error.provenance = {};
+      check_eq(report.entries().size(), std::size_t{1});
+      check_eq(report.entries()[0].detail, std::string{"first detail"});
+      check_eq(report.entries()[0].path, std::string{"/items/0"});
+      check_eq(report.entries()[0].provenance.size(), std::size_t{1});
+      check_eq(report.entries()[0].provenance[0].detail,
+               std::string{"allocation 12"});
+      check_eq(report.entries()[0].line, std::uint32_t{12});
+
+      const std::string json = render_report_json(report, "ci", 9);
+      check(json.find("\"mode\":\"ci\"") != std::string::npos,
+            "mode echoed");
+      check(json.find("\"file\":\"src/a.cppm\"") != std::string::npos,
+            "file rendered");
+      check(json.find("\"line\":12,\"column\":3") != std::string::npos,
+            "location rendered");
+      check(json.find("\"function\":\"reflect::detail::parse\"") !=
+                std::string::npos,
+            "function rendered");
+      check(json.find("\"path\":\"/items/0\"") != std::string::npos,
+            "path rendered");
+      check(json.find("\"provenance\":[{\"kind\":\"alloc\","
+                      "\"site_id\":11,\"detail\":\"allocation 12\"}]") !=
+                std::string::npos,
+            "provenance rendered");
+      check(json.find("first detail") != std::string::npos,
+            "original detail rendered");
+
+      // Equal canonical entries dedup only when limit, path, and provenance
+      // also match. Sequence numbers are assigned only to retained entries.
+      std::string detail_copy = "first detail";
+      std::string path_copy = "/items/0";
+      std::string provenance_copy = "allocation 12";
+      const provenance_entry provenance_same[] = {
+          provenance_entry{"alloc", 11, provenance_copy},
+      };
+      report.add(5, diagnostic{code::parser_pos_out_of_bounds, 1, 2, 3, 4,
+                               detail_copy, path_copy, provenance_same},
+                 location, 0);
+      check_eq(report.entries().size(), std::size_t{1});
+      check_eq(report.dropped_count(), std::size_t{1});
+      report.add(5, diagnostic{code::parser_pos_out_of_bounds, 1, 2, 3, 6,
+                               detail_copy, path_copy, provenance_same},
+                 location, 0);
+      report.add(5, diagnostic{code::parser_pos_out_of_bounds, 1, 2, 3, 4,
+                               detail_copy, "/other", provenance_same},
+                 location, 0);
+      const provenance_entry provenance_other[] = {
+          provenance_entry{"free", 11, provenance_copy},
+      };
+      report.add(5, diagnostic{code::parser_pos_out_of_bounds, 1, 2, 3, 4,
+                               detail_copy, path_copy, provenance_other},
+                 location, 0);
+      check_eq(report.entries().size(), std::size_t{4});
+      check_eq(report.entries()[1].sequence, std::uint64_t{1});
+      check_eq(report.entries()[2].sequence, std::uint64_t{2});
+      check_eq(report.entries()[3].sequence, std::uint64_t{3});
     }};
 
 }  // namespace

@@ -34,6 +34,7 @@ enum class category : std::uint8_t {
   arithmetic,
   type,
   reflect,
+  config,
 };
 
 inline constexpr std::string_view category_name(category value) noexcept {
@@ -48,6 +49,8 @@ inline constexpr std::string_view category_name(category value) noexcept {
       return "type";
     case category::reflect:
       return "reflect";
+    case category::config:
+      return "config";
   }
   return "unknown";
 }
@@ -81,6 +84,38 @@ enum class code : std::uint16_t {
   utf8_overlong,
   utf8_surrogate,
   utf8_codepoint_out_of_range,
+  parser_pos_out_of_bounds,
+  parser_source_base_overflow,
+  parser_pending_index_invalid,
+  parser_depth_exceeded,
+  ondemand_token_pointer_invalid,
+  ondemand_token_index_invalid,
+  ondemand_decoded_invalid_utf8,
+  ondemand_depth_walk_invalid,
+  patch_path_decode_invalid,
+  patch_frame_next_out_of_range,
+  patch_index_overflow,
+  patch_copy_node_invalid,
+  stream_segment_bounds_invalid,
+  stream_rebase_overflow,
+  stream_document_index_invalid,
+  builder_mark_nonmonotonic,
+  builder_node_index_overflow,
+  builder_pool_class_invalid,
+  builder_size_truncated,
+  simd_block_bounds_invalid,
+  simd_mask_count_mismatch,
+  arena_epoch_mismatch,
+  escape_decode_invalid,
+  config_unknown_option = 6000,
+  config_duplicate_conflicting_option,
+  config_invalid_value,
+  config_missing_value,
+  config_seed_rejected,
+  config_artifact_dir_required,
+  config_mode_mismatch,
+  config_abi_mismatch,
+  runtime_internal_failure,
 };
 
 inline constexpr std::string_view code_name(code value) noexcept {
@@ -139,17 +174,108 @@ inline constexpr std::string_view code_name(code value) noexcept {
       return "utf8_surrogate";
     case code::utf8_codepoint_out_of_range:
       return "utf8_codepoint_out_of_range";
+    case code::parser_pos_out_of_bounds:
+      return "parser_pos_out_of_bounds";
+    case code::parser_source_base_overflow:
+      return "parser_source_base_overflow";
+    case code::parser_pending_index_invalid:
+      return "parser_pending_index_invalid";
+    case code::parser_depth_exceeded:
+      return "parser_depth_exceeded";
+    case code::ondemand_token_pointer_invalid:
+      return "ondemand_token_pointer_invalid";
+    case code::ondemand_token_index_invalid:
+      return "ondemand_token_index_invalid";
+    case code::ondemand_decoded_invalid_utf8:
+      return "ondemand_decoded_invalid_utf8";
+    case code::ondemand_depth_walk_invalid:
+      return "ondemand_depth_walk_invalid";
+    case code::patch_path_decode_invalid:
+      return "patch_path_decode_invalid";
+    case code::patch_frame_next_out_of_range:
+      return "patch_frame_next_out_of_range";
+    case code::patch_index_overflow:
+      return "patch_index_overflow";
+    case code::patch_copy_node_invalid:
+      return "patch_copy_node_invalid";
+    case code::stream_segment_bounds_invalid:
+      return "stream_segment_bounds_invalid";
+    case code::stream_rebase_overflow:
+      return "stream_rebase_overflow";
+    case code::stream_document_index_invalid:
+      return "stream_document_index_invalid";
+    case code::builder_mark_nonmonotonic:
+      return "builder_mark_nonmonotonic";
+    case code::builder_node_index_overflow:
+      return "builder_node_index_overflow";
+    case code::builder_pool_class_invalid:
+      return "builder_pool_class_invalid";
+    case code::builder_size_truncated:
+      return "builder_size_truncated";
+    case code::simd_block_bounds_invalid:
+      return "simd_block_bounds_invalid";
+    case code::simd_mask_count_mismatch:
+      return "simd_mask_count_mismatch";
+    case code::arena_epoch_mismatch:
+      return "arena_epoch_mismatch";
+    case code::escape_decode_invalid:
+      return "escape_decode_invalid";
+    case code::config_unknown_option:
+      return "config_unknown_option";
+    case code::config_duplicate_conflicting_option:
+      return "config_duplicate_conflicting_option";
+    case code::config_invalid_value:
+      return "config_invalid_value";
+    case code::config_missing_value:
+      return "config_missing_value";
+    case code::config_seed_rejected:
+      return "config_seed_rejected";
+    case code::config_artifact_dir_required:
+      return "config_artifact_dir_required";
+    case code::config_mode_mismatch:
+      return "config_mode_mismatch";
+    case code::config_abi_mismatch:
+      return "config_abi_mismatch";
+    case code::runtime_internal_failure:
+      return "runtime_internal_failure";
   }
   return "unknown";
 }
 
-inline constexpr category category_of(code) noexcept {
-  return category::reflect;
+// Numeric code ranges are frozen and never reused:
+// 1000-1999 reflect witnesses, 2000-2999 address, 3000-3999 temporal,
+// 4000-4999 arithmetic, 5000-5999 type, 6000-6999 config/runtime.
+inline constexpr category category_of(code value) noexcept {
+  const unsigned int numeric = static_cast<unsigned int>(value);
+  if (numeric < 2000U) {
+    return category::reflect;
+  }
+  if (numeric < 3000U) {
+    return category::address;
+  }
+  if (numeric < 4000U) {
+    return category::temporal;
+  }
+  if (numeric < 5000U) {
+    return category::arithmetic;
+  }
+  if (numeric < 6000U) {
+    return category::type;
+  }
+  return category::config;
 }
+
+struct provenance_entry {
+  std::string_view kind{};
+  std::uint32_t site_id = 0;
+  std::string_view detail{};
+};
 
 // Fields use no_value when they do not apply. index is the position of the
 // offending table entry, offset/length describe a byte range or offending
-// scalar, and limit is the actual bound that was exceeded.
+// scalar, and limit is the actual bound that was exceeded. path and
+// provenance are optional witness context. detail and provenance text are
+// copied into report storage when added, so callers may use temporary values.
 struct diagnostic {
   code code_id = code::text_offset_out_of_range;
   std::size_t index = no_value;
@@ -157,6 +283,8 @@ struct diagnostic {
   std::size_t length = no_value;
   std::size_t limit = no_value;
   std::string_view detail{};
+  std::string_view path{};
+  std::span<const provenance_entry> provenance{};
 };
 
 using validation_result = std::expected<void, diagnostic>;
@@ -667,27 +795,50 @@ struct frame {
   return {};
 }
 
+struct site_location {
+  std::string_view file{};
+  std::uint32_t line = 0;
+  std::uint32_t column = 0;
+  std::string_view function{};
+};
+
+struct owned_provenance {
+  std::string kind;
+  std::uint32_t site_id = 0;
+  std::string detail;
+};
+
 struct report_entry {
   std::uint64_t sequence = 0;
+  std::uint32_t thread_id = 0;
   std::uint32_t site_id = 0;
   diagnostic error;
+  std::string file;
+  std::string function;
+  std::string path;
+  std::string detail;
+  std::uint32_t line = 0;
+  std::uint32_t column = 0;
+  std::vector<owned_provenance> provenance;
 };
 
 class report_builder {
  public:
-  explicit report_builder(std::size_t limit = 256) : limit_(limit) {}
+  explicit report_builder(std::size_t limit = 256) : limit_(limit) {
+    entries_.reserve(limit_);
+  }
 
-  void add(std::uint32_t site_id, const diagnostic& error) {
-    const std::uint64_t sequence = next_sequence_;
-    ++next_sequence_;
+  void add(std::uint32_t site_id, const diagnostic& error,
+           const site_location& location = {}, std::uint32_t thread_id = 0) {
     for (const report_entry& existing : entries_) {
-      if (existing.site_id == site_id &&
+      if (existing.site_id == site_id && existing.thread_id == thread_id &&
           existing.error.code_id == error.code_id &&
           existing.error.index == error.index &&
           existing.error.offset == error.offset &&
           existing.error.length == error.length &&
           existing.error.limit == error.limit &&
-          existing.error.detail == error.detail) {
+          existing.path == error.path && existing.detail == error.detail &&
+          provenance_matches(existing.provenance, error.provenance)) {
         ++dropped_;
         return;
       }
@@ -696,7 +847,25 @@ class report_builder {
       ++dropped_;
       return;
     }
-    entries_.push_back(report_entry{sequence, site_id, error});
+    const std::uint64_t sequence = next_sequence_;
+    ++next_sequence_;
+    report_entry entry{};
+    entry.sequence = sequence;
+    entry.thread_id = thread_id;
+    entry.site_id = site_id;
+    entry.error = error;
+    entry.file = std::string{location.file};
+    entry.function = std::string{location.function};
+    entry.line = location.line;
+    entry.column = location.column;
+    entry.path = std::string{error.path};
+    entry.detail = std::string{error.detail};
+    entry.provenance.reserve(error.provenance.size());
+    for (const provenance_entry& item : error.provenance) {
+      entry.provenance.push_back(owned_provenance{
+          std::string{item.kind}, item.site_id, std::string{item.detail}});
+    }
+    entries_.push_back(std::move(entry));
   }
 
   const std::vector<report_entry>& entries() const noexcept {
@@ -708,6 +877,22 @@ class report_builder {
   std::size_t limit() const noexcept { return limit_; }
 
  private:
+  static bool provenance_matches(
+      const std::vector<owned_provenance>& existing,
+      std::span<const provenance_entry> incoming) noexcept {
+    if (existing.size() != incoming.size()) {
+      return false;
+    }
+    for (std::size_t index = 0; index < existing.size(); ++index) {
+      if (existing[index].kind != incoming[index].kind ||
+          existing[index].site_id != incoming[index].site_id ||
+          existing[index].detail != incoming[index].detail) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   std::vector<report_entry> entries_;
   std::size_t limit_ = 256;
   std::uint64_t next_sequence_ = 0;
@@ -716,12 +901,30 @@ class report_builder {
 
 namespace report_detail {
 
+inline void append_escaped(std::string& out, std::string_view text);
+
 inline void append_optional_size(std::string& out, std::size_t value) {
   if (value == no_value) {
     out += "null";
     return;
   }
   out += std::to_string(value);
+}
+
+inline void append_optional_u32(std::string& out, std::uint32_t value) {
+  if (value == 0U) {
+    out += "null";
+    return;
+  }
+  out += std::to_string(value);
+}
+
+inline void append_optional_string(std::string& out, std::string_view text) {
+  if (text.empty()) {
+    out += "null";
+    return;
+  }
+  append_escaped(out, text);
 }
 
 inline void append_escaped(std::string& out, std::string_view text) {
@@ -750,19 +953,43 @@ inline void append_escaped(std::string& out, std::string_view text) {
   out.push_back('"');
 }
 
-inline std::string render_report_json_impl(const report_builder& report,
-                                           bool include_mode,
-                                           std::string_view mode,
-                                           std::size_t input_size) {
-  std::string out;
-  out += "{\"schema\":\"reflectsan.report.v1\",";
-  if (include_mode) {
-    out += "\"mode\":";
-    append_escaped(out, mode);
-    out.push_back(',');
+inline void append_provenance(std::string& out,
+                              const std::vector<owned_provenance>& items) {
+  if (items.empty()) {
+    out += "null";
+    return;
   }
-  out += "\"input_size\":";
-  append_optional_size(out, input_size);
+  out.push_back('[');
+  bool first = true;
+  for (const owned_provenance& item : items) {
+    if (!first) {
+      out.push_back(',');
+    }
+    first = false;
+    out += "{\"kind\":";
+    append_escaped(out, item.kind);
+    out += ",\"site_id\":";
+    out += std::to_string(item.site_id);
+    out += ",\"detail\":";
+    append_escaped(out, item.detail);
+    out.push_back('}');
+  }
+  out.push_back(']');
+}
+
+}  // namespace report_detail
+
+// Complete reflectsan.report.v1 writer. Top-level and entry field order are
+// fixed, unavailable optional fields render as null, and the report ends with
+// a newline. mode is echoed verbatim from normalized runtime options.
+inline std::string render_report_json(const report_builder& report,
+                                      std::string_view mode = "full",
+                                      std::size_t input_size = no_value) {
+  std::string out;
+  out += "{\"schema\":\"reflectsan.report.v1\",\"mode\":";
+  report_detail::append_escaped(out, mode);
+  out += ",\"input_size\":";
+  report_detail::append_optional_size(out, input_size);
   out += ",\"error_count\":";
   out += std::to_string(report.entries().size());
   out += ",\"dropped_count\":";
@@ -777,43 +1004,43 @@ inline std::string render_report_json_impl(const report_builder& report,
     const diagnostic& error = entry.error;
     out += "{\"sequence\":";
     out += std::to_string(entry.sequence);
+    out += ",\"thread_id\":";
+    out += std::to_string(entry.thread_id);
     out += ",\"site_id\":";
     out += std::to_string(entry.site_id);
     out += ",\"category\":";
-    append_escaped(out, category_name(category_of(error.code_id)));
+    report_detail::append_escaped(
+        out, category_name(category_of(error.code_id)));
     out += ",\"code\":";
     out += std::to_string(static_cast<unsigned int>(error.code_id));
     out += ",\"name\":";
-    append_escaped(out, code_name(error.code_id));
+    report_detail::append_escaped(out, code_name(error.code_id));
     out += ",\"index\":";
-    append_optional_size(out, error.index);
+    report_detail::append_optional_size(out, error.index);
     out += ",\"offset\":";
-    append_optional_size(out, error.offset);
+    report_detail::append_optional_size(out, error.offset);
     out += ",\"length\":";
-    append_optional_size(out, error.length);
+    report_detail::append_optional_size(out, error.length);
     out += ",\"limit\":";
-    append_optional_size(out, error.limit);
+    report_detail::append_optional_size(out, error.limit);
+    out += ",\"file\":";
+    report_detail::append_optional_string(out, entry.file);
+    out += ",\"line\":";
+    report_detail::append_optional_u32(out, entry.line);
+    out += ",\"column\":";
+    report_detail::append_optional_u32(out, entry.column);
+    out += ",\"function\":";
+    report_detail::append_optional_string(out, entry.function);
+    out += ",\"path\":";
+    report_detail::append_optional_string(out, entry.path);
     out += ",\"detail\":";
-    append_escaped(out, error.detail);
+    report_detail::append_escaped(out, entry.detail);
+    out += ",\"provenance\":";
+    report_detail::append_provenance(out, entry.provenance);
     out.push_back('}');
   }
   out += "]}\n";
   return out;
-}
-
-}  // namespace report_detail
-
-inline std::string render_report_json(const report_builder& report,
-                                      std::size_t input_size = no_value) {
-  return report_detail::render_report_json_impl(report, false, {}, input_size);
-}
-
-// Runtime report form includes the selected mode after schema in fixed field
-// order. The mode string is echoed verbatim from normalized runtime options.
-inline std::string render_report_json_with_mode(
-    const report_builder& report, std::string_view mode,
-    std::size_t input_size = no_value) {
-  return report_detail::render_report_json_impl(report, true, mode, input_size);
 }
 
 }  // namespace reflect::sanitize::core

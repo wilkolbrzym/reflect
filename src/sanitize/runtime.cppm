@@ -1,5 +1,6 @@
 module;
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -63,6 +64,7 @@ enum class config_error_code : std::uint8_t {
   missing_value,
   seed_not_supported,
   artifact_dir_required,
+  mode_mismatch,
 };
 
 inline constexpr std::string_view config_error_name(
@@ -80,6 +82,8 @@ inline constexpr std::string_view config_error_name(
       return "seed_not_supported";
     case config_error_code::artifact_dir_required:
       return "artifact_dir_required";
+    case config_error_code::mode_mismatch:
+      return "mode_mismatch";
   }
   return "unknown";
 }
@@ -89,6 +93,32 @@ struct config_error {
   std::string key{};
   std::string_view detail{};
 };
+
+inline constexpr core::code reflect_code(config_error_code value) noexcept {
+  switch (value) {
+    case config_error_code::unknown_key:
+      return core::code::config_unknown_option;
+    case config_error_code::duplicate_conflicting_key:
+      return core::code::config_duplicate_conflicting_option;
+    case config_error_code::invalid_value:
+      return core::code::config_invalid_value;
+    case config_error_code::missing_value:
+      return core::code::config_missing_value;
+    case config_error_code::seed_not_supported:
+      return core::code::config_seed_rejected;
+    case config_error_code::artifact_dir_required:
+      return core::code::config_artifact_dir_required;
+    case config_error_code::mode_mismatch:
+      return core::code::config_mode_mismatch;
+  }
+  return core::code::config_invalid_value;
+}
+
+inline core::diagnostic config_diagnostic(const config_error& error) {
+  core::diagnostic result{reflect_code(error.code_id)};
+  result.detail = error.detail;
+  return result;
+}
 
 #if defined(REFLECTSAN_DEFAULT_MODE)
 inline constexpr std::string_view compiled_default_mode =
@@ -119,6 +149,7 @@ struct runtime_options {
   bool exit_on_error = true;
   bool symbolize = false;
   bool flush_each_report = false;
+  bool unsigned_overflow = false;
   std::string artifact_dir{};
 };
 
@@ -148,6 +179,7 @@ struct option_layer {
   std::optional<bool> exit_on_error;
   std::optional<bool> symbolize;
   std::optional<bool> flush_each_report;
+  std::optional<bool> unsigned_overflow;
   std::optional<std::string> artifact_dir;
 };
 
@@ -322,6 +354,13 @@ inline std::expected<option_layer, config_error> parse_option_layer(
       }
       problem =
           detail::assign_option(layer.flush_each_report, *parsed, key);
+    } else if (key == "unsigned_overflow") {
+      const auto parsed = detail::parse_bool(key, value);
+      if (!parsed) {
+        return std::unexpected<config_error>{parsed.error()};
+      }
+      problem =
+          detail::assign_option(layer.unsigned_overflow, *parsed, key);
     } else if (key == "artifact_dir") {
       const std::optional<config_error> invalid =
           detail::validate_artifact_dir(value);
@@ -358,6 +397,20 @@ inline T pick_option(const T& fallback, const option_layer& cli,
   return fallback;
 }
 
+// Build mode fixes the compiled check set. A fast build accepts only fast
+// runtime options; full, fuzz, and ci builds share full instrumentation and
+// accept every runtime mode. Normal builds without ReflectSan definitions do
+// not enforce a compiled restriction.
+inline constexpr bool mode_compatible(mode compiled, mode selected) noexcept {
+  return compiled != mode::fast || selected == mode::fast;
+}
+
+#if defined(REFLECTSAN_ENABLED) && REFLECTSAN_ENABLED
+inline constexpr bool enforce_compiled_mode = true;
+#else
+inline constexpr bool enforce_compiled_mode = false;
+#endif
+
 // Resolve layers in fixed precedence order: CLI wrapper, environment, runtime
 // configuration call. Mode-specific defaults apply only to fields that no
 // layer sets.
@@ -367,6 +420,12 @@ inline std::expected<runtime_options, config_error> resolve_option_layers(
   const mode selected = pick_option<mode>(build_default_mode(), cli, env,
                                           config,
                                           &option_layer::selected_mode);
+  if (enforce_compiled_mode &&
+      !mode_compatible(build_default_mode(), selected)) {
+    return std::unexpected<config_error>{config_error{
+        config_error_code::mode_mismatch, "mode",
+        "runtime mode is incompatible with the compiled build mode"}};
+  }
   runtime_options options = default_options(selected);
   options.quarantine_bytes = pick_option<std::size_t>(
       options.quarantine_bytes, cli, env, config,
@@ -387,6 +446,13 @@ inline std::expected<runtime_options, config_error> resolve_option_layers(
       false, cli, env, config, &option_layer::symbolize);
   options.flush_each_report = pick_option<bool>(
       false, cli, env, config, &option_layer::flush_each_report);
+  options.unsigned_overflow = pick_option<bool>(
+      false, cli, env, config, &option_layer::unsigned_overflow);
+  if (selected == mode::fast && options.unsigned_overflow) {
+    return std::unexpected<config_error>{config_error{
+        config_error_code::mode_mismatch, "unsigned_overflow",
+        "unsigned_overflow is only available in full, fuzz, and ci modes"}};
+  }
   options.artifact_dir = pick_option<std::string>(
       std::string{}, cli, env, config, &option_layer::artifact_dir);
   if (selected == mode::fuzz && options.artifact_dir.empty()) {
@@ -451,10 +517,10 @@ inline constexpr std::uint64_t hash_u32(std::uint64_t hash,
 
 }  // namespace detail
 
-// Deterministic site id derived from repository-relative path, 1-based line
-// and column, mangled function name, check class, and occurrence ordinal
-// using FNV-1a 64 folded to 32 bits.
-inline constexpr std::uint32_t witness_site_id(
+// Deterministic 64-bit site key derived from repository-relative path,
+// 1-based line and column, mangled function name, check class, and occurrence
+// ordinal using FNV-1a 64.
+inline constexpr std::uint64_t witness_site_key(
     std::string_view path, std::uint32_t line, std::uint32_t column,
     std::string_view function, std::string_view check_class,
     std::uint32_t ordinal = 0) noexcept {
@@ -467,7 +533,21 @@ inline constexpr std::uint32_t witness_site_id(
   hash = detail::hash_u32(hash, 0U);
   hash = detail::hash_bytes(hash, check_class);
   hash = detail::hash_u32(hash, ordinal);
-  return static_cast<std::uint32_t>(hash ^ (hash >> 32U));
+  return hash;
+}
+
+inline constexpr std::uint32_t fold_site_key(std::uint64_t key) noexcept {
+  return static_cast<std::uint32_t>(key ^ (key >> 32U));
+}
+
+// Public 32-bit site id folded from the 64-bit site key. Collision resolution
+// and the full key manifest are part of the static site-table contract.
+inline constexpr std::uint32_t witness_site_id(
+    std::string_view path, std::uint32_t line, std::uint32_t column,
+    std::string_view function, std::string_view check_class,
+    std::uint32_t ordinal = 0) noexcept {
+  return fold_site_key(witness_site_key(path, line, column, function,
+                                        check_class, ordinal));
 }
 
 inline constexpr std::uint32_t site_engine_builder_finish =
@@ -482,6 +562,7 @@ inline constexpr std::uint32_t site_scanner_tape_build =
 enum class violation_action : std::uint8_t {
   record_only,
   exit_two,
+  exit_three,
   abort_process,
 };
 
@@ -492,25 +573,53 @@ inline constexpr std::string_view violation_action_name(
       return "record_only";
     case violation_action::exit_two:
       return "exit_two";
+    case violation_action::exit_three:
+      return "exit_three";
     case violation_action::abort_process:
       return "abort_process";
   }
   return "unknown";
 }
 
+// Deterministic process-wide thread registry. Thread 0 is the first thread
+// that touches the runtime, which is the main thread for single-threaded
+// programs. Registration order is fixed by program execution; cross-thread
+// execution order is not part of the deterministic guarantee.
+inline std::uint32_t allocate_thread_id() noexcept {
+  static std::atomic<std::uint32_t> next_id{0};
+  return next_id.fetch_add(1, std::memory_order_relaxed);
+}
+
+inline std::uint32_t current_thread_id() noexcept {
+  static thread_local const std::uint32_t identifier = allocate_thread_id();
+  return identifier;
+}
+
 struct runtime_state {
   runtime_options options{};
   core::report_builder report{};
+  std::uint32_t thread_id = 0;
   bool violation_seen = false;
   std::uint64_t violations_seen = 0;
   std::uint64_t checks_checked = 0;
 
   explicit runtime_state(runtime_options configured = build_default_options())
       : options(std::move(configured)),
-        report(options.report_limit) {}
+        report(options.report_limit),
+        thread_id(current_thread_id()) {}
 
-  violation_action policy() const noexcept {
-    if (options.continue_mode || !options.exit_on_error) {
+  // Policy is per category. Collection mode only suppresses fatal handling
+  // for Reflect witnesses; address, temporal, arithmetic, type, and config
+  // violations remain fatal. Configuration errors always fail closed with
+  // exit code 3.
+  violation_action policy(
+      core::code code_id = core::code::text_range_out_of_bounds) const noexcept {
+    const core::category kind = core::category_of(code_id);
+    if (kind == core::category::config) {
+      return violation_action::exit_three;
+    }
+    if (kind == core::category::reflect &&
+        (options.continue_mode || !options.exit_on_error)) {
       return violation_action::record_only;
     }
     if (options.selected_mode == mode::ci) {
@@ -519,11 +628,12 @@ struct runtime_state {
     return violation_action::abort_process;
   }
 
-  violation_action record(std::uint32_t site_id, const core::diagnostic& error) {
+  violation_action record(std::uint32_t site_id, const core::diagnostic& error,
+                          const core::site_location& location = {}) {
     violation_seen = true;
     ++violations_seen;
-    report.add(site_id, error);
-    return policy();
+    report.add(site_id, error, location, thread_id);
+    return policy(error.code_id);
   }
 
   int exit_code() const noexcept {
@@ -555,7 +665,7 @@ inline void reset_runtime_to_defaults() {
 inline std::string render_active_report_json(
     std::size_t input_size = core::no_value) {
   const runtime_state& state = active_runtime();
-  return core::render_report_json_with_mode(
+  return core::render_report_json(
       state.report, mode_name(state.options.selected_mode), input_size);
 }
 
@@ -569,6 +679,9 @@ inline void handle_violation_action(violation_action action,
   const std::string report = render_active_report_json(input_size);
   static_cast<void>(std::fwrite(report.data(), 1, report.size(), stderr));
   static_cast<void>(std::fflush(stderr));
+  if (action == violation_action::exit_three) {
+    std::exit(3);
+  }
   if (action == violation_action::exit_two) {
     std::exit(2);
   }

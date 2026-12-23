@@ -32,7 +32,12 @@ using reflect::sanitize::runtime::resolve_from_environment;
 using reflect::sanitize::runtime::runtime_options;
 using reflect::sanitize::runtime::runtime_state;
 using reflect::sanitize::runtime::violation_action;
+using reflect::sanitize::runtime::fold_site_key;
+using reflect::sanitize::runtime::witness_site_key;
 using reflect::sanitize::runtime::witness_site_id;
+using reflect::sanitize::runtime::violation_action_name;
+using reflect::sanitize::core::category_name;
+using reflect::sanitize::core::category_of;
 using reflect::test::check;
 using reflect::test::check_eq;
 using reflect::test::registrar;
@@ -128,6 +133,38 @@ const config_error& expect_config_error(const Result& result,
                std::string_view{"unknown_key"});
       check_eq(config_error_name(config_error_code::seed_not_supported),
                std::string_view{"seed_not_supported"});
+      check_eq(config_error_name(config_error_code::mode_mismatch),
+               std::string_view{"mode_mismatch"});
+      check(!full.unsigned_overflow, "unsigned overflow defaults off");
+      const auto unsigned_full = parse_runtime_options(
+          "mode=full unsigned_overflow=true");
+      check(unsigned_full.has_value(), "unsigned overflow in full");
+      check(unsigned_full->unsigned_overflow, "unsigned overflow set");
+      const auto unsigned_fast = parse_runtime_options(
+          "mode=fast unsigned_overflow=true");
+      const config_error& unsigned_error =
+          expect_config_error(unsigned_fast,
+                              config_error_code::mode_mismatch,
+                              "unsigned overflow in fast");
+      check_eq(unsigned_error.key, std::string{"unsigned_overflow"});
+      check(reflect::sanitize::runtime::mode_compatible(mode::fast, mode::fast),
+            "fast build accepts fast");
+      check(!reflect::sanitize::runtime::mode_compatible(mode::fast,
+                                                         mode::full),
+            "fast build rejects full");
+      check(reflect::sanitize::runtime::mode_compatible(mode::full,
+                                                        mode::fast),
+            "full build accepts fast");
+      check_eq(reflect::sanitize::runtime::reflect_code(
+                   config_error_code::unknown_key),
+               code::config_unknown_option);
+      const auto mapped = reflect::sanitize::runtime::
+          config_diagnostic(config_error{config_error_code::seed_not_supported,
+                                         "seed", "seed rejected"});
+      check(mapped.code_id == code::config_seed_rejected,
+            "config diagnostic code");
+      check_eq(category_name(category_of(mapped.code_id)),
+               std::string_view{"config"});
     }};
 
 // @test sanitize.runtime.option_parsing_errors
@@ -286,6 +323,11 @@ const config_error& expect_config_error(const Result& result,
       check_eq(witness_site_id("src/example.cppm", 42, 7, "ns::function",
                                "dom", 3),
                expected);
+      const std::uint64_t key = witness_site_key(
+          "src/example.cppm", 42, 7, "ns::function", "dom", 3);
+      check_eq(fold_site_key(key), expected);
+      check(key != static_cast<std::uint64_t>(expected),
+            "64-bit key differs from folded id");
       const std::uint32_t base =
           witness_site_id("src/example.cppm", 42, 7, "ns::function", "dom");
       const std::uint32_t next_ordinal =
@@ -320,6 +362,8 @@ const config_error& expect_config_error(const Result& result,
       check_eq(state.violations_seen, std::uint64_t{1});
       check_eq(state.report.entries().size(), std::size_t{1});
       check_eq(state.report.entries()[0].site_id, std::uint32_t{7});
+      check_eq(state.thread_id, std::uint32_t{0});
+      check_eq(state.report.entries()[0].thread_id, std::uint32_t{0});
       check(state.report.entries()[0].error.code_id ==
                 code::text_offset_out_of_range,
             "first violation code");
@@ -340,14 +384,21 @@ const config_error& expect_config_error(const Result& result,
               "{\"schema\":\"reflectsan.report.v1\",\"mode\":\"full\","
               "\"input_size\":128,\"error_count\":2,\"dropped_count\":1,"
               "\"errors\":["
-              "{\"sequence\":0,\"site_id\":7,\"category\":\"reflect\","
-              "\"code\":1000,\"name\":\"text_offset_out_of_range\","
+              "{\"sequence\":0,\"thread_id\":0,\"site_id\":7,"
+              "\"category\":\"reflect\",\"code\":1000,"
+              "\"name\":\"text_offset_out_of_range\","
               "\"index\":null,\"offset\":17,\"length\":0,\"limit\":16,"
-              "\"detail\":\"text offset exceeds arena size\"},"
-              "{\"sequence\":2,\"site_id\":9,\"category\":\"reflect\","
-              "\"code\":1010,\"name\":\"tape_empty\","
+              "\"file\":null,\"line\":null,\"column\":null,"
+              "\"function\":null,\"path\":null,"
+              "\"detail\":\"text offset exceeds arena size\","
+              "\"provenance\":null},"
+              "{\"sequence\":1,\"thread_id\":0,\"site_id\":9,"
+              "\"category\":\"reflect\",\"code\":1010,"
+              "\"name\":\"tape_empty\","
               "\"index\":null,\"offset\":null,\"length\":null,"
-              "\"limit\":null,\"detail\":\"tape is empty\"}]}\n"});
+              "\"limit\":null,\"file\":null,\"line\":null,"
+              "\"column\":null,\"function\":null,\"path\":null,"
+              "\"detail\":\"tape is empty\",\"provenance\":null}]}\n"});
       check_eq(render_active_report_json(128), first);
 
       reset_runtime(collect_options());
@@ -366,15 +417,46 @@ const config_error& expect_config_error(const Result& result,
       runtime_state ci_state{fatal};
       check(ci_state.policy() == violation_action::exit_two,
             "ci fatal policy exits 2");
+      fatal.selected_mode = mode::full;
       fatal.continue_mode = true;
       runtime_state continue_state{fatal};
       check(continue_state.policy() == violation_action::record_only,
-            "continue mode collects");
+            "continue mode collects reflect witnesses");
+      check(continue_state.policy(code::dom_child_index_out_of_range) ==
+                violation_action::record_only,
+            "reflect witness collected in continue mode");
+      check(continue_state.policy(static_cast<code>(2000)) ==
+                violation_action::abort_process,
+            "address violation stays fatal in continue mode");
+      check(continue_state.policy(static_cast<code>(3000)) ==
+                violation_action::abort_process,
+            "temporal violation stays fatal in continue mode");
+      check(continue_state.policy(static_cast<code>(4000)) ==
+                violation_action::abort_process,
+            "arithmetic violation stays fatal in continue mode");
+      check(continue_state.policy(static_cast<code>(5000)) ==
+                violation_action::abort_process,
+            "type violation stays fatal in continue mode");
+      check(continue_state.policy(code::config_unknown_option) ==
+                violation_action::exit_three,
+            "config failure exits 3");
       fatal.continue_mode = false;
       fatal.exit_on_error = false;
       runtime_state report_state{fatal};
       check(report_state.policy() == violation_action::record_only,
-            "exit_on_error false collects");
+            "exit_on_error false collects reflect witnesses");
+      check(report_state.policy(static_cast<code>(2000)) ==
+                violation_action::abort_process,
+            "address violation ignores exit_on_error false");
+      fatal.selected_mode = mode::ci;
+      runtime_state ci_fatal{fatal};
+      check(ci_fatal.policy(static_cast<code>(2000)) ==
+                violation_action::exit_two,
+            "ci exits 2 for fatal category");
+      check_eq(violation_action_name(violation_action::exit_three),
+               std::string_view{"exit_three"});
+      check_eq(reflect::sanitize::core::code_name(code::config_unknown_option),
+               std::string_view{"config_unknown_option"});
 
       reset_runtime(build_default_options());
     }};
