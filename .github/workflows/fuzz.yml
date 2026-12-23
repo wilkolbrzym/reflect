@@ -119,7 +119,7 @@ jobs:
           echo "Running ${{ matrix.target }} for ${duration_minutes} min on ${workers} workers"
           mkdir -p artifacts
           status=0
-          build/fuzz/${{ matrix.target }} \
+          build/fuzz/tests/fuzz/${{ matrix.target }} \
             -max_total_time="${duration_seconds}" \
             -timeout=30 \
             -rss_limit_mb=3072 \
