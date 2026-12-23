@@ -133,8 +133,27 @@ inline void set_error(engine::error& err, std::size_t offset,
   err.column = 0;
 }
 
+// Bit 7 of every byte that is a quote, backslash, control byte, or non-ASCII
+// byte. Plain bytes never borrow across lanes, so the first set byte is exact.
+inline std::uint64_t non_plain_word_mask(const char* bytes) noexcept {
+  constexpr std::uint64_t high_bits = 0x8080808080808080ULL;
+  constexpr std::uint64_t low_bits = 0x0101010101010101ULL;
+  constexpr std::uint64_t space_bytes = 0x2020202020202020ULL;
+  constexpr std::uint64_t quote_bytes = 0x2222222222222222ULL;
+  constexpr std::uint64_t slash_bytes = 0x5C5C5C5C5C5C5C5CULL;
+  std::uint64_t word = 0;
+  std::memcpy(&word, bytes, sizeof(word));
+  const std::uint64_t control = (word - space_bytes) & ~word & high_bits;
+  const std::uint64_t quoted = word ^ quote_bytes;
+  const std::uint64_t quote = (quoted - low_bits) & ~quoted & high_bits;
+  const std::uint64_t slashed = word ^ slash_bytes;
+  const std::uint64_t backslash =
+      (slashed - low_bits) & ~slashed & high_bits;
+  return control | quote | backslash | (word & high_bits);
+}
+
 // Returns the index of the first byte that is not a plain ASCII string byte.
-// Very short runs use a scalar table scan; longer runs delegate to
+// Very short runs use a word-at-a-time scan; longer runs delegate to
 // reflect::simd::scan_plain_run so the active SIMD kernel is used.
 inline std::size_t scan_plain_run(std::string_view text,
                                   std::size_t index) noexcept {
@@ -144,6 +163,13 @@ inline std::size_t scan_plain_run(std::string_view text,
   }
   const char* const data = text.data();
   const std::size_t scalar_limit = size - index < 32 ? size : index + 32;
+  while (index + 8U <= scalar_limit) {
+    const std::uint64_t mask = non_plain_word_mask(data + index);
+    if (mask != 0) {
+      return index + (static_cast<std::size_t>(std::countr_zero(mask)) >> 3U);
+    }
+    index += 8U;
+  }
   while (index < scalar_limit &&
          plain_table[static_cast<unsigned char>(data[index])] != 0U) {
     ++index;
@@ -283,6 +309,10 @@ inline void cursor::skip_whitespace() noexcept {
   const std::size_t size = input.size();
   const char* const data = input.data();
   std::size_t index = pos;
+  if (index >= size ||
+      static_cast<unsigned char>(data[index]) > 0x20U) {
+    return;
+  }
   std::size_t steps = 0;
   while (index < size && steps < 16 &&
          detail::whitespace_table[static_cast<unsigned char>(data[index])] !=

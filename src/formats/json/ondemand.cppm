@@ -360,6 +360,39 @@ inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
 
 // Unsigned decimal parse used by number_type()/get_uint64(). Rejects signs,
 // fractions, exponents, and magnitudes above UINT64_MAX.
+// Short decimal integer fast path for validated number tokens. Falls back to
+// the SIMD parser for 19-digit magnitudes so boundary behavior stays exact.
+[[gnu::always_inline]] inline bool parse_i64_ascii_short(
+    const char* data, std::size_t size, std::int64_t& out) noexcept {
+  if (size == 0) {
+    return false;
+  }
+  std::size_t index = 0;
+  bool negative = false;
+  if (data[0] == '-') {
+    negative = true;
+    index = 1;
+    if (size == 1) {
+      return false;
+    }
+  }
+  const std::size_t digits = size - index;
+  if (digits > 18) {
+    return false;
+  }
+  std::uint64_t value = 0;
+  for (; index < size; ++index) {
+    const unsigned digit = static_cast<unsigned char>(data[index] - '0');
+    if (digit > 9U) {
+      return false;
+    }
+    value = value * 10U + digit;
+  }
+  out = negative ? -static_cast<std::int64_t>(value)
+                 : static_cast<std::int64_t>(value);
+  return true;
+}
+
 inline bool parse_u64_lexeme(std::string_view lexeme,
                              std::uint64_t& out) noexcept {
   if (lexeme.empty() || lexeme.size() > 20) {
@@ -763,14 +796,8 @@ inline bool fast_decimal_to_double(std::string_view text,
   return true;
 }
 
-inline double parse_double_lexeme(std::string_view lexeme) noexcept {
-  if (lexeme.empty()) {
-    return 0.0;
-  }
-  double fast = 0.0;
-  if (fast_decimal_to_double(lexeme, fast)) {
-    return fast;
-  }
+[[gnu::noinline]] inline double parse_double_lexeme_slow(
+    std::string_view lexeme) noexcept {
   std::int64_t integer = 0;
   if (reflect::simd::parse_i64_fast(lexeme.data(), lexeme.size(), integer)) {
     if (integer == 0 && lexeme.front() == '-') {
@@ -797,6 +824,17 @@ inline double parse_double_lexeme(std::string_view lexeme) noexcept {
     return negative ? -0.0 : 0.0;
   }
   return 0.0;
+}
+
+inline double parse_double_lexeme(std::string_view lexeme) noexcept {
+  if (lexeme.empty()) {
+    return 0.0;
+  }
+  double fast = 0.0;
+  if (fast_decimal_to_double(lexeme, fast)) {
+    return fast;
+  }
+  return parse_double_lexeme_slow(lexeme);
 }
 
 inline std::uint64_t special_string_bytes(std::uint64_t word) noexcept {
@@ -848,14 +886,15 @@ class direct_reader {
   [[gnu::always_inline]] inline void leave() noexcept { --depth_; }
 
   [[gnu::always_inline]] inline bool read_bool(bool& out) noexcept {
-    if (size_ - pos_ >= 4U &&
-        std::memcmp(data_ + pos_, "true", 4) == 0) {
+    const char* const cursor = data_ + pos_;
+    if (size_ - pos_ >= 4U && cursor[0] == 't' && cursor[1] == 'r' &&
+        cursor[2] == 'u' && cursor[3] == 'e') {
       pos_ += 4;
       out = true;
       return true;
     }
-    if (size_ - pos_ >= 5U &&
-        std::memcmp(data_ + pos_, "false", 5) == 0) {
+    if (size_ - pos_ >= 5U && cursor[0] == 'f' && cursor[1] == 'a' &&
+        cursor[2] == 'l' && cursor[3] == 's' && cursor[4] == 'e') {
       pos_ += 5;
       out = false;
       return true;
@@ -864,8 +903,9 @@ class direct_reader {
   }
 
   [[gnu::always_inline]] inline bool try_null() noexcept {
-    if (size_ - pos_ >= 4U &&
-        std::memcmp(data_ + pos_, "null", 4) == 0) {
+    const char* const cursor = data_ + pos_;
+    if (size_ - pos_ >= 4U && cursor[0] == 'n' && cursor[1] == 'u' &&
+        cursor[2] == 'l' && cursor[3] == 'l') {
       pos_ += 4;
       return true;
     }
@@ -1151,10 +1191,6 @@ class direct_reader {
         ++pos_;
           }
       first = false;
-      if (pos_ >= size_ || data_[pos_] == '}') {
-        ok = false;
-        return;
-      }
       const auto& descriptor = std::get<FieldIndex>(descriptors);
       if (!match_key(descriptor.name)) {
         ok = false;
@@ -1630,8 +1666,8 @@ class document {
   }
 
   std::string_view slice(const scanner::token& item) const noexcept {
-    return input_.substr(item.begin,
-                         static_cast<std::size_t>(item.end - item.begin));
+    return std::string_view{input_.data() + item.begin,
+                            static_cast<std::size_t>(item.end - item.begin)};
   }
 
   std::string_view decode_token(const scanner::token& item) const;
@@ -2220,9 +2256,9 @@ inline std::string_view raw_json_string::raw() const noexcept {
   if (item == nullptr || !item->is_string()) {
     return {};
   }
-  return doc_->input_.substr(
-      item->begin + 1,
-      static_cast<std::size_t>(item->end - item->begin - 2));
+  return std::string_view{
+      doc_->input_.data() + item->begin + 1,
+      static_cast<std::size_t>(item->end - item->begin - 2)};
 }
 
 inline std::string_view raw_json_string::value() const noexcept {
@@ -2424,7 +2460,8 @@ inline std::int64_t value::as_int64() const noexcept {
   }
   const std::string_view text = doc_->slice(*item);
   std::int64_t parsed = 0;
-  if (!reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
+  if (!detail::parse_i64_ascii_short(text.data(), text.size(), parsed) &&
+      !reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
     return 0;
   }
   return parsed;
@@ -2585,8 +2622,9 @@ inline std::string_view value::raw_string() const noexcept {
   if (item == nullptr || !item->is_string()) {
     return {};
   }
-  return doc_->input_.substr(
-      item->begin + 1, static_cast<std::size_t>(item->end - item->begin - 2));
+  return std::string_view{
+      doc_->input_.data() + item->begin + 1,
+      static_cast<std::size_t>(item->end - item->begin - 2)};
 }
 
 inline std::string value::to_debug_string() const {
@@ -2633,41 +2671,42 @@ inline value value::find_key_scan(const char* key_data,
       doc_ == nullptr) {
     return {};
   }
-  const scanner::token* const tokens =
-      doc_->index_.empty() ? nullptr : doc_->index_.tokens().data();
+  const scanner::structural_index& index = doc_->index_;
   const std::uint32_t token_total =
-      static_cast<std::uint32_t>(doc_->index_.size());
+      static_cast<std::uint32_t>(index.size());
   const std::uint32_t end = item->subtree_end;
-  if (tokens == nullptr || end > token_total) {
+  if (token_total == 0 || end > token_total) {
     return {};
   }
-  std::uint32_t current = index_ + 1;
+  const scanner::token* const tokens = index.tokens().data();
+  const scanner::token* cursor = tokens + index_ + 1;
+  const scanner::token* const limit = tokens + end;
   const bool first_wins = doc_->duplicate_policy_ ==
                           engine::format::duplicate_keys::first_wins;
   const char* const input_data = doc_->input_.data();
   value matched;
-  while (current < end) {
-    if (current + 1 >= end) {
+  while (cursor < limit) {
+    if (cursor + 1 >= limit) {
       return {};
     }
-    const scanner::token* key_token = tokens + current;
-    const scanner::token* value_token = tokens + current + 1;
+    const scanner::token& key_token = *cursor;
+    const scanner::token& value_token = cursor[1];
     bool matches = false;
-    if (key_token->kind == scanner::token_kind::string) {
-      const std::string_view stored{
-          input_data + key_token->begin + 1,
-          static_cast<std::size_t>(key_token->end - key_token->begin - 2)};
+    if (key_token.kind == scanner::token_kind::string) {
+      const std::size_t length =
+          static_cast<std::size_t>(key_token.end - key_token.begin - 2);
+      const char* const stored = input_data + key_token.begin + 1;
       if constexpr (FixedSize != 0) {
-        matches = stored.size() == FixedSize &&
-                  detail::bytes_equal(stored.data(), key_data, FixedSize);
+        matches = length == FixedSize &&
+                  detail::bytes_equal(stored, key_data, FixedSize);
       } else {
-        matches = stored.size() == key_size &&
+        matches = length == key_size &&
                   (key_size == 0 ||
-                   (stored.front() == key_data[0] &&
-                    detail::bytes_equal(stored.data(), key_data, key_size)));
+                   (stored[0] == key_data[0] &&
+                    detail::bytes_equal(stored, key_data, key_size)));
       }
     } else {
-      const std::string_view decoded = doc_->string_content(*key_token);
+      const std::string_view decoded = doc_->string_content(key_token);
       if constexpr (FixedSize != 0) {
         matches = decoded.size() == FixedSize &&
                   detail::bytes_equal(decoded.data(), key_data, FixedSize);
@@ -2679,13 +2718,15 @@ inline value value::find_key_scan(const char* key_data,
       }
     }
     if (matches) {
+      const std::uint32_t value_index =
+          static_cast<std::uint32_t>(cursor - tokens) + 1;
       if (first_wins) {
-        return value(doc_, current + 1);
+        return value(doc_, value_index);
       }
-      matched = value(doc_, current + 1);
+      matched = value(doc_, value_index);
     }
-    current = value_token->is_container() ? value_token->subtree_end
-                                          : current + 2;
+    cursor = value_token.is_container() ? tokens + value_token.subtree_end
+                                        : cursor + 2;
   }
   return matched;
 }
@@ -2857,9 +2898,9 @@ inline value array_view::iterator::operator*() const noexcept {
 
 inline array_view::iterator& array_view::iterator::operator++() noexcept {
   if (doc_ != nullptr && index_ < end_) {
-    const scanner::token* item = doc_->token_at(index_);
-    if (item != nullptr && item->is_container()) {
-      index_ = item->subtree_end;
+    const scanner::token& item = doc_->index_.at(index_);
+    if (item.is_container()) {
+      index_ = item.subtree_end;
     } else {
       ++index_;
     }
@@ -2868,19 +2909,22 @@ inline array_view::iterator& array_view::iterator::operator++() noexcept {
 }
 
 inline member_view object_view::iterator::operator*() const noexcept {
-  const scanner::token* key_token = doc_->token_at(key_);
-  const std::string_view key =
-      key_token == nullptr ? std::string_view{} : doc_->string_content(*key_token);
-  return member_view{key, value(doc_, key_ + 1)};
+  if (doc_ == nullptr) {
+    return member_view{std::string_view{}, value{}};
+  }
+  const scanner::token& key_token = doc_->index_.at(key_);
+  return member_view{doc_->string_content(key_token), value(doc_, key_ + 1)};
 }
 
 inline object_view::iterator& object_view::iterator::operator++() noexcept {
   if (doc_ != nullptr && key_ < end_) {
-    const scanner::token* value_token = doc_->token_at(key_ + 1);
-    if (value_token == nullptr) {
+    if (key_ + 1 >= doc_->index_.size()) {
       key_ = end_;
-    } else if (value_token->is_container()) {
-      key_ = value_token->subtree_end;
+      return *this;
+    }
+    const scanner::token& value_token = doc_->index_.at(key_ + 1);
+    if (value_token.is_container()) {
+      key_ = value_token.subtree_end;
     } else {
       key_ += 2;
     }
@@ -2965,9 +3009,9 @@ inline std::string_view document::string_content(
   if (item.kind == scanner::token_kind::string_escaped) {
     return decode_token(item);
   }
-  return input_.substr(
-      item.begin + 1,
-      static_cast<std::size_t>(item.end - item.begin - 2));
+  return std::string_view{
+      input_.data() + item.begin + 1,
+      static_cast<std::size_t>(item.end - item.begin - 2)};
 }
 
 inline engine::result<document> document::parse(
@@ -3296,7 +3340,8 @@ inline bool read_scalar_token_fast(const read_context& ctx,
       return true;
     } else {
       std::int64_t raw = 0;
-      if (!reflect::simd::parse_i64_fast(text.data(), text.size(), raw)) {
+      if (!parse_i64_ascii_short(text.data(), text.size(), raw) &&
+          !reflect::simd::parse_i64_fast(text.data(), text.size(), raw)) {
         return false;
       }
       if (raw < static_cast<std::int64_t>(std::numeric_limits<bare>::min()) ||
@@ -3328,17 +3373,29 @@ inline bool read_scalar_token_fast(const read_context& ctx,
     out = narrowed;
     return true;
   } else if constexpr (std::is_same_v<bare, std::string>) {
-    if (!token.is_string()) {
+    if (token.kind == scanner::token_kind::string) {
+      out.assign(ctx.data + token.begin + 1,
+                 static_cast<std::size_t>(token.end - token.begin - 2));
+      return true;
+    }
+    if (token.kind != scanner::token_kind::string_escaped) {
       return false;
     }
-    const std::string_view content = token_content(ctx, token);
+    const std::string_view content =
+        value_access::content_of(*ctx.doc, token);
     out.assign(content.data(), content.size());
     return true;
   } else if constexpr (std::is_same_v<bare, std::string_view>) {
-    if (!token.is_string()) {
+    if (token.kind == scanner::token_kind::string) {
+      out = std::string_view{
+          ctx.data + token.begin + 1,
+          static_cast<std::size_t>(token.end - token.begin - 2)};
+      return true;
+    }
+    if (token.kind != scanner::token_kind::string_escaped) {
       return false;
     }
-    out = token_content(ctx, token);
+    out = value_access::content_of(*ctx.doc, token);
     return true;
   } else {
     static_assert(unsupported<bare>, "not a scalar token type");
@@ -3431,8 +3488,6 @@ bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
   }
   const scanner::token* const tokens = ctx.tokens;
   const bool first_wins = ctx.first_wins;
-  const auto names = collect_field_names(descriptors);
-  const bool names_match = field_names_match_metadata(meta, names);
   constexpr std::size_t field_count = sizeof...(Index);
   if (object_token.count == field_count) {
     // Fast path: members appear exactly once in descriptor order. This is the
@@ -3456,15 +3511,28 @@ bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
         in_order = false;
         return;
       }
-      const std::string_view key = token_content(ctx, *key_token);
-      const std::string_view expected_name = names[FieldIndex];
-      if (key.size() != expected_name.size() ||
-          (key.size() != 0 &&
-           !bytes_equal(key.data(), expected_name.data(), key.size()))) {
+      const auto& descriptor = std::get<FieldIndex>(descriptors);
+      const std::string_view expected_name = descriptor.name;
+      bool key_matches = false;
+      if (key_token->kind == scanner::token_kind::string) {
+        const std::size_t key_length = static_cast<std::size_t>(
+            key_token->end - key_token->begin - 2);
+        key_matches =
+            key_length == expected_name.size() &&
+            (key_length == 0 ||
+             bytes_equal(ctx.data + key_token->begin + 1,
+                         expected_name.data(), key_length));
+      } else {
+        const std::string_view key = token_content(ctx, *key_token);
+        key_matches =
+            key.size() == expected_name.size() &&
+            (key.size() == 0 ||
+             bytes_equal(key.data(), expected_name.data(), key.size()));
+      }
+      if (!key_matches) {
         in_order = false;
         return;
       }
-      const auto& descriptor = std::get<FieldIndex>(descriptors);
       using member_type =
           field_member_t<T, std::remove_cvref_t<decltype(descriptor)>>;
       member_type& slot = out.*(descriptor.member);
@@ -3495,6 +3563,8 @@ bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
       return true;
     }
   }
+  const auto names = collect_field_names(descriptors);
+  const bool names_match = field_names_match_metadata(meta, names);
   std::uint64_t seen = 0;
   std::uint32_t current = token_index + 1;
   while (current < end) {
@@ -3603,7 +3673,8 @@ engine::result<T> read_token_ctx(const read_context& ctx,
       return static_cast<T>(raw);
     } else {
       std::int64_t raw = 0;
-      if (!reflect::simd::parse_i64_fast(text.data(), text.size(), raw)) {
+      if (!parse_i64_ascii_short(text.data(), text.size(), raw) &&
+          !reflect::simd::parse_i64_fast(text.data(), text.size(), raw)) {
         if (has_fraction_or_exponent(text)) {
           return fail_token<T>(ctx.doc, token,
                                engine::error_code::type_mismatch,
