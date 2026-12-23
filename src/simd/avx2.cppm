@@ -11,7 +11,7 @@ export module reflect.simd:avx2;
 
 export import :common;
 
-#if defined(__clang__) || defined(__GNUC__)
+#if defined(__clang__)
 #define REFLECT_SIMD_TARGET_AVX2 __attribute__((target("avx2")))
 #else
 #define REFLECT_SIMD_TARGET_AVX2
@@ -134,7 +134,7 @@ export namespace reflect::simd::detail {
   return _mm256_load_si256(reinterpret_cast<const __m256i*>(splat.bytes));
 }
 
-REFLECT_SIMD_TARGET_AVX2 block_masks classify_block_avx2(
+inline REFLECT_SIMD_TARGET_AVX2 block_masks classify_block_avx2(
     const char* data) noexcept {
   const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
   const __m256i op_table = load_avx2_splat(kAvx2OpTable);
