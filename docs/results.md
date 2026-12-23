@@ -8,7 +8,7 @@ and verified test and CI facts. The authoritative full result table lives in
 ## Latest fair comparison (2026-12-23)
 
 The latest published snapshot is in
-[benchmarks/COMPARISON.md](../benchmarks/COMPARISON.md), with 90 result rows
+[benchmarks/COMPARISON.md](../benchmarks/COMPARISON.md), with 81 result rows
 covering `records`, `strings`, `numbers`, and `nested` payloads across all
 listed operations.
 
