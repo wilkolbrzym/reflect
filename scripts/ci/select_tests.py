@@ -21,9 +21,9 @@ FULL_TRIGGERS = {
     "CMakePresets.json",
     "src/reflect.cppm",
     "tests/CMakeLists.txt",
-    "tests/test_harness.cpp",
-    "tests/test_harness.cppm",
-    "tests/test_main.cpp",
+    "tests/framework/test_harness.cpp",
+    "tests/framework/test_harness.cppm",
+    "tests/framework/test_main.cpp",
 }
 
 DOC_PREFIXES = (
@@ -352,6 +352,38 @@ def dependencies(label: str) -> set[str]:
     return set(graph.get(label, {label}))
 
 
+# Test files grouped by domain directory; every focused test file must be
+# listed explicitly so unknown tests fall back to the full suite.
+TEST_LABEL_MAP = {
+    "tests/engine/test_engine.cpp": {"engine"},
+    "tests/simd/test_simd.cpp": {"simd"},
+    "tests/scanner/test_scanner.cpp": {"scanner"},
+    "tests/ondemand/test_ondemand.cpp": {"ondemand"},
+    "tests/stream/test_stream.cpp": {"stream"},
+    "tests/stream/test_validate.cpp": {"validate"},
+    "tests/engine/test_format.cpp": {"format"},
+    "tests/parser/test_lexer.cpp": {"lexer"},
+    "tests/parser/test_parser.cpp": {"parser"},
+    "tests/parser/test_serializer.cpp": {"serializer"},
+    "tests/engine/test_reflection.cpp": {"reflection"},
+    "tests/engine/test_reflection_inheritance.cpp": {"inheritance"},
+    "tests/clean/test_clean.cpp": {"clean"},
+    "tests/clean/test_clean_edge.cpp": {"clean"},
+    "tests/builder/test_builder.cpp": {"builder"},
+    "tests/builder/test_io.cpp": {"io"},
+    "tests/api/test_api_modern.cpp": {"api"},
+    "tests/api/test_api_edge.cpp": {"api"},
+    "tests/ondemand/test_dom_api.cpp": {"dom_api"},
+    "tests/patch/test_patch.cpp": {"patch"},
+    "tests/stability/test_stability.cpp": {"stability"},
+    "tests/stability/test_final_edge.cpp": {"final"},
+    "tests/parser/test_perf_dom.cpp": {"perf_dom"},
+    "tests/ondemand/test_perf_typed.cpp": {"perf_typed"},
+    "tests/simd/test_perf_simd.cpp": {"perf_simd"},
+    "tests/architecture/test_architecture.cpp": {"style", "architecture"},
+}
+
+
 def labels_for_file(path: str) -> tuple[bool, set[str]]:
     """Return (needs_build, labels) for one changed path."""
     if path in FULL_TRIGGERS:
@@ -406,58 +438,9 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
             "io",
             "patch",
         }
-    if path.startswith("tests/test_engine.cpp"):
-        return True, {"engine"}
-    if path.startswith("tests/test_simd"):
-        return True, {"simd"}
-    if path.startswith("tests/test_scanner"):
-        return True, {"scanner"}
-    if path.startswith("tests/test_ondemand"):
-        return True, {"ondemand"}
-    if path.startswith("tests/test_stream.cpp"):
-        return True, {"stream"}
-    if path.startswith("tests/test_validate.cpp"):
-        return True, {"validate"}
-    if path.startswith("tests/test_format"):
-        return True, {"format"}
-    if path.startswith("tests/test_lexer.cpp"):
-        return True, {"lexer"}
-    if path.startswith("tests/test_parser.cpp"):
-        return True, {"parser"}
-    if path.startswith("tests/test_serializer.cpp"):
-        return True, {"serializer"}
-    if path.startswith("tests/test_reflection.cpp"):
-        return True, {"reflection"}
-    if path.startswith("tests/test_clean.cpp") or path.startswith(
-        "tests/test_clean_edge.cpp"
-    ):
-        return True, {"clean"}
-    if path.startswith("tests/test_builder.cpp"):
-        return True, {"builder"}
-    if path.startswith("tests/test_io.cpp"):
-        return True, {"io"}
-    if path.startswith("tests/test_reflection_inheritance.cpp"):
-        return True, {"inheritance"}
-    if path.startswith("tests/test_api_modern.cpp") or path.startswith(
-        "tests/test_api_edge.cpp"
-    ):
-        return True, {"api"}
-    if path.startswith("tests/test_dom_api.cpp"):
-        return True, {"dom_api"}
-    if path.startswith("tests/test_patch.cpp"):
-        return True, {"patch"}
-    if path.startswith("tests/test_stability.cpp"):
-        return True, {"stability"}
-    if path.startswith("tests/test_final_edge.cpp"):
-        return True, {"final"}
-    if path.startswith("tests/test_perf_dom.cpp"):
-        return True, {"perf_dom"}
-    if path.startswith("tests/test_perf_typed.cpp"):
-        return True, {"perf_typed"}
-    if path.startswith("tests/test_perf_simd.cpp"):
-        return True, {"perf_simd"}
-    if path.startswith("tests/test_architecture.cpp"):
-        return True, {"style", "architecture"}
+    test_labels = TEST_LABEL_MAP.get(path)
+    if test_labels is not None:
+        return True, set(test_labels)
     if path.startswith("tests/"):
         return True, {FULL}
     if path.startswith("examples/") or path.startswith("benchmarks/"):

@@ -1,5 +1,58 @@
 # Tests
 
+## Layout
+
+Tests are grouped into domain subfolders under `tests/`. Test files keep the
+`test_*.cpp` prefix, so the build discovers every test recursively.
+
+```text
+tests/
+  CMakeLists.txt          # test executable, module set, recursive marker discovery
+  README.md
+  framework/              # dependency-free harness and test runner entry point
+    test_harness.cpp
+    test_harness.cppm
+    test_main.cpp
+  architecture/           # module boundaries, umbrella exports, style rules
+    test_architecture.cpp
+  engine/                 # engine core, neutral format contract, reflection
+    test_engine.cpp
+    test_format.cpp
+    test_reflection.cpp
+    test_reflection_inheritance.cpp
+  simd/                   # SIMD kernels and performance checks
+    test_simd.cpp
+    test_perf_simd.cpp
+  parser/                 # lexer, parser, serializer, DOM performance
+    test_lexer.cpp
+    test_parser.cpp
+    test_serializer.cpp
+    test_perf_dom.cpp
+  scanner/                # scanner behavior
+    test_scanner.cpp
+  ondemand/               # on-demand parsing, typed perf, DOM helpers
+    test_ondemand.cpp
+    test_perf_typed.cpp
+    test_dom_api.cpp
+  clean/                  # deterministic cleanup and edges
+    test_clean.cpp
+    test_clean_edge.cpp
+  builder/                # builder and file I/O
+    test_builder.cpp
+    test_io.cpp
+  stream/                 # stream parsing and validation
+    test_stream.cpp
+    test_validate.cpp
+  patch/                  # RFC 6902 patch and diff
+    test_patch.cpp
+  api/                    # public API and edge cases
+    test_api_modern.cpp
+    test_api_edge.cpp
+  stability/              # stability and final edge coverage
+    test_stability.cpp
+    test_final_edge.cpp
+```
+
 The test suite is intentionally large and focused.
 
 - Every test is a named `// @test <name>` marker and is registered with CTest.
@@ -9,7 +62,8 @@ The test suite is intentionally large and focused.
   `dom_api`, `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`,
   `api`, `style`, or `architecture`.
 - Test code must remain at least 2x the library code LOC.
-- A dependency-free harness lives in `test_harness.cppm` and `test_harness.cpp`.
+- A dependency-free harness lives in `framework/test_harness.cppm` and
+  `framework/test_harness.cpp`; `framework/test_main.cpp` parses runner flags.
 - Architecture tests check module files, umbrella exports, format-agnostic
   engine/SIMD boundaries, cross-format isolation, and source style rules.
 - `test_format.cpp` defines a small in-test key=value format and verifies the
