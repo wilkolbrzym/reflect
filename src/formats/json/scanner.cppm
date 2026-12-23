@@ -1427,17 +1427,31 @@ inline unsigned popcount64(std::uint64_t value) noexcept {
   return static_cast<unsigned>((value * 0x0101010101010101ULL) >> 56);
 }
 
-// Writes the set bit positions of a 64-byte block in groups of four, then
-// pairs and a final single index, mirroring simdjson's bit indexer.
+// Writes the set bit positions of a 64-byte block in groups of four,
+// mirroring simdjson's bit indexer. Padding writes past the reported count are
+// safe because callers guarantee at least 64 slots beyond the tail, and the
+// next call overwrites them before advancing the tail.
 inline void write_event_bits(std::uint32_t*& tail, std::uint32_t base,
                              std::uint64_t bits) noexcept {
-  std::uint32_t* dst = tail;
-  while (bits != 0) {
-    *dst = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    ++dst;
-    bits &= bits - 1;
+  if (bits == 0) {
+    return;
   }
-  tail = dst;
+  std::uint32_t* const start = tail;
+  std::uint32_t* dst = start;
+  const unsigned int count = static_cast<unsigned int>(std::popcount(bits));
+  unsigned int groups = (count + 3U) >> 2;
+  do {
+    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
+    bits &= bits - 1;
+    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
+    bits &= bits - 1;
+    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
+    bits &= bits - 1;
+    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
+    bits &= bits - 1;
+    --groups;
+  } while (groups != 0U);
+  tail = start + count;
 }
 
 // Stage 1: block-at-a-time structural indexer. Produces a sorted array of
@@ -1472,8 +1486,8 @@ class stage1_indexer {
       const std::size_t count =
           blocks < kBatchBlocks ? blocks : kBatchBlocks;
       simd::classify_blocks(data_ + pos, count, batch);
+      ensure_space(count * 64);
       for (std::size_t block = 0; block < count; ++block) {
-        ensure_space();
         if (!process_block<true>(batch[block], pos + block * 64,
                                  ~std::uint64_t{0})) {
           return false;
@@ -1485,7 +1499,7 @@ class stage1_indexer {
       const std::size_t tail = size_ - pos;
       const simd::block_masks masks =
           simd::classify_tail(data_ + pos, tail);
-      ensure_space();
+      ensure_space(64);
       if (!process_block<false>(masks, pos, valid_mask(tail))) {
         return false;
       }
@@ -1505,20 +1519,21 @@ class stage1_indexer {
   const std::uint32_t* closes() const noexcept { return closes_; }
 
  private:
-  void ensure_space() {
-    if (tail_ + 64 <= events_limit_ && close_tail_ + 64 <= closes_limit_) {
+  void ensure_space(std::size_t slack) {
+    if (tail_ + slack <= events_limit_ &&
+        close_tail_ + slack <= closes_limit_) {
       return;
     }
-    ensure_space_slow();
+    ensure_space_slow(slack);
   }
 
-  [[gnu::noinline]] void ensure_space_slow() {
+  [[gnu::noinline]] void ensure_space_slow(std::size_t slack) {
     const std::size_t event_used = count();
-    if (tail_ + 64 > events_limit_) {
+    if (tail_ + slack > events_limit_) {
       std::size_t next = events_storage_->size();
       next += (next >> 1) + 256;
-      if (next < event_used + 256) {
-        next = event_used + 256;
+      if (next < event_used + slack + 256) {
+        next = event_used + slack + 256;
       }
       events_storage_->resize(next);
       events_ = events_storage_->data();
@@ -1526,11 +1541,11 @@ class stage1_indexer {
       events_limit_ = events_ + next;
     }
     const std::size_t close_used = close_count();
-    if (close_tail_ + 64 > closes_limit_) {
+    if (close_tail_ + slack > closes_limit_) {
       std::size_t next = closes_storage_->size();
       next += (next >> 1) + 256;
-      if (next < close_used + 256) {
-        next = close_used + 256;
+      if (next < close_used + slack + 256) {
+        next = close_used + slack + 256;
       }
       closes_storage_->resize(next);
       closes_ = closes_storage_->data();
@@ -1787,7 +1802,7 @@ class fast_stage2 {
 
   bool run() {
     capacity_ = event_count_ / 2 + 128;
-    tape_.resize(capacity_);
+    tape_.reserve(capacity_);
     out_ = tape_.data();
     written_ = 0;
     static thread_local fast_frame frames[engine::format::hard_max_depth + 2];
@@ -1824,16 +1839,11 @@ class fast_stage2 {
             return false;
           }
         }
-        token* slot = reserve();
-        if (slot == nullptr) {
+        const token_kind kind =
+            escaped ? token_kind::string_escaped : token_kind::string;
+        if (!append(token{pos, close_pos + 1, 0, 0, kind})) {
           return false;
         }
-        slot->begin = pos;
-        slot->end = close_pos + 1;
-        slot->subtree_end = 0;
-        slot->count = 0;
-        slot->kind = escaped ? token_kind::string_escaped
-                             : token_kind::string;
         continue;
       }
       const std::uint16_t action =
@@ -1860,15 +1870,10 @@ class fast_stage2 {
         ++depth;
         state = next;
         const std::uint32_t tape_index = written_;
-        token* slot = reserve();
-        if (slot == nullptr) {
+        if (!append(token{pos, pos, 0, 0,
+                          object ? token_kind::object : token_kind::array})) {
           return false;
         }
-        slot->begin = pos;
-        slot->end = pos;
-        slot->subtree_end = 0;
-        slot->count = 0;
-        slot->kind = object ? token_kind::object : token_kind::array;
         container_index = tape_index;
         count = 0;
         state = object ? kObjectFirst : kArrayFirst;
@@ -1901,30 +1906,25 @@ class fast_stage2 {
       }
       state = action & 0x0FU;
       ++count;
-      token* slot = reserve();
-      if (slot == nullptr) {
+      if (!append(token{pos, end, 0, 0, kind})) {
         return false;
       }
-      slot->begin = pos;
-      slot->end = end;
-      slot->subtree_end = 0;
-      slot->count = 0;
-      slot->kind = kind;
       ++i;
     }
     if (depth != 0 || state != kRootDone) {
       return false;
     }
-    tape_.resize(written_);
     return true;
   }
 
  private:
-  [[gnu::always_inline]] inline token* reserve() {
+  [[gnu::always_inline]] inline bool append(const token& value) {
     if (written_ >= capacity_) {
-      return nullptr;
+      return false;
     }
-    return out_ + written_++;
+    tape_.push_back(value);
+    ++written_;
+    return true;
   }
 
   [[gnu::noinline]] bool validate_string_span(std::uint32_t begin,
