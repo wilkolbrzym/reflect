@@ -18,7 +18,7 @@ progress. Details and measurements are in the Progress log at the bottom.
 - [ ] Stage-2 tape building: continued unrolling of literal-key quote checks,
       reduce per-token scalar work, keep indexes in registers.
 - [x] On-demand document/value: pointer-backed handles, token-pointer
-      iterators, direct spans instead of `string_view::substr` (wave 3/5).
+      iterators, direct spans instead of `string_view::substr` (pass 3/5).
 - [ ] Field lookup: linear member scans still dominate `ondemand_key_lookup`;
       simple per-object caches tested and removed (cost more on 4-field
       records). Revisit hash/index or scanner-provided key index for wide
@@ -46,10 +46,10 @@ progress. Details and measurements are in the Progress log at the bottom.
 ## P0 - DOM throughput
 
 - [x] Engine `value` caches node pointer, traversal getters `always_inline`;
-      removed repeated bounds checks (wave 3/4).
+      removed repeated bounds checks (pass 3/4).
 - [x] String scan path: SWAR plain-string scan, AVX2 long-string event scan
       with UTF-8 validation, in-parser escaped-string decoder with full
-      diagnostics fallback (wave 3/4); DOM parse strings +12-15% (GCC).
+      diagnostics fallback (pass 3/4); DOM parse strings +12-15% (GCC).
 - [ ] Further parser work: staging/mask-driven parsing, fused whitespace,
       fewer bounds checks/builder calls; nested objects still pay `pending_`
       fallback copies and orphaned members.
@@ -60,7 +60,7 @@ progress. Details and measurements are in the Progress log at the bottom.
 - [ ] Typed DOM `parse<T>` and reflection: skip linear key scans, cache field
       descriptors, build typed values directly from arena nodes.
 - [x] Serializer: direct typed-to-JSON fast path for default write options
-      (wave 3, +47-90% typed stringify); [ ] remaining: SIMD string escape
+      (pass 3, +47-90% typed stringify); [ ] remaining: SIMD string escape
       scanning, fast integer/double formatting, pretty/sort_keys hot paths,
       DOM stringify still trails Glaze (~184 vs 238 MiB/s GCC).
 
@@ -92,46 +92,43 @@ progress. Details and measurements are in the Progress log at the bottom.
       min/median/p95, checksum stability (81 rows verified).
 - [x] Clang 23 build fixed and benchmarked (GCC 1163/1163, Clang 1163/1163
       tests; Clang fair benchmark recorded in Progress log).
-- [ ] (in progress `perf/wave6-bench`, separate branch) Audit fairness work
+- [ ] (in progress `perf/pass 6-bench`, separate branch) Audit fairness work
       equivalence: Reflect full validation vs simdjson lazy iterate vs Glaze
       validate only in parse; Glaze key lookup allocates `std::string` per
       field; simdjson parser/padded_string reuse vs fresh Reflect document.
       Split validated/lazy modes or equalize work and document per-row
       semantics.
-- [ ] (in progress `perf/wave6-bench`) Reduce shared-host timing noise:
+- [ ] (in progress `perf/pass 6-bench`) Reduce shared-host timing noise:
       thread CPU time (`CLOCK_THREAD_CPUTIME_ID`) alongside wall time, CPU
       pinning when available, more warmup/iterations, interleaved rounds,
       median-of-medians/CV, diagnose stalls; single median of 10 currently
       shows large min/median spread.
-- [ ] (in progress `perf/wave6-bench`) Add large-file tier 16/64/128/256 MB
+- [ ] (in progress `perf/pass 6-bench`) Add large-file tier 16/64/128/256 MB
       JSON with bounded memory and RSS reporting; low stable iterations; OOM
       guard.
-- [ ] (in progress `perf/wave6-bench`) Add 10-15 realistic hard workloads
+- [ ] (in progress `perf/pass 6-bench`) Add 10-15 realistic hard workloads
       (telemetry/API records, pretty configs, GeoJSON-like nested, product
       catalogs, logs, unicode/escaped text, wide objects with hot key lookup,
       numeric arrays, JSON Patch apply, clean/canonical/fingerprint,
       validate/stream, DOM/on-demand/typed parse, stringify) - useful real
       cases, not artificial micro-only tests.
-- [ ] (in progress `perf/wave6-bench`) Add Clang 23 to benchmark scripts
+- [ ] (in progress `perf/pass 6-bench`) Add Clang 23 to benchmark scripts
       (`run_external_compare.sh`) and `.github/workflows/benchmarks.yml`
       matrix; document GCC 16 + Clang 23 results in
       `benchmarks/COMPARISON.md` / `README.md`.
 - [x] Checksums verified identical across Reflect, Glaze v9.1.0, simdjson
       v5.5.0 for all 81 rows (`checksum_stable=yes`).
-- [ ] Document exact host/toolchain/date in `docs/results.md` and
-      `benchmarks/COMPARISON.md`; add results snapshot to `CHANGELOG.md` and
-      README when wave 6 benchmark branch merges.
+- [x] Document host/toolchain/date and results in `benchmarks/COMPARISON.md` / `README.md` (GCC 16 + Clang 23).
 
 ## P1 - Stability, correctness, and API
 
 - [x] `noexcept` escaped-string decoding made allocation-safe: flat deque
       entries + open-address vector index, `decode_token` catches
-      `bad_alloc` and returns empty (wave 4).
+      `bad_alloc` and returns empty (pass 4).
 - [x] Fast decimal paths verified/extended: exact Eisel-Lemire scaling with
-      differential tests (wave 4).
+      differential tests (pass 4).
 - [x] Bounds hardening: `match_key` overflow-free scan, child `subtree_end`
-      validation in `find_key_scan`, value/key/iterator bounds checks (wave
-      4/5).
+      validation in `find_key_scan`, value/key/iterator bounds checks (pass 4/5).
 - [ ] `read_plain_string` UTF-8 fast path; `current_depth()` O(tokens before)
       performance; linear member scans in key lookup (see P0 on-demand).
 - [ ] API consistency: enum serialization throws `std::invalid_argument` for
@@ -149,21 +146,23 @@ progress. Details and measurements are in the Progress log at the bottom.
       deterministic output, identical checksums.
 - [ ] Compile-time hygiene: reduce unnecessary includes/imports, keep module
       boundaries, GCC 16 and Clang 23 warnings-as-errors clean.
-- [ ] Update public docs/README/CHANGELOG wording: AVX-512 is developer-mode
-      only (`REFLECT_ENABLE_AVX512=1`), not a supported default ISA; include
-      Clang 23 results/build notes.
+- [ ] Update remaining public docs/README/CHANGELOG wording: AVX-512 is
+      developer-mode only (`REFLECT_ENABLE_AVX512=1`); Clang 23 build notes
+      are in benchmarks/README and COMPARISON.
 
 ## P2 - Tests, CI, and documentation
 
 - [x] Clang 23 `test_reflection.cpp` static_assert failure fixed (`95b0f42`).
 - [x] GCC 16 Release + Clang 23 Release full test suites pass (1163/1163 on
-      wave6-clang base; integration rebuild after wave 5/6 merges pending).
+      pass 6-clang base; integration rebuild after pass 5/6 merges pending).
 - [x] AVX-512 functional verification under Intel SDE 10.17 (`-spr`), both
       opt-in execution and default skip verified.
 - [ ] Re-run GCC 16 Debug/Release, Clang 23, ASan/UBSan on the latest
       integration branch after all merges.
-- [ ] Keep test/library LOC ratio near 2.0x: currently 2.10x (17505 library
-      LOC / 36738 test LOC, 118 files, 1163 test markers).
+- [x] Test layout organized into domain subfolders (PR #42, merged).
+- [ ] Keep test/library LOC ratio near 2.0x: currently 2.28x on main
+      (1205 test markers after inheritance tests) and 2.10x on the feature
+      branch before rebase; keep adding regression tests.
 - [ ] Update `scripts/ci/select_tests.py` mappings for new files
       (`test_simd_avx512.cpp` uses existing `simd` glob; verify selector).
 - [ ] Keep CI workarounds documented: PPA GCC 16 snapshot ICE on benchmark
@@ -172,7 +171,7 @@ progress. Details and measurements are in the Progress log at the bottom.
       internal.
 - [ ] PR delivery: professional branch names, each PR <= 5000 LOC, thematic
       or stacked splits, green CI gate, complete docs/changelog. Current
-      desktop stack #16-#38 covers earlier work; new wave 3-6 commits live on
+      desktop stack #16-#38 covers earlier work; new pass 3-6 commits live on
       `feat/ondemand-simdjson-parity` and need PR coverage/merge.
 - [ ] Keep `README.md`, `CHANGELOG.md`, `docs/results.md`,
       `docs/api-reference.md`, `docs/usage.md`, and module READMEs accurate.
@@ -182,7 +181,7 @@ progress. Details and measurements are in the Progress log at the bottom.
 
 `reflect_bench_against_libs --iterations 10 --bytes 262144`
 (`-O3 -DNDEBUG -march=native -fno-builtin-memcpy`, checksums identical).
-Latest measurements are in the Progress log; wave 6 benchmark branch will
+Latest measurements are in the Progress log; pass 6 benchmark branch will
 refresh `benchmarks/COMPARISON.md` and `docs/results.md`.
 
 | Mode / payload | Reflect | simdjson v5.5.0 | Glaze v9.1.0 |
@@ -203,28 +202,28 @@ refresh `benchmarks/COMPARISON.md` and `docs/results.md`.
 
 ## Progress log
 
-- 2026-12-22 wave 1: scanner/SIMD optimization (`a5e7c28`): signed-compare
+- 2026-12-22 pass 1: scanner/SIMD optimization (`a5e7c28`): signed-compare
   plain masks for SSE2/AVX2, AVX-512 scan_plain/skip_whitespace wiring,
   stage1 capacity limit pointers, inline scalar classification in stage 2.
   Release build and 1100/1100 tests. AVX-512 verified under Intel SDE 10.17
   (`--isa avx512`, checksums identical to AVX2).
-- 2026-12-23 wave 2: Clang 23 static_assert fix (`95b0f42`); benchmark timing
+- 2026-12-23 pass 2: Clang 23 static_assert fix (`95b0f42`); benchmark timing
   stats min/p95/checksum_stable (`e1f87f2`).
 - 2026-12-23 synced integration branch with desktop-session work (`caad3de`):
   JSON Patch, DOM parity helpers, hardening, 1148 tests, style 2.21x.
-- 2026-12-23 wave 3 on-demand (`bc7dd93`, ex `ab2525c`): direct pointer/length
+- 2026-12-23 pass 3 on-demand (`bc7dd93`, ex `ab2525c`): direct pointer/length
   spans, pointer-cursor key scan and literal-key compare, inline fast decimal
   path (<=15 digits, exponent [-22,22]) + fast i64, leaner typed extraction
   and iterators. bench_ondemand: traverse records 162.8 -> 269.2 MiB/s, parse
   strings 480 -> 834, numbers 225 -> 400, nested 272 -> 346; typed on-demand
   698.0 vs simdjson 312.7 vs Glaze 331.4 MiB/s; 1148/1148 tests.
-- 2026-12-23 wave 3 DOM (`6c7d00b`, ex `914bfa8`): cached node pointer in
+- 2026-12-23 pass 3 DOM (`6c7d00b`, ex `914bfa8`): cached node pointer in
   engine value handles and SWAR word-scan for plain strings. Fresh comparison
   on this host (Reflect / simdjson / Glaze MiB/s): dom_parse records 607.9 ->
   613.1 / 803.2 / 122.0; checksum records 241.5 -> 287.9 / 352.8 / 94.5;
   strings 682.9 -> 692.2 / 1355.6 / 283.3; nested 465.6 -> 459.6 / 657.6 /
   149.2; numbers 571.2 -> 564.7 / 602.5 / 294.8.
-- 2026-12-23 wave 3 SIMD/AVX2 (`d8ab7b5`, `22e9299`, `6cc6ea6`, `ac8cfe7`):
+- 2026-12-23 pass 3 SIMD/AVX2 (`d8ab7b5`, `22e9299`, `6cc6ea6`, `ac8cfe7`):
   batched hoisted AVX2 classifier with shuffle-table lookups, 4x-unrolled
   plain/whitespace scans, paired leading digits, simdjson-style 4-at-a-time
   stage1 bit-index emission, batch capacity reservation, direct stage2 token
@@ -232,25 +231,25 @@ refresh `benchmarks/COMPARISON.md` and `docs/results.md`.
   scan_plain 26394 -> 45662; skip_whitespace 27681 -> 62391;
   parse_u64_digits ~3244 -> 3218 (noise). On-demand records parse
   350.9 -> 629.4, traverse 175.4 -> 263.9; all checksums identical.
-- 2026-12-23 wave 3 serializer (`3123db3`, ex `0f1ac76`): direct typed-to-JSON
+- 2026-12-23 pass 3 serializer (`3123db3`, ex `0f1ac76`): direct typed-to-JSON
   fast path for default write options, DOM fallback otherwise; byte-identical
   outputs/checksums; typed_stringify 132.11 -> 251.12 MiB/s,
   typed_stringify_to 187.61 -> 276.28; 1152/1152 tests (4 new equivalence
   tests).
-- 2026-12-23 wave 4 on-demand (`5d1e059`, `40d3486`): SWAR word-scan key
+- 2026-12-23 pass 4 on-demand (`5d1e059`, `40d3486`): SWAR word-scan key
   matching, overflow-safe `match_key`, inlined `find_key_scan`/fixed byte
   compares, exact Eisel-Lemire 128-bit scaling for decimal exponents
   [-342,308] with from_chars fallback, flat deque+open-address decode cache
   with noexcept bad_alloc-safe decode, hardened subtree bounds. Traverse
   records 212.2 -> ~252.8 MiB/s (+19%); parse 604 -> 611 (scanner-bound);
-  ondemand typed 613.8 vs simdjson 313.6 vs Glaze 333.6 in agent run;
+  ondemand typed 613.8 vs simdjson 313.6 vs Glaze 333.6 in local run;
   1154/1154 tests.
-- 2026-12-23 wave 4 DOM (`0b761cd`, `70ce05b`): dedicated AVX2 event scan for
+- 2026-12-23 pass 4 DOM (`0b761cd`, `70ce05b`): dedicated AVX2 event scan for
   long strings with UTF-8 validation behind SWAR prefix + noinline slow path,
   in-parser fast escaped-string decoder with full diagnostics fallback; 1152
   tests green. DOM parse strings 694 -> 774-795 MiB/s (+12-15%), checksum
   strings 343 -> 358-363 (+4-6%), other payloads neutral.
-- 2026-12-23 wave 4 benchmark expansion (`4f50fb2`, `46720c9`): fair
+- 2026-12-23 pass 4 benchmark expansion (`4f50fb2`, `46720c9`): fair
   on-demand rows for Reflect/simdjson/Glaze, multi-size `--sizes`, `--warmup`,
   `--json`, min/median/p95/checksum stability; 81 rows checksum-identical and
   stable. Records MiB/s (Reflect / simdjson / Glaze): ondemand_parse
@@ -258,7 +257,7 @@ refresh `benchmarks/COMPARISON.md` and `docs/results.md`.
   595.7/1895.3/914.7; ondemand_key_lookup 214.2/600.7/207.2; typed ondemand
   710.4/518.2/570.6; DOM parse 503.0/556.7/75.6; DOM checksum 281.7/348.3/
   96.9; dom_stringify 184.0/-/238.6; typed_stringify 270.4/-/461.9.
-- 2026-12-23 wave 5 AVX-512 (`7f4d362`): simdjson-style AVX-512BW kernels
+- 2026-12-23 pass 5 AVX-512 (`7f4d362`): simdjson-style AVX-512BW kernels
   (nibble shuffle classifiers with curlify/control filtering, k-mask
   extraction, scan_plain/whitespace shuffle) behind developer-only gate:
   `best_isa()` no longer auto-selects; `is_isa_supported`/override/
@@ -266,13 +265,13 @@ refresh `benchmarks/COMPARISON.md` and `docs/results.md`.
   default stays AVX2. 7 differential tests; native 1162 tests pass; verified
   under Intel SDE with opt-in and skipped without opt-in; no AVX-512
   benchmarks by design.
-- 2026-12-23 wave 5 on-demand (`3084f98`, ex `e183ecc`): value and
+- 2026-12-23 pass 5 on-demand (`3084f98`, ex `e183ecc`): value and
   raw_json_string store resolved token pointers instead of indices,
   pointer-cursor `find_key_scan`, token-pointer array/object views and
   iterators. ondemand_key_lookup 211.6 -> 230.7 MiB/s (~+9%); parse/traverse/
   index neutral (~607/212/605); typed ondemand 616 vs simdjson 524/Glaze 583;
   1156 tests, checksums identical. Parse/index gap remains scanner-bound.
-- 2026-12-23 wave 6 Clang support (`b44d4d0`, ex `d630f59`): moved AVX2
+- 2026-12-23 pass 6 Clang support (`b44d4d0`, ex `d630f59`): moved AVX2
   intrinsic helpers/lambdas into non-exported internal target-attributed
   helpers; exported wrappers intrinsic-free; fixed Clang 23
   `-Werror,-WTU-local-entity-exposure`. GCC 16 + Clang 23 Release full ctest
@@ -283,10 +282,52 @@ refresh `benchmarks/COMPARISON.md` and `docs/results.md`.
   263.3/-/378.3; strings DOM parse 780.8/1411.6/277.7; numbers DOM parse
   540.2/644.3/247.5; nested DOM parse 443.6/784.1/141.7. Clang classify
   microbench lower due to harness store-forwarding stall, not library kernel.
-- 2026-12-23 wave 6 benchmarks (in progress on separate branch
-  `perf/wave6-bench`): fairness audit/fixes, CPU-time + pinning + multi-round
+- 2026-12-23 pass 6 benchmarks (in progress on separate branch
+  `perf/pass 6-bench`): fairness audit/fixes, CPU-time + pinning + multi-round
   measurement, large-file 16-256 MB tier, 10-15 realistic hard workloads,
   Clang 23 CI matrix and docs; not yet merged.
+
+- 2026-12-23 pass 7 on-demand (`1a9bb9d`, ex `6b4ad82`): UTF-8 plain-string
+  fast path in direct_reader (strict UTF-8 validation matching scanner rules),
+  inlined tape token checks, cached document tape view, current_depth()
+  caching/documentation, UTF-8 keys/map/escape regression tests. Records
+  key_lookup 235 -> 283 MiB/s, nested key_lookup 212 -> 235, traverse
+  210.7 -> 217.2; checksums identical; tests 1163/1163 (new UTF-8 test).
+- 2026-12-23 pass 7 serializer/engine (`a7a5b86`, ex `ab80e47`): direct
+  typed/DOM serialization fast paths, always-inline field reflection helpers,
+  two-digit int formatter, verified small-double formatter, SWAR short-string
+  escape checks, 16-byte chunk string scan, combined key writes, compile-time
+  commas, validated container snapshots in engine value access. typed_stringify
+  277.9 -> 474.4 MiB/s (Glaze ~457), typed_stringify_to 282.4 -> 474.8
+  (Glaze ~472), dom_stringify 190.2 -> 353.4 (Glaze ~229-245),
+  dom_stringify_to 190.4 -> 344.3; GCC 16 + Clang 23 tests 1163/1163.
+- 2026-12-23 pass 7 scanner (`ef76f74`, `217d615`, ex `964d15e`, `7a7770f`):
+  inline AVX2 byte-table bit indexer (GCC-only guard for Clang module safety),
+  fast_stage2 hoisted locals/fused validation mask/reserved tape, no-vector
+  short digit scans, string validation helper. ondemand_parse 404 -> 339 us
+  (~1.19x), ondemand_index 400 -> 344 us (~1.16x), traverse 1.16 -> 1.10 ms;
+  checksums identical across avx2/swar/sse42; GCC 16 tests 1163/1163; Clang
+  23 benchmark build passes with portable bit indexer.
+- 2026-12-23 pass 7 benchmarks (`f52a9d3`, `fa7be02`, `b938700`) and Clang CI
+  (`c3d4b05`): 18 deterministic payloads (records/strings/numbers/nested plus
+  telemetry, config, geojson, products, events, ndjson, unicode_escaped,
+  numeric_arrays, wide_objects, long_strings, deep_nesting, whitespace_stress,
+  numeric_stress, patch_target), standard/hard/large/all tiers (16-256 MiB),
+  wall+thread-CPU min/median/p95/CV/cpu_per_wall, CPU pinning, rounds, RSS,
+  checksum stability; fairness fixes for on-demand validated/lazy split,
+  zero-allocation Glaze string_view lookup, wide-object key lookup, array/object
+  root handling; 616 rows verified identical across GCC 16, Clang 23, and
+  libraries. Final fresh results in benchmarks/COMPARISON.md.
+- 2026-12-23 test suite layout (`98551fd`, PR #42): 27 test sources moved via
+  git mv into tests/{framework,architecture,engine,simd,parser,scanner,
+  ondemand,clean,builder,stream,patch,api,stability}, inheritance test added
+  under engine; recursive marker discovery, selector mappings/self-tests
+  updated, tests/README documents layout. 1205/1205 tests on main, style 2.28x.
+- 2026-12-23 external benchmark coverage (in progress on separate branch
+  `perf/external-benchmark-coverage`): yyjson 0.13.0, nlohmann/json v3.12.0,
+  RapidJSON v1.1.0 integrated alongside simdjson v5.5.0 and Glaze v9.1.0;
+  full AVX2 run planned on all custom workloads/tiers with GCC 16 and Clang 23,
+  checksum equality and RSS/OOM guards.
 
 ## Environment notes (not TODO)
 
