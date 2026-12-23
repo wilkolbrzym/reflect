@@ -1,0 +1,630 @@
+module;
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <expected>
+#include <limits>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+
+export module reflect.sanitize.runtime;
+
+import reflect.sanitize.core;
+
+export namespace reflect::sanitize::runtime {
+
+enum class mode : std::uint8_t {
+  fast,
+  full,
+  fuzz,
+  ci,
+};
+
+inline constexpr std::string_view mode_name(mode value) noexcept {
+  switch (value) {
+    case mode::fast:
+      return "fast";
+    case mode::full:
+      return "full";
+    case mode::fuzz:
+      return "fuzz";
+    case mode::ci:
+      return "ci";
+  }
+  return "unknown";
+}
+
+inline constexpr std::optional<mode> parse_mode(
+    std::string_view text) noexcept {
+  if (text == "fast") {
+    return mode::fast;
+  }
+  if (text == "full") {
+    return mode::full;
+  }
+  if (text == "fuzz") {
+    return mode::fuzz;
+  }
+  if (text == "ci") {
+    return mode::ci;
+  }
+  return std::nullopt;
+}
+
+enum class config_error_code : std::uint8_t {
+  unknown_key = 1,
+  duplicate_conflicting_key,
+  invalid_value,
+  missing_value,
+  seed_not_supported,
+  artifact_dir_required,
+};
+
+inline constexpr std::string_view config_error_name(
+    config_error_code value) noexcept {
+  switch (value) {
+    case config_error_code::unknown_key:
+      return "unknown_key";
+    case config_error_code::duplicate_conflicting_key:
+      return "duplicate_conflicting_key";
+    case config_error_code::invalid_value:
+      return "invalid_value";
+    case config_error_code::missing_value:
+      return "missing_value";
+    case config_error_code::seed_not_supported:
+      return "seed_not_supported";
+    case config_error_code::artifact_dir_required:
+      return "artifact_dir_required";
+  }
+  return "unknown";
+}
+
+struct config_error {
+  config_error_code code_id = config_error_code::invalid_value;
+  std::string key{};
+  std::string_view detail{};
+};
+
+#if defined(REFLECTSAN_DEFAULT_MODE)
+inline constexpr std::string_view compiled_default_mode =
+    REFLECTSAN_DEFAULT_MODE;
+#else
+inline constexpr std::string_view compiled_default_mode = "full";
+#endif
+
+#if defined(REFLECTSAN_QUARANTINE_BYTES)
+inline constexpr std::size_t compiled_default_quarantine_bytes =
+    static_cast<std::size_t>(REFLECTSAN_QUARANTINE_BYTES);
+#else
+inline constexpr std::size_t compiled_default_quarantine_bytes = 1048576;
+#endif
+
+#if defined(REFLECTSAN_REPORT_LIMIT)
+inline constexpr std::size_t compiled_default_report_limit =
+    static_cast<std::size_t>(REFLECTSAN_REPORT_LIMIT);
+#else
+inline constexpr std::size_t compiled_default_report_limit = 256;
+#endif
+
+struct runtime_options {
+  mode selected_mode = mode::full;
+  std::size_t quarantine_bytes = compiled_default_quarantine_bytes;
+  std::size_t report_limit = compiled_default_report_limit;
+  bool continue_mode = false;
+  bool exit_on_error = true;
+  bool symbolize = false;
+  bool flush_each_report = false;
+  std::string artifact_dir{};
+};
+
+inline mode build_default_mode() noexcept {
+  const std::optional<mode> parsed = parse_mode(compiled_default_mode);
+  return parsed.value_or(mode::full);
+}
+
+inline runtime_options default_options(mode selected) noexcept {
+  runtime_options options;
+  options.selected_mode = selected;
+  options.quarantine_bytes =
+      selected == mode::fast ? 0U : compiled_default_quarantine_bytes;
+  options.report_limit = compiled_default_report_limit;
+  return options;
+}
+
+inline runtime_options build_default_options() noexcept {
+  return default_options(build_default_mode());
+}
+
+struct option_layer {
+  std::optional<mode> selected_mode;
+  std::optional<std::size_t> quarantine_bytes;
+  std::optional<std::size_t> report_limit;
+  std::optional<bool> continue_mode;
+  std::optional<bool> exit_on_error;
+  std::optional<bool> symbolize;
+  std::optional<bool> flush_each_report;
+  std::optional<std::string> artifact_dir;
+};
+
+namespace detail {
+
+inline constexpr bool is_separator(char character) noexcept {
+  return character == ',' || character == ' ' || character == '\t' ||
+         character == '\n' || character == '\r';
+}
+
+inline std::expected<bool, config_error> parse_bool(std::string_view key,
+                                                    std::string_view value) {
+  if (value == "true" || value == "1") {
+    return true;
+  }
+  if (value == "false" || value == "0") {
+    return false;
+  }
+  return std::unexpected<config_error>{config_error{
+      config_error_code::invalid_value, std::string{key},
+      "boolean options accept true, false, 1, or 0"}};
+}
+
+inline std::expected<std::size_t, config_error> parse_size(
+    std::string_view key, std::string_view value) {
+  if (value.empty()) {
+    return std::unexpected<config_error>{config_error{
+        config_error_code::missing_value, std::string{key},
+        "size option requires a decimal value"}};
+  }
+  const std::size_t maximum = std::numeric_limits<std::size_t>::max();
+  std::size_t result = 0;
+  for (const char character : value) {
+    if (character < '0' || character > '9') {
+      return std::unexpected<config_error>{config_error{
+          config_error_code::invalid_value, std::string{key},
+          "size option accepts decimal digits only"}};
+    }
+    const std::size_t digit = static_cast<std::size_t>(character - '0');
+    if (result > (maximum - digit) / 10U) {
+      return std::unexpected<config_error>{config_error{
+          config_error_code::invalid_value, std::string{key},
+          "size option overflows size_t"}};
+    }
+    result = result * 10U + digit;
+  }
+  return result;
+}
+
+template <typename T>
+inline std::optional<config_error> assign_option(std::optional<T>& field,
+                                                 const T& value,
+                                                 std::string_view key) {
+  if (field.has_value()) {
+    if (*field == value) {
+      return std::nullopt;
+    }
+    return config_error{config_error_code::duplicate_conflicting_key,
+                        std::string{key},
+                        "option is specified with conflicting values"};
+  }
+  field = value;
+  return std::nullopt;
+}
+
+inline std::optional<config_error> validate_artifact_dir(
+    std::string_view value) {
+  if (value.empty()) {
+    return config_error{config_error_code::missing_value, "artifact_dir",
+                        "artifact_dir requires a non-empty path"};
+  }
+  for (const char character : value) {
+    const unsigned char byte = static_cast<unsigned char>(character);
+    if (byte < 0x20U || byte == 0x7FU) {
+      return config_error{config_error_code::invalid_value, "artifact_dir",
+                          "artifact_dir contains a control byte"};
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace detail
+
+// Strict key=value parser. Tokens are separated by commas or ASCII
+// whitespace. Unknown keys, empty values, invalid values, and conflicting
+// duplicates return a stable configuration error.
+inline std::expected<option_layer, config_error> parse_option_layer(
+    std::string_view text) {
+  option_layer layer;
+  std::size_t position = 0;
+  while (position < text.size()) {
+    while (position < text.size() &&
+           detail::is_separator(text[position])) {
+      ++position;
+    }
+    if (position >= text.size()) {
+      break;
+    }
+    const std::size_t start = position;
+    while (position < text.size() &&
+           !detail::is_separator(text[position])) {
+      ++position;
+    }
+    const std::string_view token = text.substr(start, position - start);
+    const std::size_t equals = token.find('=');
+    if (equals == std::string_view::npos || equals == 0U) {
+      return std::unexpected<config_error>{config_error{
+          config_error_code::missing_value, std::string{token},
+          "option must use key=value syntax"}};
+    }
+    const std::string_view key = token.substr(0, equals);
+    const std::string_view value = token.substr(equals + 1U);
+    if (value.empty()) {
+      return std::unexpected<config_error>{config_error{
+          config_error_code::missing_value, std::string{key},
+          "option value is empty"}};
+    }
+    if (key == "seed") {
+      return std::unexpected<config_error>{config_error{
+          config_error_code::seed_not_supported, std::string{key},
+          "seed is not supported; option order is fixed"}};
+    }
+    std::optional<config_error> problem;
+    if (key == "mode") {
+      const std::optional<mode> parsed = parse_mode(value);
+      if (!parsed) {
+        return std::unexpected<config_error>{config_error{
+            config_error_code::invalid_value, std::string{key},
+            "mode must be fast, full, fuzz, or ci"}};
+      }
+      problem = detail::assign_option(layer.selected_mode, *parsed, key);
+    } else if (key == "quarantine_bytes") {
+      const auto parsed = detail::parse_size(key, value);
+      if (!parsed) {
+        return std::unexpected<config_error>{parsed.error()};
+      }
+      problem =
+          detail::assign_option(layer.quarantine_bytes, *parsed, key);
+    } else if (key == "report_limit") {
+      const auto parsed = detail::parse_size(key, value);
+      if (!parsed) {
+        return std::unexpected<config_error>{parsed.error()};
+      }
+      if (*parsed == 0U) {
+        return std::unexpected<config_error>{config_error{
+            config_error_code::invalid_value, std::string{key},
+            "report_limit must be at least 1"}};
+      }
+      problem = detail::assign_option(layer.report_limit, *parsed, key);
+    } else if (key == "continue_mode") {
+      const auto parsed = detail::parse_bool(key, value);
+      if (!parsed) {
+        return std::unexpected<config_error>{parsed.error()};
+      }
+      problem = detail::assign_option(layer.continue_mode, *parsed, key);
+    } else if (key == "exit_on_error") {
+      const auto parsed = detail::parse_bool(key, value);
+      if (!parsed) {
+        return std::unexpected<config_error>{parsed.error()};
+      }
+      problem = detail::assign_option(layer.exit_on_error, *parsed, key);
+    } else if (key == "symbolize") {
+      const auto parsed = detail::parse_bool(key, value);
+      if (!parsed) {
+        return std::unexpected<config_error>{parsed.error()};
+      }
+      problem = detail::assign_option(layer.symbolize, *parsed, key);
+    } else if (key == "flush_each_report") {
+      const auto parsed = detail::parse_bool(key, value);
+      if (!parsed) {
+        return std::unexpected<config_error>{parsed.error()};
+      }
+      problem =
+          detail::assign_option(layer.flush_each_report, *parsed, key);
+    } else if (key == "artifact_dir") {
+      const std::optional<config_error> invalid =
+          detail::validate_artifact_dir(value);
+      if (invalid.has_value()) {
+        return std::unexpected<config_error>{*invalid};
+      }
+      problem = detail::assign_option(layer.artifact_dir,
+                                      std::string{value}, key);
+    } else {
+      return std::unexpected<config_error>{config_error{
+          config_error_code::unknown_key, std::string{key},
+          "unknown option key"}};
+    }
+    if (problem.has_value()) {
+      return std::unexpected<config_error>{*problem};
+    }
+  }
+  return layer;
+}
+
+template <typename T>
+inline T pick_option(const T& fallback, const option_layer& cli,
+                     const option_layer& env, const option_layer& config,
+                     std::optional<T> option_layer::*member) noexcept {
+  if ((cli.*member).has_value()) {
+    return *(cli.*member);
+  }
+  if ((env.*member).has_value()) {
+    return *(env.*member);
+  }
+  if ((config.*member).has_value()) {
+    return *(config.*member);
+  }
+  return fallback;
+}
+
+// Resolve layers in fixed precedence order: CLI wrapper, environment, runtime
+// configuration call. Mode-specific defaults apply only to fields that no
+// layer sets.
+inline std::expected<runtime_options, config_error> resolve_option_layers(
+    const option_layer& cli, const option_layer& env,
+    const option_layer& config) {
+  const mode selected = pick_option<mode>(build_default_mode(), cli, env,
+                                          config,
+                                          &option_layer::selected_mode);
+  runtime_options options = default_options(selected);
+  options.quarantine_bytes = pick_option<std::size_t>(
+      options.quarantine_bytes, cli, env, config,
+      &option_layer::quarantine_bytes);
+  options.report_limit = pick_option<std::size_t>(
+      options.report_limit, cli, env, config,
+      &option_layer::report_limit);
+  if (options.report_limit == 0U) {
+    return std::unexpected<config_error>{config_error{
+        config_error_code::invalid_value, "report_limit",
+        "report_limit must be at least 1"}};
+  }
+  options.continue_mode = pick_option<bool>(
+      false, cli, env, config, &option_layer::continue_mode);
+  options.exit_on_error = pick_option<bool>(
+      true, cli, env, config, &option_layer::exit_on_error);
+  options.symbolize = pick_option<bool>(
+      false, cli, env, config, &option_layer::symbolize);
+  options.flush_each_report = pick_option<bool>(
+      false, cli, env, config, &option_layer::flush_each_report);
+  options.artifact_dir = pick_option<std::string>(
+      std::string{}, cli, env, config, &option_layer::artifact_dir);
+  if (selected == mode::fuzz && options.artifact_dir.empty()) {
+    return std::unexpected<config_error>{config_error{
+        config_error_code::artifact_dir_required, "artifact_dir",
+        "fuzz mode requires artifact_dir"}};
+  }
+  return options;
+}
+
+inline std::expected<runtime_options, config_error> parse_runtime_options(
+    std::string_view text) {
+  const auto layer = parse_option_layer(text);
+  if (!layer) {
+    return std::unexpected<config_error>{layer.error()};
+  }
+  return resolve_option_layers(option_layer{}, option_layer{}, *layer);
+}
+
+inline std::expected<runtime_options, config_error> resolve_from_environment(
+    std::string_view cli_text, const option_layer& config,
+    const char* variable = "REFLECTSAN_OPTIONS") {
+  const auto cli = parse_option_layer(cli_text);
+  if (!cli) {
+    return std::unexpected<config_error>{cli.error()};
+  }
+  option_layer env;
+  const char* raw = std::getenv(variable);
+  if (raw != nullptr && raw[0] != '\0') {
+    const auto parsed = parse_option_layer(std::string_view{raw});
+    if (!parsed) {
+      return std::unexpected<config_error>{parsed.error()};
+    }
+    env = *parsed;
+  }
+  return resolve_option_layers(*cli, env, config);
+}
+
+namespace detail {
+
+inline constexpr std::uint64_t fnv_offset_basis = 14695981039346656037ULL;
+inline constexpr std::uint64_t fnv_prime = 1099511628211ULL;
+
+inline constexpr std::uint64_t hash_bytes(std::uint64_t hash,
+                                          std::string_view data) noexcept {
+  for (const char character : data) {
+    hash ^= static_cast<std::uint64_t>(
+        static_cast<unsigned char>(character));
+    hash *= fnv_prime;
+  }
+  return hash;
+}
+
+inline constexpr std::uint64_t hash_u32(std::uint64_t hash,
+                                        std::uint32_t value) noexcept {
+  for (unsigned int shift = 0; shift < 32U; shift += 8U) {
+    hash ^= static_cast<std::uint64_t>((value >> shift) & 0xFFU);
+    hash *= fnv_prime;
+  }
+  return hash;
+}
+
+}  // namespace detail
+
+// Deterministic site id derived from repository-relative path, 1-based line
+// and column, mangled function name, check class, and occurrence ordinal
+// using FNV-1a 64 folded to 32 bits.
+inline constexpr std::uint32_t witness_site_id(
+    std::string_view path, std::uint32_t line, std::uint32_t column,
+    std::string_view function, std::string_view check_class,
+    std::uint32_t ordinal = 0) noexcept {
+  std::uint64_t hash = detail::fnv_offset_basis;
+  hash = detail::hash_bytes(hash, path);
+  hash = detail::hash_u32(hash, 0U);
+  hash = detail::hash_u32(hash, line);
+  hash = detail::hash_u32(hash, column);
+  hash = detail::hash_bytes(hash, function);
+  hash = detail::hash_u32(hash, 0U);
+  hash = detail::hash_bytes(hash, check_class);
+  hash = detail::hash_u32(hash, ordinal);
+  return static_cast<std::uint32_t>(hash ^ (hash >> 32U));
+}
+
+inline constexpr std::uint32_t site_engine_builder_finish =
+    witness_site_id("src/engine/engine.cppm", 1, 1,
+                    "reflect::engine::builder::finish", "dom", 0);
+
+inline constexpr std::uint32_t site_scanner_tape_build =
+    witness_site_id("src/formats/json/scanner.cppm", 1, 1,
+                    "reflect::json::scanner::structural_index::build", "tape",
+                    0);
+
+enum class violation_action : std::uint8_t {
+  record_only,
+  exit_two,
+  abort_process,
+};
+
+inline constexpr std::string_view violation_action_name(
+    violation_action value) noexcept {
+  switch (value) {
+    case violation_action::record_only:
+      return "record_only";
+    case violation_action::exit_two:
+      return "exit_two";
+    case violation_action::abort_process:
+      return "abort_process";
+  }
+  return "unknown";
+}
+
+struct runtime_state {
+  runtime_options options{};
+  core::report_builder report{};
+  bool violation_seen = false;
+  std::uint64_t violations_seen = 0;
+  std::uint64_t checks_checked = 0;
+
+  explicit runtime_state(runtime_options configured = build_default_options())
+      : options(std::move(configured)),
+        report(options.report_limit) {}
+
+  violation_action policy() const noexcept {
+    if (options.continue_mode || !options.exit_on_error) {
+      return violation_action::record_only;
+    }
+    if (options.selected_mode == mode::ci) {
+      return violation_action::exit_two;
+    }
+    return violation_action::abort_process;
+  }
+
+  violation_action record(std::uint32_t site_id, const core::diagnostic& error) {
+    violation_seen = true;
+    ++violations_seen;
+    report.add(site_id, error);
+    return policy();
+  }
+
+  int exit_code() const noexcept {
+    return violation_seen ? 2 : 0;
+  }
+
+  void reset(runtime_options configured) {
+    options = std::move(configured);
+    report = core::report_builder{options.report_limit};
+    violation_seen = false;
+    violations_seen = 0;
+    checks_checked = 0;
+  }
+};
+
+inline runtime_state& active_runtime() noexcept {
+  static thread_local runtime_state state;
+  return state;
+}
+
+inline void reset_runtime(const runtime_options& options) {
+  active_runtime().reset(options);
+}
+
+inline void reset_runtime_to_defaults() {
+  active_runtime().reset(build_default_options());
+}
+
+inline std::string render_active_report_json(
+    std::size_t input_size = core::no_value) {
+  const runtime_state& state = active_runtime();
+  return core::render_report_json_with_mode(
+      state.report, mode_name(state.options.selected_mode), input_size);
+}
+
+namespace detail {
+
+inline void handle_violation_action(violation_action action,
+                                    std::size_t input_size) noexcept {
+  if (action == violation_action::record_only) {
+    return;
+  }
+  const std::string report = render_active_report_json(input_size);
+  static_cast<void>(std::fwrite(report.data(), 1, report.size(), stderr));
+  static_cast<void>(std::fflush(stderr));
+  if (action == violation_action::exit_two) {
+    std::exit(2);
+  }
+  std::abort();
+}
+
+inline void report_if_invalid(const core::validation_result& result,
+                              std::uint32_t site_id,
+                              std::size_t input_size) noexcept {
+  if (result) {
+    return;
+  }
+  runtime_state& state = active_runtime();
+  const violation_action action = state.record(site_id, result.error());
+  handle_violation_action(action, input_size);
+}
+
+}  // namespace detail
+
+// Reflect-aware hook entry points. Each increments the deterministic check
+// counter and reports the first witness violation through the active runtime
+// state. In record-only modes the call returns and library return values are
+// untouched; in fatal modes the process exits or aborts with the JSON report.
+inline void check_text_range_witness(std::size_t arena_size,
+                                     std::uint32_t offset,
+                                     std::uint32_t length,
+                                     std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(
+      core::check_text_range(arena_size, offset, length), site_id,
+      arena_size);
+}
+
+inline void check_dom_witness(const core::dom_witness& witness,
+                              std::uint32_t site_id,
+                              std::size_t input_size = core::no_value) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_dom(witness), site_id, input_size);
+}
+
+inline void check_tape_witness(std::span<const core::tape_token> tokens,
+                               std::string_view input, std::size_t max_depth,
+                               std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_tape(tokens, input, max_depth),
+                            site_id, input.size());
+}
+
+inline void check_utf8_witness(std::string_view text,
+                               std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_utf8(text), site_id, text.size());
+}
+
+}  // namespace reflect::sanitize::runtime

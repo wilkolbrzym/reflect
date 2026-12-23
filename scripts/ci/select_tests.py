@@ -387,6 +387,7 @@ TEST_LABEL_MAP = {
     "tests/stream/test_validate.cpp": {"validate"},
     "tests/engine/test_format.cpp": {"format"},
     "tests/sanitize/test_sanitize.cpp": {"sanitize"},
+    "tests/sanitize/test_runtime.cpp": {"sanitize"},
     "tests/parser/test_lexer.cpp": {"lexer"},
     "tests/parser/test_parser.cpp": {"parser"},
     "tests/parser/test_serializer.cpp": {"serializer"},
