@@ -1,11 +1,16 @@
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <map>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -14,6 +19,7 @@ import reflect.test.harness;
 
 using reflect::engine::builder;
 using reflect::engine::document;
+using reflect::engine::field;
 using reflect::test::check;
 using reflect::test::check_eq;
 using reflect::test::fail;
@@ -336,6 +342,271 @@ void expect_roundtrip(std::string_view input) {
         check_eq(roundtrip->root()["items"].size(), std::size_t{120});
         check_eq(roundtrip->root()["items"][119]["id"].as_int64(),
                  std::int64_t{119});
+      }
+    }};
+
+
+enum class serializer_test_mode { fast, balanced, safe };
+
+auto reflect_enum(const serializer_test_mode&) {
+  return std::tuple{
+      reflect::engine::enum_entry<serializer_test_mode>{
+          serializer_test_mode::fast, "fast"},
+      reflect::engine::enum_entry<serializer_test_mode>{
+          serializer_test_mode::balanced, "balanced"},
+      reflect::engine::enum_entry<serializer_test_mode>{
+          serializer_test_mode::safe, "safe"},
+  };
+}
+
+enum class serializer_test_flag : bool { off = false, on = true };
+
+struct serializer_test_inner {
+  std::string text;
+  int count = 0;
+};
+
+auto reflect_fields(const serializer_test_inner&) {
+  return std::tuple{
+      field{"text", &serializer_test_inner::text},
+      field{"count", &serializer_test_inner::count},
+  };
+}
+
+struct serializer_test_payload {
+  std::string name;
+  std::string escaped;
+  std::int64_t id = 0;
+  std::uint64_t big = 0;
+  double score = 0.0;
+  float ratio = 0.0F;
+  long double wide = 0.0L;
+  bool active = false;
+  std::optional<int> maybe;
+  std::vector<int> numbers;
+  std::vector<bool> flags;
+  std::array<int, 2> pair_array{{0, 0}};
+  std::pair<std::string, int> entry;
+  std::tuple<int, bool, std::string> triple;
+  std::map<std::string, int> ordered;
+  std::unordered_map<std::string, int> unordered;
+  serializer_test_mode mode = serializer_test_mode::fast;
+  serializer_test_inner inner;
+};
+
+auto reflect_fields(const serializer_test_payload&) {
+  return std::tuple{
+      field{"name", &serializer_test_payload::name},
+      field{"escaped", &serializer_test_payload::escaped},
+      field{"id", &serializer_test_payload::id},
+      field{"big", &serializer_test_payload::big},
+      field{"score", &serializer_test_payload::score},
+      field{"ratio", &serializer_test_payload::ratio},
+      field{"wide", &serializer_test_payload::wide},
+      field{"active", &serializer_test_payload::active},
+      field{"maybe", &serializer_test_payload::maybe},
+      field{"numbers", &serializer_test_payload::numbers},
+      field{"flags", &serializer_test_payload::flags},
+      field{"pair_array", &serializer_test_payload::pair_array},
+      field{"entry", &serializer_test_payload::entry},
+      field{"triple", &serializer_test_payload::triple},
+      field{"ordered", &serializer_test_payload::ordered},
+      field{"unordered", &serializer_test_payload::unordered},
+      field{"mode", &serializer_test_payload::mode},
+      field{"inner", &serializer_test_payload::inner},
+  };
+}
+
+struct serializer_test_empty {};
+
+auto reflect_fields(const serializer_test_empty&) { return std::tuple<>{}; }
+
+template <class T>
+std::string legacy_stringify_default(const T& value) {
+  const document doc = reflect::engine::to_document(value);
+  return reflect::json::stringify(doc);
+}
+
+template <class T>
+std::string legacy_stringify(const T& value,
+                             const reflect::json::write_options& options) {
+  const document doc = reflect::engine::to_document(value);
+  return reflect::json::stringify(doc, options);
+}
+
+template <class T>
+void expect_direct_equivalence(const T& value) {
+  const std::string expected = legacy_stringify_default(value);
+  check_eq(reflect::json::stringify(value), expected);
+  std::string reused = "stale output must be replaced";
+  reflect::json::stringify_to(reused, value);
+  check_eq(reused, expected);
+  reused.assign(4096, 'x');
+  reflect::json::stringify_to(reused, value);
+  check_eq(reused, expected);
+
+  reflect::json::write_options pretty;
+  pretty.pretty = true;
+  pretty.trailing_newline = true;
+  check_eq(reflect::json::stringify(value, pretty),
+           legacy_stringify(value, pretty));
+  std::string pretty_out = "stale";
+  reflect::json::stringify_to(pretty_out, value, pretty);
+  check_eq(pretty_out, legacy_stringify(value, pretty));
+
+  reflect::json::write_options sorted;
+  sorted.sort_keys = true;
+  sorted.indent = 4;
+  check_eq(reflect::json::stringify(value, sorted),
+           legacy_stringify(value, sorted));
+
+  reflect::json::write_options ascii;
+  ascii.escape_non_ascii = true;
+  check_eq(reflect::json::stringify(value, ascii),
+           legacy_stringify(value, ascii));
+
+  reflect::json::write_options newline;
+  newline.trailing_newline = true;
+  check_eq(reflect::json::stringify(value, newline),
+           legacy_stringify(value, newline));
+}
+
+serializer_test_payload make_payload() {
+  serializer_test_payload payload;
+  payload.name = "plain ascii name";
+  payload.escaped = "quote\" slash\\ control\x01\n\t end";
+  payload.escaped += "\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87";  // Polish text
+  payload.id = -1234567890123LL;
+  payload.big = std::numeric_limits<std::uint64_t>::max();
+  payload.score = -0.0;
+  payload.ratio = 1.5F;
+  payload.wide = 3.25L;
+  payload.active = true;
+  payload.maybe = 42;
+  payload.numbers = {1, -2, 3};
+  payload.flags = {true, false, true};
+  payload.pair_array = {7, 8};
+  payload.entry = {"key", 9};
+  payload.triple = {10, false, "tail"};
+  payload.ordered = {{"b", 2}, {"a", 1}};
+  payload.unordered = {{"z", 26}, {"a", 1}, {"m", 13}};
+  payload.mode = serializer_test_mode::balanced;
+  payload.inner = serializer_test_inner{"inner", 11};
+  return payload;
+}
+
+// @test serializer.typed.direct_equivalence
+[[maybe_unused]] static const registrar test_serializer_typed_direct_equivalence{
+    "serializer.typed.direct_equivalence", [] {
+      expect_direct_equivalence(make_payload());
+      expect_direct_equivalence(serializer_test_payload{});
+      expect_direct_equivalence(serializer_test_empty{});
+      expect_direct_equivalence(std::string{"raw \xC3\x28 bytes \xFF"});
+      expect_direct_equivalence(std::string_view{"view text"});
+      expect_direct_equivalence(std::optional<int>{});
+      expect_direct_equivalence(std::vector<bool>{true, false, true});
+      expect_direct_equivalence(std::vector<serializer_test_inner>{
+          {"one", 1}, {"two", 2}});
+      expect_direct_equivalence(std::map<std::string_view, int>{
+          {"b", 2}, {"a", 1}});
+      expect_direct_equivalence(std::unordered_map<std::string, int>{
+          {"b", 2}, {"a", 1}, {"c", 3}});
+      expect_direct_equivalence(std::array<int, 0>{});
+      expect_direct_equivalence(std::tuple<>{});
+      expect_direct_equivalence(std::pair<std::string, int>{"k", 4});
+      expect_direct_equivalence(serializer_test_mode::safe);
+      expect_direct_equivalence(serializer_test_flag::on);
+      expect_direct_equivalence(static_cast<serializer_test_flag>(true));
+    }};
+
+// @test serializer.typed.scalar_boundaries_equivalence
+[[maybe_unused]] static const registrar test_serializer_typed_scalar_boundaries{
+    "serializer.typed.scalar_boundaries_equivalence", [] {
+      expect_direct_equivalence(std::int64_t{0});
+      expect_direct_equivalence(std::numeric_limits<std::int64_t>::min());
+      expect_direct_equivalence(std::numeric_limits<std::int64_t>::max());
+      expect_direct_equivalence(std::numeric_limits<std::uint64_t>::max());
+      expect_direct_equivalence(
+          static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()));
+      expect_direct_equivalence(
+          static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) +
+          1ULL);
+      expect_direct_equivalence(std::uint8_t{255});
+      expect_direct_equivalence(-0.0);
+      expect_direct_equivalence(0.0);
+      expect_direct_equivalence(std::numeric_limits<double>::infinity());
+      expect_direct_equivalence(-std::numeric_limits<double>::infinity());
+      expect_direct_equivalence(std::numeric_limits<double>::quiet_NaN());
+      expect_direct_equivalence(std::numeric_limits<float>::quiet_NaN());
+      expect_direct_equivalence(std::numeric_limits<long double>::infinity());
+      expect_direct_equivalence(double{1e20});
+      expect_direct_equivalence(double{-1.234567890123456e-100});
+      expect_direct_equivalence(std::string{});
+      std::string raw;
+      raw.push_back('\xFF');
+      raw.push_back('\xC3');
+      raw.push_back('(');
+      raw.push_back('\0');
+      raw.push_back('\x1F');
+      expect_direct_equivalence(raw);
+    }};
+
+// @test serializer.typed.enum_error_preserves_output
+[[maybe_unused]] static const registrar test_serializer_typed_enum_error{
+    "serializer.typed.enum_error_preserves_output", [] {
+      const serializer_test_mode bad =
+          static_cast<serializer_test_mode>(99);
+      bool threw = false;
+      try {
+        static_cast<void>(reflect::json::stringify(bad));
+      } catch (const std::invalid_argument& problem) {
+        threw = std::string_view{problem.what()}.find("reflect_enum") !=
+                std::string_view::npos;
+      }
+      check(threw, "direct stringify throws enum hook message");
+      std::string out = "keep me";
+      threw = false;
+      try {
+        reflect::json::stringify_to(out, bad);
+      } catch (const std::invalid_argument&) {
+        threw = true;
+      }
+      check(threw, "direct stringify_to throws for unlisted enum");
+      check_eq(out, std::string{"keep me"});
+
+      serializer_test_payload payload = make_payload();
+      payload.mode = bad;
+      out = "keep nested";
+      threw = false;
+      try {
+        reflect::json::stringify_to(out, payload);
+      } catch (const std::invalid_argument&) {
+        threw = true;
+      }
+      check(threw, "nested unlisted enum throws");
+      check_eq(out, std::string{"keep nested"});
+    }};
+
+// @test serializer.typed.stringify_to_reuse_checksum
+[[maybe_unused]] static const registrar test_serializer_typed_stringify_to_reuse{
+    "serializer.typed.stringify_to_reuse_checksum", [] {
+      std::vector<serializer_test_inner> items;
+      for (int i = 0; i < 1000; ++i) {
+        items.push_back(serializer_test_inner{"item_" + std::to_string(i), i});
+      }
+      const std::string expected = legacy_stringify_default(items);
+      std::string out;
+      for (int pass = 0; pass < 3; ++pass) {
+        reflect::json::stringify_to(out, items);
+        check_eq(out, expected);
+      }
+      check_eq(reflect::json::stringify(items), expected);
+      auto parsed = reflect::json::parse(out);
+      check(parsed.has_value(), "direct typed output reparses");
+      if (parsed) {
+        check_eq(parsed->root().size(), std::size_t{1000});
+        check_eq(parsed->root()[999]["count"].as_int64(),
+                 std::int64_t{999});
       }
     }};
 

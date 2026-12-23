@@ -17,7 +17,7 @@ import reflect.engine.format;
 import reflect.engine.reflection;
 import reflect.json.ondemand;
 import reflect.json.parser;
-import reflect.json.serializer;
+export import reflect.json.serializer;
 
 export namespace reflect::json {
 
@@ -137,19 +137,6 @@ engine::result<T> parse(std::string_view input, const parse_options& options) {
 template <class T>
 engine::result<T> parse(std::string_view input) {
   return parse<T>(input, parse_options{});
-}
-
-template <class T>
-std::string stringify(const T& input, const write_options& options = {}) {
-  const engine::document doc = engine::to_document(input);
-  return reflect::json::stringify(doc, options);
-}
-
-template <class T>
-void stringify_to(std::string& out, const T& input,
-                  const write_options& options = {}) {
-  const engine::document doc = engine::to_document(input);
-  reflect::json::stringify_to(out, doc, options);
 }
 
 // Typed document conversion and checked typed access to the root or value.
