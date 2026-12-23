@@ -29,6 +29,9 @@ import reflect.engine.format;
 import reflect.engine.reflection;
 import reflect.json.scanner;
 import reflect.simd;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+import reflect.sanitize.runtime;
+#endif
 
 export namespace reflect::json::ondemand {
 
@@ -3833,6 +3836,13 @@ inline std::string_view document::decode_token(
       slot = (slot + 1) & insert_mask;
     }
     decoded_table_[slot] = new_entry;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    if (validate_utf8_) {
+      reflect::sanitize::runtime::check_utf8_witness(
+          decoded_cache_.back().text,
+          reflect::sanitize::runtime::site_ondemand_decode_token);
+    }
+#endif
     return decoded_cache_.back().text;
   } catch (const std::bad_alloc&) {
     return {};

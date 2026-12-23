@@ -307,6 +307,42 @@ using validation_result = std::expected<void, diagnostic>;
   return {};
 }
 
+struct parser_witness {
+  std::size_t input_size = 0;
+  std::size_t position = 0;
+  std::uint64_t source_base = 0;
+  std::size_t pending_count = 0;
+};
+
+// Exact parser boundary witness. Position must not pass the input, the
+// builder source base plus input size must fit uint32 offsets, and no
+// temporary pending member indexes may remain at a value boundary.
+[[nodiscard]] inline validation_result check_parser(
+    const parser_witness& witness) noexcept {
+  if (witness.position > witness.input_size) {
+    return std::unexpected(diagnostic{
+        code::parser_pos_out_of_bounds, no_value, witness.position, no_value,
+        witness.input_size, "parser position exceeds input size"});
+  }
+  constexpr std::uint64_t max_source =
+      static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max());
+  if (witness.source_base > max_source ||
+      static_cast<std::uint64_t>(witness.input_size) >
+          max_source - witness.source_base) {
+    return std::unexpected(diagnostic{
+        code::parser_source_base_overflow, no_value,
+        static_cast<std::size_t>(witness.source_base), witness.input_size,
+        static_cast<std::size_t>(max_source),
+        "parser source base plus input size exceeds uint32 offsets"});
+  }
+  if (witness.pending_count != 0U) {
+    return std::unexpected(diagnostic{
+        code::parser_pending_index_invalid, witness.pending_count, no_value,
+        no_value, 0, "parser retains pending member indexes"});
+  }
+  return {};
+}
+
 struct node_witness {
   node_kind type = node_kind::null_value;
   bool flag = false;

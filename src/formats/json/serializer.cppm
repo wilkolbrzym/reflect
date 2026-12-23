@@ -27,6 +27,9 @@ export module reflect.json.serializer;
 import reflect.engine;
 import reflect.engine.reflection;
 import reflect.simd;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+import reflect.sanitize.runtime;
+#endif
 
 export namespace reflect::json {
 
@@ -1726,6 +1729,9 @@ export namespace reflect::json {
 
 std::string stringify(const engine::document& doc,
                       const write_options& options = {}) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  doc.sanitize_dom(reflect::sanitize::runtime::site_serializer_stringify);
+#endif
   std::string out;
   out.reserve(doc.node_count() * std::size_t{12} + std::size_t{64});
   detail::stringify_into(out, doc.root(), options);
@@ -1742,6 +1748,9 @@ std::string stringify(const engine::value& root,
 
 void stringify_to(std::string& out, const engine::document& doc,
                   const write_options& options = {}) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  doc.sanitize_dom(reflect::sanitize::runtime::site_serializer_stringify);
+#endif
   out.clear();
   out.reserve(doc.node_count() * std::size_t{12} + std::size_t{64});
   detail::stringify_into(out, doc.root(), options);

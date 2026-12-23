@@ -15,6 +15,7 @@ export namespace reflect::sanitize {
 using core::category;
 using core::category_name;
 using core::category_of;
+using core::check_parser;
 using core::check_tape;
 using core::check_text_range;
 using core::check_utf8;
@@ -22,6 +23,7 @@ using core::code;
 using core::code_name;
 using core::diagnostic;
 using core::no_value;
+using core::parser_witness;
 using core::provenance_entry;
 using core::site_location;
 using core::render_report_json;

@@ -551,13 +551,61 @@ inline constexpr std::uint32_t witness_site_id(
 }
 
 inline constexpr std::uint32_t site_engine_builder_finish =
-    witness_site_id("src/engine/engine.cppm", 1553, 1,
+    witness_site_id("src/engine/engine.cppm", 1606, 1,
                     "reflect::engine::builder::finish", "dom", 0);
+
+inline constexpr std::uint32_t site_engine_builder_text_view =
+    witness_site_id("src/engine/engine.cppm", 1406, 1,
+                    "reflect::engine::builder::text_view", "text", 0);
 
 inline constexpr std::uint32_t site_scanner_tape_build =
     witness_site_id("src/formats/json/scanner.cppm", 2123, 1,
                     "reflect::json::scanner::structural_index::build", "tape",
                     0);
+
+inline constexpr std::uint32_t site_parser_run =
+    witness_site_id("src/formats/json/parser.cppm", 175, 1,
+                    "reflect::json::parser::detail::parser::run", "parser", 0);
+
+inline constexpr std::uint32_t site_serializer_stringify =
+    witness_site_id("src/formats/json/serializer.cppm", 1730, 1,
+                    "reflect::json::stringify", "dom", 0);
+
+inline constexpr std::uint32_t site_ondemand_decode_token =
+    witness_site_id("src/formats/json/ondemand.cppm", 3776, 1,
+                    "reflect::json::ondemand::document::decode_token",
+                    "utf8", 0);
+
+inline core::site_location site_location_for(
+    std::uint32_t site_id) noexcept {
+  if (site_id == site_engine_builder_finish) {
+    return core::site_location{"src/engine/engine.cppm", 1606, 1,
+                               "reflect::engine::builder::finish"};
+  }
+  if (site_id == site_engine_builder_text_view) {
+    return core::site_location{"src/engine/engine.cppm", 1406, 1,
+                               "reflect::engine::builder::text_view"};
+  }
+  if (site_id == site_scanner_tape_build) {
+    return core::site_location{
+        "src/formats/json/scanner.cppm", 2123, 1,
+        "reflect::json::scanner::structural_index::build"};
+  }
+  if (site_id == site_parser_run) {
+    return core::site_location{"src/formats/json/parser.cppm", 175, 1,
+                               "reflect::json::parser::detail::parser::run"};
+  }
+  if (site_id == site_serializer_stringify) {
+    return core::site_location{"src/formats/json/serializer.cppm", 1730, 1,
+                               "reflect::json::stringify"};
+  }
+  if (site_id == site_ondemand_decode_token) {
+    return core::site_location{
+        "src/formats/json/ondemand.cppm", 3776, 1,
+        "reflect::json::ondemand::document::decode_token"};
+  }
+  return {};
+}
 
 enum class violation_action : std::uint8_t {
   record_only,
@@ -632,7 +680,9 @@ struct runtime_state {
                           const core::site_location& location = {}) {
     violation_seen = true;
     ++violations_seen;
-    report.add(site_id, error, location, thread_id);
+    const core::site_location resolved =
+        location.file.empty() ? site_location_for(site_id) : location;
+    report.add(site_id, error, resolved, thread_id);
     return policy(error.code_id);
   }
 
@@ -738,6 +788,14 @@ inline void check_utf8_witness(std::string_view text,
   runtime_state& state = active_runtime();
   ++state.checks_checked;
   detail::report_if_invalid(core::check_utf8(text), site_id, text.size());
+}
+
+inline void check_parser_witness(const core::parser_witness& witness,
+                                 std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_parser(witness), site_id,
+                            witness.input_size);
 }
 
 }  // namespace reflect::sanitize::runtime

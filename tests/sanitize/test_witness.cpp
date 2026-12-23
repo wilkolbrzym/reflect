@@ -6,6 +6,7 @@
 #include <vector>
 
 import reflect.engine;
+import reflect.json.ondemand;
 import reflect.json.parser;
 import reflect.json.scanner;
 import reflect.json.serializer;
@@ -23,6 +24,7 @@ using reflect::sanitize::core::tape_token;
 using reflect::sanitize::runtime::active_runtime;
 using reflect::sanitize::runtime::build_default_options;
 using reflect::sanitize::runtime::check_dom_witness;
+using reflect::sanitize::runtime::check_parser_witness;
 using reflect::sanitize::runtime::check_tape_witness;
 using reflect::sanitize::runtime::check_text_range_witness;
 using reflect::sanitize::runtime::check_utf8_witness;
@@ -76,13 +78,20 @@ runtime_options witness_collect_options() {
       check_eq(reflect::json::stringify(doc),
                std::string{"{\"values\":[\"key\",17]}"});
 
+      auto ondemand_doc =
+          reflect::json::ondemand::parse(std::string_view{"{\"k\":\"\\u0041\"}"});
+      check(ondemand_doc.has_value(), "escaped on-demand document parses");
+      const auto decoded = (*ondemand_doc)["k"].get_string();
+      check(decoded.has_value(), "escaped on-demand string decodes");
+      check_eq(*decoded, std::string_view{"A"});
+
       const auto& state = active_runtime();
       check(!state.violation_seen, "valid inputs produce no violation");
       check_eq(state.report.entries().size(), std::size_t{0});
       check_eq(state.exit_code(), 0);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
-      check(state.checks_checked >= std::uint64_t{3},
-            "parser, scanner, and builder hooks ran");
+      check(state.checks_checked >= std::uint64_t{6},
+            "parser, scanner, builder, serializer, and ondemand hooks ran");
 #else
       check_eq(state.checks_checked, std::uint64_t{0});
 #endif
@@ -124,11 +133,30 @@ runtime_options witness_collect_options() {
         check_utf8_witness(overlong, 31);
         check_text_range_witness(16, 10, 7, 32);
 
+        check_parser_witness(
+            reflect::sanitize::core::parser_witness{4, 5, 0, 0},
+            reflect::sanitize::runtime::site_parser_run);
+        check_parser_witness(
+            reflect::sanitize::core::parser_witness{
+                4, 0, std::uint64_t{0xFFFFFFFFU} - 1U, 0},
+            reflect::sanitize::runtime::site_parser_run);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+        reflect::engine::builder text_builder;
+        text_builder.append_text("abc");
+        check(text_builder.text_view(10, 1).empty(),
+              "out-of-range text view keeps fallback");
+        constexpr std::size_t expected_entries = 7;
+#else
+        constexpr std::size_t expected_entries = 6;
+#endif
+
         const auto& state = active_runtime();
         check(state.violation_seen, "violations recorded");
-        check_eq(state.violations_seen, std::uint64_t{4});
-        check_eq(state.checks_checked, std::uint64_t{4});
-        check_eq(state.report.entries().size(), std::size_t{4});
+        check_eq(state.violations_seen,
+                 static_cast<std::uint64_t>(expected_entries));
+        check_eq(state.checks_checked,
+                 static_cast<std::uint64_t>(expected_entries));
+        check_eq(state.report.entries().size(), expected_entries);
         check(state.report.entries()[0].error.code_id ==
                   code::dom_child_index_out_of_range,
               "dom fixture code");
@@ -143,9 +171,22 @@ runtime_options witness_collect_options() {
         check_eq(state.report.entries()[1].site_id,
                  reflect::sanitize::runtime::site_scanner_tape_build);
         check_eq(state.report.entries()[3].site_id, std::uint32_t{32});
+        check(state.report.entries()[4].error.code_id ==
+                  code::parser_pos_out_of_bounds,
+              "parser position fixture code");
+        check(state.report.entries()[5].error.code_id ==
+                  code::parser_source_base_overflow,
+              "parser source base fixture code");
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+        check(state.report.entries()[6].error.code_id ==
+                  code::text_offset_out_of_range,
+              "builder text view fixture code");
+        check_eq(state.report.entries()[6].site_id,
+                 reflect::sanitize::runtime::site_engine_builder_text_view);
+#endif
 
         check_text_range_witness(16, 10, 7, 32);
-        check_eq(state.report.entries().size(), std::size_t{4});
+        check_eq(state.report.entries().size(), expected_entries);
         check_eq(state.report.dropped_count(), std::size_t{1});
         check_eq(state.exit_code(), 2);
         return render_active_report_json(7);
@@ -169,5 +210,12 @@ runtime_options witness_collect_options() {
             "text code rendered");
       check(first.find("\"dropped_count\":1") != std::string::npos,
             "duplicate dropped count");
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      check(first.find("\"file\":\"src/engine/engine.cppm\"") !=
+                std::string::npos,
+            "builder site metadata rendered");
+#endif
+      check(first.find("\"category\":\"reflect\"") != std::string::npos,
+            "reflect category rendered");
       reset_runtime(build_default_options());
     }};

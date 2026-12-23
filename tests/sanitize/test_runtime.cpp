@@ -340,8 +340,20 @@ const config_error& expect_config_error(const Result& result,
       check(base != next_line, "line participates");
       check(base != next_class, "check class participates");
       check_eq(reflect::sanitize::runtime::site_engine_builder_finish,
-               witness_site_id("src/engine/engine.cppm", 1553, 1,
+               witness_site_id("src/engine/engine.cppm", 1606, 1,
                                "reflect::engine::builder::finish", "dom", 0));
+      check_eq(reflect::sanitize::runtime::site_serializer_stringify,
+               witness_site_id("src/formats/json/serializer.cppm", 1730, 1,
+                               "reflect::json::stringify", "dom", 0));
+      check_eq(reflect::sanitize::runtime::site_parser_run,
+               witness_site_id("src/formats/json/parser.cppm", 175, 1,
+                               "reflect::json::parser::detail::parser::run",
+                               "parser", 0));
+      const auto location =
+          reflect::sanitize::runtime::site_location_for(
+              reflect::sanitize::runtime::site_parser_run);
+      check_eq(location.file, std::string_view{"src/formats/json/parser.cppm"});
+      check_eq(location.line, std::uint32_t{175});
       check_eq(reflect::sanitize::runtime::site_scanner_tape_build,
                witness_site_id("src/formats/json/scanner.cppm", 2123, 1,
                                "reflect::json::scanner::structural_index::build",
