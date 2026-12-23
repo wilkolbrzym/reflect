@@ -189,6 +189,7 @@ def main() -> int:
     expect_labels("tests/engine/test_reflection.cpp", {"reflection"})
     expect_labels("tests/sanitize/test_sanitize.cpp", {"sanitize"})
     expect_labels("tests/sanitize/test_runtime.cpp", {"sanitize"})
+    expect_labels("tests/sanitize/test_witness.cpp", {"sanitize"})
     expect_labels("tests/simd/test_simd.cpp", {"simd"})
     expect_labels("tests/simd/test_perf_simd.cpp", {"perf_simd"})
     expect_labels("tests/parser/test_parser.cpp", {"parser"})

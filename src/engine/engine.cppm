@@ -14,6 +14,7 @@ module;
 #include <limits>
 #include <new>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -22,6 +23,11 @@ module;
 #include <vector>
 
 export module reflect.engine;
+
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+import reflect.sanitize.core;
+import reflect.sanitize.runtime;
+#endif
 
 export namespace reflect::engine {
 
@@ -1549,6 +1555,49 @@ inline document builder::finish(std::uint32_t root_index) {
     doc_.nodes_.push_back(document::node{});
   }
   doc_.root_ = root_index < doc_.nodes_.size() ? root_index : 0;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  static_assert(static_cast<std::uint8_t>(kind::null_value) ==
+                    static_cast<std::uint8_t>(
+                        reflect::sanitize::core::node_kind::null_value),
+                "engine and sanitize node kinds must agree");
+  static_assert(static_cast<std::uint8_t>(kind::object) ==
+                    static_cast<std::uint8_t>(
+                        reflect::sanitize::core::node_kind::object),
+                "engine and sanitize node kinds must agree");
+  {
+    std::vector<reflect::sanitize::core::node_witness> nodes;
+    nodes.reserve(doc_.nodes_.size());
+    for (const document::node& node : doc_.nodes_) {
+      std::uint32_t offset = 0;
+      std::uint32_t length = 0;
+      if (node.type == kind::string || node.type == kind::array ||
+          node.type == kind::object ||
+          (node.type == kind::floating && node.flag)) {
+        offset = node.data.range.offset;
+        length = node.data.range.length;
+      }
+      nodes.push_back(reflect::sanitize::core::node_witness{
+          static_cast<reflect::sanitize::core::node_kind>(
+              static_cast<std::uint8_t>(node.type)),
+          node.flag, offset, length});
+    }
+    std::vector<reflect::sanitize::core::member_witness> members;
+    members.reserve(doc_.members_.size());
+    for (const document::member& member : doc_.members_) {
+      members.push_back(reflect::sanitize::core::member_witness{
+          member.key_offset, member.key_length, member.value_index});
+    }
+    const reflect::sanitize::core::dom_witness witness{
+        std::span<const reflect::sanitize::core::node_witness>{nodes},
+        std::span<const std::uint32_t>{doc_.elements_},
+        std::span<const reflect::sanitize::core::member_witness>{members},
+        doc_.text_.size(),
+        doc_.root_,
+    };
+    reflect::sanitize::runtime::check_dom_witness(
+        witness, reflect::sanitize::runtime::site_engine_builder_finish);
+  }
+#endif
   return std::move(doc_);
 }
 

@@ -16,6 +16,43 @@ option(REFLECT_BUILD_EXAMPLES "Build the Reflect examples" ON)
 option(REFLECT_BUILD_BENCHMARKS "Build the Reflect benchmarks" ON)
 option(REFLECT_BUILD_FUZZERS "Build Clang libFuzzer harnesses" OFF)
 option(REFLECT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(
+  REFLECTSAN_ENABLE
+  "Enable the ReflectSan sanitizer build configuration defaults"
+  OFF
+)
+option(
+  REFLECTSAN_WITNESS
+  "Enable Reflect-aware witness hook calls in sanitizer builds"
+  OFF
+)
+set(
+  REFLECTSAN_MODE
+  "full"
+  CACHE STRING "Default ReflectSan runtime mode (fast, full, fuzz, ci)"
+)
+set(
+  REFLECTSAN_QUARANTINE_BYTES
+  "1048576"
+  CACHE STRING "Default ReflectSan quarantine capacity in bytes"
+)
+set(
+  REFLECTSAN_REPORT_LIMIT
+  "256"
+  CACHE STRING "Default ReflectSan report entry cap"
+)
+
+if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
+  if(NOT REFLECTSAN_MODE MATCHES "^(fast|full|fuzz|ci)$")
+    message(FATAL_ERROR "REFLECTSAN_MODE must be fast, full, fuzz, or ci")
+  endif()
+  if(NOT REFLECTSAN_QUARANTINE_BYTES MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "REFLECTSAN_QUARANTINE_BYTES must be decimal digits")
+  endif()
+  if(NOT REFLECTSAN_REPORT_LIMIT MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "REFLECTSAN_REPORT_LIMIT must be a positive integer")
+  endif()
+endif()
 
 add_library(reflect)
 add_library(reflect::reflect ALIAS reflect)
@@ -81,6 +118,20 @@ target_sources(
 )
 
 target_compile_features(reflect PUBLIC cxx_std_26)
+
+if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
+  target_compile_definitions(
+    reflect
+    PUBLIC
+      REFLECTSAN_ENABLED=1
+      REFLECTSAN_DEFAULT_MODE="${REFLECTSAN_MODE}"
+      REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}
+      REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}
+  )
+endif()
+if(REFLECTSAN_WITNESS)
+  target_compile_definitions(reflect PUBLIC REFLECTSAN_WITNESS=1)
+endif()
 
 if(MSVC)
   target_compile_options(reflect PUBLIC /W4 /permissive- /Zc:__cplusplus /utf-8)

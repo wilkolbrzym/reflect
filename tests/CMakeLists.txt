@@ -24,6 +24,7 @@ target_sources(
     engine/test_format.cpp
     sanitize/test_sanitize.cpp
     sanitize/test_runtime.cpp
+    sanitize/test_witness.cpp
     simd/test_simd.cpp
     simd/test_simd_avx512.cpp
     scanner/test_scanner.cpp

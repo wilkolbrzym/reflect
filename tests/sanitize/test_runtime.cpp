@@ -298,10 +298,10 @@ const config_error& expect_config_error(const Result& result,
       check(base != next_line, "line participates");
       check(base != next_class, "check class participates");
       check_eq(reflect::sanitize::runtime::site_engine_builder_finish,
-               witness_site_id("src/engine/engine.cppm", 1, 1,
+               witness_site_id("src/engine/engine.cppm", 1553, 1,
                                "reflect::engine::builder::finish", "dom", 0));
       check_eq(reflect::sanitize::runtime::site_scanner_tape_build,
-               witness_site_id("src/formats/json/scanner.cppm", 1, 1,
+               witness_site_id("src/formats/json/scanner.cppm", 2123, 1,
                                "reflect::json::scanner::structural_index::build",
                                "tape", 0));
     }};
