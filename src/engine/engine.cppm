@@ -660,15 +660,24 @@ class value {
   friend class builder;
 
   value(const document* doc, std::uint32_t index) noexcept
-      : doc_(doc), index_(index) {}
+      : doc_(doc) {
+    if (doc != nullptr &&
+        static_cast<std::size_t>(index) < doc->nodes_.size()) {
+      node_ = &doc->nodes_[index];
+    }
+  }
 
-  const document::node* raw() const noexcept;
-  std::string_view string_view_for(std::uint32_t offset, std::uint32_t length) const noexcept;
-  std::string_view key_view(const document::member& member) const noexcept;
+  [[gnu::always_inline]] inline const document::node* raw() const noexcept {
+    return node_;
+  }
+  [[gnu::always_inline]] inline std::string_view string_view_for(
+      std::uint32_t offset, std::uint32_t length) const noexcept;
+  [[gnu::always_inline]] inline std::string_view key_view(
+      const document::member& member) const noexcept;
   const document::member* find_member(std::string_view key) const noexcept;
 
   const document* doc_ = nullptr;
-  std::uint32_t index_ = 0;
+  const document::node* node_ = nullptr;
 };
 
 class builder {
@@ -755,23 +764,20 @@ class builder {
   document doc_;
 };
 
-inline const document::node* value::raw() const noexcept {
-  if (doc_ == nullptr || index_ >= doc_->nodes_.size()) {
-    return nullptr;
+[[gnu::always_inline]] inline std::string_view value::string_view_for(
+    std::uint32_t offset, std::uint32_t length) const noexcept {
+  if (doc_ == nullptr || length == 0) {
+    return {};
   }
-  return &doc_->nodes_[index_];
-}
-
-inline std::string_view value::string_view_for(std::uint32_t offset, std::uint32_t length) const noexcept {
-  if (doc_ == nullptr || length == 0 || doc_->text_.empty() ||
-      offset > doc_->text_.size() ||
-      length > doc_->text_.size() - offset) {
+  const std::size_t text_size = doc_->text_.size();
+  if (offset > text_size || length > text_size - offset) {
     return {};
   }
   return std::string_view{doc_->text_.data() + offset, length};
 }
 
-inline std::string_view value::key_view(const document::member& member) const noexcept {
+[[gnu::always_inline]] inline std::string_view value::key_view(
+    const document::member& member) const noexcept {
   return string_view_for(member.key_offset, member.key_length);
 }
 
@@ -917,7 +923,8 @@ inline bool value::is_negative() const noexcept {
   if (node == nullptr) {
     return 0;
   }
-  if (node->type == kind::array || node->type == kind::object || node->type == kind::string) {
+  if (node->type == kind::array || node->type == kind::object ||
+      node->type == kind::string) {
     return node->data.range.length;
   }
   return 0;
@@ -936,7 +943,7 @@ inline value value::operator[](std::string_view key) const noexcept {
     return value{doc_, member->value_index};
   }
   const auto* node = raw();
-  if (doc_ == nullptr || node == nullptr || node->type != kind::object) {
+  if (node == nullptr || node->type != kind::object) {
     return {};
   }
   return value{doc_, 0};
@@ -944,12 +951,12 @@ inline value value::operator[](std::string_view key) const noexcept {
 
 [[gnu::always_inline]] inline value value::operator[](std::size_t index) const noexcept {
   const auto* node = raw();
-  if (doc_ == nullptr || node == nullptr) {
+  if (node == nullptr) {
     return {};
   }
   if (node->type == kind::array) {
-    const auto base = static_cast<std::size_t>(node->data.range.offset);
-    const auto count = node->data.range.length;
+    const std::size_t base = node->data.range.offset;
+    const std::size_t count = node->data.range.length;
     const std::size_t total = doc_->elements_.size();
     if (index >= count || base > total || count > total - base) {
       return {};
@@ -957,8 +964,8 @@ inline value value::operator[](std::string_view key) const noexcept {
     return value{doc_, doc_->elements_[base + index]};
   }
   if (node->type == kind::object) {
-    const auto base = static_cast<std::size_t>(node->data.range.offset);
-    const auto count = node->data.range.length;
+    const std::size_t base = node->data.range.offset;
+    const std::size_t count = node->data.range.length;
     const std::size_t total = doc_->members_.size();
     if (index >= count || base > total || count > total - base) {
       return {};
@@ -970,11 +977,11 @@ inline value value::operator[](std::string_view key) const noexcept {
 
 [[gnu::always_inline]] inline std::string_view value::key_at(std::size_t index) const noexcept {
   const auto* node = raw();
-  if (doc_ == nullptr || node == nullptr || node->type != kind::object) {
+  if (node == nullptr || node->type != kind::object) {
     return {};
   }
-  const auto base = static_cast<std::size_t>(node->data.range.offset);
-  const auto count = node->data.range.length;
+  const std::size_t base = node->data.range.offset;
+  const std::size_t count = node->data.range.length;
   const std::size_t total = doc_->members_.size();
   if (index >= count || base > total || count > total - base) {
     return {};
