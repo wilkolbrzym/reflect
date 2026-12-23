@@ -2,6 +2,45 @@
 
 All notable changes to Reflect are recorded here. Dates are UTC.
 
+## 2026-12-23 - Conformance, fuzzing, and stability hardening
+
+### Added
+
+- Experimental opt-in reflection inheritance and diamond support through ADL
+  `reflect_bases(const T&)` returning `reflect::engine::base<Base>`
+  descriptors, with compile-time unique-name checks for constexpr hooks,
+  runtime duplicate rejection in parsing and `json::builder`, cycle
+  diagnostics, and DOM/on-demand/stream/typed parity.
+- Repository conformance test suite (`tests/conformance/test_conformance.cpp`)
+  and deterministic self-tests for the CI selector, style checker, and
+  conformance checker.
+- Four Clang libFuzzer targets under `tests/fuzz/` (DOM/clean, on-demand,
+  stream/patch, typed/builder/inheritance), built with
+  `REFLECT_BUILD_FUZZERS=ON` and run by the 60-minute `Fuzz` workflow.
+- `Sanitizer stress` workflow: two 60-minute full-suite ASan+UBSan loops on
+  GCC 16 and Clang 23, using all available cores.
+- CI coverage for GCC 16 and Clang 23 Debug/Release builds, Clang 23
+  ASan+UBSan, and native ARM64 NEON tests.
+- Mandatory pull request labels (`type:*` and `area:*`) enforced by the label
+  guard workflow and documented in `CONTRIBUTING.md`, `AGENTS.md`, and the PR
+  template.
+- JSON Patch deep-document stack safety: iterative DOM conversion, equality,
+  and diff traversal with linear deep-path work, inline stacks, and regression
+  coverage at depth 4096 (arrays) and 2048 (objects) under Clang ASan+UBSan.
+- Stability fixes for recursive reflection traits, inherited/plain typed
+  underflow diagnostics, saturated lazy-exponent validation, on-demand
+  `last_wins` map duplicates, and builder duplicate policies when embedding
+  low-level documents.
+
+### Changed
+
+- Style checks reject UTF-8 BOMs, CRLF line endings, tabs, and trailing
+  whitespace in repository text files.
+- Reflection inheritance status and documentation are updated for the
+  experimental opt-in API.
+- Benchmark workflow opts into AVX-512 only for Intel SDE AVX-512 runs; native
+  and QEMU runs keep the developer gate off.
+
 ## 2026-12-23 - Patch, parity, streams, validation, builder, I/O, reflection breadth
 
 This update consolidates waves 3-5 on `feat/ondemand-simdjson-parity` and the

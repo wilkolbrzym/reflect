@@ -42,9 +42,9 @@ formats are added as modules on top of the same engine.
 | JSON Patch (`reflect.json.patch`) | RFC 6902 `apply_patch` (RFC 6901 pointers) and deterministic `diff`/`diff_json` |
 | JSON builder, I/O, streams, validation | `json::builder`, `json::io`, `json::stream`, `json::validate` modules |
 | Reflection breadth | `vector`, `array`, `pair`, `tuple`, string-keyed maps, enums via `reflect_enum` |
-| Reflection inheritance | Experimental, merged opt-in `reflect_bases` support |
-| Focused CTest suite | Named per-behavior tests, including modern API, clean, patch, parity, stream, builder, io, and stability suites |
-| Smart CI (path-selected tests) | Implemented |
+| Reflection inheritance | Experimental opt-in `reflect_bases` support |
+| Focused CTest suite | Named per-behavior tests, including modern API, clean, patch, parity, stream, builder, io, stability, inheritance, and conformance suites |
+| CI matrix and test selection | GCC 16 and Clang 23 (Debug/Release), x86_64 and ARM64, path-selected tests, conformance checks, ASan+UBSan |
 | Multi-ISA benchmark CI (SDE, QEMU, ARM64) | Implemented |
 | Additional formats | Planned (see `docs/format-guide.md`) |
 
@@ -455,28 +455,40 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 ## Tests and CI
 
 - named per-behavior CTest tests, including `api.*`, `clean.*`, `patch.*`,
-  `dom_api.*`, `stability.*`, `stream.*`, `validate.*`, `builder.*`, and `io.*`
-  suites
-- AArch64 NEON path exercised under `qemu-aarch64` in CI
+  `dom_api.*`, `stability.*`, `stream.*`, `validate.*`, `builder.*`, `io.*`,
+  `inheritance.*`, and `conformance.*` suites
+- AArch64 NEON tests and benchmarks run natively on ARM64 CI runners
 - test code must stay at least 2x library code LOC (enforced by the style check)
 - every behavior has a named focused test registered with CTest
 - labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`,
   `validate`, `parser`, `serializer`, `reflection`, `inheritance`, `format`,
-  `builder`, `io`, `patch`, `dom_api`, `stability`, `final`, `perf_dom`,
-  `perf_typed`, `perf_simd`, `api`, `clean`, `style`, and `architecture`
+  `builder`, `io`, `patch`, `dom_api`, `stability`, `conformance`, `final`,
+  `perf_dom`, `perf_typed`, `perf_simd`, `api`, `clean`, `style`, and
+  `architecture`
 
 CI is smart about what it runs:
 
-- style and architecture checks run on every pull request
+- style, architecture, and repository conformance checks run on every pull
+  request; selector and checker self-tests validate the CI rules themselves
 - code changes select only the affected test labels
 - pushes to `main` run the full suite
-- both GCC 16 and Clang 23 build with warnings as errors
+- GCC 16 and Clang 23 build Debug and Release with warnings as errors
+- GCC 16 and Clang 23 run ASan+UBSan sanitizers on selected tests
+- ARM64 NEON builds and runs selected tests natively on `ubuntu-24.04-arm`
+- four Clang libFuzzer targets cover DOM/clean, on-demand, stream/patch, and
+  typed/builder/inheritance surfaces; the `Fuzz` workflow runs each target for
+  60 minutes on all available cores with ASan+UBSan
+- the `Sanitizer stress` workflow runs two 60-minute full-suite ASan+UBSan
+  loops (Clang 23 and GCC 16) on all available cores
+- pull requests require at least one `type:*` and one `area:*` label, enforced
+  by the label guard workflow
 - benchmark workflow runs the ISA/emulation matrix separately
 
 The selection logic lives in `scripts/ci/select_tests.py`; repository-level
-style and LOC rules live in `scripts/ci/style_check.py`, and the
-`style.*`/`architecture.*` CTest tests enforce source formatting and module
-boundaries.
+style and LOC rules live in `scripts/ci/style_check.py`; repository
+conformance invariants live in `scripts/ci/conformance_check.py` and the
+`conformance.*` CTest suite. The `style.*`/`architecture.*` CTest tests enforce
+source formatting and module boundaries.
 
 ## Repository layout
 
@@ -523,7 +535,7 @@ boundaries.
 - [ ] Second format module to exercise the format guide end to end
 - [ ] Further DOM/on-demand throughput work against Glaze and simdjson baselines
 - [ ] P2996 compiler-reflection backend for GCC where available
-- [ ] Fuzzing and long-running conformance corpus
+- [x] Fuzzing and long-running sanitizer stress testing
 
 ## Contributing
 

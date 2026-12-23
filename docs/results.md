@@ -113,11 +113,16 @@ parse_u64_digits 3814.58 MiB/s.
 
 ## Test and CI facts
 
-- CMake configure registered 1161 focused tests at the time of this
+- CMake configure registered 1231 focused tests at the time of this
   documentation update (verified on 2026-12-23); full-suite pass status on each
   toolchain is tracked by CI and `TODO.md`.
-- The style check reported 2.23x test/library LOC (36922 / 16577 code lines)
+- The style check reported 2.21x test/library LOC (41520 / 18775 code lines)
   at the time of this update; it enforces at least 2.0x.
+- CI covers GCC 16 and Clang 23 in Debug and Release, GCC/Clang ASan+UBSan,
+  ARM64 NEON tests on native runners, and conformance/style/selector self-tests.
+- Four Clang libFuzzer targets run in the `Fuzz` workflow for 60 minutes on all
+  runner cores with ASan+UBSan; the `Sanitizer stress` workflow runs two
+  60-minute full-suite ASan+UBSan loops (GCC 16 and Clang 23).
 - AVX-512 SIMD tests are verified under Intel SDE (`-spr`) as recorded in
   `TODO.md`.
 - Benchmark matrix covers native x86 forced ISAs, SDE AVX-512, QEMU x86 CPU
