@@ -218,6 +218,19 @@ iterations, 262144 bytes):
   `REFLECT_ENABLE_AVX512=1`; default runtime stays AVX2. 7 new differential
   tests (1162 total native pass); verified functionally under Intel SDE with
   opt-in and skipped without opt-in. No AVX-512 benchmarks by design.
+- 2026-12-23 wave 6 Clang support (`b44d4d0`, ex `d630f59`): moved AVX2
+  intrinsic-typed helpers/lambdas into non-exported internal target-attributed
+  helpers so Clang 23 modules no longer fail `-WTU-local-entity-exposure`;
+  exported wrappers stay intrinsic-free. GCC 16 and Clang 23 Release full
+  ctest 1163/1163 pass; GCC AVX2 codegen preserved (classify identical,
+  scan_plain one commutative operand swap). Clang 23 fair benchmark (records
+  MiB/s Reflect/simdjson/Glaze): DOM parse 545.9/964.8/119.5; DOM checksum
+  200.3/354.3/93.1; on-demand parse 637.4/1893.1/443.0; traverse
+  210.3/327.2/185.5; typed DOM 521.0/556.8/515.7; typed stringify
+  263.3/-/378.3; strings DOM parse 780.8/1411.6/277.7; numbers DOM parse
+  540.2/644.3/247.5; nested DOM parse 443.6/784.1/141.7 (checksums
+  identical). Clang classify microbench lower due to harness store-forwarding
+  stall, not library kernel.
 - 2026-12-23 wave 5 on-demand (`3084f98`, ex `e183ecc`): value and
   raw_json_string store resolved token pointers instead of indices,
   pointer-cursor `find_key_scan`, token-pointer array/object views and
