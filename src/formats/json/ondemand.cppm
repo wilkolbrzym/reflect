@@ -2228,18 +2228,22 @@ class raw_json_string {
  private:
   friend class value;
   friend class document;
-  raw_json_string(const document* doc, std::uint32_t index) noexcept
-      : doc_(doc), index_(index) {}
+  raw_json_string(const document* doc,
+                  const scanner::token* token) noexcept
+      : doc_(doc), token_(token) {}
 
   const document* doc_ = nullptr;
-  std::uint32_t index_ = 0;
+  const scanner::token* token_ = nullptr;
 };
 
 class value {
  public:
   value() noexcept = default;
   value(const document* doc, std::uint32_t token_index) noexcept
-      : doc_(doc), index_(token_index) {}
+      : doc_(doc),
+        token_(doc == nullptr ? nullptr : doc->token_at(token_index)) {}
+  value(const document* doc, const scanner::token* token) noexcept
+      : doc_(doc), token_(token) {}
 
   bool valid() const noexcept { return token() != nullptr; }
   bool failed() const noexcept { return !valid(); }
@@ -2402,7 +2406,7 @@ class value {
       noexcept;
 
   const document* doc_ = nullptr;
-  std::uint32_t index_ = 0;
+  const scanner::token* token_ = nullptr;
 };
 
 namespace detail {
@@ -2415,7 +2419,12 @@ struct value_access {
   }
 
   static std::uint32_t index_of(const value& input) noexcept {
-    return input.index_;
+    if (input.doc_ == nullptr || input.token_ == nullptr) {
+      return 0;
+    }
+    const scanner::token* const base =
+        input.doc_->index_.tokens().data();
+    return static_cast<std::uint32_t>(input.token_ - base);
   }
 
   static std::uint32_t token_count(const document& doc) noexcept {
@@ -2511,7 +2520,7 @@ class array_view {
     value operator*() const noexcept;
     iterator& operator++() noexcept;
     bool operator==(const iterator& other) const noexcept {
-      return doc_ == other.doc_ && index_ == other.index_ &&
+      return doc_ == other.doc_ && current_ == other.current_ &&
              end_ == other.end_;
     }
     bool operator!=(const iterator& other) const noexcept {
@@ -2520,12 +2529,12 @@ class array_view {
 
    private:
     friend class array_view;
-    iterator(const document* doc, std::uint32_t index,
-             std::uint32_t end) noexcept
-        : doc_(doc), index_(index), end_(end) {}
+    iterator(const document* doc, const scanner::token* current,
+             const scanner::token* end) noexcept
+        : doc_(doc), current_(current), end_(end) {}
     const document* doc_ = nullptr;
-    std::uint32_t index_ = 0;
-    std::uint32_t end_ = 0;
+    const scanner::token* current_ = nullptr;
+    const scanner::token* end_ = nullptr;
   };
 
   array_view() noexcept = default;
@@ -2539,12 +2548,12 @@ class array_view {
 
  private:
   friend class value;
-  array_view(const document* doc, std::uint32_t first, std::uint32_t end,
-             std::uint32_t count) noexcept
+  array_view(const document* doc, const scanner::token* first,
+             const scanner::token* end, std::uint32_t count) noexcept
       : doc_(doc), first_(first), end_(end), count_(count) {}
   const document* doc_ = nullptr;
-  std::uint32_t first_ = 0;
-  std::uint32_t end_ = 0;
+  const scanner::token* first_ = nullptr;
+  const scanner::token* end_ = nullptr;
   std::uint32_t count_ = 0;
 };
 
@@ -2565,12 +2574,12 @@ class object_view {
 
    private:
     friend class object_view;
-    iterator(const document* doc, std::uint32_t key,
-             std::uint32_t end) noexcept
+    iterator(const document* doc, const scanner::token* key,
+             const scanner::token* end) noexcept
         : doc_(doc), key_(key), end_(end) {}
     const document* doc_ = nullptr;
-    std::uint32_t key_ = 0;
-    std::uint32_t end_ = 0;
+    const scanner::token* key_ = nullptr;
+    const scanner::token* end_ = nullptr;
   };
 
   object_view() noexcept = default;
@@ -2584,12 +2593,12 @@ class object_view {
 
  private:
   friend class value;
-  object_view(const document* doc, std::uint32_t first, std::uint32_t end,
-              std::uint32_t count) noexcept
+  object_view(const document* doc, const scanner::token* first,
+              const scanner::token* end, std::uint32_t count) noexcept
       : doc_(doc), first_(first), end_(end), count_(count) {}
   const document* doc_ = nullptr;
-  std::uint32_t first_ = 0;
-  std::uint32_t end_ = 0;
+  const scanner::token* first_ = nullptr;
+  const scanner::token* end_ = nullptr;
   std::uint32_t count_ = 0;
 };
 
@@ -2751,44 +2760,28 @@ class owning_document {
 // raw_json_string definitions
 
 inline bool raw_json_string::valid() const noexcept {
-  if (doc_ == nullptr) {
-    return false;
-  }
-  const scanner::token* item = doc_->token_at(index_);
-  return item != nullptr && item->is_string();
+  return doc_ != nullptr && token_ != nullptr && token_->is_string();
 }
 
 inline bool raw_json_string::is_escaped() const noexcept {
-  if (doc_ == nullptr) {
-    return false;
-  }
-  const scanner::token* item = doc_->token_at(index_);
-  return item != nullptr &&
-         item->kind == scanner::token_kind::string_escaped;
+  return doc_ != nullptr && token_ != nullptr &&
+         token_->kind == scanner::token_kind::string_escaped;
 }
 
 inline std::string_view raw_json_string::raw() const noexcept {
-  if (doc_ == nullptr) {
-    return {};
-  }
-  const scanner::token* item = doc_->token_at(index_);
-  if (item == nullptr || !item->is_string()) {
+  if (doc_ == nullptr || token_ == nullptr || !token_->is_string()) {
     return {};
   }
   return std::string_view{
-      doc_->input_.data() + item->begin + 1,
-      static_cast<std::size_t>(item->end - item->begin - 2)};
+      doc_->input_.data() + token_->begin + 1,
+      static_cast<std::size_t>(token_->end - token_->begin - 2)};
 }
 
 inline std::string_view raw_json_string::value() const noexcept {
-  if (doc_ == nullptr) {
+  if (doc_ == nullptr || token_ == nullptr || !token_->is_string()) {
     return {};
   }
-  const scanner::token* item = doc_->token_at(index_);
-  if (item == nullptr || !item->is_string()) {
-    return {};
-  }
-  return doc_->string_content(*item);
+  return doc_->string_content(*token_);
 }
 
 inline bool raw_json_string::empty() const noexcept {
@@ -2802,12 +2795,7 @@ inline std::size_t raw_json_string::size() const noexcept {
 // ---------------------------------------------------------------------------
 // value definitions
 
-inline const scanner::token* value::token() const noexcept {
-  if (doc_ == nullptr) {
-    return nullptr;
-  }
-  return doc_->token_at(index_);
-}
+inline const scanner::token* value::token() const noexcept { return token_; }
 
 inline std::size_t value::offset() const noexcept {
   const scanner::token* item = token();
@@ -2942,18 +2930,21 @@ inline std::size_t value::current_depth() const noexcept {
     return 0;
   }
   const auto& tokens = doc_->index_.tokens();
-  if (index_ >= tokens.size()) {
+  const scanner::token* const base = tokens.data();
+  const std::uint32_t self_index =
+      static_cast<std::uint32_t>(item - base);
+  if (self_index >= tokens.size()) {
     return 0;
   }
   std::size_t depth = 0;
   std::uint32_t position = 0;
-  while (position < index_) {
+  while (position < self_index) {
     const scanner::token& current = tokens[position];
     if (current.is_container()) {
       const std::uint32_t subtree_end = current.subtree_end;
       if (subtree_end > position + 1 &&
           subtree_end <= static_cast<std::uint32_t>(tokens.size())) {
-        if (index_ < subtree_end) {
+        if (self_index < subtree_end) {
           ++depth;
           ++position;
           continue;
@@ -3107,7 +3098,7 @@ inline engine::result<raw_json_string> value::get_raw_json_string() const {
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected string");
   }
-  return raw_json_string(doc_, index_);
+  return raw_json_string(doc_, token_);
 }
 
 inline engine::result<array_view> value::get_array() const noexcept {
@@ -3198,20 +3189,24 @@ template <std::size_t FixedSize>
     return {};
   }
   const scanner::token* const tokens = index.tokens().data();
-  if (tokens == nullptr || index_ + 1 > end) {
+  if (tokens == nullptr || item < tokens) {
     return {};
   }
-  std::uint32_t current = index_ + 1;
+  const scanner::token* const stop = tokens + end;
+  if (item + 1 > stop) {
+    return {};
+  }
+  const scanner::token* cursor = item + 1;
   const bool first_wins = doc_->duplicate_policy_ ==
                           engine::format::duplicate_keys::first_wins;
   const char* const input_data = doc_->input_.data();
   value matched;
-  while (current < end) {
-    if (current + 1 >= end) {
+  while (cursor < stop) {
+    if (cursor + 1 >= stop) {
       return {};
     }
-    const scanner::token& key_token = tokens[current];
-    const scanner::token& value_token = tokens[current + 1];
+    const scanner::token& key_token = cursor[0];
+    const scanner::token& value_token = cursor[1];
     bool matches = false;
     if (key_token.kind == scanner::token_kind::string) {
       const std::size_t length =
@@ -3241,18 +3236,19 @@ template <std::size_t FixedSize>
     }
     if (matches) {
       if (first_wins) {
-        return value(doc_, current + 1);
+        return value(doc_, cursor + 1);
       }
-      matched = value(doc_, current + 1);
+      matched = value(doc_, cursor + 1);
     }
     if (value_token.is_container()) {
       const std::uint32_t next = value_token.subtree_end;
-      if (next <= current || next > end) {
+      if (next <= static_cast<std::uint32_t>(cursor - tokens) ||
+          next > end) {
         return {};
       }
-      current = next;
+      cursor = tokens + next;
     } else {
-      current += 2;
+      cursor += 2;
     }
   }
   return matched;
@@ -3272,10 +3268,12 @@ inline value value::operator[](std::size_t element_index) const noexcept {
   const std::uint32_t token_total =
       static_cast<std::uint32_t>(doc_->index_.size());
   const std::uint32_t end = item->subtree_end;
-  if (tokens == nullptr || end > token_total) {
+  if (tokens == nullptr || item < tokens || end > token_total) {
     return {};
   }
-  std::uint32_t current = index_ + 1;
+  const std::uint32_t self_index =
+      static_cast<std::uint32_t>(item - tokens);
+  std::uint32_t current = self_index + 1;
   for (std::size_t i = 0; i < element_index; ++i) {
     if (current >= end) {
       return {};
@@ -3390,10 +3388,15 @@ inline std::string_view value::key_at(
     std::size_t member_index) const noexcept {
   const scanner::token* item = token();
   if (item == nullptr || item->kind != scanner::token_kind::object ||
-      member_index >= item->count) {
+      member_index >= item->count || doc_ == nullptr) {
     return {};
   }
-  std::uint32_t current = index_ + 1;
+  const scanner::token* const base = doc_->index_.tokens().data();
+  if (base == nullptr || item < base) {
+    return {};
+  }
+  std::uint32_t current =
+      static_cast<std::uint32_t>(item - base) + 1;
   for (std::size_t i = 0; i < member_index; ++i) {
     const scanner::token* value_token = doc_->token_at(current + 1);
     if (value_token == nullptr) {
@@ -3421,7 +3424,8 @@ inline array_view value::elements() const noexcept {
   if (item == nullptr || item->kind != scanner::token_kind::array) {
     return array_view{};
   }
-  return array_view(doc_, index_ + 1, item->subtree_end, item->count);
+  const scanner::token* const base = doc_->index_.tokens().data();
+  return array_view(doc_, item + 1, base + item->subtree_end, item->count);
 }
 
 inline object_view value::members() const noexcept {
@@ -3429,45 +3433,51 @@ inline object_view value::members() const noexcept {
   if (item == nullptr || item->kind != scanner::token_kind::object) {
     return object_view{};
   }
-  return object_view(doc_, index_ + 1, item->subtree_end, item->count);
+  const scanner::token* const base = doc_->index_.tokens().data();
+  return object_view(doc_, item + 1, base + item->subtree_end, item->count);
 }
 
 inline object_view value::items() const noexcept { return members(); }
 
 inline value array_view::iterator::operator*() const noexcept {
-  return value(doc_, index_);
+  if (doc_ == nullptr || current_ == nullptr) {
+    return {};
+  }
+  return value(doc_, current_);
 }
 
 inline array_view::iterator& array_view::iterator::operator++() noexcept {
-  if (doc_ != nullptr && index_ < end_) {
-    const scanner::token& item = doc_->index_.at(index_);
-    if (item.is_container()) {
-      const std::uint32_t next = item.subtree_end;
-      index_ = (next > index_ && next <= end_) ? next : end_;
+  if (doc_ != nullptr && current_ != nullptr && current_ < end_) {
+    if (current_->is_container()) {
+      const scanner::token* const base = doc_->index_.tokens().data();
+      const scanner::token* const next = base + current_->subtree_end;
+      current_ = (next > current_ && next <= end_) ? next : end_;
     } else {
-      ++index_;
+      ++current_;
     }
   }
   return *this;
 }
 
 inline member_view object_view::iterator::operator*() const noexcept {
-  if (doc_ == nullptr) {
+  if (doc_ == nullptr || key_ == nullptr) {
     return member_view{std::string_view{}, value{}};
   }
-  const scanner::token& key_token = doc_->index_.at(key_);
-  return member_view{doc_->string_content(key_token), value(doc_, key_ + 1)};
+  const scanner::token& key_token = *key_;
+  return member_view{doc_->string_content(key_token),
+                     value(doc_, key_ + 1)};
 }
 
 inline object_view::iterator& object_view::iterator::operator++() noexcept {
-  if (doc_ != nullptr && key_ < end_) {
-    if (key_ + 1 >= doc_->index_.size()) {
+  if (doc_ != nullptr && key_ != nullptr && key_ < end_) {
+    if (key_ + 1 >= end_) {
       key_ = end_;
       return *this;
     }
-    const scanner::token& value_token = doc_->index_.at(key_ + 1);
+    const scanner::token& value_token = key_[1];
     if (value_token.is_container()) {
-      const std::uint32_t next = value_token.subtree_end;
+      const scanner::token* const base = doc_->index_.tokens().data();
+      const scanner::token* const next = base + value_token.subtree_end;
       key_ = (next > key_ && next <= end_) ? next : end_;
     } else {
       key_ += 2;
@@ -3624,7 +3634,7 @@ inline value document::root() const noexcept {
   if (index_.empty()) {
     return {};
   }
-  return value(this, 0);
+  return value(this, std::uint32_t{0});
 }
 
 inline value document::operator[](std::string_view key) const noexcept {
