@@ -7,59 +7,51 @@ and verified test and CI facts. The authoritative full result table lives in
 
 ## Latest fair comparison (2026-12-23)
 
-The latest published snapshot is in
-[benchmarks/COMPARISON.md](../benchmarks/COMPARISON.md), with 81 result rows
-covering `records`, `strings`, `numbers`, and `nested` payloads across all
-listed operations.
+Full AVX2 benchmark run on `main` (`111d4fc`): AMD EPYC 7763 (Zen 3, 4 vCPU,
+16 GB RAM), GCC 16.0.1 and Clang 23.1.8, Release
+`-O3 -DNDEBUG -march=native`, pinned CPU, 10 iterations x 3 rounds.
+Reflect, simdjson `v5.5.0`, Glaze `v9.1.0`, yyjson `0.13.0`, nlohmann/json
+`v3.12.0`, RapidJSON `v1.1.0`, and Jsonifier `v1.0.2` were compared on all 18
+deterministic payloads; 653 standard, 333 hard, and 100 large-tier rows per
+compiler were checksum-stable and identical across compilers and libraries.
 
-Environment and methodology:
+`records` summary (median wall MiB/s, GCC 16 / Clang 23):
 
-- AMD EPYC 7763 (Zen 3), 4 vCPU, 16 GB RAM, Linux 6.8.0-1073-azure x86_64
-- GCC 16.0.1 20260315 (experimental), Release, warnings as errors for Reflect,
-  no LTO
-- Same flags for every unit: `-O3 -DNDEBUG -std=c++26 -march=native`, plus
-  `-fno-builtin-memcpy` for the GCC 16 snapshot workaround
-- Pinned Glaze `v9.1.0` and simdjson `v5.5.0`
-- Deterministic payloads targeting 262,144 bytes; warmup 5, measured
-  iterations 10
-- Checksums were verified stable and identical across all three libraries for
-  every payload and mode
+| Operation | Reflect | simdjson | Glaze | yyjson | nlohmann | RapidJSON | Jsonifier |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DOM parse | 572.3 / 558.3 | 798.8 / 943.2 | 126.0 / 119.3 | 897.1 / 1122.6 | 75.4 / 71.6 | 297.1 / 225.9 | n/a |
+| DOM parse + checksum | 279.7 / 203.4 | 351.2 / 352.5 | 149.7 / 139.3 | 315.8 / 325.6 | 64.1 / 60.2 | 200.6 / 171.5 | n/a |
+| DOM stringify | 350.9 / 250.1 | n/a | 244.9 / 247.1 | 460.2 / 427.7 | 178.3 / 156.1 | 232.7 / 227.0 | n/a |
+| Typed records (DOM / on-demand) | 608.0 / 515.2, 609.6 / 525.1 | 525.4 / 541.3 | 576.0 / 519.1 | n/a | n/a | n/a | 456.6 / 512.8 |
+| Typed stringify | 457.6 / 549.2 | n/a | 454.5 / 378.3 | n/a | n/a | n/a | 518.2 / 466.1 |
+| On-demand parse | 729.1 / 657.0 | 1401.8 / 1925.8 | 395.6 / 440.8 | n/a | n/a | n/a | n/a |
+| On-demand traverse | 227.7 / 219.9 | 315.1 / 329.7 | 168.2 / 194.0 | n/a | n/a | n/a | n/a |
+| On-demand key lookup | 301.5 / 287.6 | 597.7 / 720.5 | 233.4 / 275.2 | n/a | n/a | n/a | n/a |
 
-`records` summary (median MiB/s):
+Large-file 256 MiB `records` DOM parse (GCC / Clang MiB/s): Reflect 279.8 /
+214.3, simdjson 818.5 / 774.2, yyjson 302.7 / 347.4, RapidJSON 297.5 / 233.1,
+Glaze 129.0 / 121.0, nlohmann 72.4 / 69.9. Peak RSS across the suite was
+3.7 GiB with no OOM.
 
-| Operation | Reflect | simdjson v5.5.0 | Glaze v9.1.0 |
-| --- | ---: | ---: | ---: |
-| Generic DOM parse | 502.97 | 556.66 | 75.61 |
-| DOM parse + checksum | 281.68 | 348.30 | 96.91 |
-| On-demand parse/index | 604.29 | 1419.45 | 421.36 |
-| On-demand traverse | 212.16 | 316.49 | 162.87 |
-| On-demand index `[0..2]` | 595.71 | 1895.26 | 914.68 |
-| On-demand key lookup | 214.22 | 600.70 | 207.16 |
-| Typed `vector<record>` parse (DOM) | 704.29 | 518.23 | 570.60 |
-| Typed `vector<record>` parse (on-demand) | 710.40 | 518.23 | 570.60 |
-| DOM stringify | 184.01 | n/a | 238.62 |
-| Typed stringify | 270.36 | n/a | 461.87 |
+Glaze `v9.1.0` benchmark-suite comparison (43 rows, GCC / Clang MiB/s):
+generic DOM parse large 665.7 / 639.8 vs 202.1 / 185.7; lazy large random
+access 714.4 / 651.0 vs 271.5 / 308.2; contiguous whitespace 39.1 / 42.9 GiB/s
+vs 2.8 / 2.8. Glaze leads indented whitespace, string/float writing, and
+scalar double parsing; full tables are in
+[benchmarks/GLAZE_SUITE.md](../benchmarks/GLAZE_SUITE.md). Clean and workload
+numbers (GCC / Clang MiB/s): minify 184.9 / 201.4, pretty 163.1 / 173.4,
+canonical 94.2 / 94.7, validate 721.1 / 658.2, stream 178.5 / 151.4, patch
+apply 67.9 / 65.4.
 
-Generic DOM parse on the other payloads (median MiB/s):
-
-| Payload | Reflect | simdjson v5.5.0 | Glaze v9.1.0 |
-| --- | ---: | ---: | ---: |
-| `strings` | 693.28 | 1356.34 | 287.67 |
-| `numbers` | 567.77 | 589.39 | 295.20 |
-| `nested` | 462.99 | 684.21 | 150.55 |
-
-Reflect DOM parsing is ahead of Glaze generic DOM on every generic parse and
-checksum row, is close to simdjson on `numbers`, and remains behind simdjson on
-`strings`/`nested` parsing and on-demand indexing/traversal. On-demand typed
-extraction leads both libraries on `records`; DOM stringify and typed stringify
-remain slower than Glaze. Full per-mode observations and fairness notes are in
-[benchmarks/COMPARISON.md](../benchmarks/COMPARISON.md).
-
-Reproduce with:
+Full results and methodology live in
+[benchmarks/EXTERNAL.md](../benchmarks/EXTERNAL.md),
+[benchmarks/COMPARISON.md](../benchmarks/COMPARISON.md), and
+[benchmarks/GLAZE_SUITE.md](../benchmarks/GLAZE_SUITE.md). Reproduce with the
+commands in [benchmarks/README.md](../benchmarks/README.md) or:
 
 ```bash
-COMPARE_DEPS_DIR=/tmp/bench-deps-pinned \
-  bash scripts/ci/run_external_compare.sh --iterations 10 --bytes 262144
+bash scripts/ci/run_external_compare.sh --isa avx2 --tier standard \
+  --payload all --iterations 10 --warmup 5 --rounds 3 --json
 ```
 
 ## Historical snapshots
