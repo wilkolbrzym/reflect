@@ -2047,4 +2047,987 @@ struct stability_default_container_record {
             "DOM past exponent boundary matches on-demand");
     }};
 
+bool property_number_equal(const reflect::engine::value &left, const reflect::engine::value &right) {
+  if (left.is_int64() && right.is_int64()) { return left.as_int64() == right.as_int64(); }
+  if (left.is_int64() != right.is_int64()) {
+    const std::int64_t integer = left.is_int64() ? left.as_int64() : right.as_int64();
+    const double floating = left.is_int64() ? right.as_double() : left.as_double();
+    constexpr double lower = -9223372036854775808.0;
+    constexpr double upper = 9223372036854775808.0;
+    if (!(floating >= lower && floating < upper)) { return false; }
+    if (std::trunc(floating) != floating) { return false; }
+    return static_cast<std::int64_t>(floating) == integer;
+  }
+  return left.as_double() == right.as_double();
+}
+
+bool property_values_equal(const reflect::engine::value &left, const reflect::engine::value &right) {
+  if (left.is_number() || right.is_number()) {
+    if (!left.is_number() || !right.is_number()) { return false; }
+    return property_number_equal(left, right);
+  }
+  if (left.type() != right.type()) { return false; }
+  switch (left.type()) {
+  case kind::null_value:
+    return true;
+  case kind::boolean:
+    return left.as_bool() == right.as_bool();
+  case kind::string:
+    return left.as_string() == right.as_string();
+  case kind::array: {
+    if (left.size() != right.size()) { return false; }
+    for (std::size_t index = 0; index < left.size(); ++index) {
+      if (!property_values_equal(left[index], right[index])) { return false; }
+    }
+    return true;
+  }
+  case kind::object: {
+    if (left.size() != right.size()) { return false; }
+    for (std::size_t index = 0; index < left.size(); ++index) {
+      const std::string_view key = left.key_at(index);
+      const std::optional<reflect::engine::value> found = right.find(key);
+      if (!found.has_value()) { return false; }
+      if (!property_values_equal(left[index], *found)) { return false; }
+    }
+    return true;
+  }
+  case kind::integer:
+  case kind::floating:
+    return property_number_equal(left, right);
+  }
+  return false;
+}
+
+const std::vector<std::string> &property_dom_corpus() {
+  static const std::vector<std::string> corpus = {
+      "null",
+      "true",
+      "false",
+      "0",
+      "-0",
+      "1",
+      "1.0",
+      "-0.0",
+      "1e2",
+      "1e-5",
+      "9223372036854775807",
+      "-9223372036854775808",
+      "9223372036854775808",
+      "18446744073709551615",
+      "1.7976931348623157e308",
+      R"("simple")",
+      R"("a\nb\t\"\\\/\b\f\r")",
+      R"("\u0041\u00e9\ud83d\ude00\u0000")",
+      "\"caf\xc3\xa9 \xe2\x82\xac\"",
+      "[]",
+      "{}",
+      "[1,2,3]",
+      R"([null,true,false,"x",{"k":[1.5,-0.0]}])",
+      R"({"z":1,"a":{"b":[1,2],"c":{"b":[],"a":{}}},"m":"v"})",
+      R"({"a":1,"a":2,"b":{"c":3,"c":4}})",
+      R"({"a":1,"\u0061":2})",
+      R"({"a\/b":"x\/y","~k~":{"~0":1}})",
+  };
+  return corpus;
+}
+
+const std::vector<std::string> &property_scanner_corpus() {
+  static const std::vector<std::string> corpus = {
+      "null",
+      "true",
+      "false",
+      "0",
+      "-0.0",
+      "1.5e2",
+      R"("plain")",
+      R"("esc\n\u00e9")",
+      "\"caf\xc3\xa9\"",
+      "[]",
+      "{}",
+      "[1,2,3]",
+      R"({"a":1,"b":[true,null,"x"],"c":{"d":{"e":[]}}})",
+      R"({"a\/b":"x\/y","~k~":{"~0":1}})",
+      " \t[ { \"a\" : [ 1 , -2.5 , { \"b\" : \"c\" } ] } ] \n",
+  };
+  return corpus;
+}
+
+bool property_verify_tape_value(std::string_view input, const reflect::json::scanner::structural_index &index,
+                                const reflect::engine::value &value, std::size_t &cursor, std::string &why) {
+  auto bad = [&](const char *message) {
+    why = message;
+    return false;
+  };
+  if (cursor >= index.size()) { return bad("token cursor out of range"); }
+  const auto &item = index.at(cursor);
+  const std::size_t token_index = cursor;
+  const std::size_t begin = item.begin;
+  const std::size_t end = item.end;
+  if (begin >= end || end > input.size()) { return bad("token bounds"); }
+  if (item.is_container()) {
+    if (item.subtree_end <= token_index || item.subtree_end > index.size()) {
+      return bad("container subtree_end bounds");
+    }
+    if (item.kind == reflect::json::scanner::token_kind::array) {
+      if (!value.is_array() || input[begin] != '[' || input[end - 1] != ']' || item.count != value.size()) {
+        return bad("array token/kind/count mismatch");
+      }
+      std::size_t next = token_index + 1;
+      for (std::size_t i = 0; i < value.size(); ++i) {
+        if (!property_verify_tape_value(input, index, value[i], next, why)) { return false; }
+      }
+      if (next != item.subtree_end) { return bad("array subtree_end mismatch"); }
+      cursor = next;
+      return true;
+    }
+    if (!value.is_object() || input[begin] != '{' || input[end - 1] != '}' || item.count != value.size()) {
+      return bad("object token/kind/count mismatch");
+    }
+    std::size_t next = token_index + 1;
+    for (std::size_t i = 0; i < value.size(); ++i) {
+      if (next >= index.size()) { return bad("missing object key"); }
+      const auto &key = index.at(next);
+      if (!key.is_string() || key.begin >= key.end || key.end > input.size() || key.end - key.begin < 2 ||
+          input[key.begin] != '"' || input[key.end - 1] != '"' || key.subtree_end != 0 || key.count != 0) {
+        return bad("malformed object key token");
+      }
+      std::string decoded;
+      reflect::engine::error decode_error;
+      const std::string_view body = input.substr(key.begin + 1, key.end - key.begin - 2);
+      if (!reflect::json::scanner::decode_string(body, key.begin + 1, decoded, decode_error) ||
+          decoded != value.key_at(i)) {
+        return bad("object key decode/value mismatch");
+      }
+      ++next;
+      if (!property_verify_tape_value(input, index, value[i], next, why)) { return false; }
+    }
+    if (next != item.subtree_end) { return bad("object subtree_end mismatch"); }
+    cursor = next;
+    return true;
+  }
+  if (item.subtree_end != 0 || item.count != 0) { return bad("scalar metadata"); }
+  const std::string_view lexeme = input.substr(begin, end - begin);
+  cursor = token_index + 1;
+  using reflect::json::scanner::token_kind;
+  switch (item.kind) {
+  case token_kind::null_value:
+    return value.is_null() && lexeme == "null" ? true : bad("null mismatch");
+  case token_kind::true_value:
+    return value.is_bool() && value.as_bool() && lexeme == "true" ? true : bad("true mismatch");
+  case token_kind::false_value:
+    return value.is_bool() && !value.as_bool() && lexeme == "false" ? true : bad("false mismatch");
+  case token_kind::number: {
+    auto parsed = reflect::json::parse(lexeme);
+    if (!value.is_number() || !parsed || !property_values_equal(parsed->root(), value)) {
+      return bad("number mismatch");
+    }
+    return true;
+  }
+  case token_kind::string:
+  case token_kind::string_escaped: {
+    if (!value.is_string() || end - begin < 2 || input[begin] != '"' || input[end - 1] != '"') {
+      return bad("string mismatch");
+    }
+    const std::string_view body = input.substr(begin + 1, end - begin - 2);
+    std::string decoded;
+    reflect::engine::error decode_error;
+    if (!reflect::json::scanner::decode_string(body, begin + 1, decoded, decode_error) ||
+        decoded != value.as_string()) {
+      return bad("string content mismatch");
+    }
+    const bool has_escape = body.find('\\') != std::string_view::npos;
+    if ((item.kind == token_kind::string_escaped) != has_escape) { return bad("string escaped flag mismatch"); }
+    return true;
+  }
+  default:
+    return bad("unexpected token kind");
+  }
+}
+
+void property_check_scanner_structure(std::string_view input, std::string_view what) {
+  const std::string label = std::string{what} + " " + quote(input);
+  auto dom = reflect::json::parse(input);
+  check(dom.has_value(), label + ": DOM parse failed");
+  auto scanned = reflect::json::scanner::build(input);
+  check(scanned.has_value(), label + ": scanner build failed");
+  if (!dom || !scanned) { return; }
+  check(!scanned->empty(), label + ": scanner produced no tokens");
+  if (scanned->empty()) { return; }
+  const reflect::json::scanner::token &root_token = scanned->at(0);
+  if (root_token.is_container()) { check_eq(static_cast<std::size_t>(root_token.subtree_end), scanned->size()); }
+  const std::size_t first = input.find_first_not_of(" \t\n\r");
+  const std::size_t last = input.find_last_not_of(" \t\n\r");
+  check(first != std::string_view::npos && last != std::string_view::npos, label + ": input has no tokens");
+  if (first != std::string_view::npos && last != std::string_view::npos) {
+    check_eq(static_cast<std::size_t>(root_token.begin), first);
+    check_eq(static_cast<std::size_t>(root_token.end), last + 1);
+  }
+  std::size_t cursor = 0;
+  std::string why;
+  const bool ok = property_verify_tape_value(input, *scanned, dom->root(), cursor, why);
+  check(ok, label + ": " + why);
+  check_eq(cursor, scanned->size());
+}
+
+// @test stability.property.dom_roundtrip_canonical
+[[maybe_unused]] static const registrar test_stability_property_dom_roundtrip{
+    "stability.property.dom_roundtrip_canonical", [] {
+      for (const std::string &input : property_dom_corpus()) {
+        const std::string label = "dom roundtrip " + quote(input);
+        const document first = dom_ok(input);
+        const std::string serialized = reflect::json::stringify(first);
+        auto reparsed = reflect::json::parse(serialized);
+        check(reparsed.has_value(), label + ": serialized text parses");
+        if (reparsed) {
+          check(property_values_equal(first.root(), reparsed->root()),
+                label + ": parse-stringify-parse semantic equality");
+          check_eq(clean_string(canonical(reflect::json::stringify(*reparsed)), label + " canonical reparsed"),
+                   clean_string(canonical(serialized), label + " canonical serialized"));
+        }
+        const std::string canon = clean_string(canonical(input), label + " canonical");
+        auto canon_dom = reflect::json::parse(canon);
+        check(canon_dom.has_value(), label + ": canonical output parses");
+        if (canon_dom) {
+          check(property_values_equal(first.root(), canon_dom->root()), label + ": canonical preserves semantic value");
+        }
+        check_eq(clean_string(canonical(canon), label + " canonical twice"), canon);
+        check_eq(clean_string(canonical(serialized), label + " canonical serialized"), canon);
+      }
+
+      parse_options last;
+      last.duplicates = duplicate_keys::last_wins;
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      const std::string duplicates = R"({"a":1,"\u0061":2,"b":{"c":3,"c":4}})";
+      const document dom_last = dom_ok(duplicates, last);
+      const document dom_first = dom_ok(duplicates, first);
+      check_eq(reflect::json::stringify(dom_last), std::string{R"({"a":2,"b":{"c":4}})"});
+      check_eq(reflect::json::stringify(dom_first), std::string{R"({"a":1,"b":{"c":3}})"});
+      auto rejected = reflect::json::parse(duplicates, reject);
+      check(!rejected.has_value(), "DOM duplicate reject fails");
+      if (!rejected) {
+        check_eq(rejected.error().code, error_code::duplicate_key);
+        check_eq(rejected.error().offset, std::size_t{7});
+      }
+      reflect::json::clean::canonical_options canon_last;
+      canon_last.duplicates = duplicate_keys::last_wins;
+      reflect::json::clean::canonical_options canon_first;
+      canon_first.duplicates = duplicate_keys::first_wins;
+      reflect::json::clean::canonical_options canon_reject;
+      canon_reject.duplicates = duplicate_keys::reject;
+      check_eq(clean_string(canonical(duplicates, canon_last), "canonical last wins"),
+               std::string{R"({"a":2,"b":{"c":4}})"});
+      check_eq(clean_string(canonical(duplicates, canon_first), "canonical first wins"),
+               std::string{R"({"a":1,"b":{"c":3}})"});
+      auto canon_dup_reject = canonical(duplicates, canon_reject);
+      check(!canon_dup_reject.has_value(), "canonical duplicate reject fails");
+      if (!canon_dup_reject) {
+        check_eq(canon_dup_reject.error().code, error_code::duplicate_key);
+        check_eq(canon_dup_reject.error().offset, std::size_t{7});
+      }
+
+      for (const char *text : {"1e999", "-1e999", "1e309", "1.7976931348623159e308", "-1.7976931348623159e308"}) {
+        const std::string input{text};
+        const std::string label = "overflow " + input;
+        auto parsed = reflect::json::parse(input);
+        check(!parsed.has_value(), label + ": DOM rejects");
+        if (!parsed) { check_eq(parsed.error().code, error_code::number_out_of_range); }
+        auto od_doc = reflect::json::ondemand::parse(input);
+        if (od_doc) {
+          auto as_double = od_doc->root().get_double();
+          check(!as_double.has_value(), label + ": on-demand get_double fails");
+          if (!as_double) { check_eq(as_double.error().code, error_code::number_out_of_range); }
+        }
+        auto canon = canonical(input);
+        check(!canon.has_value(), label + ": canonical rejects");
+        if (!canon) { check_eq(canon.error().code, error_code::number_out_of_range); }
+      }
+      for (const char *text : {"NaN", "Infinity", "-Infinity", "nan", "inf"}) {
+        const std::string input{text};
+        const std::string label = "nonfinite literal " + input;
+        check(!reflect::json::parse(input).has_value(), label + ": DOM rejects");
+        check(!reflect::json::ondemand::parse(input).has_value(), label + ": on-demand rejects");
+        check(!reflect::json::ondemand::parse<double>(input).has_value(), label + ": on-demand typed rejects");
+        check(!canonical(input).has_value(), label + ": canonical rejects");
+      }
+    }};
+
+enum class stability_prop_mode : int { off = 0, on = 1, automatic = 2 };
+
+auto reflect_enum(const stability_prop_mode &) {
+  return std::tuple{
+      reflect::engine::enum_entry<stability_prop_mode>{stability_prop_mode::off, "off"},
+      reflect::engine::enum_entry<stability_prop_mode>{stability_prop_mode::on, "on"},
+      reflect::engine::enum_entry<stability_prop_mode>{stability_prop_mode::automatic, "auto"},
+  };
+}
+
+struct stability_prop_record {
+  std::int64_t id = 0;
+  bool active = false;
+  std::string name;
+  std::vector<int> values;
+  std::array<int, 3> triple{0, 0, 0};
+  std::pair<std::string, int> pair_value;
+  std::tuple<int, bool, std::string> tuple_value;
+  std::map<std::string, int> table;
+  stability_prop_mode mode = stability_prop_mode::off;
+  std::optional<int> extra;
+};
+
+[[maybe_unused]] auto reflect_fields(const stability_prop_record &) {
+  return std::tuple{
+      reflect::engine::field{"id", &stability_prop_record::id},
+      reflect::engine::field{"active", &stability_prop_record::active},
+      reflect::engine::field{"name", &stability_prop_record::name},
+      reflect::engine::field{"values", &stability_prop_record::values},
+      reflect::engine::field{"triple", &stability_prop_record::triple},
+      reflect::engine::field{"pair_value", &stability_prop_record::pair_value},
+      reflect::engine::field{"tuple_value", &stability_prop_record::tuple_value},
+      reflect::engine::field{"table", &stability_prop_record::table},
+      reflect::engine::field{"mode", &stability_prop_record::mode},
+      reflect::engine::field{"extra", &stability_prop_record::extra},
+  };
+}
+
+void property_check_record_equal(const stability_prop_record &actual, const stability_prop_record &expected,
+                                 std::string_view what) {
+  const std::string label{what};
+  check_eq(actual.id, expected.id);
+  check_eq(actual.active, expected.active);
+  check_eq(actual.name, expected.name);
+  check(actual.values == expected.values, label + ": values");
+  check(actual.triple == expected.triple, label + ": triple");
+  check(actual.pair_value == expected.pair_value, label + ": pair_value");
+  check(actual.tuple_value == expected.tuple_value, label + ": tuple_value");
+  check(actual.table == expected.table, label + ": table");
+  check(actual.mode == expected.mode, label + ": mode");
+  check(actual.extra == expected.extra, label + ": extra");
+}
+
+// @test stability.property.dom_ondemand_typed_parity
+[[maybe_unused]] static const registrar test_stability_property_typed_parity{
+    "stability.property.dom_ondemand_typed_parity", [] {
+      const std::vector<std::string> inputs = {
+          R"({"id":7,"active":true,"name":"alpha","values":[1,-2,3],"triple":[4,5,6],"pair_value":["k",8],"tuple_value":[9,true,"z"],"table":{"b":2,"a":1},"mode":"on"})",
+          R"({ "name" : "caf\u00e9\/\\\"q\"" , "mode" : "auto" , "extra" : 11 , "table" : { "x\/y" : -3 , "~z" : 4 } , "tuple_value" : [ 0 , false , "" ] , "pair_value" : [ "" , 0 ] , "triple" : [ 0 , 0 , 0 ] , "values" : [ ] , "active" : false , "id" : 0 })",
+          R"({"id":-9223372036854775808,"active":true,"name":"","values":[0],"triple":[1,2,3],"pair_value":["p",-1],"tuple_value":[-5,true,"t"],"table":{},"mode":"off","extra":null})",
+      };
+      for (const std::string &input : inputs) {
+        const std::string label = "typed parity " + quote(input);
+        auto dom_doc = reflect::json::parse(input);
+        auto od_doc = reflect::json::ondemand::parse(input);
+        auto dom_typed = reflect::json::parse<stability_prop_record>(input);
+        auto od_typed = reflect::json::ondemand::parse<stability_prop_record>(input);
+        check(dom_doc.has_value(), label + ": DOM document");
+        check(od_doc.has_value(), label + ": on-demand document");
+        check(dom_typed.has_value(),
+              label + ": DOM typed " + (dom_typed ? std::string{} : reflect::test::describe(dom_typed.error())));
+        check(od_typed.has_value(),
+              label + ": on-demand typed " + (od_typed ? std::string{} : reflect::test::describe(od_typed.error())));
+        if (!dom_doc || !od_doc || !dom_typed || !od_typed) { continue; }
+        property_check_record_equal(*dom_typed, *od_typed, label);
+        auto from_dom = reflect::json::from_document<stability_prop_record>(*dom_doc);
+        check(from_dom.has_value(), label + ": from_document");
+        if (from_dom) { property_check_record_equal(*from_dom, *dom_typed, label + " from_document"); }
+        auto od_doc_typed = od_doc->to<stability_prop_record>();
+        check(od_doc_typed.has_value(), label + ": document to<T>");
+        if (od_doc_typed) { property_check_record_equal(*od_doc_typed, *dom_typed, label + " document to<T>"); }
+        check_eq(dom_doc->root()["id"].as_int64(), od_doc->root()["id"].as_int64());
+        check_eq(dom_doc->root()["active"].as_bool(), od_doc->root()["active"].as_bool());
+        check_eq(dom_doc->root()["name"].as_string(), od_doc->root()["name"].as_string());
+        check_eq(dom_doc->root()["values"].size(), od_doc->root()["values"].size());
+        check_eq(dom_doc->root()["triple"].size(), od_doc->root()["triple"].size());
+        check_eq(dom_doc->root()["table"].size(), od_doc->root()["table"].size());
+        check_eq(dom_doc->root()["mode"].as_string(), od_doc->root()["mode"].as_string());
+        const std::string dom_text = reflect::json::stringify(*dom_typed);
+        const std::string od_text = reflect::json::stringify(*od_typed);
+        check_eq(dom_text, od_text);
+        check_eq(clean_string(canonical(reflect::json::stringify(*dom_doc)), label + " canonical document"),
+                 clean_string(canonical(input), label + " canonical input"));
+      }
+
+      const auto first = reflect::json::parse<stability_prop_record>(inputs[0]);
+      check(first.has_value(), "first record DOM parse");
+      if (first) {
+        check_eq(first->id, std::int64_t{7});
+        check(first->active, "first record active");
+        check_eq(first->name, std::string{"alpha"});
+        check(first->values == std::vector<int>{1, -2, 3}, "first record values");
+        check(first->triple == std::array<int, 3>{4, 5, 6}, "first record triple");
+        check(first->pair_value == std::pair<std::string, int>{"k", 8}, "first record pair");
+        check(first->tuple_value == std::tuple<int, bool, std::string>{9, true, "z"}, "first record tuple");
+        check(first->table == (std::map<std::string, int>{{"a", 1}, {"b", 2}}), "first record table");
+        check(first->mode == stability_prop_mode::on, "first record mode");
+        check(!first->extra.has_value(), "first record missing optional");
+      }
+      const std::string bad_type =
+          R"({"id":"oops","active":true,"name":"alpha","values":[1,-2,3],"triple":[4,5,6],"pair_value":["k",8],"tuple_value":[9,true,"z"],"table":{"b":2,"a":1},"mode":"on"})";
+      auto dom_bad = reflect::json::parse<stability_prop_record>(bad_type);
+      auto od_bad = reflect::json::ondemand::parse<stability_prop_record>(bad_type);
+      check(!dom_bad.has_value(), "DOM typed bad type fails");
+      if (!dom_bad) {
+        check_eq(dom_bad.error().code, error_code::type_mismatch);
+        check_eq(dom_bad.error().path, std::string{"/id"});
+      }
+      check(!od_bad.has_value(), "on-demand typed bad type fails");
+      if (!od_bad) {
+        check_eq(od_bad.error().code, error_code::type_mismatch);
+        check_eq(od_bad.error().path, std::string{"/id"});
+      }
+      const std::string missing =
+          R"({"active":true,"name":"alpha","values":[1,-2,3],"triple":[4,5,6],"pair_value":["k",8],"tuple_value":[9,true,"z"],"table":{"b":2,"a":1},"mode":"on"})";
+      auto dom_missing = reflect::json::parse<stability_prop_record>(missing);
+      auto od_missing = reflect::json::ondemand::parse<stability_prop_record>(missing);
+      check(!dom_missing.has_value(), "DOM typed missing field fails");
+      if (!dom_missing) {
+        check_eq(dom_missing.error().code, error_code::missing_field);
+        check_eq(dom_missing.error().path, std::string{"/id"});
+      }
+      check(!od_missing.has_value(), "on-demand typed missing field fails");
+      if (!od_missing) {
+        check_eq(od_missing.error().code, error_code::missing_field);
+        check_eq(od_missing.error().path, std::string{"/id"});
+      }
+    }};
+
+// @test stability.property.scanner_structural_invariants
+[[maybe_unused]] static const registrar test_stability_property_scanner{
+    "stability.property.scanner_structural_invariants", [] {
+      for (const std::string &input : property_scanner_corpus()) {
+        property_check_scanner_structure(input, "scanner corpus");
+      }
+      const std::vector<std::string> invalid = {
+          R"({"a":})", "[1,]", "01", "\"unterminated", "NaN", "tru", "1 2", "[1 2]", R"({"a" 1})", " ",
+      };
+      for (const std::string &input : invalid) {
+        check(!reflect::json::parse(input).has_value(), "DOM rejects invalid " + quote(input));
+        check(!reflect::json::scanner::build(input).has_value(), "scanner rejects invalid " + quote(input));
+      }
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      const std::string duplicate = R"({"a":1,"a":2})";
+      auto dom_last = reflect::json::parse(duplicate);
+      auto dom_first = reflect::json::parse(duplicate, first);
+      check(dom_last.has_value() && dom_last->root().size() == 1, "DOM last wins dedupes duplicate");
+      check(dom_first.has_value() && dom_first->root().size() == 1, "DOM first wins dedupes duplicate");
+      if (dom_last) { check_eq(dom_last->root()["a"].as_int64(), std::int64_t{2}); }
+      if (dom_first) { check_eq(dom_first->root()["a"].as_int64(), std::int64_t{1}); }
+      auto scanned_default = reflect::json::scanner::build(duplicate);
+      check(scanned_default.has_value(), "scanner default duplicate build");
+      if (scanned_default) {
+        check_eq(scanned_default->size(), std::size_t{5});
+        check_eq(scanned_default->at(0).kind, reflect::json::scanner::token_kind::object);
+        check_eq(scanned_default->at(0).count, std::uint32_t{2});
+        check_eq(scanned_default->at(0).subtree_end, std::uint32_t{5});
+      }
+      auto dom_rejected = reflect::json::parse(duplicate, reject);
+      check(!dom_rejected.has_value(), "DOM duplicate reject");
+      if (!dom_rejected) {
+        check_eq(dom_rejected.error().code, error_code::duplicate_key);
+        check_eq(dom_rejected.error().offset, std::size_t{7});
+      }
+      auto scanned_rejected = reflect::json::scanner::build(duplicate, reject);
+      check(!scanned_rejected.has_value(), "scanner duplicate reject");
+      if (!scanned_rejected) {
+        check_eq(scanned_rejected.error().code, error_code::duplicate_key);
+        check_eq(scanned_rejected.error().offset, std::size_t{7});
+      }
+      auto empty_array = reflect::json::scanner::build("[\n]");
+      check(empty_array.has_value(), "scanner empty array");
+      if (empty_array) {
+        check_eq(empty_array->size(), std::size_t{1});
+        check_eq(empty_array->at(0).kind, reflect::json::scanner::token_kind::array);
+        check_eq(empty_array->at(0).begin, std::uint32_t{0});
+        check_eq(empty_array->at(0).end, std::uint32_t{3});
+        check_eq(empty_array->at(0).subtree_end, std::uint32_t{1});
+        check_eq(empty_array->at(0).count, std::uint32_t{0});
+      }
+    }};
+
+// @test stability.property.patch_diff_apply_roundtrip
+[[maybe_unused]] static const registrar test_stability_property_patch{
+    "stability.property.patch_diff_apply_roundtrip", [] {
+      struct property_patch_pair {
+        std::string left;
+        std::string right;
+        std::vector<std::string> needles;
+      };
+      const std::vector<property_patch_pair> pairs = {
+          {R"({"a/b":{"c~d":1},"list":[1,2],"drop":true})",
+           R"({"a/b":{"c~d":2,"e/f":3},"list":[1,2,3]})",
+           {"/a~1b/c~0d", "/a~1b/e~1f", "/list/-", "/drop"}},
+          {R"({"arr":[{"id":1},{"id":2},{"id":3},{"id":4}]})",
+           R"({"arr":[{"id":1,"tag":"x"},{"id":2}]})",
+           {"/arr/0/tag", "/arr/3", "/arr/2"}},
+          {"1", "[1,2]", {}},
+          {R"({"a":1})", "null", {}},
+          {R"({"n":1,"neg":-0.0,"big":9223372036854775807,"huge":9223372036854775808,"k/~":{"~":[]}})",
+           R"({"n":1.0,"neg":0,"big":-9223372036854775808,"huge":18446744073709551615,"k/~":{"~":[1]}})",
+           {"/k~1~0/~0/-"}},
+      };
+      for (const property_patch_pair &pair : pairs) {
+        const std::string label = "patch roundtrip " + quote(pair.left) + " -> " + quote(pair.right);
+        const document left_doc = dom_ok(pair.left);
+        const document right_doc = dom_ok(pair.right);
+        const std::string left_before = reflect::json::stringify(left_doc);
+        auto diff_doc = reflect::json::patch::diff(left_doc, right_doc);
+        check(diff_doc.has_value(), label + ": diff succeeds");
+        if (!diff_doc) { continue; }
+        const std::string patch_text = reflect::json::stringify(*diff_doc);
+        for (const std::string &needle : pair.needles) {
+          check(patch_text.find(needle) != std::string::npos, label + ": patch contains " + needle);
+        }
+        auto reparsed_patch = reflect::json::parse(patch_text);
+        check(reparsed_patch.has_value(), label + ": patch parses");
+        if (reparsed_patch) {
+          check(property_values_equal(reparsed_patch->root(), diff_doc->root()), label + ": patch roundtrip equality");
+        }
+        auto applied = reflect::json::patch::apply_patch(left_doc, *diff_doc);
+        check(applied.has_value(), label + ": apply succeeds");
+        if (applied) {
+          check(property_values_equal(applied->root(), right_doc.root()), label + ": applied equals right");
+          auto residual = reflect::json::patch::diff(*applied, right_doc);
+          check(residual.has_value(), label + ": residual diff succeeds");
+          if (residual) { check_eq(reflect::json::stringify(*residual), std::string{"[]"}); }
+        }
+        auto applied_text = reflect::json::patch::apply_patch(pair.left, patch_text);
+        check(applied_text.has_value(), label + ": textual apply succeeds");
+        if (applied_text) {
+          check(property_values_equal(applied_text->root(), right_doc.root()),
+                label + ": textual applied equals right");
+        }
+        auto diff_again = reflect::json::patch::diff(left_doc, right_doc);
+        check(diff_again.has_value(), label + ": diff deterministic");
+        if (diff_again) { check_eq(reflect::json::stringify(*diff_again), patch_text); }
+        auto diff_json_result = reflect::json::patch::diff_json(pair.left, pair.right);
+        check(diff_json_result.has_value(), label + ": diff_json succeeds");
+        if (diff_json_result) { check_eq(reflect::json::stringify(*diff_json_result), patch_text); }
+        check_eq(reflect::json::stringify(left_doc), left_before);
+      }
+    }};
+
+// @test stability.property.builder_roundtrip_duplicates
+[[maybe_unused]] static const registrar test_stability_property_builder{
+    "stability.property.builder_roundtrip_duplicates", [] {
+      const auto build_document = [](reflect::json::builder &input, std::string_view what) -> document {
+        auto built = input.build();
+        if (!built) { fail(std::string{what} + ": " + reflect::test::describe(built.error())); }
+        return std::move(*built);
+      };
+      const auto stage_record = [](reflect::json::builder &out) -> reflect::json::builder & {
+        return out.begin_object()
+            .key("id").integer(7)
+            .key("active").boolean(true)
+            .key("name").string("build\xc3\xa9")
+            .key("values").begin_array().integer(1).integer(-2).integer(3).end_array()
+            .key("triple").begin_array().integer(4).integer(5).integer(6).end_array()
+            .key("pair_value").begin_array().string("k").integer(8).end_array()
+            .key("tuple_value").begin_array().integer(9).boolean(true).string("z").end_array()
+            .key("table").begin_object().key("z").integer(1).key("a").integer(2).end_object()
+            .key("mode").string("auto")
+            .key("extra").integer(11)
+            .end_object();
+      };
+
+      stability_prop_record expected;
+      expected.id = 7;
+      expected.active = true;
+      expected.name = std::string{"build\xc3\xa9"};
+      expected.values = std::vector<int>{1, -2, 3};
+      expected.triple = std::array<int, 3>{4, 5, 6};
+      expected.pair_value = std::pair<std::string, int>{"k", 8};
+      expected.tuple_value = std::tuple<int, bool, std::string>{9, true, "z"};
+      expected.table = std::map<std::string, int>{{"z", 1}, {"a", 2}};
+      expected.mode = stability_prop_mode::automatic;
+      expected.extra = 11;
+
+      reflect::json::builder record_builder;
+      stage_record(record_builder);
+      const document built_doc = build_document(record_builder, "builder record");
+      const std::string serialized = reflect::json::stringify(built_doc);
+      auto dom_typed = reflect::json::parse<stability_prop_record>(serialized);
+      auto od_typed = reflect::json::ondemand::parse<stability_prop_record>(serialized);
+      check(dom_typed.has_value(),
+            "builder DOM typed parse " + (dom_typed ? std::string{} : reflect::test::describe(dom_typed.error())));
+      check(od_typed.has_value(),
+            "builder on-demand typed parse " + (od_typed ? std::string{} : reflect::test::describe(od_typed.error())));
+      if (dom_typed) { property_check_record_equal(*dom_typed, expected, "builder DOM typed"); }
+      if (od_typed) { property_check_record_equal(*od_typed, expected, "builder on-demand typed"); }
+      auto from_built = reflect::json::from_document<stability_prop_record>(built_doc);
+      check(from_built.has_value(), "builder from_document");
+      if (from_built) { property_check_record_equal(*from_built, expected, "builder from_document"); }
+      auto dom_direct = reflect::json::parse(serialized);
+      auto od_direct = reflect::json::ondemand::parse(serialized);
+      check(dom_direct.has_value() && od_direct.has_value(), "builder document parses through DOM and on-demand");
+      if (dom_direct) {
+        check(property_values_equal(dom_direct->root(), built_doc.root()), "builder DOM roundtrip equality");
+      }
+      if (od_direct) {
+        check_eq(od_direct->root()["name"].as_string(), std::string_view{expected.name});
+        check_eq(od_direct->root()["extra"].as_int64(), std::int64_t{11});
+      }
+
+      reflect::json::builder reflected;
+      reflected.value(expected);
+      const document reflected_doc = build_document(reflected, "builder reflected");
+      const std::string reflected_serialized = reflect::json::stringify(reflected_doc);
+      check_eq(clean_string(canonical(reflected_serialized), "canonical reflected"),
+               clean_string(canonical(serialized), "canonical staged"));
+      auto reflected_typed = reflect::json::parse<stability_prop_record>(reflected_serialized);
+      check(reflected_typed.has_value(), "builder value<T> typed parse");
+      if (reflected_typed) { property_check_record_equal(*reflected_typed, expected, "builder value<T>"); }
+
+      reflect::json::builder duplicate_reject;
+      duplicate_reject.begin_object().key("a").integer(1).key("a").integer(2).end_object();
+      check(duplicate_reject.failed(), "builder reject latches");
+      check_eq(duplicate_reject.error().code, error_code::duplicate_key);
+      check_eq(duplicate_reject.error().message, std::string{"duplicate object key 'a'"});
+      auto rejected_build = duplicate_reject.build();
+      check(!rejected_build.has_value(), "builder reject build fails");
+      if (!rejected_build) { check_eq(rejected_build.error().code, error_code::duplicate_key); }
+      duplicate_reject.clear();
+      duplicate_reject.integer(7);
+      const document recovered = build_document(duplicate_reject, "builder reject recovery");
+      check_eq(recovered.root().as_int64(), std::int64_t{7});
+
+      const auto build_policy = [&](duplicate_keys policy) -> document {
+        reflect::json::builder_options options;
+        options.duplicates = policy;
+        reflect::json::builder out(options);
+        out.begin_object()
+            .key("a").integer(1).key("b").integer(2)
+            .key("child").begin_object().key("x").integer(1).key("x").integer(2).end_object()
+            .key("a").integer(9).end_object();
+        return build_document(out, "builder duplicate policy");
+      };
+      const document first_dup = build_policy(duplicate_keys::first_wins);
+      const document last_dup = build_policy(duplicate_keys::last_wins);
+      check_eq(reflect::json::stringify(first_dup), std::string{R"({"a":1,"b":2,"child":{"x":1}})"});
+      check_eq(reflect::json::stringify(last_dup), std::string{R"({"a":9,"b":2,"child":{"x":2}})"});
+      check_eq(first_dup.root()["a"].as_int64(), std::int64_t{1});
+      check_eq(first_dup.root()["child"]["x"].as_int64(), std::int64_t{1});
+      check_eq(last_dup.root()["a"].as_int64(), std::int64_t{9});
+      check_eq(last_dup.root()["child"]["x"].as_int64(), std::int64_t{2});
+      for (const document *current : {&first_dup, &last_dup}) {
+        const std::string text = reflect::json::stringify(*current);
+        const document dom = dom_ok(text);
+        auto od = reflect::json::ondemand::parse(text);
+        check(od.has_value(), "builder duplicate on-demand parse");
+        check(property_values_equal(current->root(), dom.root()), "builder duplicate DOM roundtrip");
+        if (od) {
+          check_eq(dom.root()["a"].as_int64(), od->root()["a"].as_int64());
+          check_eq(dom.root()["b"].as_int64(), od->root()["b"].as_int64());
+          check_eq(dom.root()["child"]["x"].as_int64(), od->root()["child"]["x"].as_int64());
+        }
+        check_eq(clean_string(canonical(text), "builder duplicate canonical"),
+                 clean_string(canonical(reflect::json::stringify(dom)), "builder duplicate DOM canonical"));
+      }
+    }};
+
+struct property_stream_scan {
+  std::size_t count = 0;
+  bool failed = false;
+  reflect::engine::error error;
+  std::vector<std::string> slices;
+  std::vector<std::size_t> offsets;
+};
+
+property_stream_scan property_scan_stream(std::string_view input,
+                                          const reflect::json::stream::stream_options &options) {
+  property_stream_scan out;
+  auto stream = reflect::json::stream::parse_many(input, options);
+  for (;;) {
+    auto next = stream.next();
+    if (!next) {
+      out.failed = true;
+      out.error = next.error();
+      break;
+    }
+    if (!*next) { break; }
+    const auto &doc = **next;
+    check(doc.valid(), "stream document valid");
+    check_eq(doc.index(), out.count);
+    check(doc.offset() <= input.size(), "stream doc offset in range");
+    check(doc.offset() + doc.source().size() <= input.size(), "stream doc source bounds");
+    check_eq(input.substr(doc.offset(), doc.source().size()), doc.source());
+    out.slices.emplace_back(doc.source());
+    out.offsets.push_back(doc.offset());
+    ++out.count;
+  }
+  if (out.failed) {
+    check(stream.failed(), "failed stream latches failed()");
+    check(stream.at_end(), "failed stream ends");
+    check(stream.error() != nullptr, "failed stream exposes error");
+    if (stream.error() != nullptr) {
+      check_eq(stream.error()->code, out.error.code);
+      check_eq(stream.error()->offset, out.error.offset);
+      check_eq(stream.error()->path, out.error.path);
+    }
+  } else {
+    check(!stream.failed(), "successful stream not failed");
+    check(stream.at_end(), "successful stream at end");
+  }
+  return out;
+}
+
+void property_check_validate_parity(std::string_view input, const reflect::json::stream::stream_options &options,
+                                    const property_stream_scan &scan) {
+  auto validated = reflect::json::validate_many(input, options);
+  if (scan.failed) {
+    check(!validated.has_value(), "validate_many rejects stream failure");
+    if (!validated) {
+      check_eq(validated.error().code, scan.error.code);
+      check_eq(validated.error().offset, scan.error.offset);
+      check_eq(validated.error().line, scan.error.line);
+      check_eq(validated.error().column, scan.error.column);
+      check_eq(validated.error().path, scan.error.path);
+      check_eq(validated.error().message, scan.error.message);
+    }
+  } else {
+    check(validated.has_value(), "validate_many accepts stream");
+    if (validated) { check_eq(*validated, scan.count); }
+  }
+  check_eq(reflect::json::is_valid_many(input, options), !scan.failed);
+}
+
+// @test stability.property.stream_validate_consistency
+[[maybe_unused]] static const registrar test_stability_property_stream {
+  "stability.property.stream_validate_consistency", [] {
+    using reflect::json::stream::stream_format;
+    using reflect::json::stream::stream_options;
+    struct property_valid_stream {
+      std::string input;
+      stream_format format;
+      std::vector<std::string> slices;
+    };
+    const std::vector<property_valid_stream> valid = {
+        {"1 2.5 true null \"x\" [1,2] {\"a\":3}",
+         stream_format::whitespace_delimited,
+         {"1", "2.5", "true", "null", "\"x\"", "[1,2]", "{\"a\":3}"}},
+        {"{\"a\":1}\n\n [1, 2] \r\nfalse\n", stream_format::newline_delimited, {"{\"a\":1}", "[1, 2]", "false"}},
+        {"{\"a\":1}, [2,3] , true", stream_format::comma_delimited, {"{\"a\":1}", "[2,3]", "true"}},
+        {" [{\"a\":1}, 2, true] ", stream_format::comma_delimited_array, {"{\"a\":1}", "2", "true"}},
+        {std::string{'\x1e'} + "1\n" + std::string{'\x1e'} + "[2]\n" + std::string{'\x1e'} + "false\n",
+         stream_format::json_sequence,
+         {"1", "[2]", "false"}},
+    };
+    for (const property_valid_stream &item : valid) {
+      stream_options options;
+      options.format = item.format;
+      const property_stream_scan scan = property_scan_stream(item.input, options);
+      check(!scan.failed, "valid stream scan succeeds");
+      check_eq(scan.count, item.slices.size());
+      check_eq(scan.slices.size(), item.slices.size());
+      std::size_t search_from = 0;
+      for (std::size_t index = 0; index < scan.slices.size() && index < item.slices.size(); ++index) {
+        check_eq(scan.slices[index], item.slices[index]);
+        const std::size_t found = item.input.find(item.slices[index], search_from);
+        check(found != std::string::npos, "stream slice located");
+        if (found != std::string::npos) {
+          check_eq(scan.offsets[index], found);
+          search_from = found + item.slices[index].size();
+        }
+      }
+      property_check_validate_parity(item.input, options, scan);
+    }
+
+      const std::string ndjson = "{\"id\":1,\"mode\":\"fast\"}\n"
+                                 "{\"id\":2,\"mode\":\"safe\"}\n";
+      stream_options ndjson_options;
+      ndjson_options.format = stream_format::newline_delimited;
+      const property_stream_scan ndjson_scan = property_scan_stream(ndjson, ndjson_options);
+      check(!ndjson_scan.failed, "typed ndjson scan succeeds");
+      check_eq(ndjson_scan.count, std::size_t{2});
+      property_check_validate_parity(ndjson, ndjson_options, ndjson_scan);
+      auto typed_ndjson = reflect::json::parse_many_typed<stability_stream_item>(ndjson, ndjson_options);
+      check(typed_ndjson.has_value(), "typed ndjson parse");
+      if (typed_ndjson) {
+        check_eq(typed_ndjson->size(), ndjson_scan.count);
+        check_eq(typed_ndjson->at(0).id, 1);
+        check_eq(typed_ndjson->at(1).id, 2);
+        check(typed_ndjson->at(1).mode == stability_mode::safe, "typed ndjson mode");
+      }
+      const std::string comma_array = R"([{"id":3,"mode":"fast"},{"id":4,"mode":"safe"}])";
+      stream_options array_options;
+      array_options.format = stream_format::comma_delimited_array;
+      const property_stream_scan array_scan = property_scan_stream(comma_array, array_options);
+      check(!array_scan.failed, "typed array scan succeeds");
+      check_eq(array_scan.count, std::size_t{2});
+      property_check_validate_parity(comma_array, array_options, array_scan);
+      auto typed_array = reflect::json::parse_many_typed<stability_stream_item>(comma_array, array_options);
+      check(typed_array.has_value(), "typed comma array parse");
+      if (typed_array) {
+        check_eq(typed_array->size(), array_scan.count);
+        check_eq(typed_array->at(1).id, 4);
+      }
+
+      parse_options duplicate_reject;
+      duplicate_reject.duplicates = duplicate_keys::reject;
+      struct property_error_stream {
+        std::string input;
+        stream_format format;
+        parse_options value_options;
+        std::size_t before;
+        error_code code;
+        std::string path;
+      };
+      const std::vector<property_error_stream> errors = {
+          {R"({"a":})", stream_format::whitespace_delimited, parse_options{}, 0, error_code::syntax, "/0"},
+          {"1 2 {\"a\":}", stream_format::whitespace_delimited, parse_options{}, 2, error_code::syntax, "/2"},
+          {"1{}", stream_format::whitespace_delimited, parse_options{}, 1, error_code::syntax, "/1"},
+          {"{\"a\":1}\n{\"a\":}\n", stream_format::newline_delimited, parse_options{}, 1, error_code::syntax, "/1"},
+          {"1, ,2", stream_format::comma_delimited, parse_options{}, 1, error_code::syntax, "/1"},
+          {"[1,2,]", stream_format::comma_delimited_array, parse_options{}, 2, error_code::syntax, "/2"},
+          {"1,2", stream_format::comma_delimited_array, parse_options{}, 0, error_code::syntax, "/0"},
+          {std::string{'\x1e'} + "1\n2\n", stream_format::json_sequence, parse_options{}, 1, error_code::syntax, "/1"},
+          {"{\"a\":1,\"a\":2}\n{\"a\":3}\n", stream_format::newline_delimited, duplicate_reject, 0,
+           error_code::duplicate_key, "/0"},
+          {"{\"a\":1}\n{\"a\":2,\"a\":3}\n", stream_format::newline_delimited, duplicate_reject, 1,
+           error_code::duplicate_key, "/1"},
+          {bytes({'"', 0xFF, '"'}), stream_format::whitespace_delimited, parse_options{}, 0, error_code::invalid_utf8,
+           "/0"},
+      };
+      for (const property_error_stream &item : errors) {
+        stream_options options;
+        options.format = item.format;
+        options.value_options = item.value_options;
+        const property_stream_scan scan = property_scan_stream(item.input, options);
+        check(scan.failed, "error stream scan fails");
+        check_eq(scan.count, item.before);
+        check_eq(scan.error.code, item.code);
+        check_eq(scan.error.path, item.path);
+        check(scan.error.offset <= item.input.size(), "stream error offset in range");
+        property_check_validate_parity(item.input, options, scan);
+      }
+    }
+  };
+
+// @test stability.property.clean_canonical_fingerprint_shape
+[[maybe_unused]] static const registrar test_stability_property_clean{
+    "stability.property.clean_canonical_fingerprint_shape", [] {
+      struct property_clean_pair {
+        std::string left;
+        std::string right;
+      };
+      const std::vector<property_clean_pair> pairs = {
+          {R"({"a":1,"b":[true,null,"x"]})", R"( { "b" : [ true , null , "x" ] , "a" : 1.0 } )"},
+          {R"({"z":-0.0,"a":1e2,"m":1.0})", R"({"m":1,"a":100,"z":0})"},
+          {R"({"a\/b":"caf\u00e9\/","x~y":"q"})", "{\"x~y\":\"q\",\"a/b\":\"caf\xc3\xa9/\"}"},
+          {R"({"k":{"y":[1,2],"x":{"n":null}}})", R"({"k":{"x":{"n":null},"y":[1.0,2.0]}})"},
+      };
+      reflect::json::clean::pretty_options sorted_options;
+      sorted_options.sort_keys = true;
+      for (const property_clean_pair &pair : pairs) {
+        const std::string label = "clean pair";
+        const std::string canon_left = clean_string(canonical(pair.left), label + " canonical left");
+        const std::string canon_right = clean_string(canonical(pair.right), label + " canonical right");
+        check_eq(canon_left, canon_right);
+        check_eq(clean_string(canonical(canon_left), label + " left twice"), canon_left);
+        check_eq(clean_string(canonical(canon_right), label + " right twice"), canon_right);
+        const std::string min_left = clean_string(minify(pair.left), label + " minify left");
+        check_eq(clean_string(minify(min_left), label + " minify twice"), min_left);
+        check_eq(clean_string(canonical(min_left), label + " canonical min"), canon_left);
+        const std::string pretty_left = clean_string(pretty(pair.left), label + " pretty left");
+        check_eq(clean_string(canonical(pretty_left), label + " canonical pretty"), canon_left);
+        const std::string sorted_left = clean_string(pretty(pair.left, sorted_options), label + " pretty sorted");
+        check_eq(clean_string(canonical(sorted_left), label + " canonical sorted"), canon_left);
+        auto fp_left = fingerprint(pair.left);
+        auto fp_right = fingerprint(pair.right);
+        auto fp_canon = fingerprint(canon_left);
+        auto fp_sorted = fingerprint(sorted_left);
+        check(fp_left.has_value() && fp_right.has_value() && fp_canon.has_value() && fp_sorted.has_value(),
+              label + " fingerprint succeeds");
+        if (fp_left && fp_right && fp_canon && fp_sorted) {
+          check_eq(fp_left->value, fp_right->value);
+          check_eq(fp_left->value, fp_canon->value);
+          check_eq(fp_left->value, fp_sorted->value);
+          check_eq(fp_left->hex(), fp_right->hex());
+          check_eq(fp_left->hex().size(), std::size_t{16});
+        }
+      }
+
+      for (const char *text : {"1", "1.0", "1e0", "10e-1", "0.1e1"}) {
+        const std::string input{text};
+        check_eq(clean_string(canonical(input), "canonical one"), std::string{"1"});
+        auto fp = fingerprint(input);
+        auto fp_one = fingerprint("1");
+        check(fp.has_value() && fp_one.has_value(), "fingerprint one");
+        if (fp && fp_one) { check_eq(fp->value, fp_one->value); }
+      }
+      for (const char *text : {"0", "-0", "-0.0", "0e100", "0.000e-7"}) {
+        const std::string input{text};
+        check_eq(clean_string(canonical(input), "canonical zero"), std::string{"0"});
+        auto fp = fingerprint(input);
+        auto fp_zero = fingerprint("0");
+        check(fp.has_value() && fp_zero.has_value(), "fingerprint zero");
+        if (fp && fp_zero) { check_eq(fp->value, fp_zero->value); }
+      }
+      auto fp_one = fingerprint("1");
+      auto fp_two = fingerprint("2");
+      auto fp_arr = fingerprint("[1,2]");
+      auto fp_arr_rev = fingerprint("[2,1]");
+      auto fp_obj_a = fingerprint(R"({"a":1,"b":2})");
+      auto fp_obj_b = fingerprint(R"({"b":2,"a":1})");
+      check(fp_one && fp_two && fp_arr && fp_arr_rev && fp_obj_a && fp_obj_b, "fingerprint samples succeed");
+      if (fp_one && fp_two && fp_arr && fp_arr_rev && fp_obj_a && fp_obj_b) {
+        check(fp_one->value != fp_two->value, "distinct scalars hash apart");
+        check(fp_arr->value != fp_arr_rev->value, "array order affects fingerprint");
+        check_eq(fp_obj_a->value, fp_obj_b->value);
+      }
+      reflect::json::clean::canonical_options ascii_options;
+      ascii_options.ascii_only = true;
+      const std::string ascii_text = clean_string(canonical("\"caf\xc3\xa9\"", ascii_options), "ascii canonical");
+      check_eq(ascii_text, std::string{"\"caf\\u00e9\""});
+      check_eq(clean_string(canonical(ascii_text, ascii_options), "ascii canonical twice"), ascii_text);
+      auto ascii_dom = reflect::json::parse(ascii_text);
+      check(ascii_dom.has_value(), "ascii canonical parses");
+      if (ascii_dom) { check_eq(ascii_dom->root().as_string(), std::string_view{"caf\xc3\xa9"}); }
+
+      struct property_shape_pair {
+        std::string left;
+        std::string right;
+      };
+      const std::vector<property_shape_pair> shape_pairs = {
+          {R"({"a":1,"b":"x","c":true})", R"({"c":true,"b":"y","a":2})"},
+          {R"({"a":1,"b":[true,null,"x"]})", R"({"b":[false,null,"y"],"a":2})"},
+      };
+      for (const property_shape_pair &pair : shape_pairs) {
+        auto left_shape = shape(pair.left);
+        auto right_shape = shape(pair.right);
+        check(left_shape.has_value() && right_shape.has_value(), "shape succeeds");
+        if (left_shape && right_shape) { check_eq(*left_shape, *right_shape); }
+      }
+      check_eq(clean_string(shape(R"({"a":1,"b":"x","c":true})"), "shape"),
+               std::string{"{\"type\":\"object\",\"fields\":{\"a\":"
+                           "{\"type\":\"integer\"},\"b\":"
+                           "{\"type\":\"string\"},\"c\":"
+                           "{\"type\":\"boolean\"}},\"required\":"
+                           "[\"a\",\"b\",\"c\"]}"});
+
+      for (const char *text : {R"({"a":})", "[1,]", "\"unterminated", "tru"}) {
+        const std::string input{text};
+        check(!minify(input).has_value(), "minify rejects " + quote(input));
+        check(!pretty(input).has_value(), "pretty rejects " + quote(input));
+        check(!canonical(input).has_value(), "canonical rejects " + quote(input));
+        check(!fingerprint(input).has_value(), "fingerprint rejects " + quote(input));
+        check(!shape(input).has_value(), "shape rejects " + quote(input));
+      }
+      for (const char *text : {"1e999", "-1e999", "1.7976931348623159e308"}) {
+        const std::string input{text};
+        auto canon = canonical(input);
+        check(!canon.has_value(), "canonical overflow rejects");
+        if (!canon) { check_eq(canon.error().code, error_code::number_out_of_range); }
+        auto fp = fingerprint(input);
+        check(!fp.has_value(), "fingerprint overflow rejects");
+        if (!fp) { check_eq(fp.error().code, error_code::number_out_of_range); }
+        auto shaped = shape(input);
+        check(!shaped.has_value(), "shape overflow rejects");
+        if (!shaped) { check_eq(shaped.error().code, error_code::number_out_of_range); }
+      }
+    }};
 }  // namespace
