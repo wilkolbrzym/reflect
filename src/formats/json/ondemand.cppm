@@ -544,23 +544,13 @@ template <std::size_t Size>
 // Deterministic key hash for the on-demand object lookup cache. Reads only
 // the exact key bytes (never past the end) so caller-owned string_views and
 // unpadded input slices are both safe. Equal byte strings always hash equal.
-[[gnu::always_inline]] inline std::uint64_t mix_key_word(
-    std::uint64_t value) noexcept {
-  value ^= value >> 30;
-  value *= 0xbf58476d1ce4e5b9ULL;
-  value ^= value >> 27;
-  value *= 0x94d049bb133111ebULL;
-  value ^= value >> 31;
-  return value;
-}
-
-inline std::uint64_t hash_key_bytes(const char* data,
-                                    std::size_t size) noexcept {
+[[gnu::always_inline]] inline std::uint32_t hash_key_bytes(
+    const char* data, std::size_t size) noexcept {
   std::uint64_t hash = 0x9e3779b97f4a7c15ULL ^
-                       (static_cast<std::uint64_t>(size) *
-                        0xbf58476d1ce4e5b9ULL);
+                       static_cast<std::uint64_t>(size);
   if (size == 0) {
-    return mix_key_word(hash);
+    hash ^= hash >> 32;
+    return static_cast<std::uint32_t>(hash);
   }
   if (size <= 8) {
     std::uint64_t word = 0;
@@ -569,7 +559,7 @@ inline std::uint64_t hash_key_bytes(const char* data,
       std::uint32_t high = 0;
       std::memcpy(&low, data, 4);
       std::memcpy(&high, data + size - 4, 4);
-      word = (static_cast<std::uint64_t>(low) << 32) | high;
+      word = (static_cast<std::uint64_t>(high) << 32) | low;
     } else {
       for (std::size_t index = 0; index < size; ++index) {
         word |= static_cast<std::uint64_t>(
@@ -577,21 +567,26 @@ inline std::uint64_t hash_key_bytes(const char* data,
                 << (8U * index);
       }
     }
-    return mix_key_word(hash ^ word);
+    hash ^= word * 0x9e3779b97f4a7c15ULL;
+    hash ^= hash >> 32;
+    return static_cast<std::uint32_t>(hash);
   }
   std::size_t offset = 0;
   while (offset + 8 <= size) {
     std::uint64_t word = 0;
     std::memcpy(&word, data + offset, 8);
-    hash = mix_key_word(hash ^ word);
+    hash ^= word;
+    hash *= 0x9e3779b97f4a7c15ULL;
     offset += 8;
   }
   if (offset < size) {
     std::uint64_t word = 0;
     std::memcpy(&word, data + size - 8, 8);
-    hash = mix_key_word(hash ^ word);
+    hash ^= word;
+    hash *= 0x9e3779b97f4a7c15ULL;
   }
-  return hash;
+  hash ^= hash >> 32;
+  return static_cast<std::uint32_t>(hash);
 }
 
 // Cached per-type field lookup metadata. Built once per descriptor tuple on
@@ -2476,6 +2471,9 @@ class document {
 
   static constexpr std::uint32_t no_cache_token = 0xFFFFFFFFU;
   static constexpr std::uint32_t cache_slots = 4U;
+  // Exact arity cutoff: below this member count a direct tape scan is cheaper
+  // than building a per-object lookup index.
+  static constexpr std::uint32_t lookup_cache_min_members = 8U;
 
   struct lookup_cache_entry {
     std::uint32_t hash = 0;
@@ -3592,7 +3590,7 @@ template <std::size_t FixedSize>
       }
       matched = value(doc_, cursor + 1);
     }
-    if (token_is_container(value_token)) {
+    if (value_token.subtree_end != 0) {
       const std::uint32_t next = value_token.subtree_end;
       if (next <= static_cast<std::uint32_t>(cursor - tokens) ||
           next > end) {
@@ -3986,7 +3984,9 @@ inline bool document::lookup_cache_rebuild(
     if (cursor > stop) {
       return false;
     }
-    std::size_t needed = static_cast<std::size_t>(object.count) * 2U;
+    std::size_t needed =
+        static_cast<std::size_t>(object.count) +
+        (static_cast<std::size_t>(object.count) + 2U) / 3U;
     if (needed < 8U) {
       needed = 8U;
     }
@@ -4020,10 +4020,8 @@ inline bool document::lookup_cache_rebuild(
       } else {
         return false;
       }
-      const std::uint64_t full_hash =
-          detail::hash_key_bytes(key_view.data(), key_view.size());
       const std::uint32_t hash =
-          static_cast<std::uint32_t>(full_hash ^ (full_hash >> 32));
+          detail::hash_key_bytes(key_view.data(), key_view.size());
       const std::uint32_t key_index =
           static_cast<std::uint32_t>(cursor - tokens_);
       std::size_t position = static_cast<std::size_t>(hash) & mask;
@@ -4068,6 +4066,9 @@ inline bool document::lookup_cached(const scanner::token& object,
                                     const char* key_data,
                                     std::size_t key_size,
                                     value& out) const noexcept {
+  if (object.count < lookup_cache_min_members) {
+    return false;
+  }
   lookup_cache_slot* slot = nullptr;
   for (auto& candidate : lookup_cache_) {
     if (candidate.object_token == object_index) {
@@ -4089,10 +4090,8 @@ inline bool document::lookup_cached(const scanner::token& object,
     return false;
   }
   const std::size_t mask = slot->table.size() - 1U;
-  const std::uint64_t full_hash =
-      detail::hash_key_bytes(key_data, key_size);
   const std::uint32_t hash =
-      static_cast<std::uint32_t>(full_hash ^ (full_hash >> 32));
+      detail::hash_key_bytes(key_data, key_size);
   std::size_t position = static_cast<std::size_t>(hash) & mask;
   for (;;) {
     const lookup_cache_entry& entry = slot->table[position];
