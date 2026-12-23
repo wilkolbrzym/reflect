@@ -149,6 +149,16 @@ def main() -> int:
         "PR template missing mandatory labels checklist item",
     )
     expect_error(
+        "cancelled gate failure",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("if: always() && !cancelled()", "if: always()"),
+            encoding="utf-8",
+        ),
+        "ci.yml missing required coverage item: if: always() && !cancelled()",
+    )
+    expect_error(
         "auto-label checks out head",
         lambda root: (root / ".github" / "workflows" / "auto-label.yml").write_text(
             (root / ".github" / "workflows" / "auto-label.yml").read_text(

@@ -33,6 +33,7 @@ jobs:
       priority: ${{ steps.select.outputs.priority }}
       merge_policy: ${{ steps.select.outputs.merge_policy }}
       hold_merge: ${{ steps.select.outputs.hold_merge }}
+      merge_when_green: ${{ steps.select.outputs.merge_when_green }}
       label_notes: ${{ steps.select.outputs.label_notes }}
     steps:
       - name: Check out
@@ -90,6 +91,12 @@ jobs:
       needs.plan.outputs.tests_required == 'true' ||
       needs.plan.outputs.run_codeql == 'true' ||
       needs.plan.outputs.conformance_hint == 'true' ||
+      needs.plan.outputs.priority != '' ||
+      needs.plan.outputs.merge_policy != 'squash' ||
+      needs.plan.outputs.hold_merge == 'true' ||
+      needs.plan.outputs.merge_when_green == 'true' ||
+      needs.plan.outputs.compilers != 'gcc,clang' ||
+      needs.plan.outputs.platforms != 'linux' ||
       needs.plan.outputs.label_notes != ''
     runs-on: ubuntu-latest
     steps:
@@ -109,6 +116,7 @@ jobs:
           PRIORITY: ${{ needs.plan.outputs.priority }}
           MERGE_POLICY: ${{ needs.plan.outputs.merge_policy }}
           HOLD_MERGE: ${{ needs.plan.outputs.hold_merge }}
+          MERGE_WHEN_GREEN: ${{ needs.plan.outputs.merge_when_green }}
           LABEL_NOTES: ${{ needs.plan.outputs.label_notes }}
         run: |
           echo "### Label guidance" >> "$GITHUB_STEP_SUMMARY"
@@ -137,7 +145,7 @@ jobs:
           if [[ -n "${PRIORITY}" ]]; then
             echo "- Priority: ${PRIORITY}" >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "- Merge policy: ${MERGE_POLICY} (hold merge: ${HOLD_MERGE})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Merge policy: ${MERGE_POLICY} (hold merge: ${HOLD_MERGE}, merge when green: ${MERGE_WHEN_GREEN})" >> "$GITHUB_STEP_SUMMARY"
           if [[ -n "${LABEL_NOTES}" ]]; then
             echo "- Notes: ${LABEL_NOTES}" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -390,7 +398,9 @@ jobs:
 
   required:
     name: CI gate
-    if: always()
+    # Run after failures to enforce the required jobs, but do not publish a
+    # failing gate for a superseded run cancelled by concurrency.
+    if: always() && !cancelled()
     needs: [plan, labels, style, test, sanitize, arm64]
     runs-on: ubuntu-latest
     steps:

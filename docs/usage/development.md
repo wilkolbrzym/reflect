@@ -94,8 +94,8 @@ workflow for 2 minutes per target on pull requests. `needs docs`, `codeql`,
 `compiler:*`, `platform:*`, `priority:*`, and merge labels produce deterministic
 plan outputs consumed by the `Label guidance` job; conflicting priorities select
 the highest (`critical`, `high`, `medium`, `low`, `backlog`), conflicting
-`merge:*` labels report `conflict`, and `do not merge` overrides `merge when
-green` without skipping CI. Unknown labels are ignored with a plan note.
+`merge:*` labels report `conflict`, and `do not merge` sets `hold_merge` and
+`merge_when_green=false` without skipping CI. Unknown labels are ignored with a plan note.
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. The `Auto-label pull requests`

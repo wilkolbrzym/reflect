@@ -16,6 +16,7 @@ platforms=...
 priority=...
 merge_policy=...
 hold_merge=...
+merge_when_green=...
 label_notes=...
 
 Changed files establish the baseline selection. Labels can add CTest labels,
@@ -709,6 +710,7 @@ def compute_label_plan(labels: list[str]) -> dict[str, object]:
         "priority": selected_priority,
         "merge_policy": merge_policy,
         "hold_merge": hold_merge,
+        "merge_when_green": merge_when_green and not hold_merge,
         "notes": sorted(notes),
     }
 
@@ -759,6 +761,7 @@ def main() -> int:
         "priority": plan["priority"],
         "merge_policy": plan["merge_policy"],
         "hold_merge": "true" if plan["hold_merge"] else "false",
+        "merge_when_green": "true" if plan["merge_when_green"] else "false",
         "label_notes": "; ".join(plan["notes"]),
     }
 

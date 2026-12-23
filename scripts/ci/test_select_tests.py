@@ -341,6 +341,7 @@ def main() -> int:
         "priority",
         "merge_policy",
         "hold_merge",
+        "merge_when_green",
         "label_notes",
     }
 
@@ -397,6 +398,7 @@ def main() -> int:
     check(default_result["priority"] == "", "default priority")
     check(default_result["merge_policy"] == "squash", "default merge policy")
     check(default_result["hold_merge"] == "false", "default hold merge")
+    check(default_result["merge_when_green"] == "false", "default merge when green")
     check(default_result["label_notes"] == "", "default label notes")
 
     # Empty label inputs match no labels across every input mode.
@@ -590,6 +592,36 @@ def main() -> int:
     check(metadata_result["merge_policy"] == "rebase", "metadata merge policy")
     check(metadata_result["label_notes"] == "", f"metadata notes: {metadata_result['label_notes']!r}")
 
+    # Every catalog label is classified: known labels never report as unknown,
+    # and suite-mapping labels only reference real CTest labels.
+    catalog = json.loads((ROOT / ".github" / "labels.json").read_text(encoding="utf-8"))
+    catalog_names = sorted(entry["name"].lower() for entry in catalog)
+    for label_name in catalog_names:
+        result = run_selector(["docs/usage.md"], label_list=[label_name])
+        check(
+            "unknown labels ignored:" not in result["label_notes"],
+            f"catalog label {label_name} reported unknown: {result['label_notes']!r}",
+        )
+    for mapping_name, mapping in (
+        ("AREA_LABEL_TESTS", select_tests.AREA_LABEL_TESTS),
+        ("TYPE_LABEL_TESTS", select_tests.TYPE_LABEL_TESTS),
+    ):
+        for label_name, mapped in mapping.items():
+            check(
+                label_name in catalog_names,
+                f"{mapping_name} label {label_name} missing from catalog",
+            )
+            unknown = set(mapped) - labels
+            check(
+                not unknown,
+                f"{mapping_name}[{label_name!r}] unknown CTest labels {sorted(unknown)}",
+            )
+    for label_name in select_tests.FULL_LABEL_REASONS:
+        check(
+            label_name in catalog_names,
+            f"full trigger label {label_name} missing from catalog",
+        )
+
     # Labels never suppress path-based coverage.
     docs_and_code = run_selector(
         ["src/formats/json/parser.cppm"],
@@ -629,6 +661,7 @@ def main() -> int:
         label_list=["do not merge", "merge when green"],
     )
     check(merge_hold["hold_merge"] == "true", "do not merge hold flag")
+    check(merge_hold["merge_when_green"] == "false", "hold suppresses merge when green")
     check(
         "do not merge overrides merge when green" in merge_hold["label_notes"],
         f"hold note missing: {merge_hold['label_notes']!r}",
@@ -639,6 +672,9 @@ def main() -> int:
         "do not merge plus needs tests",
     )
     check(hold_full["hold_merge"] == "true", "do not merge must not skip tests")
+    merge_green = run_selector(["docs/usage.md"], label_list=["merge when green"])
+    check(merge_green["merge_when_green"] == "true", "merge when green flag")
+    check(merge_green["hold_merge"] == "false", "merge when green hold flag")
     for merge_label, expected_policy in (
         ("merge: squash", "squash"),
         ("merge: rebase", "rebase"),

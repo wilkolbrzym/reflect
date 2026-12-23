@@ -264,6 +264,7 @@ def check_ci(root: Path, errors: list[str]) -> None:
         "conformance_check.py",
         "--labels-file",
         "Label guidance",
+        "if: always() && !cancelled()",
     ):
         if required not in ci:
             errors.append(f"ci.yml missing required coverage item: {required}")
