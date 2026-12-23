@@ -50,6 +50,17 @@ All public repository artifacts must read as ordinary maintainer work:
 - Keep public replies technical and concise, following the public presentation
   rules above.
 
+## Work in progress
+
+- When starting work on an issue or task, open a pull request immediately,
+  even with an empty or start-only commit, so concurrent contributors can see
+  the work is claimed and avoid duplicating it.
+- Push follow-up commits regularly as the work progresses; keep the pull
+  request body current with verification results and link the issue
+  (`Closes #N`, `Related: #N`, or `Follow-up: #N`).
+- Keep the pull request as a draft until the change is ready for review, then
+  mark it ready.
+
 ## Quality gate
 
 - Every change keeps the repository style and conformance checks passing.
