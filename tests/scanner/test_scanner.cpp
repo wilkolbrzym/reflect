@@ -2693,5 +2693,122 @@ std::vector<std::string> differential_corpus() {
         expect_same_as_legacy(input, options);
       }
     }};
+
+// @test scanner.event_writer_edges
+[[maybe_unused]] static const registrar test_scanner_event_writer_edges{
+    "scanner.event_writer_edges", [] {
+      std::vector<std::string> inputs;
+      for (std::size_t offset = 0; offset < 64; offset += 5) {
+        std::string sparse = "[";
+        sparse.append(offset, ' ');
+        sparse += "\"a\",";
+        sparse.append(64, ' ');
+        sparse += "123,";
+        sparse.append(offset % 9, ' ');
+        sparse += "true,null]";
+        inputs.push_back(std::move(sparse));
+      }
+      std::string dense = "[";
+      for (std::size_t i = 0; i < 300; ++i) {
+        if (i != 0) {
+          dense.push_back(',');
+        }
+        if (i % 3 == 0) {
+          dense += "null";
+        } else if (i % 3 == 1) {
+          dense += "true";
+        } else {
+          dense += "\"x\"";
+        }
+      }
+      dense.push_back(']');
+      inputs.push_back(std::move(dense));
+      for (std::size_t pad = 0; pad <= 10; ++pad) {
+        std::string escaped = "[\"";
+        escaped.append(57 + pad, 'a');
+        escaped += "\\n\\u00e9";
+        escaped.append(pad, 'b');
+        escaped += "\xC3\xA9\"]";
+        inputs.push_back(std::move(escaped));
+      }
+      for (const std::size_t pad :
+           {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{8},
+            std::size_t{9}, std::size_t{55}, std::size_t{56}, std::size_t{57},
+            std::size_t{62}, std::size_t{63}, std::size_t{64}, std::size_t{65},
+            std::size_t{127}, std::size_t{128}, std::size_t{129}}) {
+        std::string control = "[\"";
+        control.append(pad, 'a');
+        control.push_back('\n');
+        control += "\"]";
+        inputs.push_back(std::move(control));
+        std::string bad_escape = "[\"";
+        bad_escape.append(pad, 'a');
+        bad_escape += "\\q\"]";
+        inputs.push_back(std::move(bad_escape));
+        std::string bad_utf8 = "[\"";
+        bad_utf8.append(pad, 'a');
+        bad_utf8 += bytes({0xC0});
+        bad_utf8 += "\"]";
+        inputs.push_back(std::move(bad_utf8));
+        std::string bad_number = "[";
+        bad_number.append(pad, ' ');
+        bad_number += "01]";
+        inputs.push_back(std::move(bad_number));
+        std::string unterminated = "[\"";
+        unterminated.append(pad, 'a');
+        inputs.push_back(std::move(unterminated));
+        std::string trailing_comma = "[";
+        trailing_comma.append(pad, ' ');
+        trailing_comma += "1,]";
+        inputs.push_back(std::move(trailing_comma));
+      }
+      for (const std::size_t pad : {std::size_t{51}, std::size_t{52},
+                                    std::size_t{53}, std::size_t{54}}) {
+        std::string object = "{\"a\":1,\"b\":[true,false,null],\"c\":\"";
+        object.append(pad, 'x');
+        object += "\"}";
+        inputs.push_back(std::move(object));
+      }
+      const reflect::simd::isa isas[] = {
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512};
+      for (const std::string& input : inputs) {
+        expect_same_as_legacy(input, parse_options{});
+        const auto baseline = build(input);
+        for (const reflect::simd::isa candidate : isas) {
+          if (!reflect::simd::is_isa_supported(candidate) ||
+              !reflect::simd::set_isa_override(candidate)) {
+            continue;
+          }
+          const auto current = build(input);
+          reflect::simd::clear_isa_override();
+          check(current.has_value() == baseline.has_value(),
+                "ISA success parity for " + quote(input));
+          if (!current || !baseline) {
+            if (!current && !baseline) {
+              check_eq(current.error().offset, baseline.error().offset);
+              check_eq(current.error().message, baseline.error().message);
+              check_eq(static_cast<int>(current.error().code),
+                       static_cast<int>(baseline.error().code));
+            }
+            continue;
+          }
+          check_eq(current->size(), baseline->size());
+          if (current->size() != baseline->size()) {
+            continue;
+          }
+          for (std::size_t i = 0; i < baseline->size(); ++i) {
+            const auto& a = baseline->at(i);
+            const auto& b = current->at(i);
+            check_eq(b.begin, a.begin);
+            check_eq(b.end, a.end);
+            check_eq(b.subtree_end, a.subtree_end);
+            check_eq(b.count, a.count);
+            check_eq(static_cast<int>(b.kind), static_cast<int>(a.kind));
+          }
+        }
+      }
+    }};
 }  // namespace
 
