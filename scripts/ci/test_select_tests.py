@@ -187,6 +187,7 @@ def main() -> int:
     expect_labels("tests/engine/test_engine.cpp", {"engine"})
     expect_labels("tests/engine/test_format.cpp", {"format"})
     expect_labels("tests/engine/test_reflection.cpp", {"reflection"})
+    expect_labels("tests/sanitize/test_sanitize.cpp", {"sanitize"})
     expect_labels("tests/simd/test_simd.cpp", {"simd"})
     expect_labels("tests/simd/test_perf_simd.cpp", {"perf_simd"})
     expect_labels("tests/parser/test_parser.cpp", {"parser"})
@@ -219,6 +220,7 @@ def main() -> int:
     expect_labels("src/formats/json/parser.cppm", {"parser", "dom_api", "patch", "perf_dom", "perf_typed"})
     expect_labels("src/formats/json/lexer.cppm", {"lexer", "dom_api", "patch", "perf_dom", "perf_typed"})
     expect_labels("src/simd/simd.cppm", {"simd", "dom_api", "patch", "perf_dom", "perf_typed", "perf_simd"})
+    expect_labels("src/sanitize/sanitize.cppm", {"sanitize"})
 
     # perf_typed must run for ondemand/scanner/reflection/builder/io changes.
     for path in (

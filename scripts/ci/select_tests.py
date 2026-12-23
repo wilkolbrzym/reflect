@@ -386,6 +386,7 @@ TEST_LABEL_MAP = {
     "tests/stream/test_stream.cpp": {"stream"},
     "tests/stream/test_validate.cpp": {"validate"},
     "tests/engine/test_format.cpp": {"format"},
+    "tests/sanitize/test_sanitize.cpp": {"sanitize"},
     "tests/parser/test_lexer.cpp": {"lexer"},
     "tests/parser/test_parser.cpp": {"parser"},
     "tests/parser/test_serializer.cpp": {"serializer"},
@@ -425,6 +426,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"format", "reflection", "serializer", "parser"}
     if path.startswith("src/simd/"):
         return True, {"simd"}
+    if path.startswith("src/sanitize/"):
+        return True, {"sanitize"}
     if path.startswith("src/formats/json/scanner.cppm"):
         return True, {"scanner", "ondemand", "parser", "reflection"}
     if path.startswith("src/formats/json/ondemand.cppm"):
