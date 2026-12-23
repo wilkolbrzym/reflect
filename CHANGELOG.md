@@ -23,11 +23,12 @@ All notable changes to Reflect are recorded here. Dates are UTC.
   Clang 23 ASan+UBSan, and native ARM64 NEON tests; benchmark workflow covers
   native GCC 16 and Clang 23 x86, Intel SDE AVX-512, QEMU x86 CPU models, and
   native ARM64 NEON.
-- CodeQL code scanning workflow for actions, C/C++, and Python: full
-  repository scan every Sunday at 03:23 UTC, label-gated pull request scans
-  (`codeql`), and manual dispatch; Dependabot daily checks for GitHub Actions
-  with alerts, security updates, secret scanning, push protection, and private
-  vulnerability reporting enabled.
+- CodeQL code scanning workflow for actions, C/C++, and Python: scans on
+  pushes to `main`, a full repository scan every Sunday at 03:23 UTC,
+  label-gated pull request scans (`codeql`), and manual dispatch; Dependabot
+  daily checks for GitHub Actions and the CI CMake requirement (tracked in
+  `requirements.txt`) with alerts, security updates, secret scanning, push
+  protection, and private vulnerability reporting enabled.
 - Mandatory pull request labels (`type:*` and `area:*`) enforced by the label
   guard workflow and documented in `CONTRIBUTING.md` and the PR template.
 - JSON Patch deep-document stack safety: iterative DOM conversion, equality,

@@ -549,11 +549,11 @@ CI is smart about what it runs:
   loops (Clang 23 and GCC 16) on all available cores
 - pull requests require at least one `type:*` and one `area:*` label, enforced
   by the label guard workflow
-- CodeQL scans actions, C/C++, and Python weekly on Sunday and on pull requests
-  labeled `codeql`
-- Dependabot checks GitHub Actions daily; vulnerability alerts, security
-  updates, secret scanning, push protection, and private vulnerability
-  reporting are enabled
+- CodeQL scans actions, C/C++, and Python on pushes to `main`, weekly on Sunday,
+  and on pull requests labeled `codeql`
+- Dependabot checks GitHub Actions and the CI CMake requirement daily;
+  vulnerability alerts, security updates, secret scanning, push protection, and
+  private vulnerability reporting are enabled
 - benchmark workflow runs the ISA/emulation matrix separately
 
 The selection logic lives in `scripts/ci/select_tests.py`; repository-level

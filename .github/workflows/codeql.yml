@@ -1,9 +1,12 @@
 name: CodeQL
 
-# CodeQL code scanning is free for public repositories. A full repository scan
-# runs every Sunday, and pull requests are scanned when the `codeql` label is
-# applied. Maintainers can also start a scan manually from the Actions tab.
+# CodeQL code scanning is free for public repositories. The full repository is
+# scanned on pushes to main and every Sunday, and pull requests are scanned
+# when the `codeql` label is applied. Maintainers can also start a scan
+# manually from the Actions tab.
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
@@ -52,7 +55,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-venv ninja-build
           python3 -m venv .cmake-venv
-          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          .cmake-venv/bin/pip install --quiet -r requirements.txt
           echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
 
       - name: Install GCC 16

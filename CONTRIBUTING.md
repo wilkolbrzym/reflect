@@ -84,8 +84,8 @@ automation, changelog generation, and release notes from losing changes; the
 `Pull request labels` workflow enforces this contract. Add additional labels
 such as `compiler: gcc`, `compiler: clang`, `compiler: msvc`,
 `platform: linux`, `platform: macos`, `platform: windows`, `needs tests`,
-`needs fuzzing`, `codeql`, or `merge when green` when applicable. Labels are
-mandatory even when a pull request is closed without merging.
+`needs fuzzing`, `codeql`, or `merge when green` when applicable.
+Labels are mandatory even when a pull request is closed without merging.
 
 The label catalog is in [.github/labels.json](.github/labels.json). Important
 labels:

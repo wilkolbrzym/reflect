@@ -33,10 +33,10 @@ malformed input handling are welcome.
 
 ## Automated security
 
-- Dependabot alerts and security updates are enabled for GitHub Actions
-  dependencies.
-- CodeQL code scanning runs weekly on `main` and on pull requests labeled
-  `codeql`, covering actions, C/C++, and Python.
+- Dependabot alerts and security updates are enabled for GitHub Actions and the
+  CI CMake requirement.
+- CodeQL code scanning runs on `main` and on pull requests labeled `codeql`,
+  covering actions, C/C++, and Python.
 - Secret scanning and push protection are enabled; private vulnerability
   reporting is available through the repository's **Security** tab.
 

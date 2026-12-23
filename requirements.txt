@@ -1,0 +1,2 @@
+# CI toolchain dependencies installed into the workflow virtual environment.
+cmake==4.4.3
