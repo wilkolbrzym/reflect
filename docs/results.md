@@ -1,7 +1,9 @@
 # Results
 
 All numbers are experimental and hardware/compiler dependent. This page
-records the measurements for the 2026-12-20 update and the methodology used.
+records the measurements for the 2026-12-20 update, the methodology used, and
+the later 2026-12-22 baseline recorded in `TODO.md`. No new measurements were
+taken for this documentation update.
 
 ## Fair comparison: Reflect vs Glaze vs simdjson
 
@@ -76,16 +78,47 @@ libraries):
 | SIMD classify kernel | AVX2 | 2730 MiB/s |
 
 AVX-512 was verified functionally under Intel SDE 10.17 (`sde64 -spr --`);
-NEON was verified on AArch64 under `qemu-aarch64` (all 621 tests) and is
-benchmarked natively on the ARM64 GitHub Actions runner. Emulated throughput
+NEON was verified on AArch64 under `qemu-aarch64` and is benchmarked natively
+on the ARM64 GitHub Actions runner. Emulated throughput
 is dominated by emulator overhead and is not a native performance claim.
+
+## Later baseline (2026-12-22, recorded in TODO.md)
+
+Measured on AMD EPYC 7763 with GCC 16 Release (`reflect_bench_against_libs
+--iterations 10 --bytes 262144`, `-O3 -DNDEBUG -march=native
+-fno-builtin-memcpy`, checksums identical), MiB/s:
+
+| Mode / payload | Reflect | simdjson v5.5.0 | Glaze v9.1.0 |
+| --- | ---: | ---: | ---: |
+| dom_parse records | 546.19 | 562.94 | 105.22 |
+| dom_parse_checksum records | 256.60 | 373.42 | 93.30 |
+| dom_parse strings | 480.28 | 1289.91 | 208.15 |
+| dom_parse numbers | 638.94 | 572.28 | 330.45 |
+| dom_parse nested | 273.14 | 493.83 | 89.98 |
+| dom_parse_checksum strings | 267.18 | 464.03 | 172.27 |
+| dom_parse_checksum nested | 134.06 | 237.94 | 65.56 |
+| dom_stringify records | 205.80 | - | 238.31 |
+| dom_stringify_to records | 210.15 | - | 238.93 |
+| typed DOM typed_records | 662.09 | 330.16 (ondemand) | 313.35 |
+| ondemand typed typed_records | 623.94 | 330.16 | 313.35 |
+| typed_stringify records | 176.10 | - | 454.02 |
+| typed_stringify_to records | 137.83 | - | 460.48 |
+
+Internal on-demand baseline (same host, `reflect_bench_ondemand`, 10
+iterations, 262144 bytes): `ondemand_parse` records 333.26 MiB/s,
+`ondemand_traverse` records 250.94 MiB/s. SIMD AVX2 kernels
+(`reflect_bench_simd`, 64 KiB, 20 iterations): classify 7527.95 MiB/s,
+scan_plain 32492.85 MiB/s, skip_whitespace 42720.44 MiB/s,
+parse_u64_digits 3814.58 MiB/s.
 
 ## Test and CI facts
 
-- 621 named tests pass on GCC 16, Clang 23, and AArch64 GCC 16 under
-  `qemu-aarch64`.
-- Test LOC is 2.01x library LOC (9413 / 4682 code lines); the style check
-  enforces at least 2.0x.
-- AVX-512 SIMD tests pass under Intel SDE (`-spr`).
+- CMake configure registered 1145 focused tests at the time of this
+  documentation update (verified on 2026-12-23); full-suite pass status on each
+  toolchain is tracked by CI and `TODO.md`.
+- The style check reported 2.18x test/library LOC (34672 / 15909 code lines)
+  at the time of this update; it enforces at least 2.0x.
+- AVX-512 SIMD tests are verified under Intel SDE (`-spr`) as recorded in
+  `TODO.md`.
 - Benchmark matrix covers native x86 forced ISAs, SDE AVX-512, QEMU x86 CPU
   models, and native ARM64 NEON.

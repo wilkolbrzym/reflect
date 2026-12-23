@@ -4,25 +4,124 @@ The JSON format is built on top of `reflect.engine` and `reflect.simd`.
 
 | Module | Role |
 | --- | --- |
-| `reflect.json.scanner` | SIMD structural scan, mask/tape construction, UTF-8 checks |
-| `reflect.json.ondemand` | Lazy document/value view, key lookup, deferred decode |
+| `reflect.json.scanner` | SIMD structural scan, mask/tape construction, UTF-8 checks, duplicate rejection, diagnostics |
+| `reflect.json.clean` | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
+| `reflect.json.ondemand` | Lazy document/value view, parity helpers, key lookup, deferred decode, checked get/path |
 | `reflect.json.lexer` | Scalar cursor, SWAR ASCII scanning, escapes, number grammar |
-| `reflect.json.parser` | Recursive descent DOM parser, depth limit 512, byte offsets |
-| `reflect.json.serializer` | Compact output, escaping, `std::to_chars` |
-| `reflect.json.reflect` | Typed `parse<T>` and `stringify<T>` |
-| `reflect.json` | Umbrella exporting the JSON modules |
+| `reflect.json.parser` | Recursive descent DOM parser, configurable options, located errors |
+| `reflect.json.serializer` | Compact/pretty output, key sorting, ASCII escaping, buffer reuse |
+| `reflect.json.reflect` | JSON aliases, checked DOM access, parity helpers, typed `parse<T>` and `stringify<T>` |
+| `reflect.json.builder` | Fluent, exception-free `json::builder` with staged frames and reflection `value<T>` |
+| `reflect.json.io` | Binary-safe text file helpers, `parse_file`, `write_file` |
+| `reflect.json.patch` | RFC 6902 `apply_patch`, deterministic `diff`/`diff_json` |
+| `reflect.json.stream` | Multi-document streams (`parse_many`, owning, typed) over on-demand/scanner |
+| `reflect.json.validate` | `validate`, `is_valid`, `validate_many`, `is_valid_many`, top-level clean wrappers |
+| `reflect.json` | Umbrella exporting scanner, clean, on-demand, stream, validate, parser, serializer, reflect, builder, io, patch |
 
 The DOM parser is the eager path: it scans and materializes a flat engine
 document for general access and typed conversion. The on-demand path keeps a
 lazy view over the scanner output so selective key reads avoid decoding the
-whole document. Both paths report byte offsets in `reflect::engine::error`
-values instead of throwing.
+whole document; validation is still eager over the full input. Both paths
+report structured `reflect::engine::error` values instead of throwing, with
+codes, byte offsets, 1-based line/column, and pointer-like paths where
+applicable (`/address/zip`, `/scores/1`, `~0`/`~1` escaped).
 
 Public entry points live in `reflect.json`: `parse`, `parse<T>`, `stringify`,
-and `stringify<T>`.
+and `stringify<T>`, plus aliases `document`, `value`, `parse_options`, DOM
+parity helpers, stream/validate aliases, and clean wrappers.
+`parse`, `parse<T>`, `ondemand::parse`, `ondemand::parse<T>`,
+`ondemand::parse_owning`, `ondemand::document::parse`, and
+`scanner::build` accept `parse_options`:
 
-Current policies: strict RFC 8259 syntax, UTF-8 validation, duplicate keys use
-last-value-wins with first-position retention, and malformed input returns an
-error value. The scanner imports the engine and SIMD layers; the on-demand
-module imports the scanner and engine reflection; neither imports the parser
-or serializer.
+- `max_depth = 512`
+- `allow_trailing = false`
+- `validate_utf8 = true` (raw bytes only; `\u` escapes still validate)
+- `duplicates = duplicate_keys::last_wins` (`first_wins` and `reject` also
+  supported; `reject` fails with `duplicate_key` at the duplicate key)
+
+DOM and on-demand lookups resolve duplicates consistently per policy; on-demand
+iteration still visits members in source order. The serializer accepts
+`write_options` (`pretty`, `indent`, `sort_keys`, `escape_non_ascii`,
+`trailing_newline`); `stringify_to` clears and reuses an output buffer. DOM
+serialization works from values and normalizes numbers/strings, while
+`clean::pretty` and `clean::minify` preserve token lexemes from the scanner.
+
+## Clean toolkit policy
+
+`reflect.json.clean` is deterministic and strict:
+
+- Every function validates strict RFC 8259 JSON with default options (except
+  `canonical`, whose duplicate policy is configurable) and returns
+  `result<...>` with `code`, `offset`, `line`, and `column` on failure.
+- `minify` and `pretty` preserve scalar/key lexemes, member order, duplicates,
+  escapes, and number spellings.
+- `canonical` sorts decoded keys by unsigned UTF-8 bytes, deduplicates per
+  policy, minimally re-escapes strings (or ASCII-escapes with `ascii_only`),
+  and normalizes numbers (exact int64 or shortest round-trip double;
+  overflow/non-finite is `number_out_of_range`).
+- `prune` recursively removes nulls and empty arrays/objects while preserving
+  order; the root is never dropped. Output is compact DOM serialization.
+- `merge` deep-merges objects, concatenates arrays when `concat_arrays` is
+  set, keeps deep-equal values, and resolves conflicts by
+  `prefer_left`/`prefer_right`/`reject` (`conflict` code, `"merge conflict"`,
+  escaped path; root conflict path is empty).
+- `fingerprint` is FNV-1a 64-bit over default canonical output (offset basis
+  `14695981039346656037`, prime `1099511628211`), non-cryptographic, exposed as
+  `digest{value, hex()}`.
+- `shape` emits a deterministic compact JSON summary: scalar types
+  `null`/`boolean`/`integer`/`number`/`string`, merged array `items`
+  (integer + number -> number, incompatible kinds -> mixed), sorted object
+  `fields`, and `required` keys present in every merged object.
+- There is intentionally no heuristic repair or lenient fixing function.
+
+## Parity helpers and typed on-demand access
+
+`reflect::json::get_array`, `get_object`, `get_bool`, `get_int64`, `get_double`,
+`get_string`, and `count_elements` provide checked DOM access mirroring the
+on-demand names; failures return `type_mismatch` with an empty path. On-demand
+`document`/`value`/`owning_document` expose `number_type` (with
+`unsigned_integer` for `2^63..2^64-1`), `is_scalar`, `is_integer`,
+`is_negative`, `count_elements`, `current_depth`, `current_location`,
+checked scalar getters (`get_int8/16/32/64`, `get_uint8/16/32/64`, `get_bool`,
+`get_double`, `get_string`, `get_raw_json_string`), container getters
+(`get_array`, `get_object`), `find_field`/`find_field_unordered` aliases, and
+`to_debug_string`. `raw_string()` returns bytes between quotes with escapes
+intact; `raw()` returns the full token slice.
+
+## Patch, streams, validation, builder, and I/O
+
+- `reflect.json.patch` implements RFC 6902 operations (`add`, `remove`,
+  `replace`, `move`, `copy`, `test`) over RFC 6901 pointers and deterministic
+  `diff`/`diff_json`. Operations run in order on a deep copy; semantic errors
+  have zero location and operation/pointer paths, while textual parse errors
+  keep parser offsets and line/column.
+- `reflect.json.stream` frames consecutive JSON texts as
+  `whitespace_delimited` (default; NDJSON), `newline_delimited`,
+  `comma_delimited`, `comma_delimited_array`, or RFC 7464-style
+  `json_sequence`. `parse_many` borrows input; `parse_many_owning` owns it;
+  `parse_many_typed<T>` collects typed values and rejects `string_view`
+  members at compile time. Diagnostics are rebased to the full stream with
+  `/<document-index>...` paths (framing errors use `/<next-document-index>`).
+- `reflect.json.validate` provides `validate`/`is_valid` and
+  `validate_many`/`is_valid_many`, and re-exports clean option types plus
+  top-level clean wrappers in `reflect::json`.
+- `reflect.json.builder` provides fluent construction with
+  `builder_options` (`duplicates = reject` by default, `max_depth = 512`
+  clamped to 4096), sticky first-error latching, insertion-order preservation,
+  and reflection-backed `value<T>`.
+- `reflect.json.io` provides binary-safe `read_text_file`/`write_text_file`,
+  `parse_file` with parser error parity, and `write_file` for documents/values;
+  filesystem failures use `error_code::custom`.
+
+## Boundaries
+
+The scanner imports the engine and SIMD layers; the on-demand module imports
+the scanner and engine reflection; neither imports the parser or serializer.
+`reflect.json.clean` sits above the scanner, parser, and serializer and is not
+imported by them. `reflect.json.patch` imports the parser;
+`reflect.json.stream` imports engine, format, engine reflection, and
+on-demand; `validate` imports scanner, clean, and stream; `builder` imports
+reflection and serializer; `io` imports parser and serializer. The engine never imports JSON
+or mentions format syntax. RFC 6902/6901, RFC 7464, NDJSON, and simdjson-like
+accessor names are external conventions; Reflect-specific error messages,
+deterministic diff ordering, and canonical/clean output are project decisions.

@@ -14,11 +14,24 @@ roadmap records what exists and what comes next.
 ## Phase 1: engine
 
 - [x] Flat arena document, value views, and builder.
-- [x] Error values with byte offsets.
-- [x] ADL reflection descriptors and generic `to_document` / `from_document`.
+- [x] Error values with byte offsets, structured codes, located line/column,
+      and pointer-like paths, plus `locate_error` and `format_error`.
+- [x] Parse options and shared duplicate-key policy (`last_wins`,
+      `first_wins`, `reject`) across DOM, scanner, and on-demand parsing.
+- [x] ADL reflection descriptors and generic `to_document` / `from_document` /
+      `from_value`.
+- [x] Reflection breadth: `std::array`, `std::pair`, `std::tuple`,
+      string-keyed `std::map`/`std::unordered_map`, numeric enums, and named
+      enums via ADL `reflect_enum`/`engine::enum_entry`.
+- [x] DOM/on-demand parity helpers (`number_type`, `is_scalar`, `is_negative`,
+      `count_elements`, checked scalar/container getters, `current_depth`).
+- [x] Depth hard cap (`engine::format::hard_max_depth = 4096`) and
+      `effective_max_depth`.
 - [x] Move-only document ownership.
 - [x] Format extension contract (`reflect.engine.format`) with ADL hooks and
       generic parse/stringify adapters.
+- [ ] Reflection inheritance/diamond support (PR #19): experimental, unmerged,
+      not part of the main API.
 - [ ] Allocator customization for large documents.
 - [ ] Zero-copy string views for unescaped input.
 
@@ -28,13 +41,29 @@ roadmap records what exists and what comes next.
 - [x] SIMD structural scanner with per-ISA kernels and runtime dispatch.
 - [x] On-demand lazy document/value access with key lookup and deferred
       decoding.
-- [x] Recursive-descent DOM parser with depth limit.
-- [x] Compact serializer.
-- [x] Typed `parse<T>` and `stringify<T>`.
+- [x] Recursive-descent DOM parser with configurable depth limit and options.
+- [x] Compact and pretty serializer with key sorting, ASCII escaping,
+      trailing-newline, and reusable output buffers (`write_options`,
+      `stringify_to`).
+- [x] Checked DOM/on-demand `get`, `get_path`, and `find_path` diagnostics.
+- [x] Deterministic clean toolkit (`reflect.json.clean`): minify, pretty,
+      canonical, prune, merge, fingerprint, shape. Heuristic repair is
+      intentionally not provided.
+- [x] Typed `parse<T>` and `stringify<T>` (with options and error paths).
+- [x] Fluent, exception-free JSON builder (`reflect.json.builder`).
+- [x] Multi-document streams (`reflect.json.stream`: whitespace/NDJSON,
+      newline, comma, comma-delimited array, RFC 7464-style sequence).
+- [x] Validation APIs (`reflect.json.validate`: `validate`, `is_valid`,
+      `validate_many`, `is_valid_many`, clean wrappers).
+- [x] Binary-safe file helpers (`reflect.json.io`: read/write/parse_file/
+      write_file).
+- [x] JSON Patch (`reflect.json.patch`): RFC 6902 `apply_patch` with RFC 6901
+      pointers and deterministic `diff`/`diff_json`.
+- [x] DOM/on-demand parity and typed on-demand scalar accessors.
+- [x] Stability and final-edge regression suites.
 - [ ] Expanded conformance corpus.
 - [ ] Fuzzing.
-- [ ] Benchmark numbers against Glaze and simdjson.
-
+- [ ] Benchmark numbers against Glaze and simdjson in the current cycle.
 ## Phase 3: test and CI hardening
 
 - [x] Named CTest tests for every component.

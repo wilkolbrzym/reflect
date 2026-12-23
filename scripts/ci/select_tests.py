@@ -55,34 +55,281 @@ def read_changed(path: str | None) -> list[str]:
 def dependencies(label: str) -> set[str]:
     graph = {
         "engine": {
+            "api",
+            "builder",
+            "clean",
             "engine",
+            "final",
             "format",
+            "io",
             "lexer",
             "ondemand",
             "parser",
+            "patch",
             "reflection",
             "scanner",
             "serializer",
             "simd",
+            "stability",
+            "stream",
+            "validate",
         },
         "simd": {
+            "api",
+            "builder",
+            "clean",
+            "dom_api",
+            "final",
             "format",
+            "io",
             "lexer",
+            "ondemand",
+            "parser",
+            "patch",
+            "perf_dom",
+            "perf_simd",
+            "perf_typed",
+            "reflection",
+            "scanner",
+            "serializer",
+            "simd",
+            "stability",
+            "stream",
+            "validate",
+        },
+        "format": {
+            "api",
+            "builder",
+            "dom_api",
+            "final",
+            "format",
+            "io",
+            "parser",
+            "patch",
+            "perf_typed",
+            "reflection",
+            "scanner",
+            "stability",
+            "stream",
+            "validate",
+        },
+        "scanner": {
+            "api",
+            "builder",
+            "clean",
+            "final",
+            "io",
+            "ondemand",
+            "parser",
+            "reflection",
+            "scanner",
+            "stability",
+            "stream",
+            "validate",
+            "perf_typed",
+        },
+        "ondemand": {
+            "api",
+            "final",
+            "ondemand",
+            "reflection",
+            "stability",
+            "stream",
+            "validate",
+            "perf_typed",
+        },
+        "stream": {
+            "api",
+            "final",
+            "ondemand",
+            "parser",
+            "reflection",
+            "scanner",
+            "stability",
+            "stream",
+            "validate",
+        },
+        "validate": {
+            "api",
+            "builder",
+            "clean",
+            "final",
             "ondemand",
             "parser",
             "reflection",
             "scanner",
             "serializer",
-            "simd",
+            "stability",
+            "stream",
+            "validate",
         },
-        "format": {"format", "reflection"},
-        "scanner": {"ondemand", "parser", "reflection", "scanner"},
-        "ondemand": {"ondemand"},
-        "lexer": {"lexer", "parser", "reflection"},
-        "parser": {"parser", "reflection"},
-        "serializer": {"serializer", "reflection"},
-        "clean": {"clean", "parser", "reflection", "scanner", "serializer"},
-        "reflection": {"format", "parser", "reflection", "serializer"},
+        "lexer": {
+            "api",
+            "dom_api",
+            "final",
+            "lexer",
+            "parser",
+            "patch",
+            "perf_typed",
+            "reflection",
+            "stability",
+        },
+        "parser": {
+            "api",
+            "builder",
+            "clean",
+            "dom_api",
+            "final",
+            "io",
+            "parser",
+            "patch",
+            "perf_typed",
+            "reflection",
+            "stability",
+            "stream",
+        },
+        "serializer": {
+            "api",
+            "builder",
+            "final",
+            "io",
+            "reflection",
+            "serializer",
+            "stability",
+            "validate",
+        },
+        "clean": {
+            "api",
+            "clean",
+            "final",
+            "parser",
+            "reflection",
+            "scanner",
+            "serializer",
+            "stability",
+            "validate",
+        },
+        "builder": {
+            "api",
+            "builder",
+            "final",
+            "format",
+            "io",
+            "reflection",
+            "serializer",
+            "stability",
+            "perf_typed",
+        },
+        "io": {
+            "api",
+            "builder",
+            "final",
+            "format",
+            "io",
+            "parser",
+            "reflection",
+            "serializer",
+            "stability",
+            "perf_typed",
+        },
+        "patch": {
+            "api",
+            "builder",
+            "final",
+            "io",
+            "parser",
+            "patch",
+            "reflection",
+            "serializer",
+            "stability",
+            "validate",
+        },
+        "api": {
+            "api",
+            "builder",
+            "clean",
+            "final",
+            "io",
+            "ondemand",
+            "parser",
+            "patch",
+            "reflection",
+            "scanner",
+            "serializer",
+            "stability",
+            "stream",
+            "validate",
+        },
+        "dom_api": {
+            "api",
+            "builder",
+            "clean",
+            "dom_api",
+            "final",
+            "io",
+            "ondemand",
+            "parser",
+            "patch",
+            "reflection",
+            "scanner",
+            "serializer",
+            "stability",
+            "stream",
+            "validate",
+        },
+        "reflection": {
+            "api",
+            "builder",
+            "clean",
+            "dom_api",
+            "final",
+            "format",
+            "io",
+            "ondemand",
+            "parser",
+            "patch",
+            "reflection",
+            "scanner",
+            "serializer",
+            "stability",
+            "stream",
+            "validate",
+            "perf_typed",
+        },
+        "stability": {
+            "api",
+            "builder",
+            "clean",
+            "final",
+            "format",
+            "io",
+            "ondemand",
+            "parser",
+            "patch",
+            "reflection",
+            "scanner",
+            "serializer",
+            "stability",
+            "stream",
+            "validate",
+        },
+        "final": {
+            "api",
+            "builder",
+            "clean",
+            "final",
+            "format",
+            "io",
+            "ondemand",
+            "parser",
+            "patch",
+            "reflection",
+            "scanner",
+            "serializer",
+            "stability",
+            "stream",
+            "validate",
+        },
         "style": {"style"},
         "architecture": {"architecture"},
     }
@@ -109,6 +356,10 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"scanner", "ondemand", "parser", "reflection"}
     if path.startswith("src/formats/json/ondemand.cppm"):
         return True, {"ondemand"}
+    if path.startswith("src/formats/json/stream.cppm"):
+        return True, {"stream"}
+    if path.startswith("src/formats/json/validate.cppm"):
+        return True, {"validate"}
     if path.startswith("src/formats/json/lexer.cppm"):
         return True, {"lexer", "parser", "reflection"}
     if path.startswith("src/formats/json/parser.cppm"):
@@ -119,14 +370,25 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"reflection"}
     if path.startswith("src/formats/json/clean.cppm"):
         return True, {"clean", "parser", "scanner", "serializer"}
+    if path.startswith("src/formats/json/builder.cppm"):
+        return True, {"builder"}
+    if path.startswith("src/formats/json/io.cppm"):
+        return True, {"io"}
+    if path.startswith("src/formats/json/patch.cppm"):
+        return True, {"patch"}
     if path.startswith("src/formats/json/json.cppm"):
         return True, {
             "scanner",
             "ondemand",
+            "stream",
+            "validate",
             "parser",
             "serializer",
             "reflection",
             "clean",
+            "builder",
+            "io",
+            "patch",
         }
     if path.startswith("tests/test_engine.cpp"):
         return True, {"engine"}
@@ -136,6 +398,10 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"scanner"}
     if path.startswith("tests/test_ondemand"):
         return True, {"ondemand"}
+    if path.startswith("tests/test_stream.cpp"):
+        return True, {"stream"}
+    if path.startswith("tests/test_validate.cpp"):
+        return True, {"validate"}
     if path.startswith("tests/test_format"):
         return True, {"format"}
     if path.startswith("tests/test_lexer.cpp"):
@@ -150,6 +416,28 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         "tests/test_clean_edge.cpp"
     ):
         return True, {"clean"}
+    if path.startswith("tests/test_builder.cpp"):
+        return True, {"builder"}
+    if path.startswith("tests/test_io.cpp"):
+        return True, {"io"}
+    if path.startswith("tests/test_api_modern.cpp") or path.startswith(
+        "tests/test_api_edge.cpp"
+    ):
+        return True, {"api"}
+    if path.startswith("tests/test_dom_api.cpp"):
+        return True, {"dom_api"}
+    if path.startswith("tests/test_patch.cpp"):
+        return True, {"patch"}
+    if path.startswith("tests/test_stability.cpp"):
+        return True, {"stability"}
+    if path.startswith("tests/test_final_edge.cpp"):
+        return True, {"final"}
+    if path.startswith("tests/test_perf_dom.cpp"):
+        return True, {"perf_dom"}
+    if path.startswith("tests/test_perf_typed.cpp"):
+        return True, {"perf_typed"}
+    if path.startswith("tests/test_perf_simd.cpp"):
+        return True, {"perf_simd"}
     if path.startswith("tests/test_architecture.cpp"):
         return True, {"style", "architecture"}
     if path.startswith("tests/"):

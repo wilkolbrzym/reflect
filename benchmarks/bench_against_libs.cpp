@@ -239,6 +239,12 @@ bool hash_glaze_value(const glz::generic& value, std::uint64_t& hash) {
   return false;
 }
 
+inline std::uint64_t hash_output(std::string_view bytes) {
+  std::uint64_t hash = 1469598103934665603ULL;
+  hash_bytes(hash, bytes);
+  return hash;
+}
+
 void hash_records(const std::vector<record>& records, std::uint64_t& hash) {
   hash_u64(hash, records.size());
   for (const record& item : records) {
@@ -446,6 +452,19 @@ int main(int argc, char** argv) {
             }));
 
     if (payload_name == "records") {
+      // Reflect's DOM-backed typed path (parse into document, then extract)
+      // alongside the documented on-demand typed path.
+      add_row("reflect DOM typed", "typed_records", payload_name,
+              bench_cmp::measure(opts, bytes, [&]() {
+                auto parsed = reflect::json::parse<
+                    std::vector<bench_cmp::record>>(payload);
+                if (!parsed) {
+                  return std::optional<std::uint64_t>{};
+                }
+                std::uint64_t hash = 1469598103934665603ULL;
+                bench_cmp::hash_records(*parsed, hash);
+                return std::optional<std::uint64_t>{hash};
+              }));
       add_row("reflect ondemand typed", "typed_records", payload_name,
               bench_cmp::measure(opts, bytes, [&]() {
                 auto parsed = reflect::json::ondemand::parse<
@@ -491,6 +510,90 @@ int main(int argc, char** argv) {
                 std::uint64_t hash = 1469598103934665603ULL;
                 bench_cmp::hash_records(*parsed, hash);
                 return std::optional<std::uint64_t>{hash};
+              }));
+
+      // Stringify benchmarks on the same pre-parsed records document/values.
+      // simdjson has no serializer, so only Reflect and Glaze are compared.
+      auto reflect_doc = reflect::json::parse(payload);
+      glz::generic glaze_doc;
+      const auto glaze_doc_error = glz::read_json(glaze_doc, payload);
+      auto reflect_rows = reflect::json::parse<
+          std::vector<bench_cmp::record>>(payload);
+      auto glaze_rows =
+          glz::read_json<std::vector<bench_cmp::record>>(payload);
+      if (!reflect_doc || glaze_doc_error || !reflect_rows || !glaze_rows) {
+        std::fprintf(stderr, "failed to prepare stringify inputs for records\n");
+        return 1;
+      }
+
+      add_row("reflect DOM", "dom_stringify", payload_name,
+              bench_cmp::measure(opts, bytes, [&]() {
+                const std::string out = reflect::json::stringify(*reflect_doc);
+                return std::optional<std::uint64_t>{
+                    bench_cmp::hash_output(out)};
+              }));
+      add_row("glaze generic DOM", "dom_stringify", payload_name,
+              bench_cmp::measure(opts, bytes, [&]() {
+                auto out = glz::write_json(glaze_doc);
+                if (!out) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{
+                    bench_cmp::hash_output(*out)};
+              }));
+
+      std::string reflect_out;
+      std::string glaze_out;
+      add_row("reflect DOM", "dom_stringify_to", payload_name,
+              bench_cmp::measure(opts, bytes, [&]() {
+                reflect::json::stringify_to(reflect_out, *reflect_doc);
+                return std::optional<std::uint64_t>{
+                    bench_cmp::hash_output(reflect_out)};
+              }));
+      add_row("glaze generic DOM", "dom_stringify_to", payload_name,
+              bench_cmp::measure(opts, bytes, [&]() {
+                const auto error = glz::write_json(glaze_doc, glaze_out);
+                if (error) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{
+                    bench_cmp::hash_output(glaze_out)};
+              }));
+
+      add_row("reflect typed", "typed_stringify", payload_name,
+              bench_cmp::measure(opts, bytes, [&]() {
+                const std::string out =
+                    reflect::json::stringify(*reflect_rows);
+                return std::optional<std::uint64_t>{
+                    bench_cmp::hash_output(out)};
+              }));
+      add_row("glaze typed", "typed_stringify", payload_name,
+              bench_cmp::measure(opts, bytes, [&]() {
+                auto out = glz::write_json(*glaze_rows);
+                if (!out) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{
+                    bench_cmp::hash_output(*out)};
+              }));
+
+      std::string reflect_typed_out;
+      std::string glaze_typed_out;
+      add_row("reflect typed", "typed_stringify_to", payload_name,
+              bench_cmp::measure(opts, bytes, [&]() {
+                reflect::json::stringify_to(reflect_typed_out, *reflect_rows);
+                return std::optional<std::uint64_t>{
+                    bench_cmp::hash_output(reflect_typed_out)};
+              }));
+      add_row("glaze typed", "typed_stringify_to", payload_name,
+              bench_cmp::measure(opts, bytes, [&]() {
+                const auto error =
+                    glz::write_json(*glaze_rows, glaze_typed_out);
+                if (error) {
+                  return std::optional<std::uint64_t>{};
+                }
+                return std::optional<std::uint64_t>{
+                    bench_cmp::hash_output(glaze_typed_out)};
               }));
     }
   }

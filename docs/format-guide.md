@@ -28,18 +28,43 @@ explicitly, so no engine template needs a format-specific specialization and
 the hooks can live in another module. The same ADL pattern is used by
 `reflect_fields` in `reflect.engine.reflection`.
 
-`parse_options` is a small value type:
+`parse_options` and `duplicate_keys` are small value types shared by all
+formats:
 
 ```cpp
+enum class duplicate_keys : std::uint8_t {
+  last_wins,
+  first_wins,
+  reject,
+};
+
 struct parse_options {
   std::size_t max_depth = 512;
   bool allow_trailing = false;
   bool validate_utf8 = true;
+  duplicate_keys duplicates = duplicate_keys::last_wins;
 };
+
+inline constexpr std::size_t hard_max_depth = 4096;
+std::size_t effective_max_depth(const parse_options& options) noexcept;
 ```
 
-A format decides which options apply to its syntax and forwards or reports
-them consistently. The adapter always passes the options value unchanged.
+The adapter always passes the options value unchanged. A format must apply
+every option that has meaning for its syntax, reject unsupported combinations
+explicitly, or document why an option does not apply; silently ignoring an
+option is a contract violation. In particular, when a format has object keys
+with duplicates, `duplicates == reject` must fail with
+`error_code::duplicate_key` at the duplicate key, and lookups must otherwise
+resolve duplicates using the selected `last_wins` or `first_wins` policy.
+`validate_utf8` controls raw byte validation only; escape validation remains
+strict. Honor `max_depth` (clamped through `effective_max_depth`/`hard_max_depth`
+for stack safety) and `allow_trailing` where the format has analogous
+structure. `tests/test_format.cpp` exercises option forwarding. The JSON
+frontend shows how additional deterministic format-level modules can sit above
+the parser/serializer: `builder` (fluent construction), `io` (file helpers),
+`stream` (framing), `validate` (check-only APIs), and `patch` (RFC 6902/6901
+when a format has a standard patch representation). Those modules are optional
+and format-specific; they are not part of the format frontend contract.
 
 The generic adapters in `reflect::engine::format` are:
 
@@ -63,10 +88,19 @@ constexpr std::string_view format_name();
 ```
 
 `parse_typed` converts the parsed document with `engine::from_document<T>`.
-Parse errors keep their byte offset; conversion errors come from the engine
-reflection layer. `stringify` converts a C++ value with `engine::to_document`
-before calling the format serializer. All parse failures are returned as
-`reflect::engine::error{offset, message}` values, never exceptions.
+Parse errors keep their byte offset, code, and (when located) line/column;
+conversion errors come from the engine reflection layer with codes and paths.
+`stringify` converts a C++ value with `engine::to_document` before calling the
+format serializer. All parse failures are returned as `reflect::engine::error`
+values, never exceptions.
+
+Populate `error::code` for every failure and set `error::path` for key/index
+navigation and conversion errors ("/" separated, `~0` for `~`, `~1` for `/`).
+When the source input is available, call `reflect::engine::locate_error(input,
+error)` before returning so `line`/`column` are filled; applications can then
+render diagnostics with `reflect::engine::format_error(input, error)`.
+`error{offset, message}` remains valid, but new code should pass an
+`error_code` and path where known.
 
 `tests/test_format.cpp` contains a complete in-test key=value format that
 implements these hooks and exercises parse, stringify, typed roundtrips, option
@@ -86,6 +120,16 @@ src/formats/ini/
   ini.cppm           reflect.ini            umbrella and format tag/hooks
   README.md          format notes and policies
 ```
+
+Optional format-level modules follow the JSON layout when useful:
+`builder.cppm` (`reflect.ini.builder`, fluent construction),
+`io.cppm` (`reflect.ini.io`, file helpers), `stream.cppm`
+(`reflect.ini.stream`, multi-document framing), `validate.cppm`
+(`reflect.ini.validate`, check-only APIs), and `patch.cppm`
+(`reflect.ini.patch`, deterministic patch/diff if the format has a standard
+representation). Keep these above the parser/serializer/scanner layers and do
+not require them in the format frontend contract. Export them through the
+format umbrella only if they are part of the public format API.
 
 Each module is a C++26 named module with standard headers only in the global
 module fragment. No project headers are allowed.
@@ -235,8 +279,15 @@ Do not claim performance numbers without a reproducible benchmark run.
 4. Export the umbrella from `src/reflect.cppm` and add modules to
    `CMakeLists.txt`.
 5. Add focused tests with `<name>.*` markers, including malformed input,
-   offsets, typed roundtrips, options, and boundary behavior.
-6. Add benchmarks and update the format README.
+   offsets, codes, line/column diagnostics, typed roundtrips, option forwarding
+   (depth, trailing data, UTF-8 policy, duplicate-key policy), and boundary
+   behavior.
+6. Add benchmarks and update the format README. A deterministic cleanup module
+   such as `reflect.json.clean` is optional and format-specific; it is not
+   required by the format contract. If the format has a standard patch/pointer
+   specification or common stream framing conventions, document which behavior
+   is derived from the external standard/convention and which parts (error
+   messages, deterministic diff ordering) are format-specific project choices.
 7. Update `scripts/ci/select_tests.py` path mappings and labels if a new test
    suite or build file is introduced.
 8. Run the style/architecture checks and the new tests:
@@ -256,7 +307,7 @@ ctest --test-dir build/agent-c6 -L '<name>|style|architecture' --output-on-failu
 - Scanner and on-demand modules must not create import cycles through the
   parser or serializer.
 - Umbrella modules export format modules; they do not own format syntax.
-- Errors are values with byte offsets; parsing and reflection do not throw
-  for malformed input.
+- Errors are values with byte offsets, codes, optional line/column, and paths;
+  parsing and reflection do not throw for malformed input.
 - All project C++ is C++26 named modules with ASCII source and no project
   headers.
