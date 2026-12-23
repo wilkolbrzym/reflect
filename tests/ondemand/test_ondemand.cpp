@@ -2736,4 +2736,41 @@ auto reflect_fields(const od_w3_dup_t& input) {
       }
     }};
 
+// @test ondemand.typed.map_duplicate_last_wins_skips_bad_earlier
+[[maybe_unused]] static const registrar test_ondemand_typed_map_duplicate_last_wins{
+    "ondemand.typed.map_duplicate_last_wins_skips_bad_earlier", [] {
+      const std::string input =
+          R"({"k":"bad","k":1,"other":"bad","\u006fther":2})";
+      auto od =
+          reflect::json::ondemand::parse<std::map<std::string, int>>(input);
+      check(od.has_value(),
+            "on-demand map last_wins skips invalid earlier value");
+      if (od) {
+        check_eq(od->size(), std::size_t{2});
+        check_eq(od->at("k"), 1);
+        check_eq(od->at("other"), 2);
+      }
+      const document doc = parse_doc(input);
+      const auto from_tape = doc.root().get<std::map<std::string, int>>();
+      check(from_tape.has_value(),
+            "tape map last_wins skips invalid earlier value");
+      if (from_tape) {
+        check_eq(from_tape->size(), std::size_t{2});
+        check_eq(from_tape->at("k"), 1);
+        check_eq(from_tape->at("other"), 2);
+      }
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      const std::string first_input = R"({"k":1,"k":"bad"})";
+      auto first =
+          reflect::json::ondemand::parse<std::map<std::string, int>>(
+              first_input, first_options);
+      check(first.has_value(),
+            "on-demand map first_wins keeps valid first value");
+      if (first) {
+        check_eq(first->at("k"), 1);
+      }
+    }};
+
 }  // namespace

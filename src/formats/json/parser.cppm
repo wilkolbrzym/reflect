@@ -447,6 +447,7 @@ class parser {
     std::size_t first_nonzero = int_zero ? static_cast<std::size_t>(-1) : 0U;
     bool has_fraction = false;
     bool has_exponent = false;
+    bool exponent_saturated = false;
     std::int64_t exponent = 0;
     if (p < end && *p == '.') {
       has_fraction = true;
@@ -476,6 +477,8 @@ class parser {
       while (p < end && is_digit(*p)) {
         if (exp_value <= 1000000) {
           exp_value = exp_value * 10 + (*p - '0');
+        } else {
+          exponent_saturated = true;
         }
         ++p;
       }
@@ -493,6 +496,9 @@ class parser {
       pos_ = token_end;
       out = builder_.make_double(negative ? -0.0 : 0.0);
       return number_result::ok;
+    }
+    if (exponent_saturated) {
+      return number_result::value_fallback;
     }
     const std::int64_t lead_exp =
         static_cast<std::int64_t>(int_digits) - 1 -
@@ -1368,6 +1374,7 @@ class fast_parser {
     std::size_t first_nonzero = int_zero ? no_nonzero : 0U;
     bool has_fraction = false;
     bool has_exponent = false;
+    bool exponent_saturated = false;
     std::int64_t exponent = 0;
     if (p < end && *p == '.') {
       has_fraction = true;
@@ -1397,6 +1404,8 @@ class fast_parser {
       while (p < end && is_digit(*p)) {
         if (exp_value <= 1000000) {
           exp_value = exp_value * 10 + static_cast<std::int64_t>(*p - '0');
+        } else {
+          exponent_saturated = true;
         }
         ++p;
       }
@@ -1412,6 +1421,9 @@ class fast_parser {
       pos_ = static_cast<std::size_t>(p - data_);
       out = builder_.make_double(negative ? -0.0 : 0.0);
       return true;
+    }
+    if (exponent_saturated) {
+      return false;
     }
     const std::int64_t lead_exp =
         static_cast<std::int64_t>(int_digits) - 1 -
