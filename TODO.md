@@ -91,7 +91,8 @@ entries short and concrete; delete nothing without a reason.
 
 ## P2 - Tests, CI, and documentation
 
-- [ ] Keep test/library LOC ratio near 2.0x (currently 2.10x); add focused
+- [ ] Keep test/library LOC ratio near 2.0x (currently 2.21x on base
+      `caad3de` with 1148 test markers); add focused
       regression tests for each optimization and bug fix.
 - [ ] Fix Clang 23 build failure in `tests/test_reflection.cpp:1337`:
       `static_assert(unsupported_type_message<int*>().find("int*") != npos)`
@@ -151,6 +152,21 @@ iterations, 262144 bytes):
   checksums identical to AVX2).
 - 2026-12-23 wave 2: Clang 23 static_assert fix committed (`95b0f42`);
   benchmark timing stats min/p95/checksum_stable committed (`e1f87f2`).
+- 2026-12-23 synced integration branch with desktop-session work (`caad3de`:
+  JSON Patch, DOM parity helpers, hardening, 1148 tests, style 2.21x).
+- 2026-12-23 wave 3 on-demand (`bc7dd93`, ex `ab2525c`): direct pointer/length
+  spans instead of `string_view::substr`, pointer-cursor key scan and direct
+  literal-key compare, inline fast decimal path (<=15 digits, exponent
+  [-22,22]) + fast i64 path, leaner typed extraction and iterators.
+  Reflect bench_ondemand: traverse records 162.8 -> 269.2 MiB/s, parse
+  strings 480 -> 834, numbers 225 -> 400, nested 272 -> 346; typed on-demand
+  698.0 vs simdjson 312.7 vs Glaze 331.4 MiB/s (checksums identical,
+  1148/1148 tests pass).
+- 2026-12-23 wave 3 DOM (`6c7d00b`, ex `914bfa8`): cached node pointer in
+  engine value handles and SWAR word-scan for plain strings; checksums
+  identical, dom_parse_checksum records 241 -> 288, strings 312 -> 341,
+  nested 198 -> 212, numbers 240 -> 249 MiB/s (agent measurements before
+  full fair re-run).
 
 ## Environment notes (not TODO)
 
