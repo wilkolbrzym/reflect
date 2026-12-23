@@ -1563,6 +1563,20 @@ class document {
   std::size_t count_elements() const noexcept;
   std::size_t current_depth() const noexcept;
   const char* current_location() const noexcept;
+  // Root-container and raw-string handles. These mirror value/owning_document
+  // and report the same errors as the corresponding root() call.
+  engine::result<raw_json_string> get_raw_json_string() const;
+  engine::result<array_view> get_array() const noexcept;
+  engine::result<object_view> get_object() const noexcept;
+  // Order-insensitive root-object lookups; aliases of root().find().
+  std::optional<value> find_field(std::string_view key) const noexcept;
+  std::optional<value> find_field_unordered(std::string_view key) const
+      noexcept;
+  template <std::size_t N>
+  std::optional<value> find_field(const char (&key)[N]) const noexcept;
+  template <std::size_t N>
+  std::optional<value> find_field_unordered(const char (&key)[N]) const
+      noexcept;
 
   engine::result<std::string_view> get_string() const;
   engine::result<std::int64_t> get_int64() const;
@@ -3094,6 +3108,40 @@ inline engine::result<double> document::get_double() const {
 
 inline engine::result<bool> document::get_bool() const {
   return root().get_bool();
+}
+
+inline engine::result<raw_json_string> document::get_raw_json_string() const {
+  return root().get_raw_json_string();
+}
+
+inline engine::result<array_view> document::get_array() const noexcept {
+  return root().get_array();
+}
+
+inline engine::result<object_view> document::get_object() const noexcept {
+  return root().get_object();
+}
+
+inline std::optional<value> document::find_field(
+    std::string_view key) const noexcept {
+  return root().find_field(key);
+}
+
+inline std::optional<value> document::find_field_unordered(
+    std::string_view key) const noexcept {
+  return root().find_field_unordered(key);
+}
+
+template <std::size_t N>
+inline std::optional<value> document::find_field(
+    const char (&key)[N]) const noexcept {
+  return root().find_field(key);
+}
+
+template <std::size_t N>
+inline std::optional<value> document::find_field_unordered(
+    const char (&key)[N]) const noexcept {
+  return root().find_field_unordered(key);
 }
 
 

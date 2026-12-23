@@ -113,10 +113,10 @@ parse_u64_digits 3814.58 MiB/s.
 
 ## Test and CI facts
 
-- CMake configure registered 1148 focused tests at the time of this
+- CMake configure registered 1150 focused tests at the time of this
   documentation update (verified on 2026-12-23); full-suite pass status on each
   toolchain is tracked by CI and `TODO.md`.
-- The style check reported 2.21x test/library LOC (35218 / 15967 code lines)
+- The style check reported 2.23x test/library LOC (35735 / 16005 code lines)
   at the time of this update; it enforces at least 2.0x.
 - AVX-512 SIMD tests are verified under Intel SDE (`-spr`) as recorded in
   `TODO.md`.

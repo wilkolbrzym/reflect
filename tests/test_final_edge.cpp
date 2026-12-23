@@ -2023,6 +2023,173 @@ void validate_tape(std::string_view input, const structural_index& index,
       }
     }};
 
+// @test final.api.document_accessors_dom_parity
+[[maybe_unused]] static const registrar test_final_api_document_accessors_dom{
+    "final.api.document_accessors_dom_parity", [] {
+      const std::string object_input =
+          R"({"plain":"abc","esc":"a\nb\u0041","n":5,)"
+          R"("arr":[1,{"x":7}],"obj":{"k":"v"}})";
+      const document dom = dom_ok(object_input);
+      auto od = reflect::json::ondemand::parse(object_input);
+      check(od.has_value(), "document accessors parity parse");
+      if (od) {
+        check_eq(static_cast<int>(od->type()),
+                 static_cast<int>(dom.type()));
+        check(od->type() == kind::object, "ondemand root kind object");
+        check_eq(od->type() == kind::object, dom.root().is_object());
+        const auto dom_root = dom.root();
+        const auto od_object = od->get_object();
+        check(od_object.has_value(), "ondemand root object handle");
+        if (od_object) {
+          check_eq(od_object->size(), dom_root.size());
+          check_eq(od_object->count_elements(), dom_root.size());
+        }
+        check_eq(od->count_elements(), dom_root.size());
+        check_eq(od->is_scalar(), dom_root.is_scalar());
+        check_eq(od->get_array().has_value(), dom_root.is_array());
+        check_eq(od->get_raw_json_string().has_value(),
+                 dom_root.is_string());
+        const auto dom_find = dom.root().find("n");
+        const auto od_find = od->find_field("n");
+        check(dom_find.has_value(), "DOM find");
+        check(od_find.has_value(), "ondemand find_field");
+        if (dom_find && od_find) {
+          check_eq(dom_find->as_int64(), *od_find->get_int64());
+        }
+        const auto od_find_unordered = od->find_field_unordered("n");
+        check(od_find_unordered.has_value(),
+              "ondemand find_field_unordered parity");
+        if (od_find_unordered && dom_find) {
+          check_eq(dom_find->as_int64(),
+                   *od_find_unordered->get_int64());
+        }
+        check(!od->find_field("missing").has_value(),
+              "ondemand find_field missing parity");
+        const auto dom_esc = dom.root()["esc"];
+        const auto od_esc = od->root()["esc"].get_raw_json_string();
+        check(od_esc.has_value(), "ondemand nested raw");
+        if (od_esc) {
+          check_eq(od_esc->value(), dom_esc.as_string());
+          check_eq(od_esc->value(), std::string_view{"a\nbA"});
+        }
+        const auto od_esc_doc = od->find_field("esc");
+        check(od_esc_doc.has_value(), "document find escaped field");
+        if (od_esc_doc) {
+          const auto raw = od_esc_doc->get_raw_json_string();
+          check(raw.has_value(), "document find field raw");
+          if (raw) {
+            check_eq(raw->value(), dom_esc.as_string());
+          }
+        }
+      }
+
+      const std::string string_input = "\"top\\nline\\u0021\"";
+      const document dom_string = dom_ok(string_input);
+      auto od_string = reflect::json::ondemand::parse(string_input);
+      check(od_string.has_value(), "root string parity parse");
+      if (od_string) {
+        check_eq(static_cast<int>(od_string->type()),
+                 static_cast<int>(dom_string.type()));
+        check_eq(od_string->type() == kind::string,
+                 dom_string.root().is_string());
+        const auto raw = od_string->get_raw_json_string();
+        check(raw.has_value(), "ondemand root raw parity");
+        if (raw) {
+          check(raw->valid(), "root raw handle valid");
+          check(raw->is_escaped(), "root raw handle escaped");
+          check_eq(raw->value(), dom_string.root().as_string());
+          check_eq(raw->value(), std::string_view{"top\nline!"});
+          check_eq(raw->raw(),
+                   std::string_view{"top\\nline\\u0021"});
+          check(raw->raw().data() == string_input.data() + 1,
+                "root raw points into input");
+        }
+        check_eq(*od_string->get_string(),
+                 dom_string.root().as_string());
+        const auto od_bad_array = od_string->get_array();
+        check(!od_bad_array.has_value(), "string root no array");
+        if (!od_bad_array) {
+          check_eq(od_bad_array.error().code,
+                   error_code::type_mismatch);
+          check_eq(od_bad_array.error().message,
+                   std::string{"expected array"});
+        }
+        const auto od_bad_object = od_string->get_object();
+        check(!od_bad_object.has_value(), "string root no object");
+        if (!od_bad_object) {
+          check_eq(od_bad_object.error().code,
+                   error_code::type_mismatch);
+          check_eq(od_bad_object.error().message,
+                   std::string{"expected object"});
+        }
+        check_eq(od_string->count_elements(), std::size_t{0});
+        check_eq(od_string->current_depth(), std::size_t{0});
+        check(od_string->current_location() == string_input.data(),
+              "root string location");
+      }
+
+      const std::string array_input = "[1,2,3]";
+      const document dom_array = dom_ok(array_input);
+      auto od_array = reflect::json::ondemand::parse(array_input);
+      check(od_array.has_value(), "root array parity parse");
+      if (od_array) {
+        const auto arr = od_array->get_array();
+        check(arr.has_value(), "ondemand root array handle");
+        if (arr) {
+          check_eq(arr->size(), dom_array.root().size());
+          check_eq(arr->count_elements(), dom_array.root().size());
+          std::size_t index = 0;
+          for (const auto element : *arr) {
+            check_eq(*element.get_int64(),
+                     dom_array.root()[index].as_int64());
+            ++index;
+          }
+          check_eq(index, dom_array.root().size());
+        }
+        check_eq(od_array->count_elements(), dom_array.root().size());
+        const auto od_bad_object = od_array->get_object();
+        check(!od_bad_object.has_value(), "array root no object");
+        if (!od_bad_object) {
+          check_eq(od_bad_object.error().code,
+                   error_code::type_mismatch);
+          check_eq(od_bad_object.error().message,
+                   std::string{"expected object"});
+        }
+        check(!od_array->get_raw_json_string().has_value(),
+              "array root no raw string");
+        check(!od_array->find_field("0").has_value(),
+              "array root find_field missing");
+      }
+
+      const std::string number_input = " -12.5";
+      const document dom_number = dom_ok(number_input);
+      auto od_number = reflect::json::ondemand::parse(number_input);
+      check(od_number.has_value(), "root number parity parse");
+      if (od_number) {
+        check_eq(*od_number->get_double(),
+                 dom_number.root().as_double());
+        check_eq(*od_number->get_double(), -12.5);
+        check_eq(od_number->type() == kind::floating,
+                 dom_number.root().is_double());
+        check_eq(od_number->count_elements(), std::size_t{0});
+        check_eq(od_number->is_scalar(), dom_number.root().is_scalar());
+        const auto bad_array = od_number->get_array();
+        check(!bad_array.has_value(), "number root no array");
+        if (!bad_array) {
+          check_eq(bad_array.error().code, error_code::type_mismatch);
+          check_eq(bad_array.error().message,
+                   std::string{"expected array"});
+          check_eq(bad_array.error().offset, std::size_t{1});
+          check_eq(bad_array.error().line, std::uint32_t{1});
+          check_eq(bad_array.error().column, std::uint32_t{2});
+        }
+        check(!od_number->get_object().has_value(),
+              "number root no object");
+        check(!od_number->get_raw_json_string().has_value(),
+              "number root no raw string");
+      }
+    }};
+
 // @test final.api.dom_combined_options_and_error_format
 [[maybe_unused]] static const registrar test_final_api_options_format{
     "final.api.dom_combined_options_and_error_format", [] {

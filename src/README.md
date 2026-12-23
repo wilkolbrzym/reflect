@@ -43,8 +43,9 @@ src/
 Dependency rules:
 
 - `engine/` and `simd/` contain no format-specific code and import no format.
-- Formats may import the engine, engine reflection, format contract, and SIMD
-  modules; the engine never imports a format.
+- Formats may import the engine, engine reflection, format contract, SIMD
+  modules, and sibling modules of the same format; the engine never imports a
+  format.
 - A format module must not import another format's modules.
 - Format-level helper modules (builder, io, patch, stream, validate, clean)
   sit above the format's parser/scanner/serializer and are exported by the

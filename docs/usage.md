@@ -89,8 +89,10 @@ mismatch.
 
 Error location by layer:
 
-- Parser, scanner, on-demand, clean, patch textual parse, and stream errors
-  locate byte offset, line, and column against the source input.
+- Parser, scanner, on-demand, clean parse/serialization errors, patch textual
+  parse, and stream errors locate byte offset, line, and column against the
+  source input. Clean `merge` conflicts are semantic errors and carry offset
+  0/line 0/column 0 with the conflict path.
 - DOM checked getters, DOM reflection conversion, and JSON Patch semantic
   operation failures have offset/line/column 0 and carry a populated `path`;
   DOM parity free helpers (`get_array`, `get_object`, `get_bool`, `get_int64`,
@@ -123,9 +125,9 @@ stack. The recursive DOM parser (used by `parser::parse` and by
 reflection/on-demand typed fallbacks that materialize a DOM) additionally caps
 container nesting at 1024 for stack safety and reports `max_depth` beyond that;
 the scanner-backed on-demand `document::parse`/`parse`, scanner, stream,
-builder, and direct typed reader paths enforce the 4096 clamp. The `clean` functions (`minify`, `pretty`, `canonical`, `prune`, `merge`,
-`fingerprint`, `shape`) take no `parse_options` and use the default limit of 512
-nesting.
+builder, and direct typed reader paths enforce the 4096 clamp. The `clean`
+functions (`minify`, `pretty`, `canonical`, `prune`, `merge`, `fingerprint`,
+`shape`) take no `parse_options` and use the default limit of 512 nesting.
 `parse_options` defaults to `duplicates = last_wins`; the fluent
 `json::builder` has a separate `builder_options` whose default is `reject`.
 
@@ -550,7 +552,8 @@ parity helpers matching the DOM names where practical:
 - Checked scalar getters on values: `get_string()`, `get_bool()`, `get_int64()`,
   `get_int32()`, `get_int16()`, `get_int8()`, `get_uint64()`, `get_uint32()`,
   `get_uint16()`, `get_uint8()`, `get_double()`, `get_raw_json_string()`,
-  `get_array()`, `get_object()`. Narrow getters range check (`out_of_range`);
+  `get_array()`, `get_object()`; `document` and `owning_document` expose the
+  same root accessors. Narrow getters range check (`out_of_range`);
   unsigned getters reject negatives/fractions with `type_mismatch`; `get_double()`
   rejects non-finite results with `number_out_of_range`.
 
@@ -1024,10 +1027,11 @@ markers and grouped by labels: `engine`, `simd`, `lexer`, `scanner`,
 `ondemand`, `stream`, `validate`, `parser`, `serializer`, `reflection`,
 `format`, `clean`, `builder`, `io`, `patch`, `dom_api`, `stability`, `final`,
 `perf_dom`, `perf_typed`, `perf_simd`, `api`, `style`, and `architecture`. `scripts/ci/select_tests.py` maps changed paths to
-labels for smart CI; `scripts/ci/style_check.py` enforces modules-only library
-sources, engine format-agnosticism, and test LOC at least 2x library LOC, while
-the `style.*`/`architecture.*` tests enforce ASCII, line length, tabs, and
-module/architecture rules.
+labels for smart CI; `scripts/ci/style_check.py` enforces no emoji,
+modules-only library sources, format-agnostic engine/SIMD layers, umbrella
+exports, and test LOC at least 2x library LOC, while the
+`style.*`/`architecture.*` tests enforce ASCII, line length, tabs, trailing
+whitespace, and module/architecture rules.
 
 CI workflows:
 
