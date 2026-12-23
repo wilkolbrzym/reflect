@@ -30,8 +30,9 @@ Public entry points live in `reflect.json`: `parse`, `parse<T>`, `stringify`,
 and `stringify<T>`, plus aliases `document`, `value`, `parse_options`, DOM
 parity helpers, stream/validate aliases, and clean wrappers.
 `parse`, `parse<T>`, `ondemand::parse`, `ondemand::parse<T>`,
-`ondemand::parse_owning`, `ondemand::document::parse`, and
-`scanner::build` accept `parse_options`:
+`ondemand::document::parse` (and the two-argument `ondemand::parse_owning`
+overload; one-argument `parse_owning` uses defaults), and `scanner::build`
+accept `parse_options`:
 
 - `max_depth = 512`
 - `allow_trailing = false`
@@ -54,7 +55,9 @@ serialization works from values and normalizes numbers/strings, while
   `canonical`, whose duplicate policy is configurable) and returns
   `result<...>` with `code`, `offset`, `line`, and `column` on failure
   (semantic merge conflicts report offset/line/column 0 and carry their
-  conflict path and code).
+  conflict path and code). Clean functions accept no `parse_options`: they use
+  the default 512 nesting limit and always require valid UTF-8; malformed
+  escapes are never repaired.
 - `minify` and `pretty` preserve scalar/key lexemes, member order, duplicates,
   escapes, and number spellings.
 - `canonical` sorts decoded keys by unsigned UTF-8 bytes, deduplicates per
@@ -86,10 +89,10 @@ on-demand names; failures return `type_mismatch` with an empty path. On-demand
 `is_negative`, `count_elements`, `current_depth`, `current_location`, scalar
 getters (`get_int8/16/32/64`, `get_uint8/16/32/64`, `get_bool`, `get_double`,
 `get_string`), `find_field`/`find_field_unordered` aliases, and
-`to_debug_string`; `value`/`owning_document` also expose
-`get_raw_json_string`, `get_array`, and `get_object` (use `document::root()`
-for document access). `raw_string()` returns bytes between quotes with escapes
-intact; `raw()` returns the full token slice.
+`to_debug_string`; `document`, `value`, and `owning_document` also expose
+`get_raw_json_string`, `get_array`, and `get_object` (plus `document`'s root
+container/raw accessors mirroring `root()`). `raw_string()` returns bytes
+between quotes with escapes intact; `raw()` returns the full token slice.
 
 ## Patch, streams, validation, builder, and I/O
 

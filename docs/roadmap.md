@@ -8,7 +8,8 @@ roadmap records what exists and what comes next.
 
 - [x] Define the folder structure.
 - [x] Define one engine and many formats.
-- [x] Decide that all code uses C++26 named modules.
+- [x] Decide that all library code under `src/` uses C++26 named modules
+      (examples and test translation units remain ordinary `.cpp` files).
 - [x] Add issue forms, labels, and pull request policy.
 
 ## Phase 1: engine

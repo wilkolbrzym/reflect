@@ -40,8 +40,8 @@ Patch, parity helpers, stability tests, and audit fixes).
     `current_location`, scalar getters (`get_int8/16/32/64`,
     `get_uint8/16/32/64`, `get_bool`, `get_double`, `get_string`),
     `find_field`/`find_field_unordered` aliases, and `to_debug_string`.
-    `value`/`owning_document` also expose `get_raw_json_string`, `get_array`,
-    and `get_object` (use `document::root()` for a document handle). On-demand
+    `document`, `value`, and `owning_document` also expose
+    `get_raw_json_string`, `get_array`, and `get_object`. On-demand
     `number_type` distinguishes `unsigned_integer` (`2^63..2^64-1`) from
     `floating_point`, unlike DOM storage classification.
 - Reflection breadth:

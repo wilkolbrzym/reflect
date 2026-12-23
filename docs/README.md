@@ -19,5 +19,6 @@
 - [../benchmarks/COMPARISON.md](../benchmarks/COMPARISON.md): full fair
   benchmark methodology and 27-row table against Glaze and simdjson.
 - [design/api-design.md](design/api-design.md) and
-  [design/engine-simd-design.md](design/engine-simd-design.md): design
-  proposals produced during the 2026-12-20 update.
+  [design/engine-simd-design.md](design/engine-simd-design.md): historical
+  design proposals from the 2026-12-20 update with design rationale; current
+  signatures are in [api-reference.md](api-reference.md).

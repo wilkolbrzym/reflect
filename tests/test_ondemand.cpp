@@ -1382,6 +1382,374 @@ auto reflect_fields(const od_limits_t&) {
       }
     }};
 
+// @test ondemand.api_document_accessors
+[[maybe_unused]] static const registrar test_ondemand_api_document_accessors{
+    "ondemand.api_document_accessors", [] {
+      const std::string object_input =
+          "{\"plain\":\"abc\",\"esc\":\"a\\nb\\u0041\",\"n\":5,"
+          "\"arr\":[1,{\"x\":2}],\"obj\":{\"k\":\"v\"},\"empty_arr\":[],"
+          "\"id\":1,\"id\":2}";
+      const document doc = parse_doc(object_input);
+      const value root = doc.root();
+
+      const auto object_result = doc.get_object();
+      check(object_result.has_value(), "document get_object root");
+      if (object_result) {
+        check_eq(object_result->size(), std::size_t{8});
+        check_eq(object_result->count_elements(), std::size_t{8});
+        check(!object_result->empty(), "root object non-empty");
+        const auto value_object = root.get_object();
+        check(value_object.has_value(), "value get_object root");
+        if (value_object) {
+          check_eq(object_result->size(), value_object->size());
+        }
+        std::size_t matched = 0;
+        for (const auto& member : *object_result) {
+          if (member.key == "n") {
+            check_eq(*member.value.get_int64(), std::int64_t{5});
+            ++matched;
+          } else if (member.key == "obj") {
+            const auto nested = member.value.get_object();
+            check(nested.has_value(), "document object member get_object");
+            if (nested) {
+              check_eq(nested->size(), std::size_t{1});
+              for (const auto& nested_member : *nested) {
+                check_eq(nested_member.key, std::string_view{"k"});
+                check_eq(nested_member.value.as_string(),
+                         std::string_view{"v"});
+              }
+            }
+            ++matched;
+          }
+        }
+        check_eq(matched, std::size_t{2});
+      }
+
+      const auto doc_bad_array = doc.get_array();
+      check(!doc_bad_array.has_value(), "document get_array rejects object");
+      if (!doc_bad_array) {
+        check_eq(doc_bad_array.error().code, error_code::type_mismatch);
+        check_eq(doc_bad_array.error().message,
+                 std::string{"expected array"});
+        check_eq(doc_bad_array.error().offset, std::size_t{0});
+        check_eq(doc_bad_array.error().line, std::uint32_t{1});
+        check_eq(doc_bad_array.error().column, std::uint32_t{1});
+        check(doc_bad_array.error().path.empty(), "array error has no path");
+        const auto value_bad_array = root.get_array();
+        check(!value_bad_array.has_value(), "value get_array rejects object");
+        if (!value_bad_array) {
+          check_eq(doc_bad_array.error().code,
+                   value_bad_array.error().code);
+          check_eq(doc_bad_array.error().message,
+                   value_bad_array.error().message);
+          check_eq(doc_bad_array.error().offset,
+                   value_bad_array.error().offset);
+          check_eq(doc_bad_array.error().line, value_bad_array.error().line);
+          check_eq(doc_bad_array.error().column,
+                   value_bad_array.error().column);
+          check_eq(doc_bad_array.error().path, value_bad_array.error().path);
+        }
+      }
+
+      const auto doc_bad_raw = doc.get_raw_json_string();
+      check(!doc_bad_raw.has_value(), "document raw rejects object");
+      if (!doc_bad_raw) {
+        check_eq(doc_bad_raw.error().code, error_code::type_mismatch);
+        check_eq(doc_bad_raw.error().message, std::string{"expected string"});
+        const auto root_bad_raw = root.get_raw_json_string();
+        check(!root_bad_raw.has_value(), "value raw rejects object");
+        if (!root_bad_raw) {
+          check_eq(doc_bad_raw.error().code, root_bad_raw.error().code);
+          check_eq(doc_bad_raw.error().message, root_bad_raw.error().message);
+          check_eq(doc_bad_raw.error().offset, root_bad_raw.error().offset);
+        }
+      }
+
+      const std::string_view id_key = "id";
+      const auto doc_find = doc.find_field("id");
+      check(doc_find.has_value(), "document find_field literal");
+      if (doc_find) {
+        check_eq(*doc_find->get_int64(), std::int64_t{2});
+      }
+      const auto doc_find_view = doc.find_field(id_key);
+      check(doc_find_view.has_value(), "document find_field view");
+      if (doc_find_view) {
+        check_eq(*doc_find_view->get_int64(), std::int64_t{2});
+      }
+      const auto doc_find_unordered = doc.find_field_unordered("id");
+      check(doc_find_unordered.has_value(),
+            "document find_field_unordered literal");
+      if (doc_find_unordered) {
+        check_eq(*doc_find_unordered->get_int64(), std::int64_t{2});
+      }
+      const auto doc_find_unordered_view = doc.find_field_unordered(id_key);
+      check(doc_find_unordered_view.has_value(),
+            "document find_field_unordered view");
+      if (doc_find_unordered_view) {
+        check_eq(*doc_find_unordered_view->get_int64(), std::int64_t{2});
+      }
+      check(!doc.find_field("missing").has_value(),
+            "document find_field missing");
+      check(!doc.find_field_unordered("missing").has_value(),
+            "document find_field_unordered missing");
+      check_eq(*doc.find_field("n")->get_int64(), std::int64_t{5});
+      check_eq(*doc.find_field_unordered(std::string_view{"n"})->get_int64(),
+               std::int64_t{5});
+
+      const std::string array_input = "[10,{\"x\":7},\"tail\"]";
+      const document array_doc = parse_doc(array_input);
+      const value array_root = array_doc.root();
+      const auto array_result = array_doc.get_array();
+      check(array_result.has_value(), "document get_array root");
+      if (array_result) {
+        check_eq(array_result->size(), std::size_t{3});
+        check_eq(array_result->count_elements(), std::size_t{3});
+        check(!array_result->empty(), "root array non-empty");
+        const auto value_array = array_root.get_array();
+        check(value_array.has_value(), "value get_array root");
+        if (value_array) {
+          check_eq(array_result->size(), value_array->size());
+        }
+        std::size_t index = 0;
+        for (const value element : *array_result) {
+          if (index == 0) {
+            check_eq(*element.get_int64(), std::int64_t{10});
+          } else if (index == 1) {
+            const auto element_object = element.get_object();
+            check(element_object.has_value(), "array element get_object");
+            if (element_object) {
+              check_eq(element_object->size(), std::size_t{1});
+              for (const auto& member : *element_object) {
+                check_eq(member.key, std::string_view{"x"});
+                check_eq(*member.value.get_int64(), std::int64_t{7});
+              }
+            }
+          } else if (index == 2) {
+            check_eq(*element.get_string(), std::string_view{"tail"});
+          }
+          ++index;
+        }
+        check_eq(index, std::size_t{3});
+      }
+      const auto array_bad_object = array_doc.get_object();
+      check(!array_bad_object.has_value(),
+            "document get_object rejects array");
+      if (!array_bad_object) {
+        check_eq(array_bad_object.error().code, error_code::type_mismatch);
+        check_eq(array_bad_object.error().message,
+                 std::string{"expected object"});
+        const auto value_bad_object = array_root.get_object();
+        check(!value_bad_object.has_value(), "value get_object rejects array");
+        if (!value_bad_object) {
+          check_eq(array_bad_object.error().code,
+                   value_bad_object.error().code);
+          check_eq(array_bad_object.error().message,
+                   value_bad_object.error().message);
+          check_eq(array_bad_object.error().offset,
+                   value_bad_object.error().offset);
+        }
+      }
+      const auto array_bad_raw = array_doc.get_raw_json_string();
+      check(!array_bad_raw.has_value(), "document raw rejects array");
+      if (!array_bad_raw) {
+        check_eq(array_bad_raw.error().code, error_code::type_mismatch);
+        check_eq(array_bad_raw.error().message,
+                 std::string{"expected string"});
+      }
+      check(!array_doc.find_field("x").has_value(),
+            "array document find_field missing");
+      check(!array_doc.find_field_unordered("x").has_value(),
+            "array document find_field_unordered missing");
+      check_eq(array_doc.count_elements(), std::size_t{3});
+      check_eq(array_doc.current_depth(), std::size_t{0});
+      check(array_doc.current_location() == array_input.data(),
+            "array document current_location");
+      check(array_doc.type() == kind::array, "array document type");
+
+      const std::string escaped_input = "\"a\\nb\\u0041\"";
+      const document escaped_doc = parse_doc(escaped_input);
+      const auto raw_result = escaped_doc.get_raw_json_string();
+      check(raw_result.has_value(), "document get_raw_json_string root");
+      if (raw_result) {
+        const raw_json_string& raw = *raw_result;
+        check(raw.valid(), "root raw valid");
+        check(raw.is_escaped(), "root raw escaped");
+        check(!raw.empty(), "root raw not empty");
+        check_eq(raw.size(), std::size_t{4});
+        check_eq(raw.raw(), std::string_view{"a\\nb\\u0041"});
+        check_eq(raw.value(), std::string_view{"a\nbA"});
+        check_eq(raw.unescape(), std::string_view{"a\nbA"});
+        check(raw == std::string_view{"a\nbA"}, "root raw equality");
+        check(raw.raw().data() == escaped_input.data() + 1,
+              "raw view borrows input");
+        check_eq(*escaped_doc.get_string(), std::string_view{"a\nbA"});
+        const char* const decoded = raw.value().data();
+        const auto again = escaped_doc.get_raw_json_string();
+        check(again.has_value(), "document raw second handle");
+        if (again) {
+          check(again->value().data() == decoded, "decoded view cached");
+          check(again->raw().data() == raw.raw().data(),
+                "raw view stable across handles");
+        }
+        check(raw.value().data() == decoded, "decoded view remains valid");
+      }
+      const auto escaped_bad_array = escaped_doc.get_array();
+      check(!escaped_bad_array.has_value(), "document get_array rejects string");
+      if (!escaped_bad_array) {
+        check_eq(escaped_bad_array.error().code, error_code::type_mismatch);
+        check_eq(escaped_bad_array.error().message,
+                 std::string{"expected array"});
+      }
+      const auto escaped_bad_object = escaped_doc.get_object();
+      check(!escaped_bad_object.has_value(),
+            "document get_object rejects string");
+      if (!escaped_bad_object) {
+        check_eq(escaped_bad_object.error().code, error_code::type_mismatch);
+        check_eq(escaped_bad_object.error().message,
+                 std::string{"expected object"});
+      }
+      check(!escaped_doc.find_field("a").has_value(),
+            "string document find_field missing");
+      check_eq(escaped_doc.count_elements(), std::size_t{0});
+      check(escaped_doc.is_scalar(), "string document is_scalar");
+      check(escaped_doc.type() == kind::string, "string document type");
+
+      const std::string empty_input = "\"\"";
+      const document empty_doc = parse_doc(empty_input);
+      const auto empty_raw = empty_doc.get_raw_json_string();
+      check(empty_raw.has_value(), "document raw empty root string");
+      if (empty_raw) {
+        check(empty_raw->valid(), "empty raw valid");
+        check(!empty_raw->is_escaped(), "empty raw not escaped");
+        check(empty_raw->empty(), "empty raw handle");
+        check_eq(empty_raw->size(), std::size_t{0});
+        check_eq(empty_raw->raw(), std::string_view{});
+        check_eq(empty_raw->value(), std::string_view{});
+      }
+
+      const std::string scalar_input = " 42 ";
+      const document scalar_doc = parse_doc(scalar_input);
+      check(scalar_doc.current_location() == scalar_input.data() + 1,
+            "scalar document current_location skips whitespace");
+      check_eq(*scalar_doc.get_int64(), std::int64_t{42});
+      check_eq(*scalar_doc.root().get_int64(), std::int64_t{42});
+      const auto scalar_bad_array = scalar_doc.get_array();
+      check(!scalar_bad_array.has_value(), "scalar document get_array");
+      if (!scalar_bad_array) {
+        check_eq(scalar_bad_array.error().code, error_code::type_mismatch);
+        check_eq(scalar_bad_array.error().message,
+                 std::string{"expected array"});
+        check_eq(scalar_bad_array.error().offset, std::size_t{1});
+        check_eq(scalar_bad_array.error().line, std::uint32_t{1});
+        check_eq(scalar_bad_array.error().column, std::uint32_t{2});
+        const auto root_bad_array = scalar_doc.root().get_array();
+        check(!root_bad_array.has_value(), "scalar value get_array");
+        if (!root_bad_array) {
+          check_eq(scalar_bad_array.error().offset,
+                   root_bad_array.error().offset);
+          check_eq(scalar_bad_array.error().message,
+                   root_bad_array.error().message);
+        }
+      }
+      const auto scalar_bad_object = scalar_doc.get_object();
+      check(!scalar_bad_object.has_value(), "scalar document get_object");
+      if (!scalar_bad_object) {
+        check_eq(scalar_bad_object.error().code, error_code::type_mismatch);
+        check_eq(scalar_bad_object.error().message,
+                 std::string{"expected object"});
+        check_eq(scalar_bad_object.error().offset, std::size_t{1});
+      }
+      const auto scalar_bad_raw = scalar_doc.get_raw_json_string();
+      check(!scalar_bad_raw.has_value(), "scalar document raw");
+      if (!scalar_bad_raw) {
+        check_eq(scalar_bad_raw.error().code, error_code::type_mismatch);
+        check_eq(scalar_bad_raw.error().message,
+                 std::string{"expected string"});
+        check_eq(scalar_bad_raw.error().offset, std::size_t{1});
+      }
+      check(!scalar_doc.find_field("x").has_value(),
+            "scalar document find_field missing");
+      check_eq(scalar_doc.count_elements(), std::size_t{0});
+
+      auto owned = reflect::json::ondemand::parse_owning(object_input);
+      check(owned.has_value(), "owning parse for accessor parity");
+      if (owned) {
+        const auto owned_object = owned->get_object();
+        check(owned_object.has_value(), "owning get_object root");
+        if (owned_object) {
+          check_eq(owned_object->size(), std::size_t{8});
+        }
+        const auto owned_bad_array = owned->get_array();
+        check(!owned_bad_array.has_value(), "owning get_array rejects object");
+        if (!owned_bad_array && !doc_bad_array) {
+          check_eq(owned_bad_array.error().code, doc_bad_array.error().code);
+          check_eq(owned_bad_array.error().message,
+                   doc_bad_array.error().message);
+          check_eq(owned_bad_array.error().offset,
+                   doc_bad_array.error().offset);
+        }
+        const auto owned_bad_raw = owned->get_raw_json_string();
+        check(!owned_bad_raw.has_value(), "owning raw rejects object");
+        if (!owned_bad_raw && !doc_bad_raw) {
+          check_eq(owned_bad_raw.error().code, doc_bad_raw.error().code);
+          check_eq(owned_bad_raw.error().message, doc_bad_raw.error().message);
+          check_eq(owned_bad_raw.error().offset, doc_bad_raw.error().offset);
+        }
+        const auto owned_find = owned->find_field("id");
+        check(owned_find.has_value(), "owning find_field");
+        if (owned_find && doc_find) {
+          check_eq(*owned_find->get_int64(), *doc_find->get_int64());
+        }
+        check(!owned->find_field("missing").has_value(),
+              "owning find_field missing");
+      }
+
+      auto owned_string = reflect::json::ondemand::parse_owning(escaped_input);
+      check(owned_string.has_value(), "owning string parse");
+      if (owned_string) {
+        const auto owned_raw = owned_string->get_raw_json_string();
+        check(owned_raw.has_value(), "owning root raw string");
+        if (owned_raw && raw_result) {
+          check_eq(owned_raw->raw(), raw_result->raw());
+          check_eq(owned_raw->value(), raw_result->value());
+          check_eq(owned_raw->size(), raw_result->size());
+          check(owned_raw->is_escaped() == raw_result->is_escaped(),
+                "owning and document escape parity");
+          check(owned_raw->raw().data() == owned_string->input().data() + 1,
+                "owning raw borrows owned input");
+        }
+      }
+
+      const document invalid_doc;
+      check(!invalid_doc.valid(), "default document invalid");
+      const auto invalid_array = invalid_doc.get_array();
+      check(!invalid_array.has_value(), "invalid document get_array");
+      if (!invalid_array) {
+        check_eq(invalid_array.error().code, error_code::type_mismatch);
+        check_eq(invalid_array.error().message,
+                 std::string{"expected array"});
+        const auto invalid_value = value{}.get_array();
+        if (!invalid_value) {
+          check_eq(invalid_array.error().message,
+                   invalid_value.error().message);
+          check_eq(invalid_array.error().offset, invalid_value.error().offset);
+        }
+      }
+      const auto invalid_object = invalid_doc.get_object();
+      check(!invalid_object.has_value(), "invalid document get_object");
+      if (!invalid_object) {
+        check_eq(invalid_object.error().message,
+                 std::string{"expected object"});
+      }
+      const auto invalid_raw = invalid_doc.get_raw_json_string();
+      check(!invalid_raw.has_value(), "invalid document raw");
+      if (!invalid_raw) {
+        check_eq(invalid_raw.error().message, std::string{"expected string"});
+      }
+      check(!invalid_doc.find_field("x").has_value(),
+            "invalid document find_field missing");
+    }};
+
 // @test ondemand.api_literal_keys_and_duplicates
 [[maybe_unused]] static const registrar test_ondemand_api_literal_keys_and_duplicates{
     "ondemand.api_literal_keys_and_duplicates", [] {
