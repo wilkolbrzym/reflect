@@ -1,0 +1,1387 @@
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <source_location>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+import reflect;
+import reflect.test.harness;
+
+using reflect::engine::document;
+using reflect::engine::error_code;
+using reflect::engine::value;
+using reflect::json::patch::apply_patch;
+using reflect::json::patch::diff;
+using reflect::json::patch::diff_json;
+using reflect::test::check;
+using reflect::test::describe;
+using reflect::test::fail;
+using reflect::test::quote;
+using reflect::test::registrar;
+
+namespace {
+
+
+template <class Actual, class Expected>
+void expect_equal(const Actual& actual, const Expected& expected) {
+  if (!(actual == expected)) {
+    fail("expected equality, actual " + describe(actual) + ", expected " +
+         describe(expected));
+  }
+}
+
+template <class Actual, class Expected>
+void expect_equal(const Actual& actual, const Expected& expected,
+                  std::string_view what) {
+  if (!(actual == expected)) {
+    fail(std::string{what} + ": expected equality, actual " +
+         describe(actual) + ", expected " + describe(expected));
+  }
+}
+
+document parse_ok(std::string_view input,
+                  std::source_location location =
+                      std::source_location::current()) {
+  auto parsed = reflect::json::parse(input);
+  if (!parsed) {
+    fail("expected parse success for " + quote(input) + " but got " +
+             describe(parsed.error()),
+         location);
+  }
+  return std::move(*parsed);
+}
+
+std::string render(const document& doc) {
+  return reflect::json::stringify(doc);
+}
+
+document apply_ok(std::string_view target, std::string_view patch_text) {
+  auto result = apply_patch(target, patch_text);
+  if (!result) {
+    fail("expected apply_patch success for target " + quote(target) +
+         " and patch " + quote(patch_text) + " but got " +
+         describe(result.error()));
+  }
+  return std::move(*result);
+}
+
+void expect_apply_failure(std::string_view target, std::string_view patch_text,
+                          error_code expected_code,
+                          std::string_view expected_path,
+                          std::string_view expected_message,
+                          std::string_view what) {
+  auto result = apply_patch(target, patch_text);
+  if (result) {
+    fail(std::string{what} + " unexpectedly succeeded with " +
+         quote(render(*result)));
+  }
+  const auto& error = result.error();
+  if (error.code != expected_code ||
+      std::string_view{error.path} != expected_path ||
+      std::string_view{error.message} != expected_message ||
+      error.offset != 0 || error.line != 0 || error.column != 0) {
+    fail(std::string{what} + ": wrong error: got code " +
+         std::to_string(static_cast<unsigned int>(error.code)) +
+         " message " + quote(error.message) + " path " + quote(error.path) +
+         " offset " + std::to_string(error.offset) + " line " +
+         std::to_string(error.line) + " column " +
+         std::to_string(error.column) + ", expected code " +
+         std::to_string(static_cast<unsigned int>(expected_code)) +
+         " message " + quote(expected_message) + " path " +
+         quote(expected_path) + " with zero location");
+  }
+}
+
+void expect_apply_render(std::string_view target, std::string_view patch_text,
+                         std::string_view expected,
+                         std::string_view what) {
+  const document result = apply_ok(target, patch_text);
+  if (render(result) != expected) {
+    fail(std::string{what} + ": got " + quote(render(result)) +
+         " expected " + quote(expected));
+  }
+}
+
+document diff_ok(std::string_view left, std::string_view right) {
+  auto result = diff_json(left, right);
+  if (!result) {
+    fail("expected diff success for " + quote(left) + " and " + quote(right) +
+         " but got " + describe(result.error()));
+  }
+  return std::move(*result);
+}
+
+void expect_semantic_equal(const document& actual, const document& expected,
+                           std::string_view what) {
+  const std::string patch_text =
+      std::string{"[{\"op\":\"test\",\"path\":\"\",\"value\":"} +
+      render(expected) + "}]";
+  const document patch_document = parse_ok(patch_text);
+  auto applied = apply_patch(actual, patch_document);
+  if (!applied) {
+    fail(std::string{what} + ": semantic equality failed: actual " +
+         quote(render(actual)) + ", expected " + quote(render(expected)) +
+         ", error " + describe(applied.error()));
+  }
+}
+
+void expect_diff_structure(const document& patch_document,
+                           std::string_view what) {
+  const value root = patch_document.root();
+  if (!root.is_array()) {
+    fail(std::string{what} + ": diff result is not an array");
+  }
+  for (std::size_t index = 0; index < root.size(); ++index) {
+    const value operation = root[index];
+    if (!operation.is_object()) {
+      fail(std::string{what} + ": operation is not an object");
+    }
+    const auto name = operation.find("op");
+    if (!name.has_value() || !name->is_string()) {
+      fail(std::string{what} + ": operation missing op");
+    }
+    check(operation.key_at(0) == "op", "operation member order op first");
+    check(operation.key_at(1) == "path",
+          "operation member order path second");
+    if (name->as_string() == "remove") {
+      expect_equal(operation.size(), std::size_t{2});
+      expect_equal(operation.key_at(1), "path");
+    } else {
+      check(name->as_string() == "add" || name->as_string() == "replace",
+            "diff emits only add/remove/replace");
+      expect_equal(operation.size(), std::size_t{3});
+      expect_equal(operation.key_at(2), "value");
+      const auto member = operation.find("value");
+      check(member.has_value(), "operation has value member");
+    }
+  }
+}
+
+// @test patch.apply.escaped_move_copy_and_pointer_edges
+[[maybe_unused]] static const registrar test_patch_apply_escaped_move_copy{
+    "patch.apply.escaped_move_copy_and_pointer_edges", [] {
+      expect_apply_render(
+          "{\"a/b\":1,\"c~d\":2}",
+          R"([{"op":"move","from":"/a~1b","path":"/c~0d"}])",
+          "{\"c~d\":1}", "move escaped keys");
+      expect_apply_render(
+          "{\"a/b\":{\"x\":1}}",
+          R"([{"op":"copy","from":"/a~1b","path":"/a~1b/c~0d"}])",
+          "{\"a/b\":{\"x\":1,\"c~d\":{\"x\":1}}}",
+          "copy escaped source into escaped child");
+      expect_apply_render(
+          "{\"a\":1}", R"([{"op":"move","from":"/a","path":"/a~1b"}])",
+          "{\"a/b\":1}", "escaped destination is not a child path");
+      expect_apply_render(
+          "{\"arr\":[0,1]}",
+          R"([{"op":"move","from":"/arr/1","path":"/arr/1"}])",
+          "{\"arr\":[0,1]}", "move same array index is no-op");
+      expect_apply_failure(
+          "{\"a\":{\"b\":1}}",
+          R"([{"op":"move","from":"/a/b","path":"/a/b/c"}])",
+          error_code::conflict, "/a/b/c", "move destination is inside source",
+          "escaped same prefix conflict");
+      expect_apply_failure(
+          "{}", R"([{"op":"move","from":"/missing","path":"/missing"}])",
+          error_code::missing_key, "/missing", "missing key 'missing'",
+          "same path no-op still validates source");
+      expect_apply_failure("[0,1]", R"([{"op":"remove","path":"/-1"}])",
+                           error_code::invalid_pointer, "/-1",
+                           "invalid array index in pointer",
+                           "negative array index rejected");
+      expect_apply_failure(
+          "[0,1]", R"([{"op":"add","path":"/999999999999999999999999999999","value":1}])",
+          error_code::invalid_pointer,
+          "/999999999999999999999999999999",
+          "invalid array index in pointer", "overflow array index rejected");
+    }};
+
+// @test patch.apply.add_object_members
+[[maybe_unused]] static const registrar test_patch_apply_add_object_members{
+    "patch.apply.add_object_members", [] {
+      expect_apply_render("{\"a\":1}", R"([{"op":"add","path":"/b","value":2}])",
+                          "{\"a\":1,\"b\":2}", "add new object member");
+      expect_apply_render(
+          "{\"a\":1,\"b\":2}",
+          R"([{"op":"add","path":"/a","value":9}])", "{\"a\":9,\"b\":2}",
+          "add existing object member replaces in place");
+      expect_apply_render("{}", R"([{"op":"add","path":"/","value":3}])",
+                          "{\"\":3}", "add empty key");
+      expect_apply_render("{\"a\":1}",
+                          R"([{"op":"add","path":"/-","value":2}])",
+                          "{\"a\":1,\"-\":2}",
+                          "dash is literal object key for object parent");
+      expect_apply_render(
+          "{\"a\":{\"b\":1}}",
+          R"([{"op":"add","path":"/a/c","value":{"d":[1,2]}}])",
+          "{\"a\":{\"b\":1,\"c\":{\"d\":[1,2]}}}", "add nested member");
+      expect_apply_render(
+          "{\"a/b\":{\"keep\":0},\"a~b\":2,\"\":3}",
+          R"([{"op":"add","path":"/a~1b/x~0y","value":4}])",
+          "{\"a/b\":{\"keep\":0,\"x~y\":4},\"a~b\":2,\"\":3}",
+          "add through escaped object keys");
+      expect_apply_render(
+          "{}", R"([{"op":"add","path":"/a~01","value":1}])",
+          "{\"a~1\":1}", "pointer decode order tilde zero then one");
+    }};
+
+// @test patch.apply.add_array_elements
+[[maybe_unused]] static const registrar test_patch_apply_add_array_elements{
+    "patch.apply.add_array_elements", [] {
+      expect_apply_render("[1,2]", R"([{"op":"add","path":"/0","value":0}])",
+                          "[0,1,2]", "insert at array index zero");
+      expect_apply_render("[1,2]", R"([{"op":"add","path":"/1","value":9}])",
+                          "[1,9,2]", "insert at middle index");
+      expect_apply_render("[1,2]", R"([{"op":"add","path":"/2","value":3}])",
+                          "[1,2,3]", "insert at index equal to size");
+      expect_apply_render("[1,2]", R"([{"op":"add","path":"/-","value":3}])",
+                          "[1,2,3]", "append with dash");
+      expect_apply_render("[]", R"([{"op":"add","path":"/-","value":1}])",
+                          "[1]", "append to empty array");
+      expect_apply_render(
+          "{\"a\":[1]}",
+          R"([{"op":"add","path":"/a/1","value":2},{"op":"add","path":"/a/-","value":3}])",
+          "{\"a\":[1,2,3]}", "sequenced array inserts and append");
+      expect_apply_render(
+          "[[1]]", R"([{"op":"add","path":"/0/1","value":2}])", "[[1,2]]",
+          "nested array insert");
+    }};
+
+// @test patch.apply.add_and_replace_root
+[[maybe_unused]] static const registrar test_patch_apply_root_ops{
+    "patch.apply.add_and_replace_root", [] {
+      expect_apply_render("{\"a\":1}",
+                          R"([{"op":"add","path":"","value":[1,2]}])",
+                          "[1,2]", "add at root replaces document");
+      expect_apply_render("1", R"([{"op":"add","path":"","value":null}])",
+                          "null", "add root null");
+      expect_apply_render("{\"a\":1}",
+                          R"([{"op":"replace","path":"","value":{"b":2}}])",
+                          "{\"b\":2}", "replace root");
+      expect_apply_render("{\"a\":1}",
+                          R"([{"op":"replace","path":"","value":"s"}])",
+                          "\"s\"", "replace root with string");
+      const document target = parse_ok("{\"x\":1}");
+      const document patch_document =
+          parse_ok(R"([{"op":"add","path":"/y","value":2}])");
+      auto applied = apply_patch(target, patch_document);
+      check(applied.has_value(), "document overload add");
+      if (applied) {
+        expect_equal(render(*applied), std::string{"{\"x\":1,\"y\":2}"});
+      }
+      expect_equal(render(target), std::string{"{\"x\":1}"},
+               "target document unchanged");
+    }};
+
+// @test patch.apply.remove
+[[maybe_unused]] static const registrar test_patch_apply_remove{
+    "patch.apply.remove", [] {
+      expect_apply_render("{\"a\":1,\"b\":2}",
+                          R"([{"op":"remove","path":"/a"}])",
+                          "{\"b\":2}", "remove object member");
+      expect_apply_render("{\"a\":1}",
+                          R"([{"op":"remove","path":"/a"}])", "{}",
+                          "remove last member");
+      expect_apply_render("[0,1,2]", R"([{"op":"remove","path":"/1"}])",
+                          "[0,2]", "remove array element shifts");
+      expect_apply_render("[0,1,2]",
+                          R"([{"op":"remove","path":"/2"},{"op":"remove","path":"/0"}])",
+                          "[1]", "descending removals");
+      expect_apply_render(
+          "{\"a/b\":1,\"a~b\":2,\"\":3}",
+          R"([{"op":"remove","path":"/a~1b"},{"op":"remove","path":"/"},{"op":"remove","path":"/a~0b"}])",
+          "{}", "remove escaped and empty keys");
+      expect_apply_render(
+          "{\"a\":{\"b\":[1,2,3]}}",
+          R"([{"op":"remove","path":"/a/b/1"}])",
+          "{\"a\":{\"b\":[1,3]}}", "remove nested array element");
+    }};
+
+// @test patch.apply.replace
+[[maybe_unused]] static const registrar test_patch_apply_replace{
+    "patch.apply.replace", [] {
+      expect_apply_render("{\"a\":1,\"b\":2}",
+                          R"([{"op":"replace","path":"/a","value":9}])",
+                          "{\"a\":9,\"b\":2}",
+                          "replace object member preserves position");
+      expect_apply_render("[1,2,3]",
+                          R"([{"op":"replace","path":"/1","value":9}])",
+                          "[1,9,3]", "replace array element");
+      expect_apply_render("{\"a\":1}",
+                          R"([{"op":"replace","path":"/a","value":null}])",
+                          "{\"a\":null}", "replace with null");
+      expect_apply_render(
+          "{\"a\":{\"b\":1}}",
+          R"([{"op":"replace","path":"/a/b","value":[1,2]}])",
+          "{\"a\":{\"b\":[1,2]}}", "replace nested value");
+    }};
+
+// @test patch.apply.move_semantics
+[[maybe_unused]] static const registrar test_patch_apply_move{
+    "patch.apply.move_semantics", [] {
+      expect_apply_render(
+          "{\"a\":1,\"b\":2}",
+          R"([{"op":"move","from":"/a","path":"/c"}])",
+          "{\"b\":2,\"c\":1}", "move object member to new key");
+      expect_apply_render(
+          "{\"a\":1,\"b\":2}",
+          R"([{"op":"move","from":"/a","path":"/b"}])", "{\"b\":1}",
+          "move onto existing object member replaces it");
+      expect_apply_render(
+          "{\"arr\":[0,1,2]}",
+          R"([{"op":"move","from":"/arr/0","path":"/arr/2"}])",
+          "{\"arr\":[1,2,0]}", "move array element forward");
+      expect_apply_render(
+          "{\"arr\":[0,1,2]}",
+          R"([{"op":"move","from":"/arr/2","path":"/arr/0"}])",
+          "{\"arr\":[2,0,1]}", "move array element backward");
+      expect_apply_render(
+          "{\"arr\":[0,1,2],\"x\":9}",
+          R"([{"op":"move","from":"/x","path":"/arr/-"}])",
+          "{\"arr\":[0,1,2,9]}", "move object value appended to array");
+      expect_apply_render(
+          "{\"a\":{\"b\":5,\"c\":6}}",
+          R"([{"op":"move","from":"/a/b","path":"/a"}])", "{\"a\":5}",
+          "move child to ancestor object member");
+      expect_apply_render(
+          "{\"a\":{\"b\":1},\"x\":2}",
+          R"([{"op":"move","from":"/a","path":""}])", "{\"b\":1}",
+          "move member to document root");
+      expect_apply_render("{\"a\":1}",
+                          R"([{"op":"move","from":"/a","path":"/a"}])",
+                          "{\"a\":1}", "move to same path is no-op");
+      expect_apply_render("{\"a\":1}", R"([{"op":"move","from":"","path":""}])",
+                          "{\"a\":1}", "move root to root is no-op");
+      expect_apply_render("{\"a\":{\"b\":1}}",
+                          R"([{"op":"move","from":"/a/b","path":"/z"}])",
+                          "{\"a\":{},\"z\":1}", "move out of nested object");
+    }};
+
+// @test patch.apply.copy_semantics
+[[maybe_unused]] static const registrar test_patch_apply_copy{
+    "patch.apply.copy_semantics", [] {
+      expect_apply_render(
+          "{\"a\":1}",
+          R"([{"op":"copy","from":"/a","path":"/b"}])",
+          "{\"a\":1,\"b\":1}", "copy object member");
+      expect_apply_render(
+          "{\"a\":1,\"b\":2}",
+          R"([{"op":"copy","from":"/a","path":"/b"}])",
+          "{\"a\":1,\"b\":1}", "copy overwrites existing member");
+      expect_apply_render(
+          "{\"arr\":[1,2]}",
+          R"([{"op":"copy","from":"/arr/0","path":"/arr/-"}])",
+          "{\"arr\":[1,2,1]}", "copy array element append");
+      expect_apply_render(
+          "{\"a\":1}",
+          R"([{"op":"copy","from":"","path":"/self"}])",
+          "{\"a\":1,\"self\":{\"a\":1}}", "copy root into child");
+      expect_apply_render(
+          "{\"a\":{\"x\":1}}",
+          R"([{"op":"copy","from":"/a","path":"/a/self"}])",
+          "{\"a\":{\"x\":1,\"self\":{\"x\":1}}}",
+          "copy into child of source uses snapshot");
+      expect_apply_render(
+          "{\"a\":{\"x\":1},\"b\":{\"y\":2}}",
+          R"([{"op":"copy","from":"/a","path":"/b"}])",
+          "{\"a\":{\"x\":1},\"b\":{\"x\":1}}", "copy nested object");
+      expect_apply_render(
+          "{\"a\":[1,2]}",
+          R"([{"op":"copy","from":"/a","path":"/a/1"}])",
+          "{\"a\":[1,[1,2],2]}", "copy into array child");
+      expect_apply_render("{\"a\":1}",
+                          R"([{"op":"copy","from":"/a","path":"/a"}])",
+                          "{\"a\":1}", "copy to same path is no-op");
+    }};
+
+// @test patch.apply.test_equality
+[[maybe_unused]] static const registrar test_patch_apply_test_equality{
+    "patch.apply.test_equality", [] {
+      const document target = parse_ok(
+          R"({"a":1,"f":1.0,"z":0,"nz":-0.0,"obj":{"x":1,"y":2},)"
+          R"("arr":[1,2,{"k":"v"}]})");
+      auto passing = apply_patch(
+          target,
+          R"([{"op":"test","path":"/a","value":1.0},)"
+          R"({"op":"test","path":"/f","value":1},)"
+          R"({"op":"test","path":"/z","value":-0.0},)"
+          R"({"op":"test","path":"/nz","value":0},)"
+          R"({"op":"test","path":"/obj","value":{"y":2,"x":1}},)"
+          R"({"op":"test","path":"/arr","value":[1.0,2,{"k":"v"}]}])");
+      check(passing.has_value(), "numeric and key-order equality passes");
+      if (passing) {
+        expect_equal(render(*passing), render(target), "test op preserves target");
+      }
+      const document int_target = parse_ok("1");
+      const document double_patch = parse_ok(
+          R"([{"op":"test","path":"","value":1.0}])");
+      check(apply_patch(int_target, double_patch).has_value(),
+            "root integer equals floating one");
+      const document large_target = parse_ok("9223372036854775808");
+      const document large_same = parse_ok(
+          R"([{"op":"test","path":"","value":9223372036854775808}])");
+      const document large_near = parse_ok(
+          R"([{"op":"test","path":"","value":9223372036854775807}])");
+      check(apply_patch(large_target, large_same).has_value(),
+            "large double-stored integer equals itself");
+      check(!apply_patch(large_target, large_near).has_value(),
+            "int64 max differs from double 2^63");
+    }};
+
+// @test patch.apply.test_failures
+[[maybe_unused]] static const registrar test_patch_apply_test_failures{
+    "patch.apply.test_failures", [] {
+      expect_apply_failure(
+          "{\"a\":1}", R"([{"op":"test","path":"/a","value":2}])",
+          error_code::conflict, "/a", "test failed: values are not equal",
+          "test scalar mismatch");
+      expect_apply_failure(
+          "{\"a\":[1,2]}", R"([{"op":"test","path":"/a","value":[2,1]}])",
+          error_code::conflict, "/a", "test failed: values are not equal",
+          "test array order mismatch");
+      expect_apply_failure(
+          "{\"a\":{\"x\":1}}",
+          R"([{"op":"test","path":"/a","value":{"x":1,"y":2}}])",
+          error_code::conflict, "/a", "test failed: values are not equal",
+          "test object extra key mismatch");
+      expect_apply_failure(
+          "{\"a\":1}", R"([{"op":"test","path":"/a","value":"1"}])",
+          error_code::conflict, "/a", "test failed: values are not equal",
+          "test number vs string mismatch");
+      expect_apply_failure(
+          "{\"a\":2}", R"([{"op":"test","path":"","value":{"a":1}}])",
+          error_code::conflict, "", "test failed: values are not equal",
+          "test root mismatch");
+      expect_apply_failure("{}", R"([{"op":"test","path":"/a","value":1}])",
+                           error_code::missing_key, "/a", "missing key 'a'",
+                           "test missing member");
+      expect_apply_failure("[]", R"([{"op":"test","path":"/0","value":1}])",
+                           error_code::out_of_range, "/0",
+                           "array index out of range",
+                           "test array index out of range");
+      expect_apply_failure("[]", R"([{"op":"test","path":"/00","value":1}])",
+                           error_code::invalid_pointer, "/00",
+                           "invalid array index in pointer",
+                           "test invalid array index");
+    }};
+
+// @test patch.apply.errors_structural
+[[maybe_unused]] static const registrar test_patch_apply_errors_structural{
+    "patch.apply.errors_structural", [] {
+      expect_apply_failure("{}", "{}", error_code::type_mismatch, "",
+                           "patch must be an array", "patch not array");
+      expect_apply_failure("{}", "[1]", error_code::type_mismatch, "/0",
+                           "operation must be an object", "operation scalar");
+      expect_apply_failure("{}", "[null]", error_code::type_mismatch, "/0",
+                           "operation must be an object", "operation null");
+      expect_apply_failure("{}", "[{}]", error_code::missing_key, "/0",
+                           "missing op", "missing op member");
+      expect_apply_failure("{}", R"([{"op":1,"path":""}])",
+                           error_code::type_mismatch, "/0",
+                           "op must be a string", "non-string op");
+      expect_apply_failure("{}", R"([{"op":"add"}])",
+                           error_code::missing_key, "/0", "missing path",
+                           "missing path member");
+      expect_apply_failure("{}", R"([{"op":"add","path":1,"value":1}])",
+                           error_code::type_mismatch, "/0",
+                           "path must be a string", "non-string path");
+      expect_apply_failure(
+          "{}", R"([{"op":"bogus","path":""}])", error_code::syntax, "/0",
+          "unknown patch operation 'bogus'", "unknown operation");
+      expect_apply_failure("{}", R"([{"op":"add","path":""}])",
+                           error_code::missing_key, "/0", "missing value",
+                           "add missing value");
+      expect_apply_failure("{}", R"([{"op":"replace","path":""}])",
+                           error_code::missing_key, "/0", "missing value",
+                           "replace missing value");
+      expect_apply_failure(
+          "{}", R"([{"op":"test","path":""}])", error_code::missing_key,
+          "/0", "missing value", "test missing value");
+      expect_apply_failure("{}", R"([{"op":"move","path":""}])",
+                           error_code::missing_key, "/0", "missing from",
+                           "move missing from");
+      expect_apply_failure("{}", R"([{"op":"copy","path":""}])",
+                           error_code::missing_key, "/0", "missing from",
+                           "copy missing from");
+      expect_apply_failure("{}", R"([{"op":"copy","path":"/a","from":1}])",
+                           error_code::type_mismatch, "/0",
+                           "from must be a string", "non-string from");
+      expect_apply_failure(
+          "{}",
+          R"([{"op":"add","path":"/a","value":1},{"op":"remove"},{"op":"add","path":"/b","value":2}])",
+          error_code::missing_key, "/1", "missing path",
+          "second operation index in error path");
+      expect_apply_failure("{}",
+                           R"([{"op":"add","path":"/a","value":1},{"op":"nope","path":""}])",
+                           error_code::syntax, "/1",
+                           "unknown patch operation 'nope'",
+                           "later operation unknown");
+      expect_apply_failure(
+          "{}", R"([{"op":"add","path":"bad"}])", error_code::missing_key,
+          "/0", "missing value", "required member checked before pointer");
+    }};
+
+// @test patch.apply.errors_pointer_syntax
+[[maybe_unused]] static const registrar test_patch_apply_error_pointers{
+    "patch.apply.errors_pointer_syntax", [] {
+      expect_apply_failure("{}", R"([{"op":"add","path":"a","value":1}])",
+                           error_code::invalid_pointer, "a",
+                           "pointer must start with '/'",
+                           "pointer missing slash");
+      expect_apply_failure("{}", R"([{"op":"remove","path":"/a~2b"}])",
+                           error_code::invalid_pointer, "/a~2b",
+                           "invalid pointer escape", "invalid escape digit");
+      expect_apply_failure("{}", R"([{"op":"remove","path":"/a~"}])",
+                           error_code::invalid_pointer, "/a~",
+                           "invalid pointer escape", "trailing tilde");
+      expect_apply_failure("{}", R"([{"op":"move","path":"/b","from":"bad"}])",
+                           error_code::invalid_pointer, "bad",
+                           "pointer must start with '/'",
+                           "invalid from pointer");
+      expect_apply_failure("{}", R"([{"op":"copy","path":"/b","from":"/a~"}])",
+                           error_code::invalid_pointer, "/a~",
+                           "invalid pointer escape", "invalid from escape");
+      expect_apply_failure("[1]", R"([{"op":"remove","path":"/01"}])",
+                           error_code::invalid_pointer, "/01",
+                           "invalid array index in pointer",
+                           "leading zero index");
+      expect_apply_failure("[1]", R"([{"op":"remove","path":"/x"}])",
+                           error_code::invalid_pointer, "/x",
+                           "invalid array index in pointer",
+                           "non-numeric index");
+      expect_apply_failure("[1]", R"([{"op":"remove","path":"/-"}])",
+                           error_code::invalid_pointer, "/-",
+                           "invalid array index in pointer",
+                           "dash invalid for remove");
+      expect_apply_failure("[1]", R"([{"op":"replace","path":"/-","value":2}])",
+                           error_code::invalid_pointer, "/-",
+                           "invalid array index in pointer",
+                           "dash invalid for replace");
+      expect_apply_failure("[1]", R"([{"op":"test","path":"/-","value":1}])",
+                           error_code::invalid_pointer, "/-",
+                           "invalid array index in pointer",
+                           "dash invalid for test");
+      expect_apply_failure("[1]",
+                           R"([{"op":"add","path":"/01","value":2}])",
+                           error_code::invalid_pointer, "/01",
+                           "invalid array index in pointer",
+                           "dash add leading zero");
+      expect_apply_failure(
+          "{\"a\":[1]}",
+          R"([{"op":"add","path":"/a/-/x","value":1}])",
+          error_code::invalid_pointer, "/a/-/x",
+          "invalid array index in pointer", "dash intermediate segment");
+    }};
+
+// @test patch.apply.errors_resolution
+[[maybe_unused]] static const registrar test_patch_apply_error_resolution{
+    "patch.apply.errors_resolution", [] {
+      expect_apply_failure("{}", R"([{"op":"remove","path":"/a"}])",
+                           error_code::missing_key, "/a", "missing key 'a'",
+                           "remove missing object member");
+      expect_apply_failure("{}", R"([{"op":"replace","path":"/a","value":1}])",
+                           error_code::missing_key, "/a", "missing key 'a'",
+                           "replace missing object member");
+      expect_apply_failure("[1]", R"([{"op":"remove","path":"/1"}])",
+                           error_code::out_of_range, "/1",
+                           "array index out of range", "remove out of range");
+      expect_apply_failure("[1]", R"([{"op":"replace","path":"/1","value":2}])",
+                           error_code::out_of_range, "/1",
+                           "array index out of range", "replace out of range");
+      expect_apply_failure("[]", R"([{"op":"add","path":"/1","value":2}])",
+                           error_code::out_of_range, "/1",
+                           "array index out of range", "add out of range");
+      expect_apply_failure("1", R"([{"op":"add","path":"/a","value":2}])",
+                           error_code::type_mismatch, "/a",
+                           "pointer step into scalar value",
+                           "add under scalar root");
+      expect_apply_failure("1", R"([{"op":"remove","path":"/a"}])",
+                           error_code::type_mismatch, "/a",
+                           "pointer step into scalar value",
+                           "remove under scalar root");
+      expect_apply_failure("{\"a\":1}",
+                           R"([{"op":"add","path":"/a/b","value":2}])",
+                           error_code::type_mismatch, "/a/b",
+                           "pointer step into scalar value",
+                           "add child of scalar member");
+      expect_apply_failure("{}",
+                           R"([{"op":"add","path":"/a/b","value":2}])",
+                           error_code::missing_key, "/a/b", "missing key 'a'",
+                           "missing intermediate member");
+      expect_apply_failure("{\"a\":[]}",
+                           R"([{"op":"add","path":"/a/0/b","value":2}])",
+                           error_code::out_of_range, "/a/0/b",
+                           "array index out of range",
+                           "missing intermediate array index");
+      expect_apply_failure("{\"a\":1}",
+                           R"([{"op":"move","from":"/missing","path":"/b"}])",
+                           error_code::missing_key, "/missing",
+                           "missing key 'missing'", "move missing source");
+      expect_apply_failure("{\"a\":1}",
+                           R"([{"op":"copy","from":"/missing","path":"/b"}])",
+                           error_code::missing_key, "/missing",
+                           "missing key 'missing'", "copy missing source");
+      expect_apply_failure(
+          "{\"a\":1}", R"([{"op":"move","from":"/a","path":"/a/b"}])",
+          error_code::conflict, "/a/b", "move destination is inside source",
+          "move into child rejected");
+      expect_apply_failure(
+          "{\"a\":{\"b\":1}}",
+          R"([{"op":"move","from":"/a","path":"/a/b/c"}])",
+          error_code::conflict, "/a/b/c",
+          "move destination is inside source",
+          "move into deeper child rejected");
+      expect_apply_failure(
+          "{\"a\":1}", R"([{"op":"move","from":"","path":"/a"}])",
+          error_code::conflict, "/a", "move destination is inside source",
+          "move root into child rejected");
+      expect_apply_failure("{\"a\":1}", R"([{"op":"remove","path":""}])",
+                           error_code::invalid_pointer, "",
+                           "cannot remove document root", "remove root");
+      expect_apply_failure("{}", R"([{"op":"add","path":"/a/b","value":1}])",
+                           error_code::missing_key, "/a/b", "missing key 'a'",
+                           "parent missing before value use");
+    }};
+
+// @test patch.apply.atomicity_and_sequence
+[[maybe_unused]] static const registrar test_patch_apply_atomicity{
+    "patch.apply.atomicity_and_sequence", [] {
+      expect_apply_render(
+          "{\"a\":1}",
+          R"([{"op":"add","path":"/b","value":[2,3]},{"op":"test","path":"/a","value":1},{"op":"replace","path":"/b/1","value":4},{"op":"copy","from":"/a","path":"/c"},{"op":"move","from":"/c","path":"/d"},{"op":"remove","path":"/b/0"}])",
+          "{\"a\":1,\"b\":[4],\"d\":1}", "six operation sequence");
+      const document target = parse_ok("{\"a\":1}");
+      auto failing = apply_patch(
+          target,
+          R"([{"op":"add","path":"/b","value":2},{"op":"remove","path":"/missing"}])");
+      check(!failing.has_value(), "later operation failure");
+      if (!failing) {
+        expect_equal(failing.error().code, error_code::missing_key);
+        expect_equal(failing.error().path, std::string{"/missing"});
+      }
+      expect_equal(render(target), std::string{"{\"a\":1}"},
+               "target untouched after failure");
+      const document mv_target = parse_ok("{\"a\":1,\"arr\":[1]}");
+      auto move_failure =
+          apply_patch(mv_target,
+                      R"([{"op":"move","from":"/a","path":"/arr/5"}])");
+      check(!move_failure.has_value(), "move add failure");
+      if (!move_failure) {
+        expect_equal(move_failure.error().code, error_code::out_of_range);
+        expect_equal(move_failure.error().path, std::string{"/arr/5"});
+        expect_equal(move_failure.error().message,
+                 std::string{"array index out of range"});
+      }
+      expect_equal(render(mv_target), std::string{"{\"a\":1,\"arr\":[1]}"},
+               "target untouched after move failure");
+      auto empty_patch = apply_patch(target, "[]");
+      check(empty_patch.has_value(), "empty patch succeeds");
+      if (empty_patch) {
+        expect_equal(render(*empty_patch), render(target), "empty patch identity");
+      }
+    }};
+
+// @test patch.apply.rfc6902_examples
+[[maybe_unused]] static const registrar test_patch_apply_rfc_examples{
+    "patch.apply.rfc6902_examples", [] {
+      expect_apply_render(
+          "{\"foo\":\"bar\"}",
+          R"([{"op":"add","path":"/baz","value":"qux"}])",
+          "{\"foo\":\"bar\",\"baz\":\"qux\"}", "rfc add object member");
+      expect_apply_render(
+          "{\"foo\":[\"bar\",\"baz\"]}",
+          R"([{"op":"add","path":"/foo/1","value":"qux"}])",
+          "{\"foo\":[\"bar\",\"qux\",\"baz\"]}", "rfc array insert");
+      expect_apply_render(
+          "{\"foo\":\"bar\"}",
+          R"([{"op":"replace","path":"/foo","value":"baz"}])",
+          "{\"foo\":\"baz\"}", "rfc replace");
+      expect_apply_render(
+          "{\"foo\":\"bar\",\"baz\":\"qux\"}",
+          R"([{"op":"remove","path":"/baz"}])", "{\"foo\":\"bar\"}",
+          "rfc remove");
+      expect_apply_render(
+          "{\"foo\":{\"bar\":\"baz\",\"waldo\":\"fred\"},\"qux\":{\"corge\":\"grault\"}}",
+          R"([{"op":"move","from":"/foo/waldo","path":"/qux/thud"}])",
+          "{\"foo\":{\"bar\":\"baz\"},\"qux\":{\"corge\":\"grault\",\"thud\":\"fred\"}}",
+          "rfc move");
+      expect_apply_render(
+          "{\"foo\":{\"bar\":\"baz\",\"waldo\":\"fred\"},\"qux\":{\"corge\":\"grault\"}}",
+          R"([{"op":"copy","from":"/foo/waldo","path":"/qux/thud"}])",
+          "{\"foo\":{\"bar\":\"baz\",\"waldo\":\"fred\"},\"qux\":{\"corge\":\"grault\",\"thud\":\"fred\"}}",
+          "rfc copy");
+      expect_apply_render(
+          "{\"foo\":[\"bar\",\"baz\"]}",
+          R"([{"op":"test","path":"/foo/1","value":"baz"}])",
+          "{\"foo\":[\"bar\",\"baz\"]}", "rfc test pass");
+      expect_apply_render(
+          "{\"/\":9,\"~1\":10}",
+          R"([{"op":"test","path":"/~1","value":9},{"op":"test","path":"/~01","value":10}])",
+          "{\"/\":9,\"~1\":10}", "rfc6901 escaped tokens");
+    }};
+
+// @test patch.apply.textual_parse_errors
+[[maybe_unused]] static const registrar test_patch_apply_parse_errors{
+    "patch.apply.textual_parse_errors", [] {
+      const std::string bad_target = "{\n  \"a\": }";
+      auto expected_target = reflect::json::parse(bad_target);
+      check(!expected_target.has_value(), "bad target rejected");
+      auto result = apply_patch(bad_target, "[]");
+      check(!result.has_value(), "bad target apply rejected");
+      if (!expected_target && !result) {
+        const auto& expected = expected_target.error();
+        const auto& actual = result.error();
+        expect_equal(actual.offset, expected.offset);
+        expect_equal(actual.message, expected.message);
+        expect_equal(actual.code, expected.code);
+        expect_equal(actual.line, expected.line);
+        expect_equal(actual.column, expected.column);
+        check(actual.line >= 2U, "line located for multiline target");
+      }
+      const std::string bad_patch = "[\n  {\"op\": }]";
+      auto expected_patch = reflect::json::parse(bad_patch);
+      check(!expected_patch.has_value(), "bad patch rejected");
+      auto patch_result = apply_patch("{}", bad_patch);
+      check(!patch_result.has_value(), "bad patch apply rejected");
+      if (!expected_patch && !patch_result) {
+        const auto& expected = expected_patch.error();
+        const auto& actual = patch_result.error();
+        expect_equal(actual.offset, expected.offset);
+        expect_equal(actual.message, expected.message);
+        expect_equal(actual.code, expected.code);
+        expect_equal(actual.line, expected.line);
+        expect_equal(actual.column, expected.column);
+        check(actual.line >= 2U, "line located for multiline patch");
+      }
+      auto both_bad = apply_patch("{", "[");
+      auto target_first = reflect::json::parse("{");
+      check(!both_bad.has_value() && !target_first.has_value(),
+            "both bad rejected");
+      if (!both_bad && !target_first) {
+        expect_equal(both_bad.error().offset, target_first.error().offset);
+        expect_equal(both_bad.error().line, target_first.error().line);
+      }
+      reflect::engine::format::parse_options reject_duplicates;
+      reject_duplicates.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      auto duplicate_result =
+          apply_patch("{\"a\":1,\"a\":2}", "[]", reject_duplicates);
+      check(!duplicate_result.has_value(), "duplicate keys rejected");
+      if (!duplicate_result) {
+        expect_equal(duplicate_result.error().code, error_code::duplicate_key);
+        check(duplicate_result.error().line > 0U, "duplicate line located");
+      }
+      reflect::engine::format::parse_options depth_limit;
+      depth_limit.max_depth = 2;
+      auto depth_result = apply_patch("[[[1]]]", "[]", depth_limit);
+      check(!depth_result.has_value(), "depth limit applied to target");
+      if (!depth_result) {
+        expect_equal(depth_result.error().code, error_code::max_depth);
+      }
+      reflect::engine::format::parse_options trailing;
+      trailing.allow_trailing = true;
+      auto trailing_result = apply_patch("{\"a\":1} trailing", "[]", trailing);
+      check(trailing_result.has_value(), "allow_trailing forwarded");
+      if (trailing_result) {
+        expect_equal(render(*trailing_result), std::string{"{\"a\":1}"});
+      }
+      auto strict_trailing = apply_patch("{\"a\":1} trailing", "[]");
+      check(!strict_trailing.has_value(), "strict trailing rejected");
+    }};
+
+// @test patch.diff.basic_shapes
+[[maybe_unused]] static const registrar test_patch_diff_basic{
+    "patch.diff.basic_shapes", [] {
+      expect_equal(render(diff_ok("{\"a\":[1,2]}", "{\"a\":[1,2]}")),
+               std::string{"[]"}, "equal object empty patch");
+      expect_equal(render(diff_ok("null", "null")), std::string{"[]"},
+               "equal null empty patch");
+      expect_equal(render(diff_ok("1", "2")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"\",\"value\":2}]"},
+               "root scalar replace");
+      expect_equal(render(diff_ok("\"a\"", "null")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"\",\"value\":null}]"},
+               "string to null replace");
+      expect_equal(render(diff_ok("true", "false")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"\",\"value\":false}]"},
+               "bool replace");
+      expect_equal(render(diff_ok("[]", "{}")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"\",\"value\":{}}]"},
+               "array to object replace at root");
+      expect_equal(render(diff_ok("{\"a\":1}", "[1]")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"\",\"value\":[1]}]"},
+               "object to array replace at root");
+      expect_equal(render(diff_ok("1", "1.0")), std::string{"[]"},
+               "numerically equal number kinds emit nothing");
+      expect_equal(render(diff_ok("0", "-0.0")), std::string{"[]"},
+               "signed zero numerically equal");
+      expect_equal(render(diff_ok("{\"a\":1,\"b\":2}","{\"b\":2,\"a\":1}")),
+               std::string{"[]"}, "object key order alone emits nothing");
+      const document empty =
+          diff_ok("{\"a\":1}", "{\"a\":1}");
+      expect_diff_structure(empty, "empty diff structure");
+    }};
+
+// @test patch.diff.objects_order
+[[maybe_unused]] static const registrar test_patch_diff_objects{
+    "patch.diff.objects_order", [] {
+      expect_equal(
+          render(diff_ok("{\"a\":1,\"b\":2,\"c\":3}",
+                         "{\"c\":30,\"d\":4,\"b\":2}")),
+          std::string{"[{\"op\":\"remove\",\"path\":\"/a\"},"
+                      "{\"op\":\"replace\",\"path\":\"/c\",\"value\":30},"
+                      "{\"op\":\"add\",\"path\":\"/d\",\"value\":4}]"},
+          "object ordering removes left, recurses, adds right");
+      expect_equal(render(diff_ok("{\"a\":1,\"b\":2}", "{\"a\":1}")),
+               std::string{"[{\"op\":\"remove\",\"path\":\"/b\"}]"},
+               "remove extra object member");
+      expect_equal(render(diff_ok("{\"a\":1}", "{\"a\":1,\"b\":2,\"c\":3}")),
+               std::string{"[{\"op\":\"add\",\"path\":\"/b\",\"value\":2},"
+                           "{\"op\":\"add\",\"path\":\"/c\",\"value\":3}]"},
+               "append missing right members in right order");
+      expect_equal(render(diff_ok("{\"a\":1,\"b\":2}",
+                              "{\"a\":9,\"b\":8,\"c\":7}")),
+               std::string{"[{\"op\":\"replace\",\"path\":\"/a\",\"value\":9},"
+                           "{\"op\":\"replace\",\"path\":\"/b\",\"value\":8},"
+                           "{\"op\":\"add\",\"path\":\"/c\",\"value\":7}]"},
+               "object replaces then adds");
+      expect_equal(render(diff_ok("{\"a/b\":1,\"a~b\":2,\"\":3}",
+                              "{\"a/b\":10,\"x/y\":4}")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"/a~1b\",\"value\":10},"
+                   "{\"op\":\"remove\",\"path\":\"/a~0b\"},"
+                   "{\"op\":\"remove\",\"path\":\"/\"},"
+                   "{\"op\":\"add\",\"path\":\"/x~1y\",\"value\":4}]"},
+               "escaped member paths");
+      expect_equal(render(diff_ok("{\"a\":{\"b\":{\"c\":1}}}",
+                              "{\"a\":{\"b\":{\"c\":2}}}")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"/a/b/c\",\"value\":2}]"},
+               "nested object path");
+      expect_equal(render(diff_ok("{\"a\":{\"b\":1}}", "{\"a\":{}}")),
+               std::string{"[{\"op\":\"remove\",\"path\":\"/a/b\"}]"},
+               "remove nested member");
+      expect_equal(render(diff_ok("{\"a\":1,\"b\":2}", "{}")),
+               std::string{"[{\"op\":\"remove\",\"path\":\"/a\"},"
+                           "{\"op\":\"remove\",\"path\":\"/b\"}]"},
+               "clear object left order");
+      expect_equal(render(diff_ok("{}", "{\"a\":1,\"b\":2}")),
+               std::string{"[{\"op\":\"add\",\"path\":\"/a\",\"value\":1},"
+                           "{\"op\":\"add\",\"path\":\"/b\",\"value\":2}]"},
+               "fill object right order");
+    }};
+
+// @test patch.diff.arrays_order
+[[maybe_unused]] static const registrar test_patch_diff_arrays{
+    "patch.diff.arrays_order", [] {
+      expect_equal(render(diff_ok("[1,2,3,4]", "[1,9]")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"/1\",\"value\":9},"
+                   "{\"op\":\"remove\",\"path\":\"/3\"},"
+                   "{\"op\":\"remove\",\"path\":\"/2\"}]"},
+               "array shrink repairs prefix then removes descending");
+      expect_equal(render(diff_ok("[1,2]", "[1,2,3,4]")),
+               std::string{"[{\"op\":\"add\",\"path\":\"/-\",\"value\":3},"
+                           "{\"op\":\"add\",\"path\":\"/-\",\"value\":4}]"},
+               "array grow appends with dash");
+      expect_equal(render(diff_ok("[1,2,3]", "[0,2,3,4]")),
+               std::string{"[{\"op\":\"replace\",\"path\":\"/0\",\"value\":0},"
+                           "{\"op\":\"add\",\"path\":\"/-\",\"value\":4}]"},
+               "array replace and append");
+      expect_equal(render(diff_ok("[]", "[1,2]")),
+               std::string{"[{\"op\":\"add\",\"path\":\"/-\",\"value\":1},"
+                           "{\"op\":\"add\",\"path\":\"/-\",\"value\":2}]"},
+               "fill empty array");
+      expect_equal(render(diff_ok("[1,2,3]", "[]")),
+               std::string{"[{\"op\":\"remove\",\"path\":\"/2\"},"
+                           "{\"op\":\"remove\",\"path\":\"/1\"},"
+                           "{\"op\":\"remove\",\"path\":\"/0\"}]"},
+               "clear array descending");
+      expect_equal(render(diff_ok("[1]", "[1,2,3,4]")),
+               std::string{"[{\"op\":\"add\",\"path\":\"/-\",\"value\":2},"
+                           "{\"op\":\"add\",\"path\":\"/-\",\"value\":3},"
+                           "{\"op\":\"add\",\"path\":\"/-\",\"value\":4}]"},
+               "append multiple in order");
+      expect_equal(render(diff_ok("[{\"a\":1},{\"b\":2}]",
+                              "[{\"a\":1},{\"b\":3}]")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"/1/b\",\"value\":3}]"},
+               "array element object replace");
+      expect_equal(render(diff_ok("[[1,2],[3]]", "[[1,4],[3,5]]")),
+               std::string{
+                   "[{\"op\":\"replace\",\"path\":\"/0/1\",\"value\":4},"
+                   "{\"op\":\"add\",\"path\":\"/1/-\",\"value\":5}]"},
+               "nested arrays paths");
+      expect_equal(render(diff_ok("{\"arr\":[1,2,3]}", "{\"arr\":[1]}")),
+               std::string{"[{\"op\":\"remove\",\"path\":\"/arr/2\"},"
+                           "{\"op\":\"remove\",\"path\":\"/arr/1\"}]"},
+               "nested array removals descending");
+    }};
+
+// @test patch.diff.structure_and_determinism
+[[maybe_unused]] static const registrar test_patch_diff_determinism{
+    "patch.diff.structure_and_determinism", [] {
+      const document first = diff_ok(
+          "{\"a\":1,\"b\":[1,2,3],\"c\":{\"d\":1}}",
+          "{\"a\":2,\"b\":[1,4],\"c\":{\"d\":1,\"e\":true}}");
+      expect_diff_structure(first, "mixed diff structure");
+      const std::string rendered = render(first);
+      for (int repeat = 0; repeat < 3; ++repeat) {
+        const document again = diff_ok(
+            "{\"a\":1,\"b\":[1,2,3],\"c\":{\"d\":1}}",
+            "{\"a\":2,\"b\":[1,4],\"c\":{\"d\":1,\"e\":true}}");
+        expect_equal(render(again), rendered, "diff output deterministic");
+      }
+      const document left =
+          parse_ok("{\"a\":1,\"b\":[1,2,3],\"c\":{\"d\":1}}");
+      const document right =
+          parse_ok("{\"a\":2,\"b\":[1,4],\"c\":{\"d\":1,\"e\":true}}");
+      auto via_docs = diff(left, right);
+      check(via_docs.has_value(), "document diff succeeds");
+      if (via_docs) {
+        expect_equal(render(*via_docs), rendered,
+                 "document and textual diff agree");
+      }
+      auto direct = diff(left, left);
+      check(direct.has_value(), "self diff succeeds");
+      if (direct) {
+        expect_equal(render(*direct), std::string{"[]"},
+                 "self diff is empty array");
+      }
+      const document empty_result =
+          diff_ok("{\"a\":1,\"b\":2}", "{\"a\":1,\"b\":2}");
+      expect_diff_structure(empty_result, "empty result structure");
+    }};
+
+// @test patch.diff.corpus_roundtrip_property
+[[maybe_unused]] static const registrar test_patch_diff_corpus_roundtrip{
+    "patch.diff.corpus_roundtrip_property", [] {
+      const std::vector<std::string> corpus{
+          "null",
+          "true",
+          "false",
+          "0",
+          "1",
+          "1.0",
+          "-1",
+          "1.5",
+          "\"s\"",
+          "\"\"",
+          "[]",
+          "{}",
+          "[1]",
+          "[1,2]",
+          "[1,2,3]",
+          "{\"a\":1}",
+          "{\"a\":1.0}",
+          "{\"a\":2}",
+          "{\"a\":1,\"b\":[2]}",
+          "{\"a\":1,\"b\":[2,3]}",
+          "{\"a/b\":{\"x~y\":[1,{\"z\":null}]}}",
+          "{\"\":{}}",
+          "{\"a\":[{\"b\":1},{\"c\":2}]}",
+          "{\"a\":{\"b\":{\"c\":{\"d\":[true,false,null]}}}}"};
+      for (std::size_t left_index = 0; left_index < corpus.size();
+           ++left_index) {
+        const document left_document = parse_ok(corpus[left_index]);
+        for (std::size_t right_index = 0; right_index < corpus.size();
+             ++right_index) {
+          const std::string label = "corpus[" +
+                                    std::to_string(left_index) + "][" +
+                                    std::to_string(right_index) + "]";
+          const document right_document = parse_ok(corpus[right_index]);
+          auto patch_result = diff(left_document, right_document);
+          if (!patch_result) {
+            fail(label + ": diff failed: " + describe(patch_result.error()));
+          }
+          const document& patch_document = *patch_result;
+          expect_diff_structure(patch_document, label);
+          auto applied = apply_patch(left_document, patch_document);
+          if (!applied) {
+            fail(label + ": apply failed: " + quote(render(patch_document)) +
+                 " error " + describe(applied.error()));
+          }
+          expect_semantic_equal(*applied, right_document, label);
+          auto again = diff(*applied, right_document);
+          if (!again) {
+            fail(label + ": re-diff failed: " + describe(again.error()));
+          }
+          if (render(*again) != "[]") {
+            fail(label + ": applied document not diff-equal: " +
+                 render(*again));
+          }
+          auto textual = diff_json(corpus[left_index], corpus[right_index]);
+          if (!textual) {
+            fail(label + ": textual diff failed: " +
+                 describe(textual.error()));
+          }
+          if (render(*textual) != render(patch_document)) {
+            fail(label + ": textual and document diff differ");
+          }
+          auto repeat = diff(left_document, right_document);
+          if (!repeat || render(*repeat) != render(patch_document)) {
+            fail(label + ": diff not deterministic");
+          }
+        }
+      }
+    }};
+
+// @test patch.diff.parse_errors_and_options
+[[maybe_unused]] static const registrar test_patch_diff_parse_errors{
+    "patch.diff.parse_errors_and_options", [] {
+      const std::string bad_left = "{\n  \"a\":\n}";
+      auto expected_left = reflect::json::parse(bad_left);
+      auto left_failure = diff_json(bad_left, "{}");
+      check(!expected_left.has_value() && !left_failure.has_value(),
+            "bad left rejected");
+      if (!expected_left && !left_failure) {
+        expect_equal(left_failure.error().offset, expected_left.error().offset);
+        expect_equal(left_failure.error().line, expected_left.error().line);
+        expect_equal(left_failure.error().column, expected_left.error().column);
+        expect_equal(left_failure.error().message, expected_left.error().message);
+        check(left_failure.error().line >= 2U, "left error line located");
+      }
+      const std::string bad_right = "{\n  \"b\":\n}";
+      auto expected_right = reflect::json::parse(bad_right);
+      auto right_failure = diff_json("{\"a\":1}", bad_right);
+      check(!expected_right.has_value() && !right_failure.has_value(),
+            "bad right rejected");
+      if (!expected_right && !right_failure) {
+        expect_equal(right_failure.error().offset, expected_right.error().offset);
+        expect_equal(right_failure.error().line, expected_right.error().line);
+        expect_equal(right_failure.error().column, expected_right.error().column);
+        expect_equal(right_failure.error().message, expected_right.error().message);
+      }
+      reflect::engine::format::parse_options options;
+      options.duplicates = reflect::engine::format::duplicate_keys::reject;
+      auto duplicate_failure =
+          diff_json("{\"a\":1,\"a\":2}", "{}", options);
+      check(!duplicate_failure.has_value(), "diff rejects duplicates");
+      if (!duplicate_failure) {
+        expect_equal(duplicate_failure.error().code, error_code::duplicate_key);
+      }
+      options.duplicates = reflect::engine::format::duplicate_keys::last_wins;
+      options.allow_trailing = true;
+      auto trailing = diff_json("{\"a\":1} trailing", "{\"a\":2} trailing",
+                                options);
+      check(trailing.has_value(), "diff forwards allow_trailing");
+      if (trailing) {
+        expect_equal(render(*trailing),
+                 std::string{
+                     "[{\"op\":\"replace\",\"path\":\"/a\",\"value\":2}]"});
+      }
+    }};
+
+// @test patch.apply.document_model_fidelity
+[[maybe_unused]] static const registrar test_patch_document_fidelity{
+    "patch.apply.document_model_fidelity", [] {
+      const document target = parse_ok(
+          R"({"i":1,"d":2.5,"b":true,"n":null,"s":"a\"b","arr":[1],"obj":{"x":2}})");
+      const document patch_document = parse_ok(
+          R"([{"op":"move","from":"/i","path":"/obj/i"},)"
+          R"({"op":"copy","from":"/d","path":"/arr/-"},)"
+          R"({"op":"replace","path":"/s","value":"z"},)"
+          R"({"op":"remove","path":"/n"}])");
+      auto result = apply_patch(target, patch_document);
+      check(result.has_value(), "fidelity patch succeeds");
+      if (result) {
+        const value root = result->root();
+        expect_equal(root["obj"]["i"].as_int64(), std::int64_t{1});
+        check(root["obj"]["i"].is_int64(), "integer kind preserved");
+        expect_equal(root["arr"][1].as_double(), 2.5);
+        check(root["arr"][1].is_double(), "double kind preserved");
+        expect_equal(root["b"].as_bool(), true);
+        expect_equal(root["s"].as_string(), std::string_view{"z"});
+        check(!root.contains("n"), "removed member absent");
+        check(!root.contains("i"), "moved member absent at source");
+        check(!root["arr"][1].is_negative(), "copied double sign");
+      }
+      const document negative = parse_ok(
+          R"([{"op":"add","path":"/x","value":-2.5},)"
+          R"({"op":"add","path":"/y","value":-0.0},)"
+          R"({"op":"add","path":"/z","value":-3}])");
+      auto added = apply_patch(parse_ok("{}"), negative);
+      check(added.has_value(), "negative values applied");
+      if (added) {
+        const value root = added->root();
+        check(root["x"].is_negative(), "negative double kept sign");
+        check(root["y"].is_negative(), "negative zero double kept sign");
+        check(root["z"].is_negative(), "negative int kept sign");
+        expect_equal(root["z"].as_int64(), std::int64_t{-3});
+      }
+    }};
+
+// @test patch.apply.duplicate_policies_and_low_level_duplicates
+[[maybe_unused]] static const registrar test_patch_apply_duplicates{
+    "patch.apply.duplicate_policies_and_low_level_duplicates", [] {
+      expect_apply_render("{\"a\":1,\"b\":2,\"a\":3}",
+                          R"([{"op":"remove","path":"/a"}])", "{\"b\":2}",
+                          "last_wins duplicate removed by key");
+      expect_apply_render(
+          "{\"a\":1,\"b\":2,\"a\":3}",
+          R"([{"op":"replace","path":"/a","value":9}])",
+          "{\"a\":9,\"b\":2}", "last_wins duplicate keeps first position");
+      reflect::engine::format::parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first_target =
+          apply_patch("{\"a\":1,\"a\":2}", "[]", first_wins);
+      check(first_target.has_value(), "first_wins target parsed");
+      if (first_target) {
+        expect_equal(render(*first_target), std::string{"{\"a\":1}"},
+                     "first_wins keeps first value");
+      }
+      auto patch_first = apply_patch(
+          "{\"x\":1}",
+          R"([{"op":"add","op":"remove","path":"/x","value":2}])",
+          first_wins);
+      check(patch_first.has_value(), "first_wins patch parsed");
+      if (patch_first) {
+        expect_equal(render(*patch_first), std::string{"{\"x\":2}"},
+                     "first duplicate operation member wins");
+      }
+      reflect::engine::format::parse_options last_wins;
+      last_wins.duplicates = reflect::engine::format::duplicate_keys::last_wins;
+      auto patch_last = apply_patch(
+          "{\"x\":1}",
+          R"([{"op":"add","op":"remove","path":"/x","value":2}])",
+          last_wins);
+      check(patch_last.has_value(), "last_wins patch parsed");
+      if (patch_last) {
+        expect_equal(render(*patch_last), std::string{"{}"},
+                     "last duplicate operation member wins");
+      }
+      reflect::engine::builder builder;
+      const auto first = builder.make_int64(1);
+      const auto second = builder.make_int64(1);
+      const auto duplicate_root =
+          builder.make_object({{"a", first}, {"a", second}});
+      const document duplicate_target = builder.finish(duplicate_root);
+      auto mismatch = apply_patch(
+          duplicate_target,
+          R"([{"op":"test","path":"","value":{"a":1,"b":2}}])");
+      check(!mismatch.has_value(),
+            "duplicate-key object is not equal to distinct object");
+      if (!mismatch) {
+        expect_equal(mismatch.error().code, error_code::conflict);
+        expect_equal(mismatch.error().path, std::string{});
+      }
+      reflect::engine::builder left_builder;
+      const auto left_value = left_builder.make_int64(1);
+      const document left_doc = left_builder.finish(
+          left_builder.make_object({{"a", left_value}}));
+      reflect::engine::builder right_builder;
+      const auto right_first = right_builder.make_int64(2);
+      const auto right_second = right_builder.make_int64(2);
+      const document right_doc = right_builder.finish(right_builder.make_object(
+          {{"a", right_first}, {"a", right_second}}));
+      auto duplicate_diff = diff(left_doc, right_doc);
+      check(duplicate_diff.has_value(), "duplicate-key diff succeeds");
+      if (duplicate_diff) {
+        expect_equal(render(*duplicate_diff),
+                     std::string{R"([{"op":"replace","path":"/a","value":2}])"},
+                     "duplicate-key diff canonicalizes last value");
+        auto duplicate_applied = apply_patch(left_doc, *duplicate_diff);
+        check(duplicate_applied.has_value(),
+              "duplicate-key diff applies to canonical result");
+        if (duplicate_applied) {
+          expect_equal(render(*duplicate_applied), std::string{R"({"a":2})"},
+                       "duplicate-key apply canonicalizes last value");
+        }
+      }
+    }};
+
+// @test patch.apply.test_numeric_exactness
+[[maybe_unused]] static const registrar test_patch_apply_numeric_exactness{
+    "patch.apply.test_numeric_exactness", [] {
+      const document target = parse_ok(
+          R"({"max":9223372036854775807,"min":-9223372036854775808,)"
+          R"("odd":9007199254740993,"zero":0,"negzero":-0.0,)"
+          R"("double":9223372036854775808,"umax":18446744073709551615})");
+      const document passing = parse_ok(
+          R"([{"op":"test","path":"/min","value":-9223372036854775808.0},)"
+          R"({"op":"test","path":"/zero","value":-0.0},)"
+          R"({"op":"test","path":"/negzero","value":0.0},)"
+          R"({"op":"test","path":"/double","value":9223372036854775808},)"
+          R"({"op":"test","path":"/umax","value":18446744073709551615.0}])");
+      check(apply_patch(target, passing).has_value(),
+            "exact numeric equality edge cases pass");
+      const document near_max = parse_ok(
+          R"([{"op":"test","path":"/max","value":9223372036854775808.0}])");
+      auto max_result = apply_patch(target, near_max);
+      check(!max_result.has_value(), "int64 max differs from double 2^63");
+      if (!max_result) {
+        expect_equal(max_result.error().code, error_code::conflict);
+        expect_equal(max_result.error().path, std::string{"/max"});
+      }
+      const document near_odd = parse_ok(
+          R"([{"op":"test","path":"/odd","value":9007199254740992.0}])");
+      auto odd_result = apply_patch(target, near_odd);
+      check(!odd_result.has_value(),
+            "2^53+1 differs from nearest double");
+      const document fraction = parse_ok(
+          R"([{"op":"test","path":"/max","value":9223372036854775807.5}])");
+      auto fraction_result = apply_patch(target, fraction);
+      check(!fraction_result.has_value(),
+            "fractional double differs from integer");
+    }};
+
+// @test patch.apply.document_patch_text_options_and_errors
+[[maybe_unused]] static const registrar test_patch_apply_text_overloads{
+    "patch.apply.document_patch_text_options_and_errors", [] {
+      const document target = parse_ok("{\"a\":1}");
+      const std::string bad_patch = "[\n  {\"op\": }]";
+      auto expected = reflect::json::parse(bad_patch);
+      auto result = apply_patch(target, bad_patch);
+      check(!expected.has_value() && !result.has_value(),
+            "document plus bad patch rejected");
+      if (!expected && !result) {
+        expect_equal(result.error().offset, expected.error().offset);
+        expect_equal(result.error().line, expected.error().line);
+        expect_equal(result.error().column, expected.error().column);
+        expect_equal(result.error().message, expected.error().message);
+        expect_equal(result.error().code, expected.error().code);
+        check(result.error().line >= 2U, "patch error line located");
+      }
+      reflect::engine::format::parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      auto duplicate = apply_patch(
+          target,
+          R"([{"op":"add","path":"/b","value":1,"value":2}])", reject);
+      check(!duplicate.has_value(), "patch duplicate key rejected");
+      if (!duplicate) {
+        expect_equal(duplicate.error().code, error_code::duplicate_key);
+        check(duplicate.error().line > 0U, "patch duplicate located");
+      }
+      reflect::engine::format::parse_options trailing;
+      trailing.allow_trailing = true;
+      auto accepted = apply_patch(
+          target, R"([{"op":"add","path":"/b","value":2}] trailing)",
+          trailing);
+      check(accepted.has_value(), "patch trailing option forwarded");
+      if (accepted) {
+        expect_equal(render(*accepted), std::string{"{\"a\":1,\"b\":2}"});
+      }
+    }};
+
+// @test patch.diff.weird_keys_and_duplicate_policies
+[[maybe_unused]] static const registrar test_patch_diff_weird_keys{
+    "patch.diff.weird_keys_and_duplicate_policies", [] {
+      const document left =
+          parse_ok(R"json({"-":[1,2],"":{"a~b/c":0}})json");
+      const document right =
+          parse_ok(R"json({"-":[1,3,4],"b":true})json");
+      auto difference = diff(left, right);
+      check(difference.has_value(), "diff with dash and empty keys");
+      if (!difference) {
+        return;
+      }
+      expect_equal(
+          render(*difference),
+          std::string{
+              "[{\"op\":\"replace\",\"path\":\"/-/1\",\"value\":3},"
+              "{\"op\":\"add\",\"path\":\"/-/-\",\"value\":4},"
+              "{\"op\":\"remove\",\"path\":\"/\"},"
+              "{\"op\":\"add\",\"path\":\"/b\",\"value\":true}]"},
+          "dash and empty key diff output");
+      auto applied = apply_patch(left, *difference);
+      check(applied.has_value(), "diff with dash/empty keys applies");
+      if (applied) {
+        expect_semantic_equal(*applied, right, "dash empty key roundtrip");
+      }
+      reflect::engine::format::parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first = diff_json("{\"a\":1,\"a\":2}", "{\"a\":1}", first_wins);
+      check(first.has_value(), "diff first_wins duplicates");
+      if (first) {
+        expect_equal(render(*first), std::string{"[]"},
+                     "first_wins equal values emit nothing");
+      }
+      auto not_equal =
+          diff_json("{\"a\":1,\"a\":2}", "{\"a\":2}", first_wins);
+      check(not_equal.has_value(), "diff first_wins mismatch");
+      if (not_equal) {
+        expect_equal(
+            render(*not_equal),
+            std::string{
+                "[{\"op\":\"replace\",\"path\":\"/a\",\"value\":2}]"},
+            "first_wins mismatch output");
+      }
+      reflect::engine::format::parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      auto rejected =
+          diff_json("{\"a\":1,\"a\":2}", "{}", reject);
+      check(!rejected.has_value(), "diff rejects duplicate keys");
+      if (!rejected) {
+        expect_equal(rejected.error().code, error_code::duplicate_key);
+      }
+    }};
+
+// @test patch.deep_nesting_safety
+[[maybe_unused]] static const registrar test_patch_deep_nesting{
+    "patch.deep_nesting_safety", [] {
+      constexpr std::size_t depth = 4096;
+      reflect::engine::builder left_builder;
+      std::uint32_t left_root = left_builder.make_int64(1);
+      for (std::size_t level = 0; level < depth; ++level) {
+        left_root = left_builder.make_array({left_root});
+      }
+      const document left_doc = left_builder.finish(left_root);
+      reflect::engine::builder right_builder;
+      std::uint32_t right_root = right_builder.make_int64(2);
+      for (std::size_t level = 0; level < depth; ++level) {
+        right_root = right_builder.make_array({right_root});
+      }
+      const document right_doc = right_builder.finish(right_root);
+      auto identity = apply_patch(left_doc, "[]");
+      check(identity.has_value(), "identity patch handles deep document");
+      if (identity) {
+        auto same = diff(*identity, left_doc);
+        check(same.has_value() && render(*same) == "[]",
+              "deep identity document roundtrips");
+      }
+      auto difference = diff(left_doc, right_doc);
+      check(difference.has_value() && difference->root().is_array(),
+            "deep diff succeeds");
+      if (difference) {
+        const value operations = difference->root();
+        check(operations.size() == std::size_t{1},
+              "deep diff emits one operation");
+        if (operations.size() == std::size_t{1}) {
+          const value operation = operations[0];
+          expect_equal(operation["path"].as_string().size(),
+                       depth * 2, "deep diff path length");
+          expect_equal(operation["value"].as_int64(), std::int64_t{2});
+        }
+        auto applied = apply_patch(left_doc, *difference);
+        check(applied.has_value(), "deep diff applies");
+        if (applied) {
+          auto again = diff(*applied, right_doc);
+          check(again.has_value() && render(*again) == "[]",
+                "deep diff application matches right");
+        }
+        const std::string patch_text = render(*difference);
+        auto parsed_patch = reflect::json::parse(patch_text);
+        check(parsed_patch.has_value(), "deep diff patch parses as text");
+        if (parsed_patch) {
+          auto applied_text = apply_patch(left_doc, *parsed_patch);
+          check(applied_text.has_value(), "deep textual patch applies");
+          if (applied_text) {
+            auto check_diff = diff(*applied_text, right_doc);
+            check(check_diff.has_value() && render(*check_diff) == "[]",
+                  "deep textual patch matches right");
+          }
+        }
+      }
+    }};
+
+}  // namespace
