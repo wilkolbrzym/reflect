@@ -267,12 +267,28 @@ void check_person_equal(const perf_person_t& left,
           R"json({"city":"X","\u0063ity":"Y","zip":2})json";
       const perf_address_t esc_last =
           must_parse_dom<perf_address_t>(escaped_dup);
-      check(esc_last.city == "X" || esc_last.city == "Y", "escaped duplicate");
+      check_eq(esc_last.city, std::string{"Y"});
+      const perf_address_t esc_last_od =
+          must_parse_ondemand<perf_address_t>(escaped_dup);
+      check_eq(esc_last_od.city, std::string{"Y"});
+      const perf_address_t esc_first_dom =
+          must_parse_dom<perf_address_t>(escaped_dup, first);
+      const perf_address_t esc_first_od =
+          must_parse_ondemand<perf_address_t>(escaped_dup, first);
+      check_eq(esc_first_dom.city, std::string{"X"});
+      check_eq(esc_first_od.city, std::string{"X"});
       auto rejected_escaped =
           reflect::json::parse<perf_address_t>(escaped_dup, reject);
-      check(!rejected_escaped.has_value(), "escaped duplicate rejected");
+      check(!rejected_escaped.has_value(), "escaped duplicate rejected DOM");
       if (!rejected_escaped) {
         check_eq(rejected_escaped.error().code, error_code::duplicate_key);
+      }
+      auto rejected_escaped_od =
+          reflect::json::ondemand::parse<perf_address_t>(escaped_dup, reject);
+      check(!rejected_escaped_od.has_value(),
+            "escaped duplicate rejected on-demand");
+      if (!rejected_escaped_od) {
+        check_eq(rejected_escaped_od.error().code, error_code::duplicate_key);
       }
     }};
 
@@ -684,10 +700,13 @@ void check_person_equal(const perf_person_t& left,
       auto deep_legacy = reflect::json::parse(deep, shallow);
       check(!deep_dom.has_value(), "DOM max_depth zero applies");
       check(!deep_od.has_value(), "on-demand max_depth zero applies");
-      if (!deep_dom && !deep_od && deep_legacy) {
-        check_eq(deep_dom.error().code, deep_legacy.error().code);
-        check_eq(deep_od.error().code, deep_legacy.error().code);
+      check(!deep_legacy.has_value(), "untyped max_depth zero applies");
+      if (!deep_dom && !deep_od && !deep_legacy) {
         check_eq(deep_dom.error().code, error_code::max_depth);
+        check_eq(deep_od.error().code, error_code::max_depth);
+        check_eq(deep_legacy.error().code, error_code::max_depth);
+        check_eq(deep_dom.error().offset, deep_legacy.error().offset);
+        check_eq(deep_od.error().offset, deep_legacy.error().offset);
       }
     }};
 

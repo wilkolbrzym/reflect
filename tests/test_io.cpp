@@ -123,7 +123,7 @@ void expect_same_parse_error(std::string_view input,
              reflect::test::describe(read.error()));
       }
       check_eq(*read, content);
-      check_eq(*read, std::string{content.data(), content.size()});
+      check_eq(read->size(), content.size());
     }};
 
 // @test io.text_file.buffer_boundaries

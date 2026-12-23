@@ -89,8 +89,9 @@ The engine never imports a format or mentions JSON. JSON lives under
 | `reflect.json` | JSON umbrella module |
 | `reflect` | Project umbrella module |
 
-All project C++ code is written as C++26 named modules. There are no project
-headers. SIMD intrinsic headers appear only in module partitions.
+All library sources under `src/` are written as C++26 named modules; there are
+no project headers. Examples and test translation units are ordinary `.cpp`
+files. SIMD intrinsic headers appear only in module partitions.
 
 ## Usage
 
@@ -424,7 +425,7 @@ AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`, `max`,
 - [docs/results.md](docs/results.md) and
   [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md): measured results and
   fair comparison against Glaze and simdjson.
-- [CHANGELOG.md](CHANGELOG.md): release notes for the 2026-12-20 update.
+- [CHANGELOG.md](CHANGELOG.md): release notes for the 2026-12-23 update.
 
 ## Build and test
 
@@ -484,8 +485,8 @@ architecture rules live in `scripts/ci/style_check.py`.
 ├── src/
 │   ├── simd/               reflect.simd and ISA partitions
 │   ├── engine/             DOM engine, reflection, format contract
-│   ├── formats/json/       scanner, clean, on-demand, stream, validate, parser,
-│   │                       serializer, reflect, builder, io, patch
+│   ├── formats/json/       scanner, clean, on-demand, stream, validate, lexer,
+│   │                       parser, serializer, reflect, builder, io, patch
 │   └── reflect.cppm        project umbrella module
 ├── tests/                  focused CTest suite
 ├── CMakeLists.txt
