@@ -16,8 +16,9 @@ Legend:
 - `[STANDARD]` - standard library, C++ language mechanism, RFC convention, or
   external third-party tool; not invented by Reflect.
 
-All project code is imported through C++26 named modules. The umbrella module
-is `import reflect;`.
+All library code under `src/` is imported through C++26 named modules.
+Examples and test translation units are ordinary `.cpp` files that import those
+modules. The umbrella module is `import reflect;`.
 
 ## Module map
 
@@ -370,7 +371,10 @@ implementation are project-original experimental code.
   - Checked scalar accessors on the root: `get_string()`, `get_bool()`,
     `get_int64()`, `get_int32()`, `get_int16()`, `get_int8()`,
     `get_uint64()`, `get_uint32()`, `get_uint16()`, `get_uint8()`,
-    `get_double()`. Container/raw accessors (`get_array()`, `get_object()`, `get_raw_json_string()`) live on `value`; use `document::root()` to reach them from a document.
+    `get_double()`. Container/raw accessors (`get_array()`, `get_object()`,
+    `get_raw_json_string()`) and order-insensitive `find_field`/
+    `find_field_unordered` aliases are exposed by `document`, `value`, and
+    `owning_document`; they mirror the corresponding root/value calls.
   - `template <class T> result<T> get() const;`
   - `template <class T> result<T> get(std::string_view key) const;`
   - `template <class T, std::size_t N> result<T> get(const char (&key)[N]) const;`
@@ -433,7 +437,9 @@ implementation are project-original experimental code.
   `get<T>()`, `get<T>(key)`, `get_path<T>(pointer)`, `to<T>()`, and
   `as_document`.
 - `[ORIGINAL-EXP]` `result<document> parse(std::string_view input, const format::parse_options& options = {});`
-- `[ORIGINAL-EXP]` `result<owning_document> parse_owning(std::string input, const format::parse_options& options = {});`
+- `[ORIGINAL-EXP]` `result<owning_document> parse_owning(std::string input);`
+  and `result<owning_document> parse_owning(std::string input, const format::parse_options& options);`
+  (the one-argument overload uses default options).
 - `[ORIGINAL-EXP]` `template <class T> result<T> parse(std::string_view input, const format::parse_options& options = {});`
 
 On-demand validation is eager over the complete input (subject to

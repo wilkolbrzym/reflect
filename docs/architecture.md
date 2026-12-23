@@ -136,10 +136,11 @@ exceptions.
 - `hard_max_depth = 4096` and `effective_max_depth(options)` clamp safety bound
 
 Options are forwarded by generic format adapters and accepted by JSON DOM
-parse, typed parse, on-demand parse (`document::parse`, `parse`, `parse_owning`,
-`parse<T>`), `scanner::build`, stream parsing, `json::builder` (its own
-`builder_options` defaults to `duplicates = reject`), and JSON Patch textual
-overloads. DOM construction and on-demand lookup both
+parse, typed parse, on-demand parse (`document::parse`, `parse`, the
+two-argument `parse_owning` overload; one-argument `parse_owning` uses
+defaults, `parse<T>`), `scanner::build`, stream parsing, `json::builder` (its
+own `builder_options` defaults to `duplicates = reject`), and JSON Patch
+textual overloads. DOM construction and on-demand lookup both
 resolve duplicate keys according to the policy: `last_wins` returns the last
 value at the first key position, `first_wins` returns the first, and `reject`
 fails parsing with `duplicate_key` at the duplicate key token. Dominated

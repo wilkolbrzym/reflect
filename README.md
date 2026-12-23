@@ -63,7 +63,8 @@ flowchart LR
 ```
 
 The engine never imports a format or mentions JSON. JSON lives under
-`src/formats/json/` and depends on `reflect.engine` and `reflect.simd`.
+`src/formats/json/` and depends on the engine (including its reflection and
+format contract modules) and `reflect.simd`.
 `docs/format-guide.md` documents the extension checklist.
 
 ## Module map
@@ -196,14 +197,16 @@ const std::string formatted = reflect::json::stringify(*doc, write);
 
 `parse_options` supports `max_depth`, `allow_trailing`, `validate_utf8`, and
 `duplicates` (`last_wins` default, `first_wins`, `reject`), and is accepted by
-DOM, on-demand (`parse`, `parse<T>`, `parse_owning`, `document::parse`), and
+DOM, on-demand (`parse`, `parse<T>`, `document::parse`, and the two-argument
+`parse_owning` overload; one-argument `parse_owning` uses defaults), and
 scanner entry points. `stringify_to` reuses an output buffer.
 
 ### JSON clean toolkit
 
 `reflect.json.clean` provides deterministic transforms over strictly validated
 JSON. It intentionally provides no heuristic repair mode: malformed input is
-rejected with the normal error model.
+rejected with the normal error model. Clean functions take no `parse_options`;
+they use the default 512 nesting limit and always require valid UTF-8.
 
 ```cpp
 const std::string raw =
@@ -468,8 +471,10 @@ CI is smart about what it runs:
 - both GCC 16 and Clang 23 build with warnings as errors
 - benchmark workflow runs the ISA/emulation matrix separately
 
-The selection logic lives in `scripts/ci/select_tests.py`; style and
-architecture rules live in `scripts/ci/style_check.py`.
+The selection logic lives in `scripts/ci/select_tests.py`; repository-level
+style and LOC rules live in `scripts/ci/style_check.py`, and the
+`style.*`/`architecture.*` CTest tests enforce source formatting and module
+boundaries.
 
 ## Repository layout
 
@@ -485,8 +490,10 @@ architecture rules live in `scripts/ci/style_check.py`.
 ├── src/
 │   ├── simd/               reflect.simd and ISA partitions
 │   ├── engine/             DOM engine, reflection, format contract
-│   ├── formats/json/       scanner, clean, on-demand, stream, validate, lexer,
-│   │                       parser, serializer, reflect, builder, io, patch
+│   ├── formats/json/       lexer.cppm, scanner.cppm, clean.cppm,
+│   │                       ondemand.cppm, stream.cppm, validate.cppm,
+│   │                       parser.cppm, serializer.cppm, reflect.cppm,
+│   │                       builder.cppm, io.cppm, patch.cppm, json.cppm
 │   └── reflect.cppm        project umbrella module
 ├── tests/                  focused CTest suite
 ├── CMakeLists.txt

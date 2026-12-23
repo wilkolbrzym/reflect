@@ -112,7 +112,8 @@ Use one directory per format, for example `ini`:
 
 ```text
 src/formats/ini/
-  scanner.cppm       reflect.ini.scanner    structural scan, SIMD reuse
+  lexer.cppm         reflect.ini.lexer      scalar cursor, escapes, number grammar
+  scanner.cppm       reflect.ini.scanner    optional SIMD structural scan/tape
   ondemand.cppm      reflect.ini.ondemand   lazy view and key lookup
   parser.cppm        reflect.ini.parser     DOM materialization
   serializer.cppm    reflect.ini.serializer document output
@@ -134,19 +135,27 @@ format umbrella only if they are part of the public format API.
 Each module is a C++26 named module with standard headers only in the global
 module fragment. No project headers are allowed.
 
-Recommended module dependencies:
+Recommended module dependencies (matching the JSON reference layout):
 
 ```text
 reflect.simd -> reflect.ini.scanner -> reflect.ini.ondemand
-reflect.engine + reflect.ini.lexer (or scanner) -> reflect.ini.parser
+reflect.engine + reflect.engine.format + reflect.simd
+    + reflect.ini.lexer -> reflect.ini.parser
 reflect.engine -> reflect.ini.serializer
 reflect.engine + reflect.ini.serializer -> reflect.ini.reflect
 all of the above -> reflect.ini umbrella
 ```
 
+The JSON parser imports `reflect.json.lexer` and `reflect.simd` directly; it
+does not import `reflect.json.scanner`. The scanner is an optional SIMD tape
+layer used by on-demand access and validation/cleanup helpers. Do not make a
+recursive-descent parser depend on the scanner unless the parser is actually
+built on the scanner tape.
+
 The engine must never import a format module. A format module may import
-`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`, and
-`reflect.simd`. One format must not import another format's modules.
+`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`,
+`reflect.simd`, and sibling modules of the same format. One format must not
+import another format's modules.
 
 ### Tag and ADL hooks
 
@@ -227,7 +236,8 @@ options for GCC.
 
 A new format does not need a branch in the engine:
 
-- **Structural scanning**: import `reflect.simd` in `reflect.<name>.scanner`.
+- **Structural scanning**: import `reflect.simd` in `reflect.<name>.scanner`
+  (or in a recursive-descent parser directly, as the JSON parser does).
   `classify_block` returns 64-byte `block_masks` for whitespace, structural,
   quote, escape, control, non-ASCII, and digit bytes. `scan_plain_run`,
   `skip_whitespace`, `parse_u64_digits`, and `parse_i64_fast` cover common
@@ -238,9 +248,10 @@ A new format does not need a branch in the engine:
 - **Typed conversion**: rely on `reflect.engine.reflection` and ADL
   `reflect_fields`; `parse_typed` and `stringify` already generic over the
   format tag.
-- **On-demand access**: build a lazy view in `reflect.<name>.ondemand` on top
-  of the scanner if random access matters; the DOM parser can share the same
-  stage-one masks and tape.
+- **On-demand access**: build an optional lazy view in
+  `reflect.<name>.ondemand` on top of `reflect.<name>.scanner` when random
+  access matters; a recursive-descent parser can use `reflect.<name>.lexer`
+  and `reflect.simd` directly instead of sharing a scanner tape.
 - **Binding**: the format-specific parser must still validate its grammar,
   reject malformed input with byte offsets, and keep the engine document
   format-neutral.
@@ -270,8 +281,8 @@ Do not claim performance numbers without a reproducible benchmark run.
 
 ## Checklist
 
-1. Create `src/formats/<name>/` with scanner, on-demand, parser, serializer,
-   reflect, umbrella, and README module units as needed.
+1. Create `src/formats/<name>/` with lexer, optional scanner, on-demand,
+   parser, serializer, reflect, umbrella, and README module units as needed.
 2. Define a default-constructible tag in namespace `reflect::<name>` and
    provide the three ADL hooks with the exact signatures.
 3. Keep the engine untouched; add only generic primitives to
@@ -294,16 +305,20 @@ Do not claim performance numbers without a reproducible benchmark run.
 
 ```sh
 python3 scripts/ci/style_check.py
-cmake --build build/agent-c6 --parallel 4
-ctest --test-dir build/agent-c6 -L '<name>|style|architecture' --output-on-failure
+cmake --build build/gcc-debug --parallel 4
+ctest --test-dir build/gcc-debug -L '<name>|style|architecture' --output-on-failure
 ```
+
+Substitute another configured preset directory (for example `clang-debug`) if
+you build with a different preset.
 
 ## Boundary rules
 
 - `src/engine/` and `src/simd/` must not mention a concrete format name and
   must not import a format module.
 - A format may import `reflect.engine`, `reflect.engine.reflection`,
-  `reflect.engine.format`, and `reflect.simd`.
+  `reflect.engine.format`, `reflect.simd`, and sibling modules of the same
+  format.
 - Scanner and on-demand modules must not create import cycles through the
   parser or serializer.
 - Umbrella modules export format modules; they do not own format syntax.

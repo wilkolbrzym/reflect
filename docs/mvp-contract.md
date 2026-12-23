@@ -1,5 +1,9 @@
 # MVP contract: engine and JSON format
 
+> [!NOTE]
+> Historical MVP contract, kept for reference. Its signatures predate the
+> current API; use `docs/api-reference.md` for current signatures and behavior.
+
 This is the implementation contract for the first working skeleton. The
 contract is deliberately small so that five coders can work on separate files
 without inventing incompatible APIs.
