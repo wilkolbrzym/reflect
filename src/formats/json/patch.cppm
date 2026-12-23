@@ -7,6 +7,7 @@ module;
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -185,19 +186,17 @@ inline node from_value(const engine::value& input) {
     case engine::kind::object: {
       const std::size_t count = input.size();
       out.object.reserve(count);
+      std::unordered_map<std::string, std::size_t> index_by_key;
+      index_by_key.reserve(count);
       for (std::size_t index = 0; index < count; ++index) {
         node member = from_value(input[index]);
         member.key = std::string{input.key_at(index)};
-        bool merged = false;
-        for (node& existing : out.object) {
-          if (existing.key == member.key) {
-            set_member_value(existing, member);
-            merged = true;
-            break;
-          }
-        }
-        if (!merged) {
+        const auto found = index_by_key.find(member.key);
+        if (found != index_by_key.end()) {
+          set_member_value(out.object[found->second], member);
+        } else {
           out.object.push_back(std::move(member));
+          index_by_key.emplace(out.object.back().key, out.object.size() - 1);
         }
       }
       return out;
@@ -255,6 +254,21 @@ inline const node* find_member(const node& object, std::string_view key) {
     }
   }
   return nullptr;
+}
+
+inline std::optional<engine::value> find_last_member(const engine::value& object,
+                                                     std::string_view key) {
+  if (!object.is_object()) {
+    return std::nullopt;
+  }
+  std::optional<engine::value> found;
+  const std::size_t count = object.size();
+  for (std::size_t index = 0; index < count; ++index) {
+    if (object.key_at(index) == key) {
+      found = object[index];
+    }
+  }
+  return found;
 }
 
 inline bool int_equals_double(std::int64_t integer, double floating) noexcept {
@@ -741,7 +755,7 @@ inline engine::result<engine::document> apply_patch(
       return detail::failure(engine::error_code::type_mismatch,
                              "operation must be an object", operation_path);
     }
-    const std::optional<engine::value> op_member = operation.find("op");
+    const std::optional<engine::value> op_member = detail::find_last_member(operation, "op");
     if (!op_member.has_value()) {
       return detail::failure(engine::error_code::missing_key, "missing op",
                              operation_path);
@@ -750,7 +764,7 @@ inline engine::result<engine::document> apply_patch(
       return detail::failure(engine::error_code::type_mismatch,
                              "op must be a string", operation_path);
     }
-    const std::optional<engine::value> path_member = operation.find("path");
+    const std::optional<engine::value> path_member = detail::find_last_member(operation, "path");
     if (!path_member.has_value()) {
       return detail::failure(engine::error_code::missing_key, "missing path",
                              operation_path);
@@ -772,7 +786,7 @@ inline engine::result<engine::document> apply_patch(
     }
     std::optional<engine::value> value_member;
     if (needs_value) {
-      value_member = operation.find("value");
+      value_member = detail::find_last_member(operation, "value");
       if (!value_member.has_value()) {
         return detail::failure(engine::error_code::missing_key,
                                "missing value", operation_path);
@@ -780,7 +794,7 @@ inline engine::result<engine::document> apply_patch(
     }
     std::optional<engine::value> from_member;
     if (needs_from) {
-      from_member = operation.find("from");
+      from_member = detail::find_last_member(operation, "from");
       if (!from_member.has_value()) {
         return detail::failure(engine::error_code::missing_key,
                                "missing from", operation_path);

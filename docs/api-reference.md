@@ -280,9 +280,12 @@ it as part of the main API.
   Hard upper bound and clamp applied by scanner/DOM/on-demand frontends and
   `json::builder` so a caller-supplied huge `max_depth` cannot exhaust the
   call stack. A `max_depth` above 4096 behaves as 4096. The recursive DOM
-  parser and on-demand fallback additionally cap container nesting at 1024
-  for stack safety and report `max_depth` beyond that; the scanner, stream,
-  clean, builder, and typed direct paths accept up to 4096.
+  parser (including typed fallbacks that materialize a DOM) additionally caps
+  container nesting at 1024 for stack safety and reports `max_depth` beyond
+  that; the scanner-backed on-demand `document::parse`/`parse`, scanner,
+  stream, builder, and direct typed reader paths accept up to 4096. The
+  `clean` functions take no `parse_options` and use the default limit of 512
+  nesting.
 - `[ORIGINAL-EXP]` `template <class Format> concept format_frontend;`
   Requires a default-constructible tag with ADL hooks:
   - `std::string_view format_name(const Tag&);`
@@ -677,7 +680,9 @@ Example: `shape(R"({"b":1,"a":"x"})")` returns
     `get<T>(doc, key)` reports `type_mismatch` when the root is not an object
     and `missing_key` when absent, with path `"/" + escaped key`; conversion
     failures are prefixed with that path. Pointer helpers accept `""` as root,
-    require a leading `/` otherwise, decode `~0`/`~1`, reject leading-zero
+    require a leading `/` otherwise, decode `~0`/`~1`, pre-validate all `~`
+    escapes across the pointer before traversal (invalid escapes report
+    `invalid_pointer` before missing-key/index checks), reject leading-zero
     array indices, and report `invalid_pointer`, `missing_key`, `out_of_range`,
     or `type_mismatch` with the pointer string in `path`.
 - `[ORIGINAL-EXP]` DOM parity helpers in `reflect::json` (project-original,

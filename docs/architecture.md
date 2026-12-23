@@ -271,7 +271,8 @@ last-value-wins with first-position retention; `first_wins` and `reject` also
 supported), and non-throwing error values. Errors carry code, byte offset,
 1-based line/column, and paths where applicable. The scanner and on-demand
 modules import the engine and SIMD layers but do not import the parser or
-serializer; the parser builds on the scanner. `reflect.json.clean` imports the
+serializer; the parser builds on the lexer and SIMD layers, while scanner and
+on-demand form the separate tape path. `reflect.json.clean` imports the
 engine and format policy types plus the scanner, parser, and serializer; it is
 not imported by them and does not alter engine boundaries. `reflect.json.patch`
 imports the engine, format options, and parser. `reflect.json.stream`
