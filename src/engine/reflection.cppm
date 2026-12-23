@@ -516,6 +516,11 @@ struct reflection_type_tag {
   inline static constexpr char value = 0;
 };
 
+template <class T>
+consteval std::string_view inheritance_type_key() noexcept {
+  return __PRETTY_FUNCTION__;
+}
+
 constexpr bool reflection_type_seen(const std::vector<const void*>& seen,
                                     const void* tag) noexcept {
   for (const void* item : seen) {
@@ -526,10 +531,20 @@ constexpr bool reflection_type_seen(const std::vector<const void*>& seen,
   return false;
 }
 
+constexpr bool reflection_type_seen(const std::vector<std::string_view>& seen,
+                                    std::string_view tag) noexcept {
+  for (const std::string_view item : seen) {
+    if (item == tag) {
+      return true;
+    }
+  }
+  return false;
+}
+
 template <class T, class... Ancestors>
 constexpr void collect_inheritance_field_names(
     const T& object, std::vector<std::string_view>& names,
-    std::vector<const void*>& visited) {
+    std::vector<std::string_view>& visited) {
   using bare = bare_t<T>;
   if constexpr ((std::is_same_v<bare, bare_t<Ancestors>> || ...)) {
     static_assert(
@@ -547,7 +562,8 @@ constexpr void collect_inheritance_field_names(
               auto visit = [&]<class Descriptor>(const Descriptor&) {
                 if constexpr (base_descriptor_type<Descriptor>) {
                   using base_type = bare_t<base_type_t<Descriptor>>;
-                  const void* tag = &reflection_type_tag<base_type>::value;
+                  const std::string_view tag =
+                      inheritance_type_key<base_type>();
                   if (reflection_type_seen(visited, tag)) {
                     return;
                   }
@@ -581,7 +597,7 @@ template <class T>
 constexpr bool field_names_are_unique() {
   const T object{};
   std::vector<std::string_view> names;
-  std::vector<const void*> visited;
+  std::vector<std::string_view> visited;
   collect_inheritance_field_names<bare_t<T>>(object, names, visited);
   for (std::size_t i = 0; i < names.size(); ++i) {
     for (std::size_t j = i + 1; j < names.size(); ++j) {
