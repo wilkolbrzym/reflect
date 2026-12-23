@@ -827,7 +827,6 @@ def main() -> int:
     result = run_gate(stale_client, executed_labels="", executed_run_build="false")
     expect_reason("run_gate stale labels", result, "stale-plan:")
 
-    narrow_files = FakeClient(files=["scripts/ci/ci_gate.py"])
     narrow_jobs = make_jobs(base_manifest, True)
     narrow_client = FakeClient(
         files=["scripts/ci/ci_gate.py"],
