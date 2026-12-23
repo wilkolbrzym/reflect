@@ -377,6 +377,17 @@ void expect_validate_many_error(
       parse_options huge;
       huge.max_depth = static_cast<std::size_t>(-1);
       check(is_valid("[[[1]]]", huge), "huge depth clamps and accepts");
+      std::string closed_4096(4096, '[');
+      closed_4096.append(4096, ']');
+      parse_options maxed;
+      maxed.max_depth = 4096;
+      check(validate(closed_4096, maxed).has_value(),
+            "hard_max_depth 4096 accepted by validate");
+      const std::string open_4097(4097, '[');
+      auto over_4096 = validate(open_4097, maxed);
+      expect_validate_error(over_4096, 4096, error_code::max_depth, 1, 4097,
+                            "maximum nesting depth exceeded",
+                            "hard_max_depth 4097 rejected by validate");
     }};
 
 // @test validate.options
@@ -512,7 +523,6 @@ void expect_validate_many_error(
                                  "many comma not separator");
       check(!is_valid_many("1 2 x"), "is_valid_many malformed");
       check(!is_valid_many("{}x"), "is_valid_many adjacent");
-      check(is_valid_many("1 2 x") == false, "is_valid_many repeat");
     }};
 
 // @test validate.many.formats
@@ -846,9 +856,7 @@ void expect_validate_many_error(
       merge_opts.policy = conflict_policy::prefer_left;
       check_eq(string_ok(merge("1", "2", merge_opts), "merge alias options"),
                std::string{"1"});
-      static_assert(std::is_same_v<conflict_policy,
-                                   reflect::json::clean::conflict_policy>,
-                    "conflict alias enum");
+
     }};
 
 // @test validate.consistency

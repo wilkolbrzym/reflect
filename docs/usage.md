@@ -91,9 +91,10 @@ Error location by layer:
 
 - Parser, scanner, on-demand, clean, patch textual parse, and stream errors
   locate byte offset, line, and column against the source input.
-- DOM checked getters, DOM parity helpers, DOM reflection conversion, and JSON
-  Patch semantic operation failures have offset/line/column 0 and carry a
-  populated `path` (or empty path for root-level DOM helper failures).
+- DOM checked getters, DOM reflection conversion, and JSON Patch semantic
+  operation failures have offset/line/column 0 and carry a populated `path`;
+  DOM parity free helpers (`get_array`, `get_object`, `get_bool`, `get_int64`,
+  `get_double`, `get_string`, `count_elements`) always report an empty path.
 - Stream document errors are offset-rebased to the full stream input and
   prefixed with the document index (`/<index>...`); framing errors use
   `/<next-document-index>`.
@@ -123,7 +124,8 @@ reflection/on-demand typed fallbacks that materialize a DOM) additionally caps
 container nesting at 1024 for stack safety and reports `max_depth` beyond that;
 the scanner-backed on-demand `document::parse`/`parse`, scanner, stream,
 builder, and direct typed reader paths enforce the 4096 clamp. The `clean` functions (`minify`, `pretty`, `canonical`, `prune`, `merge`,
-`shape`) take no `parse_options` and use the default limit of 512 nesting.
+`fingerprint`, `shape`) take no `parse_options` and use the default limit of 512
+nesting.
 `parse_options` defaults to `duplicates = last_wins`; the fluent
 `json::builder` has a separate `builder_options` whose default is `reject`.
 
@@ -145,8 +147,8 @@ auto strict = reflect::json::parse(input, options);
 
 The same options are accepted by `reflect::json::parse`, `parse<T>`,
 `reflect::json::ondemand::parse`, `ondemand::parse<T>`,
-`ondemand::document::parse`, both `parse_owning` overloads, and
-`reflect::json::scanner::build`. DOM and on-demand lookups resolve duplicates
+`ondemand::document::parse`, the `parse_owning(input, parse_options)`
+overload, and `reflect::json::scanner::build`. DOM and on-demand lookups resolve duplicates
 according to the selected policy; object iteration on-demand still sees the
 original members in source order. Setting `validate_utf8 = false` disables
 validation of raw bytes inside strings only; `\u` escapes and surrogate pairs
@@ -252,10 +254,12 @@ if (!score) {
 `"/" + escaped key`. `find_path` validates RFC 6901 syntax (`""` is root,
 segments must follow `/`, `~0`/`~1` decode, array indexes have no leading
 zeros) and returns the located `value`; `get_path<T>` additionally converts it
-with `engine::from_value<T>`. `find_path`/`get_path` pre-validate all `~`
-escapes across the pointer before traversal, so malformed escapes report
-`invalid_pointer` even when an earlier segment is missing. This works on both
-documents and standalone `value` views.
+with `engine::from_value<T>`. Both DOM `find_path`/`get_path` and on-demand
+`at`/`at_pointer`/`get_path` pre-validate all `~` escapes across the pointer
+before traversal, so malformed escapes report `invalid_pointer` even when an
+earlier segment is missing; leading-slash failures report `"pointer must start
+with '/'"` in both layers. This works on documents, standalone `value` views,
+and on-demand document/value/owning handles.
 
 For direct scalar/container checks without going through reflection, use the
 DOM parity helpers. They return `result` with `type_mismatch` and an empty path
@@ -502,8 +506,9 @@ int main() {
 
 ### Options, lookups, and checks
 
-`parse`, `document::parse`, `parse<T>`, and both `parse_owning` overloads accept
-`parse_options`. The document stores the selected duplicate policy and exposes
+`parse`, `document::parse`, `parse<T>`, and `parse_owning(input, parse_options)`
+accept `parse_options` (the one-argument `parse_owning(std::string)` uses
+defaults). The document stores the selected duplicate policy and exposes
 `duplicate_policy()`; object lookups (`operator[]`, `find`, `at`, checked
 getters) resolve duplicate keys according to that policy, while iteration visits
 members in source order.
@@ -1019,9 +1024,10 @@ markers and grouped by labels: `engine`, `simd`, `lexer`, `scanner`,
 `ondemand`, `stream`, `validate`, `parser`, `serializer`, `reflection`,
 `format`, `clean`, `builder`, `io`, `patch`, `dom_api`, `stability`, `final`,
 `perf_dom`, `perf_typed`, `perf_simd`, `api`, `style`, and `architecture`. `scripts/ci/select_tests.py` maps changed paths to
-labels for smart CI; `scripts/ci/style_check.py` enforces modules-only sources,
-ASCII, line-length, engine format-agnosticism, and test LOC at least 2x library
-LOC.
+labels for smart CI; `scripts/ci/style_check.py` enforces modules-only library
+sources, engine format-agnosticism, and test LOC at least 2x library LOC, while
+the `style.*`/`architecture.*` tests enforce ASCII, line length, tabs, and
+module/architecture rules.
 
 CI workflows:
 

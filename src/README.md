@@ -1,7 +1,8 @@
 # Source layout
 
-All project C++ code is written as C++26 named modules with the `.cppm`
-extension. There are no project headers.
+All library C++ code under `src/` is written as C++26 named modules with the
+`.cppm` extension. There are no project headers (examples and test translation
+units are ordinary `.cpp` files).
 
 ```text
 src/

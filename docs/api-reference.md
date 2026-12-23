@@ -25,7 +25,7 @@ is `import reflect;`.
 | --- | --- | --- |
 | `reflect` | `import reflect;` | Umbrella: `reflect.simd`, `reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`, `reflect.json` |
 | `reflect.simd` | `import reflect.simd;` | ISA detection, dispatch, override, block masks, scans, number parsing |
-| `reflect.engine` | `import reflect.engine;` | Compact arena document, `value`, `builder`, `error_code`, `error`, `kind`, `number_type`, `result`, diagnostics, DOM parity helpers |
+| `reflect.engine` | `import reflect.engine;` | Compact arena document, `value`, `builder`, `error_code`, `error`, `kind`, `number_type`, `result`, diagnostics, value classification/parity methods |
 | `reflect.engine.reflection` | `import reflect.engine.reflection;` | ADL `field`, `enum_entry`, `reflect_fields`/`reflect_enum`, `to_document`, `from_document`, `from_value` |
 | `reflect.engine.format` | `import reflect.engine.format;` | Generic format contract, `parse_options`, `duplicate_keys`, depth clamp, adapters |
 | `reflect.json.scanner` | `import reflect.json.scanner;` | SIMD structural pass, validation, compact token tape |
@@ -370,7 +370,7 @@ implementation are project-original experimental code.
   - Checked scalar accessors on the root: `get_string()`, `get_bool()`,
     `get_int64()`, `get_int32()`, `get_int16()`, `get_int8()`,
     `get_uint64()`, `get_uint32()`, `get_uint16()`, `get_uint8()`,
-    `get_double()`, `get_raw_json_string()`, `get_array()`, `get_object()`.
+    `get_double()`. Container/raw accessors (`get_array()`, `get_object()`, `get_raw_json_string()`) live on `value`; use `document::root()` to reach them from a document.
   - `template <class T> result<T> get() const;`
   - `template <class T> result<T> get(std::string_view key) const;`
   - `template <class T, std::size_t N> result<T> get(const char (&key)[N]) const;`
@@ -438,9 +438,10 @@ implementation are project-original experimental code.
 
 On-demand validation is eager over the complete input (subject to
 `parse_options`); value conversion is lazy. `parse_options` is forwarded to the
-scanner, so `max_depth` (clamped to `hard_max_depth`), `allow_trailing`,
-`validate_utf8`, and duplicate-key policy apply identically to DOM, on-demand,
-scanner, and owning parses. Duplicate lookups follow the configured policy:
+scanner, so `max_depth` (clamped to `hard_max_depth`; subject to the recursive
+DOM parser's additional 1024 nesting cap), `allow_trailing`, `validate_utf8`,
+and duplicate-key policy are forwarded to DOM, on-demand, scanner, and owning
+parses. Duplicate lookups follow the configured policy:
 `last_wins` returns the last occurrence, `first_wins` returns the first, and
 `reject` makes the parse fail with `duplicate_key`. Object iteration still
 visits duplicate members in source order.
@@ -475,8 +476,10 @@ formatting where the contract says so.
 
 There is intentionally **no heuristic repair or lenient fix function**. Reflect
 does not guess missing commas, quotes, brackets, or values, and does not strip
-comments or trailing commas. `parse_options::validate_utf8 = false` disables
-raw UTF-8 validation only; it does not repair malformed escapes or structure.
+comments or trailing commas. Clean functions accept no `parse_options` and
+always run strict UTF-8 validation; `parse_options::validate_utf8 = false`
+applies to parse/scanner APIs only and never repairs malformed escapes or
+structure.
 
 ### `minify`
 
@@ -680,9 +683,10 @@ Example: `shape(R"({"b":1,"a":"x"})")` returns
     `get<T>(doc, key)` reports `type_mismatch` when the root is not an object
     and `missing_key` when absent, with path `"/" + escaped key`; conversion
     failures are prefixed with that path. Pointer helpers accept `""` as root,
-    require a leading `/` otherwise, decode `~0`/`~1`, pre-validate all `~`
-    escapes across the pointer before traversal (invalid escapes report
-    `invalid_pointer` before missing-key/index checks), reject leading-zero
+    require a leading `/` otherwise (message `"pointer must start with '/'"`),
+    decode `~0`/`~1`, pre-validate all `~` escapes across the pointer before
+    traversal (invalid escapes report `invalid_pointer` before missing-key/index
+    checks; on-demand pointer APIs apply the same pre-validation), reject leading-zero
     array indices, and report `invalid_pointer`, `missing_key`, `out_of_range`,
     or `type_mismatch` with the pointer string in `path`.
 - `[ORIGINAL-EXP]` DOM parity helpers in `reflect::json` (project-original,
@@ -753,8 +757,9 @@ Example: `shape(R"({"b":1,"a":"x"})")` returns
   `reflect_enum` table through `engine::to_document`/`json::stringify`, which
   throws `std::invalid_argument`; `json::builder::value` catches conversion
   exceptions and latches an error value.
-- Document text storage and builder offsets use 32-bit offsets; parser input
-  larger than `uint32_t` byte offsets is rejected by the scanner.
+- Document text storage and builder offsets use 32-bit offsets; scanner,
+  parser, and on-demand inputs larger than `uint32_t` byte offsets are rejected
+  with `error_code::custom` and message `"input too large"`.
 
 ## `reflect.json.builder` - original/experimental
 

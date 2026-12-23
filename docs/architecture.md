@@ -43,7 +43,7 @@ flowchart LR
 
 ## Modules only
 
-All project C++ code is a C++26 named module. There are no project headers.
+All library sources under `src/` are C++26 named modules. There are no project headers (examples and test translation units are ordinary `.cpp` files).
 Standard library headers appear only in the global module fragment.
 
 | Module | File |
@@ -343,9 +343,10 @@ made.
 - `scripts/ci/select_tests.py` maps changed paths to labels and expands
   dependencies (for example, SIMD changes select scanner/on-demand/parser
   tests; format contract changes select format and reflection tests).
-- `scripts/ci/style_check.py` enforces no emoji, modules-only source, ASCII
-  and formatting rules, format-agnostic engine/SIMD layers, umbrella exports,
-  and the test LOC ratio.
+- `scripts/ci/style_check.py` enforces no emoji, modules-only library source,
+  format-agnostic engine/SIMD layers, umbrella exports, and the test LOC ratio;
+  the `style.*` and `architecture.*` tests enforce ASCII, tabs, line length,
+  trailing whitespace, and module/architecture rules.
 - Documentation-only changes run the style check; code changes run selected
   labels plus style/architecture; pushes to `main` run everything.
 - Benchmark builds and ISA configurations are covered by the benchmark matrix
