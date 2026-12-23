@@ -2996,13 +2996,14 @@ std::vector<std::string> differential_corpus() {
             check(root.size() >= 3, "records root array arity");
             check_eq(root[std::size_t{1}]["id"].raw(), std::string_view{"-1"});
           } else {
-            const auto nested = root["nested"];
-            check(nested.valid(), "lazy field lookup finds nested");
-            check(nested.is_object(), "lazy field lookup type");
             check_eq(root.find("missing").has_value(), false);
-            check_eq(root["empty"].size(), std::size_t{0});
             if (input == escaped_key) {
               check_eq(root["ab"].raw(), std::string_view{"[1,2]"});
+            } else {
+              const auto nested = root["nested"];
+              check(nested.valid(), "lazy field lookup finds nested");
+              check(nested.is_object(), "lazy field lookup type");
+              check_eq(root["empty"].size(), std::size_t{0});
             }
           }
         }
