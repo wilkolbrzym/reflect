@@ -218,6 +218,14 @@ iterations, 262144 bytes):
   `REFLECT_ENABLE_AVX512=1`; default runtime stays AVX2. 7 new differential
   tests (1162 total native pass); verified functionally under Intel SDE with
   opt-in and skipped without opt-in. No AVX-512 benchmarks by design.
+- 2026-12-23 wave 5 on-demand (`3084f98`, ex `e183ecc`): value and
+  raw_json_string store resolved token pointers instead of indices,
+  pointer-cursor `find_key_scan`, token-pointer array/object views and
+  iterators; removes repeated bounds checks/index arithmetic. Records
+  ondemand_key_lookup 211.6 -> 230.7 MiB/s (~+9%); parse/traverse/index
+  neutral (~607/212/605); typed ondemand 616 vs simdjson 524/Glaze 583 in
+  agent run; 1156 tests pass, checksums identical. Remaining parse/index gap
+  is scanner-bound (~412us Reflect vs ~176us simdjson).
 - [ ] Update public docs/README/CHANGELOG wording: AVX-512 is developer-mode
       only (`REFLECT_ENABLE_AVX512=1`), not a supported default ISA.
 - 2026-12-23 wave 4 DOM (`0b761cd`, `70ce05b`): dedicated AVX2 event scan
