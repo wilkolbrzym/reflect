@@ -216,10 +216,12 @@ jobs:
         run: |
           mkdir -p bench-results/sde
           REFLECT_BENCH_LABEL=sde_direct \
+            REFLECT_ENABLE_AVX512=1 \
             "$SDE64" -spr -- build/bench-x86/benchmarks/reflect_bench_parse \
             --isa avx512 --iterations 5 --json \
             > bench-results/sde/direct_parse_records_avx512.json
           REFLECT_BENCH_LABEL=sde_direct \
+            REFLECT_ENABLE_AVX512=1 \
             "$SDE64" -spr -- build/bench-x86/benchmarks/reflect_bench_simd \
             --isa avx512 --iterations 5 --json \
             > bench-results/sde/direct_simd_records_avx512.json
@@ -231,6 +233,7 @@ jobs:
         run: |
           RUN_LABEL=sde_spr \
           EMULATOR="$SDE64 -spr --" \
+          REFLECT_ENABLE_AVX512=1 \
           BENCH_ARGS="--iterations 5" \
           PAYLOADS="records" \
           bash scripts/ci/run_benchmarks.sh build/bench-x86 bench-results/sde
