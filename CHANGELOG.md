@@ -10,6 +10,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **simd, tests:** Performance: Streamline dispatch fast path and cover clear/resolve entries ([#95](https://github.com/wilkolbrzym/reflect/pull/95)).
 - **ci:** CI: Grant auto-label workflow pull request write permission ([#92](https://github.com/wilkolbrzym/reflect/pull/92)).
 - **json, performance, tests:** Performance: Dispatch long string scans to SIMD ([#94](https://github.com/wilkolbrzym/reflect/pull/94)).
+- **docs, repo:** Docs: Treat automated review comments as advisory ([#99](https://github.com/wilkolbrzym/reflect/pull/99)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
