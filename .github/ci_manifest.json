@@ -1,0 +1,675 @@
+{
+  "schema_version": 1,
+  "gate": {
+    "required_context": "CI gate",
+    "app_id": 15368,
+    "workflow": "ci.yml",
+    "gate_job_key": "gate",
+    "gate_job_name": "CI gate",
+    "allowed_conclusions": ["success"],
+    "rejected_conclusions": [
+      "failure",
+      "cancelled",
+      "timed_out",
+      "action_required",
+      "stale",
+      "neutral",
+      "skipped"
+    ]
+  },
+  "labels": {
+    "catalog": ".github/labels.json",
+    "mandatory_prefixes": ["type:", "area:"],
+    "hold": "do not merge",
+    "merge_instruction": "merge when green",
+    "merge_choices": {
+      "merge: squash": "squash",
+      "merge: rebase": "rebase",
+      "merge: merge commit": "merge_commit"
+    },
+    "merge_conflict": "conflict",
+    "full": [
+      "needs tests",
+      "regression",
+      "area: build",
+      "type: breaking",
+      "type: build",
+      "type: revert",
+      "type: security"
+    ],
+    "area_suites": {
+      "area: json": [
+        "builder",
+        "clean",
+        "io",
+        "ondemand",
+        "parser",
+        "patch",
+        "reflection",
+        "scanner",
+        "serializer",
+        "stream",
+        "validate"
+      ],
+      "area: lexer": ["lexer"],
+      "area: parser": ["lexer", "parser"],
+      "area: serializer": ["serializer"],
+      "area: diagnostics": ["api", "lexer", "parser"],
+      "area: reflection": ["reflection"],
+      "area: api": ["api"],
+      "area: performance": ["perf_dom", "perf_typed", "perf_simd"],
+      "area: simd": ["simd"],
+      "area: unicode": ["lexer", "parser", "scanner"],
+      "area: numbers": ["lexer", "ondemand", "parser"],
+      "area: tests": ["conformance"]
+    },
+    "type_suites": {
+      "type: performance": ["perf_dom", "perf_typed", "perf_simd"],
+      "type: tests": ["conformance"]
+    },
+    "performance_triggers": ["area: performance", "type: performance"],
+    "external": {
+      "codeql": {
+        "kind": "check",
+        "checks": ["Analyze (actions)", "Analyze (c-cpp)", "Analyze (python)"]
+      },
+      "needs fuzzing": {
+        "kind": "workflow",
+        "workflow": "fuzz.yml"
+      },
+      "needs benchmark": {
+        "kind": "workflow",
+        "workflow": "benchmarks.yml"
+      }
+    }
+  },
+  "scope_order": [
+    "docs",
+    "ci",
+    "tooling",
+    "build",
+    "benchmark",
+    "tests",
+    "examples",
+    "non_core",
+    "core"
+  ],
+  "full_triggers": [
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    "requirements.txt",
+    "src/reflect.cppm",
+    "src/engine/engine.cppm",
+    "tests/CMakeLists.txt",
+    "tests/framework/test_harness.cpp",
+    "tests/framework/test_harness.cppm",
+    "tests/framework/test_main.cpp",
+    "scripts/ci/",
+    ".github/workflows/"
+  ],
+  "paths": [
+    {
+      "exact": "CMakeLists.txt",
+      "build": true,
+      "full": true,
+      "scope": "build"
+    },
+    {
+      "exact": "CMakePresets.json",
+      "build": true,
+      "full": true,
+      "scope": "build"
+    },
+    {
+      "exact": "requirements.txt",
+      "build": true,
+      "full": true,
+      "scope": "build"
+    },
+    {
+      "prefix": "cmake/",
+      "build": true,
+      "full": true,
+      "scope": "build"
+    },
+    {
+      "prefix": "scripts/ci/",
+      "build": true,
+      "full": true,
+      "scope": "ci"
+    },
+    {
+      "prefix": ".github/workflows/",
+      "build": true,
+      "full": true,
+      "scope": "ci"
+    },
+    {
+      "exact": "src/reflect.cppm",
+      "build": true,
+      "full": true,
+      "scope": "core"
+    },
+    {
+      "exact": "src/engine/engine.cppm",
+      "build": true,
+      "full": true,
+      "scope": "core"
+    },
+    {
+      "exact": "src/engine/format.cppm",
+      "build": true,
+      "suites": ["format", "reflection"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/engine/reflection.cppm",
+      "build": true,
+      "suites": ["format", "reflection", "serializer", "parser"],
+      "scope": "core"
+    },
+    {
+      "prefix": "src/simd/",
+      "build": true,
+      "suites": ["simd"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/scanner.cppm",
+      "build": true,
+      "suites": ["scanner", "ondemand", "parser", "reflection"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/ondemand.cppm",
+      "build": true,
+      "suites": ["ondemand"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/stream.cppm",
+      "build": true,
+      "suites": ["stream"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/validate.cppm",
+      "build": true,
+      "suites": ["validate"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/lexer.cppm",
+      "build": true,
+      "suites": ["lexer", "parser", "reflection"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/parser.cppm",
+      "build": true,
+      "suites": ["parser", "reflection"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/serializer.cppm",
+      "build": true,
+      "suites": ["serializer", "reflection"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/reflect.cppm",
+      "build": true,
+      "suites": ["reflection"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/clean.cppm",
+      "build": true,
+      "suites": ["clean", "parser", "scanner", "serializer"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/builder.cppm",
+      "build": true,
+      "suites": ["builder"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/io.cppm",
+      "build": true,
+      "suites": ["io"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/patch.cppm",
+      "build": true,
+      "suites": ["patch"],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/json.cppm",
+      "build": true,
+      "suites": [
+        "scanner",
+        "ondemand",
+        "stream",
+        "validate",
+        "parser",
+        "serializer",
+        "reflection",
+        "clean",
+        "builder",
+        "io",
+        "patch"
+      ],
+      "scope": "core"
+    },
+    {
+      "prefix": "src/",
+      "suffixes": [".cppm", ".cpp", ".hpp", ".h"],
+      "build": true,
+      "full": true,
+      "scope": "core"
+    },
+    {
+      "exact": "tests/CMakeLists.txt",
+      "build": true,
+      "full": true,
+      "scope": "build"
+    },
+    {
+      "exact": "tests/framework/test_harness.cpp",
+      "build": true,
+      "full": true,
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/framework/test_harness.cppm",
+      "build": true,
+      "full": true,
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/framework/test_main.cpp",
+      "build": true,
+      "full": true,
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/engine/test_engine.cpp",
+      "build": true,
+      "suites": ["engine"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/simd/test_simd.cpp",
+      "build": true,
+      "suites": ["simd"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/simd/test_simd_avx512.cpp",
+      "build": true,
+      "suites": ["simd"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/scanner/test_scanner.cpp",
+      "build": true,
+      "suites": ["scanner"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/ondemand/test_ondemand.cpp",
+      "build": true,
+      "suites": ["ondemand"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/stream/test_stream.cpp",
+      "build": true,
+      "suites": ["stream"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/stream/test_validate.cpp",
+      "build": true,
+      "suites": ["validate"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/engine/test_format.cpp",
+      "build": true,
+      "suites": ["format"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/parser/test_lexer.cpp",
+      "build": true,
+      "suites": ["lexer"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/parser/test_parser.cpp",
+      "build": true,
+      "suites": ["parser"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/parser/test_serializer.cpp",
+      "build": true,
+      "suites": ["serializer"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/engine/test_reflection.cpp",
+      "build": true,
+      "suites": ["reflection"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/engine/test_reflection_inheritance.cpp",
+      "build": true,
+      "suites": ["inheritance"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/clean/test_clean.cpp",
+      "build": true,
+      "suites": ["clean"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/clean/test_clean_edge.cpp",
+      "build": true,
+      "suites": ["clean"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/builder/test_builder.cpp",
+      "build": true,
+      "suites": ["builder"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/builder/test_io.cpp",
+      "build": true,
+      "suites": ["io"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/api/test_api_modern.cpp",
+      "build": true,
+      "suites": ["api"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/api/test_api_edge.cpp",
+      "build": true,
+      "suites": ["api"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/ondemand/test_dom_api.cpp",
+      "build": true,
+      "suites": ["dom_api"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/patch/test_patch.cpp",
+      "build": true,
+      "suites": ["patch"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/stability/test_stability.cpp",
+      "build": true,
+      "suites": ["stability"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/stability/test_final_edge.cpp",
+      "build": true,
+      "suites": ["final"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/parser/test_perf_dom.cpp",
+      "build": true,
+      "suites": ["perf_dom"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/ondemand/test_perf_typed.cpp",
+      "build": true,
+      "suites": ["perf_typed"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/simd/test_perf_simd.cpp",
+      "build": true,
+      "suites": ["perf_simd"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/architecture/test_architecture.cpp",
+      "build": true,
+      "suites": ["style", "architecture"],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/conformance/test_conformance.cpp",
+      "build": true,
+      "suites": ["conformance"],
+      "scope": "tests"
+    },
+    {
+      "prefix": "tests/",
+      "build": true,
+      "full": true,
+      "scope": "tests"
+    },
+    {
+      "prefix": "examples/",
+      "build": true,
+      "suites": ["examples"],
+      "scope": "examples"
+    },
+    {
+      "prefix": "benchmarks/",
+      "build": true,
+      "suites": [],
+      "scope": "benchmark"
+    },
+    {
+      "prefix": "docs/",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    },
+    {
+      "prefix": "assets/",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    },
+    {
+      "prefix": ".github/ISSUE_TEMPLATE/",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    },
+    {
+      "exact": ".github/labels.json",
+      "build": false,
+      "suites": [],
+      "scope": "ci"
+    },
+    {
+      "exact": ".github/ci_manifest.json",
+      "build": true,
+      "full": true,
+      "scope": "ci"
+    },
+    {
+      "exact": ".github/dependabot.yml",
+      "build": false,
+      "suites": [],
+      "scope": "ci"
+    },
+    {
+      "exact": ".github/pull_request_template.md",
+      "build": false,
+      "suites": [],
+      "scope": "ci"
+    },
+    {
+      "exact": "README.md",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    },
+    {
+      "exact": "LICENSE",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    },
+    {
+      "exact": "CODE_OF_CONDUCT.md",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    },
+    {
+      "exact": "CONTRIBUTING.md",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    },
+    {
+      "exact": "SECURITY.md",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    },
+    {
+      "exact": ".gitignore",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    },
+    {
+      "exact": ".gitattributes",
+      "build": false,
+      "suites": [],
+      "scope": "docs"
+    }
+  ],
+  "jobs": {
+    "always": [
+      {
+        "key": "plan",
+        "name": "Select relevant tests"
+      },
+      {
+        "key": "style",
+        "name": "Style and architecture"
+      }
+    ],
+    "conditional": [
+      {
+        "key": "labels",
+        "name": "Label guidance",
+        "allowed_conclusions": ["success", "skipped"]
+      }
+    ],
+    "build": [
+      {
+        "key": "test-gcc-debug",
+        "name": "GCC 16",
+        "workflow_job": "test",
+        "group": "test"
+      },
+      {
+        "key": "test-clang-debug",
+        "name": "Clang 23",
+        "workflow_job": "test",
+        "group": "test"
+      },
+      {
+        "key": "test-gcc-release",
+        "name": "GCC 16 Release",
+        "workflow_job": "test",
+        "group": "test"
+      },
+      {
+        "key": "test-clang-release",
+        "name": "Clang 23 Release",
+        "workflow_job": "test",
+        "group": "test"
+      },
+      {
+        "key": "sanitize-gcc-asan-ubsan",
+        "name": "GCC 16 ASan+UBSan",
+        "workflow_job": "sanitize",
+        "group": "sanitize"
+      },
+      {
+        "key": "sanitize-clang-asan-ubsan",
+        "name": "Clang 23 ASan+UBSan",
+        "workflow_job": "sanitize",
+        "group": "sanitize"
+      },
+      {
+        "key": "arm64-gcc-debug",
+        "name": "ARM64 NEON (GCC 16)",
+        "workflow_job": "arm64",
+        "group": "arm64"
+      }
+    ],
+    "gate": {
+      "key": "gate",
+      "name": "CI gate",
+      "workflow_job": "required"
+    }
+  },
+  "required_tools": ["python3"],
+  "tool_self_tests": [
+    {
+      "path": "scripts/ci/test_select_tests.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_auto_label.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_style_check.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_conformance_check.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_update_changelog.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_canary_release.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_ci_gate.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    }
+  ]
+}
