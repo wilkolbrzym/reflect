@@ -39,6 +39,11 @@ env:
     -DREFLECT_BUILD_EXAMPLES=OFF
     -DREFLECT_BUILD_BENCHMARKS=ON
     -DREFLECT_WARNINGS_AS_ERRORS=ON
+  # The GCC 16 snapshot from ppa:ubuntu-toolchain-r/test can crash with an
+  # internal compiler error while compiling scanner.cppm when it lowers
+  # calls to memcpy as a builtin. Disable that optimization for the benchmark
+  # build only; it does not affect the parse/scan paths being measured.
+  REFLECT_GCC16_WORKAROUND: -DCMAKE_CXX_FLAGS=-fno-builtin-memcpy
 
 jobs:
   x86-native:
@@ -71,6 +76,7 @@ jobs:
           cmake -S . -B build/bench-x86 -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER=g++-16 \
+            $REFLECT_GCC16_WORKAROUND \
             $REFLECT_BENCH_CONFIGURE
 
       - name: Build benchmarks
@@ -132,6 +138,7 @@ jobs:
           cmake -S . -B build/bench-x86 -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER=g++-16 \
+            $REFLECT_GCC16_WORKAROUND \
             $REFLECT_BENCH_CONFIGURE
 
       - name: Build benchmarks
@@ -200,6 +207,7 @@ jobs:
           cmake -S . -B build/bench-x86 -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER=g++-16 \
+            $REFLECT_GCC16_WORKAROUND \
             $REFLECT_BENCH_CONFIGURE
 
       - name: Build benchmarks
@@ -253,6 +261,7 @@ jobs:
           cmake -S . -B build/bench-arm -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER=g++-16 \
+            $REFLECT_GCC16_WORKAROUND \
             $REFLECT_BENCH_CONFIGURE
 
       - name: Build benchmarks

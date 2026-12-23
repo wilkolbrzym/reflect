@@ -33,6 +33,8 @@ set(REFLECT_MODULE_SOURCES
   src/formats/json/parser.cppm
   src/formats/json/serializer.cppm
   src/formats/json/reflect.cppm
+  src/formats/json/builder.cppm
+  src/formats/json/io.cppm
   src/formats/json/json.cppm
   src/reflect.cppm
 )
