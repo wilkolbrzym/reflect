@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
 
 concurrency:
@@ -21,6 +22,19 @@ jobs:
       labels: ${{ steps.select.outputs.labels }}
       run_build: ${{ steps.select.outputs.run_build }}
       summary: ${{ steps.select.outputs.summary }}
+      run_benchmarks: ${{ steps.select.outputs.run_benchmarks }}
+      run_fuzzing: ${{ steps.select.outputs.run_fuzzing }}
+      docs_required: ${{ steps.select.outputs.docs_required }}
+      tests_required: ${{ steps.select.outputs.tests_required }}
+      run_codeql: ${{ steps.select.outputs.run_codeql }}
+      conformance_hint: ${{ steps.select.outputs.conformance_hint }}
+      compilers: ${{ steps.select.outputs.compilers }}
+      platforms: ${{ steps.select.outputs.platforms }}
+      priority: ${{ steps.select.outputs.priority }}
+      merge_policy: ${{ steps.select.outputs.merge_policy }}
+      hold_merge: ${{ steps.select.outputs.hold_merge }}
+      merge_when_green: ${{ steps.select.outputs.merge_when_green }}
+      label_notes: ${{ steps.select.outputs.label_notes }}
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -40,8 +54,19 @@ jobs:
           echo "Changed files:"
           cat changed-files.txt
 
+      - name: Collect pull request labels
+        shell: bash
+        env:
+          PR_LABELS_JSON: ${{ github.event_name == 'pull_request' && toJSON(github.event.pull_request.labels.*.name) || '[]' }}
+        run: |
+          printf '%s\n' "${PR_LABELS_JSON}" > pr-labels.json
+          cat pr-labels.json
+
       - name: Test test selector
         run: python3 scripts/ci/test_select_tests.py
+
+      - name: Test auto labeler
+        run: python3 scripts/ci/test_auto_label.py
 
       - name: Test style checker
         run: python3 scripts/ci/test_style_check.py
@@ -53,8 +78,77 @@ jobs:
         id: select
         shell: bash
         run: |
-          python3 scripts/ci/select_tests.py changed-files.txt >> "$GITHUB_OUTPUT"
+          python3 scripts/ci/select_tests.py changed-files.txt --labels-file pr-labels.json >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
+
+  labels:
+    name: Label guidance
+    needs: plan
+    if: >-
+      needs.plan.outputs.run_benchmarks == 'true' ||
+      needs.plan.outputs.run_fuzzing == 'true' ||
+      needs.plan.outputs.docs_required == 'true' ||
+      needs.plan.outputs.tests_required == 'true' ||
+      needs.plan.outputs.run_codeql == 'true' ||
+      needs.plan.outputs.conformance_hint == 'true' ||
+      needs.plan.outputs.priority != '' ||
+      needs.plan.outputs.merge_policy != 'squash' ||
+      needs.plan.outputs.hold_merge == 'true' ||
+      needs.plan.outputs.merge_when_green == 'true' ||
+      needs.plan.outputs.compilers != 'gcc,clang' ||
+      needs.plan.outputs.platforms != 'linux' ||
+      needs.plan.outputs.label_notes != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report label-driven hints
+        shell: bash
+        env:
+          PLAN_SUMMARY: ${{ needs.plan.outputs.summary }}
+          PLAN_LABELS: ${{ needs.plan.outputs.labels }}
+          RUN_BENCHMARKS: ${{ needs.plan.outputs.run_benchmarks }}
+          RUN_FUZZING: ${{ needs.plan.outputs.run_fuzzing }}
+          DOCS_REQUIRED: ${{ needs.plan.outputs.docs_required }}
+          TESTS_REQUIRED: ${{ needs.plan.outputs.tests_required }}
+          RUN_CODEQL: ${{ needs.plan.outputs.run_codeql }}
+          CONFORMANCE_HINT: ${{ needs.plan.outputs.conformance_hint }}
+          COMPILERS: ${{ needs.plan.outputs.compilers }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
+          PRIORITY: ${{ needs.plan.outputs.priority }}
+          MERGE_POLICY: ${{ needs.plan.outputs.merge_policy }}
+          HOLD_MERGE: ${{ needs.plan.outputs.hold_merge }}
+          MERGE_WHEN_GREEN: ${{ needs.plan.outputs.merge_when_green }}
+          LABEL_NOTES: ${{ needs.plan.outputs.label_notes }}
+        run: |
+          echo "### Label guidance" >> "$GITHUB_STEP_SUMMARY"
+          echo "Summary: ${PLAN_SUMMARY}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Selected labels: \`${PLAN_LABELS}\`" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${RUN_BENCHMARKS}" == "true" ]]; then
+            echo "- Benchmark follow-up required: dispatch the Benchmarks workflow manually; label events do not start the benchmark matrix." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "${RUN_FUZZING}" == "true" ]]; then
+            echo "- Fuzzing: pull requests carrying needs fuzzing run the Fuzz workflow for 2 minutes per target." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "${DOCS_REQUIRED}" == "true" ]]; then
+            echo "- Documentation update required before merge." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "${TESTS_REQUIRED}" == "true" ]]; then
+            echo "- Test coverage required before merge." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "${RUN_CODEQL}" == "true" ]]; then
+            echo "- CodeQL pull request analysis enabled by label." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "${CONFORMANCE_HINT}" == "true" ]]; then
+            echo "- Repository conformance checks are relevant; they always run in the style job." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- Compiler matrix hints: ${COMPILERS}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Platform hints: ${PLATFORMS}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "${PRIORITY}" ]]; then
+            echo "- Priority: ${PRIORITY}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "- Merge policy: ${MERGE_POLICY} (hold merge: ${HOLD_MERGE}, merge when green: ${MERGE_WHEN_GREEN})" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "${LABEL_NOTES}" ]]; then
+            echo "- Notes: ${LABEL_NOTES}" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   style:
     name: Style and architecture
@@ -304,15 +398,20 @@ jobs:
 
   required:
     name: CI gate
-    if: always()
-    needs: [plan, style, test, sanitize, arm64]
+    # Run after failures to enforce the required jobs, but do not publish a
+    # failing gate for a superseded run cancelled by concurrency.
+    if: always() && !cancelled()
+    needs: [plan, labels, style, test, sanitize, arm64]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required jobs
         shell: bash
         run: |
-          echo "plan=${{ needs.plan.result }} style=${{ needs.style.result }} test=${{ needs.test.result }} sanitize=${{ needs.sanitize.result }} arm64=${{ needs.arm64.result }}"
+          echo "plan=${{ needs.plan.result }} labels=${{ needs.labels.result }} style=${{ needs.style.result }} test=${{ needs.test.result }} sanitize=${{ needs.sanitize.result }} arm64=${{ needs.arm64.result }}"
           if [[ "${{ needs.plan.result }}" != "success" ]]; then
+            exit 1
+          fi
+          if [[ "${{ needs.labels.result }}" != "success" && "${{ needs.labels.result }}" != "skipped" ]]; then
             exit 1
           fi
           if [[ "${{ needs.style.result }}" != "success" ]]; then

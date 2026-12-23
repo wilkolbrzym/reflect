@@ -25,6 +25,7 @@
 - [ ] Builds with GCC 16
 - [ ] Builds with Clang 23
 - [ ] Selected CTest labels pass
+- [ ] Label plan guidance reviewed (benchmarks, fuzzing, docs, compiler, platform)
 - [ ] New behavior has named tests
 - [ ] Style and architecture checks pass
 - [ ] Test code stays at least 2x library LOC

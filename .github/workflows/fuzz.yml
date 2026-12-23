@@ -1,6 +1,10 @@
 name: Fuzz
 
+# Pull requests carrying the needs fuzzing label run a bounded smoke pass for
+# 2 minutes per target. Manual dispatches keep the 60-minute default.
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       duration_minutes:
@@ -17,11 +21,15 @@ permissions:
 
 concurrency:
   group: fuzz-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fuzz:
     name: Fuzz ${{ matrix.target }}
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'needs fuzzing'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -113,7 +121,14 @@ jobs:
       - name: Run fuzzer
         shell: bash
         run: |
-          duration_minutes="${{ inputs.duration_minutes || '60' }}"
+          duration_minutes="${{ inputs.duration_minutes }}"
+          if [[ -z "${duration_minutes}" ]]; then
+            if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+              duration_minutes=2
+            else
+              duration_minutes=60
+            fi
+          fi
           duration_seconds=$((duration_minutes * 60))
           workers="$(nproc)"
           echo "Running ${{ matrix.target }} for ${duration_minutes} min on ${workers} workers"

@@ -1,0 +1,81 @@
+name: Auto-label pull requests
+
+# pull_request_target runs in the base branch context so the workflow can label
+# pull requests from forks. It never checks out or executes pull request code:
+# it checks out the default branch script, reads changed file names through the
+# GitHub API, and adds labels that are not already present.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: auto-label-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    name: Apply path labels
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out base branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Test auto labeler
+        run: python3 scripts/ci/test_auto_label.py
+
+      - name: Collect changed files and existing labels
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXISTING_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          printf '%s\n' "${EXISTING_LABELS_JSON}" > existing-labels.json
+          gh api --paginate "repos/${REPOSITORY}/pulls/${PR_NUMBER}/files" \
+            --jq '.[].filename' > changed-files.txt
+          echo "Changed files:"
+          cat changed-files.txt
+          echo "Existing labels:"
+          cat existing-labels.json
+
+      - name: Compute labels to add
+        shell: bash
+        run: |
+          python3 scripts/ci/auto_label.py \
+            --existing-file existing-labels.json \
+            changed-files.txt > labels-to-add.txt
+          cat labels-to-add.txt
+
+      - name: Apply labels
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ ! -s labels-to-add.txt ]]; then
+            echo "No labels to add."
+            exit 0
+          fi
+          python3 - <<'PY' > labels-payload.json
+          import json
+          from pathlib import Path
+
+          labels = [
+              line.strip()
+              for line in Path("labels-to-add.txt").read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          ]
+          print(json.dumps({"labels": labels}))
+          PY
+          gh api --method POST "repos/${REPOSITORY}/issues/${PR_NUMBER}/labels" \
+            --input labels-payload.json >/dev/null
