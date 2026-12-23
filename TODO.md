@@ -147,7 +147,10 @@ iterations, 262144 bytes):
   signed-compare plain masks for SSE2/AVX2, AVX-512 scan_plain and
   skip_whitespace wired into dispatch, stage1 capacity limit pointers,
   inline scalar classification in stage 2. Release build and 1100/1100
-  tests pass.
+  tests pass. AVX-512 verified under Intel SDE 10.17 (`--isa avx512`,
+  checksums identical to AVX2).
+- 2026-12-23 wave 2: Clang 23 static_assert fix committed (`95b0f42`);
+  benchmark timing stats min/p95/checksum_stable committed (`e1f87f2`).
 
 ## Environment notes (not TODO)
 
