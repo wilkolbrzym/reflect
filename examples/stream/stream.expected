@@ -1,0 +1,6 @@
+doc=0 index=0 offset=0 id=1
+doc=1 index=1 offset=22 id=2
+doc=2 index=2 offset=44 id=3
+count=3 sum=6
+owned_count=3
+typed_count=3 first=1 first_name=one

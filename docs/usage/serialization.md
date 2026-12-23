@@ -1,0 +1,75 @@
+# Serialization options
+
+`reflect::json::write_options` controls JSON output for both DOM values and
+typed values:
+
+```cpp
+struct write_options {
+  bool pretty = false;
+  std::size_t indent = 2;
+  bool sort_keys = false;
+  bool escape_non_ascii = false;
+  bool trailing_newline = false;
+};
+```
+
+```cpp
+#include <print>
+#include <string>
+#include <tuple>
+#include <vector>
+import reflect;
+
+struct person {
+  std::string name;
+  int age = 0;
+  std::vector<int> scores;
+};
+
+auto reflect_fields(const person&) {
+  return std::tuple{
+      reflect::engine::field{"name", &person::name},
+      reflect::engine::field{"age", &person::age},
+      reflect::engine::field{"scores", &person::scores},
+  };
+}
+
+int main() {
+  auto doc = reflect::json::parse(R"({"name":"Alice","age":30})");
+  if (!doc) {
+    return 1;
+  }
+  reflect::json::write_options options;
+  options.pretty = true;
+  options.sort_keys = true;
+  options.escape_non_ascii = true;
+
+  const std::string text = reflect::json::stringify(*doc, options);
+  std::string buffer;
+  reflect::json::stringify_to(buffer, person{"Alice", 30, {1, 2}}, options);
+  std::println("{}", text);
+  std::println("{}", buffer);
+  return 0;
+}
+```
+
+- `pretty` indents objects and arrays with `indent` spaces per level and uses
+  `": "` after keys; empty containers stay `[]` and `{}`; scalar roots print
+  without added newlines unless `trailing_newline` is true.
+- `sort_keys` sorts object keys recursively by decoded UTF-8 byte order.
+- `escape_non_ascii` encodes non-ASCII code points as `\uXXXX` (with surrogate
+  pairs above `U+FFFF`); invalid bytes are escaped as `\u00XX` so output stays
+  valid JSON.
+- `trailing_newline` appends one `\n`.
+- `stringify_to` clears the target string and reuses its capacity.
+- The serializer works from DOM values with `std::to_chars`; it normalizes
+  number and string spellings. Use `reflect.json.clean` when lexeme or token
+  preservation is required.
+- `stringify<T>` and `stringify_to<T>` accept the same options after converting
+  the value with `engine::to_document`. With default options, typed values use
+  a direct writer; non-default options go through the document serializer.
+- `stringify` accepts `engine::document`, `engine::value`, and typed values.
+  Non-finite doubles serialize as `null`.
+
+See `examples/basic/dom.cpp` for compact/pretty output and
+[clean.md](clean.md) for lexeme-preserving formatting.

@@ -1,0 +1,6 @@
+isa_names=swar,sse2,sse42,avx2,avx512,neon
+best_supported=true active_supported=true
+override_active=true
+structural_nonzero=yes
+whitespace=2 plain_stop=5
+parsed=yes value=9223372036854775807
