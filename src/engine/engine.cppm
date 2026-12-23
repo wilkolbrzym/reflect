@@ -1468,7 +1468,7 @@ inline bool builder::member_key_equals(std::size_t index, const char* bytes,
   if (length == 0) {
     return true;
   }
-  if (entry.key_offset > doc_.text_.size() ||
+  if (bytes == nullptr || entry.key_offset > doc_.text_.size() ||
       length > doc_.text_.size() - entry.key_offset) {
     return false;
   }
@@ -1493,8 +1493,14 @@ inline bool builder::member_key_equals(std::size_t index, const char* bytes,
     if (entry.key_length != key_length) {
       continue;
     }
-    if (key_length == 0 ||
-        std::memcmp(bytes + entry.key_offset, key, key_length) == 0) {
+    if (key_length == 0) {
+      return index;
+    }
+    if (entry.key_offset > text_size ||
+        entry.key_length > text_size - entry.key_offset) {
+      continue;
+    }
+    if (std::memcmp(bytes + entry.key_offset, key, key_length) == 0) {
       return index;
     }
   }

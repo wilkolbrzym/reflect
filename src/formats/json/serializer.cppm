@@ -781,11 +781,11 @@ class serializer {
 
   REFLECT_SERIALIZER_NOINLINE void write_array(const engine::value& current,
                                                std::size_t depth) {
+    const access::container view = access::array_children(current);
     if (depth >= kIterativeDepth) {
-      write_iterative(current, depth);
+      write_iterative(view, false, depth);
       return;
     }
-    const access::container view = access::array_children(current);
     const std::size_t count = view.count;
     out_.put('[');
     if (count == 0U) {
@@ -813,11 +813,11 @@ class serializer {
 
   REFLECT_SERIALIZER_NOINLINE void write_object(const engine::value& current,
                                                 std::size_t depth) {
+    const access::container view = access::object_children(current);
     if (depth >= kIterativeDepth) {
-      write_iterative(current, depth);
+      write_iterative(view, true, depth);
       return;
     }
-    const access::container view = access::object_children(current);
     const std::size_t count = view.count;
     out_.put('{');
     if (count == 0U) {
@@ -852,14 +852,10 @@ class serializer {
     out_.put('}');
   }
 
-  void begin_iterative_container(const engine::value& current,
-                                 engine::kind type, std::size_t depth,
+  void begin_iterative_container(const access::container& view, bool object,
+                                 std::size_t depth,
                                  std::vector<iterative_frame>& stack,
                                  std::vector<keyed_member>& sorted_arena) {
-    const bool object = type == engine::kind::object;
-    const access::container view =
-        object ? access::object_children(current)
-               : access::array_children(current);
     const std::size_t count = view.count;
     out_.put(object ? '{' : '[');
     if (count == 0U) {
@@ -890,20 +886,42 @@ class serializer {
     stack.push_back(frame);
   }
 
+  REFLECT_SERIALIZER_INLINE void write_scalar(const engine::value& current) {
+    switch (current.type()) {
+      case engine::kind::null_value:
+        out_.write_bytes("null", 4U);
+        return;
+      case engine::kind::boolean:
+        if (access::bool_of(current)) {
+          out_.write_bytes("true", 4U);
+        } else {
+          out_.write_bytes("false", 5U);
+        }
+        return;
+      case engine::kind::integer:
+        append_int64(out_, access::int_of(current));
+        return;
+      case engine::kind::floating:
+        append_double(out_, access::double_of(current));
+        return;
+      case engine::kind::string:
+        append_escaped<EscapeNonAscii>(out_, access::string_of(current));
+        return;
+      default:
+        out_.write_bytes("null", 4U);
+        return;
+    }
+  }
+
   // Iterative traversal keeps deep documents stack-safe. Normal documents
   // stay on the recursive fast path below kIterativeDepth.
-  REFLECT_SERIALIZER_NOINLINE void write_iterative(const engine::value& root,
-                                                   std::size_t root_depth) {
+  REFLECT_SERIALIZER_NOINLINE void write_iterative(
+      const access::container& root_view, bool root_object,
+      std::size_t root_depth) {
     std::vector<iterative_frame> stack;
     std::vector<keyed_member> sorted_arena;
-    const engine::kind root_type = root.type();
-    if (root_type == engine::kind::array ||
-        root_type == engine::kind::object) {
-      begin_iterative_container(root, root_type, root_depth, stack,
-                                sorted_arena);
-    } else {
-      write_item(root, root_depth);
-    }
+    begin_iterative_container(root_view, root_object, root_depth, stack,
+                              sorted_arena);
     while (!stack.empty()) {
       iterative_frame& top = stack.back();
       if (top.next < top.view.count) {
@@ -940,12 +958,14 @@ class serializer {
           child = access::array_child(top.view, index);
         }
         const engine::kind child_type = child.type();
-        if (child_type == engine::kind::array ||
-            child_type == engine::kind::object) {
-          begin_iterative_container(child, child_type, child_depth, stack,
-                                    sorted_arena);
+        if (child_type == engine::kind::array) {
+          begin_iterative_container(access::array_children(child), false,
+                                    child_depth, stack, sorted_arena);
+        } else if (child_type == engine::kind::object) {
+          begin_iterative_container(access::object_children(child), true,
+                                    child_depth, stack, sorted_arena);
         } else {
-          write_item(child, child_depth);
+          write_scalar(child);
         }
       } else {
         const bool object = top.object;
