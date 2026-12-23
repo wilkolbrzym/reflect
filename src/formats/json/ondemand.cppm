@@ -315,6 +315,20 @@ inline bool decode_pointer_segment(std::string_view raw, std::string& out) {
   return true;
 }
 
+inline bool pointer_escapes_valid(std::string_view pointer) noexcept {
+  for (std::size_t i = 0; i < pointer.size(); ++i) {
+    if (pointer[i] != '~') {
+      continue;
+    }
+    if (i + 1 >= pointer.size() ||
+        (pointer[i + 1] != '0' && pointer[i + 1] != '1')) {
+      return false;
+    }
+    ++i;
+  }
+  return true;
+}
+
 inline bool parse_pointer_index(std::string_view segment,
                                 std::size_t& out) noexcept {
   if (segment.empty() || (segment.size() > 1 && segment.front() == '0')) {
@@ -2723,7 +2737,13 @@ inline engine::result<value> detail::resolve_pointer(
   }
   if (pointer.front() != '/') {
     return fail(root, engine::error_code::invalid_pointer,
-                "JSON pointer must start with '/'");
+                "pointer must start with '/'");
+  }
+  // Match the DOM pointer helpers: validate every '~' escape before walking
+  // so an earlier missing segment or scalar cannot mask a malformed escape.
+  if (!detail::pointer_escapes_valid(pointer)) {
+    return fail(root, engine::error_code::invalid_pointer,
+                "invalid pointer escape");
   }
   value current = root;
   std::size_t position = 1;
@@ -2735,8 +2755,8 @@ inline engine::result<value> detail::resolve_pointer(
         pointer.substr(position, end - position);
     std::string decoded;
     if (!detail::decode_pointer_segment(raw_segment, decoded)) {
-      return fail(current, engine::error_code::invalid_pointer,
-                  "invalid JSON pointer escape");
+      return fail(root, engine::error_code::invalid_pointer,
+                  "invalid pointer escape");
     }
     if (current.is_object()) {
       std::optional<value> found = current.find(decoded);
@@ -2749,7 +2769,7 @@ inline engine::result<value> detail::resolve_pointer(
       std::size_t element_index = 0;
       if (!detail::parse_pointer_index(decoded, element_index)) {
         return fail(current, engine::error_code::invalid_pointer,
-                    "invalid array index in JSON pointer");
+                    "invalid array index in pointer");
       }
       if (element_index >= current.size()) {
         return fail(current, engine::error_code::out_of_range,

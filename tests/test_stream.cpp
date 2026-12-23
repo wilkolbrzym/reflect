@@ -1431,7 +1431,7 @@ void expect_failure_at(
       check_eq(first_bad.error().line, std::uint32_t{1});
       check_eq(first_bad.error().column, std::uint32_t{1});
       check_eq(std::string_view{first_bad.error().message},
-               "JSON pointer must start with '/'");
+               "pointer must start with '/'");
 
       auto second_bad = (*second)->get_path<int>("foo");
       check(!second_bad.has_value(), "non-slash pointer second rejected");
@@ -1442,7 +1442,7 @@ void expect_failure_at(
       check_eq(second_bad.error().column,
                static_cast<std::uint32_t>(second_start + 1));
       check_eq(std::string_view{second_bad.error().message},
-               "JSON pointer must start with '/'");
+               "pointer must start with '/'");
 
       check_eq((*second)->get_path<int>("/a/b").value_or(-1), 2);
       auto missing = (*second)->get_path<int>("/a/missing");

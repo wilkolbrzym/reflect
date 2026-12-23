@@ -1678,11 +1678,11 @@ void validate_tape(std::string_view input, const structural_index& index,
         od_error("/a~1b/missing", error_code::missing_key,
                  "missing key 'missing'", object_offset, 2, 10);
         od_error("a", error_code::invalid_pointer,
-                 "JSON pointer must start with '/'", 0, 1, 1);
+                 "pointer must start with '/'", 0, 1, 1);
         od_error("/a~3", error_code::invalid_pointer,
-                 "invalid JSON pointer escape", 0, 1, 1);
+                 "invalid pointer escape", 0, 1, 1);
         od_error("/arr/01", error_code::invalid_pointer,
-                 "invalid array index in JSON pointer", array_offset, 3, 10);
+                 "invalid array index in pointer", array_offset, 3, 10);
         od_error("/arr/2", error_code::out_of_range,
                  "array index out of range", array_offset, 3, 10);
         od_error("/s/deeper", error_code::type_mismatch,
@@ -1752,6 +1752,275 @@ void validate_tape(std::string_view input, const structural_index& index,
                     reflect::json::ondemand::owning_document>);
       static_assert(std::is_move_constructible_v<
                     reflect::json::ondemand::owning_document>);
+    }};
+
+// @test final.api.pointer_parity_dom_ondemand
+[[maybe_unused]] static const registrar test_final_api_pointer_parity{
+    "final.api.pointer_parity_dom_ondemand", [] {
+      const std::string input =
+          R"({"a/b":{"c~d":5,"":7,"~1":"tilde-one","arr":[10,{"x/y":"z"}]},"arr":[10,{"x/y":"z"}],"s":"text","n":null,"~":{"0":"zero-key"},"01":"object-key","empty_obj":{},"empty_arr":[]})";
+      const document dom = dom_ok(input);
+      auto od = reflect::json::ondemand::parse(input);
+      check(od.has_value(), "pointer parity ondemand parse");
+      if (!od) {
+        return;
+      }
+
+      auto expect_int_path = [&](std::string_view pointer,
+                                 std::int64_t expected) {
+        check_eq(ok(reflect::json::get_path<std::int64_t>(dom, pointer),
+                    "DOM get_path " + std::string{pointer}),
+                 expected);
+        const auto dom_found = reflect::json::find_path(dom, pointer);
+        check(dom_found.has_value(),
+              "DOM find_path " + std::string{pointer});
+        if (dom_found) {
+          check_eq(dom_found->as_int64(), expected);
+        }
+        check_eq(ok(od->get_path<std::int64_t>(pointer),
+                    "ondemand get_path " + std::string{pointer}),
+                 expected);
+        check_eq(ok(od->root().get_path<std::int64_t>(pointer),
+                    "ondemand value get_path " + std::string{pointer}),
+                 expected);
+        const auto at_value = od->root().at_pointer(pointer);
+        check(at_value.valid(),
+              "ondemand at_pointer " + std::string{pointer});
+        if (at_value.valid()) {
+          check_eq(at_value.as_int64(), expected);
+        }
+        const auto doc_at = od->at_pointer(pointer);
+        check(doc_at.valid(),
+              "ondemand document at_pointer " + std::string{pointer});
+        if (doc_at.valid()) {
+          check_eq(doc_at.as_int64(), expected);
+        }
+      };
+      auto expect_string_path = [&](std::string_view pointer,
+                                    std::string_view expected) {
+        check_eq(ok(reflect::json::get_path<std::string>(dom, pointer),
+                    "DOM get_path " + std::string{pointer}),
+                 std::string{expected});
+        const auto dom_found = reflect::json::find_path(dom, pointer);
+        check(dom_found.has_value(),
+              "DOM find_path " + std::string{pointer});
+        if (dom_found) {
+          check_eq(dom_found->as_string(), expected);
+        }
+        check_eq(ok(od->get_path<std::string>(pointer),
+                    "ondemand get_path " + std::string{pointer}),
+                 std::string{expected});
+        const auto at_value = od->root().at_pointer(pointer);
+        check(at_value.valid(),
+              "ondemand at_pointer " + std::string{pointer});
+        if (at_value.valid()) {
+          check_eq(at_value.as_string(), expected);
+        }
+        const auto doc_at = od->at_pointer(pointer);
+        check(doc_at.valid(),
+              "ondemand document at_pointer " + std::string{pointer});
+        if (doc_at.valid()) {
+          check_eq(doc_at.as_string(), expected);
+        }
+      };
+
+      const auto dom_root = reflect::json::find_path(dom, "");
+      check(dom_root.has_value() && dom_root->is_object(),
+            "DOM empty pointer resolves root");
+      const auto od_root = od->at_pointer("");
+      check(od_root.valid() && od_root.is_object(),
+            "ondemand empty pointer resolves root");
+      check(od->root().at_pointer("").is_object(),
+            "ondemand value empty pointer resolves root");
+
+      expect_int_path("/a~1b/c~0d", 5);
+      expect_int_path("/a~1b/", 7);
+      expect_string_path("/a~1b/~01", "tilde-one");
+      expect_string_path("/a~1b/arr/1/x~1y", "z");
+      expect_int_path("/arr/0", 10);
+      expect_string_path("/arr/1/x~1y", "z");
+      expect_string_path("/~0/0", "zero-key");
+      expect_string_path("/01", "object-key");
+      expect_string_path("/s", "text");
+      const auto dom_null = reflect::json::find_path(dom, "/n");
+      check(dom_null.has_value() && dom_null->is_null(),
+            "DOM pointer null value");
+      const auto od_null = od->at_pointer("/n");
+      check(od_null.valid() && od_null.is_null(),
+            "ondemand at_pointer null value");
+      check(od->at_pointer("/empty_obj").is_object(),
+            "ondemand at_pointer empty object");
+      check(od->at_pointer("/empty_arr").is_array(),
+            "ondemand at_pointer empty array");
+
+      const std::size_t nested_object = input.find("{\"c~d\"");
+      const std::size_t top_array =
+          input.find('[', input.rfind("\"arr\":[10"));
+      const std::size_t empty_array =
+          input.find('[', input.find("\"empty_arr\""));
+      const std::size_t text_scalar = input.find("\"text\"");
+      const std::size_t null_scalar = input.find("null");
+
+      auto expect_shared_error = [&](std::string_view pointer,
+                                     error_code code,
+                                     std::string_view message,
+                                     std::size_t od_offset) {
+        const auto dom_found = reflect::json::find_path(dom, pointer);
+        check(!dom_found.has_value(),
+              "DOM find_path should fail " + std::string{pointer});
+        if (!dom_found) {
+          const error& got = dom_found.error();
+          if (got.code != code ||
+              std::string_view{got.message} != message ||
+              std::string_view{got.path} != pointer || got.offset != 0 ||
+              got.line != 0 || got.column != 0) {
+            fail("DOM pointer error mismatch for " + quote(pointer) +
+                 ": got " + reflect::test::describe(got) + " path " +
+                 quote(got.path));
+          }
+        }
+        const auto dom_typed = reflect::json::get_path<int>(dom, pointer);
+        check(!dom_typed.has_value(),
+              "DOM get_path should fail " + std::string{pointer});
+        if (!dom_typed) {
+          const error& got = dom_typed.error();
+          if (got.code != code ||
+              std::string_view{got.message} != message ||
+              std::string_view{got.path} != pointer) {
+            fail("DOM get_path error mismatch for " + quote(pointer) +
+                 ": got " + reflect::test::describe(got) + " path " +
+                 quote(got.path));
+          }
+        }
+        auto check_od_error = [&](const auto& result,
+                                  std::string_view what) {
+          check(!result.has_value(),
+                std::string{what} + " should fail " +
+                    std::string{pointer});
+          if (!result) {
+            const error& got = result.error();
+            if (got.code != code ||
+                std::string_view{got.message} != message ||
+                std::string_view{got.path} != pointer ||
+                got.offset != od_offset || got.line != 1 ||
+                got.column != static_cast<std::uint32_t>(od_offset + 1)) {
+              fail(std::string{what} + " pointer error mismatch for " +
+                   quote(pointer) + ": got " +
+                   reflect::test::describe(got) + " path " +
+                   quote(got.path) + " line " + std::to_string(got.line) +
+                   " col " + std::to_string(got.column));
+            }
+          }
+        };
+        check_od_error(od->get_path<int>(pointer), "ondemand get_path");
+        check_od_error(od->root().get_path<int>(pointer),
+                       "ondemand value get_path");
+        check(od->root().at_pointer(pointer).failed(),
+              "ondemand value at_pointer should fail " +
+                  std::string{pointer});
+        check(od->root().at(pointer).failed(),
+              "ondemand value at should fail " + std::string{pointer});
+        check(od->at_pointer(pointer).failed(),
+              "ondemand document at_pointer should fail " +
+                  std::string{pointer});
+        check(od->at(pointer).failed(),
+              "ondemand document at should fail " +
+                  std::string{pointer});
+      };
+
+      expect_shared_error("/missing/a~2", error_code::invalid_pointer,
+                          "invalid pointer escape", 0);
+      expect_shared_error("/missing/a~", error_code::invalid_pointer,
+                          "invalid pointer escape", 0);
+      expect_shared_error("/a~1b/missing/c~9",
+                          error_code::invalid_pointer,
+                          "invalid pointer escape", 0);
+      expect_shared_error("/s/deeper/a~2", error_code::invalid_pointer,
+                          "invalid pointer escape", 0);
+      expect_shared_error("/arr/99/a~2", error_code::invalid_pointer,
+                          "invalid pointer escape", 0);
+      expect_shared_error("/~2", error_code::invalid_pointer,
+                          "invalid pointer escape", 0);
+      expect_shared_error("/arr/01", error_code::invalid_pointer,
+                          "invalid array index in pointer", top_array);
+      expect_shared_error("/arr/-", error_code::invalid_pointer,
+                          "invalid array index in pointer", top_array);
+      expect_shared_error("/arr/-1", error_code::invalid_pointer,
+                          "invalid array index in pointer", top_array);
+      expect_shared_error("/arr/x", error_code::invalid_pointer,
+                          "invalid array index in pointer", top_array);
+      expect_shared_error("/arr/999999999999999999999999999999",
+                          error_code::invalid_pointer,
+                          "invalid array index in pointer", top_array);
+      expect_shared_error("/arr/2", error_code::out_of_range,
+                          "array index out of range", top_array);
+      expect_shared_error("/empty_arr/0", error_code::out_of_range,
+                          "array index out of range", empty_array);
+      expect_shared_error("/missing", error_code::missing_key,
+                          "missing key 'missing'", 0);
+      expect_shared_error("/a~1b/missing", error_code::missing_key,
+                          "missing key 'missing'", nested_object);
+      expect_shared_error("/s/deeper", error_code::type_mismatch,
+                          "pointer step into scalar value", text_scalar);
+      expect_shared_error("/n/deeper", error_code::type_mismatch,
+                          "pointer step into scalar value", null_scalar);
+      expect_shared_error("/arr/0/x", error_code::type_mismatch,
+                          "pointer step into scalar value",
+                          top_array + 1);
+
+      // Leading slash diagnostics are checked explicitly for both layers.
+      const auto dom_leading = reflect::json::find_path(dom, "a/0");
+      check(!dom_leading.has_value(), "DOM leading slash rejected");
+      if (!dom_leading) {
+        const error& got = dom_leading.error();
+        check_eq(got.code, error_code::invalid_pointer);
+        check_eq(got.message,
+                 std::string{"pointer must start with '/'"});
+        check_eq(got.path, std::string{"a/0"});
+        check_eq(got.offset, std::size_t{0});
+        check_eq(got.line, std::uint32_t{0});
+        check_eq(got.column, std::uint32_t{0});
+      }
+      const auto od_leading = od->get_path<int>("a/0");
+      check(!od_leading.has_value(), "ondemand leading slash rejected");
+      if (!od_leading) {
+        const error& got = od_leading.error();
+        check_eq(got.code, error_code::invalid_pointer);
+        check_eq(got.message,
+                 std::string{"pointer must start with '/'"});
+        check_eq(got.path, std::string{"a/0"});
+        check_eq(got.offset, std::size_t{0});
+        check_eq(got.line, std::uint32_t{1});
+        check_eq(got.column, std::uint32_t{1});
+      }
+
+      auto owning =
+          reflect::json::ondemand::parse_owning(std::string{input});
+      check(owning.has_value(), "pointer parity owning parse");
+      if (owning) {
+        check_eq(ok(owning->get_path<int>("/a~1b/c~0d"),
+                    "owning parity get_path"),
+                 std::int64_t{5});
+        check_eq(owning->at_pointer("/a~1b/arr/1/x~1y").as_string(),
+                 std::string_view{"z"});
+        check_eq(owning->at("/~0/0").as_string(),
+                 std::string_view{"zero-key"});
+        check(owning->at_pointer("/missing/a~2").failed(),
+              "owning at_pointer prevalidates escapes");
+        const auto own_early = owning->get_path<int>("/missing/a~2");
+        check(!own_early.has_value(),
+              "owning get_path prevalidates escapes");
+        if (!own_early) {
+          const error& got = own_early.error();
+          check_eq(got.code, error_code::invalid_pointer);
+          check_eq(got.message,
+                   std::string{"invalid pointer escape"});
+          check_eq(got.path, std::string{"/missing/a~2"});
+          check_eq(got.offset, std::size_t{0});
+          check_eq(got.line, std::uint32_t{1});
+          check_eq(got.column, std::uint32_t{1});
+        }
+      }
     }};
 
 // @test final.api.dom_combined_options_and_error_format
@@ -1853,7 +2122,7 @@ void validate_tape(std::string_view input, const structural_index& index,
           const std::string prefix =
               "line 2, column 8 (byte " +
               std::to_string(formatted_input.find('[')) +
-              "): invalid array index in JSON pointer at /a/nope";
+              "): invalid array index in pointer at /a/nope";
           check(rendered.starts_with(prefix), "format_error prefix");
           check(rendered.find("\n    \"a\": [\n") != std::string::npos,
                 "format_error snippet");
