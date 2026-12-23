@@ -139,6 +139,7 @@ def dependencies(label: str) -> set[str]:
             "stream",
             "validate",
             "perf_typed",
+            "inheritance",
         },
         "stream": {
             "api",
@@ -150,6 +151,7 @@ def dependencies(label: str) -> set[str]:
             "stability",
             "stream",
             "validate",
+            "inheritance",
         },
         "validate": {
             "api",
@@ -164,6 +166,7 @@ def dependencies(label: str) -> set[str]:
             "stability",
             "stream",
             "validate",
+            "inheritance",
         },
         "lexer": {
             "api",
@@ -223,6 +226,7 @@ def dependencies(label: str) -> set[str]:
             "serializer",
             "stability",
             "perf_typed",
+            "inheritance",
         },
         "io": {
             "api",
@@ -235,6 +239,7 @@ def dependencies(label: str) -> set[str]:
             "serializer",
             "stability",
             "perf_typed",
+            "inheritance",
         },
         "patch": {
             "api",
@@ -247,6 +252,7 @@ def dependencies(label: str) -> set[str]:
             "serializer",
             "stability",
             "validate",
+            "inheritance",
         },
         "api": {
             "api",
@@ -263,6 +269,7 @@ def dependencies(label: str) -> set[str]:
             "stability",
             "stream",
             "validate",
+            "inheritance",
         },
         "dom_api": {
             "api",
@@ -300,6 +307,7 @@ def dependencies(label: str) -> set[str]:
             "validate",
             "perf_typed",
             "perf_dom",
+            "inheritance",
         },
         "stability": {
             "api",
@@ -334,6 +342,9 @@ def dependencies(label: str) -> set[str]:
             "stability",
             "stream",
             "validate",
+        },
+        "inheritance": {
+            "inheritance",
         },
         "style": {"style"},
         "architecture": {"architecture"},
@@ -425,6 +436,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"builder"}
     if path.startswith("tests/test_io.cpp"):
         return True, {"io"}
+    if path.startswith("tests/test_reflection_inheritance.cpp"):
+        return True, {"inheritance"}
     if path.startswith("tests/test_api_modern.cpp") or path.startswith(
         "tests/test_api_edge.cpp"
     ):
