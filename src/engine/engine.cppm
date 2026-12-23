@@ -542,6 +542,8 @@ inline double decode_double_token(std::string_view token) noexcept {
   return decode_double_slow(token);
 }
 
+struct value_access;
+
 }  // namespace detail
 
 class value;
@@ -571,6 +573,7 @@ class document {
  private:
   friend class builder;
   friend class value;
+  friend struct detail::value_access;
 
   struct slice {
     std::uint32_t offset = 0;
@@ -658,6 +661,7 @@ class value {
  private:
   friend class document;
   friend class builder;
+  friend struct detail::value_access;
 
   value(const document* doc, std::uint32_t index) noexcept
       : doc_(doc) {
@@ -666,6 +670,9 @@ class value {
       node_ = &doc->nodes_[index];
     }
   }
+
+  value(const document* doc, const document::node* node) noexcept
+      : doc_(doc), node_(node) {}
 
   [[gnu::always_inline]] inline const document::node* raw() const noexcept {
     return node_;
@@ -679,6 +686,126 @@ class value {
   const document* doc_ = nullptr;
   const document::node* node_ = nullptr;
 };
+
+namespace detail {
+
+// Internal traversal view used by the serializer. Container bounds are
+// validated once when the view is created; element offsets and child indexes
+// keep the same fallback behavior as value::operator[] and value::key_at.
+struct value_access {
+  struct container {
+    const document* doc = nullptr;
+    const document::node* node = nullptr;
+    std::uint32_t base = 0;
+    std::uint32_t count = 0;
+    bool valid = false;
+  };
+
+  [[gnu::always_inline]] inline static container array_children(
+      const value& input) noexcept {
+    container out;
+    const auto* node = input.node_;
+    if (input.doc_ == nullptr || node == nullptr ||
+        node->type != kind::array) {
+      return out;
+    }
+    out.doc = input.doc_;
+    out.node = node;
+    out.base = node->data.range.offset;
+    out.count = node->data.range.length;
+    const std::size_t total = input.doc_->elements_.size();
+    out.valid = !(out.base > total || out.count > total - out.base);
+    return out;
+  }
+
+  [[gnu::always_inline]] inline static container object_children(
+      const value& input) noexcept {
+    container out;
+    const auto* node = input.node_;
+    if (input.doc_ == nullptr || node == nullptr ||
+        node->type != kind::object) {
+      return out;
+    }
+    out.doc = input.doc_;
+    out.node = node;
+    out.base = node->data.range.offset;
+    out.count = node->data.range.length;
+    const std::size_t total = input.doc_->members_.size();
+    out.valid = !(out.base > total || out.count > total - out.base);
+    return out;
+  }
+
+  [[gnu::always_inline]] inline static value array_child(
+      const container& view, std::size_t index) noexcept {
+    if (!view.valid || index >= view.count) {
+      return {};
+    }
+    const std::uint32_t child = view.doc->elements_[view.base + index];
+    if (child >= view.doc->nodes_.size()) {
+      return {};
+    }
+    return value{view.doc, &view.doc->nodes_[child]};
+  }
+
+  [[gnu::always_inline]] inline static value object_child(
+      const container& view, std::size_t index) noexcept {
+    if (!view.valid || index >= view.count) {
+      return {};
+    }
+    const std::uint32_t child =
+        view.doc->members_[view.base + index].value_index;
+    if (child >= view.doc->nodes_.size()) {
+      return {};
+    }
+    return value{view.doc, &view.doc->nodes_[child]};
+  }
+
+  [[gnu::always_inline]] inline static std::string_view object_key(
+      const container& view, std::size_t index) noexcept {
+    if (!view.valid || index >= view.count) {
+      return {};
+    }
+    const document::member& member = view.doc->members_[view.base + index];
+    if (member.key_length == 0) {
+      return {};
+    }
+    const std::size_t text_size = view.doc->text_.size();
+    if (member.key_offset > text_size ||
+        member.key_length > text_size - member.key_offset) {
+      return {};
+    }
+    return std::string_view{view.doc->text_.data() + member.key_offset,
+                            member.key_length};
+  }
+
+  [[gnu::always_inline]] inline static bool bool_of(const value& input) noexcept {
+    return input.node_->flag;
+  }
+
+  [[gnu::always_inline]] inline static std::int64_t int_of(
+      const value& input) noexcept {
+    return input.node_->data.integer;
+  }
+
+  [[gnu::always_inline]] inline static double double_of(const value& input) noexcept {
+    const auto* node = input.node_;
+    if (node->flag) {
+      const std::string_view raw = input.string_view_for(
+          node->data.range.offset, node->data.range.length);
+      return raw.empty() ? 0.0 : detail::decode_double_token(raw);
+    }
+    return node->data.floating;
+  }
+
+  [[gnu::always_inline]] inline static std::string_view string_of(
+      const value& input) noexcept {
+    const auto* node = input.node_;
+    return input.string_view_for(node->data.range.offset,
+                                 node->data.range.length);
+  }
+};
+
+}  // namespace detail
 
 class builder {
  public:
@@ -946,7 +1073,7 @@ inline value value::operator[](std::string_view key) const noexcept {
   if (node == nullptr || node->type != kind::object) {
     return {};
   }
-  return value{doc_, 0};
+  return value{doc_, std::uint32_t{0}};
 }
 
 [[gnu::always_inline]] inline value value::operator[](std::size_t index) const noexcept {
