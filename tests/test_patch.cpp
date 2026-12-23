@@ -1400,4 +1400,47 @@ void expect_diff_structure(const document& patch_document,
       }
     }};
 
+// @test patch.deep_object_nesting_safety
+[[maybe_unused]] static const registrar test_patch_deep_object_nesting{
+    "patch.deep_object_nesting_safety", [] {
+      constexpr std::size_t depth = 2048;
+      reflect::engine::builder left_builder;
+      std::uint32_t left_root = left_builder.make_int64(1);
+      for (std::size_t level = 0; level < depth; ++level) {
+        left_root =
+            left_builder.make_object({{"k", left_root}});
+      }
+      const document left_doc = left_builder.finish(left_root);
+      reflect::engine::builder right_builder;
+      std::uint32_t right_root = right_builder.make_int64(2);
+      for (std::size_t level = 0; level < depth; ++level) {
+        right_root =
+            right_builder.make_object({{"k", right_root}});
+      }
+      const document right_doc = right_builder.finish(right_root);
+      auto identity = apply_patch(left_doc, "[]");
+      check(identity.has_value(), "identity patch handles deep object");
+      auto difference = diff(left_doc, right_doc);
+      check(difference.has_value() && difference->root().is_array(),
+            "deep object diff succeeds");
+      if (difference) {
+        const value operations = difference->root();
+        check(operations.size() == std::size_t{1},
+              "deep object diff emits one operation");
+        if (operations.size() == std::size_t{1}) {
+          const value operation = operations[0];
+          expect_equal(operation["path"].as_string().size(), depth * 2,
+                       "deep object diff path length");
+          expect_equal(operation["value"].as_int64(), std::int64_t{2});
+        }
+        auto applied = apply_patch(left_doc, *difference);
+        check(applied.has_value(), "deep object diff applies");
+        if (applied) {
+          auto again = diff(*applied, right_doc);
+          check(again.has_value() && render(*again) == "[]",
+                "deep object diff application matches right");
+        }
+      }
+    }};
+
 }  // namespace
