@@ -18,6 +18,7 @@ target_sources(
     test_parser.cpp
     test_serializer.cpp
     test_reflection.cpp
+    test_reflection_inheritance.cpp
     test_architecture.cpp
     test_format.cpp
     test_simd.cpp

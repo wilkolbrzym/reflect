@@ -337,9 +337,9 @@ auto reflect_enum(const color&) {
 
 GCC 16 and GCC 17 snapshots implement C++26 reflection (`std::meta`) with
 `-std=c++26 -freflection`. Clang 23 does not implement P2996 yet, so the
-portable ADL descriptor is the stable cross-compiler layer. Reflection
-inheritance/diamond support (PR #19) is experimental and unmerged; it is not
-part of the main API.
+portable ADL descriptor is the stable cross-compiler layer. Inherited and
+diamond members are supported through the opt-in ADL `reflect_bases` hook
+returning `reflect::engine::base<Base>` descriptors; see `docs/usage.md`.
 
 ## SIMD and ISA dispatch
 

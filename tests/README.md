@@ -21,6 +21,13 @@ The test suite is intentionally large and focused.
   owning streams).
 - `test_validate.cpp` covers `reflect.json.validate` (`validate`, `is_valid`,
   stream validation, and the top-level clean convenience wrappers).
+- `test_reflection.cpp` covers flat ADL reflection breadth, metadata dispatch,
+  string_view lifetime, conversion errors, maps/fixed sequences, and enums.
+- `test_reflection_inheritance.cpp` covers `reflect_bases` inheritance:
+  single/multiple/multilevel/virtual/non-virtual/mixed-access/private/repeated
+  base handling, hollow bases, diamonds, nested containers, runtime and
+  compile-time duplicate diagnostics, string_view trait propagation, and
+  DOM/on-demand/builder/get_path parity including containers and enums.
 - `test_builder.cpp` covers `reflect.json.builder` (fluent objects, arrays,
   scalars, generic reflection values, duplicate-key policies, sticky misuse
   errors, depth limits, serialization options, and deterministic large builds).

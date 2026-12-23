@@ -69,6 +69,9 @@ template <class T>
 constexpr auto reflect_fields(const T&) = delete;
 
 template <class T>
+constexpr auto reflect_bases(const T&) = delete;
+
+template <class T>
 using bare_t = std::remove_cvref_t<T>;
 
 template <class T>
@@ -181,6 +184,9 @@ void for_each_index(Function&& function) {
 template <class T>
 concept reflectable = requires(const T& value_ref) { reflect_fields(value_ref); };
 
+template <class T>
+concept has_bases = requires(const T& value_ref) { reflect_bases(value_ref); };
+
 template <class Pointer>
 struct member_value {};
 
@@ -189,57 +195,12 @@ struct member_value<M C::*> {
   using type = M;
 };
 
-template <class T>
-consteval bool reflection_supported();
-
-template <class Tuple, std::size_t... Index>
-consteval bool descriptor_members_supported(std::index_sequence<Index...>) {
-  return (reflection_supported<std::remove_cvref_t<
-              typename member_value<decltype(
-                  std::get<Index>(std::declval<const Tuple&>()).member)>::type>>() &&
-          ...);
-}
-
-template <class T, std::size_t... Index>
-consteval bool fixed_elements_supported(std::index_sequence<Index...>) {
-  return (reflection_supported<
-              std::remove_cvref_t<std::tuple_element_t<Index, T>>>() &&
-          ...);
-}
-
+// Typed support mirrors reflect.engine.reflection, including inherited and
+// diamond base traversal, so both DOM and on-demand paths accept the same
+// type set.
 template <class T>
 consteval bool reflection_supported() {
-  using bare = bare_t<T>;
-  if constexpr (std::is_same_v<bare, bool> || std::is_integral_v<bare> ||
-                std::is_floating_point_v<bare> ||
-                std::is_same_v<bare, std::string> ||
-                std::is_same_v<bare, std::string_view> ||
-                std::is_enum_v<bare>) {
-    return true;
-  } else if constexpr (is_optional_v<bare>) {
-    return reflection_supported<
-        typename optional_traits<bare>::value_type>();
-  } else if constexpr (is_vector_v<bare>) {
-    return reflection_supported<typename vector_traits<bare>::value_type>();
-  } else if constexpr (is_fixed_sequence_v<bare>) {
-    return fixed_elements_supported<bare>(
-        std::make_index_sequence<std::tuple_size_v<bare>>{});
-  } else if constexpr (is_map_v<bare>) {
-    using key_type = typename map_traits<bare>::key_type;
-    if constexpr (!is_string_key_v<key_type>) {
-      return false;
-    } else {
-      return reflection_supported<
-          typename map_traits<bare>::mapped_type>();
-    }
-  } else if constexpr (reflectable<bare>) {
-    using descriptors_type = std::remove_cvref_t<
-        decltype(reflect_fields(std::declval<const bare&>()))>;
-    return descriptor_members_supported<descriptors_type>(
-        std::make_index_sequence<std::tuple_size_v<descriptors_type>>{});
-  } else {
-    return false;
-  }
+  return engine::detail::reflection_supported<T>();
 }
 
 template <class T>
@@ -1497,6 +1458,10 @@ class direct_reader {
       return parse_map(out);
     } else if constexpr (std::is_enum_v<bare>) {
       return parse_enum(out);
+    } else if constexpr (has_bases<bare>) {
+      // Inherited types always take the full scanner path so base fields are
+      // never dropped by this plain-ASCII shortcut.
+      return false;
     } else if constexpr (reflectable<bare>) {
       using descriptors_type = std::remove_cvref_t<
           decltype(reflect_fields(std::declval<const bare&>()))>;
@@ -3283,6 +3248,10 @@ template <class T>
 engine::result<T> read_object_legacy(const document* doc,
                                      std::uint32_t token_index);
 
+template <class T>
+engine::result<T> read_inherited_object(const read_context& ctx,
+                                        std::uint32_t token_index);
+
 inline std::string_view token_slice(const read_context& ctx,
                                     const scanner::token& item) noexcept {
   return std::string_view{ctx.data + item.begin,
@@ -3771,7 +3740,7 @@ engine::result<T> read_token_ctx(const read_context& ctx,
           continue;
         }
       }
-      if constexpr (reflectable<element_type>) {
+      if constexpr (reflectable<element_type> && !has_bases<element_type>) {
         using descriptors_type = std::remove_cvref_t<decltype(
             reflect_fields(std::declval<const element_type&>()))>;
         constexpr std::size_t element_fields =
@@ -3893,12 +3862,23 @@ engine::result<T> read_token_ctx(const read_context& ctx,
       }
       return static_cast<bare>(*parsed);
     }
+  } else if constexpr (has_bases<bare>) {
+    if (token == nullptr || token->kind != scanner::token_kind::object) {
+      return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
+                           "expected object");
+    }
+    return read_inherited_object<bare>(ctx, token_index);
   } else if constexpr (reflectable<bare>) {
     if (token == nullptr || token->kind != scanner::token_kind::object) {
       return fail_token<T>(ctx.doc, token, engine::error_code::type_mismatch,
                            "expected object");
     }
     bare out{};
+    static_assert(
+        engine::detail::inheritance_names_unique<bare>(),
+        "reflect.engine.reflection: duplicate serialized field name across "
+        "inherited and own reflected fields; every field name must be unique "
+        "across the base hierarchy and the derived type");
     const auto& descriptors = reflect_fields(out);
     using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
     constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
@@ -4027,6 +4007,71 @@ engine::result<T> read_object_legacy(const document* doc,
       },
       descriptors);
   if (!ok) {
+    return std::unexpected<engine::error>{std::move(current)};
+  }
+  return out;
+}
+
+template <class T>
+engine::result<T> read_inherited_object(const read_context& ctx,
+                                        std::uint32_t token_index) {
+  using bare = bare_t<T>;
+  const value input{ctx.doc, token_index};
+  bare out{};
+  engine::error current;
+  std::vector<std::string_view> declared_names;
+  const bool finished = engine::detail::for_each_field_while(
+      out, [&](std::string_view name, auto& member) -> bool {
+        for (const std::string_view existing : declared_names) {
+          if (existing == name) {
+            current = engine::error{};
+            current.offset = input.offset();
+            current.code = engine::error_code::duplicate_key;
+            current.message = "duplicate reflected field name '";
+            current.message.append(name.data(), name.size());
+            current.message += "'";
+            current.path = "/" + escape_pointer_token(name);
+            engine::locate_error(input.source(), current);
+            return false;
+          }
+        }
+        declared_names.push_back(name);
+        using member_type = std::remove_cvref_t<decltype(member)>;
+        static_assert(reflection_supported<member_type>(),
+                      unsupported_field_message<bare, member_type>());
+        std::optional<value> found = input.find(name);
+        if (!found.has_value()) {
+          if constexpr (!is_optional_v<member_type>) {
+            current = engine::error{};
+            current.offset = input.offset();
+            current.code = engine::error_code::missing_field;
+            current.message = "missing field '";
+            current.message.append(name.data(), name.size());
+            current.message += "'";
+            current.path = "/" + escape_pointer_token(name);
+            engine::locate_error(input.source(), current);
+            return false;
+          }
+          return true;
+        }
+        engine::result<member_type> parsed =
+            read_ondemand<member_type>(*found);
+        if (!parsed) {
+          engine::error problem = std::move(parsed.error());
+          std::string detail_message = std::move(problem.message);
+          current = std::move(problem);
+          current.message = "field '";
+          current.message.append(name.data(), name.size());
+          current.message += "': ";
+          current.message += detail_message;
+          current.path =
+              "/" + escape_pointer_token(name) + current.path;
+          return false;
+        }
+        member = std::move(*parsed);
+        return true;
+      });
+  if (!finished) {
     return std::unexpected<engine::error>{std::move(current)};
   }
   return out;
