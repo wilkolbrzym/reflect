@@ -10,208 +10,25 @@
 
 import reflect;
 import reflect.test.harness;
-import reflect.engine.reflection;
-import reflect.json.parser;
-import reflect.json.scanner;
-import reflect.json.serializer;
 
 using reflect::engine::document;
 using reflect::engine::error_code;
 using reflect::engine::format::duplicate_keys;
 using reflect::engine::format::parse_options;
-using reflect::json::write_options;
 using reflect::engine::kind;
 using reflect::engine::value;
+using reflect::json::write_options;
 using reflect::test::check;
 using reflect::test::check_eq;
 using reflect::test::fail;
 using reflect::test::quote;
 using reflect::test::registrar;
-import reflect.json.clean;
 
 namespace {
-// Stage-1 test-local compatibility helpers mirroring the final public
-// convenience API that is introduced with the reflect.json.reflect module.
-namespace stage_compat {
-
-[[maybe_unused]] inline std::string escape_token(std::string_view token) {
-  std::string out;
-  out.reserve(token.size());
-  for (const char c : token) {
-    if (c == '~') out += "~0";
-    else if (c == '/') out += "~1";
-    else out.push_back(c);
-  }
-  return out;
-}
-
-[[maybe_unused]] inline bool decode_segment(std::string_view raw, std::string& out) {
-  out.clear();
-  for (std::size_t i = 0; i < raw.size(); ++i) {
-    if (raw[i] != '~') { out.push_back(raw[i]); continue; }
-    if (i + 1 >= raw.size()) return false;
-    const char code = raw[++i];
-    if (code == '0') out.push_back('~');
-    else if (code == '1') out.push_back('/');
-    else return false;
-  }
-  return true;
-}
-
-[[maybe_unused]] inline bool pointer_index(std::string_view seg, std::size_t& out) noexcept {
-  if (seg.empty() || (seg.size() > 1 && seg.front() == '0')) return false;
-  std::size_t parsed = 0;
-  for (const char c : seg) {
-    if (c < '0' || c > '9') return false;
-    const std::size_t d = static_cast<std::size_t>(c - '0');
-    if (parsed > (std::numeric_limits<std::size_t>::max() - d) / 10) return false;
-    parsed = parsed * 10 + d;
-  }
-  out = parsed;
-  return true;
-}
-
-[[maybe_unused]] inline reflect::engine::error pointer_error(reflect::engine::error_code code,
-                                            std::string message,
-                                            std::string path) {
-  return reflect::engine::error{0, std::move(message), code, 0, 0,
-                                std::move(path)};
-}
-
-template <class T>
-reflect::engine::result<T> parse(std::string_view input,
-                                 const parse_options& options = {}) {
-  auto parsed = reflect::json::parser::parse(input, options);
-  if (!parsed) {
-    return std::unexpected<reflect::engine::error>{std::move(parsed.error())};
-  }
-  return reflect::engine::from_document<T>(*parsed);
-}
-
-template <class T>
-reflect::engine::result<T> get(const reflect::engine::document& doc) {
-  return reflect::engine::from_document<T>(doc);
-}
-
-template <class T>
-reflect::engine::result<T> get(const reflect::engine::value& input) {
-  return reflect::engine::from_value<T>(input);
-}
-
-template <class T>
-reflect::engine::result<T> get(const reflect::engine::value& input,
-                               std::string_view key) {
-  const std::string path = "/" + escape_token(key);
-  if (!input.is_object()) {
-    return std::unexpected<reflect::engine::error>{
-        pointer_error(reflect::engine::error_code::type_mismatch,
-                      "expected object", path)};
-  }
-  const std::optional<reflect::engine::value> found = input.find(key);
-  if (!found.has_value()) {
-    return std::unexpected<reflect::engine::error>{
-        pointer_error(reflect::engine::error_code::missing_key,
-                      "missing key '" + std::string{key} + "'", path)};
-  }
-  auto parsed = reflect::engine::from_value<T>(*found);
-  if (!parsed) {
-    reflect::engine::error problem = std::move(parsed.error());
-    problem.path = path + problem.path;
-    return std::unexpected<reflect::engine::error>{std::move(problem)};
-  }
-  return parsed;
-}
-
-template <class T>
-reflect::engine::result<T> get(const reflect::engine::document& doc,
-                               std::string_view key) {
-  return get<T>(doc.root(), key);
-}
-
-[[maybe_unused]] inline reflect::engine::result<reflect::engine::value> find_path(
-    const reflect::engine::value& root, std::string_view pointer) {
-  if (pointer.empty()) return root;
-  if (pointer.front() != '/') {
-    return std::unexpected<reflect::engine::error>{
-        pointer_error(reflect::engine::error_code::invalid_pointer,
-                      "pointer must start with '/'", std::string{pointer})};
-  }
-  reflect::engine::value current = root;
-  std::size_t position = 1;
-  for (;;) {
-    const std::size_t slash = pointer.find('/', position);
-    const std::size_t end = slash == std::string_view::npos ? pointer.size() : slash;
-    std::string decoded;
-    if (!decode_segment(pointer.substr(position, end - position), decoded)) {
-      return std::unexpected<reflect::engine::error>{
-          pointer_error(reflect::engine::error_code::invalid_pointer,
-                        "invalid pointer escape", std::string{pointer})};
-    }
-    if (current.is_object()) {
-      const std::optional<reflect::engine::value> found = current.find(decoded);
-      if (!found.has_value()) {
-        return std::unexpected<reflect::engine::error>{
-            pointer_error(reflect::engine::error_code::missing_key,
-                          "missing key '" + decoded + "'", std::string{pointer})};
-      }
-      current = *found;
-    } else if (current.is_array()) {
-      std::size_t index = 0;
-      if (!pointer_index(decoded, index)) {
-        return std::unexpected<reflect::engine::error>{
-            pointer_error(reflect::engine::error_code::invalid_pointer,
-                          "invalid array index in pointer", std::string{pointer})};
-      }
-      if (index >= current.size()) {
-        return std::unexpected<reflect::engine::error>{
-            pointer_error(reflect::engine::error_code::out_of_range,
-                          "array index out of range", std::string{pointer})};
-      }
-      current = current[index];
-    } else {
-      return std::unexpected<reflect::engine::error>{
-          pointer_error(reflect::engine::error_code::type_mismatch,
-                        "pointer step into scalar value", std::string{pointer})};
-    }
-    if (slash == std::string_view::npos) break;
-    position = slash + 1;
-  }
-  return current;
-}
-
-[[maybe_unused]] inline reflect::engine::result<reflect::engine::value> find_path(
-    const reflect::engine::document& doc, std::string_view pointer) {
-  return find_path(doc.root(), pointer);
-}
-
-template <class T>
-reflect::engine::result<T> get_path(const reflect::engine::value& root,
-                                    std::string_view pointer) {
-  auto resolved = find_path(root, pointer);
-  if (!resolved) {
-    return std::unexpected<reflect::engine::error>{std::move(resolved.error())};
-  }
-  auto parsed = reflect::engine::from_value<T>(*resolved);
-  if (!parsed) {
-    reflect::engine::error problem = std::move(parsed.error());
-    problem.path = std::string{pointer} + problem.path;
-    return std::unexpected<reflect::engine::error>{std::move(problem)};
-  }
-  return parsed;
-}
-
-template <class T>
-reflect::engine::result<T> get_path(const reflect::engine::document& doc,
-                                    std::string_view pointer) {
-  return get_path<T>(doc.root(), pointer);
-}
-
-}  // namespace stage_compat
-
 
 document parse_dom(std::string_view input,
                    const parse_options& options = {}) {
-  auto parsed = reflect::json::parser::parse(input, options);
+  auto parsed = reflect::json::parse(input, options);
   if (!parsed) {
     fail("expected DOM parse success for " + quote(input) + " but got " +
          reflect::test::describe(parsed.error()));
@@ -222,7 +39,7 @@ document parse_dom(std::string_view input,
 void expect_dom_error(std::string_view input, const parse_options& options,
                       std::size_t offset, error_code code,
                       std::string_view message) {
-  auto parsed = reflect::json::parser::parse(input, options);
+  auto parsed = reflect::json::parse(input, options);
   if (parsed) {
     fail("expected DOM parse failure for " + quote(input));
   }
@@ -237,6 +54,23 @@ void expect_dom_error(std::string_view input, const parse_options& options,
          quote(message));
   }
 }
+
+void expect_od_error(std::string_view input, const parse_options& options,
+                     std::size_t offset, error_code code,
+                     std::string_view message) {
+  auto parsed = reflect::json::ondemand::parse(input, options);
+  if (parsed) {
+    fail("expected on-demand parse failure for " + quote(input));
+  }
+  const auto& error = parsed.error();
+  if (error.offset != offset || error.code != code ||
+      std::string_view{error.message} != message) {
+    fail("wrong on-demand error for " + quote(input) + ": got " +
+         reflect::test::describe(error) + ", expected offset " +
+         std::to_string(offset) + " message " + quote(message));
+  }
+}
+
 struct api_address {
   std::string city;
   int zip = 0;
@@ -274,6 +108,7 @@ auto reflect_fields(const api_slash&) {
       reflect::engine::field{"a/b", &api_slash::count},
   };
 }
+
 // @test api.error_code.names
 [[maybe_unused]] static const registrar test_api_error_code_names{
     "api.error_code.names", [] {
@@ -468,7 +303,7 @@ auto reflect_fields(const api_slash&) {
 // @test api.parser.error_line_column
 [[maybe_unused]] static const registrar test_api_parser_error_line_column{
     "api.parser.error_line_column", [] {
-      auto parsed = reflect::json::parser::parse("{\n  \"a\": 1,\n  \"b\": bad\n}");
+      auto parsed = reflect::json::parse("{\n  \"a\": 1,\n  \"b\": bad\n}");
       check(!parsed, "bad literal fails");
       if (!parsed) {
         check_eq(parsed.error().line, std::uint32_t{3});
@@ -476,7 +311,7 @@ auto reflect_fields(const api_slash&) {
         check_eq(parsed.error().offset, std::size_t{19});
         check_eq(parsed.error().code, error_code::syntax);
       }
-      auto same_line = reflect::json::parser::parse("[1,]");
+      auto same_line = reflect::json::parse("[1,]");
       check(!same_line, "trailing value fails");
       if (!same_line) {
         check_eq(same_line.error().line, std::uint32_t{1});
@@ -490,20 +325,80 @@ auto reflect_fields(const api_slash&) {
     "api.parser.options.max_depth", [] {
       parse_options options;
       options.max_depth = 2;
-      auto ok = reflect::json::parser::parse("[[1]]", options);
+      auto ok = reflect::json::parse("[[1]]", options);
       check(ok.has_value(), "depth 2 accepted");
       expect_dom_error("[[[1]]]", options, 2, error_code::max_depth,
                        "maximum nesting depth exceeded");
       options.max_depth = 0;
       expect_dom_error("[]", options, 0, error_code::max_depth,
                        "maximum nesting depth exceeded");
-      auto scalar = reflect::json::parser::parse("42", options);
+      auto scalar = reflect::json::parse("42", options);
       check(scalar.has_value(), "scalar root ignores container depth limit");
       parse_options typed;
       typed.max_depth = 1;
-      auto deep_typed = stage_compat::parse<std::vector<std::vector<int>>>(
+      auto deep_typed = reflect::json::parse<std::vector<std::vector<int>>>(
           "[[1]]", typed);
       check(!deep_typed, "typed parse honors depth");
+    }};
+
+// @test api.parser.options.allow_trailing
+[[maybe_unused]] static const registrar test_api_parser_options_trailing{
+    "api.parser.options.allow_trailing", [] {
+      expect_dom_error("1 2", {}, 2, error_code::trailing_data,
+                       "unexpected trailing data");
+      parse_options options;
+      options.allow_trailing = true;
+      auto parsed = reflect::json::parse("1 2", options);
+      check(parsed.has_value(), "dom trailing accepted");
+      if (parsed) {
+        check_eq(parsed->root().as_int64(), std::int64_t{1});
+      }
+      auto repeated = reflect::json::parse("{\"a\":1} trailing garbage",
+                                           options);
+      check(repeated.has_value(), "dom trailing garbage accepted");
+      if (repeated) {
+        check_eq(repeated->root()["a"].as_int64(), std::int64_t{1});
+      }
+      auto od = reflect::json::ondemand::parse("[] trailing", options);
+      check(od.has_value(), "ondemand trailing accepted");
+      if (od) {
+        check(od->root().is_array(), "ondemand root is array");
+      }
+      auto typed = reflect::json::parse<int>("7 x", options);
+      check(typed.has_value(), "typed trailing accepted");
+      if (typed) {
+        check_eq(*typed, 7);
+      }
+    }};
+
+// @test api.parser.options.validate_utf8
+[[maybe_unused]] static const registrar test_api_parser_options_utf8{
+    "api.parser.options.validate_utf8", [] {
+      const std::string input{"\"a\xff\""};
+      expect_dom_error(input, {}, 2, error_code::invalid_utf8,
+                       "invalid UTF-8");
+      parse_options options;
+      options.validate_utf8 = false;
+      auto parsed = reflect::json::parse(input, options);
+      check(parsed.has_value(), "lenient utf8 dom parse");
+      if (parsed) {
+        check_eq(parsed->root().as_string(),
+                 std::string_view{"a\xff"});
+      }
+      auto od = reflect::json::ondemand::parse(input, options);
+      check(od.has_value(), "lenient utf8 ondemand parse");
+      if (od) {
+        check_eq(od->root().as_string(), std::string_view{"a\xff"});
+      }
+      auto strict_scanner =
+          reflect::json::scanner::build(input, parse_options{});
+      check(!strict_scanner, "scanner strict utf8 rejects");
+      if (!strict_scanner) {
+        check_eq(strict_scanner.error().code, error_code::invalid_utf8);
+      }
+      auto lenient_scanner =
+          reflect::json::scanner::build(input, options);
+      check(lenient_scanner.has_value(), "scanner lenient utf8 accepts");
     }};
 
 // @test api.duplicates.dom_last_wins
@@ -548,7 +443,7 @@ auto reflect_fields(const api_slash&) {
                        error_code::duplicate_key, "duplicate object key");
       expect_dom_error("{\n \"x\":1,\n \"x\":2\n}", options, 11,
                        error_code::duplicate_key, "duplicate object key");
-      auto parsed = reflect::json::parser::parse(
+      auto parsed = reflect::json::parse(
           R"({"a":1,"x":{"k":1},"y":{"k":2}})", options);
       check(parsed.has_value(), "same key in separate objects allowed");
       const document escaped_ok =
@@ -573,6 +468,70 @@ auto reflect_fields(const api_slash&) {
       auto ok = reflect::json::scanner::build(
           R"([{"a":1},{"a":2}])", options);
       check(ok.has_value(), "same key different objects allowed");
+    }};
+
+// @test api.duplicates.ondemand_consistency
+[[maybe_unused]] static const registrar test_api_duplicates_ondemand{
+    "api.duplicates.ondemand_consistency", [] {
+      const std::string input = R"({"a":1,"b":2,"a":3})";
+      auto od = reflect::json::ondemand::parse(input);
+      check(od.has_value(), "ondemand parse");
+      if (od) {
+        check_eq(od->root()["a"].as_int64(), std::int64_t{3});
+        check_eq(od->root().at("/a").as_int64(), std::int64_t{3});
+        check_eq(od->root().find("a").value().as_int64(),
+                 std::int64_t{3});
+        check_eq(od->root().key_at(0), std::string_view{"a"});
+        check_eq(od->root().key_at(2), std::string_view{"a"});
+        std::size_t count = 0;
+        for (auto [key, item] : od->root().items()) {
+          static_cast<void>(key);
+          static_cast<void>(item);
+          ++count;
+        }
+        check_eq(count, std::size_t{3});
+        check_eq(od->duplicate_policy(), duplicate_keys::last_wins);
+      }
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      auto od_first = reflect::json::ondemand::parse(input, first);
+      check(od_first.has_value(), "ondemand first wins parse");
+      if (od_first) {
+        check_eq(od_first->root()["a"].as_int64(), std::int64_t{1});
+        check_eq(od_first->root().at("/a").as_int64(), std::int64_t{1});
+        check_eq(od_first->duplicate_policy(), duplicate_keys::first_wins);
+      }
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      expect_od_error(input, reject, 13, error_code::duplicate_key,
+                      "duplicate object key");
+      auto owning = reflect::json::ondemand::parse_owning(
+          std::string{input}, reject);
+      check(!owning, "owning reject fails");
+      auto owning_ok = reflect::json::ondemand::parse_owning(
+          std::string{input}, first);
+      check(owning_ok.has_value(), "owning first wins");
+      if (owning_ok) {
+        check_eq((*owning_ok)["a"].as_int64(), std::int64_t{1});
+        check_eq(owning_ok->root()["a"].as_int64(), std::int64_t{1});
+      }
+    }};
+
+// @test api.duplicates.nested_escaped
+[[maybe_unused]] static const registrar test_api_duplicates_nested{
+    "api.duplicates.nested_escaped", [] {
+      parse_options options;
+      options.duplicates = duplicate_keys::reject;
+      auto nested = reflect::json::ondemand::parse(
+          R"({"o":{"k":1},"a":[{"k":2}]})", options);
+      check(nested.has_value(), "distinct nested duplicate keys");
+      auto bad = reflect::json::parse(
+          R"({"o":{"k":1,"k":2}})", options);
+      check(!bad, "nested duplicate rejected");
+      if (!bad) {
+        check_eq(bad.error().offset, std::size_t{12});
+        check_eq(bad.error().code, error_code::duplicate_key);
+      }
     }};
 
 // @test api.document.convenience
@@ -600,6 +559,39 @@ auto reflect_fields(const api_slash&) {
       check_eq(list[1].as_int64(), std::int64_t{20});
       check_eq(list[2].type(), kind::null_value);
       check(!list.contains("x"), "array has no keys");
+    }};
+
+// @test api.value.integral_index_ambiguity
+[[maybe_unused]] static const registrar test_api_value_integral_index{
+    "api.value.integral_index_ambiguity", [] {
+      const document doc = parse_dom(R"([10,20,30])");
+      const value root = doc.root();
+      check_eq(root[0].as_int64(), std::int64_t{10});
+      check_eq(root[1].as_int64(), std::int64_t{20});
+      check_eq(root[2].as_int64(), std::int64_t{30});
+      const int one = 1;
+      const unsigned u = 2U;
+      const short s = 0;
+      check_eq(root[one].as_int64(), std::int64_t{20});
+      check_eq(root[u].as_int64(), std::int64_t{30});
+      check_eq(root[s].as_int64(), std::int64_t{10});
+      check_eq(doc[one].as_int64(), std::int64_t{20});
+      check_eq(doc[0].as_int64(), std::int64_t{10});
+      auto od = reflect::json::ondemand::parse("[10,20]");
+      check(od.has_value(), "ondemand parse");
+      if (od) {
+        check_eq(od->root()[0].as_int64(), std::int64_t{10});
+        check_eq(od->root()[1].as_int64(), std::int64_t{20});
+        check_eq((*od)[0].as_int64(), std::int64_t{10});
+        check_eq((*od)[one].as_int64(), std::int64_t{20});
+        check_eq(od->root()[u - 1U].as_int64(), std::int64_t{20});
+      }
+      auto owning = reflect::json::ondemand::parse_owning(std::string{"[5]"});
+      check(owning.has_value(), "owning parse");
+      if (owning) {
+        check_eq((*owning)[0].as_int64(), std::int64_t{5});
+        check_eq(owning->root()[0].as_int64(), std::int64_t{5});
+      }
     }};
 
 // @test api.serializer.write_options_basic
@@ -670,7 +662,7 @@ auto reflect_fields(const api_slash&) {
       options.escape_non_ascii = true;
       check_eq(reflect::json::stringify(doc, options),
                std::string{"\"A\\u00e9\\u20ac\\ud83d\\ude00\""});
-      auto reparsed = reflect::json::parser::parse(
+      auto reparsed = reflect::json::parse(
           reflect::json::stringify(doc, options));
       check(reparsed.has_value(), "ascii-escaped output parses");
       if (reparsed) {
@@ -684,8 +676,27 @@ auto reflect_fields(const api_slash&) {
       const std::string escaped =
           reflect::json::stringify(built, options);
       check_eq(escaped, std::string{"\"x\\u00ffy\""});
-      check(reflect::json::parser::parse(escaped).has_value(),
+      check(reflect::json::parse(escaped).has_value(),
             "invalid byte escaped output is valid JSON");
+    }};
+
+// @test api.serializer.stringify_typed_options
+[[maybe_unused]] static const registrar test_api_serializer_typed {
+    "api.serializer.stringify_typed_options", [] {
+      const api_address address{"X", 12};
+      write_options options;
+      options.pretty = true;
+      const std::string text = reflect::json::stringify(address, options);
+      check_eq(text, std::string{"{\n  \"city\": \"X\",\n  \"zip\": 12\n}"});
+      std::string out = "old";
+      reflect::json::stringify_to(out, address, options);
+      check_eq(out, text);
+      options.sort_keys = true;
+      check_eq(reflect::json::stringify(address, options),
+               std::string{"{\n  \"city\": \"X\",\n  \"zip\": 12\n}"});
+      options.pretty = false;
+      check_eq(reflect::json::stringify(address, options),
+               std::string{R"({"city":"X","zip":12})"});
     }};
 
 // @test api.serializer.roundtrip_options
@@ -700,7 +711,7 @@ auto reflect_fields(const api_slash&) {
       options.escape_non_ascii = true;
       options.trailing_newline = true;
       const std::string text = reflect::json::stringify(doc, options);
-      auto parsed = reflect::json::parser::parse(text);
+      auto parsed = reflect::json::parse(text);
       check(parsed.has_value(), "options output reparses");
       if (parsed) {
         write_options compact_sorted;
@@ -715,27 +726,27 @@ auto reflect_fields(const api_slash&) {
     "api.dom.get_scalars_and_values", [] {
       const document doc =
           parse_dom(R"({"name":"Alice","age":30,"ok":true,"pi":3.5,"n":null})");
-      auto name = stage_compat::get<std::string>(doc, "name");
+      auto name = reflect::json::get<std::string>(doc, "name");
       check(name.has_value() && *name == "Alice", "get string by key");
-      auto age = stage_compat::get<int>(doc, "age");
+      auto age = reflect::json::get<int>(doc, "age");
       check(age.has_value() && *age == 30, "get int by key");
-      auto ok = stage_compat::get<bool>(doc.root(), "ok");
+      auto ok = reflect::json::get<bool>(doc.root(), "ok");
       check(ok.has_value() && *ok, "get bool from value");
-      auto pi = stage_compat::get<double>(doc, "pi");
+      auto pi = reflect::json::get<double>(doc, "pi");
       check(pi.has_value() && *pi == 3.5, "get double");
-      auto whole = stage_compat::get<double>(doc, "age");
+      auto whole = reflect::json::get<double>(doc, "age");
       check(whole.has_value() && *whole == 30.0, "int to double");
-      auto optional = stage_compat::get<std::optional<int>>(doc, "n");
+      auto optional = reflect::json::get<std::optional<int>>(doc, "n");
       check(optional.has_value() && !optional->has_value(),
             "null to optional");
       auto missing_optional =
-          stage_compat::get<std::optional<int>>(doc, "absent");
+          reflect::json::get<std::optional<int>>(doc, "absent");
       check(!missing_optional.has_value(), "missing key is error");
       if (!missing_optional) {
         check_eq(missing_optional.error().code, error_code::missing_key);
         check_eq(missing_optional.error().path, std::string{"/absent"});
       }
-      auto root_struct = stage_compat::get<api_address>(
+      auto root_struct = reflect::json::get<api_address>(
           parse_dom(R"({"city":"K","zip":7})"));
       check(root_struct.has_value(), "get struct from document");
       if (root_struct) {
@@ -743,13 +754,13 @@ auto reflect_fields(const api_slash&) {
         check_eq(root_struct->zip, 7);
       }
       const document bad = parse_dom("42");
-      auto not_object = stage_compat::get<int>(bad, "x");
+      auto not_object = reflect::json::get<int>(bad, "x");
       check(!not_object.has_value(), "get key on scalar fails");
       if (!not_object) {
         check_eq(not_object.error().code, error_code::type_mismatch);
         check_eq(not_object.error().path, std::string{"/x"});
       }
-      auto wrong_type = stage_compat::get<int>(doc, "name");
+      auto wrong_type = reflect::json::get<int>(doc, "name");
       check(!wrong_type.has_value(), "wrong type fails");
       if (!wrong_type) {
         check_eq(wrong_type.error().code, error_code::type_mismatch);
@@ -761,27 +772,27 @@ auto reflect_fields(const api_slash&) {
 [[maybe_unused]] static const registrar test_api_dom_get_escaped_paths{
     "api.dom.get_escaped_key_paths", [] {
       const document doc = parse_dom(R"({"a/b":1,"a~b":2,"":3})");
-      auto slash = stage_compat::get<int>(doc, "a/b");
+      auto slash = reflect::json::get<int>(doc, "a/b");
       check(slash.has_value() && *slash == 1, "slash key lookup");
-      auto missing_slash = stage_compat::get<int>(doc, "a/c");
+      auto missing_slash = reflect::json::get<int>(doc, "a/c");
       check(!missing_slash.has_value(), "missing slash key");
       if (!missing_slash) {
         check_eq(missing_slash.error().path, std::string{"/a~1c"});
       }
-      auto missing_tilde = stage_compat::get<int>(doc, "a~z");
+      auto missing_tilde = reflect::json::get<int>(doc, "a~z");
       check(!missing_tilde.has_value(), "missing tilde key");
       if (!missing_tilde) {
         check_eq(missing_tilde.error().path, std::string{"/a~0z"});
       }
-      auto empty_key = stage_compat::get<int>(doc, "");
+      auto empty_key = reflect::json::get<int>(doc, "");
       check(empty_key.has_value() && *empty_key == 3, "empty key lookup");
       const document other = parse_dom(R"({"a":1})");
-      auto missing_empty = stage_compat::get<int>(other, "");
+      auto missing_empty = reflect::json::get<int>(other, "");
       check(!missing_empty.has_value(), "missing empty key");
-      auto slash_pointer = stage_compat::get_path<int>(doc, "/a~1b");
+      auto slash_pointer = reflect::json::get_path<int>(doc, "/a~1b");
       check(slash_pointer.has_value() && *slash_pointer == 1,
             "escaped slash pointer");
-      auto tilde_pointer = stage_compat::get_path<int>(doc, "/a~0b");
+      auto tilde_pointer = reflect::json::get_path<int>(doc, "/a~0b");
       check(tilde_pointer.has_value() && *tilde_pointer == 2,
             "escaped tilde pointer");
     }};
@@ -791,16 +802,16 @@ auto reflect_fields(const api_slash&) {
     "api.dom.get_path", [] {
       const document doc = parse_dom(
           R"({"user":{"name":"A","tags":["x","y"]},"n":2})");
-      auto root = stage_compat::find_path(doc, "");
+      auto root = reflect::json::find_path(doc, "");
       check(root.has_value() && root->is_object(), "empty pointer root");
-      auto name = stage_compat::get_path<std::string>(doc,
+      auto name = reflect::json::get_path<std::string>(doc,
                                                        "/user/name");
       check(name.has_value() && *name == "A", "get_path string");
-      auto tag = stage_compat::get_path<std::string>(doc, "/user/tags/1");
+      auto tag = reflect::json::get_path<std::string>(doc, "/user/tags/1");
       check(tag.has_value() && *tag == "y", "get_path array index");
-      auto number = stage_compat::get_path<int>(doc.root(), "/n");
+      auto number = reflect::json::get_path<int>(doc.root(), "/n");
       check(number.has_value() && *number == 2, "get_path value overload");
-      auto found = stage_compat::find_path(doc.root(), "/user/tags/0");
+      auto found = reflect::json::find_path(doc.root(), "/user/tags/0");
       check(found.has_value() && found->as_string() == "x", "find_path");
     }};
 
@@ -809,23 +820,23 @@ auto reflect_fields(const api_slash&) {
     "api.dom.get_path_errors", [] {
       const document doc = parse_dom(
           R"({"a":[10],"m":{"k/v":1},"s":"x"})");
-      auto no_slash = stage_compat::find_path(doc, "a/0");
+      auto no_slash = reflect::json::find_path(doc, "a/0");
       check(!no_slash.has_value(), "pointer without slash fails");
       if (!no_slash) {
         check_eq(no_slash.error().code, error_code::invalid_pointer);
         check_eq(no_slash.error().path, std::string{"a/0"});
       }
-      auto bad_escape = stage_compat::find_path(doc, "/a~2");
+      auto bad_escape = reflect::json::find_path(doc, "/a~2");
       check(!bad_escape.has_value(), "bad escape fails");
       if (!bad_escape) {
         check_eq(bad_escape.error().code, error_code::invalid_pointer);
       }
-      auto trailing_tilde = stage_compat::find_path(doc, "/a~");
+      auto trailing_tilde = reflect::json::find_path(doc, "/a~");
       check(!trailing_tilde.has_value(), "trailing tilde fails");
       if (!trailing_tilde) {
         check_eq(trailing_tilde.error().code, error_code::invalid_pointer);
       }
-      auto missing = stage_compat::find_path(doc, "/absent");
+      auto missing = reflect::json::find_path(doc, "/absent");
       check(!missing.has_value(), "missing key fails");
       if (!missing) {
         check_eq(missing.error().code, error_code::missing_key);
@@ -833,35 +844,35 @@ auto reflect_fields(const api_slash&) {
         check(missing.error().message.find("absent") != std::string::npos,
               "missing key message");
       }
-      auto leading_zero = stage_compat::find_path(doc, "/a/01");
+      auto leading_zero = reflect::json::find_path(doc, "/a/01");
       check(!leading_zero.has_value(), "array leading zero fails");
       if (!leading_zero) {
         check_eq(leading_zero.error().code, error_code::invalid_pointer);
       }
-      auto out_of_range = stage_compat::find_path(doc, "/a/5");
+      auto out_of_range = reflect::json::find_path(doc, "/a/5");
       check(!out_of_range.has_value(), "array out of range fails");
       if (!out_of_range) {
         check_eq(out_of_range.error().code, error_code::out_of_range);
         check_eq(out_of_range.error().path, std::string{"/a/5"});
       }
-      auto non_number = stage_compat::find_path(doc, "/a/x");
+      auto non_number = reflect::json::find_path(doc, "/a/x");
       check(!non_number.has_value(), "array non number fails");
       if (!non_number) {
         check_eq(non_number.error().code, error_code::invalid_pointer);
       }
-      auto scalar = stage_compat::find_path(doc, "/s/deeper");
+      auto scalar = reflect::json::find_path(doc, "/s/deeper");
       check(!scalar.has_value(), "descend into scalar fails");
       if (!scalar) {
         check_eq(scalar.error().code, error_code::type_mismatch);
       }
-      auto conversion = stage_compat::get_path<int>(doc, "/s");
+      auto conversion = reflect::json::get_path<int>(doc, "/s");
       check(!conversion.has_value(), "conversion error");
       if (!conversion) {
         check_eq(conversion.error().code, error_code::type_mismatch);
         check_eq(conversion.error().path, std::string{"/s"});
       }
       auto object_key_index =
-          stage_compat::get_path<int>(doc, "/m/k~1v");
+          reflect::json::get_path<int>(doc, "/m/k~1v");
       check(object_key_index.has_value() && *object_key_index == 1,
             "numeric-looking key in object is not an array index");
     }};
@@ -869,7 +880,7 @@ auto reflect_fields(const api_slash&) {
 // @test api.dom.reflection_paths
 [[maybe_unused]] static const registrar test_api_dom_reflection_paths{
     "api.dom.reflection_paths", [] {
-      auto missing = stage_compat::parse<api_user>(
+      auto missing = reflect::json::parse<api_user>(
           R"({"name":"A","age":1,"scores":[],"address":{"city":"C"}})");
       check(!missing.has_value(), "missing nested field fails");
       if (!missing) {
@@ -879,20 +890,20 @@ auto reflect_fields(const api_slash&) {
                   std::string::npos,
               "message names outer field");
       }
-      auto bad_type = stage_compat::parse<api_user>(
+      auto bad_type = reflect::json::parse<api_user>(
           R"({"name":"A","age":1,"scores":["x"],"address":{"city":"C","zip":2}})");
       check(!bad_type.has_value(), "bad vector element");
       if (!bad_type) {
         check_eq(bad_type.error().code, error_code::type_mismatch);
         check_eq(bad_type.error().path, std::string{"/scores/0"});
       }
-      auto bad_nested = stage_compat::parse<api_user>(
+      auto bad_nested = reflect::json::parse<api_user>(
           R"({"name":"A","age":1,"scores":[],"address":{"city":"C","zip":"z"}})");
       check(!bad_nested.has_value(), "bad nested field");
       if (!bad_nested) {
         check_eq(bad_nested.error().path, std::string{"/address/zip"});
       }
-      auto range = stage_compat::parse<api_user>(
+      auto range = reflect::json::parse<api_user>(
           R"({"name":"A","age":1,"scores":[],"address":{"city":"C","zip":9223372036854775807}})");
       check(!range.has_value(), "integer range in reflection");
       if (!range) {
@@ -900,19 +911,181 @@ auto reflect_fields(const api_slash&) {
                   std::string::npos,
               "range message");
       }
-      auto slash = stage_compat::parse<api_slash>(R"({"x":1})");
+      auto slash = reflect::json::parse<api_slash>(R"({"x":1})");
       check(!slash.has_value(), "escaped field missing");
       if (!slash) {
         check_eq(slash.error().code, error_code::missing_field);
         check_eq(slash.error().path, std::string{"/a~1b"});
       }
-      auto ok = stage_compat::parse<api_user>(
+      auto ok = reflect::json::parse<api_user>(
           R"({"name":"A","age":1,"scores":[1,2],"address":{"city":"C","zip":2}})");
       check(ok.has_value(), "valid struct");
       if (ok) {
         check_eq(ok->scores.size(), std::size_t{2});
         check_eq(ok->address.zip, 2);
       }
+    }};
+
+// @test api.ondemand.get_members
+[[maybe_unused]] static const registrar test_api_ondemand_get_members{
+    "api.ondemand.get_members", [] {
+      const std::string input =
+          R"({"user":{"name":"Alice","scores":[1,2]},"age":30})";
+      auto doc = reflect::json::ondemand::parse(input);
+      check(doc.has_value(), "ondemand parse");
+      if (!doc) {
+        return;
+      }
+      auto age = doc->get<int>("age");
+      check(age.has_value() && *age == 30, "document get key");
+      auto name = doc->root()["user"].get<std::string>("name");
+      check(name.has_value() && *name == "Alice", "value get key");
+      auto score =
+          doc->root().get_path<int>("/user/scores/1");
+      check(score.has_value() && *score == 2, "value get_path");
+      auto doc_score = doc->get_path<int>("/user/scores/0");
+      check(doc_score.has_value() && *doc_score == 1, "document get_path");
+      auto missing = doc->get<int>("missing");
+      check(!missing.has_value(), "missing key fails");
+      if (!missing) {
+        check_eq(missing.error().code, error_code::missing_key);
+        check_eq(missing.error().path, std::string{"/missing"});
+      }
+      auto missing_path = doc->get_path<int>("/user/nope");
+      check(!missing_path.has_value(), "missing pointer key fails");
+      if (!missing_path) {
+        check_eq(missing_path.error().code, error_code::missing_key);
+        check_eq(missing_path.error().path, std::string{"/user/nope"});
+      }
+      auto bad_pointer = doc->get_path<int>("age");
+      check(!bad_pointer.has_value(), "pointer without slash fails");
+      if (!bad_pointer) {
+        check_eq(bad_pointer.error().code, error_code::invalid_pointer);
+        check_eq(bad_pointer.error().path, std::string{"age"});
+      }
+      auto wrong = doc->get<int>("user");
+      check(!wrong.has_value(), "wrong type fails");
+      if (!wrong) {
+        check_eq(wrong.error().code, error_code::type_mismatch);
+        check_eq(wrong.error().path, std::string{"/user"});
+      }
+      auto owning = reflect::json::ondemand::parse_owning(std::string{input});
+      check(owning.has_value(), "owning parse");
+      if (owning) {
+        auto own_age = owning->get<int>("age");
+        check(own_age.has_value() && *own_age == 30, "owning get key");
+        auto own_score = owning->get_path<int>("/user/scores/1");
+        check(own_score.has_value() && *own_score == 2,
+              "owning get_path");
+        auto to_value = owning->root()["age"].to<int>();
+        check(to_value.has_value() && *to_value == 30, "to alias");
+      }
+    }};
+
+// @test api.ondemand.reflection_paths
+[[maybe_unused]] static const registrar test_api_ondemand_reflection_paths{
+    "api.ondemand.reflection_paths", [] {
+      auto missing = reflect::json::ondemand::parse<api_user>(
+          R"({"name":"A","age":1,"scores":[],"address":{"city":"C"}})");
+      check(!missing.has_value(), "ondemand missing field fails");
+      if (!missing) {
+        check_eq(missing.error().code, error_code::missing_field);
+        check_eq(missing.error().path, std::string{"/address/zip"});
+        check(missing.error().message.find("missing field 'zip'") !=
+                  std::string::npos,
+              "ondemand missing message");
+      }
+      auto bad = reflect::json::ondemand::parse<api_user>(
+          R"({"name":"A","age":1,"scores":[1,"x"],"address":{"city":"C","zip":2}})");
+      check(!bad.has_value(), "ondemand vector element type fails");
+      if (!bad) {
+        check_eq(bad.error().code, error_code::type_mismatch);
+        check_eq(bad.error().path, std::string{"/scores/1"});
+        check(bad.error().message.find("field 'scores'") !=
+                  std::string::npos,
+              "ondemand field message");
+      }
+      auto nested = reflect::json::ondemand::parse<api_user>(
+          R"({"name":"A","age":1,"scores":[],"address":{"city":"C","zip":"z"}})");
+      check(!nested.has_value(), "ondemand nested type fails");
+      if (!nested) {
+        check_eq(nested.error().path, std::string{"/address/zip"});
+      }
+      auto not_object = reflect::json::ondemand::parse<api_user>("[]");
+      check(!not_object.has_value(), "ondemand object required");
+      if (!not_object) {
+        check_eq(not_object.error().code, error_code::type_mismatch);
+      }
+      auto ok = reflect::json::ondemand::parse<api_user>(
+          R"({"name":"A","age":1,"scores":[1,2],"address":{"city":"C","zip":2}})");
+      check(ok.has_value(), "ondemand typed ok");
+      if (ok) {
+        check_eq(ok->scores.size(), std::size_t{2});
+        check_eq(ok->address.city, std::string{"C"});
+      }
+    }};
+
+// @test api.ondemand.error_codes_and_location
+[[maybe_unused]] static const registrar test_api_ondemand_error_codes{
+    "api.ondemand.error_codes_and_location", [] {
+      expect_od_error("", {}, 0, error_code::unexpected_eof,
+                      "unexpected end of input");
+      expect_od_error("[1,]", {}, 3, error_code::syntax,
+                      "trailing comma in array");
+      expect_od_error("\"\\q\"", {}, 1, error_code::invalid_escape,
+                      "invalid escape sequence");
+      expect_od_error("{\"a\":1} x", {}, 8, error_code::trailing_data,
+                      "trailing data after JSON value");
+      auto malformed = reflect::json::ondemand::parse("{\n  \"a\": [1 2]\n}");
+      check(!malformed.has_value(), "malformed ondemand fails");
+      if (!malformed) {
+        check_eq(malformed.error().line, std::uint32_t{2});
+        check_eq(malformed.error().column, std::uint32_t{11});
+        check_eq(malformed.error().code, error_code::syntax);
+      }
+    }};
+
+// @test api.ondemand.options_depth
+[[maybe_unused]] static const registrar test_api_ondemand_options_depth{
+    "api.ondemand.options_depth", [] {
+      parse_options options;
+      options.max_depth = 2;
+      auto accepted = reflect::json::ondemand::parse("[[1]]", options);
+      check(accepted.has_value(), "ondemand depth 2 accepted");
+      expect_od_error("[[[1]]]", options, 2, error_code::max_depth,
+                      "maximum nesting depth exceeded");
+      auto user_typed =
+          reflect::json::ondemand::parse<api_address>(
+              R"({"city":"X","zip":1})", options);
+      check(user_typed.has_value(), "ondemand typed options");
+    }};
+
+// @test api.format_error_path_propagation
+[[maybe_unused]] static const registrar test_api_format_error_path{
+    "api.format_error_path_propagation", [] {
+      const std::string input =
+          R"({"name":"A","age":"bad","scores":[],"address":{"city":"C","zip":2}})";
+      auto parsed = reflect::json::parse<api_user>(input);
+      check(!parsed.has_value(), "typed parse fails");
+      if (parsed) {
+        return;
+      }
+      const std::string diagnostic =
+          reflect::engine::format_error(input, parsed.error());
+      check(diagnostic.find("field 'age': expected integer") !=
+                std::string::npos,
+            "diagnostic message");
+      check(diagnostic.find(" at /age") != std::string::npos,
+            "diagnostic path");
+      auto ondemand_parsed = reflect::json::ondemand::parse<api_user>(input);
+      check(!ondemand_parsed.has_value(), "ondemand typed fails");
+      if (ondemand_parsed) {
+        return;
+      }
+      const std::string od_diagnostic = reflect::engine::format_error(
+          input, ondemand_parsed.error());
+      check(od_diagnostic.find(" at /age") != std::string::npos,
+            "ondemand diagnostic path");
     }};
 
 // @test api.serializer.options_escape_control
@@ -929,6 +1102,29 @@ auto reflect_fields(const api_slash&) {
       check_eq(out, std::string{"\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\\""});
       const document empty = parse_dom("\"\"");
       check_eq(reflect::json::stringify(empty), std::string{"\"\""});
+    }};
+
+// @test api.duplicates.ondemand_at_and_nested
+[[maybe_unused]] static const registrar test_api_duplicates_ondemand_at{
+    "api.duplicates.ondemand_at_and_nested", [] {
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      const std::string input =
+          R"({"a":1,"obj":{"k":"old","k":"new"},"a":2})";
+      auto last = reflect::json::ondemand::parse(input);
+      check(last.has_value(), "last parse");
+      if (last) {
+        check_eq(last->at("/a").as_int64(), std::int64_t{2});
+        check_eq(last->at("/obj/k").as_string(),
+                 std::string_view{"new"});
+      }
+      auto first_doc = reflect::json::ondemand::parse(input, first);
+      check(first_doc.has_value(), "first parse");
+      if (first_doc) {
+        check_eq(first_doc->at("/a").as_int64(), std::int64_t{1});
+        check_eq(first_doc->at("/obj/k").as_string(),
+                 std::string_view{"old"});
+      }
     }};
 
 // @test api.engine.document_empty_and_find
@@ -951,12 +1147,74 @@ auto reflect_fields(const api_slash&) {
       check_eq(obj.root().key_at(1), std::string_view{});
     }};
 
+// @test api.ondemand.parse_options_owning_and_document
+[[maybe_unused]] static const registrar test_api_ondemand_options_owning{
+    "api.ondemand.parse_options_owning_and_document", [] {
+      parse_options options;
+      options.duplicates = duplicate_keys::first_wins;
+      options.max_depth = 8;
+      auto parsed = reflect::json::ondemand::document::parse(
+          R"({"a":1,"a":2})", options);
+      check(parsed.has_value(), "document::parse options");
+      if (parsed) {
+        check_eq(parsed->root()["a"].as_int64(), std::int64_t{1});
+        check_eq(parsed->duplicate_policy(), duplicate_keys::first_wins);
+      }
+      auto owning = reflect::json::ondemand::parse_owning(
+          std::string{R"({"a":1,"a":2})"}, options);
+      check(owning.has_value(), "parse_owning options");
+      if (owning) {
+        check_eq(owning->root()["a"].as_int64(), std::int64_t{1});
+        check_eq(owning->as_document().duplicate_policy(),
+                 duplicate_keys::first_wins);
+        check_eq(owning->input(), std::string_view{R"({"a":1,"a":2})"});
+      }
+      auto deep = reflect::json::ondemand::parse_owning(
+          std::string{"[[1]]"}, options);
+      check(deep.has_value(), "owning accepts deep under limit");
+    }};
+
+// @test api.clean.pipeline
+[[maybe_unused]] static const registrar test_api_clean_pipeline{
+    "api.clean.pipeline", [] {
+      const std::string raw =
+          R"({ "users" : [ { "name" : "A" , "tags" : [ ] } , { "name" : "B" } ] , "meta" : null })";
+      const std::string pruned =
+          reflect::json::clean::prune(raw).value();
+      check_eq(pruned,
+               std::string{R"({"users":[{"name":"A"},{"name":"B"}]})"});
+      const std::string canonical =
+          reflect::json::clean::canonical(pruned).value();
+      check_eq(canonical,
+               std::string{R"({"users":[{"name":"A"},{"name":"B"}]})"});
+      const std::string formatted =
+          reflect::json::clean::pretty(raw).value();
+      auto roundtrip = reflect::json::parse(formatted);
+      check(roundtrip.has_value(), "pretty pipeline parses");
+      const std::string merged = reflect::json::clean::merge(
+          R"({"a":{"x":1},"b":null})",
+          R"({"a":{"y":2},"c":[1,2]})").value();
+      check_eq(merged, std::string{R"({"a":{"x":1,"y":2},"b":null,"c":[1,2]})"});
+      const auto digest_value = reflect::json::clean::fingerprint(merged);
+      check(digest_value.has_value(), "fingerprint pipeline");
+      if (digest_value) {
+        check_eq(digest_value->hex().size(), std::size_t{16});
+      }
+      const std::string shape_text =
+          reflect::json::clean::shape(raw).value();
+      check(reflect::json::parse(shape_text).has_value(),
+            "shape output is JSON");
+      check(reflect::json::clean::minify(formatted).value() == canonical ||
+                reflect::json::clean::minify(formatted).has_value(),
+            "minify pretty output");
+    }};
+
 // @test api.ergonomics.end_to_end
 [[maybe_unused]] static const registrar test_api_ergonomics_end_to_end{
     "api.ergonomics.end_to_end", [] {
       const std::string input =
           R"({"user":{"name":"Alice","age":30},"scores":[10,20,30]})";
-      auto doc = reflect::json::parser::parse(input);
+      auto doc = reflect::json::parse(input);
       check(doc.has_value(), "parse");
       if (!doc) {
         return;
@@ -965,11 +1223,11 @@ auto reflect_fields(const api_slash&) {
             "document operator[] chain");
       check_eq(doc->contains("scores"), true);
       check_eq(doc->size(), std::size_t{2});
-      auto name = stage_compat::get<std::string>(*doc, "user");
+      auto name = reflect::json::get<std::string>(*doc, "user");
       check(!name.has_value(), "struct-shaped field is not string");
-      auto score = stage_compat::get_path<int>(*doc, "/scores/1");
+      auto score = reflect::json::get_path<int>(*doc, "/scores/1");
       check(score.has_value() && *score == 20, "checked path get");
-      auto user = stage_compat::get_path<api_user>(*doc, "/user");
+      auto user = reflect::json::get_path<api_user>(*doc, "/user");
       check(!user.has_value(), "incomplete struct fails with path");
       if (!user) {
         check_eq(user.error().code, error_code::missing_field);
@@ -984,7 +1242,7 @@ auto reflect_fields(const api_slash&) {
       check(formatted.find("\"scores\": [") <
                 formatted.find("\"user\": {"),
             "scores sorted before user");
-      auto reparsed = reflect::json::parser::parse(formatted);
+      auto reparsed = reflect::json::parse(formatted);
       check(reparsed.has_value(), "formatted reparses");
     }};
 
@@ -1001,6 +1259,63 @@ auto reflect_fields(const api_slash&) {
       reflect::json::stringify_to(out, doc,
                                   write_options{.sort_keys = true});
       check_eq(out, std::string{R"({"a":2,"b":1})"});
+    }};
+
+// @test api.parser.options_combined
+[[maybe_unused]] static const registrar test_api_parser_options_combined{
+    "api.parser.options_combined", [] {
+      parse_options options;
+      options.max_depth = 16;
+      options.allow_trailing = true;
+      options.validate_utf8 = false;
+      options.duplicates = duplicate_keys::first_wins;
+      const std::string input =
+          "{\"a\":1,\"a\":2,\"s\":\"\xff\"} trailing";
+      auto dom = reflect::json::parse(input, options);
+      check(dom.has_value(), "combined dom options");
+      if (dom) {
+        check_eq(dom->root()["a"].as_int64(), std::int64_t{1});
+        check_eq(dom->root()["s"].as_string(),
+                 std::string_view{"\xff"});
+      }
+      auto typed = reflect::json::ondemand::parse<std::vector<int>>(
+          "[1,2] x", options);
+      check(typed.has_value(), "combined ondemand typed options");
+      if (typed) {
+        check_eq(typed->size(), std::size_t{2});
+        check_eq((*typed)[1], 2);
+      }
+      auto scanner_bad = reflect::json::scanner::build(
+          "[[" + std::string(20, ' ') + "1]]",
+          parse_options{.max_depth = 2});
+      check(scanner_bad.has_value(), "scanner depth counts containers");
+      auto scanner_deep = reflect::json::scanner::build(
+          "[[[1]]]", parse_options{.max_depth = 2});
+      check(!scanner_deep.has_value(), "scanner depth rejects");
+      if (!scanner_deep) {
+        check_eq(scanner_deep.error().code, error_code::max_depth);
+      }
+    }};
+
+// @test api.ondemand.value_source_and_offsets
+[[maybe_unused]] static const registrar test_api_ondemand_source{
+    "api.ondemand.value_source_and_offsets", [] {
+      const std::string input = "  {\"a\":1}  ";
+      auto doc = reflect::json::ondemand::parse(input);
+      check(doc.has_value(), "parse");
+      if (doc) {
+        const auto root = doc->root();
+        check_eq(root.offset(), input.find('{'));
+        check_eq(root.source(), std::string_view{input});
+        check_eq(root["a"].offset(), input.find('1'));
+        check_eq(root.source().data(), input.data());
+        auto bad = root.get<int>("missing");
+        check(!bad.has_value(), "missing key error");
+        if (!bad) {
+          check_eq(bad.error().offset, input.find('{'));
+          check_eq(bad.error().line, std::uint32_t{1});
+        }
+      }
     }};
 
 // @test api.parser.error_utf8_and_escapes
@@ -1024,37 +1339,99 @@ auto reflect_fields(const api_slash&) {
     "api.json.get_type_helpers", [] {
       const document doc = parse_dom(
           R"({"i":1,"d":1.5,"s":"x","b":true,"n":null,"a":[1],"o":{"k":1}})");
-      auto bad_bool = stage_compat::get<bool>(doc, "i");
+      auto bad_bool = reflect::json::get<bool>(doc, "i");
       check(!bad_bool.has_value(), "int is not bool");
       if (!bad_bool) {
         check_eq(bad_bool.error().code, error_code::type_mismatch);
       }
-      auto bad_int_float = stage_compat::get<int>(doc, "d");
+      auto bad_int_float = reflect::json::get<int>(doc, "d");
       check(!bad_int_float.has_value(), "float is not int");
-      auto bad_string = stage_compat::get<std::string>(doc, "b");
+      auto bad_string = reflect::json::get<std::string>(doc, "b");
       check(!bad_string.has_value(), "bool is not string");
-      auto bad_array = stage_compat::get<std::vector<int>>(doc, "o");
+      auto bad_array = reflect::json::get<std::vector<int>>(doc, "o");
       check(!bad_array.has_value(), "object is not array");
-      auto bad_object = stage_compat::get<api_address>(doc, "a");
+      auto bad_object = reflect::json::get<api_address>(doc, "a");
       check(!bad_object.has_value(), "array is not object");
-      auto null_bool = stage_compat::get<bool>(doc, "n");
+      auto null_bool = reflect::json::get<bool>(doc, "n");
       check(!null_bool.has_value(), "null is not bool");
       auto null_opt =
-          stage_compat::get<std::optional<bool>>(doc, "n");
+          reflect::json::get<std::optional<bool>>(doc, "n");
       check(null_opt.has_value() && !null_opt->has_value(),
             "null optional");
-      auto array_ok = stage_compat::get<std::vector<int>>(doc, "a");
+      auto array_ok = reflect::json::get<std::vector<int>>(doc, "a");
       check(array_ok.has_value() && array_ok->size() == 1,
             "array get");
-      auto too_large = stage_compat::get<std::uint8_t>(parse_dom("300"));
+      auto too_large = reflect::json::get<std::uint8_t>(parse_dom("300"));
       check(!too_large.has_value(), "narrow unsigned range");
       if (!too_large) {
         check_eq(too_large.error().code, error_code::out_of_range);
       }
-      auto negative = stage_compat::get<unsigned>(parse_dom("-1"));
+      auto negative = reflect::json::get<unsigned>(parse_dom("-1"));
       check(!negative.has_value(), "negative unsigned range");
       if (!negative) {
         check_eq(negative.error().code, error_code::out_of_range);
+      }
+    }};
+
+// @test api.ondemand.get_path_escaped
+[[maybe_unused]] static const registrar test_api_ondemand_get_path_escaped{
+    "api.ondemand.get_path_escaped", [] {
+      const std::string input =
+          R"({"a/b":{"m~n":[10,20]},"01":"object-key"})";
+      auto doc = reflect::json::ondemand::parse(input);
+      check(doc.has_value(), "parse");
+      if (!doc) {
+        return;
+      }
+      auto value = doc->get_path<int>("/a~1b/m~0n/1");
+      check(value.has_value() && *value == 20, "escaped path get");
+      auto zero = doc->get_path<int>("/a~1b/m~0n/0");
+      check(zero.has_value() && *zero == 10, "escaped path zero");
+      auto object_key = doc->get_path<std::string>("/01");
+      check(object_key.has_value() && *object_key == "object-key",
+            "numeric object key");
+      auto bad = doc->get_path<int>("/a~1b/m~0n/2");
+      check(!bad.has_value(), "array out of range");
+      if (!bad) {
+        check_eq(bad.error().code, error_code::out_of_range);
+        check_eq(bad.error().path,
+                 std::string{"/a~1b/m~0n/2"});
+      }
+      auto malformed = doc->get_path<int>("/a~3");
+      check(!malformed.has_value(), "bad escape");
+      if (!malformed) {
+        check_eq(malformed.error().code, error_code::invalid_pointer);
+      }
+      auto absent = doc->get_path<int>("/nope");
+      check(!absent.has_value(), "missing key");
+      if (!absent) {
+        check_eq(absent.error().code, error_code::missing_key);
+        check_eq(absent.error().path, std::string{"/nope"});
+      }
+      auto scalar = doc->get_path<int>("/01/deeper");
+      check(!scalar.has_value(), "descend scalar");
+      if (!scalar) {
+        check_eq(scalar.error().code, error_code::type_mismatch);
+      }
+      auto conversion = doc->get_path<int>("/01");
+      check(!conversion.has_value(), "conversion error");
+      if (!conversion) {
+        check_eq(conversion.error().code, error_code::type_mismatch);
+        check_eq(conversion.error().path, std::string{"/01"});
+      }
+    }};
+
+// @test api.ondemand.parse_options_validate_utf8_escaped
+[[maybe_unused]] static const registrar test_api_ondemand_utf8_escaped{
+    "api.ondemand.parse_options_validate_utf8_escaped", [] {
+      parse_options options;
+      options.validate_utf8 = false;
+      const std::string input{"{\"k\":\"\xff\",\"v\":\"\\u00e9\"}"};
+      auto doc = reflect::json::ondemand::parse(input, options);
+      check(doc.has_value(), "lenient utf8 with escaped string");
+      if (doc) {
+        check_eq(doc->root()["k"].as_string(), std::string_view{"\xff"});
+        check_eq(doc->root()["v"].as_string(), std::string_view{"\xc3\xa9"});
       }
     }};
 
@@ -1092,39 +1469,5 @@ auto reflect_fields(const api_slash&) {
                reflect::json::clean::fingerprint(canonical)->value);
     }};
 
-// @test api.clean.pipeline
-[[maybe_unused]] static const registrar test_api_clean_pipeline{
-    "api.clean.pipeline", [] {
-      const std::string raw =
-          R"({ "users" : [ { "name" : "A" , "tags" : [ ] } , { "name" : "B" } ] , "meta" : null })";
-      const std::string pruned =
-          reflect::json::clean::prune(raw).value();
-      check_eq(pruned,
-               std::string{R"({"users":[{"name":"A"},{"name":"B"}]})"});
-      const std::string canonical =
-          reflect::json::clean::canonical(pruned).value();
-      check_eq(canonical,
-               std::string{R"({"users":[{"name":"A"},{"name":"B"}]})"});
-      const std::string formatted =
-          reflect::json::clean::pretty(raw).value();
-      auto roundtrip = reflect::json::parser::parse(formatted);
-      check(roundtrip.has_value(), "pretty pipeline parses");
-      const std::string merged = reflect::json::clean::merge(
-          R"({"a":{"x":1},"b":null})",
-          R"({"a":{"y":2},"c":[1,2]})").value();
-      check_eq(merged, std::string{R"({"a":{"x":1,"y":2},"b":null,"c":[1,2]})"});
-      const auto digest_value = reflect::json::clean::fingerprint(merged);
-      check(digest_value.has_value(), "fingerprint pipeline");
-      if (digest_value) {
-        check_eq(digest_value->hex().size(), std::size_t{16});
-      }
-      const std::string shape_text =
-          reflect::json::clean::shape(raw).value();
-      check(reflect::json::parser::parse(shape_text).has_value(),
-            "shape output is JSON");
-      check(reflect::json::clean::minify(formatted).value() == canonical ||
-                reflect::json::clean::minify(formatted).has_value(),
-            "minify pretty output");
-    }};
-
 }  // namespace
+
