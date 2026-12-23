@@ -1,0 +1,146 @@
+name: Fuzz
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "Seconds of fuzzing per target (in minutes)"
+        required: false
+        default: "60"
+      seed:
+        description: "Optional libFuzzer rand seed"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - fuzz_json_dom_clean
+          - fuzz_json_ondemand
+          - fuzz_json_stream_patch
+          - fuzz_json_typed_builder
+    env:
+      ASAN_OPTIONS: detect_leaks=0:abort_on_error=1:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake and Ninja
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Clang 23 with libFuzzer runtime
+        shell: bash
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-23 libclang-rt-23-dev
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build/fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_COMPILER=clang++-23 \
+            -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -O1 -g" \
+            -DREFLECT_BUILD_TESTS=OFF \
+            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_BENCHMARKS=OFF \
+            -DREFLECT_BUILD_FUZZERS=ON \
+            -DREFLECT_WARNINGS_AS_ERRORS=ON
+
+      - name: Build fuzzer
+        shell: bash
+        run: |
+          cmake --build build/fuzz --target "${{ matrix.target }}" --parallel "$(nproc)"
+
+      - name: Prepare seed corpus
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          target = Path("corpus") / "${{ matrix.target }}"
+          target.mkdir(parents=True, exist_ok=True)
+          seeds = [
+              b"{}",
+              b"[]",
+              b"null",
+              b"true",
+              b"false",
+              b"0",
+              b"-0.0",
+              b"12345678901234567890",
+              b'"hello\\nworld"',
+              b'{"a":[1,2,3],"b":"x","c":{"d":null}}',
+              b'[{"a":1},{"b":[true,false]}]',
+              b'{"a":1}\\n{"b":2}\\n',
+              b'{"a":1} {"b":2}',
+              b'{"a":1},{"b":2}',
+              b'[{"a":1},{"b":2}]',
+              b'\\x1e{"a":1}\\x1e[2,3]',
+              b'[{"op":"add","path":"/a","value":1}]',
+              b'[{"op":"replace","path":"/1","value":{"x":[1,2]}}]',
+          ]
+          for index, data in enumerate(seeds):
+              (target / f"seed_{index:02d}").write_bytes(data)
+          PY
+
+      - name: Run fuzzer
+        shell: bash
+        run: |
+          duration_minutes="${{ inputs.duration_minutes || '60' }}"
+          duration_seconds=$((duration_minutes * 60))
+          workers="$(nproc)"
+          echo "Running ${{ matrix.target }} for ${duration_minutes} min on ${workers} workers"
+          mkdir -p artifacts
+          status=0
+          build/fuzz/${{ matrix.target }} \
+            -max_total_time="${duration_seconds}" \
+            -timeout=30 \
+            -rss_limit_mb=3072 \
+            -max_len=8192 \
+            -workers="${workers}" \
+            -jobs="${workers}" \
+            -seed="${{ inputs.seed || '0' }}" \
+            -print_final_stats=1 \
+            -artifact_prefix=artifacts/ \
+            "corpus/${{ matrix.target }}" > fuzz.log 2>&1 || status=$?
+          tail -80 fuzz.log || true
+          if [[ "${status}" -ne 0 ]]; then
+            exit "${status}"
+          fi
+
+      - name: Upload fuzzer artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}-artifacts
+          path: |
+            artifacts/
+            fuzz.log
+          if-no-files-found: ignore

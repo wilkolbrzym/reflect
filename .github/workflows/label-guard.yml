@@ -1,0 +1,38 @@
+name: Pull request labels
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  labels:
+    name: Require type and area labels
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check mandatory labels
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels="$(gh api --paginate "repos/${REPOSITORY}/issues/${PR_NUMBER}/labels" --jq '.[].name')"
+          echo "Labels:"
+          printf '%s\n' "${labels}"
+          has_type=0
+          has_area=0
+          while IFS= read -r label; do
+            case "${label}" in
+              type:*) has_type=1 ;;
+              area:*) has_area=1 ;;
+            esac
+          done <<< "${labels}"
+          if [[ "${has_type}" -ne 1 || "${has_area}" -ne 1 ]]; then
+            echo "Every pull request must carry at least one type:* label and one area:* label."
+            exit 1
+          fi
