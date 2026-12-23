@@ -275,6 +275,11 @@
     "description": "Hold the pull request even if checks pass."
   },
   {
+    "name": "codeql",
+    "color": "1d76db",
+    "description": "Run CodeQL code scanning on this pull request."
+  },
+  {
     "name": "good first issue",
     "color": "7057ff",
     "description": "Small, well-scoped task for a first contribution."

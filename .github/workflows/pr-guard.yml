@@ -22,10 +22,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           ASSOCIATION: ${{ github.event.pull_request.author_association }}
         run: |
-          if [ "${ASSOCIATION}" = "OWNER" ]; then
-            echo "Owner pull request; policy does not close it."
+          if [ "${ASSOCIATION}" = "OWNER" ] || [ "${PR_AUTHOR}" = "dependabot[bot]" ]; then
+            echo "Owner or Dependabot pull request; policy does not close it."
             exit 0
           fi
 
