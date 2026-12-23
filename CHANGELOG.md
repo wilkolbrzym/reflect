@@ -2,6 +2,12 @@
 
 All notable changes to Reflect are recorded here. Dates are UTC.
 
+## Unreleased
+
+### Changed
+
+- **serializer, simd, tests:** Performance: Use AVX2 plain-run scan in string escaping ([#81](https://github.com/wilkolbrzym/reflect/pull/81)).
+
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
 ### Added
