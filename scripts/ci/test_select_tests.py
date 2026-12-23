@@ -343,6 +343,24 @@ def main() -> int:
         "hold_merge",
         "merge_when_green",
         "label_notes",
+        "scope",
+        "selection",
+        "budget_row",
+        "budget_normal",
+        "budget_asan",
+        "budget_ubsan",
+        "budget_reflectsan",
+        "budget_fuzz",
+        "budget_stress",
+        "budgets",
+        "budget_reasons",
+        "job_timeout_minutes",
+        "job_timeout_test",
+        "job_timeout_sanitize",
+        "job_timeout_arm64",
+        "job_timeout_reflectsan",
+        "job_timeout_fuzz",
+        "job_timeout_stress",
     }
 
     def output_labels(result: dict[str, str]) -> set[str]:
@@ -868,6 +886,431 @@ def main() -> int:
     assert isinstance(invalid, subprocess.CompletedProcess)
     check(invalid.returncode == 2, f"invalid labels env should exit 2, got {invalid.returncode}")
     check(invalid.stdout == "", f"invalid labels env produced output: {invalid.stdout!r}")
+
+    # Adaptive budget model: documented rows, floors, ceilings, and bonuses.
+    expected_rows = {
+        "docs-only": {
+            "normal": 0,
+            "asan": 0,
+            "ubsan": 0,
+            "reflectsan": 0,
+            "fuzz": 0,
+            "stress": 0,
+        },
+        "benchmark-only": {
+            "normal": 15,
+            "asan": 15,
+            "ubsan": 15,
+            "reflectsan": 20,
+            "fuzz": 2,
+            "stress": 20,
+        },
+        "targeted": {
+            "normal": 20,
+            "asan": 20,
+            "ubsan": 20,
+            "reflectsan": 25,
+            "fuzz": 2,
+            "stress": 30,
+        },
+        "core-targeted": {
+            "normal": 30,
+            "asan": 30,
+            "ubsan": 30,
+            "reflectsan": 40,
+            "fuzz": 5,
+            "stress": 45,
+        },
+        "full-core-build": {
+            "normal": 40,
+            "asan": 40,
+            "ubsan": 40,
+            "reflectsan": 50,
+            "fuzz": 5,
+            "stress": 60,
+        },
+        "ci-tooling-full": {
+            "normal": 30,
+            "asan": 25,
+            "ubsan": 25,
+            "reflectsan": 35,
+            "fuzz": 3,
+            "stress": 30,
+        },
+    }
+    expected_floors = {
+        "normal": 10,
+        "asan": 10,
+        "ubsan": 10,
+        "reflectsan": 15,
+        "fuzz": 2,
+        "stress": 15,
+    }
+    expected_ceilings = {
+        "normal": 60,
+        "asan": 60,
+        "ubsan": 60,
+        "reflectsan": 70,
+        "fuzz": 15,
+        "stress": 120,
+    }
+    expected_bonus = {
+        "normal": 10,
+        "asan": 10,
+        "ubsan": 10,
+        "reflectsan": 10,
+        "fuzz": 3,
+        "stress": 30,
+    }
+    check(select_tests.BUDGET_ROWS == expected_rows, "budget row table drift")
+    check(select_tests.BUDGET_FLOORS == expected_floors, "budget floors drift")
+    check(select_tests.BUDGET_CEILINGS == expected_ceilings, "budget ceilings drift")
+    check(select_tests.PRIORITY_BUDGET_BONUS == expected_bonus, "priority bonus drift")
+    check(select_tests.JOB_SETUP_MINUTES == 20, "job setup overhead drift")
+    check(
+        set(select_tests.BUDGET_KINDS)
+        == {"normal", "asan", "ubsan", "reflectsan", "fuzz", "stress"},
+        "budget kinds drift",
+    )
+    for kind in select_tests.BUDGET_KINDS:
+        check(
+            select_tests.BUDGET_FLOORS[kind] <= select_tests.BUDGET_CEILINGS[kind],
+            f"{kind}: floor above ceiling",
+        )
+        for row_name, row_values in expected_rows.items():
+            value = row_values[kind]
+            if value == 0:
+                check(row_name == "docs-only", f"{row_name}: unexpected zero {kind}")
+            else:
+                check(
+                    select_tests.BUDGET_FLOORS[kind]
+                    <= value
+                    <= select_tests.BUDGET_CEILINGS[kind],
+                    f"{row_name}: {kind}={value} outside bounds",
+                )
+            if row_name != "docs-only":
+                check(
+                    expected_rows[row_name][kind] + expected_bonus[kind]
+                    <= expected_ceilings[kind],
+                    f"{row_name}: priority bonus exceeds {kind} ceiling",
+                )
+    for kind, floor in expected_floors.items():
+        ceiling = expected_ceilings[kind]
+        check(select_tests.clamp_budget(kind, 0) == 0, f"{kind}: zero sentinel")
+        check(select_tests.clamp_budget(kind, -5) == 0, f"{kind}: negative sentinel")
+        check(
+            select_tests.clamp_budget(kind, floor - 1) == floor,
+            f"{kind}: below floor not clamped",
+        )
+        check(select_tests.clamp_budget(kind, floor) == floor, f"{kind}: exact floor")
+        check(
+            select_tests.clamp_budget(kind, ceiling) == ceiling,
+            f"{kind}: exact ceiling",
+        )
+        check(
+            select_tests.clamp_budget(kind, ceiling + 1) == ceiling,
+            f"{kind}: above ceiling not clamped",
+        )
+        check(
+            select_tests.clamp_budget(kind, 9999) == ceiling,
+            f"{kind}: large value not clamped",
+        )
+    try:
+        select_tests.clamp_budget("unknown", 10)
+        check(False, "clamp_budget accepted unknown kind")
+    except ValueError:
+        check(True, "clamp_budget rejects unknown kind")
+
+    # Path scope classification and precedence.
+    scope_cases = {
+        "docs/usage.md": "docs-only",
+        "docs/usage/development.md": "docs-only",
+        "README.md": "docs-only",
+        "CHANGELOG.md": "docs-only",
+        "NOTICE": "docs-only",
+        ".github/labels.json": "docs-only",
+        ".github/dependabot.yml": "docs-only",
+        ".github/ISSUE_TEMPLATE/bug.yml": "docs-only",
+        ".github/workflows/ci.yml": "ci",
+        "scripts/ci/select_tests.py": "ci",
+        "scripts/ci/conformance_check.py": "ci",
+        "scripts/tool.py": "tooling",
+        "CMakeLists.txt": "build",
+        "CMakePresets.json": "build",
+        "requirements.txt": "build",
+        "tests/CMakeLists.txt": "build",
+        "tests/framework/test_harness.cpp": "build",
+        "tests/framework/test_main.cpp": "build",
+        "cmake/toolchains/aarch64-linux-gnu.cmake": "build",
+        "benchmarks/bench_parse.cpp": "benchmark-only",
+        "benchmarks/README.md": "benchmark-only",
+        "tests/parser/test_parser.cpp": "tests",
+        "tests/simd/test_simd.cpp": "tests",
+        "examples/basic/dom.cpp": "examples",
+        "examples/README.md": "examples",
+        "src/reflect.cppm": "core",
+        "src/engine/engine.cppm": "core",
+        "src/engine/reflection.cppm": "core",
+        "src/formats/json/scanner.cppm": "core",
+        "src/formats/json/ondemand.cppm": "core",
+        "src/formats/json/parser.cppm": "core",
+        "src/formats/json/serializer.cppm": "core",
+        "src/formats/json/stream.cppm": "core",
+        "src/formats/json/patch.cppm": "core",
+        "src/formats/json/clean.cppm": "core",
+        "src/simd/simd.cppm": "core",
+        "src/future_module.cppm": "core",
+        "LICENSE.txt": "non-core",
+        "unknown/file.txt": "non-core",
+    }
+    for path, expected_scope in sorted(scope_cases.items()):
+        check(
+            select_tests.scope_for_path(path) == expected_scope,
+            f"scope_for_path({path!r}) != {expected_scope}",
+        )
+    check(select_tests.scope_for_path(select_tests.FULL) == "core", "full scope")
+    scope_combinations = [
+        (["docs/usage.md"], "docs-only"),
+        (["docs/usage.md", "README.md"], "docs-only"),
+        (["docs/usage.md", "unknown/file.txt"], "non-core"),
+        (["docs/usage.md", "benchmarks/bench_parse.cpp"], "benchmark-only"),
+        (["docs/usage.md", "tests/parser/test_parser.cpp"], "tests"),
+        (["docs/usage.md", "examples/basic/dom.cpp"], "examples"),
+        (["docs/usage.md", ".github/workflows/ci.yml"], "ci"),
+        (["docs/usage.md", "scripts/ci/select_tests.py"], "ci"),
+        ([".github/workflows/ci.yml", "scripts/tool.py"], "tooling"),
+        (["docs/usage.md", "CMakeLists.txt"], "build"),
+        (["tests/parser/test_parser.cpp", "src/formats/json/parser.cppm"], "core"),
+        ([".github/workflows/ci.yml", "src/engine/engine.cppm"], "core"),
+        ([], "core"),
+        (["__all__"], "core"),
+    ]
+    for paths, expected_scope in scope_combinations:
+        check(
+            select_tests.changed_scope(paths) == expected_scope,
+            f"changed_scope({paths!r}) != {expected_scope}",
+        )
+
+    def parsed_budgets(result: dict[str, str]) -> dict[str, int]:
+        return json.loads(result["budgets"])
+
+    def parsed_timeouts(result: dict[str, str]) -> dict[str, int]:
+        return json.loads(result["job_timeout_minutes"])
+
+    def expected_timeouts(budgets: dict[str, int]) -> dict[str, int]:
+        return {
+            "test": budgets["normal"] + 20,
+            "arm64": budgets["normal"] + 20,
+            "sanitize": max(budgets["asan"], budgets["ubsan"]) + 20,
+            "reflectsan": budgets["reflectsan"] + 20,
+            "fuzz": budgets["fuzz"] + 20,
+            "stress": budgets["stress"] + 20,
+        }
+
+    def expect_budget_plan(
+        changed: list[str],
+        label_input: list[str] | None,
+        scope: str,
+        selection: str,
+        row: str,
+        expected_budget: dict[str, int],
+        why: str,
+    ) -> dict[str, str]:
+        result = run_selector(changed, label_list=label_input)
+        check(result.get("scope") == scope, f"{why}: scope {result.get('scope')!r}")
+        check(result.get("selection") == selection, f"{why}: selection {result.get('selection')!r}")
+        check(result.get("budget_row") == row, f"{why}: row {result.get('budget_row')!r}")
+        check(parsed_budgets(result) == expected_budget, f"{why}: budgets {result.get('budgets')!r}")
+        for kind in select_tests.BUDGET_KINDS:
+            check(
+                result.get(f"budget_{kind}") == str(expected_budget[kind]),
+                f"{why}: budget_{kind} mismatch",
+            )
+            check(
+                expected_budget[kind] == 0
+                or select_tests.BUDGET_FLOORS[kind]
+                <= expected_budget[kind]
+                <= select_tests.BUDGET_CEILINGS[kind],
+                f"{why}: {kind} budget out of bounds",
+            )
+        timeouts = parsed_timeouts(result)
+        expected_job_timeouts = expected_timeouts(expected_budget)
+        check(timeouts == expected_job_timeouts, f"{why}: job timeouts {timeouts!r}")
+        for job, minutes in expected_job_timeouts.items():
+            check(
+                result.get(f"job_timeout_{job}") == str(minutes),
+                f"{why}: job_timeout_{job} mismatch",
+            )
+        budget_bits = " ".join(
+            f"{kind}={expected_budget[kind]}m" for kind in select_tests.BUDGET_KINDS
+        )
+        expected_summary = (
+            f"budgets: {budget_bits} (scope={scope}, selection={selection}, row={row})"
+        )
+        check(
+            expected_summary in result.get("summary", ""),
+            f"{why}: summary missing {expected_summary!r}: {result.get('summary')!r}",
+        )
+        check(
+            "scope=" + scope in result.get("budget_reasons", ""),
+            f"{why}: reasons missing scope",
+        )
+        check(
+            "selection=" + selection in result.get("budget_reasons", ""),
+            f"{why}: reasons missing selection",
+        )
+        check("\n" not in result.get("budget_reasons", ""), f"{why}: multiline reasons")
+        return result
+
+    # Docs-only and docs-only with inactive or fuzz-only labels.
+    docs_budget = expect_budget_plan(
+        ["docs/usage.md"],
+        None,
+        "docs-only",
+        "targeted",
+        "docs-only",
+        expected_rows["docs-only"],
+        "docs-only budget",
+    )
+    check(
+        "no build tests selected" in docs_budget["budget_reasons"],
+        f"docs-only reason missing: {docs_budget['budget_reasons']!r}",
+    )
+    check(
+        docs_budget["summary"].startswith("style and architecture check only (1 doc files)"),
+        f"docs-only summary prefix changed: {docs_budget['summary']!r}",
+    )
+    check(
+        docs_budget["budget_reasons"]
+        == "scope=docs-only; selection=targeted; no build tests selected",
+        f"docs-only reasons formatting: {docs_budget['budget_reasons']!r}",
+    )
+    docs_high = run_selector(["docs/usage.md"], label_list=["priority: critical"])
+    check(parsed_budgets(docs_high) == expected_rows["docs-only"], "inactive docs priority must stay zero")
+    check(
+        "adds bonus minutes" not in docs_high["budget_reasons"],
+        f"inactive docs priority got bonus: {docs_high['budget_reasons']!r}",
+    )
+    docs_fuzz = run_selector(["docs/usage.md"], label_list=["needs fuzzing"])
+    check(docs_fuzz["run_build"] == "false", "docs needs fuzzing must not build")
+    check(
+        parsed_budgets(docs_fuzz)
+        == {
+            "normal": 0,
+            "asan": 0,
+            "ubsan": 0,
+            "reflectsan": 0,
+            "fuzz": 2,
+            "stress": 0,
+        },
+        f"docs needs fuzzing budgets: {docs_fuzz['budgets']!r}",
+    )
+    check(
+        "fuzzing label activates fuzz budget" in docs_fuzz["budget_reasons"],
+        f"docs fuzz reason missing: {docs_fuzz['budget_reasons']!r}",
+    )
+    check(parsed_timeouts(docs_fuzz)["fuzz"] == 22, "docs fuzz timeout")
+    docs_fuzz_high = run_selector(
+        ["docs/usage.md"], label_list=["needs fuzzing", "priority: high"]
+    )
+    check(parsed_budgets(docs_fuzz_high)["fuzz"] == 5, "docs fuzz priority bonus")
+    check(parsed_budgets(docs_fuzz_high)["normal"] == 0, "docs fuzz priority must not activate build")
+    check(parsed_timeouts(docs_fuzz_high)["fuzz"] == 25, "docs fuzz priority timeout")
+    check(
+        "priority=high adds bonus minutes" in docs_fuzz_high["budget_reasons"],
+        "docs fuzz priority reason missing",
+    )
+
+    # Benchmark-only, tests, examples, and narrow label-driven plans.
+    bench_budget = expect_budget_plan(
+        ["benchmarks/bench_parse.cpp"],
+        None,
+        "benchmark-only",
+        "targeted",
+        "benchmark-only",
+        expected_rows["benchmark-only"],
+        "benchmark-only budget",
+    )
+    check(
+        "benchmark-only change" in bench_budget["budget_reasons"],
+        "benchmark-only reason missing",
+    )
+    bench_labeled = expect_budget_plan(
+        ["benchmarks/bench_parse.cpp"],
+        ["needs benchmark"],
+        "benchmark-only",
+        "targeted",
+        "benchmark-only",
+        expected_rows["benchmark-only"],
+        "benchmark-only with needs benchmark",
+    )
+    check(
+        "label selections: perf_dom, perf_simd, perf_typed"
+        in bench_labeled["budget_reasons"],
+        f"benchmark label reason missing: {bench_labeled['budget_reasons']!r}",
+    )
+    tests_budget = expect_budget_plan(
+        ["tests/parser/test_parser.cpp"],
+        None,
+        "tests",
+        "targeted",
+        "targeted",
+        expected_rows["targeted"],
+        "tests targeted budget",
+    )
+    check(
+        "targeted tests change" in tests_budget["budget_reasons"],
+        "tests targeted reason missing",
+    )
+    examples_budget = expect_budget_plan(
+        ["examples/basic/dom.cpp"],
+        None,
+        "examples",
+        "targeted",
+        "targeted",
+        expected_rows["targeted"],
+        "examples targeted budget",
+    )
+    check(
+        "targeted examples change" in examples_budget["budget_reasons"],
+        "examples targeted reason missing",
+    )
+    narrow_budget = expect_budget_plan(
+        ["docs/usage.md"],
+        ["area: parser"],
+        "docs-only",
+        "targeted",
+        "targeted",
+        expected_rows["targeted"],
+        "narrow area label budget",
+    )
+    check(
+        "label-driven targeted build" in narrow_budget["budget_reasons"],
+        "label-driven targeted reason missing",
+    )
+    check(
+        "label selections: lexer, parser" in narrow_budget["budget_reasons"],
+        "narrow area label selection reason missing",
+    )
+    tooling_labeled = expect_budget_plan(
+        ["scripts/tool.py"],
+        ["area: parser"],
+        "tooling",
+        "targeted",
+        "targeted",
+        expected_rows["targeted"],
+        "tooling label targeted budget",
+    )
+    check(
+        "targeted non-core change" in tooling_labeled["budget_reasons"],
+        "tooling targeted reason missing",
+    )
+    perf_docs = run_selector(
+        ["docs/usage.md"], label_list=["area: performance"]
+    )
+    check(perf_docs["run_benchmarks"] == "true", "area performance benchmark hint")
+    check(parsed_budgets(perf_docs) == expected_rows["targeted"], "area performance docs budget")
+    check(perf_docs["budget_row"] == "targeted", "area performance docs row")
 
     for failure in failures:
         print(f"FAIL: {failure}")
