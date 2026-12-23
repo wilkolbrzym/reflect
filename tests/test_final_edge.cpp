@@ -1586,6 +1586,29 @@ void validate_tape(std::string_view input, const structural_index& index,
                           "invalid pointer escape");
       check_pointer_error("/a~", error_code::invalid_pointer,
                           "invalid pointer escape");
+      // Pointer escape syntax is validated for the whole pointer before
+      // traversal, so an earlier missing segment or scalar cannot mask a
+      // later malformed escape.
+      check_pointer_error("/missing/a~2", error_code::invalid_pointer,
+                          "invalid pointer escape");
+      check_pointer_error("/missing/a~", error_code::invalid_pointer,
+                          "invalid pointer escape");
+      check_pointer_error("/a~1b/missing/c~9", error_code::invalid_pointer,
+                          "invalid pointer escape");
+      check_pointer_error("/s/deeper/a~2", error_code::invalid_pointer,
+                          "invalid pointer escape");
+      auto early_escape_error =
+          reflect::json::get_path<int>(doc, "/missing/a~2");
+      check(!early_escape_error.has_value(),
+            "get_path pre-validates pointer escapes");
+      if (!early_escape_error) {
+        check_eq(early_escape_error.error().code,
+                 error_code::invalid_pointer);
+        check_eq(early_escape_error.error().message,
+                 std::string{"invalid pointer escape"});
+        check_eq(early_escape_error.error().path,
+                 std::string{"/missing/a~2"});
+      }
       check_pointer_error("/arr/01", error_code::invalid_pointer,
                           "invalid array index in pointer");
       check_pointer_error("/arr/-1", error_code::invalid_pointer,
@@ -4099,6 +4122,66 @@ void check_edge_container_equal(const final_edge_container& left,
       check(!bad_typed.has_value(), "typed stream enum error");
       if (!bad_typed) {
         check_eq(bad_typed.error().code, error_code::type_mismatch);
+      }
+    }};
+
+// @test final.depth.recursive_vs_scanner_contract
+[[maybe_unused]] static const registrar test_final_depth_frontends{
+    "final.depth.recursive_vs_scanner_contract", [] {
+      parse_options huge;
+      huge.max_depth = reflect::engine::format::hard_max_depth;
+      auto nested_arrays = [](std::size_t depth) {
+        std::string input(depth, '[');
+        input.push_back('1');
+        input.append(depth, ']');
+        return input;
+      };
+      const std::string arrays_1024 = nested_arrays(1024);
+      const std::string arrays_1025 = nested_arrays(1025);
+      auto dom_1024 = reflect::json::parse(arrays_1024, huge);
+      check(dom_1024.has_value(), "DOM accepts 1024 nesting");
+      auto dom_1025 = reflect::json::parse(arrays_1025, huge);
+      check(!dom_1025.has_value(), "DOM rejects 1025 nesting");
+      if (!dom_1025) {
+        check_eq(dom_1025.error().code, error_code::max_depth);
+        check_eq(dom_1025.error().offset, std::size_t{1024});
+        check_eq(std::string_view{dom_1025.error().message},
+                 std::string_view{"maximum nesting depth exceeded"});
+      }
+      // The scanner honors the full hard clamp of 4096 even though the
+      // recursive DOM parser is capped at 1024.
+      const structural_index scanned_1025 =
+          scan_ok(arrays_1025, huge, "scanner 1025");
+      check_eq(scanned_1025.size(), std::size_t{1026});
+      const std::string arrays_4096 = nested_arrays(4096);
+      const structural_index scanned_4096 =
+          scan_ok(arrays_4096, huge, "scanner 4096");
+      check_eq(scanned_4096.size(), std::size_t{4097});
+      auto scanned_4097 =
+          reflect::json::scanner::build(nested_arrays(4097), huge);
+      check(!scanned_4097.has_value(), "scanner rejects 4097 nesting");
+      if (!scanned_4097) {
+        check_eq(scanned_4097.error().code, error_code::max_depth);
+        check_eq(scanned_4097.error().offset, std::size_t{4096});
+      }
+      // The on-demand document parser is scanner-backed and accepts 4096.
+      auto od_1025 = reflect::json::ondemand::parse(arrays_1025, huge);
+      check(od_1025.has_value(), "on-demand accepts 1025 nesting");
+      auto od_4096 = reflect::json::ondemand::parse(arrays_4096, huge);
+      check(od_4096.has_value(), "on-demand accepts 4096 nesting");
+      if (od_4096) {
+        check(od_4096->valid(), "on-demand 4096 document valid");
+        check(od_4096->root().is_array(), "on-demand 4096 root array");
+      }
+      // Typed reflect::json::parse<T> falls back to the recursive DOM parser
+      // when the direct reader rejects the input, so it inherits the 1024 cap.
+      auto typed_1025 =
+          reflect::json::parse<std::vector<int>>(arrays_1025, huge);
+      check(!typed_1025.has_value(),
+            "typed parse fallback rejects 1025 nesting");
+      if (!typed_1025) {
+        check_eq(typed_1025.error().code, error_code::max_depth);
+        check_eq(typed_1025.error().offset, std::size_t{1024});
       }
     }};
 

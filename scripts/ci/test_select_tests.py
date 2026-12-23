@@ -150,12 +150,12 @@ def main() -> int:
 
     # New represented DOM helpers and typed tests must be selected for the
     # modules they exercise.
-    expect_labels("src/formats/json/reflect.cppm", {"reflection", "dom_api", "patch", "perf_typed"})
-    expect_labels("src/engine/reflection.cppm", {"reflection", "dom_api", "patch", "perf_typed"})
-    expect_labels("src/engine/format.cppm", {"format", "dom_api", "patch", "perf_typed"})
-    expect_labels("src/formats/json/parser.cppm", {"parser", "dom_api", "patch", "perf_typed"})
-    expect_labels("src/formats/json/lexer.cppm", {"lexer", "dom_api", "patch", "perf_typed"})
-    expect_labels("src/simd/simd.cppm", {"simd", "dom_api", "patch", "perf_typed", "perf_simd"})
+    expect_labels("src/formats/json/reflect.cppm", {"reflection", "dom_api", "patch", "perf_dom", "perf_typed"})
+    expect_labels("src/engine/reflection.cppm", {"reflection", "dom_api", "patch", "perf_dom", "perf_typed"})
+    expect_labels("src/engine/format.cppm", {"format", "dom_api", "patch", "perf_dom", "perf_typed"})
+    expect_labels("src/formats/json/parser.cppm", {"parser", "dom_api", "patch", "perf_dom", "perf_typed"})
+    expect_labels("src/formats/json/lexer.cppm", {"lexer", "dom_api", "patch", "perf_dom", "perf_typed"})
+    expect_labels("src/simd/simd.cppm", {"simd", "dom_api", "patch", "perf_dom", "perf_typed", "perf_simd"})
 
     # perf_typed must run for ondemand/scanner/reflection/builder/io changes.
     for path in (

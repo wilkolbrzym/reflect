@@ -420,9 +420,19 @@ void expect_failure(const reflect::engine::result<T>& result,
       if (escaped) {
         check_eq(*escaped, std::string_view{"a\nbA"});
       }
-      auto escaped_document = reflect::json::get_string(
+      auto escaped_repeat = reflect::json::get_string(
           escaped_doc.root()["esc"]);
-      check(escaped_document.has_value(), "escaped string lookup repeatable");
+      check(escaped_repeat.has_value(), "escaped string lookup repeatable");
+      document string_root;
+      {
+        const std::string input = R"("a\nb\u0041")";
+        string_root = parse_ok(input);
+      }
+      auto root_string = reflect::json::get_string(string_root);
+      check(root_string.has_value(), "document overload returns root string");
+      if (root_string) {
+        check_eq(*root_string, std::string_view{"a\nbA"});
+      }
     }};
 
 // @test dom_api.reflect.get_double_non_finite

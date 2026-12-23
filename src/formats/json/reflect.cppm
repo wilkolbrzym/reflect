@@ -65,6 +65,20 @@ inline bool decode_pointer_segment(std::string_view raw, std::string& out) {
   return true;
 }
 
+inline bool pointer_escapes_valid(std::string_view pointer) noexcept {
+  for (std::size_t i = 0; i < pointer.size(); ++i) {
+    if (pointer[i] != '~') {
+      continue;
+    }
+    if (i + 1 >= pointer.size() ||
+        (pointer[i + 1] != '0' && pointer[i + 1] != '1')) {
+      return false;
+    }
+    ++i;
+  }
+  return true;
+}
+
 inline bool parse_pointer_index(std::string_view segment,
                                 std::size_t& out) noexcept {
   if (segment.empty() || (segment.size() > 1 && segment.front() == '0')) {
@@ -293,6 +307,11 @@ inline engine::result<engine::value> find_path(const engine::value& root,
   if (pointer.front() != '/') {
     return detail::pointer_failure(engine::error_code::invalid_pointer,
                                    "pointer must start with '/'",
+                                   std::string{pointer});
+  }
+  if (!detail::pointer_escapes_valid(pointer)) {
+    return detail::pointer_failure(engine::error_code::invalid_pointer,
+                                   "invalid pointer escape",
                                    std::string{pointer});
   }
   engine::value current = root;

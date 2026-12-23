@@ -112,6 +112,7 @@ def dependencies(label: str) -> set[str]:
             "stability",
             "stream",
             "validate",
+            "perf_dom",
         },
         "scanner": {
             "api",
@@ -127,6 +128,7 @@ def dependencies(label: str) -> set[str]:
             "stream",
             "validate",
             "perf_typed",
+            "perf_dom",
         },
         "ondemand": {
             "api",
@@ -173,6 +175,7 @@ def dependencies(label: str) -> set[str]:
             "perf_typed",
             "reflection",
             "stability",
+            "perf_dom",
         },
         "parser": {
             "api",
@@ -187,6 +190,7 @@ def dependencies(label: str) -> set[str]:
             "reflection",
             "stability",
             "stream",
+            "perf_dom",
         },
         "serializer": {
             "api",
@@ -295,6 +299,7 @@ def dependencies(label: str) -> set[str]:
             "stream",
             "validate",
             "perf_typed",
+            "perf_dom",
         },
         "stability": {
             "api",

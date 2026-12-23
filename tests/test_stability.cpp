@@ -2026,6 +2026,25 @@ struct stability_default_container_record {
           reflect::json::ondemand::parse<double>(past_exponent);
       check(exponent_fallback.has_value() && *exponent_fallback == 1e23,
             "exponent limit overflow falls back to exact parse");
+
+      auto dom_fraction_limit = reflect::json::parse<double>(
+          valid_fraction_limit);
+      auto dom_past_fraction = reflect::json::parse<double>(
+          past_fraction_limit);
+      auto dom_exponent_limit = reflect::json::parse<double>(max_exponent);
+      auto dom_past_exponent = reflect::json::parse<double>(past_exponent);
+      check(dom_fraction_limit.has_value() &&
+                *dom_fraction_limit == *fraction_limit,
+            "DOM fraction digit boundary matches on-demand");
+      check(dom_past_fraction.has_value() &&
+                *dom_past_fraction == *fraction_fallback,
+            "DOM past fraction boundary matches on-demand");
+      check(dom_exponent_limit.has_value() &&
+                *dom_exponent_limit == *exponent_limit,
+            "DOM exponent boundary matches on-demand");
+      check(dom_past_exponent.has_value() &&
+                *dom_past_exponent == *exponent_fallback,
+            "DOM past exponent boundary matches on-demand");
     }};
 
 }  // namespace

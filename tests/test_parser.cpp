@@ -2260,4 +2260,90 @@ void expect_error_depth_parity(
       check_eq(edge_value.as_int64(), std::int64_t{1});
     }};
 
+// @test parser.depth.recursive_cap_contract
+[[maybe_unused]] static const registrar test_parser_depth_recursive_cap_contract{
+    "parser.depth.recursive_cap_contract", [] {
+      reflect::engine::format::parse_options huge;
+      huge.max_depth = reflect::engine::format::hard_max_depth;
+      auto nested_arrays = [](std::size_t depth) {
+        std::string input(depth, '[');
+        input.push_back('1');
+        input.append(depth, ']');
+        return input;
+      };
+      auto nested_objects = [](std::size_t depth) {
+        std::string input;
+        input.reserve(depth * 6 + 1);
+        for (std::size_t level = 0; level < depth; ++level) {
+          input += "{\"a\":";
+        }
+        input.push_back('1');
+        input.append(depth, '}');
+        return input;
+      };
+      auto expect_depth_failure =
+          [](const reflect::engine::result<document>& result,
+             std::size_t expected_offset, std::string_view label) {
+            check(!result.has_value(), std::string{label} + " should fail");
+            if (!result) {
+              check_eq(result.error().code,
+                       reflect::engine::error_code::max_depth);
+              check_eq(result.error().offset, expected_offset);
+              check_eq(std::string_view{result.error().message},
+                       std::string_view{"maximum nesting depth exceeded"});
+            }
+          };
+      const std::string arrays_1024 = nested_arrays(1024);
+      auto accepted_arrays = reflect::json::parse(arrays_1024, huge);
+      check(accepted_arrays.has_value(),
+            "DOM accepts 1024 nested arrays under max_depth 4096");
+      if (accepted_arrays) {
+        value current = accepted_arrays->root();
+        for (std::size_t level = 0; level < 1024; ++level) {
+          check(current.is_array(), "nested array level");
+          current = current[std::size_t{0}];
+        }
+        check_eq(current.as_int64(), std::int64_t{1});
+      }
+      expect_depth_failure(reflect::json::parse(nested_arrays(1025), huge),
+                           std::size_t{1024},
+                           "DOM rejects 1025 nested arrays");
+      // 4096 nested arrays pass the leading-run pre-scan check but still
+      // trip the recursive parser's 1024 container cap.
+      expect_depth_failure(reflect::json::parse(nested_arrays(4096), huge),
+                           std::size_t{1024},
+                           "DOM caps 4096 nested arrays at 1024");
+      const std::string objects_1024 = nested_objects(1024);
+      auto accepted_objects = reflect::json::parse(objects_1024, huge);
+      check(accepted_objects.has_value(),
+            "DOM accepts 1024 nested objects under max_depth 4096");
+      if (accepted_objects) {
+        value current = accepted_objects->root();
+        for (std::size_t level = 0; level < 1024; ++level) {
+          check(current.is_object(), "nested object level");
+          current = current["a"];
+        }
+        check_eq(current.as_int64(), std::int64_t{1});
+      }
+      expect_depth_failure(reflect::json::parse(nested_objects(1025), huge),
+                           std::size_t{5120},
+                           "DOM rejects 1025 nested objects");
+      std::string mixed(512, '[');
+      for (int level = 0; level < 513; ++level) {
+        mixed += "{\"a\":";
+      }
+      mixed.push_back('1');
+      mixed.append(513, '}');
+      mixed.append(512, ']');
+      expect_depth_failure(reflect::json::parse(mixed, huge),
+                           std::size_t{3072},
+                           "DOM depth cap counts mixed containers");
+      reflect::engine::format::parse_options once_over;
+      once_over.max_depth = 1025;
+      expect_depth_failure(
+          reflect::json::parse(nested_arrays(1025), once_over),
+          std::size_t{1024},
+          "DOM rejects depth 1025 with max_depth 1025");
+    }};
+
 }  // namespace
