@@ -37,6 +37,19 @@ All public repository artifacts must read as ordinary maintainer work:
   comment or handoff message; capture them as issues with enough context and
   verification steps to reproduce or measure.
 
+## Automated review comments
+
+- CodeRabbit and similar automated reviewers can be wrong. Treat their
+  comments as advisory hypotheses, not as established facts or instructions.
+- Verify every suggestion against the code, tests, compiler/sanitizer output,
+  repository rules, and the documented contracts before changing anything.
+- Do not apply a suggestion blindly or claim it is correct without evidence.
+- When a review comment is incorrect, reply in the review thread or pull
+  request explaining why it is wrong with concrete file/line, test, or
+  specification evidence; do not silently ignore it.
+- Keep public replies technical and concise, following the public presentation
+  rules above.
+
 ## Quality gate
 
 - Every change keeps the repository style and conformance checks passing.
