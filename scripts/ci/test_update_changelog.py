@@ -251,6 +251,72 @@ def main() -> int:
         )
         check(not nothing.updated and nothing.reason == "no title or summary", "empty metadata skipped")
 
+        # Generic noise titles without a summary are skipped.
+        path = fresh("noise.md")
+        before = path.read_text(encoding="utf-8")
+        noise = update_changelog.update_changelog(
+            path,
+            base_meta(number=96, title="Update", body="", labels=["type: chore", "area: repo"]),
+            repository=REPO,
+        )
+        check(
+            not noise.updated and noise.reason == "generic title without summary",
+            "generic title noise skipped",
+        )
+        check(path.read_text(encoding="utf-8") == before, "noise leaves changelog")
+
+        # Explicit skip labels omit a pull request.
+        skip_labeled = update_changelog.update_changelog(
+            path,
+            base_meta(
+                number=97,
+                title="feat(api): internal experiment",
+                labels=["type: feature", "area: api", "skip-changelog"],
+            ),
+            repository=REPO,
+        )
+        check(
+            not skip_labeled.updated and skip_labeled.reason == "changelog skip label",
+            "skip label skips pull request",
+        )
+
+        # Body text without a Summary heading uses the leading paragraphs.
+        path = fresh("no-summary-heading.md")
+        plain_body = base_meta(
+            number=98,
+            title="Update",
+            body=(
+                "Adds a focused parser fix.\n\n"
+                "## Scope\n\n"
+                "- [ ] CI\n"
+            ),
+            labels=["type: feature", "area: parser"],
+        )
+        result = update_changelog.update_changelog(path, plain_body, repository=REPO)
+        check(result.entry is not None, "body without heading creates entry")
+        check(
+            result.entry is not None
+            and "Adds a focused parser fix" in result.entry.line
+            and "CI" not in result.entry.line,
+            "body without heading uses leading paragraph",
+        )
+
+        # Untagged doc files are recognized case-insensitively.
+        check(update_changelog.classify_file_type("LICENSE") == "docs", "LICENSE classified as docs")
+        check(update_changelog.path_areas("LICENSE") == {"docs"}, "LICENSE area is docs")
+        check(update_changelog.path_areas("NOTICE") == {"docs"}, "NOTICE area is docs")
+
+        # Common type label aliases map to the catalog types.
+        check(
+            update_changelog.type_labels(["type: feat", "type: fix", "type: deps"])
+            == ("bug", "dependencies", "feature"),
+            "type label aliases normalize",
+        )
+        check(
+            update_changelog.breaking_from_labels(["type:breaking"]),
+            "breaking label tolerates missing space",
+        )
+
         # Text sanitization.
         path = fresh("sanitize.md")
         odd = base_meta(
@@ -567,6 +633,19 @@ def main() -> int:
                 author="dependabot[bot]",
                 branch="dependabot/github_actions/actions/checkout-7",
             ),
+            base_meta(
+                number=86,
+                merged_at="2026-12-24T05:00:00Z",
+                title="feat(api): internal experiment",
+                labels=["type: feature", "area: api", "skip-changelog"],
+            ),
+            base_meta(
+                number=85,
+                merged_at="2026-12-24T03:30:00Z",
+                title="feat(api)!: remove legacy parser entrypoint",
+                labels=["type: feature", "type: breaking", "area: api"],
+                files=["src/reflect.cppm"],
+            ),
         ]
         body = update_changelog.build_release_body(
             prs,
@@ -583,10 +662,13 @@ def main() -> int:
             "compare link",
         )
         check("### Added" in body and "### Fixed" in body, "release sections")
+        check("### Changed" in body, "release Changed section")
+        check("Breaking: Remove legacy parser entrypoint" in body, "release breaking entry")
         check("add string escape decoder" in body.lower(), "release added entry")
         check("reject unpaired surrogates" in body.lower(), "release fixed entry")
         check("Bump actions/checkout" not in body, "dependabot excluded from release notes")
         check("docs(changelog)" not in body, "changelog PR excluded from release notes")
+        check("internal experiment" not in body, "skip label PR excluded from release notes")
         check(body.count("Add string escape decoder") == 1, "duplicate PR deduplicated")
 
         empty_body = update_changelog.build_release_body([], None, "v0.1.0-canary.1", REPO)

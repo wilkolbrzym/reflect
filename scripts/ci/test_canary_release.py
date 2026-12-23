@@ -54,6 +54,7 @@ class FakeGitHubAPI:
         self.main_shas: list[str] = [MAIN_SHA]
         self.main_calls = 0
         self.check_runs: dict[str, list[dict[str, Any]]] = {}
+        self.check_run_sequences: dict[str, list[list[dict[str, Any]]]] = {}
         self.check_calls: list[str] = []
         self.pull_pages: dict[int, list[dict[str, Any]]] = {}
         self.pull_files: dict[int, list[str]] = {}
@@ -75,6 +76,11 @@ class FakeGitHubAPI:
 
     def list_check_runs(self, sha: str) -> list[dict[str, Any]]:
         self.check_calls.append(sha)
+        sequence = self.check_run_sequences.get(sha)
+        if sequence:
+            if len(sequence) > 1:
+                return list(sequence.pop(0))
+            return list(sequence[0])
         return list(self.check_runs.get(sha, []))
 
     def list_closed_pulls_page(self, page: int) -> list[dict[str, Any]]:
@@ -277,6 +283,19 @@ def main() -> int:
         datetime(2026, 12, 21, 23, 59, 59, tzinfo=timezone.utc),
     )
     check_result(not allowed and "48 hours" in reason, "cadence skips before 48 hours")
+    allowed, reason = canary_release.cadence_decision(
+        [{"tag_name": "v0.1.0-canary.1", "target_commitish": OLD_SHA}],
+        NOW,
+    )
+    check_result(allowed and "timestamp" in reason, "cadence allows release without timestamp")
+    allowed, _ = canary_release.cadence_decision(
+        [
+            release("v0.1.0-canary.1", OLD_SHA),
+            {"tag_name": "v0.1.1-canary.9", "published_at": "2026-12-22T00:00:00Z"},
+        ],
+        NOW,
+    )
+    check_result(allowed, "other canary versions do not affect cadence")
     api = configured_api()
     result = canary_release.run_release(
         api,
@@ -344,7 +363,7 @@ def main() -> int:
     check_result("docs(changelog)" not in body, "changelog PR excluded")
     check_result("actions/checkout" not in body, "dependabot PR excluded")
     check_result(94 not in api.file_calls and 93 not in api.file_calls, "skipped PRs avoid file API calls")
-    check_result(api.main_calls == 2, "main resolved before and after wait")
+    check_result(api.main_calls >= 4, "main resolved before and after wait and before release")
 
     # Failed, missing, pending, and cancelled checks block release.
     api = configured_api()
@@ -425,6 +444,51 @@ def main() -> int:
     check_result(clock.value >= 10, "pending poll reaches timeout")
     check_result(bool(clock.sleeps), "pending poll sleeps")
     check_result(not api.created, "pending CodeQL creates nothing")
+
+    # Pending checks that become green within the timeout proceed to release.
+    api = configured_api()
+    pending_then_green = [
+        check("CI gate"),
+        check("Analyze (actions)", status="in_progress", conclusion=None),
+        check("Analyze (c-cpp)"),
+        check("Analyze (python)"),
+    ]
+    api.check_run_sequences[MAIN_SHA] = [pending_then_green, green_checks()]
+    clock = FakeClock()
+    result = canary_release.run_release(
+        api,
+        REPO,
+        now=NOW,
+        wait_timeout_seconds=100,
+        poll_seconds=10,
+        settle_polls=1,
+        clock_fn=clock.now,
+        sleep_fn=clock.sleep,
+        log=lambda _msg: None,
+    )
+    check_result(result.created and result.tag == "v0.1.0-canary.2", "pending then green creates")
+    check_result(clock.value >= 10, "pending then green waits once")
+    check_result(len(api.check_calls) >= 2, "pending then green polls again")
+
+    # Timeout still applies when consecutive green polls are not reached.
+    api = configured_api()
+    clock = FakeClock()
+    expect_error(
+        lambda: canary_release.run_release(
+            api,
+            REPO,
+            now=NOW,
+            wait_timeout_seconds=5,
+            poll_seconds=10,
+            settle_polls=3,
+            clock_fn=clock.now,
+            sleep_fn=clock.sleep,
+            log=lambda _msg: None,
+        ),
+        "timed out waiting for checks",
+        "green checks need the requested settle polls within the timeout",
+    )
+    check_result(not api.created, "unsettled green checks create nothing")
 
     api = configured_api()
     api.check_runs[MAIN_SHA] = [
@@ -529,6 +593,18 @@ def main() -> int:
         "main moving during settle blocks release",
     )
     check_result(not api.created, "settle moved main creates nothing")
+
+    # Main moving while pull request metadata is collected aborts before create.
+    api = configured_api()
+    api.main_shas = [MAIN_SHA, MAIN_SHA, MAIN_SHA, MAIN_SHA, MOVED_SHA]
+    expect_error(
+        lambda: canary_release.run_release(
+            api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
+        ),
+        "main moved",
+        "main moving before release creation blocks release",
+    )
+    check_result(not api.created, "late moved main creates nothing")
 
     # Forced cadence still enforces the check gates.
     api = configured_api()

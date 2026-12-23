@@ -113,13 +113,21 @@ GENERIC_TITLES = {
 }
 
 DOC_FILES = {
-    "README.md",
-    "CONTRIBUTING.md",
-    "SECURITY.md",
-    "CODE_OF_CONDUCT.md",
-    "NOTICE",
-    "LICENSE",
-    "AGENTS.md",
+    "readme.md",
+    "contributing.md",
+    "security.md",
+    "code_of_conduct.md",
+    "notice",
+    "license",
+    "agents.md",
+}
+
+SKIP_LABELS = {
+    "skip-changelog",
+    "no-changelog",
+    "no changelog",
+    "changelog: skip",
+    "changelog: none",
 }
 
 EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]")
@@ -179,6 +187,8 @@ def sanitize_text(value: Any, limit: int = 0) -> str:
 
 def label_names(meta: dict[str, Any]) -> list[str]:
     raw = meta.get("labels") or []
+    if isinstance(raw, str):
+        raw = [raw]
     names: list[str] = []
     for item in raw:
         if isinstance(item, dict):
@@ -202,6 +212,8 @@ def changed_files(meta: dict[str, Any]) -> list[str]:
     raw = meta.get("files")
     if raw is None:
         raw = meta.get("changed_files") or []
+    if isinstance(raw, str):
+        raw = [raw]
     files: list[str] = []
     for item in raw:
         if isinstance(item, dict):
@@ -255,6 +267,10 @@ def is_changelog_only(files: Iterable[str]) -> bool:
     return bool(normalized) and all(path == "CHANGELOG.md" for path in normalized)
 
 
+def has_skip_label(labels: Iterable[str]) -> bool:
+    return any(label.lower().strip() in SKIP_LABELS for label in labels)
+
+
 def skip_reason(meta: dict[str, Any]) -> str | None:
     if is_changelog_branch(branch_name(meta)):
         return "changelog pull request"
@@ -262,6 +278,8 @@ def skip_reason(meta: dict[str, Any]) -> str | None:
         return "changelog-only change"
     if is_dependabot(meta):
         return "dependabot update"
+    if has_skip_label(label_names(meta)):
+        return "changelog skip label"
     return None
 
 
@@ -330,13 +348,19 @@ def type_labels(labels: Iterable[str]) -> tuple[str, ...]:
             name = label.split(":", 1)[1].strip().lower()
             if name in TYPE_LABELS and name != "breaking":
                 found.add(name)
+            elif name in CONVENTIONAL_TYPES:
+                mapped = CONVENTIONAL_TYPES[name]
+                if mapped != "breaking":
+                    found.add(mapped)
     return tuple(sorted(found))
 
 
 def breaking_from_labels(labels: Iterable[str]) -> bool:
-    return any(
-        label.lower().strip() == "type: breaking" for label in labels
-    )
+    for label in labels:
+        text = label.lower().strip()
+        if text.startswith("type:") and text.split(":", 1)[1].strip() == "breaking":
+            return True
+    return False
 
 
 def area_labels(labels: Iterable[str]) -> tuple[str, ...]:
@@ -574,15 +598,19 @@ def build_entry(meta: dict[str, Any], repository: str | None = None) -> EntryRes
     areas_tuple = tuple(sorted(set(areas)))
     types_tuple = tuple(sorted(set(types)))
 
+    if not title_text and not body_summary:
+        return EntryResult(skipped=True, reason="no title or summary", entry=None)
     generic = title_text.lower() in GENERIC_TITLES or len(title_text) < 4
-    if generic and body_summary:
+    if generic:
+        if not body_summary:
+            return EntryResult(
+                skipped=True, reason="generic title without summary", entry=None
+            )
         text = body_summary
     elif title_text:
         text = title_text
-    elif body_summary:
-        text = body_summary
     else:
-        return EntryResult(skipped=True, reason="no title or summary", entry=None)
+        text = body_summary
 
     text = sanitize_text(text, limit=240)
     if not text.endswith("..."):

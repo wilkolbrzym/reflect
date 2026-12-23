@@ -391,6 +391,7 @@ def wait_for_checks(
             )
 
     while True:
+        verify_main()
         runs = api.list_check_runs(sha)
         state = evaluate_check_runs(runs, required_names)
         if state.failed:
@@ -403,21 +404,16 @@ def wait_for_checks(
                 f"all checks completed successfully on {sha} "
                 f"({clean_polls}/{settle})"
             )
+            # Reject a move that happened while the check runs were fetched.
+            verify_main()
             if clean_polls >= settle:
                 return runs
         else:
             clean_polls = 0
             log(f"waiting for checks on {sha}: {state.detail()}")
-            verify_main()
-            if clock_fn() >= deadline:
-                raise ReleaseError(
-                    f"timed out waiting for checks on {sha}: {state.detail()}"
-                )
         now = clock_fn()
         remaining = deadline - now
         if remaining <= 0:
-            if state.ok:
-                return runs
             raise ReleaseError(
                 f"timed out waiting for checks on {sha}: {state.detail()}"
             )
@@ -607,6 +603,15 @@ def run_release(
         metadata, previous_tag, tag, repository, verified_sha=main_sha
     )
     name = release_label(number)
+
+    # Final verification after the metadata reads: never tag a SHA that is no
+    # longer the tip of main.
+    current_main = api.get_main_sha()
+    if current_main != main_sha:
+        raise ReleaseError(
+            f"main moved from {main_sha} to {current_main} before creating "
+            "the release; aborting without creating a release"
+        )
     payload = {
         "tag_name": tag,
         "target_commitish": main_sha,
@@ -676,7 +681,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     repository = args.repository or str(os.environ.get("GITHUB_REPOSITORY", ""))
-    token = str(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "")
+    token = str(os.environ.get("GITHUB_TOKEN") or "")
     force_cadence = args.force_cadence or str(
         os.environ.get("FORCE_CADENCE", "")
     ).lower() in {"1", "true", "yes"}
