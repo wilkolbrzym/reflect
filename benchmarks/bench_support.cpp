@@ -833,11 +833,6 @@ std::vector<run_case> build_run_plan(
     const options& opts, const std::vector<std::string>& standard_payloads,
     int default_iterations, const std::vector<std::string>& hard_payloads) {
   std::vector<run_case> plan;
-  const bool has_tier = [&]() {
-    return opts.tier == "standard" || opts.tier == "large" ||
-           opts.tier == "hard" || opts.tier == "all";
-  }();
-  (void)has_tier;
   const bool explicit_payload =
       opts.payload_set && opts.payload != "all";
   auto add_cases = [&](const std::string& tier,

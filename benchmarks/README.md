@@ -1,37 +1,45 @@
 # Benchmarks
 
 Reflect ships deterministic, dependency-free benchmark executables for the DOM
-parser, the on-demand reader, typed reflection parse/stringify, and the SIMD
-kernel primitives. They report median and mean latency (ns/op) and throughput
-(MiB/s) over repeated runs with warmup and a checksum to prevent dead-code
-elimination.
+parser, the on-demand reader, typed reflection parse/stringify, the clean
+toolkit, JSON Patch/validate/stream workloads, and the SIMD kernel primitives.
+They report wall and thread CPU time, min/median/p95/mean latency (ns/op) and
+throughput (MiB/s), CV, peak RSS, and a checksum over consumed results to
+prevent dead-code elimination. Iterations are warmed up, optionally pinned with
+`sched_setaffinity`, and may run in multiple rounds.
 
 The project makes no unmeasured performance claim. A fair head-to-head
 comparison against pinned Glaze `v9.1.0` and simdjson `v5.5.0` (same payloads,
-compiler, flags, iteration count, and identical checksums) is documented in
-[COMPARISON.md](COMPARISON.md) and can be reproduced with:
+compiler, flags, rounds, warmup, and identical checksums) is documented in
+[COMPARISON.md](COMPARISON.md) with fresh GCC 16 and Clang 23 Release results
+and can be reproduced with:
 
 ```bash
 COMPARE_DEPS_DIR=/tmp/bench-deps-pinned \
-  bash scripts/ci/run_external_compare.sh --iterations 10 --bytes 262144
-# Multi-size JSON Lines:
-COMPARE_DEPS_DIR=/tmp/bench-deps-pinned \
-  bash scripts/ci/run_external_compare.sh --iterations 10 \
-  --sizes 65536,262144,1048576 --json
+  bash scripts/ci/run_external_compare.sh --iterations 10 --warmup 5 --rounds 3 --json
+# Multi-size / tiers:
+/tmp/reflect-build/wave7-bench/benchmarks/reflect_bench_against_libs \
+  --sizes 65536,262144,1048576 --iterations 10 --json
+/tmp/reflect-build/wave7-bench/benchmarks/reflect_bench_against_libs \
+  --tier hard --iterations 5 --warmup 2 --rounds 2 --json
+/tmp/reflect-build/wave7-bench/benchmarks/reflect_bench_against_libs \
+  --tier large --payload records --iterations 2 --warmup 1 --rounds 1 --json
 ```
 
 The comparison harness lives in `bench_against_libs.cpp` and is built only
 when configured with `-DREFLECT_COMPARE_DEPS_DIR=<dir containing glaze/ and
-simdjson/>`. It accepts `--iterations N`, `--warmup N`, `--bytes N`,
-`--sizes N[,N...]`, and `--json`; default output is a Markdown table with
-bytes, min/median/p95 MiB/s and ns/op, checksum, and checksum stability. JSON
-Lines output includes the same fields plus `library`, `bytes`, `compiler`,
-`build_type`, `iterations`, and `warmup`. The harness exits non-zero on a
-failed operation, an unstable checksum, or a checksum mismatch between
-libraries. Its on-demand rows cover parse/index, document iteration traversal,
-positional indexing, and key lookup for Reflect `ondemand`, simdjson
-`ondemand::parser`, and Glaze `lazy_json`, alongside the existing DOM, typed,
-and stringify rows.
+simdjson/>`. It accepts `--iterations N`, `--warmup N`, `--rounds N`,
+`--bytes N`, `--sizes N[,N...]`, `--large-bytes N[,N...]`,
+`--tier standard|large|hard|all`, `--payload <name|all>`, `--no-pin`, and
+`--json`; default output is a Markdown table, JSON Lines output includes
+`library`, `tier`, `bytes`, `compiler`, `build_type`, `arch`, `iterations`,
+`warmup`, `rounds`, `pinned_cpu`, `rss_peak_bytes`, wall/CPU statistics, CV,
+and checksum stability. The harness exits non-zero on a failed operation, an
+unstable checksum, or a checksum mismatch between libraries. Its on-demand rows
+split validation from lazy parsing (`ondemand_validate`, `ondemand_parse`,
+`ondemand_parse_lazy`) and cover traversal, positional indexing, and key lookup
+(including `wide_objects`) for Reflect `ondemand`, simdjson `ondemand::parser`,
+and Glaze `lazy_json`, alongside DOM, typed, and stringify rows.
 
 ## Executables
 
@@ -42,10 +50,16 @@ and stringify rows.
   `stringify`.
 - `reflect_bench_simd`: `classify_block`, `scan_plain_run`, `skip_whitespace`,
   and `parse_u64_digits` kernels from `reflect.simd`.
+- `reflect_bench_clean`: `clean::minify`, `pretty`, `canonical`, `prune`,
+  `merge`, `fingerprint`, and `shape`.
+- `reflect_bench_workloads`: `validate`, `validate_many`, `stream` (NDJSON
+  document stream), and `patch` (RFC 6902 JSON Patch apply) modes.
 
-All benchmarks are compiled against `reflect::reflect` with `-O3` in Release
-and warnings-as-errors when `REFLECT_WARNINGS_AS_ERRORS=ON`. No `-march=native`
-or LTO flags are added; ISA selection happens at runtime through `reflect.simd`.
+All benchmarks are compiled against `reflect::reflect` with warnings-as-errors
+when `REFLECT_WARNINGS_AS_ERRORS=ON`. The reproducible Release commands use
+`-O3 -DNDEBUG -march=native` (GCC 16 additionally needs `-fno-builtin-memcpy`
+for its scanner snapshot workaround; Clang 23 does not). No LTO is enabled;
+`--isa` still forces a specific SIMD path at runtime through `reflect.simd`.
 
 ## Payloads and modes
 
@@ -57,6 +71,36 @@ size is reached (default 262144 bytes, approximately 256 KiB):
   `\uXXXX` strings.
 - `numbers`: array of mixed signed integers, fixed decimals, and exponents.
 - `nested`: array of objects with nested arrays and objects.
+- `telemetry`: realistic API/telemetry records with timestamps, services,
+  regions, metrics, and status codes.
+- `config`: pretty-printed indented configuration with services and features.
+- `geojson`: GeoJSON FeatureCollection with Polygon coordinates and properties.
+- `products`: product catalog records with UTF-8/escaped names, prices, tags,
+  dimensions, and descriptions.
+- `events`: log/event records with levels, trace ids, escaped messages, and
+  nested attributes.
+- `ndjson`: JSON Lines stream of `events` records (stream/validate_many mode).
+- `unicode_escaped`: escaped quotes/backslashes/control chars, raw UTF-8, and
+  `\uXXXX`/surrogate-pair text.
+- `numeric_arrays`: large integer, fixed-decimal, scientific, and matrix arrays.
+- `wide_objects`: 95-field objects with hot key lookup fields at varied offsets.
+- `long_strings`: arrays of objects containing long mixed escaped/raw strings.
+- `deep_nesting`: 48-level nested objects.
+- `whitespace_stress`: heavily indented/spaced pretty JSON.
+- `numeric_stress`: edge numeric tokens (zero/negative zero, exponents,
+  min/max double, large integers).
+- `patch_target`: inventory document used by JSON Patch apply workloads.
+
+Tiers select payload/size plans (`--tier standard|large|hard|all`):
+
+- `standard`: 262,144-byte target (or `--bytes`/`--sizes`), default payloads
+  per executable (comparison harness: `records`, `strings`, `numbers`,
+  `nested`).
+- `hard`: `strings`, `unicode_escaped`, `numeric_arrays`, `numeric_stress`,
+  `wide_objects`, `long_strings`, `deep_nesting`, `whitespace_stress`, `events`.
+- `large`: 16/64/128/256 MiB by default (`--large-bytes` or `--sizes`),
+  low default iterations (3), per-row peak RSS reporting.
+- `all`: combines standard + hard + large plans.
 
 Common CLI options:
 
@@ -64,36 +108,61 @@ Common CLI options:
 - `--isa <name|auto>`: force an ISA via `reflect::simd::set_isa_override`.
   Unsupported ISAs print an error and exit with code 2.
 - `--list-isas`: print supported ISA names, one per line, and exit 0.
-- `--iterations N`: measured iterations (defaults: 50 for parse/traverse,
-  200 for SIMD kernels).
+- `--iterations N`: measured iterations per round (defaults: 50 for
+  parse/traverse/clean/workloads, 200 for SIMD kernels, 3 for large tier).
 - `--warmup N`: warmup iterations (default 3).
+- `--rounds N`: interleaved measurement rounds (default 1; each round runs the
+  measured iterations and samples are aggregated into min/median/p95/mean/CV).
 - `--bytes N`: target payload or buffer size in bytes.
-- `--sizes N[,N...]`: comparison harness only; run every payload at each
-  target size in one invocation.
+- `--sizes N[,N...]`: run every payload at each target size in one invocation.
+- `--large-bytes N[,N...]`: override the large-tier sizes.
+- `--tier <standard|large|hard|all>`: select payload/size plan (default
+  `standard`).
 - `--payload <name|all>`: payload shape.
 - `--mode <name>`: benchmark-specific mode (for example `parse`, `stringify`,
-  `both`, `traverse`, `typed`, `classify`, `all`).
+  `both`, `traverse`, `typed`, `classify`, `clean`, `validate`,
+  `validate_many`, `stream`, `patch`, `all`).
+- `--no-pin`: disable thread CPU pinning.
 
 Each JSON line includes the benchmark name, label (from
 `REFLECT_BENCH_LABEL`), mode, payload, resolved ISA, requested ISA, compiler,
-build type, target architecture, byte count, iterations, warmup, median/mean
-throughput and latency, and a checksum.
+build type, target architecture, tier, byte count, iterations, warmup, rounds,
+pinned CPU, peak RSS, wall and thread-CPU min/median/p95/mean throughput and
+latency, CV, `cpu_per_wall`, stalled iterations, sample count, and checksum
+stability.
 
 ## Building and running locally
 
 ```bash
+# GCC 16 (add -DCMAKE_CXX_FLAGS="-fno-builtin-memcpy" for the GCC 16 snapshot)
 cmake -S . -B build/bench -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER=g++-16 \
+  -DCMAKE_CXX_FLAGS="-fno-builtin-memcpy" \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -march=native" \
   -DREFLECT_BUILD_TESTS=OFF \
   -DREFLECT_BUILD_EXAMPLES=OFF \
   -DREFLECT_BUILD_BENCHMARKS=ON \
   -DREFLECT_WARNINGS_AS_ERRORS=ON
 cmake --build build/bench --parallel
 build/bench/benchmarks/reflect_bench_parse --list-isas
-build/bench/benchmarks/reflect_bench_parse --isa avx2 --iterations 20
+build/bench/benchmarks/reflect_bench_parse --isa avx2 --iterations 20 --rounds 3 --json
 build/bench/benchmarks/reflect_bench_simd --mode all --json
+build/bench/benchmarks/reflect_bench_workloads --mode patch --iterations 5 --json
+
+# Clang 23 (no -fno-builtin-memcpy needed; clean -Werror build)
+cmake -S . -B build/bench-clang -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=clang++-23 \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -march=native" \
+  -DREFLECT_BUILD_TESTS=OFF \
+  -DREFLECT_BUILD_EXAMPLES=OFF \
+  -DREFLECT_BUILD_BENCHMARKS=ON \
+  -DREFLECT_WARNINGS_AS_ERRORS=ON \
+  -DREFLECT_COMPARE_DEPS_DIR=/tmp/bench-deps-pinned
+cmake --build build/bench-clang --parallel
 ```
+
 
 Run the automated native matrix (auto plus every supported forced ISA) and
 write JSON plus `summary.md` to an output directory:
@@ -199,17 +268,39 @@ ARM64 runner instead.
 
 Artifacts are uploaded as JSON results plus `summary.md` per job.
 
+Clang 23 parity is verified by configuring the same benchmark targets with
+`-DCMAKE_CXX_COMPILER=clang++-23` and Release `-O3 -DNDEBUG -march=native`
+(no GCC-specific `-fno-builtin-memcpy` workaround); all benchmark targets build
+with `-Werror`, and every GCC/Clang checksum matches in
+[COMPARISON.md](COMPARISON.md). The dedicated Clang benchmark CI matrix is
+maintained alongside the GCC 16 jobs.
+
 ## Methodology and caveats
 
 - Each operation is warmed up (`warmup`, default 3) and timed over the
-  configured iterations with `std::chrono::steady_clock`. The median is
-  reported alongside the mean; outliers still show up in the mean.
+  configured iterations and rounds. Wall time uses `std::chrono::steady_clock`
+  and thread CPU time uses `CLOCK_THREAD_CPUTIME_ID`; min, median, p95, mean,
+  and CV are reported for both. The benchmark thread is pinned with
+  `sched_setaffinity` when available (`--no-pin` disables); `cpu_per_wall`
+  exposes descheduling or borrowing, and `stalled_iterations` counts samples
+  over 2x median wall time.
 - A checksum derived from parsed node counts, extracted values, or kernel
   outputs is XORed into a volatile sink and reported so dead-code elimination
   does not distort results. Deterministic payloads let comparisons detect
-  checksum changes across ISAs.
+  checksum changes across ISAs, rounds, and GCC/Clang; the harness verifies
+  stability and cross-library equality.
 - Throughput is MiB/s (1024 * 1024 bytes) based on the payload or processed
-  buffer size per operation; latency is nanoseconds per operation.
+  buffer size per operation; latency is nanoseconds per operation. Peak RSS
+  (`VmHWM`) is reported per row (reset before each payload/size case), which
+  makes the large-file tier's memory bound visible.
+- Fresh 2026-12-23 results on the EPYC 7763 host: see
+  [COMPARISON.md](COMPARISON.md) for full GCC 16 and Clang 23 tables, hard
+  workload rows, 16-256 MiB large-file rows, and Reflect-only clean/validate/
+  stream/patch rows. Recorded records medians (GCC / Clang MiB/s) include
+  Reflect DOM parse 556/530 vs simdjson 796/948 vs Glaze 127/119; on-demand
+  traverse 211/216 vs 310/325 vs 171/192; typed records 600/361 vs 516/539 vs
+  565/513; typed stringify 272/228 vs Glaze 454/378. All checksums matched
+  across compilers and libraries; 256 MiB records peaked at ~3.28 GiB RSS.
 - Emulated runs (QEMU, Intel SDE) measure functional correctness and relative
   ISA behavior only. Their absolute throughput is dominated by simulation
   overhead and is not comparable to native hardware numbers.

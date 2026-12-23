@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -878,6 +877,7 @@ struct row {
   std::size_t bytes = 0;
   int iterations = 0;
   int rounds = 0;
+  std::uint64_t rss_peak_bytes = 0;
   bench::timing timing;
 };
 
@@ -987,11 +987,13 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  std::printf("Reflect vs Glaze v9.1.0 vs simdjson v5.5.0\n");
-  std::printf("Compiler: %s | flags: -O3 -DNDEBUG -march=native | "
-              "tier=%s warmup=%d rounds=%d pinned_cpu=%d\n",
-              bench::compiler_info().c_str(), opts.tier.c_str(), opts.warmup,
-              opts.rounds, opts.pinned_cpu);
+  if (!opts.json) {
+    std::printf("Reflect vs Glaze v9.1.0 vs simdjson v5.5.0\n");
+    std::printf("Compiler: %s | flags: -O3 -DNDEBUG -march=native | "
+                "tier=%s warmup=%d rounds=%d pinned_cpu=%d\n",
+                bench::compiler_info().c_str(), opts.tier.c_str(),
+                opts.warmup, opts.rounds, opts.pinned_cpu);
+  }
 
   std::vector<bench_cmp::row> rows;
   std::map<std::tuple<std::string, std::string, std::string, std::size_t>,
@@ -1027,6 +1029,7 @@ int main(int argc, char** argv) {
     entry.bytes = bytes;
     entry.iterations = opts.iterations;
     entry.rounds = opts.rounds;
+    entry.rss_peak_bytes = bench::read_memory_status().peak_rss_bytes;
     entry.timing = result.timing;
     rows.push_back(std::move(entry));
     const auto key = std::make_tuple(current_tier, mode, payload, bytes);
@@ -1527,7 +1530,7 @@ int main(int argc, char** argv) {
           bench_cmp::json_escape(bench::build_type()).c_str(),
           bench_cmp::json_escape(bench::target_arch()).c_str(), entry.bytes,
           entry.iterations, opts.warmup, entry.rounds, opts.pinned_cpu,
-          static_cast<unsigned long long>(bench::read_memory_status().peak_rss_bytes),
+          static_cast<unsigned long long>(entry.rss_peak_bytes),
           entry.timing.min_mib_per_s, entry.timing.median_mib_per_s,
           entry.timing.p95_mib_per_s, entry.timing.mean_mib_per_s,
           entry.timing.min_ns_per_op, entry.timing.median_ns_per_op,
