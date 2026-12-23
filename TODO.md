@@ -187,6 +187,15 @@ iterations, 262144 bytes):
   803.2 / 122.0; checksum records 241.5 -> 287.9 / 352.8 / 94.5; strings
   682.9 -> 692.2 / 1355.6 / 283.3; nested 465.6 -> 459.6 / 657.6 / 149.2;
   numbers 571.2 -> 564.7 / 602.5 / 294.8.
+- 2026-12-23 wave 4 on-demand (`5d1e059`, `40d3486`): SWAR word-scan key
+  matching and overflow-safe `match_key`, inlined `find_key_scan`/fixed-size
+  byte compares, exact Eisel-Lemire 128-bit power-of-five scaling for decimal
+  exponents [-342,308] with from_chars fallback, flat deque+open-address
+  decode cache with noexcept bad_alloc-safe decode, hardened subtree bounds.
+  Traverse records 212.2 -> ~252.8 MiB/s (+19%); parse records 604 -> 611
+  (scanner-bound); ondemand typed 613.8 vs simdjson 313.6 vs Glaze 333.6 in
+  agent run; 1154/1154 tests pass. Remaining: ondemand_index/key_lookup and
+  parse need scanner/stage1/stage2 improvements.
 - 2026-12-23 wave 4 benchmark expansion (`4f50fb2`, `46720c9`): fair
   on-demand rows added for Reflect/simdjson/Glaze (`ondemand_parse`,
   `ondemand_traverse`, `ondemand_index`, `ondemand_key_lookup`), multi-size
