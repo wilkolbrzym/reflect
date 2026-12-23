@@ -3,6 +3,7 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <limits>
 #include <string>
@@ -1224,12 +1225,97 @@ struct tape_builder {
 
 // Fast-path validation/classification helpers. Any false result sends the
 // document through the legacy tokenizer/tape builder so diagnostics keep
-// their exact offsets, messages, and error precedence.
-// Scalar runs in the benchmark payloads are short (1-10 bytes). Keep the
-// digit scans as cheap scalar loops; auto-vectorizing them adds a large
-// runtime overlap/setup prologue that dominates for short numbers.
+// their exact offsets, messages, and error precedence. The scalar digit
+// loops remain the fallback for tails, long numbers, and non-AVX2 builds;
+// their explicit no-vectorize pragma avoids a larger scalar loop prologue.
+#if defined(REFLECT_SCANNER_AVX2_WRITER)
+inline std::size_t avx2_digit_run(std::uint32_t mask, std::size_t i,
+                                  std::size_t size) noexcept {
+  if (i >= size || ((mask >> i) & 1U) == 0U) {
+    return 0;
+  }
+  const std::uint32_t bits = mask >> i;
+  const std::uint32_t inverted = ~bits;
+  std::size_t run = inverted == 0U
+                        ? 32U - i
+                        : static_cast<std::size_t>(
+                              std::countr_zero(inverted));
+  const std::size_t remaining = size - i;
+  return run < remaining ? run : remaining;
+}
+
+// Validates JSON number syntax for scalars that fit in one 32-byte vector.
+// A single vector compare builds the digit bitmask; the grammar segments are
+// then checked with bit scans instead of walking each digit.
+inline bool validate_number_fast_avx2(const char* data,
+                                      std::size_t size,
+                                      std::size_t available) noexcept {
+  if (size > 32U || available < 32U) {
+    return false;
+  }
+  const __m256i bytes = _mm256_loadu_si256(
+      reinterpret_cast<const __m256i*>(data));
+  const __m256i shifted =
+      _mm256_sub_epi8(bytes, _mm256_set1_epi8('0'));
+  const __m256i nine = _mm256_set1_epi8(9);
+  const __m256i digits = _mm256_cmpeq_epi8(
+      _mm256_min_epu8(shifted, nine), shifted);
+  std::uint32_t mask =
+      static_cast<std::uint32_t>(_mm256_movemask_epi8(digits));
+  if (size < 32U) {
+    mask &= (1U << size) - 1U;
+  }
+  std::size_t i = 0;
+  if (data[0] == '-') {
+    ++i;
+    if (i >= size) {
+      return false;
+    }
+  }
+  const char first = data[i];
+  if (first == '0') {
+    ++i;
+    if (i < size && ((mask >> i) & 1U) != 0U) {
+      return false;
+    }
+  } else if (first >= '1' && first <= '9') {
+    const std::size_t run = avx2_digit_run(mask, i, size);
+    if (run == 0) {
+      return false;
+    }
+    i += run;
+  } else {
+    return false;
+  }
+  if (i < size && data[i] == '.') {
+    ++i;
+    if (i >= size || ((mask >> i) & 1U) == 0U) {
+      return false;
+    }
+    i += avx2_digit_run(mask, i, size);
+  }
+  if (i < size && (data[i] == 'e' || data[i] == 'E')) {
+    ++i;
+    if (i < size && (data[i] == '+' || data[i] == '-')) {
+      ++i;
+    }
+    if (i >= size || ((mask >> i) & 1U) == 0U) {
+      return false;
+    }
+    i += avx2_digit_run(mask, i, size);
+  }
+  return i == size;
+}
+#endif
+
 inline bool validate_number_fast(const char* data,
-                                 std::size_t size) noexcept {
+                                 std::size_t size,
+                                 [[maybe_unused]] std::size_t available) noexcept {
+#if defined(REFLECT_SCANNER_AVX2_WRITER)
+  if (size <= 32U && available >= 32U) {
+    return validate_number_fast_avx2(data, size, available);
+  }
+#endif
   std::size_t i = 0;
   if (data[0] == '-') {
     ++i;
@@ -1281,12 +1367,47 @@ inline bool validate_number_fast(const char* data,
   return i == size;
 }
 
+inline std::uint64_t load_u64_fast(const char* data) noexcept {
+  std::uint64_t value = 0;
+  std::memcpy(&value, data, sizeof(value));
+  return value;
+}
+
+// Returns the high bit of each byte in a string body that must be handled
+// individually: backslash, control (< 0x20), or non-ASCII. The earliest set
+// bit is exact; carry or borrow may set later bits after it. This mirrors
+// simdjson's SWAR byte-run checks.
+inline std::uint64_t string_special_high_bits(std::uint64_t word) noexcept {
+  constexpr std::uint64_t kHigh = 0x8080808080808080ULL;
+  constexpr std::uint64_t kOnes = 0x0101010101010101ULL;
+  constexpr std::uint64_t kSpaces = 0x2020202020202020ULL;
+  constexpr std::uint64_t kBackslashes = 0x5C5C5C5C5C5C5C5CULL;
+  const std::uint64_t backslash = word ^ kBackslashes;
+  const std::uint64_t equals_backslash =
+      (backslash - kOnes) & ~backslash & kHigh;
+  const std::uint64_t control = (word - kSpaces) & ~word & kHigh;
+  return equals_backslash | control | (word & kHigh);
+}
+
 inline bool validate_string_body_fast(std::string_view body,
                                       bool validate_utf8) noexcept {
   const std::size_t size = body.size();
   const char* const data = body.data();
   std::size_t i = 0;
   while (i < size) {
+    REFLECT_SCANNER_NO_VECTORIZE
+    while (i + 8 <= size) {
+      const std::uint64_t special =
+          string_special_high_bits(load_u64_fast(data + i));
+      if (special != 0) {
+        i += static_cast<std::size_t>(std::countr_zero(special)) / 8;
+        break;
+      }
+      i += 8;
+    }
+    if (i >= size) {
+      break;
+    }
     const unsigned char c = static_cast<unsigned char>(data[i]);
     if (c == static_cast<unsigned char>('\\')) {
       if (i + 1 >= size) {
@@ -1367,13 +1488,14 @@ inline bool validate_string_body_fast(std::string_view body,
 }
 
 inline bool classify_scalar_fast(const char* data, std::size_t size,
+                                 std::size_t available,
                                  token_kind& kind) noexcept {
   if (size == 0) {
     return false;
   }
   const char first = data[0];
   if ((first >= '0' && first <= '9') || first == '-') {
-    if (!validate_number_fast(data, size)) {
+    if (!validate_number_fast(data, size, available)) {
       return false;
     }
     kind = token_kind::number;
@@ -1987,7 +2109,8 @@ class fast_stage2 {
       }
       token_kind kind = token_kind::null_value;
       if (!classify_scalar_fast(
-              data + pos, static_cast<std::size_t>(end - pos), kind)) {
+              data + pos, static_cast<std::size_t>(end - pos),
+              size - pos, kind)) {
         return finish(false);
       }
       state = action & 0x0FU;
