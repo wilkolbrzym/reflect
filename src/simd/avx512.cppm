@@ -19,48 +19,76 @@ export import :common;
 
 export namespace reflect::simd::detail {
 
+// Nibble lookup tables indexed by the low nibble of each input byte and
+// replicated across the 128-bit lanes by vpshufb. Non-members hold a
+// sentinel that cannot equal an input byte. The structural table stores the
+// uppercase form so '[' and ']' can share entries with '{' and '}' after the
+// input is ORed with 0x20.
+alignas(16) inline constexpr std::uint8_t kAvx512WhitespaceTable[16] = {
+    ' ',  0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, '\t', '\n', 0xFF, 0xFF, '\r', 0xFF, 0xFF,
+};
+
+alignas(16) inline constexpr std::uint8_t kAvx512StructuralTable[16] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ':', '{', ',', '}', 0, 0,
+};
+
+alignas(16) inline constexpr std::uint8_t kAvx512QuoteBackslashTable[16] = {
+    0xFF, 0xFF, '"',  0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, '\\', 0xFF, 0xFF, 0xFF,
+};
+
 // AVX-512BW classifier: one 64-byte vector with mask-register comparisons.
-// Whitespace, structural bytes, and digits share a nibble lookup table pair
-// (two vpshufb and one AND), which replaces thirteen byte comparisons.
+// Whitespace and structural bytes use single nibble table lookups; quote,
+// backslash, control, non-ASCII, and digits are derived directly into
+// k-masks.
 [[gnu::noinline]] REFLECT_SIMD_TARGET_AVX512 block_masks
 classify_block_avx512(const char* data) noexcept {
   const __m512i v = _mm512_loadu_si512(data);
-  const __m512i zero = _mm512_setzero_si512();
-  const __m512i nibble_mask = _mm512_set1_epi8(0x0F);
-  const __m512i low_table = _mm512_broadcast_i32x4(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(kNibbleClassLow)));
-  const __m512i high_table = _mm512_broadcast_i32x4(
-      _mm_load_si128(reinterpret_cast<const __m128i*>(kNibbleClassHigh)));
-  const __m512i ws_bits = _mm512_set1_epi8(0x03);
-  const __m512i struct_bits = _mm512_set1_epi8(0x1C);
+  const __m512i ws_table = _mm512_broadcast_i32x4(
+      _mm_load_si128(reinterpret_cast<const __m128i*>(kAvx512WhitespaceTable)));
+  const __m512i struct_table = _mm512_broadcast_i32x4(
+      _mm_load_si128(
+          reinterpret_cast<const __m128i*>(kAvx512StructuralTable)));
   const __m512i ch_quote = _mm512_set1_epi8('"');
   const __m512i ch_backslash = _mm512_set1_epi8('\\');
   const __m512i ctrl_limit = _mm512_set1_epi8(0x20);
+  const __m512i ascii_zero = _mm512_set1_epi8('0');
+  const __m512i digit_limit = _mm512_set1_epi8(9);
 
-  const __m512i low = _mm512_and_si512(v, nibble_mask);
-  const __m512i high =
-      _mm512_and_si512(_mm512_srli_epi16(v, 4), nibble_mask);
-  const __m512i cls = _mm512_and_si512(_mm512_shuffle_epi8(low_table, low),
-                                      _mm512_shuffle_epi8(high_table, high));
+  // Whitespace: the lookup echoes the input byte for the four whitespace
+  // bytes and a sentinel for every other byte.
+  const __mmask64 ws = _mm512_cmpeq_epi8_mask(
+      v, _mm512_shuffle_epi8(ws_table, v));
+
+  // Structural: OR 0x20 folds '['/'{' and ']'/'}' into single table entries.
+  // Reject the two control bytes that collide with ',' (0x0C) and ':' (0x1A).
+  const __m512i curlified = _mm512_or_si512(v, _mm512_set1_epi8(0x20));
+  const __mmask64 structural_raw = _mm512_cmpeq_epi8_mask(
+      curlified, _mm512_shuffle_epi8(struct_table, v));
+  const __mmask64 control =
+      _mm512_cmp_epu8_mask(v, ctrl_limit, _MM_CMPINT_LT);
+  const __mmask64 digits = _mm512_cmple_epu8_mask(
+      _mm512_sub_epi8(v, ascii_zero), digit_limit);
 
   block_masks masks;
-  masks.whitespace = static_cast<std::uint64_t>(~_mm512_cmpeq_epi8_mask(
-      _mm512_and_si512(cls, ws_bits), zero));
-  masks.structural = static_cast<std::uint64_t>(~_mm512_cmpeq_epi8_mask(
-      _mm512_and_si512(cls, struct_bits), zero));
-  masks.quote =
-      static_cast<std::uint64_t>(_mm512_cmpeq_epi8_mask(v, ch_quote));
-  masks.backslash =
-      static_cast<std::uint64_t>(_mm512_cmpeq_epi8_mask(v, ch_backslash));
-  masks.control = static_cast<std::uint64_t>(
-      _mm512_cmp_epu8_mask(v, ctrl_limit, _MM_CMPINT_LT));
+  masks.whitespace = static_cast<std::uint64_t>(ws);
+  masks.structural =
+      static_cast<std::uint64_t>(static_cast<std::uint64_t>(structural_raw) &
+                                 ~static_cast<std::uint64_t>(control));
+  masks.quote = static_cast<std::uint64_t>(
+      _mm512_cmpeq_epi8_mask(v, ch_quote));
+  masks.backslash = static_cast<std::uint64_t>(
+      _mm512_cmpeq_epi8_mask(v, ch_backslash));
+  masks.control = static_cast<std::uint64_t>(control);
   masks.non_ascii = static_cast<std::uint64_t>(_mm512_movepi8_mask(v));
-  masks.digits = static_cast<std::uint64_t>(_mm512_movepi8_mask(cls));
+  masks.digits = static_cast<std::uint64_t>(digits);
   return masks;
 }
 
 // Scans for the first byte outside the plain ASCII range 0x20..0x7F, except
-// quote and backslash.
+// quote and backslash. The delimiter lookup folds quote and backslash into a
+// single vpshufb + compare; k-mask logic finds the first blocked byte.
 [[gnu::noinline]] REFLECT_SIMD_TARGET_AVX512 std::size_t
 scan_plain_run_avx512(std::string_view text, std::size_t pos) noexcept {
   const std::size_t size = text.size();
@@ -69,17 +97,16 @@ scan_plain_run_avx512(std::string_view text, std::size_t pos) noexcept {
   }
   const char* const data = text.data();
   const __m512i lower_limit = _mm512_set1_epi8(0x1F);
-  const __m512i quote_char = _mm512_set1_epi8('"');
-  const __m512i backslash_char = _mm512_set1_epi8('\\');
+  const __m512i delimiters = _mm512_broadcast_i32x4(_mm_load_si128(
+      reinterpret_cast<const __m128i*>(kAvx512QuoteBackslashTable)));
   while (size - pos >= 64) {
     const __m512i v =
         _mm512_loadu_si512(reinterpret_cast<const void*>(data + pos));
-    __mmask64 allowed = _mm512_cmpgt_epi8_mask(v, lower_limit);
-    allowed &= static_cast<__mmask64>(
-        ~_mm512_cmpeq_epi8_mask(v, quote_char));
-    allowed &= static_cast<__mmask64>(
-        ~_mm512_cmpeq_epi8_mask(v, backslash_char));
-    const std::uint64_t bad = static_cast<std::uint64_t>(~allowed);
+    // Signed compare accepts exactly 0x20..0x7F (non-ASCII is negative).
+    const __mmask64 plain = _mm512_cmpgt_epi8_mask(v, lower_limit);
+    const __mmask64 delimited = _mm512_cmpeq_epi8_mask(
+        v, _mm512_shuffle_epi8(delimiters, v));
+    const std::uint64_t bad = static_cast<std::uint64_t>(~plain | delimited);
     if (bad != 0) {
       return pos + static_cast<std::size_t>(std::countr_zero(bad));
     }
@@ -95,7 +122,8 @@ scan_plain_run_avx512(std::string_view text, std::size_t pos) noexcept {
   return size;
 }
 
-// Skips the four whitespace bytes.
+// Skips the four whitespace bytes using the same single-lookup classifier
+// table as classify_block_avx512.
 [[gnu::noinline]] REFLECT_SIMD_TARGET_AVX512 std::size_t
 skip_whitespace_avx512(std::string_view text, std::size_t pos) noexcept {
   const std::size_t size = text.size();
@@ -103,19 +131,14 @@ skip_whitespace_avx512(std::string_view text, std::size_t pos) noexcept {
     return size;
   }
   const char* const data = text.data();
-  const __m512i sp_space = _mm512_set1_epi8(' ');
-  const __m512i sp_tab = _mm512_set1_epi8('\t');
-  const __m512i sp_nl = _mm512_set1_epi8('\n');
-  const __m512i sp_cr = _mm512_set1_epi8('\r');
+  const __m512i ws_table = _mm512_broadcast_i32x4(
+      _mm_load_si128(reinterpret_cast<const __m128i*>(kAvx512WhitespaceTable)));
   while (size - pos >= 64) {
     const __m512i v =
         _mm512_loadu_si512(reinterpret_cast<const void*>(data + pos));
-    const __mmask64 ws = static_cast<__mmask64>(
-        _mm512_cmpeq_epi8_mask(v, sp_space) |
-        _mm512_cmpeq_epi8_mask(v, sp_tab) |
-        _mm512_cmpeq_epi8_mask(v, sp_nl) |
-        _mm512_cmpeq_epi8_mask(v, sp_cr));
-    const std::uint64_t stop = static_cast<std::uint64_t>(~ws);
+    const __mmask64 ws =
+        _mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(ws_table, v));
+    const std::uint64_t stop = ~static_cast<std::uint64_t>(ws);
     if (stop != 0) {
       return pos + static_cast<std::size_t>(std::countr_zero(stop));
     }

@@ -10,6 +10,7 @@ on:
       - "scripts/ci/bench_*.sh"
       - "scripts/ci/run_benchmarks.sh"
       - "scripts/ci/run_emulated_benchmarks.sh"
+      - "scripts/ci/run_external_compare.sh"
       - "scripts/ci/install_sde.sh"
       - "cmake/toolchains/**"
       - ".github/workflows/benchmarks.yml"
@@ -21,6 +22,7 @@ on:
       - "scripts/ci/bench_*.sh"
       - "scripts/ci/run_benchmarks.sh"
       - "scripts/ci/run_emulated_benchmarks.sh"
+      - "scripts/ci/run_external_compare.sh"
       - "scripts/ci/install_sde.sh"
       - "cmake/toolchains/**"
       - ".github/workflows/benchmarks.yml"
@@ -96,6 +98,71 @@ jobs:
         with:
           name: bench-x86-native
           path: bench-results/native
+          if-no-files-found: ignore
+
+  x86-clang-native:
+    name: x86 native (Clang 23)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet "cmake==4.4.3"
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Clang 23
+        shell: bash
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-23
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build/bench-x86-clang -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=clang++-23 \
+            $REFLECT_BENCH_CONFIGURE
+
+      - name: Build benchmarks
+        run: cmake --build build/bench-x86-clang --parallel
+
+      - name: Run native benchmark matrix
+        shell: bash
+        run: |
+          RUN_LABEL=native_x86_clang23 \
+          PAYLOADS="records strings numbers nested" \
+          BENCH_ARGS="--iterations 20" \
+          bash scripts/ci/run_benchmarks.sh build/bench-x86-clang bench-results/native-clang
+
+      - name: Run external comparison (Clang 23)
+        shell: bash
+        run: |
+          mkdir -p bench-results/native-clang
+          CXX_COMPILER=clang++-23 \
+          COMPARE_BUILD_DIR="$PWD/build/bench-compare-clang" \
+          bash scripts/ci/run_external_compare.sh --iterations 10 --bytes 262144 --json |
+            grep '^{' > bench-results/native-clang/external_compare_clang23.json
+          test -s bench-results/native-clang/external_compare_clang23.json
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-x86-clang-native
+          path: bench-results/native-clang
           if-no-files-found: ignore
 
   x86-avx512-sde:
@@ -288,6 +355,7 @@ jobs:
     if: always()
     needs:
       - x86-native
+      - x86-clang-native
       - x86-avx512-sde
       - x86-qemu-cpu-models
       - arm64-neon-native
@@ -318,13 +386,15 @@ jobs:
         shell: bash
         run: |
           echo "x86-native=${{ needs['x86-native'].result }}"
+          echo "x86-clang-native=${{ needs['x86-clang-native'].result }}"
           echo "x86-avx512-sde=${{ needs['x86-avx512-sde'].result }}"
           echo "x86-qemu-cpu-models=${{ needs['x86-qemu-cpu-models'].result }}"
           echo "arm64-neon-native=${{ needs['arm64-neon-native'].result }}"
           failed=0
-          for job in x86-native x86-avx512-sde x86-qemu-cpu-models arm64-neon-native; do
+          for job in x86-native x86-clang-native x86-avx512-sde x86-qemu-cpu-models arm64-neon-native; do
             case "$job" in
               x86-native) result="${{ needs['x86-native'].result }}" ;;
+              x86-clang-native) result="${{ needs['x86-clang-native'].result }}" ;;
               x86-avx512-sde) result="${{ needs['x86-avx512-sde'].result }}" ;;
               x86-qemu-cpu-models) result="${{ needs['x86-qemu-cpu-models'].result }}" ;;
               arm64-neon-native) result="${{ needs['arm64-neon-native'].result }}" ;;

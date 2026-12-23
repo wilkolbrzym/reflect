@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1177,6 +1178,88 @@ void check_person_equal(const perf_person_t& left,
         const int magnitude = exponent < 0 ? -exponent : exponent;
         lexeme += std::to_string(magnitude);
         check_lexeme(lexeme);
+      }
+    }};
+
+
+struct perf_utf8_record_t {
+  std::string text;
+};
+
+auto reflect_fields(const perf_utf8_record_t&) {
+  return std::tuple{
+      reflect::engine::field{"caf\xC3\xA9", &perf_utf8_record_t::text},
+  };
+}
+
+// @test perf_typed.utf8_plain_strings
+[[maybe_unused]] static const registrar test_perf_typed_utf8_plain_strings{
+    "perf_typed.utf8_plain_strings", [] {
+      const std::string valid =
+          "{\"caf\xC3\xA9\":\"\xC3\x85rhus-\xE2\x82\xAC-\xE4\xB8\xAD-\xF0\x9F\x98\x80\"}";
+      const perf_utf8_record_t od =
+          must_parse_ondemand<perf_utf8_record_t>(valid);
+      const perf_utf8_record_t dom =
+          must_parse_dom<perf_utf8_record_t>(valid);
+      check_eq(od.text, dom.text);
+      check_eq(od.text,
+               std::string{"\xC3\x85rhus-\xE2\x82\xAC-\xE4\xB8\xAD-\xF0\x9F\x98\x80"});
+
+      auto untyped = reflect::json::ondemand::parse(valid);
+      check(untyped.has_value(), "UTF-8 key untyped parse");
+      if (untyped) {
+        check_eq(untyped->root()["caf\xC3\xA9"].as_string(),
+                 std::string_view{
+                     "\xC3\x85rhus-\xE2\x82\xAC-\xE4\xB8\xAD-\xF0\x9F\x98\x80"});
+      }
+
+      const std::string boundary =
+          "{\"caf\xC3\xA9\":\"\xC2\x80\xDF\xBF\xE0\xA0\x80\xED\x9F\xBF\xEE\x80\x80"
+          "\xF0\x90\x80\x80\xF4\x8F\xBF\xBF\"}";
+      const perf_utf8_record_t edge =
+          must_parse_ondemand<perf_utf8_record_t>(boundary);
+      check_eq(edge.text,
+               std::string{"\xC2\x80\xDF\xBF\xE0\xA0\x80\xED\x9F\xBF\xEE\x80\x80"
+                           "\xF0\x90\x80\x80\xF4\x8F\xBF\xBF"});
+
+      using map_type = std::map<std::string, std::string>;
+      const map_type utf8_map =
+          must_parse_ondemand<map_type>("{\"caf\xC3\xA9\":\"th\xC3\xA9\"}");
+      check_eq(utf8_map.at("caf\xC3\xA9"), std::string{"th\xC3\xA9"});
+
+      const perf_utf8_record_t escaped_key =
+          must_parse_ondemand<perf_utf8_record_t>(
+              "{\"caf\\u00e9\":\"decoded\"}");
+      check_eq(escaped_key.text, std::string{"decoded"});
+
+      const std::vector<std::string> invalid{
+          "{\"caf\xC3\xA9\":\"\xC0\xAF\"}",
+          "{\"caf\xC3\xA9\":\"\xE0\x80\xAF\"}",
+          "{\"caf\xC3\xA9\":\"\xED\xA0\x80\"}",
+          "{\"caf\xC3\xA9\":\"\xF4\x90\x80\x80\"}",
+          "{\"caf\xC3\xA9\":\"\xE2\x82\"}",
+          "{\"caf\xC3\xA9\":\"\xC3\"}",
+          "{\"caf\xC3\xA9\":\"\x80\"}",
+          "{\"caf\xC3\xA9\":\"\xF0\x9F\x98\"}",
+      };
+      for (const std::string& input : invalid) {
+        auto dom_result = reflect::json::parse(input);
+        auto od_result = reflect::json::ondemand::parse(input);
+        auto dom_typed = reflect::json::parse<perf_utf8_record_t>(input);
+        auto od_typed =
+            reflect::json::ondemand::parse<perf_utf8_record_t>(input);
+        check(!dom_result.has_value(), "invalid UTF-8 DOM rejects");
+        check(!od_result.has_value(), "invalid UTF-8 on-demand rejects");
+        check(!dom_typed.has_value(), "invalid UTF-8 typed DOM rejects");
+        check(!od_typed.has_value(), "invalid UTF-8 typed on-demand rejects");
+        if (!dom_result && !dom_typed) {
+          expect_same_error(fingerprint(dom_typed.error()),
+                            fingerprint(dom_result.error()), input);
+        }
+        if (!od_result && !od_typed) {
+          expect_same_error(fingerprint(od_typed.error()),
+                            fingerprint(od_result.error()), input);
+        }
       }
     }};
 

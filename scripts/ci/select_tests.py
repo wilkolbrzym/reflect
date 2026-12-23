@@ -357,6 +357,7 @@ def dependencies(label: str) -> set[str]:
 TEST_LABEL_MAP = {
     "tests/engine/test_engine.cpp": {"engine"},
     "tests/simd/test_simd.cpp": {"simd"},
+    "tests/simd/test_simd_avx512.cpp": {"simd"},
     "tests/scanner/test_scanner.cpp": {"scanner"},
     "tests/ondemand/test_ondemand.cpp": {"ondemand"},
     "tests/stream/test_stream.cpp": {"stream"},
