@@ -608,6 +608,8 @@ auto reflect_fields(const od_limits_t&) {
       check_eq(root.at("/arr/0/0").as_int64(), std::int64_t{5});
       check_eq(root.at("/01").as_string(), std::string_view{"key"});
       check_eq(root.at("/a/0").offset(), std::size_t{6});
+      check_eq(root.at_pointer("/m~0n/slash~1key/1").as_int64(),
+               std::int64_t{2});
 
       check(!root.at("a/0").valid(), "pointer needs leading slash");
       check(!root.at("/a/01").valid(), "array index leading zero invalid");
@@ -619,6 +621,29 @@ auto reflect_fields(const od_limits_t&) {
       check(!root.at("/a/0/x").valid(), "descend into scalar");
       check(!root.at("/a/999999999999999999999999999999").valid(),
             "overflowing index invalid");
+      check(!root.at("/missing/a~2").valid(),
+            "malformed escape masked by missing key rejected");
+      check(!root.at("/a/0/deeper/a~2").valid(),
+            "malformed escape masked by scalar rejected");
+      const auto early_escape = root.get_path<int>("/missing/a~2");
+      check(!early_escape.has_value(), "get_path prevalidates escapes");
+      if (!early_escape) {
+        check_eq(early_escape.error().code, error_code::invalid_pointer);
+        check_eq(early_escape.error().message,
+                 std::string{"invalid pointer escape"});
+        check_eq(early_escape.error().path, std::string{"/missing/a~2"});
+        check_eq(early_escape.error().offset, std::size_t{0});
+        check_eq(early_escape.error().line, std::uint32_t{1});
+        check_eq(early_escape.error().column, std::uint32_t{1});
+      }
+      const auto bad_index = root.get_path<int>("/a/01");
+      check(!bad_index.has_value(), "get_path rejects leading zero index");
+      if (!bad_index) {
+        check_eq(bad_index.error().code, error_code::invalid_pointer);
+        check_eq(bad_index.error().message,
+                 std::string{"invalid array index in pointer"});
+        check_eq(bad_index.error().path, std::string{"/a/01"});
+      }
     }};
 
 // @test ondemand.owning_and_moves
