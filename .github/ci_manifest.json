@@ -6,7 +6,9 @@
     "workflow": "ci.yml",
     "gate_job_key": "gate",
     "gate_job_name": "CI gate",
-    "allowed_conclusions": ["success"],
+    "allowed_conclusions": [
+      "success"
+    ],
     "rejected_conclusions": [
       "failure",
       "cancelled",
@@ -15,11 +17,15 @@
       "stale",
       "neutral",
       "skipped"
-    ]
+    ],
+    "stale_on_newer_run": true
   },
   "labels": {
     "catalog": ".github/labels.json",
-    "mandatory_prefixes": ["type:", "area:"],
+    "mandatory_prefixes": [
+      "type:",
+      "area:"
+    ],
     "hold": "do not merge",
     "merge_instruction": "merge when green",
     "merge_choices": {
@@ -51,27 +57,71 @@
         "stream",
         "validate"
       ],
-      "area: lexer": ["lexer"],
-      "area: parser": ["lexer", "parser"],
-      "area: serializer": ["serializer"],
-      "area: diagnostics": ["api", "lexer", "parser"],
-      "area: reflection": ["reflection"],
-      "area: api": ["api"],
-      "area: performance": ["perf_dom", "perf_typed", "perf_simd"],
-      "area: simd": ["simd"],
-      "area: unicode": ["lexer", "parser", "scanner"],
-      "area: numbers": ["lexer", "ondemand", "parser"],
-      "area: tests": ["conformance"]
+      "area: lexer": [
+        "lexer"
+      ],
+      "area: parser": [
+        "lexer",
+        "parser"
+      ],
+      "area: serializer": [
+        "serializer"
+      ],
+      "area: diagnostics": [
+        "api",
+        "lexer",
+        "parser"
+      ],
+      "area: reflection": [
+        "reflection"
+      ],
+      "area: api": [
+        "api"
+      ],
+      "area: performance": [
+        "perf_dom",
+        "perf_typed",
+        "perf_simd"
+      ],
+      "area: simd": [
+        "simd"
+      ],
+      "area: unicode": [
+        "lexer",
+        "parser",
+        "scanner"
+      ],
+      "area: numbers": [
+        "lexer",
+        "ondemand",
+        "parser"
+      ],
+      "area: tests": [
+        "conformance"
+      ]
     },
     "type_suites": {
-      "type: performance": ["perf_dom", "perf_typed", "perf_simd"],
-      "type: tests": ["conformance"]
+      "type: performance": [
+        "perf_dom",
+        "perf_typed",
+        "perf_simd"
+      ],
+      "type: tests": [
+        "conformance"
+      ]
     },
-    "performance_triggers": ["area: performance", "type: performance"],
+    "performance_triggers": [
+      "area: performance",
+      "type: performance"
+    ],
     "external": {
       "codeql": {
         "kind": "check",
-        "checks": ["Analyze (actions)", "Analyze (c-cpp)", "Analyze (python)"]
+        "checks": [
+          "Analyze (actions)",
+          "Analyze (c-cpp)",
+          "Analyze (python)"
+        ]
       },
       "needs fuzzing": {
         "kind": "workflow",
@@ -81,7 +131,9 @@
         "kind": "workflow",
         "workflow": "benchmarks.yml"
       }
-    }
+    },
+    "default_merge_policy": "squash",
+    "unsupported_merge_prefix": "merge:"
   },
   "scope_order": [
     "docs",
@@ -105,7 +157,9 @@
     "tests/framework/test_harness.cppm",
     "tests/framework/test_main.cpp",
     "scripts/ci/",
-    ".github/workflows/"
+    ".github/workflows/",
+    "cmake/",
+    ".github/ci_manifest.json"
   ],
   "paths": [
     {
@@ -159,91 +213,135 @@
     {
       "exact": "src/engine/format.cppm",
       "build": true,
-      "suites": ["format", "reflection"],
+      "suites": [
+        "format",
+        "reflection"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/engine/reflection.cppm",
       "build": true,
-      "suites": ["format", "reflection", "serializer", "parser"],
+      "suites": [
+        "format",
+        "reflection",
+        "serializer",
+        "parser"
+      ],
       "scope": "core"
     },
     {
       "prefix": "src/simd/",
       "build": true,
-      "suites": ["simd"],
+      "suites": [
+        "simd"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/scanner.cppm",
       "build": true,
-      "suites": ["scanner", "ondemand", "parser", "reflection"],
+      "suites": [
+        "scanner",
+        "ondemand",
+        "parser",
+        "reflection"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/ondemand.cppm",
       "build": true,
-      "suites": ["ondemand"],
+      "suites": [
+        "ondemand"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/stream.cppm",
       "build": true,
-      "suites": ["stream"],
+      "suites": [
+        "stream"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/validate.cppm",
       "build": true,
-      "suites": ["validate"],
+      "suites": [
+        "validate"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/lexer.cppm",
       "build": true,
-      "suites": ["lexer", "parser", "reflection"],
+      "suites": [
+        "lexer",
+        "parser",
+        "reflection"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/parser.cppm",
       "build": true,
-      "suites": ["parser", "reflection"],
+      "suites": [
+        "parser",
+        "reflection"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/serializer.cppm",
       "build": true,
-      "suites": ["serializer", "reflection"],
+      "suites": [
+        "serializer",
+        "reflection"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/reflect.cppm",
       "build": true,
-      "suites": ["reflection"],
+      "suites": [
+        "reflection"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/clean.cppm",
       "build": true,
-      "suites": ["clean", "parser", "scanner", "serializer"],
+      "suites": [
+        "clean",
+        "parser",
+        "scanner",
+        "serializer"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/builder.cppm",
       "build": true,
-      "suites": ["builder"],
+      "suites": [
+        "builder"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/io.cppm",
       "build": true,
-      "suites": ["io"],
+      "suites": [
+        "io"
+      ],
       "scope": "core"
     },
     {
       "exact": "src/formats/json/patch.cppm",
       "build": true,
-      "suites": ["patch"],
+      "suites": [
+        "patch"
+      ],
       "scope": "core"
     },
     {
@@ -266,7 +364,6 @@
     },
     {
       "prefix": "src/",
-      "suffixes": [".cppm", ".cpp", ".hpp", ".h"],
       "build": true,
       "full": true,
       "scope": "core"
@@ -298,169 +395,226 @@
     {
       "exact": "tests/engine/test_engine.cpp",
       "build": true,
-      "suites": ["engine"],
+      "suites": [
+        "engine"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/simd/test_simd.cpp",
       "build": true,
-      "suites": ["simd"],
+      "suites": [
+        "simd"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/simd/test_simd_avx512.cpp",
       "build": true,
-      "suites": ["simd"],
+      "suites": [
+        "simd"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/scanner/test_scanner.cpp",
       "build": true,
-      "suites": ["scanner"],
+      "suites": [
+        "scanner"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/ondemand/test_ondemand.cpp",
       "build": true,
-      "suites": ["ondemand"],
+      "suites": [
+        "ondemand"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/stream/test_stream.cpp",
       "build": true,
-      "suites": ["stream"],
+      "suites": [
+        "stream"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/stream/test_validate.cpp",
       "build": true,
-      "suites": ["validate"],
+      "suites": [
+        "validate"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/engine/test_format.cpp",
       "build": true,
-      "suites": ["format"],
+      "suites": [
+        "format"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/parser/test_lexer.cpp",
       "build": true,
-      "suites": ["lexer"],
+      "suites": [
+        "lexer"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/parser/test_parser.cpp",
       "build": true,
-      "suites": ["parser"],
+      "suites": [
+        "parser"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/parser/test_serializer.cpp",
       "build": true,
-      "suites": ["serializer"],
+      "suites": [
+        "serializer"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/engine/test_reflection.cpp",
       "build": true,
-      "suites": ["reflection"],
+      "suites": [
+        "reflection"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/engine/test_reflection_inheritance.cpp",
       "build": true,
-      "suites": ["inheritance"],
+      "suites": [
+        "inheritance"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/clean/test_clean.cpp",
       "build": true,
-      "suites": ["clean"],
+      "suites": [
+        "clean"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/clean/test_clean_edge.cpp",
       "build": true,
-      "suites": ["clean"],
+      "suites": [
+        "clean"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/builder/test_builder.cpp",
       "build": true,
-      "suites": ["builder"],
+      "suites": [
+        "builder"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/builder/test_io.cpp",
       "build": true,
-      "suites": ["io"],
+      "suites": [
+        "io"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/api/test_api_modern.cpp",
       "build": true,
-      "suites": ["api"],
+      "suites": [
+        "api"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/api/test_api_edge.cpp",
       "build": true,
-      "suites": ["api"],
+      "suites": [
+        "api"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/ondemand/test_dom_api.cpp",
       "build": true,
-      "suites": ["dom_api"],
+      "suites": [
+        "dom_api"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/patch/test_patch.cpp",
       "build": true,
-      "suites": ["patch"],
+      "suites": [
+        "patch"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/stability/test_stability.cpp",
       "build": true,
-      "suites": ["stability"],
+      "suites": [
+        "stability"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/stability/test_final_edge.cpp",
       "build": true,
-      "suites": ["final"],
+      "suites": [
+        "final"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/parser/test_perf_dom.cpp",
       "build": true,
-      "suites": ["perf_dom"],
+      "suites": [
+        "perf_dom"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/ondemand/test_perf_typed.cpp",
       "build": true,
-      "suites": ["perf_typed"],
+      "suites": [
+        "perf_typed"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/simd/test_perf_simd.cpp",
       "build": true,
-      "suites": ["perf_simd"],
+      "suites": [
+        "perf_simd"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/architecture/test_architecture.cpp",
       "build": true,
-      "suites": ["style", "architecture"],
+      "suites": [
+        "style",
+        "architecture"
+      ],
       "scope": "tests"
     },
     {
       "exact": "tests/conformance/test_conformance.cpp",
       "build": true,
-      "suites": ["conformance"],
+      "suites": [
+        "conformance"
+      ],
       "scope": "tests"
     },
     {
@@ -472,7 +626,9 @@
     {
       "prefix": "examples/",
       "build": true,
-      "suites": ["examples"],
+      "suites": [
+        "examples"
+      ],
       "scope": "examples"
     },
     {
@@ -581,7 +737,10 @@
       {
         "key": "labels",
         "name": "Label guidance",
-        "allowed_conclusions": ["success", "skipped"]
+        "allowed_conclusions": [
+          "success",
+          "skipped"
+        ]
       }
     ],
     "build": [
@@ -634,7 +793,9 @@
       "workflow_job": "required"
     }
   },
-  "required_tools": ["python3"],
+  "required_tools": [
+    "python3"
+  ],
   "tool_self_tests": [
     {
       "path": "scripts/ci/test_select_tests.py",
@@ -671,5 +832,15 @@
       "workflow": "ci.yml",
       "job": "plan"
     }
-  ]
+  ],
+  "build_always_suites": [
+    "style",
+    "architecture"
+  ],
+  "default_path": {
+    "build": false,
+    "full": false,
+    "suites": [],
+    "scope": "non_core"
+  }
 }
