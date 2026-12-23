@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -79,6 +79,9 @@ jobs:
 
       - name: Test Canary release script
         run: python3 scripts/ci/test_canary_release.py
+
+      - name: Test CI gate
+        run: python3 scripts/ci/test_ci_gate.py
 
       - name: Select tests
         id: select
@@ -428,31 +431,30 @@ jobs:
 
   required:
     name: CI gate
-    # Run after failures to enforce the required jobs, but do not publish a
-    # failing gate for a superseded run cancelled by concurrency.
-    if: always() && !cancelled()
+    if: always()
     needs: [plan, labels, style, test, sanitize, arm64]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
     steps:
-      - name: Verify required jobs
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Evaluate fail-closed CI gate
         shell: bash
-        run: |
-          echo "plan=${{ needs.plan.result }} labels=${{ needs.labels.result }} style=${{ needs.style.result }} test=${{ needs.test.result }} sanitize=${{ needs.sanitize.result }} arm64=${{ needs.arm64.result }}"
-          if [[ "${{ needs.plan.result }}" != "success" ]]; then
-            exit 1
-          fi
-          if [[ "${{ needs.labels.result }}" != "success" && "${{ needs.labels.result }}" != "skipped" ]]; then
-            exit 1
-          fi
-          if [[ "${{ needs.style.result }}" != "success" ]]; then
-            exit 1
-          fi
-          if [[ "${{ needs.test.result }}" != "success" && "${{ needs.test.result }}" != "skipped" ]]; then
-            exit 1
-          fi
-          if [[ "${{ needs.sanitize.result }}" != "success" && "${{ needs.sanitize.result }}" != "skipped" ]]; then
-            exit 1
-          fi
-          if [[ "${{ needs.arm64.result }}" != "success" && "${{ needs.arm64.result }}" != "skipped" ]]; then
-            exit 1
-          fi
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || 'main' }}
+          EVENT_NAME: ${{ github.event_name }}
+          EXECUTED_LABELS: ${{ needs.plan.outputs.labels }}
+          EXECUTED_RUN_BUILD: ${{ needs.plan.outputs.run_build }}
+        run: python3 scripts/ci/ci_gate.py
