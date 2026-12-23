@@ -349,6 +349,53 @@ int parse_common_args(int argc, char** argv, options& opts) {
   return -1;
 }
 
+namespace {
+
+std::string json_escape(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (const char c : text) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\b':
+        out += "\\b";
+        break;
+      case '\f':
+        out += "\\f";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default: {
+        const unsigned char byte = static_cast<unsigned char>(c);
+        if (byte < 0x20U) {
+          static constexpr char hex[] = "0123456789abcdef";
+          out += "\\u00";
+          out.push_back(hex[(byte >> 4U) & 0x0FU]);
+          out.push_back(hex[byte & 0x0FU]);
+        } else {
+          out.push_back(c);
+        }
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
 void print_result(const result& value, const options& opts) {
   const unsigned long long checksum =
       static_cast<unsigned long long>(value.metrics.checksum);
@@ -357,27 +404,39 @@ void print_result(const result& value, const options& opts) {
         "{\"benchmark\":\"%s\",\"label\":\"%s\",\"mode\":\"%s\",\"payload\":\"%s\","
         "\"isa\":\"%s\",\"requested_isa\":\"%s\",\"compiler\":\"%s\","
         "\"build_type\":\"%s\",\"arch\":\"%s\",\"bytes\":%zu,"
-        "\"iterations\":%d,\"warmup\":%d,\"median_mib_per_s\":%.3f,"
-        "\"mean_mib_per_s\":%.3f,\"median_ns_per_op\":%.3f,"
-        "\"mean_ns_per_op\":%.3f,\"checksum\":%llu}\n",
-        value.benchmark.c_str(), value.label.c_str(), value.mode.c_str(), value.payload.c_str(),
-        value.isa.c_str(), value.requested_isa.c_str(), value.compiler.c_str(),
-        value.build_type.c_str(), value.arch.c_str(), value.bytes,
-        value.iterations, value.warmup, value.metrics.median_mib_per_s,
-        value.metrics.mean_mib_per_s, value.metrics.median_ns_per_op,
-        value.metrics.mean_ns_per_op, checksum);
+        "\"iterations\":%d,\"warmup\":%d,\"min_mib_per_s\":%.3f,"
+        "\"median_mib_per_s\":%.3f,\"p95_mib_per_s\":%.3f,"
+        "\"mean_mib_per_s\":%.3f,\"min_ns_per_op\":%.3f,"
+        "\"median_ns_per_op\":%.3f,\"p95_ns_per_op\":%.3f,"
+        "\"mean_ns_per_op\":%.3f,\"checksum\":%llu,"
+        "\"checksum_stable\":%s}\n",
+        json_escape(value.benchmark).c_str(), json_escape(value.label).c_str(),
+        json_escape(value.mode).c_str(), json_escape(value.payload).c_str(),
+        json_escape(value.isa).c_str(), json_escape(value.requested_isa).c_str(),
+        json_escape(value.compiler).c_str(), json_escape(value.build_type).c_str(),
+        json_escape(value.arch).c_str(), value.bytes, value.iterations,
+        value.warmup, value.metrics.min_mib_per_s,
+        value.metrics.median_mib_per_s, value.metrics.p95_mib_per_s,
+        value.metrics.mean_mib_per_s, value.metrics.min_ns_per_op,
+        value.metrics.median_ns_per_op, value.metrics.p95_ns_per_op,
+        value.metrics.mean_ns_per_op, checksum,
+        value.metrics.checksum_stable ? "true" : "false");
   } else {
     std::printf(
         "benchmark=%s label=%s mode=%s payload=%s isa=%s requested_isa=%s bytes=%zu "
-        "iterations=%d median_mib_per_s=%.2f mean_mib_per_s=%.2f "
-        "median_ns_per_op=%.2f mean_ns_per_op=%.2f checksum=%llu "
-        "compiler=\"%s\" arch=%s build_type=%s\n",
-        value.benchmark.c_str(), value.label.c_str(), value.mode.c_str(), value.payload.c_str(),
-        value.isa.c_str(), value.requested_isa.c_str(), value.bytes,
-        value.iterations, value.metrics.median_mib_per_s,
-        value.metrics.mean_mib_per_s, value.metrics.median_ns_per_op,
-        value.metrics.mean_ns_per_op, checksum, value.compiler.c_str(),
-        value.arch.c_str(), value.build_type.c_str());
+        "iterations=%d min_mib_per_s=%.2f median_mib_per_s=%.2f "
+        "p95_mib_per_s=%.2f mean_mib_per_s=%.2f min_ns_per_op=%.2f "
+        "median_ns_per_op=%.2f p95_ns_per_op=%.2f mean_ns_per_op=%.2f "
+        "checksum=%llu checksum_stable=%s compiler=\"%s\" arch=%s build_type=%s\n",
+        value.benchmark.c_str(), value.label.c_str(), value.mode.c_str(),
+        value.payload.c_str(), value.isa.c_str(), value.requested_isa.c_str(),
+        value.bytes, value.iterations, value.metrics.min_mib_per_s,
+        value.metrics.median_mib_per_s, value.metrics.p95_mib_per_s,
+        value.metrics.mean_mib_per_s, value.metrics.min_ns_per_op,
+        value.metrics.median_ns_per_op, value.metrics.p95_ns_per_op,
+        value.metrics.mean_ns_per_op, checksum,
+        value.metrics.checksum_stable ? "true" : "false",
+        value.compiler.c_str(), value.arch.c_str(), value.build_type.c_str());
   }
   std::fflush(stdout);
 }

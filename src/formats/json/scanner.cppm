@@ -1457,8 +1457,10 @@ class stage1_indexer {
         closes_storage_(&closes) {
     events_ = events.data();
     tail_ = events_;
+    events_limit_ = events_ + events.size();
     closes_ = closes.data();
     close_tail_ = closes_;
+    closes_limit_ = closes_ + closes.size();
   }
 
   bool run() {
@@ -1504,8 +1506,15 @@ class stage1_indexer {
 
  private:
   void ensure_space() {
+    if (tail_ + 64 <= events_limit_ && close_tail_ + 64 <= closes_limit_) {
+      return;
+    }
+    ensure_space_slow();
+  }
+
+  [[gnu::noinline]] void ensure_space_slow() {
     const std::size_t event_used = count();
-    if (event_used + 64 > events_storage_->size()) {
+    if (tail_ + 64 > events_limit_) {
       std::size_t next = events_storage_->size();
       next += (next >> 1) + 256;
       if (next < event_used + 256) {
@@ -1514,9 +1523,10 @@ class stage1_indexer {
       events_storage_->resize(next);
       events_ = events_storage_->data();
       tail_ = events_ + event_used;
+      events_limit_ = events_ + next;
     }
     const std::size_t close_used = close_count();
-    if (close_used + 64 > closes_storage_->size()) {
+    if (close_tail_ + 64 > closes_limit_) {
       std::size_t next = closes_storage_->size();
       next += (next >> 1) + 256;
       if (next < close_used + 256) {
@@ -1525,6 +1535,7 @@ class stage1_indexer {
       closes_storage_->resize(next);
       closes_ = closes_storage_->data();
       close_tail_ = closes_ + close_used;
+      closes_limit_ = closes_ + next;
     }
   }
 
@@ -1662,8 +1673,10 @@ class stage1_indexer {
   std::vector<std::uint32_t>* closes_storage_;
   std::uint32_t* events_;
   std::uint32_t* tail_;
+  std::uint32_t* events_limit_;
   std::uint32_t* closes_;
   std::uint32_t* close_tail_;
+  std::uint32_t* closes_limit_;
   std::uint64_t next_is_escaped_ = 0;
   std::uint64_t prev_inside_mask_ = 0;
   bool prev_scalar_char_ = false;
@@ -1784,23 +1797,6 @@ class fast_stage2 {
     std::size_t depth = 0;
     const std::uint32_t event_limit =
         static_cast<std::uint32_t>(event_count_);
-    constexpr std::size_t kScalarRetainLimit = std::size_t{1} << 20;
-    struct retained_scalar_indices {
-      std::vector<std::uint32_t> storage;
-      ~retained_scalar_indices() {
-        constexpr std::size_t kRetainLimit = std::size_t{1} << 20;
-        if (storage.capacity() > kRetainLimit) {
-          std::vector<std::uint32_t>().swap(storage);
-        }
-      }
-    };
-    static thread_local retained_scalar_indices retained_scalars;
-    std::vector<std::uint32_t>& scalar_indices = retained_scalars.storage;
-    scalar_indices.clear();
-    const std::size_t scalar_reserve_hint = event_count_ / 2 + 64;
-    if (scalar_reserve_hint <= kScalarRetainLimit) {
-      scalar_indices.reserve(scalar_reserve_hint);
-    }
     std::uint32_t i = 0;
     std::uint32_t close_cursor = 0;
     while (i < event_limit) {
@@ -1898,33 +1894,26 @@ class fast_stage2 {
       while (end > pos && is_json_whitespace(data_[end - 1])) {
         --end;
       }
+      token_kind kind = token_kind::null_value;
+      if (!classify_scalar_fast(
+              data_ + pos, static_cast<std::size_t>(end - pos), kind)) {
+        return false;
+      }
       state = action & 0x0FU;
       ++count;
       token* slot = reserve();
       if (slot == nullptr) {
         return false;
       }
-      const std::uint32_t token_index = written_ - 1;
       slot->begin = pos;
       slot->end = end;
       slot->subtree_end = 0;
       slot->count = 0;
-      slot->kind = token_kind::number;
-      scalar_indices.push_back(token_index);
+      slot->kind = kind;
       ++i;
     }
     if (depth != 0 || state != kRootDone) {
       return false;
-    }
-    for (const std::uint32_t token_index : scalar_indices) {
-      token& item = out_[token_index];
-      token_kind kind = token_kind::null_value;
-      if (!classify_scalar_fast(
-              data_ + item.begin,
-              static_cast<std::size_t>(item.end - item.begin), kind)) {
-        return false;
-      }
-      item.kind = kind;
     }
     tape_.resize(written_);
     return true;
