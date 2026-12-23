@@ -483,6 +483,16 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
   std::uint64_t value = 0;
   std::size_t index = 0;
   const std::size_t leading = size % 8 == 0 ? 0 : size % 8;
+  while (index + 2 <= leading) {
+    std::uint16_t pair = 0;
+    std::memcpy(&pair, data + index, sizeof(pair));
+    const std::uint32_t x = static_cast<std::uint32_t>(pair) ^ 0x3030U;
+    if (((x | (x + 0x7676U)) & 0x8080U) != 0U) {
+      return false;
+    }
+    value = value * 100U + (x & 0xFFU) * 10U + (x >> 8);
+    index += 2;
+  }
   for (; index < leading; ++index) {
     const unsigned char digit = static_cast<unsigned char>(data[index] - '0');
     if (digit > 9U) {
