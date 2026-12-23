@@ -382,6 +382,7 @@ TEST_LABEL_MAP = {
     "tests/ondemand/test_perf_typed.cpp": {"perf_typed"},
     "tests/simd/test_perf_simd.cpp": {"perf_simd"},
     "tests/architecture/test_architecture.cpp": {"style", "architecture"},
+    "tests/conformance/test_conformance.cpp": {"conformance"},
 }
 
 

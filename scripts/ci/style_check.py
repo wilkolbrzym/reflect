@@ -29,9 +29,9 @@ TEXT_SUFFIXES = {
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".zst"}
 
 
-def tracked_files() -> list[Path]:
+def tracked_files(root: Path = ROOT) -> list[Path]:
     files: list[Path] = []
-    for path in ROOT.rglob("*"):
+    for path in root.rglob("*"):
         if not path.is_file():
             continue
         if any(part in {".git", "build", ".cmake-venv"} for part in path.parts):
@@ -63,9 +63,9 @@ def fail(errors: list[str]) -> int:
     return 1
 
 
-def main() -> int:
+def check_repository(root: Path = ROOT) -> tuple[list[str], str]:
     errors: list[str] = []
-    files = tracked_files()
+    files = tracked_files(root)
 
     # 1. No emoji in repository text.
     for path in files:
@@ -79,42 +79,52 @@ def main() -> int:
         }:
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_bytes().decode("utf-8")
         except (UnicodeDecodeError, OSError):
             continue
+        if text.startswith("\ufeff"):
+            errors.append(f"UTF-8 BOM found: {path.relative_to(root)}")
+        if "\r" in text:
+            errors.append(f"CRLF line ending found: {path.relative_to(root)}")
+        if "\t" in text:
+            errors.append(f"tab character found: {path.relative_to(root)}")
         for line_number, line in enumerate(text.splitlines(), 1):
             if EMOJI.search(line):
                 errors.append(
-                    f"emoji found at {path.relative_to(ROOT)}:{line_number}"
+                    f"emoji found at {path.relative_to(root)}:{line_number}"
+                )
+            if line != line.rstrip():
+                errors.append(
+                    f"trailing whitespace at {path.relative_to(root)}:{line_number}"
                 )
 
     # 2. Modules-only project source: no headers, no .cpp in src/.
-    src = ROOT / "src"
+    src = root / "src"
     for path in sorted(src.rglob("*")):
         if not path.is_file():
             continue
         if path.suffix in {".h", ".hpp", ".hxx", ".hh"}:
-            errors.append(f"project header not allowed: {path.relative_to(ROOT)}")
+            errors.append(f"project header not allowed: {path.relative_to(root)}")
         if path.suffix == ".cpp":
-            errors.append(f"cpp source outside module unit: {path.relative_to(ROOT)}")
+            errors.append(f"cpp source outside module unit: {path.relative_to(root)}")
         if path.suffix == ".cppm":
             text = path.read_text(encoding="utf-8")
             if "export module" not in text:
-                errors.append(f"module unit without export module: {path.relative_to(ROOT)}")
+                errors.append(f"module unit without export module: {path.relative_to(root)}")
             if '#include "' in text:
-                errors.append(f"project header include in module: {path.relative_to(ROOT)}")
+                errors.append(f"project header include in module: {path.relative_to(root)}")
 
     # 3. Engine and SIMD layers must not know any format.
     for layer in ("engine", "simd"):
-        for module_file in sorted((ROOT / "src" / layer).glob("*.cppm")):
+        for module_file in sorted((root / "src" / layer).glob("*.cppm")):
             text = module_file.read_text(encoding="utf-8").lower()
             if "import reflect.json" in text or "reflect::json" in text or "json" in text:
                 errors.append(
-                    f"{layer} module mentions JSON: {module_file.relative_to(ROOT)}"
+                    f"{layer} module mentions JSON: {module_file.relative_to(root)}"
                 )
 
     # 4. Umbrella and format module boundaries.
-    reflect_umbrella = (ROOT / "src" / "reflect.cppm").read_text(encoding="utf-8")
+    reflect_umbrella = (root / "src" / "reflect.cppm").read_text(encoding="utf-8")
     for required in (
         "export import reflect.simd;",
         "export import reflect.engine;",
@@ -125,7 +135,7 @@ def main() -> int:
         if required not in reflect_umbrella:
             errors.append(f"reflect umbrella missing: {required}")
 
-    json_umbrella = (ROOT / "src" / "formats" / "json" / "json.cppm").read_text(
+    json_umbrella = (root / "src" / "formats" / "json" / "json.cppm").read_text(
         encoding="utf-8"
     )
     for required in (
@@ -142,7 +152,7 @@ def main() -> int:
     library_files = sorted(src.rglob("*.cppm"))
     test_files = sorted(
         path
-        for path in (ROOT / "tests").rglob("*")
+        for path in (root / "tests").rglob("*")
         if path.is_file() and path.suffix in {".cpp", ".cppm"}
     )
     library_loc = code_lines(library_files)
@@ -154,14 +164,19 @@ def main() -> int:
             f"({test_loc} tests / {library_loc} library)"
         )
 
-    if errors:
-        return fail(errors)
-
-    print(
+    summary = (
         "style/architecture OK: "
         f"{len(files)} files, {library_loc} library LOC, "
         f"{test_loc} test LOC ({ratio:.2f}x)"
     )
+    return errors, summary
+
+
+def main() -> int:
+    errors, summary = check_repository(ROOT)
+    if errors:
+        return fail(errors)
+    print(summary)
     return 0
 
 

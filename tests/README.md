@@ -141,3 +141,26 @@ under Clang libFuzzer. The 60-minute `Fuzz` workflow runs all four targets
 (`fuzz_json_dom_clean`, `fuzz_json_ondemand`, `fuzz_json_stream_patch`,
 `fuzz_json_typed_builder`) with ASan+UBSan on all runner cores; `stress.yml`
 runs two 60-minute full-suite ASan+UBSan loops (Clang 23 and GCC 16).
+
+## Repository conformance
+
+- `tests/conformance/test_conformance.cpp` checks repository conformance:
+  CMake module/test manifests, unique `@test` markers, fuzz targets and
+  workflows, mandatory PR labels, module documentation coverage, CMake build
+  presets, deterministic library sources (no entropy/time APIs or heuristic
+  functions), and the CI compiler/sanitizer matrix.
+- Python self-tests in `scripts/ci/test_select_tests.py`,
+  `scripts/ci/test_style_check.py`, and
+  `scripts/ci/test_conformance_check.py` exercise the CI selector, style, and
+  conformance rules deterministically; `scripts/ci/conformance_check.py` runs
+  repository invariants locally and on every pull request.
+
+Run local repository conformance checks:
+
+```sh
+python3 scripts/ci/style_check.py
+python3 scripts/ci/conformance_check.py
+python3 scripts/ci/test_style_check.py
+python3 scripts/ci/test_conformance_check.py
+python3 scripts/ci/test_select_tests.py
+```

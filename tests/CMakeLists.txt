@@ -20,6 +20,7 @@ target_sources(
     engine/test_reflection.cpp
     engine/test_reflection_inheritance.cpp
     architecture/test_architecture.cpp
+    conformance/test_conformance.cpp
     engine/test_format.cpp
     simd/test_simd.cpp
     simd/test_simd_avx512.cpp
