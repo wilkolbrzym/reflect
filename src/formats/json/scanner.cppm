@@ -11,7 +11,11 @@ module;
 #include <utility>
 #include <vector>
 
-#if defined(__AVX2__) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
+// Clang rejects intrinsic-typed inline helpers in module interface units
+// (-WTU-local-entity-exposure), so the inline AVX2 writer is GCC-only; Clang
+// uses the portable bit indexer with identical output.
+#if !defined(__clang__) && defined(__AVX2__) && \
+    (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
 #include <immintrin.h>
 #define REFLECT_SCANNER_AVX2_WRITER 1
 #endif
