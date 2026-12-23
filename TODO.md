@@ -76,6 +76,23 @@ entries short and concrete; delete nothing without a reason.
 
 ## P1 - Stability, correctness, and API
 
+- [ ] Fix audit P1: on-demand `value::as_string()`, `raw_json_string::value()`,
+      and `operator[]` are `noexcept` but escaped decoding allocates/inserts
+      into `decoded_cache_`; make decoding allocation-safe or fallible so OOM
+      cannot terminate.
+- [ ] Fix audit P1: verify `fast_decimal_to_double` / typed `read_double`
+      fast paths are exactly correctly rounded (1 ulp) vs `from_chars` for
+      <=15-digit exponents outside [-22,22]; use exact Eisel-Lemire or fall
+      back; add worst-case rounding/underflow tests.
+- [ ] Fix audit P2 bounds: `match_key` `length + 2U` overflow on pathological
+      descriptor names; validate child `subtree_end` bounds in
+      `find_key_scan`.
+- [ ] Fix audit P2 performance: `read_plain_string` rejects bytes >= 0x80
+      (forces UTF-8 onto slower canonical path); `current_depth()` is O(tokens
+      before); linear member scans dominate `ondemand_key_lookup`.
+- [ ] API consistency: enum serialization throws `std::invalid_argument` for
+      unlisted `reflect_enum` values while adjacent APIs return `result`
+      errors; decide/document or add fallible variant.
 - [ ] Audit every module for bounds checks, overflow/underflow, UTF-8 and
       escape validation, duplicate policies, max depth (hard clamp), trailing
       data, malformed numbers, and error-path consistency.
@@ -170,6 +187,17 @@ iterations, 262144 bytes):
   803.2 / 122.0; checksum records 241.5 -> 287.9 / 352.8 / 94.5; strings
   682.9 -> 692.2 / 1355.6 / 283.3; nested 465.6 -> 459.6 / 657.6 / 149.2;
   numbers 571.2 -> 564.7 / 602.5 / 294.8.
+- 2026-12-23 wave 4 benchmark expansion (`4f50fb2`, `46720c9`): fair
+  on-demand rows added for Reflect/simdjson/Glaze (`ondemand_parse`,
+  `ondemand_traverse`, `ondemand_index`, `ondemand_key_lookup`), multi-size
+  `--sizes`, `--warmup`, `--json`, min/median/p95 and checksum stability;
+  81 rows all checksum-identical and stable. Records MiB/s (Reflect /
+  simdjson / Glaze): ondemand_parse 604.3/1419.5/421.4; ondemand_traverse
+  212.2/316.5/162.9; ondemand_index 595.7/1895.3/914.7; ondemand_key_lookup
+  214.2/600.7/207.2; typed ondemand 710.4/518.2/570.6; DOM parse 503.0/
+  556.7/75.6; DOM checksum 281.7/348.3/96.9; dom_stringify 184.0/-/238.6;
+  typed_stringify 270.4/-/461.9. Remaining on-demand gaps: index/key
+  lookup/traverse vs simdjson, parse/index/numbers vs Glaze.
 - 2026-12-23 wave 3 serializer (`3123db3`, ex `0f1ac76`): direct
   typed-to-JSON fast path for default write options, falling back to the DOM
   path for non-default options/unsupported types; byte-identical outputs and
