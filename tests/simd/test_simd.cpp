@@ -1272,3 +1272,71 @@ std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
         }
       }
     }};
+
+// @test simd.dispatch.resolved_entries
+[[maybe_unused]] static const registrar test_simd_dispatch_resolved_entries{
+    "simd.dispatch.resolved_entries", [] {
+      override_scope scope;
+      std::vector<std::string> blocks;
+      for (std::uint64_t seed = 0; seed < 5; ++seed) {
+        blocks.push_back(seed % 2 == 0 ? random_block(seed * 131ULL + 3ULL)
+                                       : special_mix_block());
+      }
+      std::string batch;
+      for (const std::string& block : blocks) {
+        batch += block;
+      }
+      const std::string plain =
+          "plain text before \"quote\" and \\ backslash and \x7f";
+      std::string whitespace;
+      for (int index = 0; index < 200; ++index) {
+        static constexpr char cycle[] = {' ', '\t', '\n', '\r'};
+        whitespace.push_back(cycle[index % 4]);
+      }
+      whitespace += "x";
+
+      auto check_entries = [&](const char* context) {
+        check(is_isa_supported(reflect::simd::active_isa()),
+              "active isa supported");
+        for (const std::string& block : blocks) {
+          const block_masks expected = reference_prefix(block.data(), 64);
+          check_masks(classify_block(block.data()), expected, context);
+        }
+        std::vector<block_masks> output(blocks.size() + 1);
+        for (block_masks& item : output) {
+          item = block_masks{0x1122334455667788ULL, 0, 0, 0, 0, 0, 0};
+        }
+        reflect::simd::classify_blocks(batch.data(), blocks.size(),
+                                       output.data());
+        for (std::size_t i = 0; i < blocks.size(); ++i) {
+          check_masks(output[i], reference_prefix(blocks[i].data(), 64),
+                      context);
+        }
+        check_eq(output[blocks.size()].whitespace,
+                 std::uint64_t{0x1122334455667788ULL});
+        check_eq(scan_plain_run(plain, 0), std::size_t{18});
+        check_eq(scan_plain_run(plain, plain.size()), plain.size());
+        check_eq(scan_plain_run(plain, plain.size() + 7), plain.size());
+        check_eq(skip_whitespace(whitespace, 0), std::size_t{200});
+        check_eq(skip_whitespace(whitespace, whitespace.size()),
+                 whitespace.size());
+        check_eq(skip_whitespace(whitespace, whitespace.size() + 7),
+                 whitespace.size());
+        check_eq(scan_plain_run(std::string_view{}, 0), std::size_t{0});
+      };
+
+      clear_isa_override();
+      check_entries("default resolution");
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        check_entries("override dispatch");
+        clear_isa_override();
+        check_entries("cleared dispatch");
+        check(set_isa_override(candidate), "reapply supported isa");
+        check_entries("reapplied dispatch");
+        clear_isa_override();
+      }
+    }};
