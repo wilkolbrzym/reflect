@@ -210,6 +210,16 @@ iterations, 262144 bytes):
   803.2 / 122.0; checksum records 241.5 -> 287.9 / 352.8 / 94.5; strings
   682.9 -> 692.2 / 1355.6 / 283.3; nested 465.6 -> 459.6 / 657.6 / 149.2;
   numbers 571.2 -> 564.7 / 602.5 / 294.8.
+- 2026-12-23 wave 5 AVX-512 (`7f4d362`): implemented simdjson-style
+  AVX-512BW kernels (nibble shuffle classifiers with curlify/control
+  filtering, k-mask extraction, scan_plain/whitespace shuffle) behind a
+  developer-only gate: `best_isa()` no longer auto-selects it;
+  `is_isa_supported`/override/`REFLECT_ISA=avx512` require CPU support and
+  `REFLECT_ENABLE_AVX512=1`; default runtime stays AVX2. 7 new differential
+  tests (1162 total native pass); verified functionally under Intel SDE with
+  opt-in and skipped without opt-in. No AVX-512 benchmarks by design.
+- [ ] Update public docs/README/CHANGELOG wording: AVX-512 is developer-mode
+      only (`REFLECT_ENABLE_AVX512=1`), not a supported default ISA.
 - 2026-12-23 wave 4 DOM (`0b761cd`, `70ce05b`): dedicated AVX2 event scan
   for long strings (quote/backslash/control/non-ASCII with UTF-8 validation)
   behind a SWAR prefix and noinline slow path, plus in-parser fast
