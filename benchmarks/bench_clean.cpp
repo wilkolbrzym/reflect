@@ -135,7 +135,8 @@ std::uint64_t value_hash(const reflect::engine::value& value, bool& ok) {
   return hash;
 }
 
-bench::result make_result(const bench::options& opts, const std::string& mode,
+bench::result make_result(const bench::options& opts,
+                          const std::string& tier, const std::string& mode,
                           const std::string& payload_name, std::size_t bytes,
                           int iterations, const bench::timing& metrics) {
   bench::result out;
@@ -148,6 +149,7 @@ bench::result make_result(const bench::options& opts, const std::string& mode,
   out.compiler = bench::compiler_info();
   out.build_type = bench::build_type();
   out.arch = bench::target_arch();
+  out.tier = tier;
   out.bytes = bytes;
   out.iterations = iterations;
   out.warmup = opts.warmup;
@@ -177,11 +179,8 @@ int main(int argc, char** argv) {
     return status;
   }
 
-  if (!known_payload(opts.payload)) {
-    std::fprintf(stderr,
-                 "error: unknown payload '%s' (expected records, strings, "
-                 "numbers, nested)\n",
-                 opts.payload.c_str());
+  if (!known_payload(opts.payload) && opts.payload != "all") {
+    std::fprintf(stderr, "error: unknown payload '%s'\n", opts.payload.c_str());
     return 1;
   }
 
@@ -196,13 +195,26 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  const int iterations = opts.iterations > 0 ? opts.iterations : 50;
-  const std::string payload = bench::generate_payload(opts.payload, opts.bytes);
+  const int default_iterations = 50;
+  std::vector<std::string> standard_payloads;
+  if (opts.payload == "all") {
+    standard_payloads = bench::payload_names();
+  } else {
+    standard_payloads.push_back(opts.payload);
+  }
+  const std::vector<bench::run_case> plan =
+      bench::build_run_plan(opts, standard_payloads, default_iterations);
+  for (const bench::run_case& run : plan) {
+  const std::string& payload_name = run.payload;
+  bench::reset_peak_rss();
+  const std::string payload =
+      bench::generate_payload(payload_name, run.bytes);
   if (payload.empty()) {
     std::fprintf(stderr, "error: failed to generate payload '%s'\n",
-                 opts.payload.c_str());
+                 payload_name.c_str());
     return 1;
   }
+  const int iterations = run.iterations;
 
   auto input_doc = reflect::json::parse(payload);
   if (!input_doc) {
@@ -225,7 +237,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr,
                    "error: clean::%.*s verification failed for payload '%s'\n",
                    static_cast<int>(name.size()), name.data(),
-                   opts.payload.c_str());
+                   payload_name.c_str());
       return false;
     }
     return true;
@@ -245,12 +257,12 @@ int main(int argc, char** argv) {
           }
           return fnv1a(*out);
         },
-        iterations, opts.warmup, payload.size());
+        iterations, opts.warmup, payload.size(), opts.rounds);
     if (!clean_ok) {
       std::fprintf(stderr, "error: clean::minify failed during measurement\n");
       return 1;
     }
-    bench::print_result(make_result(opts, "clean_minify", opts.payload,
+    bench::print_result(make_result(opts, run.tier, "clean_minify", payload_name,
                                     payload.size(), iterations, metrics),
                         opts);
   }
@@ -270,12 +282,12 @@ int main(int argc, char** argv) {
           }
           return fnv1a(*out);
         },
-        iterations, opts.warmup, payload.size());
+        iterations, opts.warmup, payload.size(), opts.rounds);
     if (!clean_ok) {
       std::fprintf(stderr, "error: clean::pretty failed during measurement\n");
       return 1;
     }
-    bench::print_result(make_result(opts, "clean_pretty", opts.payload,
+    bench::print_result(make_result(opts, run.tier, "clean_pretty", payload_name,
                                     payload.size(), iterations, metrics),
                         opts);
   }
@@ -295,12 +307,12 @@ int main(int argc, char** argv) {
           }
           return fnv1a(*out);
         },
-        iterations, opts.warmup, payload.size());
+        iterations, opts.warmup, payload.size(), opts.rounds);
     if (!clean_ok) {
       std::fprintf(stderr, "error: clean::canonical failed during measurement\n");
       return 1;
     }
-    bench::print_result(make_result(opts, "clean_canonical", opts.payload,
+    bench::print_result(make_result(opts, run.tier, "clean_canonical", payload_name,
                                     payload.size(), iterations, metrics),
                         opts);
   }
@@ -320,12 +332,12 @@ int main(int argc, char** argv) {
           }
           return fnv1a(*out);
         },
-        iterations, opts.warmup, payload.size());
+        iterations, opts.warmup, payload.size(), opts.rounds);
     if (!clean_ok) {
       std::fprintf(stderr, "error: clean::prune failed during measurement\n");
       return 1;
     }
-    bench::print_result(make_result(opts, "clean_prune", opts.payload,
+    bench::print_result(make_result(opts, run.tier, "clean_prune", payload_name,
                                     payload.size(), iterations, metrics),
                         opts);
   }
@@ -368,12 +380,12 @@ int main(int argc, char** argv) {
           }
           return fnv1a(*out);
         },
-        iterations, opts.warmup, merge_bytes);
+        iterations, opts.warmup, merge_bytes, opts.rounds);
     if (!clean_ok) {
       std::fprintf(stderr, "error: clean::merge failed during measurement\n");
       return 1;
     }
-    bench::print_result(make_result(opts, "clean_merge", opts.payload,
+    bench::print_result(make_result(opts, run.tier, "clean_merge", payload_name,
                                     merge_bytes, iterations, metrics),
                         opts);
   }
@@ -397,13 +409,13 @@ int main(int argc, char** argv) {
           }
           return digest->value;
         },
-        iterations, opts.warmup, payload.size());
+        iterations, opts.warmup, payload.size(), opts.rounds);
     if (!clean_ok) {
       std::fprintf(stderr,
                    "error: clean::fingerprint failed during measurement\n");
       return 1;
     }
-    bench::print_result(make_result(opts, "clean_fingerprint", opts.payload,
+    bench::print_result(make_result(opts, run.tier, "clean_fingerprint", payload_name,
                                     payload.size(), iterations, metrics),
                         opts);
   }
@@ -429,14 +441,16 @@ int main(int argc, char** argv) {
           }
           return fnv1a(*out);
         },
-        iterations, opts.warmup, payload.size());
+        iterations, opts.warmup, payload.size(), opts.rounds);
     if (!clean_ok) {
       std::fprintf(stderr, "error: clean::shape failed during measurement\n");
       return 1;
     }
-    bench::print_result(make_result(opts, "clean_shape", opts.payload,
+    bench::print_result(make_result(opts, run.tier, "clean_shape", payload_name,
                                     payload.size(), iterations, metrics),
                         opts);
+  }
+  bench::gc_release_memory();
   }
 
   return 0;

@@ -24,7 +24,8 @@ auto reflect_fields(const benchmark_record&) {
 
 namespace {
 
-bench::result make_result(const bench::options& opts, const std::string& mode,
+bench::result make_result(const bench::options& opts,
+                          const std::string& tier, const std::string& mode,
                           std::size_t bytes, int iterations,
                           const bench::timing& metrics) {
   bench::result out;
@@ -37,6 +38,7 @@ bench::result make_result(const bench::options& opts, const std::string& mode,
   out.compiler = bench::compiler_info();
   out.build_type = bench::build_type();
   out.arch = bench::target_arch();
+  out.tier = tier;
   out.bytes = bytes;
   out.iterations = iterations;
   out.warmup = opts.warmup;
@@ -76,12 +78,18 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  const int iterations = opts.iterations > 0 ? opts.iterations : 50;
-  const std::string payload = bench::generate_payload("records", opts.bytes);
-  if (payload.empty()) {
-    std::fprintf(stderr, "error: failed to generate records payload\n");
-    return 1;
-  }
+  const int default_iterations = 50;
+  const std::vector<bench::run_case> plan = bench::build_run_plan(
+      opts, {"records"}, default_iterations, {"records"});
+  for (const bench::run_case& run : plan) {
+    bench::reset_peak_rss();
+    const std::string payload =
+        bench::generate_payload("records", run.bytes);
+    if (payload.empty()) {
+      std::fprintf(stderr, "error: failed to generate records payload\n");
+      return 1;
+    }
+    const int iterations = run.iterations;
 
   if (run_parse) {
     bool parse_ok = true;
@@ -104,13 +112,13 @@ int main(int argc, char** argv) {
           }
           return checksum;
         },
-        iterations, opts.warmup, payload.size());
+        iterations, opts.warmup, payload.size(), opts.rounds);
     if (!parse_ok) {
       std::fprintf(stderr, "error: typed parse failed for records payload\n");
       return 1;
     }
-    bench::print_result(make_result(opts, "typed_parse", payload.size(),
-                                    iterations, metrics),
+    bench::print_result(make_result(opts, run.tier, "typed_parse",
+                                    payload.size(), iterations, metrics),
                         opts);
   }
 
@@ -130,10 +138,12 @@ int main(int argc, char** argv) {
                                 static_cast<unsigned char>(out.front()));
           return static_cast<std::uint64_t>(out.size()) ^ first;
         },
-        iterations, opts.warmup, payload.size());
-    bench::print_result(make_result(opts, "typed_stringify", payload.size(),
-                                    iterations, metrics),
+        iterations, opts.warmup, payload.size(), opts.rounds);
+    bench::print_result(make_result(opts, run.tier, "typed_stringify",
+                                    payload.size(), iterations, metrics),
                         opts);
+  }
+    bench::gc_release_memory();
   }
   return 0;
 }
