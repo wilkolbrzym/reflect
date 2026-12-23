@@ -1469,17 +1469,29 @@ class direct_reader {
   // `start`. Valid UTF-8 is accepted without decoding; escapes, control bytes,
   // and (when enabled) invalid UTF-8 return false so the canonical scanner
   // reports the exact diagnostic.
+  //
+  // Short runs use word-at-a-time SWAR. Once a run exceeds the bounded
+  // 64-byte SWAR prefix and at least 64 bytes of input remain, scanning moves
+  // to reflect::simd::scan_plain_run (runtime-dispatched AVX2/SSE2/SWAR) with
+  // identical stop-byte semantics. Runs shorter than that keep using SWAR so
+  // the SIMD kernel's scalar tail never replaces faster word scans. The
+  // out-of-line continuation keeps the short-string hot path unchanged.
   [[gnu::always_inline]] inline bool find_string_end(const char* start,
                                                      const char*& end_out) noexcept {
     const char* const base = data_;
     const char* const end = base + size_;
     const char* cursor = start;
+    const char* segment_start = start;
     while (static_cast<std::size_t>(end - cursor) >= 8U) {
       std::uint64_t word = 0;
       std::memcpy(&word, cursor, 8);
       const std::uint64_t hit = special_string_bytes(word);
       if (hit == 0) {
         cursor += 8;
+        if (static_cast<std::size_t>(cursor - segment_start) >= 64U &&
+            static_cast<std::size_t>(end - cursor) >= 64U) {
+          return find_string_end_simd(cursor, end_out);
+        }
         continue;
       }
       cursor += static_cast<std::size_t>(std::countr_zero(hit)) / 8U;
@@ -1492,17 +1504,25 @@ class direct_reader {
         return false;
       }
       if (!validate_utf8_) {
-        while (cursor < end &&
-               static_cast<unsigned char>(*cursor) >= 0x80U) {
-          ++cursor;
+        if (byte < 0x80U) {
+          return false;
         }
+        do {
+          ++cursor;
+        } while (cursor < end &&
+                 static_cast<unsigned char>(*cursor) >= 0x80U);
+        segment_start = cursor;
         continue;
+      }
+      if (byte < 0x80U) {
+        return false;
       }
       const std::size_t length = utf8_sequence_length(cursor, end);
       if (length == 0) {
         return false;
       }
       cursor += length;
+      segment_start = cursor;
     }
     while (cursor < end) {
       const unsigned char byte = static_cast<unsigned char>(*cursor);
@@ -1528,6 +1548,94 @@ class direct_reader {
       cursor += length;
     }
     return false;
+  }
+
+  // Out-of-line continuation for strings that passed the bounded SWAR prefix.
+  // The first segment starts in SIMD mode because the caller already scanned
+  // 64 plain bytes; segments introduced after a UTF-8 sequence use a fresh
+  // 64-byte SWAR prefix before dispatching to SIMD again.
+  [[gnu::noinline]] bool find_string_end_simd(const char* start,
+                                              const char*& end_out) noexcept {
+    const char* const base = data_;
+    const char* const end = base + size_;
+    const std::string_view full{base, size_};
+    const char* cursor = start;
+    bool simd_segment = true;
+    for (;;) {
+      if (cursor >= end) {
+        return false;
+      }
+      const char* const segment_start = cursor;
+      bool special_found = false;
+      if (simd_segment) {
+        cursor = base + reflect::simd::scan_plain_run(
+                            full, static_cast<std::size_t>(cursor - base));
+        special_found = cursor < end;
+      } else {
+        while (static_cast<std::size_t>(end - cursor) >= 8U &&
+               (static_cast<std::size_t>(cursor - segment_start) < 64U ||
+                static_cast<std::size_t>(end - cursor) < 64U)) {
+          std::uint64_t word = 0;
+          std::memcpy(&word, cursor, 8);
+          const std::uint64_t hit = special_string_bytes(word);
+          if (hit != 0) {
+            cursor += static_cast<std::size_t>(std::countr_zero(hit)) / 8U;
+            special_found = true;
+            break;
+          }
+          cursor += 8;
+        }
+        if (!special_found) {
+          if (static_cast<std::size_t>(end - cursor) >= 64U) {
+            cursor = base + reflect::simd::scan_plain_run(
+                                full, static_cast<std::size_t>(cursor - base));
+            special_found = cursor < end;
+          } else {
+            while (cursor < end) {
+              const unsigned char byte =
+                  static_cast<unsigned char>(*cursor);
+              if (byte < 0x20U || byte >= 0x80U || byte == '"' ||
+                  byte == '\\') {
+                break;
+              }
+              ++cursor;
+            }
+            special_found = cursor < end;
+          }
+        }
+      }
+      if (!special_found) {
+        return false;
+      }
+      const unsigned char byte = static_cast<unsigned char>(*cursor);
+      if (byte == '"') {
+        end_out = cursor;
+        return true;
+      }
+      if (byte == '\\' || byte < 0x20U) {
+        return false;
+      }
+      if (!validate_utf8_) {
+        if (byte < 0x80U) {
+          return false;
+        }
+        do {
+          ++cursor;
+        } while (cursor < end &&
+                 static_cast<unsigned char>(*cursor) >= 0x80U);
+        simd_segment = false;
+        continue;
+      }
+      if (byte < 0x80U) {
+        return false;
+      }
+      const std::size_t length = utf8_sequence_length(cursor, end);
+      if (length == 0) {
+        return false;
+      }
+      cursor += length;
+      simd_segment = false;
+    }
   }
 
   [[gnu::always_inline]] inline bool read_plain_string(std::string_view& out) noexcept {
