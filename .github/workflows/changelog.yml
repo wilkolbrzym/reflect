@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: changelog-updates
+  cancel-in-progress: false
+
 jobs:
   changelog:
     name: Record merged pull request
@@ -83,36 +87,58 @@ jobs:
         id: update
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          open_pr="$(gh pr list --repo "${REPOSITORY}" --head changelog/pending --state open --json number --jq '.[0].number // empty')"
           pushed=0
           for attempt in 1 2 3; do
+            changed=0
+            remote_ref=""
             if git ls-remote --exit-code --heads origin changelog/pending >/dev/null 2>&1; then
               git fetch origin changelog/pending
-              if git merge-base --is-ancestor origin/changelog/pending origin/main; then
-                git checkout -B changelog/pending origin/main
-              else
-                git checkout -B changelog/pending origin/changelog/pending
+              remote_ref="$(git rev-parse origin/changelog/pending)"
+            fi
+            if [[ -n "${open_pr}" && -n "${remote_ref}" ]]; then
+              # Keep the open pull request branch current with main so the
+              # protected branch's required up-to-date check can pass.
+              git checkout -B changelog/pending origin/changelog/pending
+              git merge --no-edit origin/main
+              if [[ "$(git rev-parse HEAD)" != "${remote_ref}" ]]; then
+                changed=1
               fi
             else
+              # No open pull request: start from current main. Force push below
+              # replaces any stale branch left by a previously merged update.
               git checkout -B changelog/pending origin/main
             fi
             python3 scripts/ci/update_changelog.py \
               --input "${RUNNER_TEMP}/pr-metadata.json" \
               --changelog CHANGELOG.md \
               --repository "${REPOSITORY}"
-            if git diff --quiet -- CHANGELOG.md; then
+            if ! git diff --quiet -- CHANGELOG.md; then
+              git add CHANGELOG.md
+              git commit -m "docs(changelog): add entry for #${PR_NUMBER}"
+              changed=1
+            fi
+            if [[ "${changed}" -eq 0 ]]; then
               echo "No changelog change for PR #${PR_NUMBER}; nothing to push."
               echo "pushed=0" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            git add CHANGELOG.md
-            git commit -m "docs(changelog): add entry for #${PR_NUMBER}"
-            if git push origin HEAD:refs/heads/changelog/pending; then
+            push_ok=0
+            if [[ -n "${open_pr}" ]]; then
+              if git push origin HEAD:refs/heads/changelog/pending; then
+                push_ok=1
+              fi
+            elif git push --force origin HEAD:refs/heads/changelog/pending; then
+              push_ok=1
+            fi
+            if [[ "${push_ok}" -eq 1 ]]; then
               pushed=1
               break
             fi

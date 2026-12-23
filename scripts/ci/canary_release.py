@@ -372,11 +372,24 @@ def wait_for_checks(
     sleep_fn: Callable[[float], None] = time.sleep,
     settle_polls: int = 2,
     log: Callable[[str], None] = print,
+    expected_main_sha: str | None = None,
+    main_sha_getter: Callable[[], str] | None = None,
 ) -> list[dict[str, Any]]:
     start = clock_fn()
     deadline = start + max(0, timeout_seconds)
     clean_polls = 0
     settle = max(1, settle_polls)
+
+    def verify_main() -> None:
+        if expected_main_sha is None or main_sha_getter is None:
+            return
+        current = main_sha_getter()
+        if current != expected_main_sha:
+            raise ReleaseError(
+                f"main moved from {expected_main_sha} to {current} while waiting "
+                "for checks; aborting without creating a release"
+            )
+
     while True:
         runs = api.list_check_runs(sha)
         state = evaluate_check_runs(runs, required_names)
@@ -395,6 +408,7 @@ def wait_for_checks(
         else:
             clean_polls = 0
             log(f"waiting for checks on {sha}: {state.detail()}")
+            verify_main()
             if clock_fn() >= deadline:
                 raise ReleaseError(
                     f"timed out waiting for checks on {sha}: {state.detail()}"
@@ -531,6 +545,8 @@ def run_release(
         sleep_fn=sleep_fn,
         settle_polls=settle_polls,
         log=log,
+        expected_main_sha=main_sha,
+        main_sha_getter=api.get_main_sha,
     )
 
     current_main = api.get_main_sha()

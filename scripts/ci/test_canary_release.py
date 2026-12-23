@@ -482,6 +482,96 @@ def main() -> int:
     )
     check_result(not api.created, "moved main creates nothing")
 
+    # Main moving while checks are still pending aborts promptly.
+    api = configured_api()
+    api.main_shas = [MAIN_SHA, MOVED_SHA]
+    api.check_runs[MAIN_SHA] = [
+        check("CI gate"),
+        check("Analyze (actions)"),
+        check("Analyze (c-cpp)", status="in_progress", conclusion=None),
+        check("Analyze (python)"),
+    ]
+    clock = FakeClock()
+    expect_error(
+        lambda: canary_release.run_release(
+            api,
+            REPO,
+            now=NOW,
+            wait_timeout_seconds=100,
+            poll_seconds=10,
+            settle_polls=1,
+            clock_fn=clock.now,
+            sleep_fn=clock.sleep,
+            log=lambda _msg: None,
+        ),
+        "main moved",
+        "main moving during pending poll blocks release",
+    )
+    check_result(clock.value < 100, "pending main move aborts before timeout")
+    check_result(not api.created, "pending moved main creates nothing")
+
+    # Main moving during multi-poll settle aborts.
+    api = configured_api()
+    api.main_shas = [MAIN_SHA, MOVED_SHA]
+    expect_error(
+        lambda: canary_release.run_release(
+            api,
+            REPO,
+            now=NOW,
+            wait_timeout_seconds=100,
+            poll_seconds=10,
+            settle_polls=3,
+            clock_fn=FakeClock().now,
+            sleep_fn=lambda _seconds: None,
+            log=lambda _msg: None,
+        ),
+        "main moved",
+        "main moving during settle blocks release",
+    )
+    check_result(not api.created, "settle moved main creates nothing")
+
+    # Forced cadence still enforces the check gates.
+    api = configured_api()
+    api.check_runs[MAIN_SHA] = [
+        check("CI gate"),
+        check("Analyze (actions)"),
+        check("Analyze (c-cpp)", conclusion="failure"),
+        check("Analyze (python)"),
+    ]
+    expect_error(
+        lambda: canary_release.run_release(
+            api,
+            REPO,
+            now=NOW,
+            force_cadence=True,
+            settle_polls=1,
+            log=lambda _msg: None,
+        ),
+        "Analyze (c-cpp)",
+        "forced cadence still requires green checks",
+    )
+    check_result(not api.created, "forced cadence failure creates nothing")
+
+    # Tag-target release checks and optional conclusions.
+    api = FakeGitHubAPI()
+    api.commit_shas["v0.1.0-canary.1"] = MAIN_SHA
+    tagged = {
+        "tag_name": "v0.1.0-canary.1",
+        "target_commitish": "main",
+    }
+    check_result(
+        canary_release.release_targets_sha(api, tagged, MAIN_SHA),
+        "branch target resolves through tag commit",
+    )
+    state = canary_release.evaluate_check_runs(
+        green_checks() + [check("Optional job", conclusion="skipped")]
+    )
+    check_result(state.ok, "optional skipped check does not block")
+    state = canary_release.evaluate_check_runs(
+        green_checks() + [check("Analyze (python)", conclusion="skipped")]
+    )
+    check_result(not state.ok, "required skipped check blocks")
+
     # Idempotency: a second run for the same main SHA does not create again.
     api = configured_api()
     first = canary_release.run_release(

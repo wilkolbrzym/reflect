@@ -93,6 +93,23 @@ def main() -> int:
         check(second.reason == "already recorded", "second run reason")
         check(once == twice, "second run must not modify file")
 
+        # Idempotency without a pull request number still matches the exact line.
+        path = fresh("numberless.md")
+        numberless = base_meta(number=0)
+        first = update_changelog.update_changelog(path, numberless, repository=REPO)
+        second = update_changelog.update_changelog(path, numberless, repository=REPO)
+        check(first.updated, "numberless first run updates")
+        check(not second.updated and second.reason == "already recorded", "numberless idempotency")
+
+        # Dry run computes the entry without writing.
+        path = fresh("dry.md")
+        before = path.read_text(encoding="utf-8")
+        result = update_changelog.update_changelog(
+            path, base_meta(number=95), repository=REPO, dry_run=True
+        )
+        check(result.updated and result.entry is not None, "dry run reports would update")
+        check(path.read_text(encoding="utf-8") == before, "dry run leaves file unchanged")
+
         # Breaking change with feature label.
         path = fresh("breaking.md")
         breaking = base_meta(
@@ -247,6 +264,73 @@ def main() -> int:
         check("\u2014" not in text and "\U0001f600" not in text, "em dash and emoji removed")
         check("Handle - edge value" in text, "dash normalized")
 
+        long_title = "fix(json): " + "long descriptive token " * 20
+        path = fresh("truncate.md")
+        result = update_changelog.update_changelog(
+            path,
+            base_meta(number=87, title=long_title, labels=["type: bug", "area: json"]),
+            repository=REPO,
+        )
+        check(result.entry is not None, "long title entry")
+        if result.entry is not None:
+            check(len(result.entry.text) <= 240, "entry text is limited to 240 characters")
+            check(result.entry.text.endswith("..."), "truncated entry keeps ellipsis")
+
+        # HTML comments and checklists are ignored in body summaries.
+        path = fresh("body.md")
+        body_meta = base_meta(
+            number=88,
+            title="Update",
+            body=(
+                "<!-- internal note -->\n"
+                "## Summary\n\n"
+                "Record the deterministic summary line.\n\n"
+                "## Scope\n\n"
+                "- [ ] CI\n"
+            ),
+            labels=["type: feature", "area: json"],
+        )
+        result = update_changelog.update_changelog(path, body_meta, repository=REPO)
+        check(result.updated and result.entry is not None, "summary body entry")
+        check(
+            "Record the deterministic summary line" in result.entry.line,
+            "body summary used for generic title",
+        )
+        check("internal note" not in result.entry.line, "HTML comment omitted")
+
+        # Conventional breaking marker and footer are honored.
+        path = fresh("bang.md")
+        bang = base_meta(
+            number=89,
+            title="feat(api)!: replace engine hooks",
+            labels=["type: feature", "area: api"],
+            files=["src/reflect.cppm"],
+        )
+        result = update_changelog.update_changelog(path, bang, repository=REPO)
+        check(result.entry is not None and result.entry.category == "Changed", "bang breaking category")
+        check(
+            result.entry is not None
+            and "Breaking: Replace engine hooks" in result.entry.line,
+            "bang breaking text",
+        )
+        footer = base_meta(
+            number=90,
+            title="feat(api): rename configuration entrypoints",
+            body=(
+                "## Summary\n\nRename configuration entrypoints.\n\n"
+                "BREAKING CHANGE: old names are removed.\n"
+            ),
+            labels=["type: feature", "area: api"],
+            files=["src/reflect.cppm"],
+        )
+        result = update_changelog.update_changelog(path, footer, repository=REPO)
+        check(result.entry is not None and result.entry.category == "Changed", "footer breaking category")
+        check(
+            result.entry is not None
+            and "Breaking: Rename configuration entrypoints" in result.entry.line,
+            "footer breaking text",
+        )
+
         # Dependabot update.
         path = fresh("dependabot.md")
         before = path.read_text(encoding="utf-8")
@@ -262,6 +346,63 @@ def main() -> int:
         result = update_changelog.update_changelog(path, dependabot, repository=REPO)
         check(not result.updated and result.reason == "dependabot update", "dependabot skipped")
         check(path.read_text(encoding="utf-8") == before, "dependabot leaves changelog")
+
+        # Raw GitHub pull request metadata shapes are supported.
+        raw_dependabot = {
+            "number": 91,
+            "title": "Bump actions/cache from 5 to 6",
+            "labels": [{"name": "type: dependencies"}, {"name": "area: ci"}],
+            "files": [{"filename": ".github/workflows/ci.yml"}],
+            "user": {"login": "dependabot[bot]"},
+            "head": {"ref": "dependabot/github_actions/actions/cache-6"},
+        }
+        result = update_changelog.update_changelog(
+            path, raw_dependabot, repository=REPO
+        )
+        check(not result.updated and result.reason == "dependabot update", "raw dependabot skipped")
+        raw_changelog_pr = {
+            "number": 92,
+            "title": "docs(changelog): update CHANGELOG.md",
+            "labels": [{"name": "type: docs"}, {"name": "area: docs"}],
+            "files": [{"filename": "CHANGELOG.md"}],
+            "user": {"login": "wilkolbrzym"},
+            "head": {"ref": "changelog/pending"},
+            "repository": {"full_name": REPO},
+        }
+        result = update_changelog.update_changelog(
+            path, raw_changelog_pr, repository=REPO
+        )
+        check(
+            not result.updated and result.reason == "changelog pull request",
+            "raw changelog branch skipped",
+        )
+
+        # Leading dot directories must be preserved during inference.
+        path = fresh("workflow.md")
+        workflow_only = base_meta(
+            number=93,
+            title="Refresh repository automation",
+            body="",
+            labels=[],
+            files=[".github/workflows/ci.yml"],
+            branch="ci/refresh",
+        )
+        result = update_changelog.update_changelog(path, workflow_only, repository=REPO)
+        check(result.entry is not None, "workflow-only entry")
+        check(
+            result.entry is not None
+            and result.entry.line
+            == f"- **ci:** CI: Refresh repository automation ([#93](https://github.com/{REPO}/pull/93)).",
+            "workflow-only type and area inference",
+        )
+        check(
+            update_changelog.path_areas(".github/workflows/ci.yml") == {"ci"},
+            "workflow path area",
+        )
+        check(
+            update_changelog.path_areas(".github/dependabot.yml") == {"ci", "repo"},
+            "dependabot path areas",
+        )
 
         # Changelog pull request loop guards.
         path = fresh("loop.md")
@@ -338,6 +479,62 @@ def main() -> int:
         )
         check(not result.updated and result.reason == "already recorded", "existing PR number skipped")
         check(path.read_text(encoding="utf-8") == before, "duplicate leaves file unchanged")
+
+        # Bracketed Keep a Changelog Unreleased headings are reused.
+        bracket_seed = (
+            "# Changelog\n"
+            "\n"
+            "## [Unreleased]\n"
+            "\n"
+            "### Added\n"
+            "\n"
+            "- Existing unreleased (#1).\n"
+            "\n"
+            "## [0.1.0] - 2026-12-20\n"
+            "\n"
+            "### Fixed\n"
+            "\n"
+            "- Older fix (#2).\n"
+        )
+        path = fresh("bracket.md", seed=bracket_seed)
+        result = update_changelog.update_changelog(path, base_meta(), repository=REPO)
+        text = path.read_text(encoding="utf-8")
+        check(text.count("Unreleased") == 1, "bracketed Unreleased reused")
+        check(
+            text.index("- Existing unreleased (#1).")
+            < text.index("- **json:** Add string escape decoder")
+            < text.index("## [0.1.0]"),
+            "bracketed Unreleased append position",
+        )
+
+        # Empty subsections keep a blank line before the new entry.
+        empty_sub_seed = (
+            "# Changelog\n"
+            "\n"
+            "## Unreleased\n"
+            "\n"
+            "### Added\n"
+            "\n"
+            "### Fixed\n"
+            "\n"
+            "- Existing fix (#3).\n"
+        )
+        path = fresh("empty-subsection.md", seed=empty_sub_seed)
+        result = update_changelog.update_changelog(path, base_meta(), repository=REPO)
+        text = path.read_text(encoding="utf-8")
+        check(
+            "### Added\n\n- **json:** Add string escape decoder" in text,
+            "empty subsection spacing",
+        )
+        check("- Existing fix (#3)." in text, "existing subsection entry preserved")
+
+        # An empty existing file receives the default header.
+        path = tmp_path / "empty-file.md"
+        path.write_text("", encoding="utf-8")
+        result = update_changelog.update_changelog(path, base_meta(number=94), repository=REPO)
+        text = path.read_text(encoding="utf-8")
+        check(result.updated and text.startswith("# Changelog\n"), "empty file gets header")
+        check("## Unreleased" in text, "empty file gets Unreleased section")
 
         # Release body generation reuses the same formatting and skips noise.
         prs = [

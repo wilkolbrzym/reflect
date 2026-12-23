@@ -131,6 +131,8 @@ SUMMARY_HEADING = re.compile(r"^##\s+summary\s*$", re.IGNORECASE | re.MULTILINE)
 NEXT_SECTION = re.compile(r"^##\s+", re.MULTILINE)
 CHECKBOX = re.compile(r"^\s*[-*]\s*\[[ xX]\]")
 HEADING = re.compile(r"^\s*#{1,6}\s+")
+UNRELEASED_HEADING = re.compile(r"^##\s+(?:\[Unreleased\]|Unreleased)\s*$")
+BREAKING_FOOTER = re.compile(r"(?im)^\s*BREAKING[- ]CHANGE:\s*\S")
 
 
 @dataclass(frozen=True)
@@ -164,12 +166,14 @@ def sanitize_text(value: Any, limit: int = 0) -> str:
     text = text.replace("\u2014", "-").replace("\u2013", "-").replace("\u2212", "-")
     text = re.sub(r"\s+", " ", text).strip()
     if limit and len(text) > limit:
-        cut = text[: limit + 1]
-        if " " in cut:
-            cut = cut[: cut.rfind(" ")]
+        if limit <= 3:
+            text = text[:limit]
         else:
-            cut = cut[:limit]
-        text = cut.rstrip(" ,;:") + "..."
+            cut = text[: limit - 3]
+            space = cut.rfind(" ")
+            if space > 0:
+                cut = cut[:space]
+            text = cut.rstrip(" ,;:") + "..."
     return text
 
 
@@ -186,6 +190,14 @@ def label_names(meta: dict[str, Any]) -> list[str]:
     return names
 
 
+def normalize_path(value: Any) -> str:
+    """Normalize a repository path without dropping leading dot directories."""
+    text = "" if value is None else str(value).strip()
+    while text.startswith("./"):
+        text = text[2:]
+    return text.lstrip("/")
+
+
 def changed_files(meta: dict[str, Any]) -> list[str]:
     raw = meta.get("files")
     if raw is None:
@@ -197,13 +209,35 @@ def changed_files(meta: dict[str, Any]) -> list[str]:
         else:
             name = item
         if isinstance(name, str) and name.strip():
-            files.append(name.strip().lstrip("./"))
+            normalized = normalize_path(name)
+            if normalized:
+                files.append(normalized)
     return files
 
 
+def author_login(meta: dict[str, Any]) -> str:
+    author = meta.get("author")
+    if author:
+        return str(author)
+    user = meta.get("user")
+    if isinstance(user, dict):
+        return str(user.get("login") or "")
+    return ""
+
+
+def branch_name(meta: dict[str, Any]) -> str:
+    branch = meta.get("branch")
+    if branch:
+        return str(branch)
+    head = meta.get("head")
+    if isinstance(head, dict):
+        return str(head.get("ref") or "")
+    return ""
+
+
 def is_dependabot(meta: dict[str, Any]) -> bool:
-    author = str(meta.get("author") or "").lower()
-    branch = str(meta.get("branch") or "").lower()
+    author = author_login(meta).lower()
+    branch = branch_name(meta).lower()
     return (
         author in {"dependabot[bot]", "dependabot", "dependabot-preview[bot]"}
         or author.endswith("[bot]") and author.startswith("dependabot")
@@ -216,18 +250,23 @@ def is_changelog_branch(branch: Any) -> bool:
 
 
 def is_changelog_only(files: Iterable[str]) -> bool:
-    normalized = [path.strip().lstrip("./") for path in files if path.strip()]
+    normalized = [normalize_path(path) for path in files]
+    normalized = [path for path in normalized if path]
     return bool(normalized) and all(path == "CHANGELOG.md" for path in normalized)
 
 
 def skip_reason(meta: dict[str, Any]) -> str | None:
-    if is_changelog_branch(meta.get("branch")):
+    if is_changelog_branch(branch_name(meta)):
         return "changelog pull request"
     if is_changelog_only(changed_files(meta)):
         return "changelog-only change"
     if is_dependabot(meta):
         return "dependabot update"
     return None
+
+
+def body_has_breaking(body: Any) -> bool:
+    return bool(BREAKING_FOOTER.search("" if body is None else str(body)))
 
 
 def extract_body_summary(body: Any) -> str:
@@ -311,7 +350,7 @@ def area_labels(labels: Iterable[str]) -> tuple[str, ...]:
 
 
 def classify_file_type(path: str) -> str:
-    path = path.strip().lstrip("./")
+    path = normalize_path(path)
     if not path:
         return "chore"
     lower = path.lower()
@@ -351,7 +390,7 @@ def infer_type_from_files(files: Iterable[str]) -> str | None:
 
 
 def path_areas(path: str) -> set[str]:
-    path = path.strip().lstrip("./")
+    path = normalize_path(path)
     lower = path.lower()
     suffix = Path(lower).suffix
     areas: set[str] = set()
@@ -455,6 +494,21 @@ def pick_category(types: Iterable[str], breaking: bool) -> tuple[str, str | None
     return "Changed", None
 
 
+def repository_name(meta: dict[str, Any], fallback: str | None = None) -> str:
+    value: Any = fallback or meta.get("repository")
+    if isinstance(value, dict):
+        value = value.get("full_name") or ""
+    if value:
+        return sanitize_text(value)
+    for key in ("base", "head"):
+        section = meta.get(key)
+        if isinstance(section, dict):
+            repo = section.get("repo")
+            if isinstance(repo, dict) and repo.get("full_name"):
+                return sanitize_text(repo["full_name"])
+    return ""
+
+
 def format_entry(
     meta: dict[str, Any],
     category: str,
@@ -496,7 +550,11 @@ def build_entry(meta: dict[str, Any], repository: str | None = None) -> EntryRes
     body_summary = extract_body_summary(meta.get("body"))
 
     types = list(type_labels(labels))
-    breaking = breaking_from_labels(labels) or title_bang
+    breaking = (
+        breaking_from_labels(labels)
+        or title_bang
+        or body_has_breaking(meta.get("body"))
+    )
     if not types:
         types = list(infer_type_from_title(title_kind))
     if not types:
@@ -527,13 +585,14 @@ def build_entry(meta: dict[str, Any], repository: str | None = None) -> EntryRes
         return EntryResult(skipped=True, reason="no title or summary", entry=None)
 
     text = sanitize_text(text, limit=240)
-    text = text.rstrip(".")
+    if not text.endswith("..."):
+        text = text.rstrip(".")
     if not text:
         return EntryResult(skipped=True, reason="no title or summary", entry=None)
     text = text[0].upper() + text[1:]
 
     category, prefix = pick_category(types_tuple, breaking)
-    repo = sanitize_text(repository or meta.get("repository") or "")
+    repo = repository_name(meta, repository)
     entry = format_entry(
         meta, category, text, types_tuple, areas_tuple, prefix, repo
     )
@@ -555,7 +614,7 @@ def changelog_contains_pr(text: str, number: int) -> bool:
 def _insert_into_unreleased(lines: list[str], category: str, entry_line: str) -> list[str]:
     start = None
     for index, line in enumerate(lines):
-        if re.match(r"^##\s+Unreleased\s*$", line):
+        if UNRELEASED_HEADING.match(line):
             start = index
             break
 
@@ -597,6 +656,12 @@ def _insert_into_unreleased(lines: list[str], category: str, entry_line: str) ->
             if lines[index].startswith("### "):
                 sub_end = index
                 break
+        has_content = any(
+            lines[index].strip() for index in range(sub_start + 1, sub_end)
+        )
+        if not has_content:
+            block = ["", entry_line, ""]
+            return lines[: sub_start + 1] + block + lines[sub_end:]
         insert_at = sub_end
         while insert_at > sub_start + 1 and not lines[insert_at - 1].strip():
             insert_at -= 1
@@ -653,8 +718,15 @@ def update_changelog(
         existing = changelog_path.read_text(encoding="utf-8")
     else:
         existing = DEFAULT_CHANGELOG_HEADER
+    if not existing.strip():
+        existing = DEFAULT_CHANGELOG_HEADER
     entry = result.entry
-    if changelog_contains_pr(existing, entry.number):
+    already_recorded = (
+        changelog_contains_pr(existing, entry.number)
+        if entry.number > 0
+        else entry.line in existing.splitlines()
+    )
+    if already_recorded:
         return UpdateResult(updated=False, reason="already recorded", entry=entry)
     updated_text = insert_entry(existing, entry)
     if not dry_run:
