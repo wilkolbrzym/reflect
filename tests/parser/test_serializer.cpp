@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <optional>
@@ -52,6 +53,193 @@ void expect_roundtrip(std::string_view input) {
   }
   check_eq(reflect::json::stringify(*second), text);
 }
+
+// Independent byte-at-a-time reference for string escaping, including the
+// escape_non_ascii UTF-8 decoder fallback for malformed bytes.
+std::string reference_escape(std::string_view text, bool escape_non_ascii) {
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string out;
+  out.push_back('"');
+  const auto put_unit = [&out](std::uint32_t unit) {
+    out += "\\u";
+    out.push_back(digits[static_cast<std::size_t>((unit >> 12U) & 0x0FU)]);
+    out.push_back(digits[static_cast<std::size_t>((unit >> 8U) & 0x0FU)]);
+    out.push_back(digits[static_cast<std::size_t>((unit >> 4U) & 0x0FU)]);
+    out.push_back(digits[static_cast<std::size_t>(unit & 0x0FU)]);
+  };
+  const auto byte_at = [&text](std::size_t index) {
+    return static_cast<unsigned char>(text[index]);
+  };
+  std::size_t pos = 0;
+  while (pos < text.size()) {
+    const unsigned char byte = byte_at(pos);
+    if (byte == 0x22U) {
+      out += "\\\"";
+      ++pos;
+      continue;
+    }
+    if (byte == 0x5CU) {
+      out += "\\\\";
+      ++pos;
+      continue;
+    }
+    if (byte == 0x08U) {
+      out += "\\b";
+      ++pos;
+      continue;
+    }
+    if (byte == 0x0CU) {
+      out += "\\f";
+      ++pos;
+      continue;
+    }
+    if (byte == 0x0AU) {
+      out += "\\n";
+      ++pos;
+      continue;
+    }
+    if (byte == 0x0DU) {
+      out += "\\r";
+      ++pos;
+      continue;
+    }
+    if (byte == 0x09U) {
+      out += "\\t";
+      ++pos;
+      continue;
+    }
+    if (byte < 0x20U) {
+      put_unit(static_cast<std::uint32_t>(byte));
+      ++pos;
+      continue;
+    }
+    if (!escape_non_ascii || byte < 0x80U) {
+      out.push_back(static_cast<char>(byte));
+      ++pos;
+      continue;
+    }
+    std::uint32_t codepoint = 0;
+    std::size_t length = 0;
+    if (byte >= 0xC2U && byte <= 0xDFU && pos + 1U < text.size()) {
+      const unsigned char b1 = byte_at(pos + 1U);
+      if ((b1 & 0xC0U) == 0x80U) {
+        codepoint = (static_cast<std::uint32_t>(byte & 0x1FU) << 6U) |
+                    static_cast<std::uint32_t>(b1 & 0x3FU);
+        length = 2U;
+      }
+    } else if (byte >= 0xE0U && byte <= 0xEFU && pos + 2U < text.size()) {
+      const unsigned char b1 = byte_at(pos + 1U);
+      const unsigned char b2 = byte_at(pos + 2U);
+      if ((b1 & 0xC0U) == 0x80U && (b2 & 0xC0U) == 0x80U &&
+          !(byte == 0xE0U && b1 < 0xA0U) && !(byte == 0xEDU && b1 >= 0xA0U)) {
+        codepoint = (static_cast<std::uint32_t>(byte & 0x0FU) << 12U) |
+                    (static_cast<std::uint32_t>(b1 & 0x3FU) << 6U) |
+                    static_cast<std::uint32_t>(b2 & 0x3FU);
+        length = 3U;
+      }
+    } else if (byte >= 0xF0U && byte <= 0xF4U && pos + 3U < text.size()) {
+      const unsigned char b1 = byte_at(pos + 1U);
+      const unsigned char b2 = byte_at(pos + 2U);
+      const unsigned char b3 = byte_at(pos + 3U);
+      if ((b1 & 0xC0U) == 0x80U && (b2 & 0xC0U) == 0x80U &&
+          (b3 & 0xC0U) == 0x80U && !(byte == 0xF0U && b1 < 0x90U) &&
+          !(byte == 0xF4U && b1 >= 0x90U)) {
+        codepoint = (static_cast<std::uint32_t>(byte & 0x07U) << 18U) |
+                    (static_cast<std::uint32_t>(b1 & 0x3FU) << 12U) |
+                    (static_cast<std::uint32_t>(b2 & 0x3FU) << 6U) |
+                    static_cast<std::uint32_t>(b3 & 0x3FU);
+        length = 4U;
+      }
+    }
+    if (length == 0U) {
+      put_unit(static_cast<std::uint32_t>(byte));
+      ++pos;
+      continue;
+    }
+    if (codepoint <= 0xFFFFU) {
+      put_unit(codepoint);
+    } else {
+      const std::uint32_t adjusted = codepoint - 0x10000U;
+      put_unit(static_cast<std::uint32_t>(0xD800U + (adjusted >> 10U)));
+      put_unit(static_cast<std::uint32_t>(0xDC00U + (adjusted & 0x3FFU)));
+    }
+    pos += length;
+  }
+  out.push_back('"');
+  return out;
+}
+
+std::string reference_object(
+    std::initializer_list<std::pair<std::string_view, std::string_view>> members,
+    bool escape_non_ascii) {
+  std::string out;
+  out.push_back('{');
+  bool first = true;
+  for (const auto& [key, value] : members) {
+    if (!first) {
+      out.push_back(',');
+    }
+    first = false;
+    out += reference_escape(key, escape_non_ascii);
+    out.push_back(':');
+    out += reference_escape(value, escape_non_ascii);
+  }
+  out.push_back('}');
+  return out;
+}
+
+document make_string_document(std::string_view text) {
+  builder b;
+  const std::uint32_t id = b.make_string(text);
+  return b.finish(id);
+}
+
+document make_object_document(
+    std::initializer_list<std::pair<std::string_view, std::string_view>> members) {
+  builder b;
+  std::vector<builder::object_entry> entries;
+  entries.reserve(members.size());
+  for (const auto& [key, value] : members) {
+    const std::uint32_t value_id = b.make_string(value);
+    entries.push_back(builder::object_entry{key, value_id});
+  }
+  const std::uint32_t object_id = b.make_object(std::move(entries));
+  return b.finish(object_id);
+}
+
+std::string escaped_boundary_text(std::size_t length) {
+  std::string text(length, 'b');
+  const auto put = [&text](std::size_t index, char value) {
+    if (index < text.size()) {
+      text[index] = value;
+    }
+  };
+  put(0U, '"');
+  put(1U, '\x01');
+  put(length / 2U, '\\');
+  put(30U, '\n');
+  put(31U, '\x00');
+  put(32U, '\t');
+  put(62U, '\x1f');
+  put(63U, '"');
+  put(64U, '\\');
+  put(94U, '\x7f');
+  put(95U, '"');
+  put(126U, '\x1f');
+  put(127U, '\\');
+  put(128U, '\n');
+  if (length > 0U) {
+    text[length - 1U] = '"';
+  }
+  return text;
+}
+
+struct isa_override_scope {
+  isa_override_scope() { reflect::simd::clear_isa_override(); }
+  ~isa_override_scope() { reflect::simd::clear_isa_override(); }
+  isa_override_scope(const isa_override_scope&) = delete;
+  isa_override_scope& operator=(const isa_override_scope&) = delete;
+};
 
 // @test serializer.scalar.null
 [[maybe_unused]] static const registrar test_serializer_scalar_null{
@@ -919,6 +1107,296 @@ auto reflect_fields(const serializer_test_tree&) {
       reflect::json::write_options sorted_options;
       sorted_options.sort_keys = true;
       check_eq(reflect::json::stringify(object_doc, sorted_options), sorted);
+    }};
+
+// @test serializer.avx2.plain_length_boundaries
+[[maybe_unused]] static const registrar test_serializer_avx2_plain_length_boundaries{
+    "serializer.avx2.plain_length_boundaries", [] {
+      constexpr std::size_t lengths[] = {
+          0,     1,     2,     3,     4,     5,     7,     8,
+          9,     15,    16,    17,    23,    31,    32,    33,
+          47,    63,    64,    65,    95,    96,    127,   128,
+          129,   255,   256,   257,   1023,  1024,  4095,  4096,
+          16381, 16382, 16383, 16384, 16385, 20000};
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      for (const std::size_t length : lengths) {
+        const std::string text(length, 'a');
+        const document doc = make_string_document(text);
+        const std::string expected = reference_escape(text, false);
+        check_eq(reflect::json::stringify(doc), expected);
+        std::string reused = "stale output";
+        reflect::json::stringify_to(reused, doc);
+        check_eq(reused, expected);
+        check_eq(reflect::json::stringify(text), expected);
+        check_eq(reflect::json::stringify(text, ascii), expected);
+        reused = "stale output";
+        reflect::json::stringify_to(reused, text, ascii);
+        check_eq(reused, expected);
+      }
+    }};
+
+// @test serializer.avx2.escaped_length_boundaries
+[[maybe_unused]] static const registrar test_serializer_avx2_escaped_length_boundaries{
+    "serializer.avx2.escaped_length_boundaries", [] {
+      constexpr std::size_t lengths[] = {
+          0,     1,     2,     7,     8,     9,     15,    16,
+          17,    31,    32,    33,    47,    63,    64,    65,
+          95,    96,    127,   128,   129,   255,   256,   257,
+          1023,  1024,  4095,  4096,  16381, 16382, 16383, 16384,
+          16385, 20000};
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      for (const std::size_t length : lengths) {
+        const std::string text = escaped_boundary_text(length);
+        const document doc = make_string_document(text);
+        const std::string expected_plain = reference_escape(text, false);
+        const std::string expected_ascii = reference_escape(text, true);
+        check_eq(reflect::json::stringify(doc), expected_plain);
+        check_eq(reflect::json::stringify(text), expected_plain);
+        check_eq(reflect::json::stringify(doc, ascii), expected_ascii);
+        std::string reused = "stale output";
+        reflect::json::stringify_to(reused, doc, ascii);
+        check_eq(reused, expected_ascii);
+
+        const auto parsed_plain = reflect::json::parse(expected_plain);
+        check(parsed_plain.has_value(), "escaped output parses");
+        if (parsed_plain) {
+          check(parsed_plain->root().as_string() == std::string_view{text},
+                "escaped output roundtrips");
+        }
+        const auto parsed_ascii = reflect::json::parse(expected_ascii);
+        check(parsed_ascii.has_value(), "ascii escaped output parses");
+        if (parsed_ascii) {
+          check(parsed_ascii->root().as_string() == std::string_view{text},
+                "ascii escaped output roundtrips");
+        }
+      }
+    }};
+
+// @test serializer.avx2.utf8_escape_non_ascii_modes
+[[maybe_unused]] static const registrar test_serializer_avx2_utf8_escape_non_ascii_modes{
+    "serializer.avx2.utf8_escape_non_ascii_modes", [] {
+      const std::string valid =
+          "\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87-\xE2\x82\xAC-\xE4\xB8\xAD-"
+          "\xF0\x9F\x98\x80";
+      constexpr std::size_t prefixes[] = {0,  1,  15, 31, 32, 33, 63,
+                                          64, 65, 95, 96, 127, 128};
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      for (const std::size_t prefix : prefixes) {
+        std::string text(prefix, 'x');
+        text += valid;
+        text.append(17U, 'y');
+        text += valid;
+        text += "\"\\\n";
+        text += valid;
+        const document doc = make_string_document(text);
+        const std::string expected_plain = reference_escape(text, false);
+        const std::string expected_ascii = reference_escape(text, true);
+        check(expected_ascii.find("\\u017c") != std::string::npos,
+              "reference emits unicode escapes");
+        check_eq(reflect::json::stringify(doc), expected_plain);
+        check_eq(reflect::json::stringify(text), expected_plain);
+        check_eq(reflect::json::stringify(doc, ascii), expected_ascii);
+        std::string reused = "stale output";
+        reflect::json::stringify_to(reused, doc, ascii);
+        check_eq(reused, expected_ascii);
+
+        const auto parsed_plain = reflect::json::parse(expected_plain);
+        check(parsed_plain.has_value(), "utf8 output parses");
+        if (parsed_plain) {
+          check(parsed_plain->root().as_string() == std::string_view{text},
+                "utf8 output roundtrips");
+        }
+        const auto parsed_ascii = reflect::json::parse(expected_ascii);
+        check(parsed_ascii.has_value(), "utf8 ascii escaped output parses");
+        if (parsed_ascii) {
+          check(parsed_ascii->root().as_string() == std::string_view{text},
+                "utf8 ascii escaped output roundtrips");
+        }
+      }
+    }};
+
+// @test serializer.avx2.malformed_utf8_escape_non_ascii
+[[maybe_unused]] static const registrar test_serializer_avx2_malformed_utf8_escape_non_ascii{
+    "serializer.avx2.malformed_utf8_escape_non_ascii", [] {
+      const std::string malformed =
+          "\xC3\x28\xE0\x80\x80\xED\xA0\x80\xF0\x80\x80\x80\xF4\x90\x80\x80"
+          "\xFF\xC2";
+      constexpr std::size_t prefixes[] = {0,  1,  30, 31, 32,
+                                          33, 63, 64, 95, 96};
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      for (const std::size_t prefix : prefixes) {
+        std::string text(prefix, 'q');
+        text += malformed;
+        text += "\"\\\x01";
+        const document doc = make_string_document(text);
+        const std::string expected_plain = reference_escape(text, false);
+        const std::string expected_ascii = reference_escape(text, true);
+        check_eq(reflect::json::stringify(doc), expected_plain);
+        check_eq(reflect::json::stringify(text), expected_plain);
+        check_eq(reflect::json::stringify(doc, ascii), expected_ascii);
+        std::string reused = "stale output";
+        reflect::json::stringify_to(reused, doc, ascii);
+        check_eq(reused, expected_ascii);
+      }
+    }};
+
+// @test serializer.avx2.keys_options_and_typed_map
+[[maybe_unused]] static const registrar test_serializer_avx2_keys_options_and_typed_map{
+    "serializer.avx2.keys_options_and_typed_map", [] {
+      std::string key_a = "a-";
+      key_a.append(40U, 'k');
+      key_a += "\"\\";
+      std::string key_b = "b-";
+      key_b.append(36U, 'm');
+      key_b += "\xC5\xBC\xE2\x82\xAC";
+      std::string key_c = "c-";
+      key_c.append(64U, 'n');
+      key_c += "\x01\n";
+      std::string value_a = "value-";
+      value_a.append(80U, 'v');
+      value_a += "\xF0\x9F\x98\x80";
+      std::string value_b = "value-";
+      value_b.append(37U, 'w');
+      value_b += "\xC3\xA9-\xE4\xB8\xAD";
+      std::string value_c = "value-";
+      value_c.append(70U, 'x');
+      value_c += "\"\\\t\x1f";
+
+      const document doc = make_object_document(
+          {{key_b, value_b}, {key_a, value_a}, {key_c, value_c}});
+      const std::string expected_plain = reference_object(
+          {{key_b, value_b}, {key_a, value_a}, {key_c, value_c}}, false);
+      const std::string expected_ascii = reference_object(
+          {{key_b, value_b}, {key_a, value_a}, {key_c, value_c}}, true);
+      check_eq(reflect::json::stringify(doc), expected_plain);
+      std::string reused = "stale output";
+      reflect::json::stringify_to(reused, doc);
+      check_eq(reused, expected_plain);
+
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      check_eq(reflect::json::stringify(doc, ascii), expected_ascii);
+      reused = "stale output";
+      reflect::json::stringify_to(reused, doc, ascii);
+      check_eq(reused, expected_ascii);
+
+      reflect::json::write_options pretty;
+      pretty.pretty = true;
+      pretty.indent = 4;
+      pretty.sort_keys = true;
+      pretty.trailing_newline = true;
+      const std::string expected_pretty =
+          "{\n    " + reference_escape(key_a, false) + ": " +
+          reference_escape(value_a, false) + ",\n    " +
+          reference_escape(key_b, false) + ": " +
+          reference_escape(value_b, false) + ",\n    " +
+          reference_escape(key_c, false) + ": " +
+          reference_escape(value_c, false) + "\n}\n";
+      check_eq(reflect::json::stringify(doc, pretty), expected_pretty);
+
+      std::map<std::string, std::string> typed_map;
+      typed_map.emplace(key_c, value_c);
+      typed_map.emplace(key_a, value_a);
+      typed_map.emplace(key_b, value_b);
+      const auto expected_map = [&typed_map](bool escape_non_ascii) {
+        std::string out;
+        out.push_back('{');
+        bool first = true;
+        for (const auto& [key, value] : typed_map) {
+          if (!first) {
+            out.push_back(',');
+          }
+          first = false;
+          out += reference_escape(key, escape_non_ascii);
+          out.push_back(':');
+          out += reference_escape(value, escape_non_ascii);
+        }
+        out.push_back('}');
+        return out;
+      };
+      const std::string map_plain = expected_map(false);
+      const std::string map_ascii = expected_map(true);
+      check_eq(reflect::json::stringify(typed_map), map_plain);
+      reused = "stale output";
+      reflect::json::stringify_to(reused, typed_map);
+      check_eq(reused, map_plain);
+      check_eq(reflect::json::stringify(typed_map, ascii), map_ascii);
+      reused = "stale output";
+      reflect::json::stringify_to(reused, typed_map, ascii);
+      check_eq(reused, map_ascii);
+    }};
+
+// @test serializer.avx2.dispatch_parity
+[[maybe_unused]] static const registrar test_serializer_avx2_dispatch_parity{
+    "serializer.avx2.dispatch_parity", [] {
+      isa_override_scope scope;
+      std::string key_a = "alpha-";
+      key_a.append(48U, 'a');
+      key_a += "\"\\";
+      std::string key_b = "beta-";
+      key_b.append(35U, 'b');
+      key_b += "\xC3\xA9\xF0\x9F\x98\x80";
+      std::string value_a = "value-";
+      value_a.append(70U, 'v');
+      value_a += "\n\t\x01";
+      std::string value_b = "value-";
+      value_b.append(45U, 'w');
+      value_b += "\xE2\x82\xAC";
+      const document doc =
+          make_object_document({{key_b, value_b}, {key_a, value_a}});
+      std::string long_text(20000U, 'l');
+      long_text[31] = '\n';
+      long_text[32] = '"';
+      long_text[10000] = '\\';
+      long_text += "\xC5\xBC-\xF0\x9F\x98\x80";
+      std::map<std::string, std::string> typed_map;
+      typed_map.emplace(key_b, value_b);
+      typed_map.emplace(key_a, value_a);
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      reflect::json::write_options pretty;
+      pretty.pretty = true;
+      pretty.sort_keys = true;
+      pretty.indent = 2;
+      pretty.escape_non_ascii = true;
+      pretty.trailing_newline = true;
+      const auto collect = [&]() {
+        std::vector<std::string> outputs;
+        outputs.push_back(reflect::json::stringify(doc));
+        outputs.push_back(reflect::json::stringify(doc, ascii));
+        outputs.push_back(reflect::json::stringify(doc, pretty));
+        outputs.push_back(reflect::json::stringify(long_text));
+        outputs.push_back(reflect::json::stringify(typed_map));
+        std::string reused = "stale output";
+        reflect::json::stringify_to(reused, doc, ascii);
+        outputs.push_back(reused);
+        reused = "stale output";
+        reflect::json::stringify_to(reused, long_text);
+        outputs.push_back(reused);
+        return outputs;
+      };
+      const std::vector<std::string> baseline_outputs = collect();
+      const reflect::simd::isa candidates[] = {
+          reflect::simd::isa::swar,   reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42,  reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512, reflect::simd::isa::neon};
+      for (const reflect::simd::isa candidate : candidates) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set supported ISA override");
+        const std::vector<std::string> outputs = collect();
+        const std::string message =
+            std::string("serializer output differs under ") +
+            std::string(reflect::simd::isa_name(candidate));
+        check(outputs == baseline_outputs, message);
+        reflect::simd::clear_isa_override();
+      }
     }};
 
 }  // namespace
