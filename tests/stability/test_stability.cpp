@@ -3030,4 +3030,122 @@ void property_check_validate_parity(std::string_view input, const reflect::json:
         if (!shaped) { check_eq(shaped.error().code, error_code::number_out_of_range); }
       }
     }};
+
+// @test stability.audit.clean_stream_edge_matrix
+[[maybe_unused]] static const registrar test_stability_audit_clean_stream_edges{
+    "stability.audit.clean_stream_edge_matrix", [] {
+      using reflect::json::stream_format;
+      const std::string nul_key = R"({"a\u0000b":1,"a\u0000b":2})";
+      check_eq(clean_string(canonical(nul_key), "nul key duplicate"),
+               std::string{R"({"a\u0000b":2})"});
+      reflect::json::clean::canonical_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      check_eq(clean_string(canonical(nul_key, first), "nul first"),
+               std::string{R"({"a\u0000b":1})"});
+      check_eq(clean_string(canonical(R"({"a":1,"\u0061":2})"),
+                            "escaped last wins"),
+               std::string{R"({"a":2})"});
+      check_eq(clean_string(canonical(R"({"a":1,"\u0061":null})"),
+                            "duplicate null value"),
+               std::string{R"({"a":null})"});
+      const std::string sorted_dup = R"({"a":1,"\u0061":2})";
+      check_eq(clean_string(pretty(sorted_dup,
+                                   reflect::json::clean::pretty_options{
+                                       .sort_keys = true}),
+                            "pretty sorted duplicate keys"),
+               std::string{"{\n  \"a\": 1,\n  \"\\u0061\": 2\n}"});
+      check_eq(clean_string(prune(R"({"a":[1],"a":[2],"a":[]})"),
+                            "prune trailing empty duplicate"),
+               std::string{"{}"});
+      check_eq(clean_string(merge(R"({"a":1,"\u0061":2})", "{}"),
+                            "merge escaped duplicate"),
+               std::string{R"({"a":2})"});
+      check_eq(clean_string(shape(R"({"a":1,"\u0061":"x"})"),
+                            "shape escaped duplicate"),
+               std::string{"{\"type\":\"object\",\"fields\":{\"a\":"
+                           "{\"type\":\"string\"}},\"required\":[\"a\"]}"});
+
+      const std::size_t depth = 512;
+      std::string deep(depth, '[');
+      deep += '1';
+      deep.append(depth, ']');
+      check(pretty(deep).has_value(), "clean depth 512 pretty");
+      check(canonical(deep).has_value(), "clean depth 512 canonical");
+      check(prune(deep).has_value(), "clean depth 512 prune");
+      std::string over(513, '[');
+      over += '1';
+      over.append(513, ']');
+      check(!pretty(over).has_value(), "clean depth 513 pretty rejected");
+      check(!canonical(over).has_value(), "clean depth 513 canonical rejected");
+      check(!prune(over).has_value(), "clean depth 513 prune rejected");
+      std::string hard(4096, '[');
+      hard += '1';
+      hard.append(4096, ']');
+      parse_options huge;
+      huge.max_depth = 4096;
+      check(reflect::json::validate(hard, huge).has_value(),
+            "validate hard depth 4096");
+      auto hard_many = reflect::json::validate_many(hard,
+                                                     stream_format::whitespace_delimited,
+                                                     huge);
+      check(hard_many.has_value() && *hard_many == 1,
+            "validate_many hard depth 4096");
+
+      auto nl = reflect::json::parse_many("1\r\n2\r\n",
+                                          stream_format::newline_delimited);
+      std::vector<std::string> nl_slices;
+      for (const auto& doc : nl) { nl_slices.emplace_back(doc.source()); }
+      check_eq(nl_slices.size(), std::size_t{2});
+      check_eq(nl_slices[0], std::string{"1"});
+      check_eq(nl_slices[1], std::string{"2"});
+      auto bad_nl = reflect::json::validate_many("1\r2\n",
+                                                 stream_format::newline_delimited);
+      check(!bad_nl.has_value(), "newline CR-only separator rejected");
+      if (!bad_nl) {
+        check_eq(bad_nl.error().offset, std::size_t{2});
+        check_eq(bad_nl.error().path, std::string{"/1"});
+      }
+      auto bad_comma = reflect::json::validate_many("1,,2",
+                                                    stream_format::comma_delimited);
+      check(!bad_comma.has_value(), "repeated comma rejected");
+      if (!bad_comma) {
+        check_eq(bad_comma.error().offset, std::size_t{2});
+        check_eq(bad_comma.error().path, std::string{"/1"});
+      }
+      auto bad_array = reflect::json::validate_many("[1] x",
+                                                    stream_format::comma_delimited_array);
+      check(!bad_array.has_value(), "array trailing data rejected");
+      if (!bad_array) {
+        check_eq(bad_array.error().code, error_code::trailing_data);
+        check_eq(bad_array.error().offset, std::size_t{4});
+      }
+      const std::string sequence = std::string{"\x1e"} + "1\n\x1e" + "2\n";
+      check_eq(*reflect::json::validate_many(sequence, stream_format::json_sequence),
+               std::size_t{2});
+      auto missing_rs = reflect::json::validate_many("1 2",
+                                                     stream_format::json_sequence);
+      check(!missing_rs.has_value(), "sequence missing rs rejected");
+      if (!missing_rs) {
+        check_eq(missing_rs.error().offset, std::size_t{0});
+        check_eq(missing_rs.error().path, std::string{"/0"});
+      }
+
+      const std::string valid = R"({"a":[1,2],"b":"x"})";
+      auto one = reflect::json::validate(valid);
+      auto many = reflect::json::validate_many(valid);
+      check(one.has_value() && many.has_value() && *many == 1,
+            "validate_many single document parity");
+      const std::string broken = "{\n  \"a\": [1,]\n}";
+      auto one_bad = reflect::json::validate(broken);
+      auto many_bad = reflect::json::validate_many(broken);
+      check(!one_bad.has_value() && !many_bad.has_value(),
+            "validate_many malformed parity");
+      if (!one_bad && !many_bad) {
+        check_eq(many_bad.error().offset, one_bad.error().offset);
+        check_eq(many_bad.error().line, one_bad.error().line);
+        check_eq(many_bad.error().column, one_bad.error().column);
+        check_eq(many_bad.error().path, std::string{"/0"});
+      }
+    }};
+
 }  // namespace

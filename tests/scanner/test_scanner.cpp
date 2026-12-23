@@ -2442,5 +2442,143 @@ std::vector<std::string> differential_corpus() {
       }
     }};
 
+// @test scanner.fast_legacy_differential_matrix
+[[maybe_unused]] static const registrar test_scanner_fast_legacy_differential{
+    "scanner.fast_legacy_differential_matrix", [] {
+      std::uint64_t state = 0x123456789ABCDEF0ULL;
+      const auto next = [&state]() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+      };
+      const auto gen_ws = [&next](std::size_t max_len) {
+        std::string s;
+        const std::size_t n =
+            static_cast<std::size_t>(next() % (max_len + 1U));
+        for (std::size_t i = 0; i < n; ++i) {
+          const char ws[] = {' ', '\t', '\n', '\r'};
+          s.push_back(ws[static_cast<std::size_t>(next() % 4U)]);
+        }
+        return s;
+      };
+      const auto gen_string = [&next]() {
+        std::string s{"\""};
+        const std::size_t n = static_cast<std::size_t>(next() % 80U);
+        for (std::size_t i = 0; i < n; ++i) {
+          switch (static_cast<unsigned int>(next() % 14U)) {
+            case 0U: s += "\\n"; break;
+            case 1U: s += "\\\""; break;
+            case 2U: s += "\\\\"; break;
+            case 3U: s += "\\u0041"; break;
+            case 4U: s += "\\uD83D\\uDE00"; break;
+            case 5U: s.append("\xC3\xA9", 2); break;
+            case 6U: s.append("\xE2\x82\xAC", 3); break;
+            case 7U: s += "\\/"; break;
+            case 8U: s += "\\t"; break;
+            default:
+              s.push_back(static_cast<char>(
+                  static_cast<int>('a') + static_cast<int>(next() % 26U)));
+              break;
+          }
+        }
+        s.push_back('"');
+        return s;
+      };
+      const auto gen_number = [&next]() {
+        static constexpr const char* nums[] = {
+            "0", "-0", "1", "-1", "12", "-12.5", "1.25e+3", "-3.5E-2",
+            "1e0", "0.001", "1234567890123456789"};
+        return std::string{nums[static_cast<std::size_t>(next() % 11U)]};
+      };
+      const auto gen_value = [&](auto& self, int depth) -> std::string {
+        const std::uint64_t r = next() % 10U;
+        if (depth > 4 || r < 4U) {
+          switch (static_cast<unsigned int>(next() % 7U)) {
+            case 0U: return "true";
+            case 1U: return "false";
+            case 2U: return "null";
+            case 3U: return gen_number();
+            case 4U: return std::string{"\"a\""};
+            case 5U: return std::string{"123"};
+            default: return gen_string();
+          }
+        }
+        std::string out;
+        if (r < 7U) {
+          out += "[";
+          const std::size_t n = static_cast<std::size_t>(next() % 5U);
+          for (std::size_t i = 0; i < n; ++i) {
+            if (i != 0U) {
+              out += ",";
+            }
+            out += gen_ws(2);
+            out += self(self, depth + 1);
+            out += gen_ws(2);
+          }
+          out += "]";
+        } else {
+          out += "{";
+          const std::size_t n = static_cast<std::size_t>(next() % 4U);
+          for (std::size_t i = 0; i < n; ++i) {
+            if (i != 0U) {
+              out += ",";
+            }
+            out += gen_ws(1);
+            out += "\"k";
+            out += std::to_string(i);
+            out += "\"";
+            out += gen_ws(1);
+            out += ":";
+            out += gen_ws(1);
+            out += self(self, depth + 1);
+            out += gen_ws(1);
+          }
+          out += "}";
+        }
+        return out;
+      };
+
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const parse_options variants[] = {parse_options{}, lenient};
+      static constexpr std::string_view alphabet =
+          "[]{},:\"\\ 0123456789-+eE.tfn"
+          "\x01\x1f\x7f\x80\xc3\xa9\xff";
+      for (int iteration = 0; iteration < 8000; ++iteration) {
+        std::string input;
+        const bool generated_valid = (next() & 3U) != 0U;
+        if (generated_valid) {
+          input = gen_ws(3) + gen_value(gen_value, 0) + gen_ws(3);
+        } else {
+          const std::size_t len = static_cast<std::size_t>(next() % 260U);
+          for (std::size_t i = 0; i < len; ++i) {
+            input.push_back(
+                alphabet[static_cast<std::size_t>(next() % alphabet.size())]);
+          }
+        }
+        const bool mutated = (next() & 1U) != 0U && !input.empty();
+        if (mutated) {
+          const std::size_t pos =
+              static_cast<std::size_t>(next() % input.size());
+          const std::uint64_t mode = next() % 3U;
+          if (mode == 0U) {
+            input[pos] = static_cast<char>(next() & 0xFFU);
+          } else if (mode == 1U) {
+            input.erase(pos, 1);
+          } else {
+            input.insert(pos, 1, static_cast<char>(next() & 0xFFU));
+          }
+        }
+        if (generated_valid && !mutated) {
+          const structural_index built = parse_ok(input);
+          verify_tape(input, built);
+        }
+        for (const parse_options& options : variants) {
+          expect_same_as_legacy(input, options);
+        }
+      }
+    }};
+
 }  // namespace
 
