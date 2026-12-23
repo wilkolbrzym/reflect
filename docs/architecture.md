@@ -181,8 +181,7 @@ depth first before own fields and each base type is visited once per root
 object, which deduplicates virtual and non-virtual diamonds; compile-time
 duplicate field-name checks (for constexpr-inspectable hooks) and runtime
 duplicate rejection on inherited parsing/builder paths match the flat
-reflection diagnostics. This feature is experimental and unmerged (PR #19 and
-port PR #34) pending explicit maintainer approval.
+reflection diagnostics. This feature is experimental and opt-in.
 
 GCC 16 and GCC 17 implement P2996 `std::meta` reflection with `-freflection`.
 Clang 23 does not. The ADL layer keeps the public API portable; a GCC

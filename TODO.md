@@ -25,8 +25,8 @@ entries short and concrete; delete nothing without a reason.
 - [ ] Literal key matching: exact-length compare plus SIMD first-8-byte check;
       reject shapes that silently drop fields (simdjson #3244).
 - [ ] Reflection metadata caching to reduce compile time (simdjson #3242);
-      inherited/diamond support tracked separately (PR #19 and port PR #34
-      remain unmerged without explicit approval).
+      inherited/diamond support is implemented experimentally via
+      `reflect_bases`.
 - [ ] Verify all optimized paths report identical errors, codes, offsets,
       paths, duplicate policies, and depth limits as the generic path.
 

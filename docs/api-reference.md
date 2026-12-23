@@ -288,9 +288,9 @@ Messages preserve `missing field 'x'`, `field 'x': ...`, `expected ...`,
 `integer out of range`, and `number out of range`. Unknown object keys are
 ignored.
 
-Inheritance support is experimental (`[ORIGINAL-EXP]`, unmerged PR #19 and
-port PR #34) and opt-in through `reflect_bases`; types without that hook keep
-the flat `reflect_fields` behavior.
+Inheritance support is experimental (`[ORIGINAL-EXP]`) and opt-in through
+`reflect_bases`; types without that hook keep the flat `reflect_fields`
+behavior.
 
 ## `reflect.engine.format` - original/experimental
 

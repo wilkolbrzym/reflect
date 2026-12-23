@@ -122,5 +122,4 @@ object keys are currently ignored; `error_code::unknown_field` is reserved.
 Inherited and diamond members are declared with `reflect_bases` returning
 `std::tuple` of `reflect::engine::base<Base>` descriptors; listed bases are
 visited depth first before own fields and once per root object. Inheritance
-support is experimental and unmerged (PR #19 and port PR #34) pending explicit
-maintainer approval.
+support is experimental and opt-in through `reflect_bases`.

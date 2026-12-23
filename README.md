@@ -42,7 +42,7 @@ formats are added as modules on top of the same engine.
 | JSON Patch (`reflect.json.patch`) | RFC 6902 `apply_patch` (RFC 6901 pointers) and deterministic `diff`/`diff_json` |
 | JSON builder, I/O, streams, validation | `json::builder`, `json::io`, `json::stream`, `json::validate` modules |
 | Reflection breadth | `vector`, `array`, `pair`, `tuple`, string-keyed maps, enums via `reflect_enum` |
-| Reflection inheritance | Experimental, unmerged PR #19 / port PR #34; opt-in `reflect_bases` |
+| Reflection inheritance | Experimental, merged opt-in `reflect_bases` support |
 | Focused CTest suite | Named per-behavior tests, including modern API, clean, patch, parity, stream, builder, io, and stability suites |
 | Smart CI (path-selected tests) | Implemented |
 | Multi-ISA benchmark CI (SDE, QEMU, ARM64) | Implemented |
@@ -341,8 +341,7 @@ GCC 16 and GCC 17 snapshots implement C++26 reflection (`std::meta`) with
 portable ADL descriptor is the stable cross-compiler layer. Inherited and
 diamond members are supported experimentally through the opt-in ADL
 `reflect_bases` hook returning `reflect::engine::base<Base>` descriptors
-(PR #19 and its port PR #34 remain unmerged pending explicit maintainer
-approval); see `docs/usage.md`.
+(experimental, opt-in API; see `docs/usage.md`).
 
 ## SIMD and ISA dispatch
 

@@ -451,8 +451,7 @@ its source input. `reflect::json::to_document<T>`, `from_document<T>`, and
 ### Inherited and diamond members
 
 Status note: reflection inheritance/diamond support is experimental and
-unmerged (PR #19; ported to the latest stack in PR #34). Do not merge it
-without explicit maintainer approval; the API may change.
+opt-in through `reflect_bases`; the API may change.
 
 Portable ADL cannot enumerate base classes or check access, so inheritance is
 declared explicitly with `reflect_bases` returning `reflect::engine::base<T>`
