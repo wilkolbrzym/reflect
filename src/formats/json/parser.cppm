@@ -16,6 +16,10 @@ module;
 #include <utility>
 #include <vector>
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
+
 export module reflect.json.parser;
 
 import reflect.engine;
@@ -1037,45 +1041,123 @@ class fast_parser {
     return false;
   }
 
-  [[gnu::noinline]] bool scan_string_end_blocks(std::size_t index,
-                                                std::size_t& stop,
-                                                bool& escaped) noexcept {
+  enum class string_event : std::uint8_t { continue_scan, done, fail };
+
+  [[gnu::always_inline]] inline string_event handle_string_event(
+      std::size_t event_pos, std::size_t& next_index, std::size_t& stop,
+      bool& escaped) noexcept {
+    const unsigned char byte =
+        static_cast<unsigned char>(data_[event_pos]);
+    if (byte == 0x22U) {
+      stop = event_pos;
+      escaped = false;
+      return string_event::done;
+    }
+    if (byte == 0x5CU) {
+      stop = event_pos;
+      escaped = true;
+      return string_event::done;
+    }
+    if (byte < 0x20U) {
+      return string_event::fail;
+    }
+    const std::size_t length =
+        utf8_sequence_length(data_, event_pos, size_);
+    if (length == 0) {
+      return string_event::fail;
+    }
+    next_index = event_pos + length;
+    return string_event::continue_scan;
+  }
+
+  // Long string bodies: word-at-a-time for the tail, then a 32-byte AVX2
+  // event scan when available. Kept out of line so short keys pay no code
+  // size or register pressure on the inline fast path.
+  [[gnu::noinline]] bool scan_string_end_slow(std::size_t index,
+                                              std::size_t& stop,
+                                              bool& escaped) noexcept {
     const bool check_utf8 = options_.validate_utf8;
-    while (index < size_) {
-      const simd::block_masks& masks = block_masks_for(index);
-      std::uint64_t events = masks.quote | masks.backslash | masks.control;
-      if (check_utf8) {
-        events |= masks.non_ascii;
+    const char* const data = data_;
+    const std::size_t size = size_;
+#if defined(__AVX2__)
+    if (size - index >= 32U) {
+      const __m256i quote_char = _mm256_set1_epi8('"');
+      const __m256i slash_char = _mm256_set1_epi8('\\');
+      const __m256i control_limit = _mm256_set1_epi8(0x1F);
+      const __m256i zero = _mm256_setzero_si256();
+      while (index + 32U <= size) {
+        const __m256i v = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(data + index));
+        const __m256i quote_mask = _mm256_cmpeq_epi8(v, quote_char);
+        const __m256i slash_mask = _mm256_cmpeq_epi8(v, slash_char);
+        const __m256i control_mask = _mm256_cmpeq_epi8(
+            _mm256_subs_epu8(v, control_limit), zero);
+        std::uint32_t event_bits = static_cast<std::uint32_t>(
+            _mm256_movemask_epi8(_mm256_or_si256(
+                _mm256_or_si256(quote_mask, slash_mask), control_mask)));
+        if (check_utf8) {
+          event_bits |= static_cast<std::uint32_t>(_mm256_movemask_epi8(v));
+        }
+        if (event_bits != 0U) {
+          const std::size_t event_pos =
+              index + static_cast<std::size_t>(std::countr_zero(event_bits));
+          const string_event result =
+              handle_string_event(event_pos, index, stop, escaped);
+          if (result == string_event::done) {
+            return true;
+          }
+          if (result == string_event::fail) {
+            return false;
+          }
+          continue;
+        }
+        index += 32U;
       }
-      events &= ~std::uint64_t{0} << (index & 63U);
-      if (events == 0) {
-        index = (index & ~std::size_t{63}) + 64U;
+    }
+#endif
+    while (index + 8U <= size) {
+      const std::uint64_t mask = plain_word_mask(data + index, check_utf8);
+      if (mask != 0) {
+        const std::size_t event_pos =
+            index + (static_cast<std::size_t>(std::countr_zero(mask)) >> 3U);
+        const string_event result =
+            handle_string_event(event_pos, index, stop, escaped);
+        if (result == string_event::done) {
+          return true;
+        }
+        if (result == string_event::fail) {
+          return false;
+        }
         continue;
       }
-      const std::size_t event_pos =
-          (index & ~std::size_t{63}) +
-          static_cast<std::size_t>(std::countr_zero(events));
+      index += 8U;
+    }
+    while (index < size) {
       const unsigned char byte =
-          static_cast<unsigned char>(data_[event_pos]);
-      if (byte == '"') {
-        stop = event_pos;
+          static_cast<unsigned char>(data_[index]);
+      if (byte == 0x22U) {
+        stop = index;
         escaped = false;
         return true;
       }
-      if (byte == '\\') {
-        stop = event_pos;
+      if (byte == 0x5CU) {
+        stop = index;
         escaped = true;
         return true;
       }
-      if (byte < 0x80U) {
+      if (byte < 0x20U) {
         return false;
       }
-      const std::size_t length =
-          utf8_sequence_length(data_, event_pos, size_);
-      if (length == 0) {
-        return false;
+      if (check_utf8 && byte >= 0x80U) {
+        const std::size_t length =
+            utf8_sequence_length(data, index, size);
+        if (length == 0) {
+          return false;
+        }
+        index += length;
+        continue;
       }
-      index = event_pos + length;
+      ++index;
     }
     return false;
   }
@@ -1107,9 +1189,9 @@ class fast_parser {
       if (byte < 0x20U) {
         return false;
       }
-      return scan_string_end_blocks(event_pos, stop, escaped);
+      return scan_string_end_slow(event_pos, stop, escaped);
     }
-    return scan_string_end_blocks(index, stop, escaped);
+    return scan_string_end_slow(index, stop, escaped);
   }
 
   bool decode_string(std::size_t quote_pos, std::string& out) {
