@@ -1197,6 +1197,22 @@ void expect_diff_structure(const document& patch_document,
                        "duplicate-key apply canonicalizes last value");
         }
       }
+      reflect::engine::builder patch_builder;
+      const auto op_add = patch_builder.make_string("add");
+      const auto op_remove = patch_builder.make_string("remove");
+      const auto op_path = patch_builder.make_string("/x");
+      const auto operation = patch_builder.make_object(
+          {{"op", op_add}, {"op", op_remove}, {"path", op_path}});
+      const document duplicate_patch = patch_builder.finish(
+          patch_builder.make_array({operation}));
+      auto applied_duplicate_patch = apply_patch(
+          parse_ok(R"({"x":1})"), duplicate_patch);
+      check(applied_duplicate_patch.has_value(),
+            "low-level duplicate operation members canonicalize");
+      if (applied_duplicate_patch) {
+        expect_equal(render(*applied_duplicate_patch), std::string{"{}"},
+                     "last duplicate operation member wins in patch doc");
+      }
     }};
 
 // @test patch.apply.test_numeric_exactness

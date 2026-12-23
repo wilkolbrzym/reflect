@@ -118,9 +118,12 @@ struct parse_options {
 
 `max_depth` is clamped to `reflect::engine::format::hard_max_depth` (4096) by
 all frontends and by `json::builder`, so a huge limit cannot exhaust the call
-stack. The recursive DOM parser and on-demand fallback additionally cap
-container nesting at 1024 for stack safety (reported as `max_depth`); scanner,
-stream, clean, builder, and typed direct paths accept up to 4096.
+stack. The recursive DOM parser (used by `parser::parse` and by
+reflection/on-demand typed fallbacks that materialize a DOM) additionally caps
+container nesting at 1024 for stack safety and reports `max_depth` beyond that;
+the scanner-backed on-demand `document::parse`/`parse`, scanner, stream,
+builder, and direct typed reader paths enforce the 4096 clamp. The `clean` functions (`minify`, `pretty`, `canonical`, `prune`, `merge`,
+`shape`) take no `parse_options` and use the default limit of 512 nesting.
 `parse_options` defaults to `duplicates = last_wins`; the fluent
 `json::builder` has a separate `builder_options` whose default is `reject`.
 
@@ -249,8 +252,10 @@ if (!score) {
 `"/" + escaped key`. `find_path` validates RFC 6901 syntax (`""` is root,
 segments must follow `/`, `~0`/`~1` decode, array indexes have no leading
 zeros) and returns the located `value`; `get_path<T>` additionally converts it
-with `engine::from_value<T>`. This works on both documents and standalone
-`value` views.
+with `engine::from_value<T>`. `find_path`/`get_path` pre-validate all `~`
+escapes across the pointer before traversal, so malformed escapes report
+`invalid_pointer` even when an earlier segment is missing. This works on both
+documents and standalone `value` views.
 
 For direct scalar/container checks without going through reflection, use the
 DOM parity helpers. They return `result` with `type_mismatch` and an empty path
@@ -747,10 +752,12 @@ const std::string patch_text = R"([
 
 auto patched = reflect::json::patch::apply_patch(target, patch_text);
 if (!patched) {
-  // Parse failures carry offset/line/column; semantic patch failures have
-  // offset/line/column 0 and carry path plus code.
+  // Parse failures carry offset/line/column relative to the text that was
+  // parsed (target for target parse errors, patch_text for patch parse
+  // errors); semantic patch failures have offset/line/column 0 and carry
+  // path plus code. Render against whichever text actually failed to parse.
   std::println(stderr, "{}",
-               reflect::engine::format_error(target, patched.error()));
+               reflect::engine::format_error(patch_text, patched.error()));
   return 1;
 }
 
