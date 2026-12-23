@@ -1,0 +1,97 @@
+name: CodeQL
+
+# CodeQL code scanning is free for public repositories. The full repository is
+# scanned on pushes to main and every Sunday, and pull requests are scanned
+# when the `codeql` label is applied. Maintainers can also start a scan
+# manually from the Actions tab.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "23 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'codeql')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: c-cpp
+            build-mode: manual
+          - language: python
+            build-mode: none
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake
+        if: matrix.language == 'c-cpp'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet -r requirements.txt
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install GCC 16
+        if: matrix.language == 'c-cpp'
+        shell: bash
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-16
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Configure library for C/C++ analysis
+        if: matrix.language == 'c-cpp'
+        shell: bash
+        run: |
+          cmake -S . -B build/codeql -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=g++-16 \
+            -DCMAKE_CXX_FLAGS="-fno-builtin-memcpy" \
+            -DREFLECT_BUILD_TESTS=OFF \
+            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_BENCHMARKS=OFF \
+            -DREFLECT_BUILD_FUZZERS=OFF \
+            -DREFLECT_WARNINGS_AS_ERRORS=ON
+
+      - name: Build library for C/C++ analysis
+        if: matrix.language == 'c-cpp'
+        shell: bash
+        run: cmake --build build/codeql --target reflect --parallel "$(nproc)"
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"

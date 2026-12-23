@@ -31,6 +31,15 @@ Relevant reports include:
 The parser is experimental and has not been fuzzed yet. Reports about
 malformed input handling are welcome.
 
+## Automated security
+
+- Dependabot alerts and security updates are enabled for GitHub Actions and the
+  CI CMake requirement.
+- CodeQL code scanning runs on `main` and on pull requests labeled `codeql`,
+  covering actions, C/C++, and Python.
+- Secret scanning and push protection are enabled; private vulnerability
+  reporting is available through the repository's **Security** tab.
+
 ## Response
 
 The maintainer will acknowledge a report, assess it, and coordinate a fix and

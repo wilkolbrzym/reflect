@@ -377,6 +377,10 @@ made.
 - Four Clang libFuzzer targets under `tests/fuzz/` and two long-running
   ASan+UBSan stress workflows are configured as described in the repository
   workflows.
+- CodeQL scans `actions`, `c-cpp`, and `python` on pushes to `main`, in a full
+  repository run every Sunday (03:23 UTC), and on pull requests carrying the
+  `codeql` label; Dependabot checks GitHub Actions and the CI CMake requirement
+  daily with alerts and security updates enabled.
 - Benchmark builds and ISA configurations are covered by the benchmark matrix
   (native x86 GCC 16/Clang 23, Intel SDE AVX-512, QEMU x86 CPU models, native
   ARM64 NEON) and recorded in `benchmarks/`; see the repository workflow and
