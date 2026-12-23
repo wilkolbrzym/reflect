@@ -6,6 +6,12 @@ libraries:
 - Glaze `v9.1.0` (`glaze/` checkout at `/tmp/bench-deps-pinned/glaze`)
 - simdjson `v5.5.0` (`singleheader/` at `/tmp/bench-deps-pinned/simdjson`)
 
+The adapted Glaze `v9.1.0` benchmark-suite comparison (generic DOM, lazy
+on-demand, whitespace skipping, UTF-8 validation, string/float writing, and
+scalar number parsing) is documented in
+[GLAZE_SUITE.md](GLAZE_SUITE.md), including GCC 16 and Clang 23 results and
+API caveats.
+
 ## Methodology
 
 - Host: AMD EPYC 7763 (Zen 3), 4 vCPU, 16 GB RAM, Linux 6.8.0-1073-azure x86_64, no native AVX-512 (AVX2 native)
