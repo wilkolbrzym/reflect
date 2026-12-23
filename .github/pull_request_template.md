@@ -8,6 +8,8 @@
 
 ## Scope
 
+- [ ] Labels applied: at least one `type:` and one `area:` label
+
 - [ ] Engine
 - [ ] Lexer
 - [ ] Parser
