@@ -10,19 +10,21 @@ import reflect;
 
 namespace {
 
-bench::result make_result(const bench::options& opts, const std::string& mode,
-                          std::size_t bytes, int iterations,
-                          const bench::timing& metrics) {
+bench::result make_result(const bench::options& opts,
+                          const std::string& tier, const std::string& mode,
+                          const std::string& payload_name, std::size_t bytes,
+                          int iterations, const bench::timing& metrics) {
   bench::result out;
   out.label = bench::run_label();
   out.benchmark = "reflect_bench_simd";
   out.mode = mode;
-  out.payload = opts.payload;
+  out.payload = payload_name;
   out.isa = bench::active_isa_name();
   out.requested_isa = opts.isa.empty() ? "auto" : opts.isa;
   out.compiler = bench::compiler_info();
   out.build_type = bench::build_type();
   out.arch = bench::target_arch();
+  out.tier = tier;
   out.bytes = bytes;
   out.iterations = iterations;
   out.warmup = opts.warmup;
@@ -105,11 +107,15 @@ int main(int argc, char** argv) {
                  mode.c_str());
     return 1;
   }
-  const int iterations = opts.iterations > 0 ? opts.iterations : 200;
+  const int default_iterations = 200;
+  const std::vector<bench::run_case> plan = bench::build_run_plan(
+      opts, {opts.payload}, default_iterations, {opts.payload});
   const std::string requested = mode.empty() ? "all" : mode;
+  for (const bench::run_case& run : plan) {
+  const int iterations = run.iterations;
 
   if (mode_enabled(requested, "classify")) {
-    const std::string buffer = make_classify_buffer(opts.bytes);
+    const std::string buffer = make_classify_buffer(run.bytes);
     const std::size_t blocks = buffer.size() / 64;
     const char* const data = buffer.data();
     const bench::timing metrics = bench::measure(
@@ -128,14 +134,14 @@ int main(int argc, char** argv) {
           }
           return checksum;
         },
-        iterations, opts.warmup, blocks * 64);
+        iterations, opts.warmup, blocks * 64, opts.rounds);
     bench::print_result(
-        make_result(opts, "simd_classify", blocks * 64, iterations, metrics),
+        make_result(opts, run.tier, "simd_classify", run.payload, blocks * 64, iterations, metrics),
         opts);
   }
 
   if (mode_enabled(requested, "plain")) {
-    const std::string buffer = make_plain_buffer(opts.bytes);
+    const std::string buffer = make_plain_buffer(run.bytes);
     const std::string_view view = buffer;
     const bench::timing metrics = bench::measure(
         [&]() -> std::uint64_t {
@@ -151,29 +157,29 @@ int main(int argc, char** argv) {
           }
           return checksum;
         },
-        iterations, opts.warmup, view.size());
-    bench::print_result(make_result(opts, "simd_scan_plain", view.size(),
+        iterations, opts.warmup, view.size(), opts.rounds);
+    bench::print_result(make_result(opts, run.tier, "simd_scan_plain", run.payload, view.size(),
                                     iterations, metrics),
                         opts);
   }
 
   if (mode_enabled(requested, "whitespace")) {
-    const std::string buffer = make_whitespace_buffer(opts.bytes);
+    const std::string buffer = make_whitespace_buffer(run.bytes);
     const std::string_view view = buffer;
     const bench::timing metrics = bench::measure(
         [&]() -> std::uint64_t {
           const std::size_t end = reflect::simd::skip_whitespace(view, 0);
           return static_cast<std::uint64_t>(end);
         },
-        iterations, opts.warmup, view.size());
-    bench::print_result(make_result(opts, "simd_skip_whitespace", view.size(),
+        iterations, opts.warmup, view.size(), opts.rounds);
+    bench::print_result(make_result(opts, run.tier, "simd_skip_whitespace", run.payload, view.size(),
                                     iterations, metrics),
                         opts);
   }
 
   if (mode_enabled(requested, "digits")) {
     std::size_t chunks = 0;
-    const std::string buffer = make_digits_buffer(opts.bytes, chunks);
+    const std::string buffer = make_digits_buffer(run.bytes, chunks);
     const char* const data = buffer.data();
     bool digits_ok = true;
     const bench::timing metrics = bench::measure(
@@ -189,14 +195,16 @@ int main(int argc, char** argv) {
           }
           return checksum;
         },
-        iterations, opts.warmup, chunks * 18);
+        iterations, opts.warmup, chunks * 18, opts.rounds);
     if (!digits_ok) {
       std::fprintf(stderr, "error: parse_u64_digits rejected benchmark input\n");
       return 1;
     }
-    bench::print_result(make_result(opts, "simd_parse_u64_digits", chunks * 18,
+    bench::print_result(make_result(opts, run.tier, "simd_parse_u64_digits", run.payload, chunks * 18,
                                     iterations, metrics),
                         opts);
+  }
+  bench::gc_release_memory();
   }
 
   return 0;

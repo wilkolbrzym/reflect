@@ -26,7 +26,8 @@ auto reflect_fields(const ondemand_record&) {
 
 namespace {
 
-bench::result make_result(const bench::options& opts, const std::string& mode,
+bench::result make_result(const bench::options& opts,
+                          const std::string& tier, const std::string& mode,
                           const std::string& payload_name, std::size_t bytes,
                           int iterations, const bench::timing& metrics) {
   bench::result out;
@@ -39,6 +40,7 @@ bench::result make_result(const bench::options& opts, const std::string& mode,
   out.compiler = bench::compiler_info();
   out.build_type = bench::build_type();
   out.arch = bench::target_arch();
+  out.tier = tier;
   out.bytes = bytes;
   out.iterations = iterations;
   out.warmup = opts.warmup;
@@ -100,21 +102,26 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  const int iterations = opts.iterations > 0 ? opts.iterations : 50;
-  std::vector<std::string> payloads;
+  const int default_iterations = 50;
+  std::vector<std::string> standard_payloads;
   if (opts.payload == "all") {
-    payloads = bench::payload_names();
+    standard_payloads = bench::payload_names();
   } else {
-    payloads.push_back(opts.payload);
+    standard_payloads.push_back(opts.payload);
   }
-
-  for (const std::string& payload_name : payloads) {
-    const std::string payload = bench::generate_payload(payload_name, opts.bytes);
+  const std::vector<bench::run_case> plan =
+      bench::build_run_plan(opts, standard_payloads, default_iterations);
+  for (const bench::run_case& run : plan) {
+    const std::string& payload_name = run.payload;
+    bench::reset_peak_rss();
+    const std::string payload =
+        bench::generate_payload(payload_name, run.bytes);
     if (payload.empty()) {
       std::fprintf(stderr, "error: failed to generate payload '%s'\n",
                    payload_name.c_str());
       return 1;
     }
+    const int iterations = run.iterations;
 
     if (run_parse) {
       bool parse_ok = true;
@@ -128,13 +135,13 @@ int main(int argc, char** argv) {
             return static_cast<std::uint64_t>(doc->token_count()) +
                    static_cast<std::uint64_t>(doc->root().size());
           },
-          iterations, opts.warmup, payload.size());
+          iterations, opts.warmup, payload.size(), opts.rounds);
       if (!parse_ok) {
         std::fprintf(stderr, "error: on-demand parse failed for payload '%s'\n",
                      payload_name.c_str());
         return 1;
       }
-      bench::print_result(make_result(opts, "ondemand_parse", payload_name,
+      bench::print_result(make_result(opts, run.tier, "ondemand_parse", payload_name,
                                       payload.size(), iterations, metrics),
                           opts);
     }
@@ -174,13 +181,13 @@ int main(int argc, char** argv) {
             }
             return checksum + static_cast<std::uint64_t>(count);
           },
-          iterations, opts.warmup, payload.size());
+          iterations, opts.warmup, payload.size(), opts.rounds);
       if (!traverse_ok) {
         std::fprintf(stderr,
                      "error: on-demand traverse failed for payload 'records'\n");
         return 1;
       }
-      bench::print_result(make_result(opts, "ondemand_traverse", payload_name,
+      bench::print_result(make_result(opts, run.tier, "ondemand_traverse", payload_name,
                                       payload.size(), iterations, metrics),
                           opts);
     }
@@ -213,16 +220,17 @@ int main(int argc, char** argv) {
             }
             return checksum;
           },
-          iterations, opts.warmup, payload.size());
+          iterations, opts.warmup, payload.size(), opts.rounds);
       if (!typed_ok) {
         std::fprintf(stderr,
                      "error: on-demand typed extraction failed for 'records'\n");
         return 1;
       }
-      bench::print_result(make_result(opts, "ondemand_typed", payload_name,
+      bench::print_result(make_result(opts, run.tier, "ondemand_typed", payload_name,
                                       payload.size(), iterations, metrics),
                           opts);
     }
+    bench::gc_release_memory();
   }
   return 0;
 }
