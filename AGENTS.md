@@ -43,3 +43,20 @@ All public repository artifacts must read as ordinary maintainer work:
 - Tests cover new behavior and regressions deterministically.
 - No heuristic behavior is introduced without an exact, documented contract.
 - Performance-sensitive changes must be verified not to regress throughput.
+
+## Review policy
+
+- `.coderabbit.yaml` configures CodeRabbit for advisory review comments and
+  label suggestions only. CodeRabbit must never edit files, commit, push, or
+  apply fixes, and its comments, labels, and status never approve a change or
+  replace the required `CI gate` check.
+- CodeRabbit comments may be wrong, outdated, or lack repository context.
+  Verify every finding against the source, GCC 16 and Clang 23 behavior, tests,
+  and benchmark or checksum evidence before changing anything; never apply
+  suggestions blindly. All fixes require maintainer verification and manual
+  application.
+- Core and deep paths (`src/engine/*`, `src/formats/json/*` scanner, parser,
+  on-demand, serializer, reflect, validate, stream, patch, builder, clean, IO,
+  and related modules, `src/simd/*`, `src/sanitize/*`, and core tests) require
+  mandatory thorough verification and tests regardless of review status,
+  labels, or comments. A missing or skipped review is not approval.
