@@ -5,7 +5,9 @@ set -euo pipefail
 #
 # Clones the pinned releases into build/compare-deps (unless already present),
 # configures Reflect with the same release flags used for the third-party
-# headers, builds reflect_bench_against_libs, and runs it.
+# headers, builds reflect_bench_against_libs, and runs it. Arguments after the
+# script name are forwarded to the harness (for example --iterations 10
+# --bytes 262144, --sizes 65536,262144,1048576, or --json).
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEPS_DIR="${COMPARE_DEPS_DIR:-$ROOT/build/compare-deps}"
@@ -27,12 +29,13 @@ fi
 cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER="${CXX_COMPILER:-g++-16}" \
+  -DCMAKE_CXX_FLAGS="-fno-builtin-memcpy" \
   -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -march=native" \
   -DREFLECT_WARNINGS_AS_ERRORS=ON \
   -DREFLECT_BUILD_TESTS=OFF \
   -DREFLECT_BUILD_EXAMPLES=OFF \
   -DREFLECT_BUILD_BENCHMARKS=ON \
   -DREFLECT_COMPARE_DEPS_DIR="$DEPS_DIR"
-cmake --build "$BUILD_DIR" --target reflect_bench_against_libs --parallel
+cmake --build "$BUILD_DIR" --target reflect_bench_against_libs --parallel 2
 
 exec "$BUILD_DIR/benchmarks/reflect_bench_against_libs" "$@"

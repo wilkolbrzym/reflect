@@ -49,8 +49,10 @@ def load_records(paths):
 def primary_key(record):
     return (
         str(record.get("benchmark", "")),
+        str(record.get("library", "")),
         str(record.get("mode", "")),
         str(record.get("payload", "")),
+        str(record.get("bytes", "")),
         str(record.get("isa", "")),
         str(record.get("requested_isa", "")),
     )
@@ -97,16 +99,22 @@ def build_summary(records, title):
         lines.append(f"## {title}")
         lines.append("")
     lines.append(
-        "| Benchmark | Label | Mode | Payload | ISA | Requested | "
-        "Median MiB/s | Mean MiB/s | Median ns/op | Checksum |"
+        "| Benchmark | Library | Label | Mode | Payload | Bytes | ISA | Requested | "
+        "Min MiB/s | Median MiB/s | P95 MiB/s | Mean MiB/s | Median ns/op | "
+        "Checksum | Stable |"
     )
-    lines.append("| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: |")
+    lines.append(
+        "| --- | --- | --- | --- | --- | ---: | --- | --- | ---: | ---: | ---: | "
+        "---: | ---: | ---: | --- |"
+    )
     ordered = sorted(
         records,
         key=lambda r: (
             str(r.get("benchmark", "")),
+            str(r.get("library", "")),
             str(r.get("mode", "")),
             str(r.get("payload", "")),
+            str(r.get("bytes", "")),
             str(r.get("isa", "")),
             str(r.get("requested_isa", "")),
             record_label(r),
@@ -119,15 +127,20 @@ def build_summary(records, title):
             + " | ".join(
                 [
                     escape_cell(record.get("benchmark", "")),
+                    escape_cell(record.get("library", "") or "-"),
                     escape_cell(record_label(record)),
                     escape_cell(record.get("mode", "")),
                     escape_cell(record.get("payload", "")),
+                    format_int(record.get("bytes")),
                     escape_cell(record.get("isa", "")),
                     escape_cell(record.get("requested_isa", "")),
+                    format_float(record.get("min_mib_per_s")),
                     format_float(record.get("median_mib_per_s")),
+                    format_float(record.get("p95_mib_per_s")),
                     format_float(record.get("mean_mib_per_s")),
                     format_float(record.get("median_ns_per_op")),
                     format_int(record.get("checksum")),
+                    "yes" if record.get("checksum_stable", True) else "no",
                 ]
             )
             + " |"
@@ -160,13 +173,13 @@ def build_comparison(baseline_records, current_records, title, threshold,
         lines.append(f"## {title}")
         lines.append("")
     lines.append(
-        "| Benchmark | Mode | Payload | ISA | Requested | Label | "
+        "| Benchmark | Library | Mode | Payload | Bytes | ISA | Requested | Label | "
         "Baseline MiB/s | Current MiB/s | Delta | Baseline ns/op | "
-        "Current ns/op | Checksum | Notes |"
+        "Current ns/op | Checksum | Stable | Notes |"
     )
     lines.append(
-        "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | "
-        "---: | ---: | ---: | --- |"
+        "| --- | --- | --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | "
+        "---: | ---: | ---: | --- | --- |"
     )
 
     regression_failures = []
@@ -174,7 +187,7 @@ def build_comparison(baseline_records, current_records, title, threshold,
     for key in keys:
         base = baseline.get(key)
         curr = current.get(key)
-        benchmark, mode, payload, isa, requested = key
+        benchmark, library, mode, payload, bytes_value, isa, requested = key
         label = record_label(curr if curr is not None else base)
         notes = []
         delta_text = "-"
@@ -215,8 +228,10 @@ def build_comparison(baseline_records, current_records, title, threshold,
             + " | ".join(
                 [
                     escape_cell(benchmark),
+                    escape_cell(library or "-"),
                     escape_cell(mode),
                     escape_cell(payload),
+                    format_int(bytes_value),
                     escape_cell(isa),
                     escape_cell(requested),
                     escape_cell(label),
@@ -226,6 +241,11 @@ def build_comparison(baseline_records, current_records, title, threshold,
                     format_float(base_ns),
                     format_float(curr_ns),
                     format_int(checksum),
+                    "yes"
+                    if (curr if curr is not None else base).get(
+                        "checksum_stable", True
+                    )
+                    else "no",
                     escape_cell(", ".join(notes) if notes else "ok"),
                 ]
             )
