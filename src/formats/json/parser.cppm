@@ -135,6 +135,24 @@ inline std::size_t utf8_sequence_length(const char* bytes, std::size_t index,
   return length;
 }
 
+inline void append_utf8_bytes(std::string& out, std::uint32_t code_point) {
+  if (code_point <= 0x7FU) {
+    out.push_back(static_cast<char>(code_point));
+  } else if (code_point <= 0x7FFU) {
+    out.push_back(static_cast<char>(0xC0U | (code_point >> 6)));
+    out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
+  } else if (code_point <= 0xFFFFU) {
+    out.push_back(static_cast<char>(0xE0U | (code_point >> 12)));
+    out.push_back(static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
+  } else {
+    out.push_back(static_cast<char>(0xF0U | (code_point >> 18)));
+    out.push_back(static_cast<char>(0x80U | ((code_point >> 12) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
+  }
+}
+
 enum class number_result : std::uint8_t {
   ok,
   syntax_fallback,
@@ -926,11 +944,9 @@ class fast_parser {
   fast_parser(std::string_view input,
               const engine::format::parse_options& options) noexcept
       : input_{input},
-        cursor_{input},
         options_{options},
         data_{input.data()},
         size_{input.size()} {
-    cursor_.validate_utf8 = options.validate_utf8;
     options_.max_depth = engine::format::effective_max_depth(options);
   }
 
@@ -1194,14 +1210,141 @@ class fast_parser {
     return scan_string_end_slow(index, stop, escaped);
   }
 
-  bool decode_string(std::size_t quote_pos, std::string& out) {
-    cursor_.pos = quote_pos;
+  [[gnu::noinline]] bool decode_string(std::size_t quote_pos,
+                                      std::string& out) {
+    const bool check_utf8 = options_.validate_utf8;
+    const char* const data = data_;
+    const unsigned char* const bytes =
+        reinterpret_cast<const unsigned char*>(data);
+    const std::size_t size = size_;
     out.clear();
-    if (!cursor_.scan_string(out, error_)) {
-      return false;
+    std::size_t index = quote_pos + 1U;
+    std::size_t segment_start = index;
+    const auto parse_hex4 = [&](std::uint32_t& value) noexcept {
+      if (size - index < 4U) {
+        return false;
+      }
+      std::uint32_t decoded = 0;
+      for (std::size_t digit = 0; digit < 4U; ++digit) {
+        const unsigned char ch = bytes[index + digit];
+        std::uint32_t nibble = 0;
+        if (ch >= '0' && ch <= '9') {
+          nibble = static_cast<std::uint32_t>(ch - '0');
+        } else if (ch >= 'a' && ch <= 'f') {
+          nibble = static_cast<std::uint32_t>(ch - 'a' + 10);
+        } else if (ch >= 'A' && ch <= 'F') {
+          nibble = static_cast<std::uint32_t>(ch - 'A' + 10);
+        } else {
+          return false;
+        }
+        decoded = (decoded << 4U) | nibble;
+      }
+      index += 4U;
+      value = decoded;
+      return true;
+    };
+    while (true) {
+      while (index + 8U <= size) {
+        const std::uint64_t mask = plain_word_mask(data + index, check_utf8);
+        if (mask != 0) {
+          index += static_cast<std::size_t>(std::countr_zero(mask)) >> 3U;
+          break;
+        }
+        index += 8U;
+      }
+      if (index + 8U > size) {
+        while (index < size) {
+          const unsigned char byte = bytes[index];
+          if (byte == 0x22U || byte == 0x5CU || byte < 0x20U ||
+              (check_utf8 && byte >= 0x80U)) {
+            break;
+          }
+          ++index;
+        }
+      }
+      if (index >= size) {
+        return false;
+      }
+      const unsigned char byte = bytes[index];
+      if (byte == 0x22U) {
+        if (index > segment_start) {
+          out.append(data + segment_start, index - segment_start);
+        }
+        pos_ = index + 1U;
+        return true;
+      }
+      if (byte == 0x5CU) {
+        if (index > segment_start) {
+          out.append(data + segment_start, index - segment_start);
+        }
+        ++index;
+        if (index >= size) {
+          return false;
+        }
+        const unsigned char escaped = bytes[index++];
+        switch (escaped) {
+          case 0x22U:
+            out.push_back('"');
+            break;
+          case 0x5CU:
+            out.push_back('\\');
+            break;
+          case 0x2FU:
+            out.push_back('/');
+            break;
+          case 0x62U:
+            out.push_back('\b');
+            break;
+          case 0x66U:
+            out.push_back('\f');
+            break;
+          case 0x6EU:
+            out.push_back('\n');
+            break;
+          case 0x72U:
+            out.push_back('\r');
+            break;
+          case 0x74U:
+            out.push_back('\t');
+            break;
+          case 0x75U: {
+            std::uint32_t code_point = 0;
+            if (!parse_hex4(code_point)) {
+              return false;
+            }
+            if (code_point >= 0xD800U && code_point <= 0xDBFFU) {
+              if (size - index < 2U || data[index] != '\\' ||
+                  data[index + 1U] != 'u') {
+                return false;
+              }
+              index += 2U;
+              std::uint32_t low = 0;
+              if (!parse_hex4(low) || low < 0xDC00U || low > 0xDFFFU) {
+                return false;
+              }
+              code_point =
+                  0x10000U + ((code_point - 0xD800U) << 10U) + (low - 0xDC00U);
+            } else if (code_point >= 0xDC00U && code_point <= 0xDFFFU) {
+              return false;
+            }
+            detail::append_utf8_bytes(out, code_point);
+            break;
+          }
+          default:
+            return false;
+        }
+        segment_start = index;
+        continue;
+      }
+      if (byte < 0x20U) {
+        return false;
+      }
+      const std::size_t length = utf8_sequence_length(data, index, size);
+      if (length == 0) {
+        return false;
+      }
+      index += length;
     }
-    pos_ = cursor_.pos;
-    return true;
   }
 
   void set_double_range(std::uint32_t& out, const char* start,
@@ -1348,11 +1491,11 @@ class fast_parser {
       return false;
     }
     ++pos_;
-    skip_ws();
-    if (pos_ >= size_) {
+    char first = 0;
+    if (!skip_ws_peek(first)) {
       return false;
     }
-    if (data_[pos_] == ']') {
+    if (first == ']') {
       ++pos_;
       out = builder_.make_array_from(nullptr, 0);
       return true;
@@ -1410,11 +1553,11 @@ class fast_parser {
       return false;
     }
     ++pos_;
-    skip_ws();
-    if (pos_ >= size_) {
+    char first = 0;
+    if (!skip_ws_peek(first)) {
       return false;
     }
-    if (data_[pos_] == '}') {
+    if (first == '}') {
       ++pos_;
       out = builder_.make_object_from(nullptr, 0);
       return true;
@@ -1609,9 +1752,7 @@ class fast_parser {
   }
 
   std::string_view input_;
-  lexer::cursor cursor_;
   engine::builder builder_;
-  engine::error error_;
   engine::format::parse_options options_{};
   const char* data_ = nullptr;
   std::size_t size_ = 0;
