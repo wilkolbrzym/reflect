@@ -18,10 +18,30 @@ merge_policy=...
 hold_merge=...
 merge_when_green=...
 label_notes=...
+scope=docs-only|ci|tooling|build|benchmark-only|tests|examples|non-core|core
+selection=targeted|full
+budget_row=...
+budget_normal=...
+budget_asan=...
+budget_ubsan=...
+budget_reflectsan=...
+budget_fuzz=...
+budget_stress=...
+budgets={...}
+budget_reasons=...
+job_timeout_minutes={...}
+job_timeout_test=...
+job_timeout_sanitize=...
+job_timeout_arm64=...
+job_timeout_reflectsan=...
+job_timeout_fuzz=...
+job_timeout_stress=...
 
 Changed files establish the baseline selection. Labels can add CTest labels,
 force the full suite, or set workflow and matrix hints, but never remove
-coverage selected by changed files.
+coverage selected by changed files. Budgets are deterministic caps derived
+from changed paths, labels, and selection; a zero budget means no build or
+test job runs, and a breached budget fails the job.
 """
 
 from __future__ import annotations
@@ -144,6 +164,169 @@ DOC_FILES = {
     ".gitignore",
     ".gitattributes",
 }
+
+# Path classes used for deterministic budget selection, ordered from the
+# narrowest to the broadest impact. Combining paths selects the highest class.
+SCOPE_ORDER = (
+    "docs-only",
+    "ci",
+    "tooling",
+    "build",
+    "benchmark-only",
+    "tests",
+    "examples",
+    "non-core",
+    "core",
+)
+BUILD_SCOPE_FILES = {
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    "requirements.txt",
+    "tests/CMakeLists.txt",
+}
+BUILD_SCOPE_PREFIXES = ("tests/framework/", "cmake/")
+
+
+def is_doc_scope_path(path: str) -> bool:
+    return (
+        path in DOC_FILES
+        or path in {"NOTICE"}
+        or path.endswith(".md")
+        or path.startswith(DOC_PREFIXES)
+    )
+
+
+def scope_for_path(path: str) -> str:
+    """Classify one changed path into a deterministic budget scope."""
+    if path == FULL:
+        return "core"
+    if path.startswith(".github/workflows/") or path.startswith("scripts/ci/"):
+        return "ci"
+    if path in BUILD_SCOPE_FILES or path.startswith(BUILD_SCOPE_PREFIXES):
+        return "build"
+    if path.startswith("scripts/"):
+        return "tooling"
+    if path.startswith("benchmarks/"):
+        return "benchmark-only"
+    if path.startswith("tests/"):
+        return "tests"
+    if path.startswith("examples/"):
+        return "examples"
+    if path.startswith("src/"):
+        return "core"
+    if is_doc_scope_path(path):
+        return "docs-only"
+    return "non-core"
+
+
+def changed_scope(changed: list[str]) -> str:
+    """Combine per-path scopes using the documented precedence order."""
+    if not changed or FULL in changed:
+        return "core"
+    return max((scope_for_path(path) for path in changed), key=SCOPE_ORDER.index)
+
+
+def clamp_budget(kind: str, minutes: int) -> int:
+    """Clamp an active budget to its documented floor and ceiling."""
+    if kind not in BUDGET_FLOORS:
+        raise ValueError(f"unknown budget kind: {kind}")
+    if minutes <= 0:
+        return 0
+    return max(BUDGET_FLOORS[kind], min(BUDGET_CEILINGS[kind], minutes))
+
+
+def compute_budgets(
+    scope: str,
+    selection: str,
+    run_build: bool,
+    plan: dict[str, object],
+) -> dict[str, object]:
+    """Compute deterministic test budgets, reasons, and job timeout ceilings."""
+    reasons = [f"scope={scope}", f"selection={selection}"]
+    if selection == "full":
+        if scope in {"ci", "tooling"}:
+            row = "ci-tooling-full"
+            reasons.append("full selection for CI or tooling change")
+        else:
+            row = "full-core-build"
+            reasons.append("full selection")
+        full_reasons = set(plan.get("full_reasons", set()))
+        if full_reasons:
+            reasons.append("label triggers: " + ", ".join(sorted(full_reasons)))
+    elif not run_build:
+        row = "docs-only"
+        reasons.append("no build tests selected")
+    elif scope == "core":
+        row = "core-targeted"
+        reasons.append("targeted core change")
+    elif scope == "benchmark-only":
+        row = "benchmark-only"
+        reasons.append("benchmark-only change")
+    elif scope == "tests":
+        row = "targeted"
+        reasons.append("targeted tests change")
+    elif scope == "examples":
+        row = "targeted"
+        reasons.append("targeted examples change")
+    elif scope == "docs-only":
+        row = "targeted"
+        reasons.append("label-driven targeted build")
+    else:
+        row = "targeted"
+        reasons.append("targeted non-core change")
+
+    budgets = {kind: int(BUDGET_ROWS[row][kind]) for kind in BUDGET_KINDS}
+    if plan.get("run_fuzzing"):
+        if not run_build:
+            budgets["fuzz"] = clamp_budget("fuzz", BUDGET_FLOORS["fuzz"])
+            reasons.append("fuzzing label activates fuzz budget")
+        else:
+            reasons.append("fuzzing label requested; fuzz budget from scope row")
+
+    priority = str(plan.get("priority", ""))
+    if priority in {"critical", "high"}:
+        applied = False
+        for kind in BUDGET_KINDS:
+            if budgets[kind] > 0:
+                budgets[kind] += PRIORITY_BUDGET_BONUS[kind]
+                applied = True
+        if applied:
+            reasons.append(f"priority={priority} adds bonus minutes")
+
+    for kind in BUDGET_KINDS:
+        budgets[kind] = clamp_budget(kind, budgets[kind])
+
+    if plan.get("ctest_labels"):
+        reasons.append(
+            "label selections: " + ", ".join(sorted(plan["ctest_labels"]))
+        )
+    compilers = list(plan.get("compilers", []))
+    if compilers and compilers != ["gcc", "clang"]:
+        reasons.append(
+            "compiler hints do not change budgets: " + ",".join(compilers)
+        )
+    platforms = list(plan.get("platforms", []))
+    if platforms and platforms != ["linux"]:
+        reasons.append(
+            "platform hints do not change budgets: " + ",".join(platforms)
+        )
+
+    job_timeouts = {
+        "test": budgets["normal"] + JOB_SETUP_MINUTES,
+        "arm64": budgets["normal"] + JOB_SETUP_MINUTES,
+        "sanitize": max(budgets["asan"], budgets["ubsan"]) + JOB_SETUP_MINUTES,
+        "reflectsan": budgets["reflectsan"] + JOB_SETUP_MINUTES,
+        "fuzz": budgets["fuzz"] + JOB_SETUP_MINUTES,
+        "stress": budgets["stress"] + JOB_SETUP_MINUTES,
+    }
+    return {
+        "scope": scope,
+        "selection": selection,
+        "row": row,
+        "budgets": budgets,
+        "budget_reasons": reasons,
+        "job_timeout_minutes": job_timeouts,
+    }
 
 
 def read_changed(path: str | None) -> list[str]:
@@ -846,10 +1029,38 @@ def main() -> int:
     }
 
     def finish(label_text: str, run_build: bool, summary: str) -> int:
+        selection = "full" if label_text == FULL else "targeted"
+        scope = changed_scope(changed)
+        budget_plan = compute_budgets(scope, selection, run_build, plan)
+        budgets = budget_plan["budgets"]
+        job_timeouts = budget_plan["job_timeout_minutes"]
+        budget_bits = " ".join(
+            f"{kind}={budgets[kind]}m" for kind in BUDGET_KINDS
+        )
+        summary = (
+            f"{summary}; budgets: {budget_bits} "
+            f"(scope={scope}, selection={selection}, row={budget_plan['row']})"
+        )
+        budget_output = {
+            "scope": scope,
+            "selection": selection,
+            "budget_row": budget_plan["row"],
+            "budgets": json.dumps(budgets, separators=(",", ":")),
+            "budget_reasons": "; ".join(budget_plan["budget_reasons"]),
+            "job_timeout_minutes": json.dumps(
+                job_timeouts, separators=(",", ":")
+            ),
+        }
+        for kind in BUDGET_KINDS:
+            budget_output[f"budget_{kind}"] = str(budgets[kind])
+        for job, minutes in job_timeouts.items():
+            budget_output[f"job_timeout_{job}"] = str(minutes)
         print(f"labels={label_text}")
         print(f"run_build={'true' if run_build else 'false'}")
         print(f"summary={summary}")
         for key, value in output.items():
+            print(f"{key}={value}")
+        for key, value in budget_output.items():
             print(f"{key}={value}")
         return 0
 
