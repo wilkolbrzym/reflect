@@ -1932,5 +1932,100 @@ struct stability_default_container_record {
   };
 }
 
+// @test stability.audit.default_containers_and_exponent_overflow
+[[maybe_unused]] static const registrar test_stability_audit_containers{
+    "stability.audit.default_containers_and_exponent_overflow", [] {
+      const std::string replaced =
+          R"({"values":[3],"table":{"new":7}})";
+      const std::string empty = R"({"values":[],"table":{}})";
+      for (const std::string& input : {replaced, empty}) {
+        auto dom = reflect::json::parse<stability_default_container_record>(
+            input);
+        auto od = reflect::json::ondemand::parse<
+            stability_default_container_record>(input);
+        auto spaced = reflect::json::ondemand::parse<
+            stability_default_container_record>(
+            " { \"values\" : " +
+            (input == replaced ? std::string{"[ 3 ]"}
+                               : std::string{"[ ]"}) +
+            " , \"table\" : " +
+            (input == replaced ? std::string{"{ \"new\" : 7 }"}
+                               : std::string{"{ }"}) +
+            " } ");
+        check(dom.has_value() && od.has_value() && spaced.has_value(),
+              "default container parse succeeds");
+        if (dom && od && spaced) {
+          if (input == replaced) {
+            check_eq(od->values.size(), std::size_t{1});
+            check_eq(od->values[0], 3);
+            check_eq(od->table.size(), std::size_t{1});
+            check_eq(od->table.at("new"), 7);
+            check(std::get<0>(*dom->table.begin()) == "new" &&
+                      od->table.find("old") == od->table.end(),
+                  "direct map replaced default entries");
+            check_eq(spaced->values, dom->values);
+            check_eq(spaced->table, dom->table);
+          } else {
+            check(od->values.empty(), "empty vector clears default value");
+            check(od->table.empty(), "empty map clears default entries");
+            check(dom->values.empty() && dom->table.empty(),
+                  "dom clears default containers");
+            check(spaced->values.empty() && spaced->table.empty(),
+                  "fallback clears default containers");
+          }
+        }
+      }
+
+      const std::string valid_long_fraction =
+          "0." + std::string(999, '0') + "1e1000";
+      auto valid = reflect::json::ondemand::parse<double>(
+          valid_long_fraction);
+      check(valid.has_value() && *valid == 1.0,
+            "long fractional zero run with matching exponent");
+
+      const std::string overflowed =
+          "0." + std::string(999, '0') + "1e10000";
+      auto od_overflow =
+          reflect::json::ondemand::parse<double>(overflowed);
+      auto dom_overflow = reflect::json::parse<double>(overflowed);
+      check(!od_overflow.has_value(), "ondemand rejects overflowing exponent");
+      check(!dom_overflow.has_value(), "dom rejects overflowing exponent");
+      if (!od_overflow) {
+        check_eq(od_overflow.error().code,
+                 error_code::number_out_of_range);
+      }
+      if (!dom_overflow) {
+        check_eq(dom_overflow.error().code,
+                 error_code::number_out_of_range);
+      }
+
+      const std::string valid_fraction_limit =
+          "0." + std::string(99999, '0') + "1e100000";
+      auto fraction_limit = reflect::json::ondemand::parse<double>(
+          valid_fraction_limit);
+      check(fraction_limit.has_value() && *fraction_limit == 1.0,
+            "fraction digit limit boundary is exact");
+
+      const std::string past_fraction_limit =
+          "0." + std::string(100000, '0') + "1e100001";
+      auto fraction_fallback = reflect::json::ondemand::parse<double>(
+          past_fraction_limit);
+      check(fraction_fallback.has_value() && *fraction_fallback == 1.0,
+            "fraction limit overflow falls back to exact parse");
+
+      const std::string max_exponent =
+          "0." + std::string(99999, '0') + "1e100022";
+      auto exponent_limit =
+          reflect::json::ondemand::parse<double>(max_exponent);
+      check(exponent_limit.has_value() && *exponent_limit == 1e22,
+            "maximum fast exponent boundary is exact");
+
+      const std::string past_exponent =
+          "0." + std::string(99999, '0') + "1e100023";
+      auto exponent_fallback =
+          reflect::json::ondemand::parse<double>(past_exponent);
+      check(exponent_fallback.has_value() && *exponent_fallback == 1e23,
+            "exponent limit overflow falls back to exact parse");
+    }};
 
 }  // namespace

@@ -864,4 +864,228 @@ void check_person_equal(const perf_person_t& left,
       }
     }};
 
+
+// @test perf_typed.direct_reader_compact_and_fallback
+[[maybe_unused]] static const registrar test_perf_typed_direct_reader_matrix{
+    "perf_typed.direct_reader_compact_and_fallback", [] {
+      auto check_records_equal =
+          [](const std::vector<perf_big_record_t>& left,
+             const std::vector<perf_big_record_t>& right,
+             std::string_view label) {
+            check_eq(left.size(), right.size());
+            if (left.size() != right.size()) {
+              return;
+            }
+            for (std::size_t i = 0; i < left.size(); ++i) {
+              check_eq(left[i].id, right[i].id);
+              check_eq(left[i].name, right[i].name);
+              check_eq(left[i].active, right[i].active);
+              check_eq(std::bit_cast<std::uint64_t>(left[i].score),
+                       std::bit_cast<std::uint64_t>(right[i].score));
+            }
+            static_cast<void>(label);
+          };
+      const std::string compact =
+          R"([{"id":1,"name":"user1","active":true,"score":12.34},)"
+          R"({"id":-22,"name":"","active":false,"score":-0.5},)"
+          R"({"id":3450,"name":"a-very-long-name-over-ss o","active":true,"score":99.0},)"
+          R"({"id":7,"name":"z","active":false,"score":0.0}])";
+      auto dom =
+          reflect::json::parse<std::vector<perf_big_record_t>>(compact);
+      auto od =
+          reflect::json::ondemand::parse<std::vector<perf_big_record_t>>(
+              compact);
+      check(dom.has_value(), "compact direct DOM parse");
+      check(od.has_value(), "compact direct ondemand parse");
+      if (dom && od) {
+        check_records_equal(*dom, *od, "compact DOM vs ondemand");
+        check_eq(dom->size(), std::size_t{4});
+        check_eq((*dom)[1].name, std::string{});
+        check_eq((*dom)[2].name,
+                 std::string{"a-very-long-name-over-ss o"});
+        check_eq((*dom)[3].id, std::int64_t{7});
+      }
+      const std::string spaced =
+          R"( [ {"id" : 1 , "name" : "space" , "active" : true , "score" : 1.5} ] )";
+      auto spaced_dom =
+          reflect::json::parse<std::vector<perf_big_record_t>>(spaced);
+      auto spaced_od =
+          reflect::json::ondemand::parse<std::vector<perf_big_record_t>>(
+              spaced);
+      check(spaced_dom.has_value(), "spaced fallback DOM parse");
+      check(spaced_od.has_value(), "spaced fallback ondemand parse");
+      if (spaced_dom && spaced_od) {
+        check_records_equal(*spaced_dom, *spaced_od, "spaced");
+      }
+      const std::string reordered =
+          R"([{"score":1.5,"name":"r","id":2,"active":true}])";
+      auto reordered_dom =
+          reflect::json::parse<std::vector<perf_big_record_t>>(reordered);
+      auto reordered_od =
+          reflect::json::ondemand::parse<std::vector<perf_big_record_t>>(
+              reordered);
+      check(reordered_dom.has_value(), "reordered fallback DOM");
+      check(reordered_od.has_value(), "reordered fallback ondemand");
+      if (reordered_dom && reordered_od) {
+        check_records_equal(*reordered_dom, *reordered_od, "reordered");
+        check_eq(reordered_dom->front().id, std::int64_t{2});
+      }
+      const std::string escaped =
+          R"([{"id":3,"name":"a\nb","active":true,"score":2.5}])";
+      auto escaped_dom =
+          reflect::json::parse<std::vector<perf_big_record_t>>(escaped);
+      auto escaped_od =
+          reflect::json::ondemand::parse<std::vector<perf_big_record_t>>(
+              escaped);
+      check(escaped_dom.has_value(), "escaped fallback DOM");
+      check(escaped_od.has_value(), "escaped fallback ondemand");
+      if (escaped_dom && escaped_od) {
+        check_eq(escaped_dom->front().name, std::string{"a\nb"});
+        check_eq(escaped_od->front().name, std::string{"a\nb"});
+      }
+      const std::string escaped_key =
+          R"([{"i\u0064":4,"name":"k","active":false,"score":3.5}])";
+      auto escaped_key_dom =
+          reflect::json::parse<std::vector<perf_big_record_t>>(escaped_key);
+      auto escaped_key_od =
+          reflect::json::ondemand::parse<std::vector<perf_big_record_t>>(
+              escaped_key);
+      check(escaped_key_dom.has_value(), "escaped key fallback DOM");
+      check(escaped_key_od.has_value(), "escaped key fallback ondemand");
+      if (escaped_key_dom && escaped_key_od) {
+        check_eq(escaped_key_dom->front().id, std::int64_t{4});
+        check_eq(escaped_key_od->front().id, std::int64_t{4});
+      }
+      const std::string extra =
+          R"([{"id":5,"extra":[1,2],"name":"x","active":true,"score":4.5}])";
+      auto extra_dom =
+          reflect::json::parse<std::vector<perf_big_record_t>>(extra);
+      auto extra_od =
+          reflect::json::ondemand::parse<std::vector<perf_big_record_t>>(
+              extra);
+      check(extra_dom.has_value(), "extra field fallback DOM");
+      check(extra_od.has_value(), "extra field fallback ondemand");
+      if (extra_dom && extra_od) {
+        check_records_equal(*extra_dom, *extra_od, "extra");
+      }
+      const std::string duplicate =
+          R"([{"id":6,"name":"dup","active":true,"score":5.5,"id":7}])";
+      auto duplicate_dom =
+          reflect::json::parse<std::vector<perf_big_record_t>>(duplicate);
+      auto duplicate_od =
+          reflect::json::ondemand::parse<std::vector<perf_big_record_t>>(
+              duplicate);
+      check(duplicate_dom.has_value(), "duplicate fallback DOM");
+      check(duplicate_od.has_value(), "duplicate fallback ondemand");
+      if (duplicate_dom && duplicate_od) {
+        check_eq(duplicate_dom->front().id, std::int64_t{7});
+        check_eq(duplicate_od->front().id, std::int64_t{7});
+      }
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      auto first_dom = reflect::json::parse<std::vector<perf_big_record_t>>(
+          duplicate, first);
+      auto first_od = reflect::json::ondemand::parse<
+          std::vector<perf_big_record_t>>(duplicate, first);
+      check(first_dom.has_value() && first_dom->front().id == 6,
+            "duplicate first_wins DOM");
+      check(first_od.has_value() && first_od->front().id == 6,
+            "duplicate first_wins ondemand");
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      auto reject_dom = reflect::json::parse<std::vector<perf_big_record_t>>(
+          duplicate, reject);
+      auto reject_od = reflect::json::ondemand::parse<
+          std::vector<perf_big_record_t>>(duplicate, reject);
+      check(!reject_dom.has_value() && !reject_od.has_value(),
+            "duplicate reject both fail");
+      if (!reject_dom && !reject_od) {
+        expect_same_error(fingerprint(reject_dom.error()),
+                          fingerprint(reject_od.error()), duplicate);
+      }
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      const std::string trailing_input =
+          R"([{"id":8,"name":"t","active":true,"score":6.5}] trailing)";
+      auto trailing_dom = reflect::json::parse<std::vector<perf_big_record_t>>(
+          trailing_input, trailing);
+      auto trailing_od = reflect::json::ondemand::parse<
+          std::vector<perf_big_record_t>>(trailing_input, trailing);
+      check(trailing_dom.has_value(), "trailing direct DOM fallback");
+      check(trailing_od.has_value(), "trailing direct ondemand fallback");
+      const auto trailing_bad = reflect::json::parse<
+          std::vector<perf_big_record_t>>(trailing_input);
+      check(!trailing_bad.has_value(), "trailing rejected by default");
+      auto trailing_bad_od = reflect::json::ondemand::parse<
+          std::vector<perf_big_record_t>>(trailing_input);
+      check(!trailing_bad_od.has_value(),
+            "trailing rejected by ondemand default");
+
+      const std::vector<std::string> compact_malformed{
+          R"([{"id":1,"name":2,"active":true,"score":1.5}])",
+          R"([{"id":1,"name":"x","active":1,"score":1.5}])",
+          R"([{"name":"x","active":true,"score":1.5}])",
+          R"([{"id":1,"active":true,"score":1.5}])",
+          R"([{"id":1,"name":"x","active":true,"score":"bad"}])",
+          R"([{"id":1,"name":"x","active":true,"score":1.5},])",
+          R"([{"id":1,"name":"x","active":true,"score":1.5})",
+          R"([{"id":1,"name":"x","active":true,"score":1.5}]]",
+          R"([{"id":1,"name":"x","active":true,"score":1.5} )"};
+      for (const std::string& input : compact_malformed) {
+        auto dom_parsed =
+            reflect::json::parse<std::vector<perf_big_record_t>>(input);
+        auto dom_doc = reflect::json::parse(input);
+        auto legacy_dom =
+            dom_doc
+                ? reflect::engine::from_document<
+                      std::vector<perf_big_record_t>>(*dom_doc)
+                : std::expected<std::vector<perf_big_record_t>, error>{
+                      std::unexpect, dom_doc.error()};
+        check(dom_parsed.has_value() == legacy_dom.has_value(),
+              "DOM compact malformed parity: " + input);
+        if (!dom_parsed && !legacy_dom) {
+          expect_same_error(fingerprint(dom_parsed.error()),
+                            fingerprint(legacy_dom.error()), input);
+        }
+        auto od_parsed = reflect::json::ondemand::parse<
+            std::vector<perf_big_record_t>>(input);
+        auto od_doc = reflect::json::ondemand::parse(input);
+        auto legacy_od =
+            od_doc
+                ? od_doc->root()
+                      .template get<std::vector<perf_big_record_t>>()
+                : std::expected<std::vector<perf_big_record_t>, error>{
+                      std::unexpect, od_doc.error()};
+        check(od_parsed.has_value() == legacy_od.has_value(),
+              "ondemand compact malformed parity: " + input);
+        if (!od_parsed && !legacy_od) {
+          expect_same_error(fingerprint(od_parsed.error()),
+                            fingerprint(legacy_od.error()), input);
+        }
+      }
+      parse_options shallow;
+      shallow.max_depth = 1;
+      const std::string nested_array = R"([[{"id":1}]])";
+      auto shallow_dom = reflect::json::parse<
+          std::vector<std::vector<perf_big_record_t>>>(nested_array, shallow);
+      check(!shallow_dom.has_value(), "direct max_depth fallback DOM error");
+      auto shallow_od = reflect::json::ondemand::parse<
+          std::vector<std::vector<perf_big_record_t>>>(nested_array, shallow);
+      check(!shallow_od.has_value(), "direct max_depth fallback ondemand error");
+      if (!shallow_dom && !shallow_od) {
+        check_eq(shallow_dom.error().code, error_code::max_depth);
+        check_eq(shallow_od.error().code, error_code::max_depth);
+      }
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const std::string invalid_utf8 =
+          "[{\"id\":1,\"name\":\"\xC0\xAF\",\"active\":true,\"score\":1.5}]";
+      auto lenient_dom = reflect::json::parse<
+          std::vector<perf_big_record_t>>(invalid_utf8, lenient);
+      auto lenient_od = reflect::json::ondemand::parse<
+          std::vector<perf_big_record_t>>(invalid_utf8, lenient);
+      check(lenient_dom.has_value(), "lenient utf8 direct fallback DOM");
+      check(lenient_od.has_value(), "lenient utf8 direct fallback ondemand");
+    }};
+
 }  // namespace

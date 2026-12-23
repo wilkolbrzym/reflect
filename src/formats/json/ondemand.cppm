@@ -689,6 +689,9 @@ inline bool fast_decimal_to_double(std::string_view text,
     }
     do {
       const unsigned digit = static_cast<unsigned>(*cursor - '0');
+      if (fraction_digits >= 100000) {
+        return false;
+      }
       ++fraction_digits;
       if (digit != 0 || any_nonzero) {
         if (significant >= 15) {
@@ -714,10 +717,14 @@ inline bool fast_decimal_to_double(std::string_view text,
     }
     int magnitude = 0;
     while (cursor != end && *cursor >= '0' && *cursor <= '9') {
-      if (magnitude < 1000) {
-        magnitude = magnitude * 10 + static_cast<int>(*cursor - '0');
+      if (magnitude > 100000) {
+        return false;
       }
+      magnitude = magnitude * 10 + static_cast<int>(*cursor - '0');
       ++cursor;
+    }
+    if (magnitude > 100022) {
+      return false;
     }
     exponent = exponent_negative ? -magnitude : magnitude;
   }
@@ -790,6 +797,7 @@ inline std::uint64_t special_string_bytes(std::uint64_t word) noexcept {
   return (word & high) | control_hit | quote_hit | slash_hit;
 }
 
+
 // Single-pass typed reader over plain ASCII JSON. It accepts only inputs it
 // can convert exactly and aborts on anything unusual; callers then rerun the
 // full scanner/parser path so every diagnostic and policy stays unchanged.
@@ -803,27 +811,11 @@ class direct_reader {
 
   template <class T>
   bool read(T& out) {
-    return read_typed(out);
-  }
-
-  bool finish() noexcept {
-    skip_whitespace();
-    return pos_ == size_;
+    return parse_value(out) && pos_ == size_;
   }
 
  private:
-  void skip_whitespace() noexcept {
-    while (pos_ < size_) {
-      const char c = data_[pos_];
-      if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-        return;
-      }
-      ++pos_;
-    }
-  }
-
-  bool expect(char expected) noexcept {
-    skip_whitespace();
+  [[gnu::always_inline]] inline bool consume(char expected) noexcept {
     if (pos_ < size_ && data_[pos_] == expected) {
       ++pos_;
       return true;
@@ -831,8 +823,42 @@ class direct_reader {
     return false;
   }
 
-  bool read_plain_string(std::string_view& out) noexcept {
-    skip_whitespace();
+  [[gnu::always_inline]] inline bool enter() noexcept {
+    if (depth_ >= max_depth_) {
+      return false;
+    }
+    ++depth_;
+    return true;
+  }
+
+  [[gnu::always_inline]] inline void leave() noexcept { --depth_; }
+
+  [[gnu::always_inline]] inline bool read_bool(bool& out) noexcept {
+    if (size_ - pos_ >= 4U &&
+        std::memcmp(data_ + pos_, "true", 4) == 0) {
+      pos_ += 4;
+      out = true;
+      return true;
+    }
+    if (size_ - pos_ >= 5U &&
+        std::memcmp(data_ + pos_, "false", 5) == 0) {
+      pos_ += 5;
+      out = false;
+      return true;
+    }
+    return false;
+  }
+
+  [[gnu::always_inline]] inline bool try_null() noexcept {
+    if (size_ - pos_ >= 4U &&
+        std::memcmp(data_ + pos_, "null", 4) == 0) {
+      pos_ += 4;
+      return true;
+    }
+    return false;
+  }
+
+  [[gnu::always_inline]] inline bool read_plain_string(std::string_view& out) noexcept {
     if (pos_ >= size_ || data_[pos_] != '"') {
       return false;
     }
@@ -840,75 +866,46 @@ class direct_reader {
     const char* const end = base + size_;
     const char* const start = base + pos_ + 1;
     const char* cursor = start;
-    std::size_t remaining = static_cast<std::size_t>(end - start);
-    for (;;) {
-      while (remaining >= 8) {
-        std::uint64_t low = 0;
-        std::memcpy(&low, cursor, 8);
-        const std::uint64_t low_hit = special_string_bytes(low);
-        if (low_hit != 0) {
-          cursor +=
-              static_cast<std::size_t>(std::countr_zero(low_hit)) / 8U;
-          remaining = static_cast<std::size_t>(end - cursor);
-          goto found_special;
-        }
-        cursor += 8;
-        remaining -= 8;
-        if (remaining >= 8) {
-          std::uint64_t high = 0;
-          std::memcpy(&high, cursor, 8);
-          const std::uint64_t high_hit = special_string_bytes(high);
-          if (high_hit != 0) {
-            cursor +=
-                static_cast<std::size_t>(std::countr_zero(high_hit)) / 8U;
-            remaining = static_cast<std::size_t>(end - cursor);
-            goto found_special;
-          }
-          cursor += 8;
-          remaining -= 8;
-        }
-      }
-      while (remaining > 0) {
-        if (*cursor == '"') {
-          out = std::string_view{start,
-                                 static_cast<std::size_t>(cursor - start)};
-          pos_ = static_cast<std::size_t>(cursor - base) + 1;
-          return true;
-        }
-        const unsigned char c = static_cast<unsigned char>(*cursor);
-        if (c == '\\' || c < 0x20U || c >= 0x80U) {
+    while (static_cast<std::size_t>(end - cursor) >= 8U) {
+      std::uint64_t word = 0;
+      std::memcpy(&word, cursor, 8);
+      const std::uint64_t hit = special_string_bytes(word);
+      if (hit != 0) {
+        cursor += static_cast<std::size_t>(std::countr_zero(hit)) / 8U;
+        if (*cursor != '"') {
           return false;
         }
-        ++cursor;
-        --remaining;
+        out = std::string_view{start,
+                               static_cast<std::size_t>(cursor - start)};
+        pos_ = static_cast<std::size_t>(cursor - base) + 1;
+        return true;
       }
-      return false;
-    found_special:
-      if (remaining == 0) {
-        return false;
-      }
+      cursor += 8;
+    }
+    while (cursor < end) {
       if (*cursor == '"') {
         out = std::string_view{start,
                                static_cast<std::size_t>(cursor - start)};
         pos_ = static_cast<std::size_t>(cursor - base) + 1;
         return true;
       }
-      // Backslash, control byte, or non-ASCII: let the full scanner handle
-      // escaping, validation, and diagnostics.
-      return false;
+      const unsigned char c = static_cast<unsigned char>(*cursor);
+      if (c == '\\' || c < 0x20U || c >= 0x80U) {
+        return false;
+      }
+      ++cursor;
     }
+    return false;
   }
 
-  bool read_i64(std::int64_t& out) noexcept {
-    skip_whitespace();
+  [[gnu::always_inline]] inline bool read_uint(std::uint64_t& out, bool& negative) noexcept {
     if (pos_ >= size_) {
       return false;
     }
     const char* const base = data_;
     const char* const end = base + size_;
-    const char* const token_start = base + pos_;
-    const char* cursor = token_start;
-    bool negative = false;
+    const char* cursor = base + pos_;
+    negative = false;
     if (*cursor == '-') {
       negative = true;
       ++cursor;
@@ -916,30 +913,44 @@ class direct_reader {
         return false;
       }
     }
-    const char first = *cursor;
-    std::uint64_t magnitude = 0;
-    int digits = 0;
-    if (first == '0') {
+    if (*cursor < '0' || *cursor > '9') {
+      return false;
+    }
+    std::uint64_t value = 0;
+    if (*cursor == '0') {
       ++cursor;
-    } else if (first >= '1' && first <= '9') {
+      if (cursor < end && *cursor >= '0' && *cursor <= '9') {
+        return false;
+      }
+    } else {
+      // Up to 19 decimal digits always fit in uint64_t. Twenty-digit tokens
+      // (including UINT64_MAX) abort to the canonical parser.
+      unsigned digits = 0;
       do {
-        if (digits >= 19) {
+        if (digits == 19U) {
           return false;
         }
-        magnitude = magnitude * 10U +
-                    static_cast<std::uint64_t>(*cursor - '0');
+        value = value * 10U + static_cast<unsigned>(*cursor - '0');
         ++digits;
         ++cursor;
       } while (cursor < end && *cursor >= '0' && *cursor <= '9');
-    } else {
-      return false;
     }
     if (cursor < end) {
       const char next = *cursor;
-      if (next == '.' || next == 'e' || next == 'E' ||
-          (next >= '0' && next <= '9')) {
+      if (next == '.' || next == 'e' || next == 'E') {
         return false;
       }
+    }
+    out = value;
+    pos_ = static_cast<std::size_t>(cursor - base);
+    return true;
+  }
+
+  [[gnu::always_inline]] inline bool read_i64(std::int64_t& out) noexcept {
+    std::uint64_t magnitude = 0;
+    bool negative = false;
+    if (!read_uint(magnitude, negative)) {
+      return false;
     }
     constexpr std::uint64_t positive_limit =
         static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
@@ -948,62 +959,19 @@ class direct_reader {
       if (magnitude > negative_limit) {
         return false;
       }
-      if (magnitude == negative_limit) {
-        out = std::numeric_limits<std::int64_t>::min();
-      } else {
-        out = -static_cast<std::int64_t>(magnitude);
-      }
-    } else {
-      if (magnitude > positive_limit) {
-        return false;
-      }
-      out = static_cast<std::int64_t>(magnitude);
+      out = magnitude == negative_limit
+                ? std::numeric_limits<std::int64_t>::min()
+                : -static_cast<std::int64_t>(magnitude);
+      return true;
     }
-    pos_ = static_cast<std::size_t>(cursor - base);
+    if (magnitude > positive_limit) {
+      return false;
+    }
+    out = static_cast<std::int64_t>(magnitude);
     return true;
   }
 
-  bool read_u64(std::uint64_t& out) noexcept {
-    skip_whitespace();
-    if (pos_ >= size_) {
-      return false;
-    }
-    const char* const base = data_;
-    const char* const end = base + size_;
-    const char* cursor = base + pos_;
-    const char first = *cursor;
-    if (first < '0' || first > '9') {
-      return false;
-    }
-    std::uint64_t magnitude = 0;
-    if (first == '0') {
-      ++cursor;
-    } else {
-      do {
-        const std::uint64_t digit =
-            static_cast<std::uint64_t>(*cursor - '0');
-        if (magnitude >
-            (std::numeric_limits<std::uint64_t>::max() - digit) / 10U) {
-          return false;
-        }
-        magnitude = magnitude * 10U + digit;
-        ++cursor;
-      } while (cursor < end && *cursor >= '0' && *cursor <= '9');
-    }
-    if (cursor < end) {
-      const char next = *cursor;
-      if (next == '.' || next == 'e' || next == 'E' ||
-          (next >= '0' && next <= '9')) {
-        return false;
-      }
-    }
-    out = magnitude;
-    pos_ = static_cast<std::size_t>(cursor - base);
-    return true;
-  }
-
-  bool read_double(double& out) noexcept {
-    skip_whitespace();
+  [[gnu::always_inline]] inline bool read_double(double& out) noexcept {
     if (pos_ >= size_) {
       return false;
     }
@@ -1022,8 +990,9 @@ class direct_reader {
       return false;
     }
     std::uint64_t mantissa = 0;
-    int significant = 0;
-    int fraction_digits = 0;
+    unsigned significant = 0;
+    unsigned fraction_digits = 0;
+    bool any_nonzero = false;
     if (*cursor == '0') {
       ++cursor;
       if (cursor < end && *cursor >= '0' && *cursor <= '9') {
@@ -1031,12 +1000,13 @@ class direct_reader {
       }
     } else {
       do {
-        if (significant >= 15) {
+        if (significant >= 15U) {
           return false;
         }
-        mantissa = mantissa * 10U +
-                   static_cast<std::uint64_t>(*cursor - '0');
+        const unsigned digit = static_cast<unsigned>(*cursor - '0');
+        mantissa = mantissa * 10U + digit;
         ++significant;
+        any_nonzero = true;
         ++cursor;
       } while (cursor < end && *cursor >= '0' && *cursor <= '9');
     }
@@ -1047,16 +1017,17 @@ class direct_reader {
       }
       do {
         const unsigned digit = static_cast<unsigned>(*cursor - '0');
-        ++fraction_digits;
-        if (fraction_digits > 1000) {
+        if (fraction_digits >= 100000) {
           return false;
         }
-        if (digit != 0 || mantissa != 0) {
-          if (significant >= 15) {
+        ++fraction_digits;
+        if (digit != 0 || any_nonzero) {
+          if (significant >= 15U) {
             return false;
           }
           mantissa = mantissa * 10U + digit;
           ++significant;
+          any_nonzero = true;
         }
         ++cursor;
       } while (cursor < end && *cursor >= '0' && *cursor <= '9');
@@ -1074,19 +1045,30 @@ class direct_reader {
       }
       int magnitude = 0;
       while (cursor < end && *cursor >= '0' && *cursor <= '9') {
-        if (magnitude < 1000) {
-          magnitude = magnitude * 10 + static_cast<int>(*cursor - '0');
+        if (magnitude > 100000) {
+          return false;
         }
+        magnitude = magnitude * 10 + static_cast<int>(*cursor - '0');
         ++cursor;
+      }
+      if (magnitude > 100022) {
+        return false;
       }
       exponent = exponent_negative ? -magnitude : magnitude;
     }
-    if (mantissa == 0) {
+    if (cursor < end) {
+      const char next = *cursor;
+      if (next == '.' || next == 'e' || next == 'E' ||
+          (next >= '0' && next <= '9')) {
+        return false;
+      }
+    }
+    if (!any_nonzero) {
       out = negative ? -0.0 : 0.0;
       pos_ = static_cast<std::size_t>(cursor - base);
       return true;
     }
-    const int power = exponent - fraction_digits;
+    const int power = exponent - static_cast<int>(fraction_digits);
     if (power < -22 || power > 22) {
       return false;
     }
@@ -1100,60 +1082,170 @@ class direct_reader {
     pos_ = static_cast<std::size_t>(cursor - base);
     return true;
   }
+  [[gnu::always_inline]] inline static bool same_bytes(std::string_view left,
+                         std::string_view right) noexcept {
+    return left.size() == right.size() &&
+           (left.empty() ||
+            bytes_equal(left.data(), right.data(), left.size()));
+  }
+
+
+
+  [[gnu::always_inline]] inline bool match_key(std::string_view expected) noexcept {
+    if (pos_ >= size_ || data_[pos_] != '"') {
+      return false;
+    }
+    const std::size_t length = expected.size();
+    if (size_ - pos_ < length + 2U) {
+      return false;
+    }
+    for (const char c : expected) {
+      const unsigned char byte = static_cast<unsigned char>(c);
+      if (byte < 0x20U || byte >= 0x80U || byte == '\\' || byte == '"') {
+        return false;
+      }
+    }
+    const char* const key = data_ + pos_ + 1;
+    if (key[length] != '"') {
+      return false;
+    }
+    if (length != 0 && !bytes_equal(key, expected.data(), length)) {
+      return false;
+    }
+    pos_ += length + 2U;
+    return true;
+  }
 
   template <class T, class Tuple, std::size_t... Index>
-  bool read_object_members(T& out, std::uint64_t& seen,
-                           const Tuple& descriptors,
-                           const field_metadata& meta,
-                           std::index_sequence<Index...>) {
-    skip_whitespace();
-    if (pos_ < size_ && data_[pos_] == '}') {
+  [[gnu::always_inline]] inline bool parse_struct(T& out, const Tuple& descriptors,
+                    std::index_sequence<Index...>) {
+    if (!consume('{')) {
+      return false;
+    }
+    bool ok = true;
+    bool first = true;
+    auto parse_field = [&](auto constant) {
+      constexpr std::size_t FieldIndex = decltype(constant)::value;
+      if (!ok) {
+        return;
+      }
+        if (!first) {
+        if (pos_ >= size_ || data_[pos_] != ',') {
+          ok = false;
+          return;
+        }
+        ++pos_;
+          }
+      first = false;
+      if (pos_ >= size_ || data_[pos_] == '}') {
+        ok = false;
+        return;
+      }
+      const auto& descriptor = std::get<FieldIndex>(descriptors);
+      if (!match_key(descriptor.name)) {
+        ok = false;
+        return;
+      }
+      if (!consume(':')) {
+        ok = false;
+        return;
+      }
+      if (!parse_value(out.*(descriptor.member))) {
+        ok = false;
+        return;
+      }
+    };
+    for_each_index<sizeof...(Index)>(parse_field);
+    if (!ok) {
+      return false;
+    }
+    if (pos_ >= size_ || data_[pos_] != '}') {
+      return false;
+    }
+    ++pos_;
+    return true;
+  }
+
+  template <class T, std::size_t... Index>
+  [[gnu::always_inline]] inline bool parse_fixed(T& out, std::index_sequence<Index...>) {
+    if (!consume('[')) {
+      return false;
+    }
+    if constexpr (sizeof...(Index) == 0) {
+        if (pos_ >= size_ || data_[pos_] != ']') {
+        return false;
+      }
+      ++pos_;
+      return true;
+    } else {
+      bool ok = true;
+      bool first = true;
+      auto parse_element = [&](auto constant) {
+        constexpr std::size_t ElementIndex = decltype(constant)::value;
+        if (!ok) {
+          return;
+        }
+        if (!first) {
+                if (pos_ >= size_ || data_[pos_] != ',') {
+            ok = false;
+            return;
+          }
+          ++pos_;
+        }
+        first = false;
+        if (!parse_value(std::get<ElementIndex>(out))) {
+          ok = false;
+          return;
+        }
+      };
+      for_each_index<sizeof...(Index)>(parse_element);
+      if (!ok) {
+        return false;
+      }
+        if (pos_ >= size_ || data_[pos_] != ']') {
+        return false;
+      }
       ++pos_;
       return true;
     }
-    const auto names = collect_field_names(descriptors);
-    const bool names_match = field_names_match_metadata(meta, names);
+  }
+
+  template <class T>
+  [[gnu::always_inline]] inline bool parse_vector(T& out) {
+    using element_type = typename vector_traits<T>::value_type;
+    out.clear();
+    if (!consume('[')) {
+      return false;
+    }
+    if (!enter()) {
+      return false;
+    }
+    if (pos_ < size_ && data_[pos_] == ']') {
+      ++pos_;
+      leave();
+      return true;
+    }
+    if (depth_ == 1) {
+      std::size_t estimate = size_ / 32U + 8U;
+      if (estimate > (1U << 20U)) {
+        estimate = 1U << 20U;
+      }
+      out.reserve(estimate);
+    }
     for (;;) {
-      std::string_view key;
-      if (!read_plain_string(key)) {
-        return false;
+      if constexpr (std::is_same_v<element_type, bool>) {
+        bool element = false;
+        if (!parse_value(element)) {
+          return false;
+        }
+        out.push_back(element);
+      } else {
+        out.emplace_back();
+        if (!parse_value(out.back())) {
+          return false;
+        }
       }
-      if (!expect(':')) {
-        return false;
-      }
-      const std::uint8_t field_index =
-          lookup_field(meta, names, names_match, key);
-      if (field_index == field_metadata::no_field) {
-        return false;
-      }
-      bool broken = false;
-      const bool handled = dispatch_field_index(
-          field_index,
-          [&](auto constant) {
-            constexpr std::size_t FieldIndex = decltype(constant)::value;
-            const auto& descriptor = std::get<FieldIndex>(descriptors);
-            const std::uint64_t bit = std::uint64_t{1} << FieldIndex;
-            if ((seen & bit) != 0) {
-              broken = true;
-              return;
-            }
-            using member_type =
-                field_member_t<T, std::remove_cvref_t<decltype(descriptor)>>;
-            static_assert(reflection_supported<member_type>(),
-                          unsupported_field_message<T, member_type>());
-            member_type& slot = out.*(descriptor.member);
-            if (!read_typed(slot)) {
-              broken = true;
-              return;
-            }
-            seen |= bit;
-          },
-          std::index_sequence<Index...>{});
-      if (!handled || broken) {
-        return false;
-      }
-      skip_whitespace();
-      if (pos_ >= size_) {
+        if (pos_ >= size_) {
         return false;
       }
       const char separator = data_[pos_];
@@ -1161,8 +1253,9 @@ class direct_reader {
         ++pos_;
         continue;
       }
-      if (separator == '}') {
+      if (separator == ']') {
         ++pos_;
+        leave();
         return true;
       }
       return false;
@@ -1170,53 +1263,157 @@ class direct_reader {
   }
 
   template <class T>
-  bool read_typed(T& out) {
-    using bare = bare_t<T>;
-    if constexpr (std::is_same_v<bare, bool>) {
-      skip_whitespace();
-      if (pos_ + 4 <= size_ &&
-          std::memcmp(data_ + pos_, "true", 4) == 0) {
-        pos_ += 4;
-        out = true;
-        return true;
-      }
-      if (pos_ + 5 <= size_ &&
-          std::memcmp(data_ + pos_, "false", 5) == 0) {
-        pos_ += 5;
-        out = false;
-        return true;
-      }
+  [[gnu::always_inline]] inline bool parse_map(T& out) {
+    using key_type = typename map_traits<T>::key_type;
+    if constexpr (!is_string_key_v<key_type> ||
+                  !std::is_same_v<bare_t<key_type>, std::string>) {
       return false;
-    } else if constexpr (std::is_integral_v<bare>) {
-      if constexpr (std::is_unsigned_v<bare>) {
-        std::uint64_t raw = 0;
-        if (!read_u64(raw)) {
+    } else {
+      out.clear();
+      if (!consume('{')) {
+        return false;
+      }
+      if (!enter()) {
+        return false;
+      }
+        if (pos_ < size_ && data_[pos_] == '}') {
+        ++pos_;
+        leave();
+        return true;
+      }
+      for (;;) {
+            std::string_view key_text;
+        if (!read_plain_string(key_text)) {
           return false;
         }
-        if (raw >
+        if (!consume(':')) {
+          return false;
+        }
+        std::string key{key_text};
+        if (out.find(key) != out.end()) {
+          return false;
+        }
+        const auto [entry, inserted] = out.try_emplace(std::move(key));
+        static_cast<void>(inserted);
+        if (!parse_value(entry->second)) {
+          return false;
+        }
+            if (pos_ >= size_) {
+          return false;
+        }
+        const char separator = data_[pos_];
+        if (separator == ',') {
+          ++pos_;
+          continue;
+        }
+        if (separator == '}') {
+          ++pos_;
+          leave();
+          return true;
+        }
+        return false;
+      }
+    }
+  }
+
+  template <class E>
+  [[gnu::always_inline]] inline bool parse_enum(E& out) {
+    if constexpr (has_enum_table<E>) {
+      std::string_view text;
+      if (!read_plain_string(text)) {
+        return false;
+      }
+      const auto& entries = enum_table<E>();
+      bool found = false;
+      E value{};
+      std::apply(
+          [&](const auto&... entry) {
+            ((!found && entry.name == text
+                  ? (value = entry.value, found = true)
+                  : false),
+             ...);
+          },
+          entries);
+      if (!found) {
+        return false;
+      }
+      out = value;
+      return true;
+    } else {
+      using underlying = std::underlying_type_t<E>;
+      underlying raw{};
+      if (!parse_value(raw)) {
+        return false;
+      }
+      out = static_cast<E>(raw);
+      return true;
+    }
+  }
+
+  template <class T>
+  [[gnu::always_inline]] inline bool parse_optional(T& out) {
+    if (try_null()) {
+      out = std::nullopt;
+      return true;
+    }
+    out.emplace();
+    return parse_value(*out);
+  }
+
+  template <class T>
+  [[gnu::always_inline]] inline bool parse_value(T& out) {
+    using bare = bare_t<T>;
+    if constexpr (std::is_same_v<bare, bool>) {
+      return read_bool(out);
+    } else if constexpr (std::is_integral_v<bare>) {
+      std::uint64_t magnitude = 0;
+      bool negative = false;
+      if (!read_uint(magnitude, negative)) {
+        return false;
+      }
+      if constexpr (std::is_unsigned_v<bare>) {
+        if (negative && magnitude != 0) {
+          return false;
+        }
+        if (magnitude >
             static_cast<std::uint64_t>(std::numeric_limits<bare>::max())) {
           return false;
         }
-        out = static_cast<T>(raw);
+        out = static_cast<T>(magnitude);
         return true;
       } else {
-        std::int64_t raw = 0;
-        if (!read_i64(raw)) {
+        constexpr std::uint64_t positive_limit = static_cast<std::uint64_t>(
+            std::numeric_limits<std::int64_t>::max());
+        constexpr std::uint64_t negative_limit = positive_limit + 1ULL;
+        std::int64_t value = 0;
+        if (negative) {
+          if (magnitude > negative_limit) {
+            return false;
+          }
+          value = magnitude == negative_limit
+                      ? std::numeric_limits<std::int64_t>::min()
+                      : -static_cast<std::int64_t>(magnitude);
+        } else {
+          if (magnitude > positive_limit) {
+            return false;
+          }
+          value = static_cast<std::int64_t>(magnitude);
+        }
+        if (value < static_cast<std::int64_t>(
+                        std::numeric_limits<bare>::min()) ||
+            value > static_cast<std::int64_t>(
+                        std::numeric_limits<bare>::max())) {
           return false;
         }
-        if (raw < static_cast<std::int64_t>(std::numeric_limits<bare>::min()) ||
-            raw > static_cast<std::int64_t>(std::numeric_limits<bare>::max())) {
-          return false;
-        }
-        out = static_cast<T>(raw);
+        out = static_cast<T>(value);
         return true;
       }
     } else if constexpr (std::is_floating_point_v<bare>) {
-      double raw = 0.0;
-      if (!read_double(raw) || !std::isfinite(raw)) {
+      double value = 0.0;
+      if (!read_double(value) || !std::isfinite(value)) {
         return false;
       }
-      const bare narrowed = static_cast<bare>(raw);
+      const bare narrowed = static_cast<bare>(value);
       if (!std::isfinite(static_cast<double>(narrowed))) {
         return false;
       }
@@ -1232,97 +1429,42 @@ class direct_reader {
     } else if constexpr (std::is_same_v<bare, std::string_view>) {
       return false;
     } else if constexpr (is_optional_v<bare>) {
-      skip_whitespace();
-      if (pos_ + 4 <= size_ &&
-          std::memcmp(data_ + pos_, "null", 4) == 0) {
-        pos_ += 4;
-        out = std::nullopt;
-        return true;
-      }
-      out.emplace();
-      return read_typed(*out);
+      return parse_optional(out);
     } else if constexpr (is_vector_v<bare>) {
-      using element_type = typename vector_traits<bare>::value_type;
-      skip_whitespace();
-      if (pos_ >= size_ || data_[pos_] != '[') {
+      return parse_vector(out);
+    } else if constexpr (is_fixed_sequence_v<bare>) {
+      if (!enter()) {
         return false;
       }
-      ++pos_;
-      if (depth_ >= max_depth_) {
+      const bool parsed = parse_fixed(
+          out, std::make_index_sequence<std::tuple_size_v<bare>>{});
+      if (!parsed) {
         return false;
       }
-      ++depth_;
-      skip_whitespace();
-      if (pos_ < size_ && data_[pos_] == ']') {
-        ++pos_;
-        --depth_;
-        return true;
-      }
-      if (out.capacity() < 16) {
-        out.reserve(16);
-      }
-      for (;;) {
-        if constexpr (std::is_same_v<element_type, bool>) {
-          bool element = false;
-          if (!read_typed(element)) {
-            return false;
-          }
-          out.push_back(element);
-        } else {
-          out.emplace_back();
-          if (!read_typed(out.back())) {
-            return false;
-          }
-        }
-        skip_whitespace();
-        if (pos_ >= size_) {
-          return false;
-        }
-        const char separator = data_[pos_];
-        if (separator == ',') {
-          ++pos_;
-          continue;
-        }
-        if (separator == ']') {
-          ++pos_;
-          --depth_;
-          return true;
-        }
-        return false;
-      }
+      leave();
+      return true;
+    } else if constexpr (is_map_v<bare>) {
+      return parse_map(out);
+    } else if constexpr (std::is_enum_v<bare>) {
+      return parse_enum(out);
     } else if constexpr (reflectable<bare>) {
-      skip_whitespace();
-      if (pos_ >= size_ || data_[pos_] != '{') {
-        return false;
-      }
-      ++pos_;
-      if (depth_ >= max_depth_) {
-        return false;
-      }
-      ++depth_;
-      bare result{};
-      const auto& descriptors = reflect_fields(result);
-      using descriptors_type =
-          std::remove_cvref_t<decltype(descriptors)>;
-      constexpr std::size_t count = std::tuple_size_v<descriptors_type>;
-      if constexpr (count > 64) {
-        return false;
-      } else {
-        const field_metadata& meta = metadata_for(descriptors);
-        std::uint64_t seen = 0;
-        if (!read_object_members(result, seen, descriptors, meta,
-                                 std::make_index_sequence<count>{})) {
+      using descriptors_type = std::remove_cvref_t<
+          decltype(reflect_fields(std::declval<const bare&>()))>;
+      constexpr std::size_t field_count =
+          std::tuple_size_v<descriptors_type>;
+      if constexpr (field_count <= 16) {
+        if (!enter()) {
           return false;
         }
-        constexpr std::uint64_t required =
-            required_field_mask<bare, descriptors_type>(
-                std::make_index_sequence<count>{});
-        if ((seen & required) != required) {
+        const auto& descriptors = reflect_fields(out);
+        if (!parse_struct(out, descriptors,
+                          std::make_index_sequence<field_count>{})) {
           return false;
         }
-        --depth_;
-        out = std::move(result);
+        leave();
         return true;
+      } else {
+        return false;
       }
     } else {
       return false;
@@ -3664,6 +3806,12 @@ engine::result<T> read_ondemand(const value& input) {
 template <class T>
 bool direct_parse(std::string_view input,
                   const engine::format::parse_options& options, T& out) {
+  direct_reader reader{input, options};
+  T candidate{};
+  if (reader.read(candidate)) {
+    out = std::move(candidate);
+    return true;
+  }
   engine::result<document> doc = document::parse(input, options);
   if (!doc) {
     return false;
