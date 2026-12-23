@@ -1,11 +1,15 @@
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1280,6 +1284,648 @@ document reflection_c2_double_doc(double input) {
           check_eq(duplicate_parsed->ab, 3);
         }
       }
+    }};
+
+
+static_assert(
+    reflect::engine::contains_string_view_v<std::array<std::string_view, 2>>);
+static_assert(reflect::engine::contains_string_view_v<
+              std::pair<int, std::string_view>>);
+static_assert(reflect::engine::contains_string_view_v<
+              std::tuple<int, std::vector<std::string_view>>>);
+static_assert(reflect::engine::contains_string_view_v<
+              std::map<std::string_view, int>>);
+static_assert(reflect::engine::contains_string_view_v<
+              std::unordered_map<std::string, std::array<std::string_view, 1>>>);
+static_assert(!reflect::engine::contains_string_view_v<std::array<int, 3>>);
+static_assert(!reflect::engine::contains_string_view_v<std::map<std::string, int>>);
+
+enum class reflection_color : int { red = 1, green = 2, blue = 3 };
+enum class reflection_level : std::uint8_t { low = 1, high = 2 };
+enum class reflection_mode { fast, balanced, safe };
+
+auto reflect_enum(const reflection_mode&) {
+  return std::tuple{
+      reflect::engine::enum_entry<reflection_mode>{reflection_mode::fast,
+                                                   "fast"},
+      reflect::engine::enum_entry<reflection_mode>{reflection_mode::balanced,
+                                                   "balanced"},
+      reflect::engine::enum_entry<reflection_mode>{reflection_mode::safe,
+                                                   "safe"},
+  };
+}
+
+struct reflection_breadth_t {
+  std::array<int, 3> triple;
+  std::pair<std::string, int> pair_value;
+  std::tuple<int, bool, std::string> tuple_value;
+  reflection_mode mode = reflection_mode::fast;
+};
+
+auto reflect_fields(const reflection_breadth_t&) {
+  return std::tuple{
+      field{"triple", &reflection_breadth_t::triple},
+      field{"pair_value", &reflection_breadth_t::pair_value},
+      field{"tuple_value", &reflection_breadth_t::tuple_value},
+      field{"mode", &reflection_breadth_t::mode},
+  };
+}
+
+static_assert(reflect::engine::detail::reflection_supported<
+              reflection_breadth_t>());
+static_assert(!reflect::engine::detail::reflection_supported<int*>());
+static_assert(reflect::engine::detail::unsupported_type_message<int*>().find(
+                  "int") != std::string_view::npos);
+static_assert(reflect::engine::detail::unsupported_type_message<int*>().find(
+                  '*') != std::string_view::npos);
+static_assert(
+    reflect::engine::detail::unsupported_field_message<reflection_breadth_t,
+                                                       int*>().find(
+        "reflection_breadth_t") != std::string_view::npos);
+
+// @test reflection.breadth.array_pair_tuple
+[[maybe_unused]] static const registrar test_reflection_breadth_array_pair_tuple{
+    "reflection.breadth.array_pair_tuple", [] {
+      const std::array<int, 3> triple = parse_ok<std::array<int, 3>>(
+          "[1,2,3]");
+      check_eq(triple[0], 1);
+      check_eq(triple[2], 3);
+      check_eq(json_of(triple), std::string{"[1,2,3]"});
+
+      const std::pair<std::string, int> pair_value =
+          parse_ok<std::pair<std::string, int>>("[\"k\",4]");
+      check_eq(pair_value.first, std::string{"k"});
+      check_eq(pair_value.second, 4);
+      check_eq(json_of(pair_value), std::string{"[\"k\",4]"});
+
+      const std::tuple<int, bool, std::string> tuple_value =
+          parse_ok<std::tuple<int, bool, std::string>>("[5,false,\"z\"]");
+      check_eq(std::get<0>(tuple_value), 5);
+      check_eq(std::get<1>(tuple_value), false);
+      check_eq(std::get<2>(tuple_value), std::string{"z"});
+      check_eq(json_of(tuple_value), std::string{"[5,false,\"z\"]"});
+      const std::tuple<> empty_tuple = parse_ok<std::tuple<>>("[]");
+      check_eq(json_of(empty_tuple), std::string{"[]"});
+
+      const reflection_breadth_t record = parse_ok<reflection_breadth_t>(
+          R"({"triple":[1,2,3],"pair_value":["k",4],)"
+          R"("tuple_value":[5,false,"z"],"mode":"fast"})");
+      check_eq(record.triple[1], 2);
+      check_eq(record.pair_value.second, 4);
+      check_eq(std::get<2>(record.tuple_value), std::string{"z"});
+      check(record.mode == reflection_mode::fast, "named enum field");
+      const std::string serialized = json_of(record);
+      const reflection_breadth_t roundtrip =
+          parse_ok<reflection_breadth_t>(serialized);
+      check_eq(roundtrip.triple[2], 3);
+      check_eq(roundtrip.pair_value.first, std::string{"k"});
+      check(roundtrip.mode == reflection_mode::fast, "enum roundtrip");
+
+      auto array_size = reflect::json::parse<std::array<int, 3>>("[1,2]");
+      check(!array_size.has_value(), "array size mismatch rejected");
+      if (!array_size) {
+        check_eq(array_size.error().code, reflect::engine::error_code::type_mismatch);
+        check_eq(array_size.error().message,
+                 std::string{"array size mismatch: expected 3"});
+        check_eq(array_size.error().path, std::string{});
+      }
+      auto array_shape = reflect::json::parse<std::array<int, 3>>("{}");
+      check(!array_shape.has_value(), "array shape rejected");
+      if (!array_shape) {
+        check_eq(array_shape.error().message, std::string{"expected array"});
+      }
+      auto array_element = reflect::json::parse<std::array<int, 3>>(
+          "[1,\"bad\",3]");
+      check(!array_element.has_value(), "array element type rejected");
+      if (!array_element) {
+        check_eq(array_element.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(array_element.error().message,
+                 std::string{"expected integer"});
+        check_eq(array_element.error().path, std::string{"/1"});
+      }
+      auto pair_size =
+          reflect::json::parse<std::pair<int, int>>("[1,2,3]");
+      check(!pair_size.has_value(), "pair size mismatch rejected");
+      if (!pair_size) {
+        check_eq(pair_size.error().message,
+                 std::string{"array size mismatch: expected 2"});
+      }
+      auto tuple_element =
+          reflect::json::parse<std::tuple<int, bool, std::string>>(
+              "[5,1,\"z\"]");
+      check(!tuple_element.has_value(), "tuple element type rejected");
+      if (!tuple_element) {
+        check_eq(tuple_element.error().message,
+                 std::string{"expected boolean"});
+        check_eq(tuple_element.error().path, std::string{"/1"});
+      }
+      auto vector_of_arrays =
+          reflect::json::parse<std::vector<std::array<int, 2>>>(
+              "[[1,2],[3]]");
+      check(!vector_of_arrays.has_value(),
+            "nested array size mismatch rejected");
+      if (!vector_of_arrays) {
+        check_eq(vector_of_arrays.error().message,
+                 std::string{"array size mismatch: expected 2"});
+        check_eq(vector_of_arrays.error().path, std::string{"/1"});
+      }
+      auto optional_array =
+          reflect::json::parse<std::optional<std::array<int, 2>>>("null");
+      check(optional_array.has_value() && !optional_array->has_value(),
+            "optional array null");
+    }};
+
+// @test reflection.breadth.maps_and_policies
+[[maybe_unused]] static const registrar test_reflection_breadth_maps{
+    "reflection.breadth.maps_and_policies", [] {
+      const std::map<std::string, int> ordered{{"b", 2}, {"a", 1}};
+      check_eq(json_of(ordered), std::string{R"({"a":1,"b":2})"});
+      const std::map<std::string, int> parsed_map =
+          parse_ok<std::map<std::string, int>>(R"({"b":2,"a":1})");
+      check_eq(parsed_map.size(), std::size_t{2});
+      check_eq(parsed_map.at("a"), 1);
+      check_eq(parsed_map.at("b"), 2);
+
+      const std::unordered_map<std::string, int> unordered{
+          {"b", 2}, {"a", 1}};
+      check_eq(json_of(unordered), std::string{R"({"a":1,"b":2})"});
+      const std::unordered_map<std::string, int> parsed_unordered =
+          parse_ok<std::unordered_map<std::string, int>>(
+              R"({"b":2,"a":1})");
+      check_eq(parsed_unordered.size(), std::size_t{2});
+      check_eq(parsed_unordered.at("b"), 2);
+
+      const auto live_doc = reflect::json::parse(std::string_view{
+          R"({"x":7,"y":8})"});
+      check(live_doc.has_value(), "map string_view document parse");
+      if (live_doc) {
+        auto views = reflect::engine::from_document<
+            std::map<std::string_view, int>>(*live_doc);
+        check(views.has_value(), "map string_view extraction");
+        if (views) {
+          check_eq(views->at("x"), 7);
+          check_eq(views->at("y"), 8);
+        }
+      }
+      const auto escaped_key =
+          reflect::json::parse<std::map<std::string, int>>(
+              R"({"a\u0062":1})");
+      check(escaped_key.has_value(), "map escaped key parse");
+      if (escaped_key) {
+        check_eq(escaped_key->at("ab"), 1);
+      }
+
+      auto wrong_shape = reflect::json::parse<std::map<std::string, int>>(
+          "[]");
+      check(!wrong_shape.has_value(), "map expects object");
+      if (!wrong_shape) {
+        check_eq(wrong_shape.error().message, std::string{"expected object"});
+      }
+      auto bad_value = reflect::json::parse<std::map<std::string, int>>(
+          R"({"a":"x"})");
+      check(!bad_value.has_value(), "map value type rejected");
+      if (!bad_value) {
+        check_eq(bad_value.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(bad_value.error().message,
+                 std::string{"field 'a': expected integer"});
+        check_eq(bad_value.error().path, std::string{"/a"});
+      }
+
+      const std::string duplicate = R"({"a":1,"a":2})";
+      const std::map<std::string, int> last =
+          parse_ok<std::map<std::string, int>>(duplicate);
+      check_eq(last.at("a"), 2);
+      reflect::engine::format::parse_options first;
+      first.duplicates = reflect::engine::format::duplicate_keys::first_wins;
+      auto first_parsed = reflect::json::parse<std::map<std::string, int>>(
+          duplicate, first);
+      check(first_parsed.has_value(), "map first_wins parse");
+      if (first_parsed) {
+        check_eq(first_parsed->at("a"), 1);
+      }
+      reflect::engine::format::parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      auto rejected = reflect::json::parse<std::map<std::string, int>>(
+          duplicate, reject);
+      check(!rejected.has_value(), "map reject duplicates");
+      if (!rejected) {
+        check_eq(rejected.error().code,
+                 reflect::engine::error_code::duplicate_key);
+      }
+
+      using nested_type =
+          std::vector<std::map<std::string, std::array<int, 2>>>;
+      const nested_type nested = parse_ok<nested_type>(
+          R"([{"m":[1,2]},{"n":[3,4]}])");
+      check_eq(nested.size(), std::size_t{2});
+      check_eq(nested[0].at("m")[1], 2);
+      check_eq(nested[1].at("n")[0], 3);
+      const nested_type nested_roundtrip =
+          parse_ok<nested_type>(json_of(nested));
+      check_eq(nested_roundtrip[0].at("m")[0], 1);
+    }};
+
+// @test reflection.breadth.enums_numeric_and_named
+[[maybe_unused]] static const registrar test_reflection_breadth_enums{
+    "reflection.breadth.enums_numeric_and_named", [] {
+      const reflection_color color = parse_ok<reflection_color>("2");
+      check(color == reflection_color::green, "numeric enum parse");
+      check_eq(json_of(reflection_color::blue), std::string{"3"});
+      auto enum_type = reflect::json::parse<reflection_color>("\"red\"");
+      check(!enum_type.has_value(), "numeric enum rejects string");
+      if (!enum_type) {
+        check_eq(enum_type.error().message, std::string{"expected integer"});
+      }
+      auto enum_range = reflect::json::parse<reflection_level>("300");
+      check(!enum_range.has_value(), "numeric enum range rejected");
+      if (!enum_range) {
+        check_eq(enum_range.error().code,
+                 reflect::engine::error_code::out_of_range);
+        check_eq(enum_range.error().message,
+                 std::string{"integer out of range"});
+      }
+
+      const reflection_mode mode = parse_ok<reflection_mode>("\"balanced\"");
+      check(mode == reflection_mode::balanced, "named enum parse");
+      check_eq(json_of(reflection_mode::safe), std::string{"\"safe\""});
+      auto unknown =
+          reflect::json::parse<reflection_mode>("\"oops\"");
+      check(!unknown.has_value(), "named enum rejects unknown");
+      if (!unknown) {
+        check_eq(unknown.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(unknown.error().message,
+                 std::string{"unknown enum value 'oops'"});
+      }
+      auto named_non_string =
+          reflect::json::parse<reflection_mode>("3");
+      check(!named_non_string.has_value(), "named enum rejects integer");
+      if (!named_non_string) {
+        check_eq(named_non_string.error().message,
+                 std::string{"expected enum name"});
+      }
+      auto nested_unknown = reflect::json::parse<reflection_breadth_t>(
+          R"({"triple":[1,2,3],"pair_value":["k",4],)"
+          R"("tuple_value":[5,false,"z"],"mode":"oops"})");
+      check(!nested_unknown.has_value(), "nested named enum rejected");
+      if (!nested_unknown) {
+        check_eq(nested_unknown.error().path, std::string{"/mode"});
+        check_eq(nested_unknown.error().message,
+                 std::string{"field 'mode': unknown enum value 'oops'"});
+      }
+      auto optional_mode =
+          reflect::json::parse<std::optional<reflection_mode>>("null");
+      check(optional_mode.has_value() && !optional_mode->has_value(),
+            "optional named enum null");
+      bool threw = false;
+      try {
+        const reflection_mode bad = static_cast<reflection_mode>(99);
+        static_cast<void>(json_of(bad));
+      } catch (const std::invalid_argument&) {
+        threw = true;
+      }
+      check(threw, "unlisted named enum serialization throws");
+    }};
+
+// @test reflection.breadth.api_symmetry
+[[maybe_unused]] static const registrar test_reflection_breadth_api{
+    "reflection.breadth.api_symmetry", [] {
+      const std::string input =
+          R"({"triple":[1,2,3],"pair_value":["k",4],)"
+          R"("tuple_value":[5,false,"z"],"mode":"safe"})";
+      const auto doc = reflect::json::parse(input);
+      check(doc.has_value(), "document parse for api symmetry");
+      if (doc) {
+        auto from_doc =
+            reflect::json::get<reflection_breadth_t>(*doc);
+        check(from_doc.has_value(), "get<document>");
+        if (from_doc) {
+          check(from_doc->mode == reflection_mode::safe, "get mode");
+        }
+        auto from_root =
+            reflect::json::get<reflection_breadth_t>(doc->root());
+        check(from_root.has_value(), "get<value> root");
+        auto from_value = reflect::json::from_value<reflection_breadth_t>(
+            doc->root());
+        check(from_value.has_value(), "from_value");
+        auto path_mode =
+            reflect::json::get_path<reflection_mode>(*doc, "/mode");
+        check(path_mode.has_value(), "get_path map-ish path");
+        if (path_mode) {
+          check(*path_mode == reflection_mode::safe, "get_path enum");
+        }
+      }
+      const reflection_breadth_t value = parse_ok<reflection_breadth_t>(
+          input);
+      const document built = reflect::engine::to_document(value);
+      const auto built_back =
+          reflect::engine::from_document<reflection_breadth_t>(built);
+      check(built_back.has_value(), "to_document/from_document");
+      if (built_back) {
+        check_eq(built_back->triple[0], 1);
+        check(built_back->mode == reflection_mode::safe, "built enum");
+      }
+      const std::string text = reflect::json::stringify(value);
+      check_eq(text, json_of(value));
+      auto od = reflect::json::ondemand::parse(input);
+      check(od.has_value(), "on-demand document parse");
+      if (od) {
+        auto od_value =
+            od->root().template get<reflection_breadth_t>();
+        check(od_value.has_value(), "on-demand get new types");
+        if (od_value) {
+          check_eq(od_value->pair_value.second, 4);
+          check(od_value->mode == reflection_mode::safe, "od enum");
+        }
+      }
+    }};
+
+
+std::string dynamic_reflection_name = "alpha";
+
+struct dynamic_named_t {
+  std::string key_storage;
+  int value = 0;
+
+  dynamic_named_t() : key_storage(dynamic_reflection_name) {}
+};
+
+auto reflect_fields(const dynamic_named_t& input) {
+  return std::tuple{
+      field{std::string_view{input.key_storage}, &dynamic_named_t::value},
+  };
+}
+
+struct reflection_unsigned_field_t {
+  std::uint64_t wide = 0;
+  std::uint32_t narrow = 0;
+};
+
+auto reflect_fields(const reflection_unsigned_field_t&) {
+  return std::tuple{
+      field{"wide", &reflection_unsigned_field_t::wide},
+      field{"narrow", &reflection_unsigned_field_t::narrow},
+  };
+}
+
+// @test reflection.audit.dynamic_metadata_cache
+[[maybe_unused]] static const registrar test_reflection_dynamic_metadata{
+    "reflection.audit.dynamic_metadata_cache", [] {
+      dynamic_reflection_name = "alpha";
+      const dynamic_named_t first = parse_ok<dynamic_named_t>(
+          R"({"alpha":7})");
+      check_eq(first.value, 7);
+      const auto missing = reflect::json::parse<dynamic_named_t>(
+          R"({"beta":7})");
+      check(!missing.has_value(), "stale cached name rejected");
+      dynamic_reflection_name = "beta";
+      const dynamic_named_t second = parse_ok<dynamic_named_t>(
+          R"({"beta":9})");
+      check_eq(second.value, 9);
+      const auto stale = reflect::json::parse<dynamic_named_t>(
+          R"({"alpha":9})");
+      check(!stale.has_value(), "old name rejected after change");
+      const auto doc = reflect::json::parse(std::string_view{
+          R"({"beta":11})"});
+      check(doc.has_value(), "dynamic name document parse");
+      if (doc) {
+        auto extracted =
+            reflect::engine::from_document<dynamic_named_t>(*doc);
+        check(extracted.has_value(), "dynamic engine metadata lookup");
+        if (extracted) {
+          check_eq(extracted->value, 11);
+        }
+      }
+      dynamic_reflection_name = "alpha";
+    }};
+
+// @test reflection.audit.unsigned64_typed
+[[maybe_unused]] static const registrar test_reflection_unsigned64_typed{
+    "reflection.audit.unsigned64_typed", [] {
+      constexpr std::uint64_t max64 =
+          std::numeric_limits<std::uint64_t>::max();
+      const auto root = reflect::json::parse<std::uint64_t>(
+          "18446744073709551615");
+      check(root.has_value(), "DOM typed parse uint64 max");
+      if (root) {
+        check_eq(*root, max64);
+      }
+      const auto mid = reflect::json::parse<std::uint64_t>(
+          "9223372036854775808");
+      check(mid.has_value(), "DOM typed parse int64 max plus one");
+      if (mid) {
+        check_eq(*mid, std::uint64_t{9223372036854775808ULL});
+      }
+      const auto over = reflect::json::parse<std::uint64_t>(
+          "18446744073709551616");
+      check(!over.has_value(), "DOM typed parse uint64 overflow");
+      if (!over) {
+        // DOM stores integers beyond int64 as double, so the DOM fallback
+        // reports a type mismatch rather than out_of_range.
+        check_eq(over.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(over.error().message, std::string{"expected integer"});
+      }
+      const auto negative = reflect::json::parse<std::uint64_t>("-1");
+      check(!negative.has_value(), "DOM typed parse uint64 negative");
+      if (!negative) {
+        check_eq(negative.error().code,
+                 reflect::engine::error_code::out_of_range);
+      }
+      const auto fractional = reflect::json::parse<std::uint64_t>("1.5");
+      check(!fractional.has_value(), "DOM typed parse uint64 fraction");
+      if (!fractional) {
+        check_eq(fractional.error().code,
+                 reflect::engine::error_code::type_mismatch);
+      }
+      const auto record = reflect::json::parse<reflection_unsigned_field_t>(
+          R"({"wide":18446744073709551615,"narrow":4294967295})");
+      check(record.has_value(), "DOM typed struct uint64 max");
+      if (record) {
+        check_eq(record->wide, max64);
+        check_eq(record->narrow, std::uint32_t{4294967295U});
+      }
+      const auto narrow_over =
+          reflect::json::parse<reflection_unsigned_field_t>(
+              R"({"wide":1,"narrow":4294967296})");
+      check(!narrow_over.has_value(), "DOM typed struct uint32 overflow");
+    }};
+
+// @test reflection.audit.plain_string_boundaries
+[[maybe_unused]] static const registrar test_reflection_string_boundaries{
+    "reflection.audit.plain_string_boundaries", [] {
+      for (std::size_t length = 0; length <= 40; ++length) {
+        const std::string text(length, static_cast<char>('a' + length % 26));
+        const std::string input =
+            "{\"city\":\"" + text + "\",\"zip\":7}";
+        const auto parsed = reflect::json::parse<reflection_address_t>(input);
+        check(parsed.has_value(),
+              "plain string boundary parse length " +
+                  std::to_string(length));
+        if (parsed) {
+          check_eq(parsed->city, text);
+          check_eq(parsed->zip, 7);
+        }
+      }
+    }};
+
+
+enum class reflection_bool_flag : bool { off = false, on = true };
+
+struct reflection_u64_labeled_t {
+  std::string label;
+  std::uint64_t value = 0;
+};
+
+auto reflect_fields(const reflection_u64_labeled_t&) {
+  return std::tuple{
+      field{"label", &reflection_u64_labeled_t::label},
+      field{"value", &reflection_u64_labeled_t::value},
+  };
+}
+
+std::string w3_dup_a = "x";
+std::string w3_dup_b = "y";
+
+struct w3_dynamic_dup_t {
+  std::string name_a;
+  std::string name_b;
+  std::optional<int> first;
+  std::optional<int> second;
+
+  w3_dynamic_dup_t() : name_a(w3_dup_a), name_b(w3_dup_b) {}
+};
+
+auto reflect_fields(const w3_dynamic_dup_t& input) {
+  return std::tuple{
+      field{std::string_view{input.name_a}, &w3_dynamic_dup_t::first},
+      field{std::string_view{input.name_b}, &w3_dynamic_dup_t::second},
+  };
+}
+
+// @test reflection.audit.wave3_parity
+[[maybe_unused]] static const registrar test_reflection_wave3_parity{
+    "reflection.audit.wave3_parity", [] {
+      constexpr std::uint64_t max64 =
+          std::numeric_limits<std::uint64_t>::max();
+      const std::string escaped_sibling =
+          R"({"label":"a\nb","value":18446744073709551615})";
+      const auto sibling =
+          reflect::json::parse<reflection_u64_labeled_t>(escaped_sibling);
+      check(sibling.has_value(), "uint64 max with escaped sibling");
+      if (sibling) {
+        check_eq(sibling->label, std::string{"a\nb"});
+        check_eq(sibling->value, max64);
+      }
+      const std::string escaped_key =
+          R"({"l\u0061bel":"x","value":18446744073709551615})";
+      const auto keyed =
+          reflect::json::parse<reflection_u64_labeled_t>(escaped_key);
+      check(keyed.has_value(), "uint64 max with escaped key");
+      if (keyed) {
+        check_eq(keyed->label, std::string{"x"});
+        check_eq(keyed->value, max64);
+      }
+      reflect::engine::format::parse_options trailing;
+      trailing.allow_trailing = true;
+      const std::string trailing_input =
+          R"({"label":"t","value":18446744073709551615} trailing)";
+      const auto trailing_parsed =
+          reflect::json::parse<reflection_u64_labeled_t>(trailing_input,
+                                                         trailing);
+      check(trailing_parsed.has_value(),
+            "uint64 max with allow_trailing");
+      if (trailing_parsed) {
+        check_eq(trailing_parsed->value, max64);
+      }
+
+      const auto zero_unsigned =
+          reflect::json::parse<std::uint64_t>("-0");
+      check(zero_unsigned.has_value(), "DOM parse -0 as unsigned");
+      if (zero_unsigned) {
+        check_eq(*zero_unsigned, std::uint64_t{0});
+      }
+      const auto zero_byte = reflect::json::parse<std::uint8_t>("-0");
+      check(zero_byte.has_value(), "DOM parse -0 as uint8");
+      if (zero_byte) {
+        check_eq(*zero_byte, std::uint8_t{0});
+      }
+      const auto zero_field = reflect::json::parse<reflection_u64_labeled_t>(
+          R"({"label":"z","value":-0})");
+      check(zero_field.has_value(), "DOM parse -0 field");
+      if (zero_field) {
+        check_eq(zero_field->value, std::uint64_t{0});
+      }
+
+      const document bool_doc =
+          reflect::engine::to_document(reflection_bool_flag::on);
+      check(bool_doc.root().is_bool(), "bool enum encodes as JSON bool");
+      check_eq(bool_doc.root().as_bool(), true);
+      check_eq(reflect::json::stringify(reflection_bool_flag::on),
+               std::string{"true"});
+      check_eq(reflect::json::stringify(reflection_bool_flag::off),
+               std::string{"false"});
+      const auto bool_back =
+          reflect::engine::from_document<reflection_bool_flag>(bool_doc);
+      check(bool_back.has_value(), "bool enum from_document");
+      if (bool_back) {
+        check(*bool_back == reflection_bool_flag::on, "bool enum roundtrip");
+      }
+      const auto bool_parsed =
+          reflect::json::parse<reflection_bool_flag>("false");
+      check(bool_parsed.has_value(), "bool enum parse");
+      if (bool_parsed) {
+        check(*bool_parsed == reflection_bool_flag::off, "bool enum off");
+      }
+      const auto bool_bad = reflect::json::parse<reflection_bool_flag>("1");
+      check(!bool_bad.has_value(), "bool enum rejects integer");
+      if (!bool_bad) {
+        check_eq(bool_bad.error().message, std::string{"expected boolean"});
+      }
+
+      w3_dup_a = "x";
+      w3_dup_b = "y";
+      const w3_dynamic_dup_t baseline =
+          parse_ok<w3_dynamic_dup_t>(R"({"x":1,"y":2})");
+      check(baseline.first.has_value() && *baseline.first == 1,
+            "dynamic duplicate baseline first");
+      check(baseline.second.has_value() && *baseline.second == 2,
+            "dynamic duplicate baseline second");
+      w3_dup_a = "y";
+      w3_dup_b = "y";
+      const w3_dynamic_dup_t duplicate_live =
+          parse_ok<w3_dynamic_dup_t>(R"({"y":5})");
+      check(duplicate_live.first.has_value() &&
+                *duplicate_live.first == 5,
+            "duplicate live names choose first field");
+      check(!duplicate_live.second.has_value(),
+            "duplicate live names leave second unset");
+      const auto dup_doc = reflect::json::parse(std::string_view{R"({"y":6})"});
+      check(dup_doc.has_value(), "duplicate live doc parse");
+      if (dup_doc) {
+        const auto dup_engine =
+            reflect::engine::from_document<w3_dynamic_dup_t>(*dup_doc);
+        check(dup_engine.has_value(), "engine duplicate live extract");
+        if (dup_engine) {
+          check(dup_engine->first.has_value() && *dup_engine->first == 6,
+                "engine duplicate live first match");
+        }
+      }
+      w3_dup_a = "x";
+      w3_dup_b = "y";
+
+      bool threw_message = false;
+      try {
+        const reflection_mode bad = static_cast<reflection_mode>(99);
+        static_cast<void>(reflect::json::stringify(bad));
+      } catch (const std::invalid_argument& problem) {
+        threw_message =
+            std::string_view{problem.what()}.find("reflect_enum") !=
+            std::string_view::npos;
+      }
+      check(threw_message, "enum serialization error names hook");
     }};
 
 }  // namespace

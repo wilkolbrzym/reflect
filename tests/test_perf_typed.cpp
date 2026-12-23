@@ -789,4 +789,79 @@ void check_person_equal(const perf_person_t& left,
       check_eq(last.active, false);
     }};
 
+
+// @test perf_typed.literal_keys_and_repeat_stability
+[[maybe_unused]] static const registrar test_perf_typed_literal_and_repeat{
+    "perf_typed.literal_keys_and_repeat_stability", [] {
+      const std::string input =
+          "{\"city\":\"Krakow\",\"zip\":123,\"extra\":[1,2,3]}";
+      const std::string_view city_key = "city";
+      const perf_address_t direct = must_parse_ondemand<perf_address_t>(input);
+      const perf_address_t dom = must_parse_dom<perf_address_t>(input);
+      check_eq(direct.city, dom.city);
+      check_eq(direct.zip, dom.zip);
+      auto parsed = reflect::json::ondemand::parse(input);
+      check(parsed.has_value(), "untyped parse for lookup parity");
+      if (parsed) {
+        const auto root = parsed->root();
+        auto literal_city = root.get<std::string>("city");
+        auto runtime_city = root.get<std::string>(city_key);
+        check(literal_city.has_value() && runtime_city.has_value(),
+              "literal and runtime key get succeed");
+        if (literal_city && runtime_city) {
+          check_eq(*literal_city, *runtime_city);
+          check_eq(*literal_city, std::string{"Krakow"});
+        }
+        auto literal_zip = root.get<std::int64_t>("zip");
+        auto runtime_zip =
+            root.get<std::int64_t>(std::string_view{"zip"});
+        check(literal_zip.has_value() && runtime_zip.has_value(),
+              "literal and runtime integer get succeed");
+        if (literal_zip && runtime_zip) {
+          check_eq(*literal_zip, *runtime_zip);
+          check_eq(*literal_zip, std::int64_t{123});
+        }
+        check_eq(root.find_field("zip").has_value(), true);
+        check_eq(root.find_field(std::string_view{"zip"}).has_value(), true);
+      }
+      for (int repeat = 0; repeat < 3; ++repeat) {
+        const perf_address_t again =
+            must_parse_ondemand<perf_address_t>(input);
+        check_eq(again.city, direct.city);
+        check_eq(again.zip, direct.zip);
+      }
+      const std::string payload = [] {
+        std::string out = "[";
+        for (int i = 0; i < 16; ++i) {
+          if (i != 0) {
+            out.push_back(',');
+          }
+          out += "{\"city\":\"C";
+          out += std::to_string(i);
+          out += "\",\"zip\":";
+          out += std::to_string(i * 7);
+          out.push_back('}');
+        }
+        out.push_back(']');
+        return out;
+      }();
+      auto direct_batch =
+          reflect::json::ondemand::parse<std::vector<perf_address_t>>(payload);
+      auto doc_batch = reflect::json::ondemand::parse(payload);
+      check(direct_batch.has_value(), "direct vector batch");
+      check(doc_batch.has_value(), "document vector batch");
+      if (direct_batch && doc_batch) {
+        auto extracted =
+            doc_batch->root().get<std::vector<perf_address_t>>();
+        check(extracted.has_value(), "tape vector batch");
+        if (extracted) {
+          check_eq(extracted->size(), direct_batch->size());
+          for (std::size_t i = 0; i < extracted->size(); ++i) {
+            check_eq((*extracted)[i].city, (*direct_batch)[i].city);
+            check_eq((*extracted)[i].zip, (*direct_batch)[i].zip);
+          }
+        }
+      }
+    }};
+
 }  // namespace
