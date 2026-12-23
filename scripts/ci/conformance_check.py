@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Repository conformance checks for Reflect.
+
+These checks complement style_check.py with repository-wide invariants:
+module manifests, CMake source/test registration, test marker hygiene,
+fuzzing infrastructure, mandatory PR labels, deterministic library sources,
+documentation coverage, and CI compiler/sanitizer coverage.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+MARKER_RE = re.compile(r"^// @test ([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)$")
+MODULE_RE = re.compile(r"^export module\s+([A-Za-z0-9_.:]+);", re.MULTILINE)
+CMAKE_SRC_RE = re.compile(r"src/[A-Za-z0-9_./-]+\.cppm")
+TEST_FILE_RE = re.compile(r"test_[A-Za-z0-9_]+\.cpp")
+
+FORBIDDEN_ENTROPY_RE = re.compile(
+    r"\b(random_device|mt19937|ranlux\w*|default_random_engine|srand|std::rand|"
+    r"random_shuffle|system_clock|steady_clock|high_resolution_clock)\b"
+)
+FORBIDDEN_HEURISTIC_RE = re.compile(
+    r"\b(heuristic\w*|repair\w*|guess\w*|autocorrect\w*|fuzzy\w*)\s*\(",
+    re.IGNORECASE,
+)
+
+
+def read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def relative(root: Path, path: Path) -> str:
+    return path.relative_to(root).as_posix()
+
+
+def code_text(text: str) -> str:
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("//"):
+            continue
+        code = line.split("//", 1)[0]
+        lines.append(code)
+    return "\n".join(lines)
+
+
+def check_modules(root: Path, errors: list[str]) -> None:
+    cmake_text = read(root / "CMakeLists.txt")
+    listed = set(CMAKE_SRC_RE.findall(cmake_text))
+    actual = {
+        relative(root, path)
+        for path in (root / "src").rglob("*.cppm")
+        if path.is_file()
+    }
+    for missing in sorted(actual - listed):
+        errors.append(f"module source not listed in CMakeLists.txt: {missing}")
+    for stale in sorted(listed - actual):
+        errors.append(f"CMakeLists.txt lists missing module source: {stale}")
+    reflect_umbrella = read(root / "src" / "reflect.cppm")
+    json_umbrella = read(root / "src" / "formats" / "json" / "json.cppm")
+    for path in sorted((root / "src").rglob("*.cppm")):
+        if not path.is_file():
+            continue
+        match = MODULE_RE.search(read(path))
+        if match is None:
+            errors.append(
+                f"module unit missing export module declaration: "
+                f"{relative(root, path)}"
+            )
+            continue
+        module = match.group(1)
+        if ":" in module or module in {"reflect.json", "reflect.json.lexer"}:
+            continue
+        rel = relative(root, path)
+        if rel.startswith("src/engine/"):
+            if f"export import {module};" not in reflect_umbrella:
+                errors.append(f"reflect umbrella does not export {module}")
+        elif rel.startswith("src/formats/json/"):
+            if f"export import {module};" not in json_umbrella:
+                errors.append(f"json umbrella does not export {module}")
+    if "export import reflect.simd;" not in reflect_umbrella:
+        errors.append("reflect umbrella does not export reflect.simd")
+    if "export import reflect.json;" not in reflect_umbrella:
+        errors.append("reflect umbrella does not export reflect.json")
+    presets = read(root / "CMakePresets.json")
+    for preset in ("gcc-debug", "gcc-release", "clang-debug", "clang-release"):
+        if f'"{preset}"' not in presets:
+            errors.append(f"CMakePresets.json missing preset: {preset}")
+
+
+def check_tests(root: Path, errors: list[str]) -> None:
+    tests_dir = root / "tests"
+    actual = {
+        path.name
+        for path in tests_dir.rglob("test_*.cpp")
+        if path.is_file()
+    }
+    listed = set(TEST_FILE_RE.findall(read(tests_dir / "CMakeLists.txt")))
+    for missing in sorted(actual - listed):
+        errors.append(f"test source not registered in tests/CMakeLists.txt: {missing}")
+    for stale in sorted(listed - actual):
+        errors.append(f"tests/CMakeLists.txt lists missing test source: {stale}")
+
+    seen: dict[str, str] = {}
+    for path in sorted(tests_dir.rglob("test_*.cpp")):
+        if path.name in {"test_harness.cpp", "test_main.cpp"}:
+            continue
+        markers = 0
+        for line_number, line in enumerate(read(path).splitlines(), 1):
+            if not line.startswith("// @test "):
+                continue
+            markers += 1
+            match = MARKER_RE.match(line)
+            if match is None:
+                errors.append(
+                    f"invalid test marker at {relative(root, path)}:{line_number}: "
+                    f"{line}"
+                )
+                continue
+            name = match.group(1)
+            if name in seen:
+                errors.append(
+                    f"duplicate test marker '{name}' in {relative(root, path)} "
+                    f"and {seen[name]}"
+                )
+            else:
+                seen[name] = relative(root, path)
+        if markers == 0:
+            errors.append(f"test source has no // @test marker: {relative(root, path)}")
+
+
+def check_fuzzing(root: Path, errors: list[str]) -> None:
+    expected = {
+        "fuzz_json_dom_clean",
+        "fuzz_json_ondemand",
+        "fuzz_json_stream_patch",
+        "fuzz_json_typed_builder",
+    }
+    fuzz_cmake = read(root / "tests" / "fuzz" / "CMakeLists.txt")
+    for target in sorted(expected):
+        if not (root / "tests" / "fuzz" / f"{target}.cpp").is_file():
+            errors.append(f"missing fuzzer source: tests/fuzz/{target}.cpp")
+        if target not in fuzz_cmake:
+            errors.append(f"fuzzer target missing from tests/fuzz/CMakeLists.txt: {target}")
+    workflow = read(root / ".github" / "workflows" / "fuzz.yml")
+    if "workflow_dispatch:" not in workflow:
+        errors.append("fuzz workflow must support workflow_dispatch")
+    for target in sorted(expected):
+        if target not in workflow:
+            errors.append(f"fuzz workflow does not mention fuzzer target: {target}")
+    stress = read(root / ".github" / "workflows" / "stress.yml")
+    if "sanitize" not in stress or "ASan" not in stress:
+        errors.append("stress workflow must run ASan+UBSan jobs")
+    if stress.count("compiler: clang") < 1 or stress.count("compiler: gcc") < 1:
+        errors.append("stress workflow must cover Clang and GCC sanitizers")
+
+
+def check_labels(root: Path, errors: list[str]) -> None:
+    labels_path = root / ".github" / "labels.json"
+    try:
+        labels = json.loads(read(labels_path))
+    except json.JSONDecodeError as problem:
+        errors.append(f".github/labels.json is not valid JSON: {problem}")
+        return
+    if not isinstance(labels, list):
+        errors.append(".github/labels.json must be a JSON array")
+        return
+    names = {
+        entry.get("name")
+        for entry in labels
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+    for required in (
+        "type: bug",
+        "type: feature",
+        "type: tests",
+        "type: ci",
+        "area: json",
+        "area: api",
+        "area: tests",
+        "area: docs",
+        "area: reflection",
+        "area: ci",
+    ):
+        if required not in names:
+            errors.append(f".github/labels.json missing required label: {required}")
+    if not any(name.startswith("type:") for name in names):
+        errors.append(".github/labels.json has no type:* labels")
+    if not any(name.startswith("area:") for name in names):
+        errors.append(".github/labels.json has no area:* labels")
+    contributing = " ".join(read(root / "CONTRIBUTING.md").split())
+    for phrase in (
+        "must carry at least one `type:` label and at least one `area:` label",
+    ):
+        if phrase not in contributing:
+            errors.append(f"CONTRIBUTING.md missing label policy phrase: {phrase}")
+    template = read(root / ".github" / "pull_request_template.md")
+    if "Labels applied" not in template:
+        errors.append("PR template missing mandatory labels checklist item")
+    guard = read(root / ".github" / "workflows" / "label-guard.yml")
+    if "pull_request_target:" not in guard:
+        errors.append("label-guard workflow must use pull_request_target")
+    if "type:" not in guard or "area:" not in guard:
+        errors.append("label-guard workflow must enforce type: and area: labels")
+
+
+def check_determinism(root: Path, errors: list[str]) -> None:
+    for path in sorted((root / "src").rglob("*.cppm")):
+        if not path.is_file():
+            continue
+        code = code_text(read(path))
+        for pattern, description in (
+            (FORBIDDEN_ENTROPY_RE, "nondeterministic entropy/time API"),
+            (FORBIDDEN_HEURISTIC_RE, "heuristic-style function"),
+        ):
+            match = pattern.search(code)
+            if match is not None:
+                errors.append(
+                    f"{description} '{match.group(0).strip()}' in "
+                    f"{relative(root, path)}"
+                )
+
+
+def check_docs(root: Path, errors: list[str]) -> None:
+    api_reference = read(root / "docs" / "api-reference.md")
+    for path in sorted((root / "src").rglob("*.cppm")):
+        if not path.is_file():
+            continue
+        match = MODULE_RE.search(read(path))
+        if match is None:
+            continue
+        module = match.group(1)
+        if ":" in module:
+            continue
+        if module not in api_reference:
+            errors.append(f"docs/api-reference.md does not document module: {module}")
+    readme = read(root / "README.md")
+    for target in ("docs/api-reference.md", "docs/usage.md", "CONTRIBUTING.md"):
+        if target not in readme:
+            errors.append(f"README.md missing link to {target}")
+
+
+def check_ci(root: Path, errors: list[str]) -> None:
+    ci = read(root / ".github" / "workflows" / "ci.yml")
+    for required in (
+        "g++-16",
+        "clang-23",
+        "ubuntu-24.04-arm",
+        "clang-release",
+        "gcc-release",
+        "test_select_tests.py",
+        "test_style_check.py",
+        "test_conformance_check.py",
+        "conformance_check.py",
+    ):
+        if required not in ci:
+            errors.append(f"ci.yml missing required coverage item: {required}")
+    if "ASan+UBSan" not in ci:
+        errors.append("ci.yml missing ASan+UBSan coverage")
+    if ci.count("compiler: clang") < 2:
+        errors.append("ci.yml must cover Clang in test and sanitizer jobs")
+
+
+def collect_errors(root: Path = ROOT) -> list[str]:
+    errors: list[str] = []
+    check_modules(root, errors)
+    check_tests(root, errors)
+    check_fuzzing(root, errors)
+    check_labels(root, errors)
+    check_determinism(root, errors)
+    check_docs(root, errors)
+    check_ci(root, errors)
+    return errors
+
+
+def main() -> int:
+    errors = collect_errors(ROOT)
+    if errors:
+        for error in errors:
+            print(f"ERROR: {error}")
+        print(f"conformance check failed with {len(errors)} error(s)")
+        return 1
+    print("conformance check OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
