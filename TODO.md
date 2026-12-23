@@ -165,8 +165,16 @@ iterations, 262144 bytes):
 - 2026-12-23 wave 3 DOM (`6c7d00b`, ex `914bfa8`): cached node pointer in
   engine value handles and SWAR word-scan for plain strings; checksums
   identical, dom_parse_checksum records 241 -> 288, strings 312 -> 341,
-  nested 198 -> 212, numbers 240 -> 249 MiB/s (agent measurements before
-  full fair re-run).
+  nested 198 -> 212, numbers 240 -> 249 MiB/s. Fresh comparison on this host
+  (Reflect / simdjson / Glaze MiB/s): dom_parse records 607.9 -> 613.1 /
+  803.2 / 122.0; checksum records 241.5 -> 287.9 / 352.8 / 94.5; strings
+  682.9 -> 692.2 / 1355.6 / 283.3; nested 465.6 -> 459.6 / 657.6 / 149.2;
+  numbers 571.2 -> 564.7 / 602.5 / 294.8.
+- 2026-12-23 wave 3 serializer (`3123db3`, ex `0f1ac76`): direct
+  typed-to-JSON fast path for default write options, falling back to the DOM
+  path for non-default options/unsupported types; byte-identical outputs and
+  checksums; typed_stringify 132.11 -> 251.12 MiB/s, typed_stringify_to
+  187.61 -> 276.28; 1152/1152 tests pass (4 new equivalence tests).
 
 ## Environment notes (not TODO)
 
