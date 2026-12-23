@@ -187,6 +187,12 @@ iterations, 262144 bytes):
   803.2 / 122.0; checksum records 241.5 -> 287.9 / 352.8 / 94.5; strings
   682.9 -> 692.2 / 1355.6 / 283.3; nested 465.6 -> 459.6 / 657.6 / 149.2;
   numbers 571.2 -> 564.7 / 602.5 / 294.8.
+- 2026-12-23 wave 4 DOM (`0b761cd`, `70ce05b`): dedicated AVX2 event scan
+  for long strings (quote/backslash/control/non-ASCII with UTF-8 validation)
+  behind a SWAR prefix and noinline slow path, plus in-parser fast
+  escaped-string decoder with full fallback for diagnostics; 1152/1152 tests
+  green, checksums identical. DOM parse strings 694 -> 774-795 MiB/s
+  (+12-15%), checksum strings 343 -> 358-363 (+4-6%), other payloads neutral.
 - 2026-12-23 wave 3 SIMD/AVX2 (`d8ab7b5`, `22e9299`, `6cc6ea6`, `ac8cfe7`):
   batched hoisted AVX2 classifier with shuffle-table whitespace/structural/
   digit lookups, 4x-unrolled plain/whitespace scans, paired leading-digit
