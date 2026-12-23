@@ -432,18 +432,10 @@ REFLECT_SERIALIZER_INLINE void write_quoted_short(output_buffer& out,
   out.commit(start + size + 2U);
 }
 
-REFLECT_SERIALIZER_INLINE void append_escaped_plain(output_buffer& out,
-                                                    std::string_view text) {
+REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_wide(
+    output_buffer& out, std::string_view text) {
   const char* const data = text.data();
   const std::size_t size = text.size();
-  if (size <= 8U) {
-    if (short_has_escape(data, size)) {
-      append_escaped_plain_slow(out, text);
-      return;
-    }
-    write_quoted_short(out, data, size);
-    return;
-  }
   if (size >= 32U && avx2_escape_enabled()) {
     const std::size_t stop = reflect::simd::scan_plain_run(text, 0);
     if (stop == size) {
@@ -483,16 +475,26 @@ REFLECT_SERIALIZER_INLINE void append_escaped_plain(output_buffer& out,
   write_quoted_clean(out, data, size);
 }
 
-inline void append_escaped_ascii_only(output_buffer& out,
-                                      std::string_view text) {
+REFLECT_SERIALIZER_INLINE void append_escaped_plain(output_buffer& out,
+                                                    std::string_view text) {
   const char* const data = text.data();
   const std::size_t size = text.size();
-  if (size >= 32U && avx2_escape_enabled() &&
-      reflect::simd::scan_plain_run(text, 0) == size) {
-    write_quoted_clean(out, data, size);
+  if (size <= 8U) {
+    if (short_has_escape(data, size)) {
+      append_escaped_plain_slow(out, text);
+      return;
+    }
+    write_quoted_short(out, data, size);
     return;
   }
+  append_escaped_plain_wide(out, text);
+}
+
+REFLECT_SERIALIZER_NOINLINE void append_escaped_ascii_only_slow(
+    output_buffer& out, std::string_view text) {
   out.put('"');
+  const char* const data = text.data();
+  const std::size_t size = text.size();
   std::size_t run = 0;
   std::size_t pos = 0;
   while (pos < size) {
@@ -533,6 +535,18 @@ inline void append_escaped_ascii_only(output_buffer& out,
     out.write_bytes(data + run, size - run);
   }
   out.put('"');
+}
+
+inline void append_escaped_ascii_only(output_buffer& out,
+                                      std::string_view text) {
+  const char* const data = text.data();
+  const std::size_t size = text.size();
+  if (size >= 32U && avx2_escape_enabled() &&
+      reflect::simd::scan_plain_run(text, 0) == size) {
+    write_quoted_clean(out, data, size);
+    return;
+  }
+  append_escaped_ascii_only_slow(out, text);
 }
 
 template <bool EscapeNonAscii>
