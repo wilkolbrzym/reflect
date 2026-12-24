@@ -98,6 +98,12 @@ engine::result<T> get_path(const engine::document& doc,
 
 Pointer rules (RFC 6901):
 
+- An invalid root handle (default-constructed `engine::value`, default
+  `engine::document` root, or failed unchecked lookup) fails before pointer
+  validation and before the empty-pointer root shortcut with `missing_key`,
+  message `invalid root value`, path = pointer, matching checked on-demand
+  pointer lookup. `get_path<T>` surfaces this root error unchanged instead of
+  a conversion error.
 - `""` selects the whole document/value.
 - A nonempty pointer must start with `/`; otherwise `invalid_pointer`, message
   `pointer must start with '/'`, path = pointer.

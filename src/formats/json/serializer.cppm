@@ -1372,12 +1372,79 @@ consteval bool typed_contains_enum_table() {
   }
 }
 
+template <class T, class SeenList = typed_type_list<>>
+consteval bool typed_contains_string();
+
+template <class Tuple, class SeenList, std::size_t... Index>
+consteval bool descriptor_members_have_string(std::index_sequence<Index...>) {
+  return (... ||
+          ([]() consteval {
+            using descriptor_type = std::tuple_element_t<Index, Tuple>;
+            using pointer_type = decltype(
+                std::declval<const descriptor_type&>().member);
+            using member_type = typed_bare_t<
+                typename typed_member_pointer_value<pointer_type>::type>;
+            return typed_contains_string<member_type, SeenList>();
+          })());
+}
+
+template <class Tuple, class SeenList, std::size_t... Index>
+consteval bool fixed_elements_have_string(std::index_sequence<Index...>) {
+  return (... ||
+          typed_contains_string<
+              typed_bare_t<std::tuple_element_t<Index, Tuple>>, SeenList>());
+}
+
+template <class T, class SeenList>
+consteval bool typed_contains_string() {
+  using bare = typed_bare_t<T>;
+  if constexpr (std::is_same_v<bare, std::string> ||
+                std::is_same_v<bare, std::string_view>) {
+    return true;
+  } else if constexpr (typed_type_list_contains<bare, SeenList>::value) {
+    return false;
+  } else if constexpr (is_typed_optional_v<bare>) {
+    return typed_contains_string<
+        typename typed_optional_traits<bare>::value_type, SeenList>();
+  } else if constexpr (is_typed_vector_v<bare>) {
+    return typed_contains_string<
+        typename typed_vector_traits<bare>::value_type, SeenList>();
+  } else if constexpr (is_typed_fixed_sequence_v<bare>) {
+    return fixed_elements_have_string<bare, SeenList>(
+        std::make_index_sequence<std::tuple_size_v<bare>>{});
+  } else if constexpr (is_typed_map_v<bare>) {
+    using key_type = typename typed_map_traits<bare>::key_type;
+    if constexpr (!is_typed_string_key_v<key_type>) {
+      return false;
+    } else {
+      return typed_contains_string<key_type, SeenList>() ||
+             typed_contains_string<
+                 typename typed_map_traits<bare>::mapped_type, SeenList>();
+    }
+  } else if constexpr (engine::has_reflect_bases_v<bare>) {
+    return false;
+  } else if constexpr (typed_reflectable<bare>) {
+    using descriptors_type = std::remove_cvref_t<
+        decltype(reflect_fields(std::declval<const bare&>()))>;
+    using next_seen =
+        typename typed_type_list_prepend<bare, SeenList>::type;
+    return descriptor_members_have_string<
+        descriptors_type, next_seen>(
+        std::make_index_sequence<std::tuple_size_v<descriptors_type>>{});
+  } else {
+    return false;
+  }
+}
+
 template <class T>
 inline constexpr bool typed_supported_v = typed_supported<T>();
 
 template <class T>
 inline constexpr bool typed_contains_enum_table_v =
     typed_contains_enum_table<T>();
+
+template <class T>
+inline constexpr bool typed_contains_string_v = typed_contains_string<T>();
 
 template <class E>
 std::optional<std::string_view> lookup_enum_name(const E& value) {
@@ -1686,6 +1753,12 @@ bool view_aliases_output(const T& input, const std::string& out) noexcept {
           if (output_overlaps_view(out, entry.first)) {
             return true;
           }
+        } else if constexpr (std::is_same_v<typed_bare_t<key_type>,
+                                            std::string>) {
+          if (static_cast<const void*>(&entry.first) ==
+              static_cast<const void*>(&out)) {
+            return true;
+          }
         }
         if (view_aliases_output(entry.second, out)) {
           return true;
@@ -1776,10 +1849,7 @@ void stringify_to(std::string& out, const T& input,
         detail::validate_enum_tables(input);
       }
       bool aliases = false;
-      if constexpr (std::is_same_v<detail::typed_bare_t<T>, std::string>) {
-        aliases = static_cast<const void*>(&input) ==
-                  static_cast<const void*>(&out);
-      } else if constexpr (engine::contains_string_view_v<T>) {
+      if constexpr (detail::typed_contains_string_v<T>) {
         aliases = detail::view_aliases_output(input, out);
       }
       if (aliases) {
