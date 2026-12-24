@@ -158,6 +158,52 @@ def check_tests(root: Path, errors: list[str]) -> None:
             errors.append(f"test source has no // @test marker: {relative(root, path)}")
 
 
+def strip_conditional_block(text: str, macro: str) -> str:
+    kept: list[str] = []
+    depth = 0
+    skip_depth: int | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("#if ", "#ifdef ", "#ifndef ")):
+            depth += 1
+            if skip_depth is None and stripped in (
+                f"#ifdef {macro}",
+                f"#if defined({macro})",
+            ):
+                skip_depth = depth
+            if skip_depth is None:
+                kept.append(line)
+            continue
+        if stripped.startswith("#endif"):
+            if skip_depth is None:
+                kept.append(line)
+            elif depth == skip_depth:
+                skip_depth = None
+            depth -= 1
+            continue
+        if skip_depth is None:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def check_benchmarks(root: Path, errors: list[str]) -> None:
+    path = root / "benchmarks" / "bench_against_libs.cpp"
+    source = read(path)
+    if not source:
+        errors.append("missing benchmarks/bench_against_libs.cpp")
+        return
+    unguarded = strip_conditional_block(source, "REFLECT_BENCH_EXT_LIBS")
+    for definition, name in (
+        ("bool for_each_ndjson_line(", "for_each_ndjson_line"),
+        ("std::optional<std::uint64_t> semantic_hash_json(", "semantic_hash_json"),
+    ):
+        if definition not in unguarded:
+            errors.append(
+                "benchmarks/bench_against_libs.cpp must define "
+                f"{name} outside REFLECT_BENCH_EXT_LIBS"
+            )
+
+
 def check_fuzzing(root: Path, errors: list[str]) -> None:
     expected = {
         "fuzz_json_dom_clean",
@@ -603,6 +649,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
     check_tests(root, errors)
+    check_benchmarks(root, errors)
     check_fuzzing(root, errors)
     check_labels(root, errors)
     check_determinism(root, errors)
