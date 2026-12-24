@@ -355,11 +355,27 @@ void check_parse_i64_case(std::string_view text, bool expected_ok,
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
     defined(_M_IX86)
       check(reflect::simd::is_x86, "compiled as x86");
-      check(is_isa_supported(isa::sse2), "sse2 baseline on x86");
       check(!is_isa_supported(isa::neon), "neon unavailable on x86");
       check(best != isa::neon, "x86 best is not neon");
-      check(static_cast<int>(best) >= static_cast<int>(isa::sse2),
-            "x86 best is at least sse2");
+#if defined(__x86_64__) || defined(_M_X64)
+      check(is_isa_supported(isa::sse2), "sse2 baseline on x86-64");
+#endif
+      if (is_isa_supported(isa::sse2)) {
+        check(static_cast<int>(best) >= static_cast<int>(isa::sse2),
+              "x86 best is at least sse2 when sse2 is supported");
+      } else {
+        check(best == isa::swar,
+              "sse2-unavailable x86 falls back to swar");
+      }
+      if (is_isa_supported(isa::sse42)) {
+        check(is_isa_supported(isa::sse2), "sse42 requires sse2");
+      }
+      if (is_isa_supported(isa::avx2)) {
+        check(is_isa_supported(isa::sse2), "avx2 requires sse2");
+      }
+      if (is_isa_supported(isa::avx512)) {
+        check(is_isa_supported(isa::sse2), "avx512 requires sse2");
+      }
       if (best == isa::avx512) {
         check(is_isa_supported(isa::avx512), "avx512 best supported");
       }
@@ -372,6 +388,57 @@ void check_parse_i64_case(std::string_view text, bool expected_ok,
 #else
       check_eq(best, isa::swar);
 #endif
+    }};
+
+// @test simd.dispatch.sse2_fallback
+[[maybe_unused]] static const registrar test_simd_dispatch_sse2_fallback{
+    "simd.dispatch.sse2_fallback", [] {
+      override_scope scope;
+      clear_isa_override();
+      const bool sse2_supported = is_isa_supported(isa::sse2);
+      if (!sse2_supported) {
+        check(!is_isa_supported(isa::sse42), "sse42 requires sse2");
+        check(!is_isa_supported(isa::avx2), "avx2 requires sse2");
+        check(!is_isa_supported(isa::avx512), "avx512 requires sse2");
+      }
+
+      const std::string block = special_mix_block();
+      const std::string plain = [] {
+        std::string text(128, 'a');
+        text[127] = '"';
+        return text;
+      }();
+      const std::string whitespace = " \t\n\r " + std::string(120, ' ') + "x";
+      const std::size_t plain_end = 127;
+      const std::size_t ws_end = whitespace.find('x');
+
+      if (sse2_supported) {
+        check(set_isa_override(isa::sse2), "set supported sse2 override");
+        check_eq(reflect::simd::active_isa(), isa::sse2);
+        check_masks(classify_block(block.data()),
+                    reference_prefix(block.data(), 64),
+                    "sse2 dispatch classification");
+        check_eq(scan_plain_run(plain, 0), plain_end);
+        check_eq(skip_whitespace(whitespace, 0), ws_end);
+      } else {
+#if defined(__x86_64__) || defined(_M_X64)
+        fail("sse2 capability probe failed on x86-64");
+#elif defined(__i386__) || defined(_M_IX86)
+        // SSE2 is optional on 32-bit x86. Without the capability, dispatch
+        // must stay on SWAR and reject an SSE2 override.
+        check(best_isa() == isa::swar, "missing sse2 selects swar");
+        check(reflect::simd::active_isa() == isa::swar,
+              "missing sse2 active isa is swar");
+        check(!set_isa_override(isa::sse2), "sse2 override rejected");
+        check(reflect::simd::active_isa() == isa::swar,
+              "rejected override leaves swar active");
+        check_masks(classify_block(block.data()),
+                    reference_prefix(block.data(), 64),
+                    "swar fallback classification");
+        check_eq(scan_plain_run(plain, 0), plain_end);
+        check_eq(skip_whitespace(whitespace, 0), ws_end);
+#endif
+      }
     }};
 
 // @test simd.isa.override

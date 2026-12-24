@@ -77,9 +77,22 @@ inline void init_cpu() noexcept {
 #endif
 }
 
+inline bool cpu_supports_sse2() noexcept {
+#if defined(__x86_64__) || defined(_M_X64)
+  // SSE2 is part of the x86-64 baseline architecture.
+  return true;
+#elif defined(__clang__) || defined(__GNUC__)
+  return __builtin_cpu_supports("sse2") != 0;
+#else
+  // 32-bit x86 without a runtime CPUID facility: stay on the SWAR fallback
+  // rather than executing SSE2 instructions unconditionally.
+  return false;
+#endif
+}
+
 inline bool cpu_supports_sse42() noexcept {
 #if defined(__clang__) || defined(__GNUC__)
-  return __builtin_cpu_supports("sse4.2") != 0;
+  return cpu_supports_sse2() && __builtin_cpu_supports("sse4.2") != 0;
 #else
   return false;
 #endif
@@ -87,7 +100,7 @@ inline bool cpu_supports_sse42() noexcept {
 
 inline bool cpu_supports_avx2() noexcept {
 #if defined(__clang__) || defined(__GNUC__)
-  return __builtin_cpu_supports("avx2") != 0;
+  return cpu_supports_sse2() && __builtin_cpu_supports("avx2") != 0;
 #else
   return false;
 #endif
@@ -95,7 +108,7 @@ inline bool cpu_supports_avx2() noexcept {
 
 inline bool cpu_supports_avx512() noexcept {
 #if defined(__clang__) || defined(__GNUC__)
-  return __builtin_cpu_supports("avx512f") != 0 &&
+  return cpu_supports_sse2() && __builtin_cpu_supports("avx512f") != 0 &&
          __builtin_cpu_supports("avx512bw") != 0;
 #else
   return false;
@@ -164,7 +177,10 @@ inline isa best_isa() noexcept {
   if (detail::cpu_supports_sse42()) {
     return isa::sse42;
   }
-  return isa::sse2;
+  if (detail::cpu_supports_sse2()) {
+    return isa::sse2;
+  }
+  return isa::swar;
 #elif defined(__aarch64__) || defined(_M_ARM64)
   return isa::neon;
 #else
@@ -180,7 +196,7 @@ inline bool is_isa_supported(isa candidate) noexcept {
   detail::init_cpu();
   switch (candidate) {
     case isa::sse2:
-      return true;
+      return detail::cpu_supports_sse2();
     case isa::sse42:
       return detail::cpu_supports_sse42();
     case isa::avx2:
