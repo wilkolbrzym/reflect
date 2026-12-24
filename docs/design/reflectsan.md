@@ -195,11 +195,17 @@ Components, all proposed unless marked implemented:
   site key/id helpers, a compiled module implementation unit that emits the
   runtime state and sorted site manifest once, and a fixed-capacity shadow,
   allocation state machine, provenance table, and quarantine slice.
-- Runtime library `reflectsan_rt`, partially implemented in-process: the
-  allocation-free fatal report writer and the deterministic shadow, lifetime,
-  provenance, and quarantine slice exist; the separate linked C ABI library
-  target remains proposed. It is compiled without ReflectSan instrumentation
-  and without AVX2-only requirements.
+- Runtime library `reflectsan_rt`, split into a standalone linked C ABI
+  target (`runtime/reflectsan_rt.h`, `runtime/reflectsan_rt.cpp`) built when
+  `REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS` is enabled: ABI/schema
+  identifiers, mode helpers and compatibility, compiled defaults, strict
+  option parsing, site key/id helpers, and the sorted 20-site manifest are
+  exported with C linkage without module imports or a `reflect` link
+  dependency. The allocation-free fatal report writer, deterministic shadow,
+  lifetime, provenance, and quarantine slice, replay artifacts, and hook entry
+  points are still implemented in-process in the modules and remain to be
+  migrated behind the C ABI. The library is compiled without ReflectSan
+  instrumentation and without AVX2-only requirements.
 - Reflect-aware hooks, partially implemented behind `REFLECTSAN_WITNESS=ON`:
   engine builder finish/text views and element/member marks, scanner tape
   build, parser completion, serializer document stringify, on-demand decoded
@@ -579,20 +585,34 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   deterministic `inspect` schema validation/canonicalization, `manifest`
   output, and witness `compile`/`run` wrappers with explicit `--dry-run` and
   `help`. The tool builds only with `REFLECT_BUILD_TOOLS=ON`.
+- Standalone C ABI runtime library `reflectsan_rt`
+  (`runtime/reflectsan_rt.h`, `runtime/reflectsan_rt.cpp`): C linkage exports
+  for ABI/tool/report/replay identifiers, mode names/parsing/compatibility,
+  compiled defaults, strict `key=value` option defaults/parsing with fixed
+  capacity structs, FNV-1a site key/id helpers, and the sorted 20-site
+  manifest with validation and lookup. The target builds only with
+  `REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS`, uses C++17 without modules, and
+  does not link `reflect`. A C11 test links only `reflectsan_rt`; a parity
+  test compares site identities, manifest rows, compiled defaults, mode
+  compatibility, parsed options, and configuration errors with
+  `reflect.sanitize.runtime`.
 
 Tests live in `tests/sanitize/test_sanitize.cpp`,
-`tests/sanitize/test_runtime.cpp`, `tests/sanitize/test_shadow.cpp`, and
-`tests/sanitize/test_witness.cpp` plus the tool tests under `tools/reflectsan`;
-they cover validators, ordering, ranges, schema bytes, fixed/stream writer
-byte identity, metadata/provenance copies, dedup/cap/sequence behavior, option
-parsing, mode compatibility, policy precedence, site identities, manifest
-ordering, shadow/lifetime/quarantine/provenance transitions, and hook fixtures
-with unchanged outputs.
+`tests/sanitize/test_runtime.cpp`, `tests/sanitize/test_shadow.cpp`,
+`tests/sanitize/test_witness.cpp`, `tests/sanitize/reflectsan_rt_c_test.c`,
+and `tests/sanitize/reflectsan_rt_parity.cpp` plus the tool tests under
+`tools/reflectsan`; they cover validators, ordering, ranges, schema bytes,
+fixed/stream writer byte identity, metadata/provenance copies,
+dedup/cap/sequence behavior, option parsing, mode compatibility, policy
+precedence, site identities, manifest ordering, shadow/lifetime/quarantine/
+provenance transitions, standalone C ABI use without the module, ABI/module
+identity parity, and hook fixtures with unchanged outputs.
 
 Remaining proposed: Clang and GCC compiler passes, automatic hook insertion,
-a separate linked `reflectsan_rt` C ABI target, CI jobs, fuzzer integration,
-and benchmark measurements. No normal build target depends on ReflectSan
-instrumentation or changes behavior.
+C ABI migration of report state/rendering, shadow/lifetime/provenance/
+quarantine state, replay artifacts, and hook entry points, CI jobs, fuzzer
+integration, and full benchmark measurements. No normal build target depends
+on ReflectSan instrumentation or changes behavior.
 
 Host feasibility check: `/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and
 `PassBuilder.h` are not installed; only the Clang 23 compiler and shared

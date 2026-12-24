@@ -6,7 +6,11 @@ deterministic witness validators, the complete `reflectsan.report.v1` JSON
 report writer with allocation-free fixed-buffer and streaming renderers, strict
 option parsing, thread-local runtime state defined once in a compiled module
 implementation unit, and a deterministic fixed-capacity shadow, allocation,
-provenance, and quarantine slice. Reflect-aware witness hooks compile only
+provenance, and quarantine slice. When `REFLECTSAN_ENABLE` or
+`REFLECTSAN_WITNESS` is enabled, CMake also builds the standalone
+`reflectsan_rt` C ABI static library target from `runtime/reflectsan_rt.h` and
+`runtime/reflectsan_rt.cpp`; normal builds do not define or link it.
+Reflect-aware witness hooks compile only
 when `REFLECTSAN_WITNESS=ON`; normal builds do not import or run them. The
 optional `reflectsan` CLI builds only when `REFLECT_BUILD_TOOLS=ON` and
 provides deterministic `inspect`, `manifest`, `compile`, `run`, and `help`
@@ -44,6 +48,40 @@ engine-kind `check_dom` wrapper and re-exports the core API.
 
 All validators return the first violation in a documented fixed order. None
 consult the clock, random state, allocation addresses, or environment.
+
+## C ABI runtime library
+
+`REFLECTSAN_ENABLE=ON` or `REFLECTSAN_WITNESS=ON` builds the static library
+target `reflectsan_rt` (alias `reflect::reflectsan_rt`) from
+`runtime/reflectsan_rt.cpp` with the public C header
+`runtime/reflectsan_rt.h`. The target uses C++17 without C++ modules, does not
+link or import `reflect`, and has no AVX2-only requirements. All exported
+symbols and structs have C linkage and fixed-width fields.
+
+| Export | Purpose |
+| --- | --- |
+| `reflectsan_rt_abi_version`, `reflectsan_rt_tool_version`, `reflectsan_rt_report_schema`, `reflectsan_rt_replay_schema` | Stable ABI version 1, tool version `0.1.0`, and schema identifiers |
+| `reflectsan_rt_mode_name`, `reflectsan_rt_parse_mode`, `reflectsan_rt_mode_compatible` | Mode names, strict mode parsing, and compiled/runtime compatibility |
+| `reflectsan_rt_compiled_default_mode`, `reflectsan_rt_compiled_default_quarantine_bytes`, `reflectsan_rt_compiled_default_report_limit` | Build-time ReflectSan defaults matching the module runtime |
+| `reflectsan_rt_site_key`, `reflectsan_rt_site_id`, `reflectsan_rt_site_manifest_count`, `reflectsan_rt_site_manifest`, `reflectsan_rt_site_manifest_valid`, `reflectsan_rt_site_find` | Deterministic 64-bit FNV-1a site key, folded 32-bit site id, and sorted 20-site manifest |
+| `reflectsan_rt_options_defaults`, `reflectsan_rt_parse_options` | Deterministic mode defaults and strict `key=value` parsing with fixed `reflectsan_rt_options` and `reflectsan_rt_option_error` |
+
+`reflectsan_rt_options` carries mode, quarantine bytes, report limit, five
+boolean flags, and a fixed 256-byte `artifact_dir`. `reflectsan_rt_parse_options`
+matches the module parser for keys, precedence, validation, and error codes;
+values that exceed the fixed artifact directory capacity or error string
+capacities are rejected or truncated deterministically. On failure the output
+options struct is untouched. `reflectsan_rt_site_manifest_valid` recomputes
+every descriptor and checks strict `site_id` ordering and unique keys.
+
+Tests are `tests/sanitize/reflectsan_rt_c_test.c`, a C11 executable linked
+only against `reflectsan_rt` to prove independent use without the module, and
+`tests/sanitize/reflectsan_rt_parity.cpp`, which compares ABI metadata, site
+tuples, manifest rows, compiled defaults, mode compatibility, parsed options,
+and configuration errors against `reflect.sanitize.runtime`. Report state and
+rendering, shadow/lifetime/provenance/quarantine state, replay artifacts, and
+witness hooks remain in the modules and are planned for migration behind the
+same ABI.
 
 ## Diagnostic fields and code ranges
 
