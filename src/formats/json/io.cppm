@@ -42,6 +42,10 @@ inline engine::result<std::string> read_text_file(
     return std::unexpected<engine::error>{
         detail::io_error("file does not exist: '" + name + "'")};
   }
+  if (name.find('\0') != std::string::npos) {
+    return std::unexpected<engine::error>{detail::io_error(
+        "cannot access file '" + name + "': path contains a NUL byte")};
+  }
   std::error_code error;
   const std::filesystem::file_status status =
       std::filesystem::status(path, error);
@@ -98,6 +102,11 @@ inline engine::result<void> write_text_file(const std::filesystem::path& path,
   if (path.empty()) {
     return std::unexpected<engine::error>{
         detail::io_error("cannot open file '" + name + "' for writing")};
+  }
+  if (name.find('\0') != std::string::npos) {
+    return std::unexpected<engine::error>{detail::io_error(
+        "cannot open file '" + name + "' for writing: path contains a NUL "
+        "byte")};
   }
   if (content.size() >
       static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
