@@ -919,6 +919,100 @@ void expect_error_depth_parity(
       }
     }};
 
+// @test parser.object.direct_member_scalar_arrays
+[[maybe_unused]] static const registrar test_parser_object_direct_member_scalar_arrays{
+    "parser.object.direct_member_scalar_arrays", [] {
+      const std::string_view cases[] = {
+          R"({"a":1,"tags":["alpha","beta","gamma"],"b":2})",
+          R"({"a":1,"scores":[1.5,2.5,3.5],"b":2})",
+          R"({"a":1,"empty":[],"b":2})",
+          R"({"id":0,"tags":["alpha","beta","gamma"],"meta":{"active":true,"scores":[1.5,2.5,3.5],"info":{"level":3,"label":"nested-node"}}})",
+          R"({"a":1,"nested":[[1,2],[3]],"mixed":[true,null,"x"],"b":2})",
+      };
+      for (const std::string_view input : cases) {
+        const document doc = parse_ok(input);
+        check_eq(reflect::json::stringify(doc), std::string{input});
+        check_eq(fnv1a64(reflect::json::stringify(doc)), fnv1a64(input));
+        reflect::engine::format::parse_options reject_options;
+        reject_options.duplicates =
+            reflect::engine::format::duplicate_keys::reject;
+        auto slow = reflect::json::parse(input, reject_options);
+        check(slow.has_value(), "full parser accepts scalar array case");
+        if (slow) {
+          check_eq(reflect::json::stringify(*slow),
+                   reflect::json::stringify(doc));
+        }
+      }
+      const document nested = parse_ok(cases[3]);
+      check_eq(nested.root().key_at(0), std::string_view{"id"});
+      check_eq(nested.root().key_at(1), std::string_view{"tags"});
+      check_eq(nested.root().key_at(2), std::string_view{"meta"});
+      check_eq(nested.root()["tags"][2].as_string(),
+               std::string_view{"gamma"});
+      check_eq(nested.root()["meta"].key_at(0), std::string_view{"active"});
+      check_eq(nested.root()["meta"].key_at(1), std::string_view{"scores"});
+      check_eq(nested.root()["meta"].key_at(2), std::string_view{"info"});
+      check_eq(nested.root()["meta"]["scores"][1].as_double(), 2.5);
+      check_eq(nested.root()["meta"]["info"]["label"].as_string(),
+               std::string_view{"nested-node"});
+    }};
+
+// @test parser.object.direct_member_scalar_array_duplicate
+[[maybe_unused]] static const registrar test_parser_object_direct_member_scalar_array_duplicate{
+    "parser.object.direct_member_scalar_array_duplicate", [] {
+      const std::string input = R"({"a":1,"tags":["x"],"a":3})";
+      const document last = parse_ok(input);
+      check_eq(reflect::json::stringify(last),
+               std::string{R"({"a":3,"tags":["x"]})"});
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first = reflect::json::parse(input, first_options);
+      check(first.has_value(), "first_wins accepts duplicate after array");
+      if (first) {
+        check_eq(reflect::json::stringify(*first),
+                 std::string{R"({"a":1,"tags":["x"]})"});
+      }
+      reflect::engine::format::parse_options reject_options;
+      reject_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      auto rejected = reflect::json::parse(input, reject_options);
+      check(!rejected.has_value(), "reject duplicate after array fails");
+      if (!rejected) {
+        check_eq(rejected.error().offset, std::size_t{20});
+        check_eq(std::string_view{rejected.error().message},
+                 std::string_view{"duplicate object key"});
+      }
+    }};
+
+// @test parser.object.direct_member_scalar_array_errors
+[[maybe_unused]] static const registrar test_parser_object_direct_member_scalar_array_errors{
+    "parser.object.direct_member_scalar_array_errors", [] {
+      const std::string inputs[] = {
+          R"({"a":1,"tags":["x",]})",
+          R"({"a":1,"tags":[1,2})",
+          R"({"a":1,"tags":[1 2]})",
+      };
+      for (const std::string& input : inputs) {
+        auto fast = reflect::json::parse(input);
+        check(!fast.has_value(), "malformed scalar array fails");
+        if (fast) {
+          continue;
+        }
+        reflect::engine::format::parse_options slow_options;
+        slow_options.duplicates =
+            reflect::engine::format::duplicate_keys::reject;
+        auto slow = reflect::json::parse(input, slow_options);
+        check(!slow.has_value(), "full parser rejects malformed array");
+        if (!slow) {
+          check_eq(fast.error().offset, slow.error().offset);
+          check_eq(std::string_view{fast.error().message},
+                   std::string_view{slow.error().message});
+          check_eq(fast.error().code, slow.error().code);
+        }
+      }
+    }};
+
 // @test parser.object.direct_member_duplicate_nested
 [[maybe_unused]] static const registrar test_parser_object_direct_member_duplicate_nested{
     "parser.object.direct_member_duplicate_nested", [] {

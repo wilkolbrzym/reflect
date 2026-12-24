@@ -869,8 +869,9 @@ class parser {
       bool rolled_back = false;
       if (!fallback && direct_count > 0) {
         char value_token = 0;
-        if (skip_whitespace_peek(value_token) &&
-            (value_token == '{' || value_token == '[')) {
+        // Array values stay on the direct path; only object values append
+        // nested member entries and require speculative member staging.
+        if (skip_whitespace_peek(value_token) && value_token == '{') {
           for (std::size_t rel = 0; rel < direct_count; ++rel) {
             const std::size_t index = member_start + rel;
             pending_.push_back(pending_member{
@@ -1767,18 +1768,19 @@ class fast_parser {
       ++pos_;
       std::uint32_t member_value = 0;
       bool rolled_back = false;
-      if (!fallback && direct_count > 0) {
-        char value_token = 0;
-        if (skip_ws_peek(value_token) &&
-            (value_token == '{' || value_token == '[')) {
-          for (std::size_t rel = 0; rel < direct_count; ++rel) {
-            const std::size_t index = member_start + rel;
-            pending_.push_back(pending_member{
-                builder_.member_key_offset(index),
-                builder_.member_key_length(index),
-                builder_.member_value_index(index)});
-          }
-          builder_.truncate_members(member_start);
+      // Object values append member entries for their nested objects, so
+      // stage direct members first and restore or fall back after parsing.
+      // Array values leave scalar arrays on the direct path; arrays that
+      // contain objects are caught by the member-count fallback below.
+      if (!fallback && direct_count > 0 && pos_ < size_) {
+        char value_token = data_[pos_];
+        bool object_value = value_token == '{';
+        if (!object_value &&
+            static_cast<unsigned char>(value_token) <= 0x20U) {
+          object_value = skip_ws_peek(value_token) && value_token == '{';
+        }
+        if (object_value) {
+          stage_direct_members(member_start, direct_count);
           rolled_back = true;
         }
       }
@@ -1786,14 +1788,7 @@ class fast_parser {
         return false;
       }
       if (rolled_back) {
-        if (builder_.member_count() == member_start) {
-          for (std::size_t rel = 0; rel < direct_count; ++rel) {
-            const pending_member& entry = pending_[pending_mark + rel];
-            builder_.push_member_range(entry.key_offset, entry.key_length,
-                                       entry.value_index);
-          }
-          pending_.resize(pending_mark);
-        } else {
+        if (!restore_direct_members(member_start, pending_mark, direct_count)) {
           fallback = true;
           if (duplicate_found && !duplicate_in_pending) {
             duplicate_index = pending_mark + (duplicate_index - member_start);
@@ -1854,6 +1849,33 @@ class fast_parser {
           pending_.data() + pending_mark, count);
       pending_.resize(pending_mark);
     }
+    return true;
+  }
+
+  [[gnu::noinline]] void stage_direct_members(std::size_t member_start,
+                                              std::size_t count) {
+    for (std::size_t rel = 0; rel < count; ++rel) {
+      const std::size_t index = member_start + rel;
+      pending_.push_back(pending_member{
+          builder_.member_key_offset(index),
+          builder_.member_key_length(index),
+          builder_.member_value_index(index)});
+    }
+    builder_.truncate_members(member_start);
+  }
+
+  [[gnu::noinline]] bool restore_direct_members(std::size_t member_start,
+                                                std::size_t pending_mark,
+                                                std::size_t count) {
+    if (builder_.member_count() != member_start) {
+      return false;
+    }
+    for (std::size_t rel = 0; rel < count; ++rel) {
+      const pending_member& entry = pending_[pending_mark + rel];
+      builder_.push_member_range(entry.key_offset, entry.key_length,
+                                 entry.value_index);
+    }
+    pending_.resize(pending_mark);
     return true;
   }
 
