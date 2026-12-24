@@ -1727,9 +1727,13 @@ inline void minify_copy(minify_state& state, const char* src,
 }
 
 // Marks bytes preceded by an odd run of backslashes and carries escape state
-// into the next block.
+// from the last valid byte into the next block.
 inline std::uint64_t minify_escaped_chars(std::uint64_t backslash,
-                                          std::uint64_t& carry) noexcept {
+                                          std::uint64_t& carry,
+                                          std::size_t length) noexcept {
+  if (length == 0) {
+    return 0;
+  }
   if (backslash == 0) {
     const std::uint64_t escaped = carry;
     carry = 0;
@@ -1746,7 +1750,7 @@ inline std::uint64_t minify_escaped_chars(std::uint64_t backslash,
   const std::uint64_t escaped =
       escape_and_terminal_code ^ (backslash | carry);
   const std::uint64_t escape = escape_and_terminal_code & backslash;
-  carry = escape >> 63;
+  carry = (escape >> (length - 1)) & 1U;
   return escaped;
 }
 
@@ -1758,7 +1762,7 @@ inline void minify_update_state(minify_state& state, std::size_t length,
   const std::uint64_t all = low_bits_mask(length);
   std::uint64_t carry = state.pending_escape ? std::uint64_t{1} : 0;
   const std::uint64_t escaped =
-      minify_escaped_chars(backslash & all, carry);
+      minify_escaped_chars(backslash & all, carry, length);
   state.pending_escape = (carry & 1U) != 0;
   const std::uint64_t unescaped_quotes = quote & all & ~escaped;
   if ((static_cast<unsigned>(std::popcount(unescaped_quotes)) & 1U) != 0) {

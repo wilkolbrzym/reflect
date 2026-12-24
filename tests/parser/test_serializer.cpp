@@ -1109,6 +1109,25 @@ auto reflect_fields(const serializer_test_tree&) {
       reflect::json::write_options sorted_options;
       sorted_options.sort_keys = true;
       check_eq(reflect::json::stringify(object_doc, sorted_options), sorted);
+
+      for (const std::size_t boundary :
+           {std::size_t{31}, std::size_t{32}, std::size_t{33}}) {
+        reflect::engine::builder boundary_builder;
+        std::uint32_t boundary_root = boundary_builder.make_int64(7);
+        std::string boundary_expected = "7";
+        for (std::size_t level = 0; level < boundary; ++level) {
+          const std::uint32_t key = boundary_builder.make_int64(
+              static_cast<std::int64_t>(level));
+          boundary_root = boundary_builder.make_object(
+              {{"b", key}, {"a", boundary_root}});
+          boundary_expected =
+              "{\"a\":" + boundary_expected + ",\"b\":" +
+              std::to_string(level) + "}";
+        }
+        const document boundary_doc = boundary_builder.finish(boundary_root);
+        check_eq(reflect::json::stringify(boundary_doc, sorted_options),
+                 boundary_expected);
+      }
     }};
 
 // @test serializer.avx2.plain_length_boundaries
