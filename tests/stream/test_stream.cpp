@@ -2478,3 +2478,149 @@ void expect_failure_at(
       check_parity("[]\n[1]\n", deep, "depth valid");
       check_parity("[]\n[1]\n[[2]]\n", deep, "depth malformed third");
     }};
+
+// @test stream.edge.controls_and_rebind
+[[maybe_unused]] static const registrar test_stream_edge_controls_and_rebind{
+    "stream.edge.controls_and_rebind", [] {
+      {
+        stream_options unknown;
+        unknown.format = static_cast<stream_format>(99);
+        document_stream stream = parse_many("1", unknown);
+        auto next = stream.next();
+        check(!next.has_value(), "unknown stream format rejected");
+        expect_error(stream.error(), 0, error_code::custom, 1, 1, "/0",
+                     "unknown stream format", "unknown stream format error");
+        auto validated =
+            reflect::json::validate_many("1", unknown);
+        check(!validated.has_value(), "unknown format validate_many");
+        if (!validated) {
+          const error& got = validated.error();
+          check_eq(got.offset, std::size_t{0});
+          check_eq(got.code, error_code::custom);
+          check_eq(std::string_view{got.path}, std::string_view{"/0"});
+          check_eq(std::string_view{got.message},
+                   std::string_view{"unknown stream format"});
+        }
+      }
+      {
+        const std::string input = std::string{"[1,\0 2]", 7};
+        stream_options array;
+        array.format = stream_format::comma_delimited_array;
+        document_stream stream = parse_many(input, array);
+        auto first = stream.next();
+        check(first.has_value() && first->has_value(),
+              "nul container first element");
+        check_eq((*first)->source(), std::string_view{"1"});
+        auto second = stream.next();
+        check(!second.has_value(), "nul container rejected");
+        check(stream.failed(), "nul container failure latched");
+        check_eq(stream.error()->offset, std::size_t{3});
+        check_eq(stream.error()->code, error_code::syntax);
+        check_eq(std::string_view{stream.error()->message},
+                 std::string_view{"invalid control character"});
+        check_eq(std::string_view{stream.error()->path},
+                 std::string_view{"/1"});
+        auto validated =
+            reflect::json::validate_many(input, array);
+        check(!validated.has_value(), "nul validate_many fails");
+        if (!validated) {
+          check_eq(validated.error().offset, stream.error()->offset);
+          check_eq(validated.error().code, stream.error()->code);
+          check_eq(validated.error().line, stream.error()->line);
+          check_eq(validated.error().column, stream.error()->column);
+          check_eq(std::string_view{validated.error().path},
+                   std::string_view{stream.error()->path});
+          check_eq(std::string_view{validated.error().message},
+                   std::string_view{stream.error()->message});
+        }
+      }
+      {
+        const std::string input = std::string{"1\0 2", 4};
+        document_stream stream = parse_many(input);
+        auto next = stream.next();
+        check(!next.has_value(), "nul scalar rejected");
+        check(stream.error() != nullptr, "nul scalar error present");
+        check_eq(stream.error()->offset, std::size_t{1});
+        check_eq(stream.error()->code, error_code::syntax);
+        check_eq(std::string_view{stream.error()->message},
+                 std::string_view{"invalid control character"});
+        auto validated = reflect::json::validate_many(input);
+        check(!validated.has_value(), "nul scalar validate_many fails");
+        if (!validated) {
+          check_eq(validated.error().offset, stream.error()->offset);
+          check_eq(validated.error().code, stream.error()->code);
+          check_eq(std::string_view{validated.error().path},
+                   std::string_view{"/0"});
+        }
+      }
+      {
+        std::string first = "\"alpha\" {\"a\":1} {\"b\":}";
+        document_stream stream = parse_many(first);
+        auto it = stream.begin();
+        check(it != stream.end(), "rebind iterator not end");
+        check_eq(it->source(), std::string_view{"\"alpha\""});
+        auto view = it->get<std::string_view>();
+        check(view.has_value() && *view == "alpha", "rebind initial view");
+        check(view->data() == first.data() + 1, "rebind initial data");
+        std::string relocated = first;
+        stream.rebind_input(relocated);
+        check_eq(it->source(), std::string_view{"\"alpha\""});
+        auto moved_view = it->get<std::string_view>();
+        check(moved_view.has_value() && *moved_view == "alpha",
+              "rebind moved view");
+        check(moved_view->data() == relocated.data() + 1,
+              "rebind view points into relocated storage");
+        ++it;
+        check(it != stream.end(), "rebind second doc");
+        check_eq(it->source(), std::string_view{"{\"a\":1}"});
+        check_eq(it->get<int>("a").value_or(-1), 1);
+        ++it;
+        check(it == stream.end(), "rebind malformed at end");
+        check(stream.failed(), "rebind malformed latched");
+        check(stream.error() != nullptr, "rebind error present");
+        check_eq(stream.error()->offset, std::size_t{21});
+        check_eq(stream.error()->line, std::uint32_t{1});
+        check_eq(stream.error()->column, std::uint32_t{22});
+        check_eq(std::string_view{stream.error()->path},
+                 std::string_view{"/2"});
+      }
+      {
+        std::string document(50000, 'x');
+        std::string input = "{\"s\":\"" + document + "\"}\n";
+        document_stream stream =
+            parse_many(input, stream_format::newline_delimited);
+        auto next = stream.next();
+        check(next.has_value() && next->has_value(),
+              "huge newline-free doc accepted");
+        check_eq((*next)->source().size(), input.size() - 1);
+        check_eq((*next)->get<std::string>("s").value_or(""), document);
+        check_eq(
+            reflect::json::validate_many(
+                input, stream_format::newline_delimited)
+                .value_or(0),
+            std::size_t{1});
+      }
+      {
+        parse_options maxed;
+        maxed.max_depth = 4096;
+        std::string deep(4096, '[');
+        deep += "1";
+        deep.append(4096, ']');
+        deep.push_back('\n');
+        stream_options options;
+        options.format = stream_format::newline_delimited;
+        options.value_options = maxed;
+        document_stream stream = parse_many(deep, options);
+        auto next = stream.next();
+        check(next.has_value() && next->has_value(),
+              "4096 depth newline doc accepted");
+        check_eq((*next)->source().size(), deep.size() - 1);
+        std::string too_deep(4097, '[');
+        document_stream over = parse_many(too_deep, options);
+        check(!over.next().has_value(), "4097 opens rejected");
+        check_eq(over.error()->code, error_code::max_depth);
+        check_eq(over.error()->offset, std::size_t{4096});
+        check_eq(std::string_view{over.error()->path},
+                 std::string_view{"/0"});
+      }
+    }};
