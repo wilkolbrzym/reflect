@@ -15,6 +15,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, parser, performance, simd:** Performance: Accelerate string and number validation ([#80](https://github.com/wilkolbrzym/reflect/pull/80)).
 - **ci, docs, tests, tooling:** CI: Configure review-only CodeRabbit guidance and advisory review policy ([#100](https://github.com/wilkolbrzym/reflect/pull/100)).
 - **ci, json, performance, tests, tooling:** Performance: Bench: add deterministic JSON Patch benchmark coverage ([#83](https://github.com/wilkolbrzym/reflect/pull/83)).
+- **json, parser, tests:** Performance: Reduce DOM duplicate key scans and integer digit work ([#102](https://github.com/wilkolbrzym/reflect/pull/102)).
 
 ### Fixed
 
