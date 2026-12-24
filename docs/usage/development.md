@@ -185,15 +185,6 @@ exports, and test LOC at least 2x library LOC. The `style.*` and
 `architecture.*` tests enforce ASCII, line length, tabs, trailing whitespace,
 and module/architecture rules.
 
-CodeRabbit review configuration lives in
-[.coderabbit.yaml](../../.coderabbit.yaml). It encodes the review policy, path
-instructions, and label suggestions for custom labels from
-[.github/labels.json](../../.github/labels.json). CodeRabbit is configured for
-review comments and label suggestions only; it must not edit files, commit,
-push, or apply fixes. Its comments, labels, and review status are advisory
-only, and core or deep changes still require mandatory thorough verification
-and tests.
-
 CI workflows:
 
 - `.github/workflows/ci.yml`: label-aware plan, label guidance, style and
