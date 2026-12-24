@@ -1785,4 +1785,45 @@ std::string_view view(std::string_view text) { return text; }
       check(ok.load(std::memory_order_relaxed), "thread pool churn completed");
     }};
 
+// @test engine.builder.arena_growth_boundaries
+[[maybe_unused]] static const registrar test_engine_builder_arena_growth_boundaries{
+    "engine.builder.arena_growth_boundaries", [] {
+      builder b;
+      constexpr int count = 300;
+      std::vector<std::uint32_t> values;
+      values.reserve(static_cast<std::size_t>(count));
+      for (int i = 0; i < count; ++i) {
+        values.push_back(b.make_string("value-" + std::to_string(i)));
+      }
+      const std::size_t member_mark = b.member_mark();
+      for (int i = 0; i < count; ++i) {
+        const std::string key = "key_" + std::to_string(i);
+        const std::uint32_t key_offset = b.append_text(std::string_view{key});
+        b.push_member_range(key_offset, static_cast<std::uint32_t>(key.size()),
+                            values[static_cast<std::size_t>(i)]);
+      }
+      const std::uint32_t object = b.make_object_since(member_mark);
+      const std::size_t element_mark = b.element_mark();
+      for (int i = 0; i < count; ++i) {
+        b.push_element(object);
+      }
+      const std::uint32_t root = b.make_array_since(element_mark);
+      document doc = b.finish(root);
+      check(doc.capacity() >= doc.node_count(), "node capacity covers growth");
+      check_eq(doc.node_count(), static_cast<std::size_t>(count) + 3U);
+      check_eq(doc.root().size(), static_cast<std::size_t>(count));
+      check_eq(doc.root()[std::size_t{0}].size(),
+               static_cast<std::size_t>(count));
+      check_eq(doc.root()[std::size_t{0}].key_at(0),
+               std::string_view{"key_0"});
+      check_eq(doc.root()[std::size_t{0}].key_at(299),
+               std::string_view{"key_299"});
+      check_eq(doc.root()[std::size_t{0}]["key_0"].as_string(),
+               std::string_view{"value-0"});
+      check_eq(doc.root()[std::size_t{0}]["key_299"].as_string(),
+               std::string_view{"value-299"});
+      check_eq(doc.root()[std::size_t{299}]["key_150"].as_string(),
+               std::string_view{"value-150"});
+    }};
+
 }  // namespace

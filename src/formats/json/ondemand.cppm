@@ -544,6 +544,57 @@ template <std::size_t Size>
   }
 }
 
+// Deterministic key hash for the on-demand object lookup cache. Reads only
+// the exact key bytes (never past the end) so caller-owned string_views and
+// unpadded input slices are both safe. Equal byte strings always hash equal.
+[[gnu::always_inline]] inline std::uint32_t hash_key_bytes(
+    const char* data, std::size_t size) noexcept {
+  constexpr std::uint64_t mix_constant = 0xbf58476d1ce4e5b9ULL;
+  if (size <= 8) {
+    std::uint64_t word = 0;
+    if (size >= 4) {
+      std::uint32_t low = 0;
+      std::uint32_t high = 0;
+      std::memcpy(&low, data, 4);
+      std::memcpy(&high, data + size - 4, 4);
+      word = (static_cast<std::uint64_t>(high) << 32) | low;
+    } else {
+      for (std::size_t index = 0; index < size; ++index) {
+        word |= static_cast<std::uint64_t>(
+                    static_cast<unsigned char>(data[index]))
+                << (8U * index);
+      }
+    }
+    word ^= (static_cast<std::uint64_t>(size) << 56) ^
+            (static_cast<std::uint64_t>(size) << 40);
+    word ^= word >> 23;
+    word *= mix_constant;
+    word ^= word >> 29;
+    return static_cast<std::uint32_t>((word >> 32) ^ word);
+  }
+  std::uint64_t hash = 0x9e3779b97f4a7c15ULL ^
+                       static_cast<std::uint64_t>(size);
+  std::size_t offset = 0;
+  while (offset + 8 <= size) {
+    std::uint64_t word = 0;
+    std::memcpy(&word, data + offset, 8);
+    hash ^= word;
+    hash ^= hash >> 23;
+    hash *= mix_constant;
+    hash ^= hash >> 29;
+    offset += 8;
+  }
+  if (offset < size) {
+    std::uint64_t word = 0;
+    std::memcpy(&word, data + size - 8, 8);
+    hash ^= word;
+    hash ^= hash >> 23;
+    hash *= mix_constant;
+    hash ^= hash >> 29;
+  }
+  return static_cast<std::uint32_t>((hash >> 32) ^ hash);
+}
+
 // Cached per-type field lookup metadata. Built once per descriptor tuple on
 // first typed extraction, then reused by both the direct reader and the tape
 // reader. Structs with up to 64 fields get a direct first-character
@@ -2264,7 +2315,11 @@ class document {
         decoded_cache_(std::move(other.decoded_cache_)),
         decoded_table_(std::move(other.decoded_table_)),
         duplicate_policy_(other.duplicate_policy_),
-        validate_utf8_(other.validate_utf8_) {
+        validate_utf8_(other.validate_utf8_),
+        lookup_cache_(std::move(other.lookup_cache_)),
+        lookup_cache_next_(other.lookup_cache_next_),
+        position_cache_(std::move(other.position_cache_)),
+        position_cache_next_(other.position_cache_next_) {
     refresh_token_view();
     other.tokens_ = nullptr;
     other.token_count_ = 0;
@@ -2277,6 +2332,10 @@ class document {
       decoded_table_ = std::move(other.decoded_table_);
       duplicate_policy_ = other.duplicate_policy_;
       validate_utf8_ = other.validate_utf8_;
+      lookup_cache_ = std::move(other.lookup_cache_);
+      lookup_cache_next_ = other.lookup_cache_next_;
+      position_cache_ = std::move(other.position_cache_);
+      position_cache_next_ = other.position_cache_next_;
       refresh_token_view();
       other.tokens_ = nullptr;
       other.token_count_ = 0;
@@ -2416,6 +2475,43 @@ class document {
   std::string_view decode_token(const scanner::token& item) const noexcept;
   std::string_view string_content(const scanner::token& item) const;
 
+  static constexpr std::uint32_t no_cache_token = 0xFFFFFFFFU;
+  static constexpr std::uint32_t cache_slots = 4U;
+  // Exact arity cutoff: below this member count a direct tape scan is cheaper
+  // than building a per-object lookup index.
+  static constexpr std::uint32_t lookup_cache_min_members = 8U;
+
+  struct lookup_cache_entry {
+    std::uint32_t hash = 0;
+    std::uint32_t key_token = 0;
+  };
+  struct lookup_cache_slot {
+    std::uint32_t object_token = no_cache_token;
+    std::vector<lookup_cache_entry> table;
+  };
+  struct position_cache_slot {
+    std::uint32_t container_token = no_cache_token;
+    std::vector<std::uint32_t> child_tokens;
+  };
+
+  bool lookup_cache_matches(std::uint32_t key_token_index,
+                            const char* key_data,
+                            std::size_t key_size) const noexcept;
+  bool lookup_cache_rebuild(lookup_cache_slot& slot,
+                            const scanner::token& object,
+                            std::uint32_t object_index) const noexcept;
+  bool lookup_cached(const scanner::token& object, std::uint32_t object_index,
+                     const char* key_data, std::size_t key_size,
+                     value& out) const noexcept;
+  bool locate_child_cached(const scanner::token& container,
+                           std::uint32_t container_index,
+                           std::size_t target_index, bool object_keys,
+                           std::uint32_t& out_token) const noexcept;
+  bool locate_child_direct(const scanner::token& container,
+                           std::uint32_t container_index,
+                           std::size_t target_index, bool object_keys,
+                           std::uint32_t& out_token) const noexcept;
+
   std::string_view input_;
   scanner::structural_index index_;
   const scanner::token* tokens_ = nullptr;
@@ -2432,6 +2528,14 @@ class document {
   engine::format::duplicate_keys duplicate_policy_ =
       engine::format::duplicate_keys::last_wins;
   bool validate_utf8_ = true;
+  // Small deterministic caches used by lookups and positional access. They
+  // only hold token indices and key hashes, so document moves and input
+  // rebinding never invalidate them. Exact byte comparisons and the
+  // duplicate policy remain authoritative on every probe.
+  mutable std::array<lookup_cache_slot, cache_slots> lookup_cache_;
+  mutable std::uint32_t lookup_cache_next_ = 0;
+  mutable std::array<position_cache_slot, cache_slots> position_cache_;
+  mutable std::uint32_t position_cache_next_ = 0;
 };
 
 // Raw string token handle with both raw (still escaped) and decoded views.
@@ -3440,6 +3544,14 @@ template <std::size_t FixedSize>
   if (item + 1 > stop) {
     return {};
   }
+  {
+    value cached;
+    if (doc_->lookup_cached(*item,
+                            static_cast<std::uint32_t>(item - tokens),
+                            key_data, key_size, cached)) {
+      return cached;
+    }
+  }
   const scanner::token* cursor = item + 1;
   const bool first_wins = doc_->duplicate_policy_ ==
                           engine::format::duplicate_keys::first_wins;
@@ -3484,7 +3596,7 @@ template <std::size_t FixedSize>
       }
       matched = value(doc_, cursor + 1);
     }
-    if (token_is_container(value_token)) {
+    if (value_token.subtree_end != 0) {
       const std::uint32_t next = value_token.subtree_end;
       if (next <= static_cast<std::uint32_t>(cursor - tokens) ||
           next > end) {
@@ -3517,26 +3629,14 @@ inline value value::operator[](std::size_t element_index) const noexcept {
   }
   const std::uint32_t self_index =
       static_cast<std::uint32_t>(item - tokens);
-  std::uint32_t current = self_index + 1;
-  for (std::size_t i = 0; i < element_index; ++i) {
-    if (current >= end) {
-      return {};
-    }
-    const scanner::token* child = tokens + current;
-    if (token_is_container(*child)) {
-      const std::uint32_t next = child->subtree_end;
-      if (next <= current || next > end) {
-        return {};
-      }
-      current = next;
-    } else {
-      ++current;
-    }
-  }
-  if (current >= end) {
+  std::uint32_t child_index = 0;
+  if (!doc_->locate_child_cached(*item, self_index, element_index, false,
+                                 child_index) &&
+      !doc_->locate_child_direct(*item, self_index, element_index, false,
+                                 child_index)) {
     return {};
   }
-  return value(doc_, current);
+  return value(doc_, child_index);
 }
 
 inline bool value::contains(std::string_view key) const noexcept {
@@ -3639,24 +3739,16 @@ inline std::string_view value::key_at(
   if (base == nullptr || item < base) {
     return {};
   }
-  std::uint32_t current =
-      static_cast<std::uint32_t>(item - base) + 1;
-  for (std::size_t i = 0; i < member_index; ++i) {
-    const scanner::token* value_token = doc_->token_at(current + 1);
-    if (value_token == nullptr) {
-      return {};
-    }
-    if (token_is_container(*value_token)) {
-      const std::uint32_t next = value_token->subtree_end;
-      if (next <= current || next > item->subtree_end) {
-        return {};
-      }
-      current = next;
-    } else {
-      current += 2;
-    }
+  const std::uint32_t self_index =
+      static_cast<std::uint32_t>(item - base);
+  std::uint32_t key_index = 0;
+  if (!doc_->locate_child_cached(*item, self_index, member_index, true,
+                                 key_index) &&
+      !doc_->locate_child_direct(*item, self_index, member_index, true,
+                                 key_index)) {
+    return {};
   }
-  const scanner::token* key_token = doc_->token_at(current);
+  const scanner::token* key_token = doc_->token_at(key_index);
   if (key_token == nullptr) {
     return {};
   }
@@ -3864,6 +3956,308 @@ inline std::string_view document::string_content(
   return std::string_view{
       input_.data() + item.begin + 1,
       static_cast<std::size_t>(item.end - item.begin - 2)};
+}
+
+inline bool document::lookup_cache_matches(std::uint32_t key_token_index,
+                                           const char* key_data,
+                                           std::size_t key_size) const noexcept {
+  const scanner::token* key_token = token_at(key_token_index);
+  if (key_token == nullptr) {
+    return false;
+  }
+  std::string_view stored;
+  if (key_token->kind == scanner::token_kind::string) {
+    if (key_token->end < key_token->begin + 2U) {
+      return false;
+    }
+    stored = std::string_view{
+        input_.data() + key_token->begin + 1U,
+        static_cast<std::size_t>(key_token->end - key_token->begin - 2U)};
+  } else {
+    stored = string_content(*key_token);
+  }
+  return stored.size() == key_size &&
+         (key_size == 0 ||
+          detail::bytes_equal(stored.data(), key_data, key_size));
+}
+
+inline bool document::lookup_cache_rebuild(
+    lookup_cache_slot& slot, const scanner::token& object,
+    std::uint32_t object_index) const noexcept {
+  try {
+    const std::uint32_t token_total =
+        static_cast<std::uint32_t>(token_count_);
+    const std::uint32_t end = object.subtree_end;
+    if (tokens_ == nullptr || object_index >= token_total ||
+        end > token_total || object_index + 1U > end) {
+      return false;
+    }
+    const scanner::token* const stop = tokens_ + end;
+    const scanner::token* cursor = tokens_ + object_index + 1U;
+    if (cursor > stop) {
+      return false;
+    }
+    std::size_t needed = static_cast<std::size_t>(object.count) * 2U;
+    if (needed < 8U) {
+      needed = 8U;
+    }
+    std::size_t table_size = 8U;
+    while (table_size < needed) {
+      table_size <<= 1U;
+    }
+    slot.table.assign(table_size, lookup_cache_entry{});
+    const std::size_t mask = table_size - 1U;
+    const bool first_wins =
+        duplicate_policy_ == engine::format::duplicate_keys::first_wins;
+    while (cursor < stop) {
+      if (cursor + 1 >= stop) {
+        return false;
+      }
+      const scanner::token& key_token = cursor[0];
+      const scanner::token& value_token = cursor[1];
+      std::string_view key_view;
+      if (key_token.kind == scanner::token_kind::string) {
+        if (key_token.end < key_token.begin + 2U) {
+          return false;
+        }
+        key_view = std::string_view{
+            input_.data() + key_token.begin + 1U,
+            static_cast<std::size_t>(key_token.end - key_token.begin - 2U)};
+      } else if (key_token.kind == scanner::token_kind::string_escaped) {
+        key_view = string_content(key_token);
+        if (key_view.empty() && key_token.end > key_token.begin + 2U) {
+          return false;
+        }
+      } else {
+        return false;
+      }
+      const std::uint32_t hash =
+          detail::hash_key_bytes(key_view.data(), key_view.size());
+      const std::uint32_t key_index =
+          static_cast<std::uint32_t>(cursor - tokens_);
+      std::size_t position = static_cast<std::size_t>(hash) & mask;
+      bool duplicate = false;
+      while (slot.table[position].key_token != 0) {
+        const lookup_cache_entry& entry = slot.table[position];
+        if (entry.hash == hash &&
+            lookup_cache_matches(entry.key_token, key_view.data(),
+                                 key_view.size())) {
+          if (!first_wins) {
+            slot.table[position].key_token = key_index;
+          }
+          duplicate = true;
+          break;
+        }
+        position = (position + 1U) & mask;
+      }
+      if (!duplicate) {
+        slot.table[position] = lookup_cache_entry{hash, key_index};
+      }
+      if (token_is_container(value_token)) {
+        const std::uint32_t next = value_token.subtree_end;
+        const std::uint32_t current =
+            static_cast<std::uint32_t>(cursor - tokens_);
+        if (next <= current || next > end) {
+          return false;
+        }
+        cursor = tokens_ + next;
+      } else {
+        cursor += 2;
+      }
+    }
+    return true;
+  } catch (const std::bad_alloc&) {
+    slot.table.clear();
+    return false;
+  }
+}
+
+inline bool document::lookup_cached(const scanner::token& object,
+                                    std::uint32_t object_index,
+                                    const char* key_data,
+                                    std::size_t key_size,
+                                    value& out) const noexcept {
+  if (object.count < lookup_cache_min_members) {
+    return false;
+  }
+  lookup_cache_slot* slot = nullptr;
+  for (auto& candidate : lookup_cache_) {
+    if (candidate.object_token == object_index) {
+      slot = &candidate;
+      break;
+    }
+  }
+  if (slot == nullptr) {
+    slot = &lookup_cache_[lookup_cache_next_ % cache_slots];
+    lookup_cache_next_ = (lookup_cache_next_ + 1U) % cache_slots;
+    slot->object_token = no_cache_token;
+    if (!lookup_cache_rebuild(*slot, object, object_index)) {
+      slot->table.clear();
+      return false;
+    }
+    slot->object_token = object_index;
+  }
+  if (slot->table.empty()) {
+    return false;
+  }
+  const std::size_t mask = slot->table.size() - 1U;
+  const std::uint32_t hash =
+      detail::hash_key_bytes(key_data, key_size);
+  std::size_t position = static_cast<std::size_t>(hash) & mask;
+  for (;;) {
+    const lookup_cache_entry& entry = slot->table[position];
+    if (entry.key_token == 0) {
+      out = value{};
+      return true;
+    }
+    if (entry.hash == hash &&
+        lookup_cache_matches(entry.key_token, key_data, key_size)) {
+      out = value(this, entry.key_token + 1U);
+      return true;
+    }
+    position = (position + 1U) & mask;
+  }
+}
+
+inline bool document::locate_child_direct(const scanner::token& container,
+                                         std::uint32_t container_index,
+                                         std::size_t target_index,
+                                         bool object_keys,
+                                         std::uint32_t& out_token) const
+    noexcept {
+  const std::uint32_t token_total =
+      static_cast<std::uint32_t>(token_count_);
+  const std::uint32_t end = container.subtree_end;
+  if (tokens_ == nullptr || container_index >= token_total ||
+      end > token_total) {
+    return false;
+  }
+  std::uint32_t current = container_index + 1U;
+  for (std::size_t index = 0; index < target_index; ++index) {
+    if (current >= end) {
+      return false;
+    }
+    if (object_keys) {
+      if (current + 1U >= end) {
+        return false;
+      }
+      const scanner::token& value_token = tokens_[current + 1U];
+      if (token_is_container(value_token)) {
+        const std::uint32_t next = value_token.subtree_end;
+        if (next <= current + 1U || next > end) {
+          return false;
+        }
+        current = next;
+      } else {
+        current += 2U;
+      }
+    } else {
+      const scanner::token& child = tokens_[current];
+      if (token_is_container(child)) {
+        const std::uint32_t next = child.subtree_end;
+        if (next <= current || next > end) {
+          return false;
+        }
+        current = next;
+      } else {
+        ++current;
+      }
+    }
+  }
+  if (current >= end) {
+    return false;
+  }
+  out_token = current;
+  return true;
+}
+
+inline bool document::locate_child_cached(const scanner::token& container,
+                                          std::uint32_t container_index,
+                                          std::size_t target_index,
+                                          bool object_keys,
+                                          std::uint32_t& out_token) const
+    noexcept {
+  const std::uint32_t token_total =
+      static_cast<std::uint32_t>(token_count_);
+  const std::uint32_t end = container.subtree_end;
+  if (tokens_ == nullptr || container_index >= token_total ||
+      end > token_total) {
+    return false;
+  }
+  position_cache_slot* slot = nullptr;
+  for (auto& candidate : position_cache_) {
+    if (candidate.container_token == container_index) {
+      slot = &candidate;
+      break;
+    }
+  }
+  if (slot == nullptr) {
+    slot = &position_cache_[position_cache_next_ % cache_slots];
+    position_cache_next_ = (position_cache_next_ + 1U) % cache_slots;
+    slot->container_token = no_cache_token;
+    slot->child_tokens.clear();
+  }
+  try {
+    std::vector<std::uint32_t>& children = slot->child_tokens;
+    if (target_index < children.size()) {
+      out_token = children[target_index];
+      slot->container_token = container_index;
+      return true;
+    }
+    std::uint32_t current =
+        children.empty() ? container_index + 1U : children.back();
+    std::size_t produced = children.size();
+    while (produced <= target_index) {
+      if (produced != 0) {
+        if (current >= end) {
+          slot->container_token = no_cache_token;
+          return false;
+        }
+        const scanner::token& previous = tokens_[current];
+        if (object_keys) {
+          if (current + 1U >= end) {
+            slot->container_token = no_cache_token;
+            return false;
+          }
+          const scanner::token& value_token = tokens_[current + 1U];
+          if (token_is_container(value_token)) {
+            const std::uint32_t next = value_token.subtree_end;
+            if (next <= current + 1U || next > end) {
+              slot->container_token = no_cache_token;
+              return false;
+            }
+            current = next;
+          } else {
+            current += 2U;
+          }
+        } else {
+          if (token_is_container(previous)) {
+            const std::uint32_t next = previous.subtree_end;
+            if (next <= current || next > end) {
+              slot->container_token = no_cache_token;
+              return false;
+            }
+            current = next;
+          } else {
+            current += 1U;
+          }
+        }
+      }
+      if (current >= end) {
+        slot->container_token = no_cache_token;
+        return false;
+      }
+      children.push_back(current);
+      ++produced;
+    }
+    out_token = children[target_index];
+    slot->container_token = container_index;
+    return true;
+  } catch (const std::bad_alloc&) {
+    slot->container_token = no_cache_token;
+    slot->child_tokens.clear();
+    return false;
+  }
 }
 
 inline engine::result<document> document::parse(
