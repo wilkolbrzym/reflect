@@ -19,6 +19,7 @@ The JSON frontend lives under `src/formats/json/` and is built on
 | `reflect.json.io` | [io.md](io.md) | File helpers |
 | `reflect.json.patch` | [patch.md](patch.md) | RFC 6902 apply/diff |
 | `reflect.json.pointer` | [pointer.md](pointer.md) | RFC 6901 token parse/format and lookup |
+| `reflect.json.dom` | [dom.md](dom.md) | Padded input types and stateful DOM parser facade |
 
 ## Umbrella module `reflect.json`
 
@@ -37,6 +38,7 @@ export import reflect.json.builder;
 export import reflect.json.io;
 export import reflect.json.patch;
 export import reflect.json.pointer;
+export import reflect.json.dom;
 ```
 
 Notes:
@@ -50,9 +52,9 @@ Notes:
 - Importing `reflect` (top-level umbrella) exports `reflect.engine`,
   `reflect.engine.reflection`, `reflect.engine.format`, `reflect.simd`, and
   `reflect.json`.
-- The `reflect.json.stream`, `reflect.json.validate`, and `reflect.json.io`
-  modules also add convenience aliases/wrappers in namespace `reflect::json`
-  (see their pages).
+- The `reflect.json.stream`, `reflect.json.validate`, `reflect.json.io`, and
+  `reflect.json.dom` modules also add convenience aliases/wrappers in
+  namespace `reflect::json` (see their pages).
 
 ## Namespace `reflect::json` surface
 
@@ -78,12 +80,14 @@ After `import reflect.json;` (or `import reflect;`), these names in namespace
 - From `reflect.json.pointer`: `token_sequence`, `parse`, `format`,
   `resolve`, `find`, and `contains` in namespace `reflect::json::pointer`
   (module-specific namespace; see [pointer.md](pointer.md)).
+- From `reflect.json.dom`: aliases `padded_string` and `padded_string_view`;
+  the stateful parser facade lives in `reflect::json::dom::parser`.
 
 Module-specific namespaces stay authoritative: `reflect::json::scanner`,
 `reflect::json::parser`, `reflect::json::lexer`, `reflect::json::clean`,
-`reflect::json::ondemand`, and `reflect::json::io`/`patch`/`pointer` (with
-`io::`, `patch::`, and `pointer::` holding their own functions and aliases).
-`reflect.json.clean` also exposes the clean functions in
+`reflect::json::ondemand`, and `reflect::json::io`/`patch`/`pointer`/`dom`
+(with `io::`, `patch::`, `pointer::`, and `dom::` holding their own functions
+and aliases). `reflect.json.clean` also exposes the clean functions in
 `reflect::json::clean`; the top-level wrappers forward to them.
 
 ## Shared JSON behavior
