@@ -13,6 +13,10 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, repo:** Docs: Treat automated review comments as advisory ([#99](https://github.com/wilkolbrzym/reflect/pull/99)).
 - **ci, docs, repo:** Docs: Open pull requests when starting work on issues ([#101](https://github.com/wilkolbrzym/reflect/pull/101)).
 
+### Fixed
+
+- **api, docs, json, numbers, reflection, serializer, tests:** DOM/on-demand pointer and unsigned contracts plus stringify_to nested aliasing ([#82](https://github.com/wilkolbrzym/reflect/pull/82)).
+
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
 ### Added
