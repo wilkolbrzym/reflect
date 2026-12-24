@@ -1616,6 +1616,16 @@ inline constexpr std::uint32_t kEscapedFlag = 1U << 30;
 inline constexpr std::uint32_t kNonAsciiFlag = 1U << 31;
 inline constexpr std::size_t kMaxFastInput = std::size_t{1} << 26;
 
+// Inline SWAR popcount: the baseline x86-64 target has no POPCNT, and
+// std::popcount lowers to a libgcc __popcountdi2 call in hot block loops.
+inline unsigned popcount64(std::uint64_t value) noexcept {
+  value -= (value >> 1) & 0x5555555555555555ULL;
+  value = (value & 0x3333333333333333ULL) +
+          ((value >> 2) & 0x3333333333333333ULL);
+  value = (value + (value >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+  return static_cast<unsigned>((value * 0x0101010101010101ULL) >> 56);
+}
+
 // Writes the set bit positions of one 64-byte event mask in ascending order.
 // Callers guarantee at least 8 slots of slack beyond the reported tail.
 [[gnu::always_inline]] inline void write_event_bits(
@@ -1628,7 +1638,7 @@ inline constexpr std::size_t kMaxFastInput = std::size_t{1} << 26;
 #else
   std::uint32_t* const start = tail;
   std::uint32_t* dst = start;
-  const unsigned int count = static_cast<unsigned int>(std::popcount(bits));
+  const unsigned int count = popcount64(bits);
   unsigned int groups = (count + 3U) >> 2;
   do {
     *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
@@ -1648,14 +1658,6 @@ inline constexpr std::size_t kMaxFastInput = std::size_t{1} << 26;
 inline std::uint64_t bits_below(std::size_t bit) noexcept {
   return bit == 0 ? std::uint64_t{0}
                   : ((std::uint64_t{1} << bit) - std::uint64_t{1});
-}
-
-inline unsigned popcount64(std::uint64_t value) noexcept {
-  value -= (value >> 1) & 0x5555555555555555ULL;
-  value = (value & 0x3333333333333333ULL) +
-          ((value >> 2) & 0x3333333333333333ULL);
-  value = (value + (value >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-  return static_cast<unsigned>((value * 0x0101010101010101ULL) >> 56);
 }
 
 // Stage 1: block-at-a-time structural indexer. Produces a sorted array of
