@@ -179,11 +179,31 @@ inline std::uint32_t decode_utf8(std::string_view text, std::size_t pos,
   return 0;
 }
 
+inline bool canonical_plain_byte(unsigned char byte,
+                                 bool ascii_only) noexcept {
+  if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
+    return false;
+  }
+  return !ascii_only || byte < 0x80U;
+}
+
 inline void append_canonical_string(std::string& out, std::string_view text,
                                     bool ascii_only) {
   out.push_back('"');
   std::size_t pos = 0;
   while (pos < text.size()) {
+    const std::size_t start = pos;
+    while (pos < text.size() &&
+           canonical_plain_byte(static_cast<unsigned char>(text[pos]),
+                                ascii_only)) {
+      ++pos;
+    }
+    if (pos != start) {
+      out.append(text.data() + start, pos - start);
+    }
+    if (pos == text.size()) {
+      break;
+    }
     const unsigned char byte = static_cast<unsigned char>(text[pos]);
     if (byte < 0x80U) {
       switch (byte) {
@@ -209,18 +229,9 @@ inline void append_canonical_string(std::string& out, std::string_view text,
           out += "\\t";
           break;
         default:
-          if (byte < 0x20U) {
-            append_unicode_escape(out, byte);
-          } else {
-            out.push_back(static_cast<char>(byte));
-          }
+          append_unicode_escape(out, byte);
           break;
       }
-      ++pos;
-      continue;
-    }
-    if (!ascii_only) {
-      out.push_back(static_cast<char>(byte));
       ++pos;
       continue;
     }
