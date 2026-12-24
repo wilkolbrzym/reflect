@@ -217,8 +217,11 @@ class json_parser {
     return static_cast<std::uint32_t>(character - 'A') + 10U;
   }
 
+  // Standard RFC 8259 \uXXXX decoding to UTF-8. Bytes 0x80..0x7FF use two
+  // bytes; previously 0x80..0xFF were mapped to single raw bytes, which was
+  // not standard JSON text.
   void append_utf8(std::string& out, std::uint32_t codepoint) {
-    if (codepoint <= 0xFFU) {
+    if (codepoint <= 0x7FU) {
       out.push_back(static_cast<char>(codepoint));
     } else if (codepoint <= 0x7FFU) {
       out.push_back(static_cast<char>(0xC0U | (codepoint >> 6U)));
