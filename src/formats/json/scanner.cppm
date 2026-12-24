@@ -1636,22 +1636,12 @@ inline unsigned popcount64(std::uint64_t value) noexcept {
 #if defined(REFLECT_SCANNER_AVX2_WRITER)
   simd_writer::write_bits_avx2(tail, base, bits);
 #else
-  std::uint32_t* const start = tail;
-  std::uint32_t* dst = start;
-  const unsigned int count = popcount64(bits);
-  unsigned int groups = (count + 3U) >> 2;
+  std::uint32_t* dst = tail;
   do {
     *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
     bits &= bits - 1;
-    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    bits &= bits - 1;
-    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    bits &= bits - 1;
-    *dst++ = base + static_cast<std::uint32_t>(std::countr_zero(bits));
-    bits &= bits - 1;
-    --groups;
-  } while (groups != 0U);
-  tail = start + count;
+  } while (bits != 0);
+  tail = dst;
 #endif
 }
 
@@ -1780,10 +1770,10 @@ class stage1_indexer {
         prefix_xor(real_quote) ^ prev_inside_mask_;
     const std::uint64_t content = parity & ~real_quote & valid;
 
-    if ((control & (content | ~ws) & valid) != 0) {
+    if (control != 0 && (control & (content | ~ws) & valid) != 0) {
       return false;
     }
-    if ((non_ascii & ~content & valid) != 0) {
+    if (non_ascii != 0 && (non_ascii & ~content & valid) != 0) {
       return false;
     }
 
