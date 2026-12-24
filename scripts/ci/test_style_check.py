@@ -127,6 +127,20 @@ def main() -> int:
         check(not errors, f"valid fixture must pass: {errors!r}")
         check("style/architecture OK" in summary, "summary reports OK")
 
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        make_fixture(root)
+        write(
+            root,
+            "src/sanitize/runtime_impl.cpp",
+            "module reflect.sanitize.runtime;\n\nint impl_value = 1;\n",
+        )
+        errors, _summary = style_check.check_repository(root)
+        check(
+            not errors,
+            f"module implementation unit must pass: {errors!r}",
+        )
+
     expect_error(
         "emoji",
         lambda root: write(root, "README.md", "mark \U0001F600\n"),

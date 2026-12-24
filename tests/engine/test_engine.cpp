@@ -14,6 +14,9 @@
 
 import reflect.engine;
 import reflect.test.harness;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+import reflect.sanitize.runtime;
+#endif
 
 using reflect::engine::builder;
 using reflect::engine::document;
@@ -1637,7 +1640,18 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       const auto missing = b.make_double_range(9999, 4);
       const auto root =
           b.make_array({positive, negative_zero, invalid, missing});
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      auto options = reflect::sanitize::runtime::build_default_options();
+      options.continue_mode = true;
+      options.exit_on_error = false;
+      reflect::sanitize::runtime::reset_runtime(options);
+#endif
       document doc = b.finish(root);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      check(reflect::sanitize::runtime::active_runtime().violation_seen,
+            "raw floating range violation reported");
+      reflect::sanitize::runtime::reset_runtime_to_defaults();
+#endif
       check(doc.root()[0].is_double(), "range node is double");
       check_eq(doc.root()[0].as_double(), 12.5);
       check_eq(doc.root()[0].as_int64(), std::int64_t{0});

@@ -47,6 +47,10 @@ directly.
 | `reflect.engine` | [core/engine.md](api/core/engine.md) |
 | `reflect.engine.reflection` | [core/reflection.md](api/core/reflection.md) |
 | `reflect.engine.format` | [core/format.md](api/core/format.md) |
+| `reflect.sanitize` | [sanitize.md](api/sanitize.md) |
+| `reflect.sanitize.core` | [sanitize.md](api/sanitize.md) |
+| `reflect.sanitize.runtime` | [sanitize.md](api/sanitize.md) |
+| `reflect.sanitize.shadow` | [sanitize.md](api/sanitize.md) |
 | `reflect.json` | [json/README.md](api/json/README.md) |
 | `reflect.json.scanner` | [json/scanner.md](api/json/scanner.md) |
 | `reflect.json.clean` | [json/clean.md](api/json/clean.md) |
@@ -60,6 +64,11 @@ directly.
 | `reflect.json.patch` | [json/patch.md](api/json/patch.md) |
 | `reflect.json.stream` | [json/stream.md](api/json/stream.md) |
 | `reflect.json.validate` | [json/validate.md](api/json/validate.md) |
+
+The opt-in standalone ReflectSan C ABI static library target `reflectsan_rt`
+is documented in [api/sanitize.md](api/sanitize.md) under "C ABI runtime
+library"; it has no C++ module name and is built only when
+`REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS` is enabled.
 
 ## Corrections from the previous single-page reference
 

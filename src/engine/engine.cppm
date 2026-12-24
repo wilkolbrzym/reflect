@@ -15,6 +15,7 @@ module;
 #include <limits>
 #include <new>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -23,6 +24,11 @@ module;
 #include <vector>
 
 export module reflect.engine;
+
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+import reflect.sanitize.core;
+import reflect.sanitize.runtime;
+#endif
 
 export namespace reflect::engine {
 
@@ -711,6 +717,11 @@ class document {
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  // Out-of-line hook bridge: builds the flat DOM witness and submits it to
+  // the active ReflectSan runtime with the supplied static site id.
+  void sanitize_dom(std::uint32_t site_id) const;
+#endif
 
  private:
   friend class builder;
@@ -748,6 +759,49 @@ class document {
   std::vector<char, detail::pooled_allocator<char>> text_;
   std::uint32_t root_ = 0;
 };
+
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+inline void document::sanitize_dom(std::uint32_t site_id) const {
+  static_assert(static_cast<std::uint8_t>(kind::null_value) ==
+                    static_cast<std::uint8_t>(
+                        reflect::sanitize::core::node_kind::null_value),
+                "engine and sanitize node kinds must agree");
+  static_assert(static_cast<std::uint8_t>(kind::object) ==
+                    static_cast<std::uint8_t>(
+                        reflect::sanitize::core::node_kind::object),
+                "engine and sanitize node kinds must agree");
+  std::vector<reflect::sanitize::core::node_witness> nodes;
+  nodes.reserve(nodes_.size());
+  for (const node& entry : nodes_) {
+    std::uint32_t offset = 0;
+    std::uint32_t length = 0;
+    if (entry.type == kind::string || entry.type == kind::array ||
+        entry.type == kind::object ||
+        (entry.type == kind::floating && entry.flag)) {
+      offset = entry.data.range.offset;
+      length = entry.data.range.length;
+    }
+    nodes.push_back(reflect::sanitize::core::node_witness{
+        static_cast<reflect::sanitize::core::node_kind>(
+            static_cast<std::uint8_t>(entry.type)),
+        entry.flag, offset, length});
+  }
+  std::vector<reflect::sanitize::core::member_witness> members;
+  members.reserve(members_.size());
+  for (const member& entry : members_) {
+    members.push_back(reflect::sanitize::core::member_witness{
+        entry.key_offset, entry.key_length, entry.value_index});
+  }
+  const reflect::sanitize::core::dom_witness witness{
+      std::span<const reflect::sanitize::core::node_witness>{nodes},
+      std::span<const std::uint32_t>{elements_},
+      std::span<const reflect::sanitize::core::member_witness>{members},
+      text_.size(),
+      root_,
+  };
+  reflect::sanitize::runtime::check_dom_witness(witness, site_id);
+}
+#endif
 
 class value {
  public:
@@ -1533,6 +1587,11 @@ inline std::uint32_t builder::append_text(std::string_view text) {
 
 inline std::string_view builder::text_view(std::uint32_t offset,
                                            std::uint32_t length) const noexcept {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_text_range_witness(
+      doc_.text_.size(), offset, length,
+      reflect::sanitize::runtime::site_engine_builder_text_view);
+#endif
   if (length == 0 || offset > doc_.text_.size() ||
       length > doc_.text_.size() - offset) {
     return {};
@@ -1553,6 +1612,11 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_array_since(std::size_t mark) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_builder_mark_witness(
+      mark, doc_.elements_.size(),
+      reflect::sanitize::runtime::site_engine_builder_make_array_since);
+#endif
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.elements_.size() ? doc_.elements_.size() - mark : 0;
@@ -1590,6 +1654,11 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_object_since(std::size_t mark) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_builder_mark_witness(
+      mark, doc_.members_.size(),
+      reflect::sanitize::runtime::site_engine_builder_make_object_since);
+#endif
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.members_.size() ? doc_.members_.size() - mark : 0;
@@ -1731,6 +1800,9 @@ inline document builder::finish(std::uint32_t root_index) {
     doc_.nodes_.push_back(document::node{});
   }
   doc_.root_ = root_index < doc_.nodes_.size() ? root_index : 0;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  doc_.sanitize_dom(reflect::sanitize::runtime::site_engine_builder_finish);
+#endif
   return std::move(doc_);
 }
 

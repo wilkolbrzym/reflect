@@ -18,6 +18,10 @@ export module reflect.json.patch;
 import reflect.engine;
 import reflect.engine.format;
 import reflect.json.parser;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+import reflect.sanitize.core;
+import reflect.sanitize.runtime;
+#endif
 
 // Deterministic JSON Patch (RFC 6902) and JSON Pointer (RFC 6901) support.
 //
@@ -240,6 +244,11 @@ inline node from_value(const engine::value& input) {
   if (!initialize_node_from_value(root, input)) {
     return root;
   }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_patch_node_witness(
+      static_cast<std::uint8_t>(root.kind),
+      reflect::sanitize::runtime::site_patch_copy_node);
+#endif
   small_stack<convert_frame, 8> stack;
   stack.push(convert_frame{input, &root, 0,
                            root.kind == engine::kind::object, {}});
@@ -260,6 +269,11 @@ inline node from_value(const engine::value& input) {
       key.assign(key_view.data(), key_view.size());
     }
     ++stack.top().next;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    reflect::sanitize::runtime::check_patch_frame_next_witness(
+        stack.top().source.size(), stack.top().next,
+        reflect::sanitize::runtime::site_patch_frame_next);
+#endif
 
     node child;
     const bool child_is_container =
@@ -343,6 +357,10 @@ inline engine::document to_document(const node& input) {
                                   : source->object.size();
     if (top.next < count) {
       const std::size_t index = top.next++;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      reflect::sanitize::runtime::check_patch_frame_next_witness(
+          count, top.next, reflect::sanitize::runtime::site_patch_emit_next);
+#endif
       const node* child = source->kind == engine::kind::array
                               ? &source->array[index]
                               : &source->object[index];
@@ -583,6 +601,10 @@ inline std::optional<engine::error> parse_pointer(std::string_view raw,
       return parse_failure(engine::error_code::invalid_pointer,
                            "invalid pointer escape", std::string{raw});
     }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    reflect::sanitize::runtime::check_patch_path_witness(
+        decoded, reflect::sanitize::runtime::site_patch_path_token);
+#endif
     out.tokens.push_back(std::move(decoded));
     if (slash == std::string_view::npos) {
       break;
