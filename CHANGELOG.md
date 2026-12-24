@@ -44,6 +44,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs:** Docs: Document reflection depth and file IO limits ([#190](https://github.com/wilkolbrzym/reflect/pull/190)).
 - **build, json, tests:** Build: Support 32-bit x86 SSE2 build and tests ([#189](https://github.com/wilkolbrzym/reflect/pull/189)).
 - **json, performance, tests:** Performance: Streamline stage1 and stage2 hot paths ([#129](https://github.com/wilkolbrzym/reflect/pull/129)).
+- **docs, performance:** Docs: Refresh performance snapshot for 2026-12-24 ([#195](https://github.com/wilkolbrzym/reflect/pull/195)).
 
 ### Fixed
 
