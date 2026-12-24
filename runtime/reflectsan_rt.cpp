@@ -3,7 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -946,6 +949,326 @@ void report_append_json(Sink& out, const reflectsan_rt_report_state& state,
     report_append_entry(out, state.entries[index]);
   }
   out.append("]}\n");
+}
+
+
+const char* replay_mode_name(int value) noexcept {
+  switch (value) {
+    case REFLECTSAN_RT_MODE_FAST:
+      return "fast";
+    case REFLECTSAN_RT_MODE_FULL:
+      return "full";
+    case REFLECTSAN_RT_MODE_FUZZ:
+      return "fuzz";
+    case REFLECTSAN_RT_MODE_CI:
+      return "ci";
+  }
+  return "unknown";
+}
+
+template <typename Sink>
+void replay_append_canonical_options(
+    Sink& out, const reflectsan_rt_options& options) noexcept {
+  out.append(options.continue_mode != 0U ? "continue_mode=true;"
+                                         : "continue_mode=false;");
+  out.append(options.exit_on_error != 0U ? "exit_on_error=true;"
+                                         : "exit_on_error=false;");
+  out.append(options.flush_each_report != 0U
+                 ? "flush_each_report=true;"
+                 : "flush_each_report=false;");
+  out.append("mode=");
+  out.append(replay_mode_name(options.mode));
+  out.push_back(';');
+  out.append("quarantine_bytes=");
+  report_append_unsigned(out,
+                         static_cast<std::uint64_t>(options.quarantine_bytes));
+  out.push_back(';');
+  out.append("report_limit=");
+  report_append_unsigned(out,
+                         static_cast<std::uint64_t>(options.report_limit));
+  out.push_back(';');
+  out.append(options.symbolize != 0U ? "symbolize=true;"
+                                     : "symbolize=false;");
+  out.append(options.unsigned_overflow != 0U
+                 ? "unsigned_overflow=true;"
+                 : "unsigned_overflow=false;");
+}
+
+template <typename Sink>
+void replay_append_command_text(
+    Sink& out, const reflectsan_rt_options& options) noexcept {
+  out.append("reflectsan replay --mode ");
+  out.append(replay_mode_name(options.mode));
+  out.append(" --options \"");
+  replay_append_canonical_options(out, options);
+  out.append("\" --input input.bin --report report.json");
+}
+
+template <typename Sink>
+void replay_append_meta_json(Sink& out,
+                             const reflectsan_rt_options& options,
+                             const reflectsan_rt_report_state& report,
+                             std::size_t input_size,
+                             std::string_view sha256) noexcept {
+  char command_buffer[REFLECTSAN_RT_REPLAY_COMMAND_CAPACITY];
+  report_fixed_sink command_sink{};
+  command_sink.data = command_buffer;
+  command_sink.capacity = sizeof(command_buffer);
+  replay_append_command_text(command_sink, options);
+  const std::size_t command_size =
+      command_sink.size < sizeof(command_buffer) ? command_sink.size
+                                                 : sizeof(command_buffer);
+  out.append("{\"schema\":");
+  report_append_escaped(out, "reflectsan.replay.v1");
+  out.append(",\"tool_version\":");
+  report_append_escaped(out, "0.1.0");
+  out.append(",\"abi_version\":");
+  report_append_unsigned(out, REFLECTSAN_RT_ABI_VERSION);
+  out.append(",\"mode\":");
+  report_append_escaped(out, replay_mode_name(options.mode));
+  out.append(",\"canonical_options\":\"");
+  replay_append_canonical_options(out, options);
+  out.push_back('"');
+  out.append(",\"input_size\":");
+  report_append_unsigned(out, static_cast<std::uint64_t>(input_size));
+  out.append(",\"sha256\":");
+  report_append_escaped(out, sha256);
+  out.append(",\"first_error\":");
+  if (report.entry_count == 0U) {
+    out.append("null");
+  } else {
+    report_append_entry(out, report.entries[0]);
+  }
+  out.append(",\"replay_command\":");
+  report_append_escaped(
+      out, std::string_view{command_buffer, command_size});
+  out.append("}\n");
+}
+
+class replay_sha256_hasher {
+ public:
+  void update(const void* data, std::size_t size) noexcept {
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    for (std::size_t index = 0; index < size; ++index) {
+      buffer_[buffered_] = bytes[index];
+      ++buffered_;
+      if (buffered_ == sizeof(buffer_)) {
+        compress(buffer_);
+        buffered_ = 0U;
+        total_bytes_ += 64U;
+      }
+    }
+  }
+
+  void finish(std::uint8_t digest[32]) noexcept {
+    const std::uint64_t total_bits = (total_bytes_ + buffered_) * 8U;
+    buffer_[buffered_] = 0x80U;
+    ++buffered_;
+    if (buffered_ > 56U) {
+      while (buffered_ < sizeof(buffer_)) {
+        buffer_[buffered_] = 0U;
+        ++buffered_;
+      }
+      compress(buffer_);
+      buffered_ = 0U;
+    }
+    while (buffered_ < 56U) {
+      buffer_[buffered_] = 0U;
+      ++buffered_;
+    }
+    for (unsigned int shift = 56U;; shift -= 8U) {
+      buffer_[buffered_] =
+          static_cast<std::uint8_t>((total_bits >> shift) & 0xFFU);
+      ++buffered_;
+      if (shift == 0U) {
+        break;
+      }
+    }
+    compress(buffer_);
+    for (std::size_t index = 0; index < 8U; ++index) {
+      const std::uint32_t word = state_[index];
+      digest[index * 4U] = static_cast<std::uint8_t>(word >> 24U);
+      digest[index * 4U + 1U] = static_cast<std::uint8_t>(word >> 16U);
+      digest[index * 4U + 2U] = static_cast<std::uint8_t>(word >> 8U);
+      digest[index * 4U + 3U] = static_cast<std::uint8_t>(word);
+    }
+  }
+
+ private:
+  static constexpr std::uint32_t rotate_right(std::uint32_t value,
+                                              unsigned int amount) noexcept {
+    return (value >> amount) | (value << (32U - amount));
+  }
+
+  static constexpr std::uint32_t round_constants[64] = {
+      0x428A2F98U, 0x71374491U, 0xB5C0FBCFU, 0xE9B5DBA5U, 0x3956C25BU,
+      0x59F111F1U, 0x923F82A4U, 0xAB1C5ED5U, 0xD807AA98U, 0x12835B01U,
+      0x243185BEU, 0x550C7DC3U, 0x72BE5D74U, 0x80DEB1FEU, 0x9BDC06A7U,
+      0xC19BF174U, 0xE49B69C1U, 0xEFBE4786U, 0x0FC19DC6U, 0x240CA1CCU,
+      0x2DE92C6FU, 0x4A7484AAU, 0x5CB0A9DCU, 0x76F988DAU, 0x983E5152U,
+      0xA831C66DU, 0xB00327C8U, 0xBF597FC7U, 0xC6E00BF3U, 0xD5A79147U,
+      0x06CA6351U, 0x14292967U, 0x27B70A85U, 0x2E1B2138U, 0x4D2C6DFCU,
+      0x53380D13U, 0x650A7354U, 0x766A0ABBU, 0x81C2C92EU, 0x92722C85U,
+      0xA2BFE8A1U, 0xA81A664BU, 0xC24B8B70U, 0xC76C51A3U, 0xD192E819U,
+      0xD6990624U, 0xF40E3585U, 0x106AA070U, 0x19A4C116U, 0x1E376C08U,
+      0x2748774CU, 0x34B0BCB5U, 0x391C0CB3U, 0x4ED8AA4AU, 0x5B9CCA4FU,
+      0x682E6FF3U, 0x748F82EEU, 0x78A5636FU, 0x84C87814U, 0x8CC70208U,
+      0x90BEFFFAU, 0xA4506CEBU, 0xBEF9A3F7U, 0xC67178F2U};
+
+  void compress(const std::uint8_t* block) noexcept {
+    std::uint32_t words[64];
+    for (std::size_t index = 0; index < 16U; ++index) {
+      const std::size_t offset = index * 4U;
+      words[index] =
+          (static_cast<std::uint32_t>(block[offset]) << 24U) |
+          (static_cast<std::uint32_t>(block[offset + 1U]) << 16U) |
+          (static_cast<std::uint32_t>(block[offset + 2U]) << 8U) |
+          static_cast<std::uint32_t>(block[offset + 3U]);
+    }
+    for (std::size_t index = 16U; index < 64U; ++index) {
+      const std::uint32_t previous = words[index - 15U];
+      const std::uint32_t older = words[index - 2U];
+      const std::uint32_t sigma0 = rotate_right(previous, 7U) ^
+                                   rotate_right(previous, 18U) ^
+                                   (previous >> 3U);
+      const std::uint32_t sigma1 = rotate_right(older, 17U) ^
+                                   rotate_right(older, 19U) ^ (older >> 10U);
+      words[index] = words[index - 16U] + sigma0 + words[index - 7U] +
+                     sigma1;
+    }
+    std::uint32_t a = state_[0];
+    std::uint32_t b = state_[1];
+    std::uint32_t c = state_[2];
+    std::uint32_t d = state_[3];
+    std::uint32_t e = state_[4];
+    std::uint32_t f = state_[5];
+    std::uint32_t g = state_[6];
+    std::uint32_t h = state_[7];
+    for (std::size_t index = 0; index < 64U; ++index) {
+      const std::uint32_t sum1 = rotate_right(e, 6U) ^
+                                 rotate_right(e, 11U) ^
+                                 rotate_right(e, 25U);
+      const std::uint32_t choice = (e & f) ^ (~e & g);
+      const std::uint32_t temp1 =
+          h + sum1 + choice + round_constants[index] + words[index];
+      const std::uint32_t sum0 = rotate_right(a, 2U) ^
+                                 rotate_right(a, 13U) ^
+                                 rotate_right(a, 22U);
+      const std::uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
+      const std::uint32_t temp2 = sum0 + majority;
+      h = g;
+      g = f;
+      f = e;
+      e = d + temp1;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2;
+    }
+    state_[0] += a;
+    state_[1] += b;
+    state_[2] += c;
+    state_[3] += d;
+    state_[4] += e;
+    state_[5] += f;
+    state_[6] += g;
+    state_[7] += h;
+  }
+
+  std::uint32_t state_[8] = {0x6A09E667U, 0xBB67AE85U, 0x3C6EF372U,
+                             0xA54FF53AU, 0x510E527FU, 0x9B05688CU,
+                             0x1F83D9ABU, 0x5BE0CD19U};
+  std::uint8_t buffer_[64]{};
+  std::size_t buffered_ = 0U;
+  std::uint64_t total_bytes_ = 0U;
+};
+
+void replay_sha256_update_decimal(replay_sha256_hasher& hasher,
+                                  std::uint64_t value) noexcept {
+  char digits[20];
+  std::size_t count = 0U;
+  do {
+    digits[count] = static_cast<char>('0' + (value % 10U));
+    ++count;
+    value /= 10U;
+  } while (value != 0U);
+  char reversed[20];
+  for (std::size_t index = 0; index < count; ++index) {
+    reversed[index] = digits[count - 1U - index];
+  }
+  hasher.update(reversed, count);
+}
+
+void replay_sha256_update_field(replay_sha256_hasher& hasher,
+                                const char* data,
+                                std::size_t size) noexcept {
+  replay_sha256_update_decimal(hasher,
+                               static_cast<std::uint64_t>(size));
+  hasher.update(":", 1U);
+  if (size != 0U) {
+    hasher.update(data, size);
+  }
+  hasher.update(";", 1U);
+}
+
+void replay_compute_sha256(
+    const reflectsan_rt_options& options, const void* input,
+    std::size_t input_size,
+    char out[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY]) {
+  replay_sha256_hasher hasher;
+  replay_sha256_update_field(hasher, "reflectsan.replay.v1", 20U);
+  replay_sha256_update_field(hasher, "0.1.0", 5U);
+  replay_sha256_update_field(hasher, "1", 1U);
+  const char* mode = replay_mode_name(options.mode);
+  replay_sha256_update_field(hasher, mode, std::strlen(mode));
+  char canonical[REFLECTSAN_RT_REPLAY_CANONICAL_OPTIONS_CAPACITY];
+  report_fixed_sink canonical_sink{};
+  canonical_sink.data = canonical;
+  canonical_sink.capacity = sizeof(canonical);
+  replay_append_canonical_options(canonical_sink, options);
+  const std::size_t canonical_size =
+      canonical_sink.size < sizeof(canonical) ? canonical_sink.size
+                                              : sizeof(canonical);
+  replay_sha256_update_field(hasher, canonical, canonical_size);
+  replay_sha256_update_decimal(hasher,
+                               static_cast<std::uint64_t>(input_size));
+  hasher.update(":", 1U);
+  if (input_size != 0U) {
+    hasher.update(input, input_size);
+  }
+  hasher.update(";", 1U);
+  std::uint8_t digest[32];
+  hasher.finish(digest);
+  constexpr char hex[] = "0123456789abcdef";
+  for (std::size_t index = 0; index < 32U; ++index) {
+    out[index * 2U] = hex[(digest[index] >> 4U) & 0x0FU];
+    out[index * 2U + 1U] = hex[digest[index] & 0x0FU];
+  }
+  out[64] = '\0';
+}
+
+void clear_replay_error(reflectsan_rt_replay_error* error) noexcept {
+  if (error == nullptr) {
+    return;
+  }
+  error->code = REFLECTSAN_RT_REPLAY_OK;
+  error->detail[0] = '\0';
+}
+
+void set_replay_error(reflectsan_rt_replay_error* error, int code,
+                      std::string_view detail) noexcept {
+  if (error == nullptr) {
+    return;
+  }
+  error->code = code;
+  copy_truncated(error->detail, sizeof(error->detail), detail);
+}
+
+int replay_write_file_chunk(void* context, const char* data,
+                            std::size_t size) noexcept {
+  auto* stream = static_cast<std::ofstream*>(context);
+  stream->write(data, static_cast<std::streamsize>(size));
+  return stream->good() ? 1 : 0;
 }
 
 }  // namespace
@@ -2081,5 +2404,232 @@ int reflectsan_rt_report_write_json(
   sink.context = context;
   report_append_json(sink, *state, std::string_view{mode}, input_size);
   return sink.finish() ? 1 : 0;
+}
+
+size_t reflectsan_rt_replay_canonical_options(
+    const reflectsan_rt_options* options, char* buffer, size_t capacity,
+    int* complete) {
+  if (complete != nullptr) {
+    *complete = 0;
+  }
+  if (options == nullptr) {
+    return 0U;
+  }
+  report_fixed_sink sink{};
+  sink.data = buffer;
+  sink.capacity = buffer == nullptr ? 0U : capacity;
+  replay_append_canonical_options(sink, *options);
+  if (complete != nullptr) {
+    *complete = sink.overflow ? 0 : 1;
+  }
+  return sink.size;
+}
+
+size_t reflectsan_rt_replay_command(const reflectsan_rt_options* options,
+                                    char* buffer, size_t capacity,
+                                    int* complete) {
+  if (complete != nullptr) {
+    *complete = 0;
+  }
+  if (options == nullptr) {
+    return 0U;
+  }
+  report_fixed_sink sink{};
+  sink.data = buffer;
+  sink.capacity = buffer == nullptr ? 0U : capacity;
+  replay_append_command_text(sink, *options);
+  if (complete != nullptr) {
+    *complete = sink.overflow ? 0 : 1;
+  }
+  return sink.size;
+}
+
+int reflectsan_rt_replay_sha256(const reflectsan_rt_options* options,
+                               const void* input, size_t input_size,
+                               char* out_sha256, size_t out_capacity) {
+  if (options == nullptr || out_sha256 == nullptr ||
+      out_capacity < REFLECTSAN_RT_REPLAY_SHA256_CAPACITY ||
+      (input == nullptr && input_size != 0U)) {
+    return 0;
+  }
+  replay_compute_sha256(*options, input, input_size, out_sha256);
+  return 1;
+}
+
+size_t reflectsan_rt_replay_render_meta_fixed(
+    const reflectsan_rt_options* options,
+    const reflectsan_rt_report_state* report, size_t input_size,
+    const char* sha256, char* buffer, size_t capacity, int* complete) {
+  if (complete != nullptr) {
+    *complete = 0;
+  }
+  if (options == nullptr || report == nullptr || sha256 == nullptr) {
+    return 0U;
+  }
+  report_fixed_sink sink{};
+  sink.data = buffer;
+  sink.capacity = buffer == nullptr ? 0U : capacity;
+  replay_append_meta_json(sink, *options, *report, input_size,
+                          std::string_view{sha256});
+  if (complete != nullptr) {
+    *complete = sink.overflow ? 0 : 1;
+  }
+  return sink.size;
+}
+
+int reflectsan_rt_replay_write_meta_json(
+    const reflectsan_rt_options* options,
+    const reflectsan_rt_report_state* report, size_t input_size,
+    const char* sha256, reflectsan_rt_report_write_function write,
+    void* context) {
+  if (options == nullptr || report == nullptr || sha256 == nullptr ||
+      write == nullptr) {
+    return 0;
+  }
+  report_stream_sink<4096> sink{};
+  sink.write = write;
+  sink.context = context;
+  replay_append_meta_json(sink, *options, *report, input_size,
+                          std::string_view{sha256});
+  return sink.finish() ? 1 : 0;
+}
+
+int reflectsan_rt_replay_write_artifact(
+    const reflectsan_rt_options* options,
+    const reflectsan_rt_report_state* report, const void* input,
+    size_t input_size, size_t declared_input_size,
+    reflectsan_rt_replay_artifact* artifact,
+    reflectsan_rt_replay_error* error) {
+  clear_replay_error(error);
+  if (artifact != nullptr) {
+    std::memset(artifact, 0, sizeof(*artifact));
+  }
+  if (options == nullptr || report == nullptr || artifact == nullptr ||
+      (input == nullptr && input_size != 0U)) {
+    set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
+                     "invalid argument");
+    return 0;
+  }
+  if (options->artifact_dir[0] == '\0') {
+    set_replay_error(error, REFLECTSAN_RT_REPLAY_ARTIFACT_DIR_REQUIRED,
+                     "artifact_dir is required");
+    return 0;
+  }
+  char sha256[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+  replay_compute_sha256(*options, input, input_size, sha256);
+  const std::filesystem::path root{options->artifact_dir};
+  const std::filesystem::path directory = root / sha256;
+  std::error_code filesystem_error;
+  std::filesystem::create_directories(directory, filesystem_error);
+  if (filesystem_error) {
+    set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                     "failed to create artifact directory");
+    return 0;
+  }
+  const std::size_t declared_size =
+      declared_input_size == REFLECTSAN_RT_NO_VALUE ? input_size
+                                                    : declared_input_size;
+  const std::filesystem::path input_path = directory / "input.bin";
+  {
+    std::ofstream stream{input_path, std::ios::binary | std::ios::trunc};
+    if (!stream) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write input.bin");
+      return 0;
+    }
+    if (input_size != 0U) {
+      stream.write(static_cast<const char*>(input),
+                   static_cast<std::streamsize>(input_size));
+    }
+    stream.close();
+    if (!stream) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write input.bin");
+      return 0;
+    }
+  }
+  const std::filesystem::path report_path = directory / "report.json";
+  {
+    std::ofstream stream{report_path, std::ios::binary | std::ios::trunc};
+    if (!stream) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write report.json");
+      return 0;
+    }
+    report_stream_sink<4096> sink{};
+    sink.write = replay_write_file_chunk;
+    sink.context = &stream;
+    report_append_json(sink, *report,
+                       std::string_view{replay_mode_name(options->mode)},
+                       declared_size);
+    if (!sink.finish()) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write report.json");
+      return 0;
+    }
+    stream.close();
+    if (!stream) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write report.json");
+      return 0;
+    }
+  }
+  const std::filesystem::path meta_path = directory / "meta.json";
+  {
+    std::ofstream stream{meta_path, std::ios::binary | std::ios::trunc};
+    if (!stream) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write meta.json");
+      return 0;
+    }
+    report_stream_sink<4096> sink{};
+    sink.write = replay_write_file_chunk;
+    sink.context = &stream;
+    replay_append_meta_json(sink, *options, *report, input_size,
+                            std::string_view{sha256});
+    if (!sink.finish()) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write meta.json");
+      return 0;
+    }
+    stream.close();
+    if (!stream) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write meta.json");
+      return 0;
+    }
+  }
+  const std::filesystem::path command_path = directory / "command.txt";
+  {
+    std::ofstream stream{command_path, std::ios::binary | std::ios::trunc};
+    if (!stream) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write command.txt");
+      return 0;
+    }
+    report_stream_sink<4096> sink{};
+    sink.write = replay_write_file_chunk;
+    sink.context = &stream;
+    replay_append_command_text(sink, *options);
+    sink.push_back('\n');
+    if (!sink.finish()) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write command.txt");
+      return 0;
+    }
+    stream.close();
+    if (!stream) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to write command.txt");
+      return 0;
+    }
+  }
+  copy_truncated(artifact->sha256, sizeof(artifact->sha256),
+                 std::string_view{sha256});
+  const std::string directory_text = directory.string();
+  copy_truncated(artifact->directory, sizeof(artifact->directory),
+                 directory_text);
+  clear_replay_error(error);
+  return 1;
 }
 }  // extern "C"

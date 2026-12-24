@@ -28,6 +28,11 @@ extern "C" {
 #define REFLECTSAN_RT_REPORT_DETAIL_CAPACITY 192U
 #define REFLECTSAN_RT_REPORT_PROVENANCE_KIND_CAPACITY 24U
 #define REFLECTSAN_RT_REPORT_PROVENANCE_DETAIL_CAPACITY 64U
+#define REFLECTSAN_RT_REPLAY_SHA256_CAPACITY 65U
+#define REFLECTSAN_RT_REPLAY_CANONICAL_OPTIONS_CAPACITY 256U
+#define REFLECTSAN_RT_REPLAY_COMMAND_CAPACITY 384U
+#define REFLECTSAN_RT_REPLAY_DIRECTORY_CAPACITY 384U
+#define REFLECTSAN_RT_REPLAY_ERROR_DETAIL_CAPACITY 128U
 #define REFLECTSAN_RT_NO_VALUE SIZE_MAX
 
 #define REFLECTSAN_RT_SHADOW_REDZONE 0xF1U
@@ -297,6 +302,24 @@ typedef int (*reflectsan_rt_report_write_function)(void* context,
                                                     const char* data,
                                                     size_t size);
 
+typedef enum reflectsan_rt_replay_error_code {
+  REFLECTSAN_RT_REPLAY_OK = 0,
+  REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT = 1,
+  REFLECTSAN_RT_REPLAY_ARTIFACT_DIR_REQUIRED = 2,
+  REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR = 3
+} reflectsan_rt_replay_error_code;
+
+/* Fixed-capacity result of writing a replay artifact directory. */
+typedef struct reflectsan_rt_replay_artifact {
+  char sha256[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+  char directory[REFLECTSAN_RT_REPLAY_DIRECTORY_CAPACITY];
+} reflectsan_rt_replay_artifact;
+
+typedef struct reflectsan_rt_replay_error {
+  int code;
+  char detail[REFLECTSAN_RT_REPLAY_ERROR_DETAIL_CAPACITY];
+} reflectsan_rt_replay_error;
+
 /* Runtime ABI and schema identifiers. */
 uint32_t reflectsan_rt_abi_version(void);
 const char* reflectsan_rt_tool_version(void);
@@ -401,6 +424,65 @@ int reflectsan_rt_report_write_json(
     const reflectsan_rt_report_state* state, const char* mode,
     size_t input_size, reflectsan_rt_report_write_function write,
     void* context);
+
+/*
+ * Deterministic replay helpers mirroring the module replay contracts.
+ * canonical_options renders the sorted option string excluding artifact_dir,
+ * and command renders the replay command line without a trailing newline.
+ * Both fixed renderers return the exact byte length, write up to capacity
+ * bytes, leave bytes past the written prefix untouched, and set *complete
+ * (when non-null) to 1 only when the text fit. Null options produce no output.
+ */
+size_t reflectsan_rt_replay_canonical_options(
+    const reflectsan_rt_options* options, char* buffer, size_t capacity,
+    int* complete);
+size_t reflectsan_rt_replay_command(const reflectsan_rt_options* options,
+                                    char* buffer, size_t capacity,
+                                    int* complete);
+
+/*
+ * Computes the canonical replay SHA-256 over length-prefixed schema, tool
+ * version, ABI version, mode, canonical options, and input bytes. Returns 1
+ * and writes 64 lowercase hex digits plus a NUL terminator on success. Returns
+ * 0 without writing output when options, out_sha256, or capacity is invalid,
+ * or when input is null with nonzero input_size.
+ */
+int reflectsan_rt_replay_sha256(const reflectsan_rt_options* options,
+                               const void* input, size_t input_size,
+                               char* out_sha256, size_t out_capacity);
+
+/*
+ * Deterministic reflectsan.replay.v1 metadata renderer matching the module
+ * field order, escaping, and trailing newline. report may be an empty state;
+ * sha256 is echoed as supplied. The fixed renderer follows the same buffer
+ * and *complete contract as the report renderer. The streaming renderer
+ * returns 1 when all chunks are accepted and 0 on invalid input or rejection.
+ */
+size_t reflectsan_rt_replay_render_meta_fixed(
+    const reflectsan_rt_options* options,
+    const reflectsan_rt_report_state* report, size_t input_size,
+    const char* sha256, char* buffer, size_t capacity, int* complete);
+int reflectsan_rt_replay_write_meta_json(
+    const reflectsan_rt_options* options,
+    const reflectsan_rt_report_state* report, size_t input_size,
+    const char* sha256, reflectsan_rt_report_write_function write,
+    void* context);
+
+/*
+ * Writes input.bin, report.json, meta.json, and command.txt under
+ * <artifact_dir>/<sha256>/ and fills artifact with the hash and directory.
+ * declared_input_size uses REFLECTSAN_RT_NO_VALUE to select input_size for the
+ * report input_size field; meta.json always records the actual input_size.
+ * The artifact and error outputs are cleared on entry. Returns 1 on success
+ * and 0 on invalid arguments, an empty artifact_dir, or filesystem failure,
+ * filling error with a stable code and detail.
+ */
+int reflectsan_rt_replay_write_artifact(
+    const reflectsan_rt_options* options,
+    const reflectsan_rt_report_state* report, const void* input,
+    size_t input_size, size_t declared_input_size,
+    reflectsan_rt_replay_artifact* artifact,
+    reflectsan_rt_replay_error* error);
 
 /* Deterministic shadow name helpers. Invalid values return "unknown". */
 const char* reflectsan_rt_region_name(reflectsan_rt_region_kind value);
