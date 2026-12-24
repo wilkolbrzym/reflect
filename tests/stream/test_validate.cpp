@@ -1227,3 +1227,108 @@ void expect_validate_many_error(
       check_parity(raw_utf8, lenient, "lenient utf8 valid");
       check_parity(raw_utf8, stream_options{}, "strict utf8 invalid");
     }};
+
+// @test validate.fast_path.slow_parity
+[[maybe_unused]] static const registrar test_validate_fast_path_slow_parity{
+    "validate.fast_path.slow_parity", [] {
+      const auto check_slow_parity = [](std::string_view input,
+                                        std::string_view what) {
+        parse_options slow_options;
+        slow_options.duplicates = duplicate_keys::reject;
+        const auto fast = validate(input);
+        const auto slow = validate(input, slow_options);
+        if (fast.has_value() != slow.has_value()) {
+          fail(std::string{what} + ": validity mismatch on " +
+               quote(input) + " fast=" + (fast ? "ok" : "error") +
+               " slow=" + (slow ? "ok" : "error"));
+        }
+        if (slow) {
+          return;
+        }
+        const error& got = fast.error();
+        const error& expected = slow.error();
+        if (got.offset != expected.offset || got.code != expected.code ||
+            got.line != expected.line || got.column != expected.column ||
+            std::string_view{got.message} != expected.message) {
+          fail(std::string{what} + ": diagnostic mismatch on " + quote(input) +
+               " got " + reflect::test::describe(got) + " expected " +
+               reflect::test::describe(expected));
+        }
+      };
+
+      const std::string_view specials[] = {
+          "\\n",         "\\\"",      "\\\\",       "\\u00e9",
+          "\xC3\xA9",    "\\uD83D\\uDE00", "\\q",    "\xC3\x28",
+          "\\uD800",     "\xC0\xAF",  "\\uDC00",    "\xED\xA0\x80",
+      };
+      for (std::size_t pad = 0; pad <= 96; ++pad) {
+        for (const std::string_view special : specials) {
+          std::string text = "{\"k\":\"";
+          text.append(pad, 'a');
+          text.append(special);
+          text.append((pad * 7) % 23, 'b');
+          text += "\"}";
+          check_slow_parity(text, "string special boundary");
+          std::string truncated = text;
+          truncated.pop_back();
+          check_slow_parity(truncated, "string truncated boundary");
+        }
+        for (const int raw_control : {0x00, 0x01, 0x0A, 0x1F, 0x7F}) {
+          const auto control = static_cast<unsigned char>(raw_control);
+          std::string raw = "{\"k\":\"";
+          raw.append(pad, 'a');
+          raw.push_back(static_cast<char>(control));
+          raw += "\"}";
+          check_slow_parity(raw, "raw control in string boundary");
+          std::string outside = "{\"k\":";
+          outside.append(pad, ' ');
+          outside.push_back(static_cast<char>(control));
+          outside += "1}";
+          check_slow_parity(outside, "control outside string boundary");
+        }
+        std::string outer = "[";
+        outer.append(pad, ' ');
+        outer += "{\"a\":[1,2,{\"b\":\"x\\\"y\"}]}";
+        outer.append((pad * 3) % 19, '\t');
+        outer += "]";
+        check_slow_parity(outer, "container whitespace boundary");
+      }
+
+      const std::string numbers[] = {
+          "0", "1", "-1", "10", "1.5", "-0.0", "1e0", "1E+9", "1e-12",
+          "0e0", "01", "-01", "1.", "1e", "1e+", "1e-", "1.5e", "-",
+          "--1", ".1", "+1", "1true", "9223372036854775808",
+          "12345678901234567890123456789012",
+      };
+      for (const std::string& token : numbers) {
+        for (std::size_t tail = 0; tail <= 40; ++tail) {
+          std::string input = token;
+          input.append(tail, ' ');
+          check_slow_parity(input, "number with tail");
+          std::string wrapped = "[";
+          wrapped += token;
+          wrapped += "]";
+          wrapped.append(tail, ' ');
+          check_slow_parity(wrapped, "wrapped number with tail");
+        }
+      }
+
+      for (std::size_t depth = 1; depth <= 80; ++depth) {
+        std::string nested(depth, '[');
+        nested += "1";
+        nested.append(depth, ']');
+        check_slow_parity(nested, "nested boundary");
+      }
+
+      const std::string truth_table[] = {
+          "t", "tr", "tru", "true", "truex", "f", "fa", "fal", "fals",
+          "false", "falsey", "n", "nu", "nul", "null", "nullx",
+      };
+      for (const std::string& token : truth_table) {
+        for (std::size_t tail = 0; tail <= 35; ++tail) {
+          std::string input = token;
+          input.append(tail, '\t');
+          check_slow_parity(input, "literal with tail");
+        }
+      }
+    }};
