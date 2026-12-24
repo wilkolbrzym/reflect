@@ -1153,7 +1153,10 @@ class serializer {
     bool sorted = false;
   };
 
-  static constexpr std::size_t kIterativeDepth = 256U;
+  // Keep recursive frames shallow enough for sanitizer-instrumented stacks;
+  // deeper containers use heap-backed iterative traversal with identical
+  // output.
+  static constexpr std::size_t kIterativeDepth = 32U;
 
   REFLECT_SERIALIZER_INLINE void write_item(const engine::value& current,
                                             std::size_t depth) {
