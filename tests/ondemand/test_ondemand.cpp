@@ -32,6 +32,7 @@ using reflect::engine::kind;
 using reflect::json::ondemand::document;
 using reflect::json::ondemand::field;
 using reflect::json::ondemand::number_type;
+using reflect::json::ondemand::object_lookup;
 using reflect::json::ondemand::owning_document;
 using reflect::json::ondemand::raw_json_string;
 using reflect::json::ondemand::value;
@@ -4868,6 +4869,574 @@ std::string od_repeat_inner_message(int depth, std::string_view leaf) {
       check(!malformed_typed.has_value(), "malformed typed input rejected");
       if (!malformed_typed) {
         check_eq(malformed_typed.error().code, error_code::unexpected_eof);
+      }
+    }};
+
+// @test ondemand.object_lookup_cursor_progression
+[[maybe_unused]] static const registrar test_ondemand_object_lookup_cursor{
+    "ondemand.object_lookup_cursor_progression", [] {
+      const std::string input =
+          "{\"id\":1,\"payload\":{\"nested\":[1,2,{\"deep\":true}]},"
+          "\"name\":\"alpha\",\"active\":true,\"score\":1.5}";
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+
+      object_lookup lookup = root.lookup();
+      check(lookup.valid(), "object lookup valid");
+      check(lookup.is_object(), "object lookup is_object");
+      check_eq(lookup.size(), std::size_t{5});
+      check_eq(lookup.count_elements(), std::size_t{5});
+      check(!lookup.empty(), "object lookup non-empty");
+      check_eq(lookup.position(), std::size_t{0});
+      check(!lookup.at_end(), "object lookup starts before end");
+
+      const auto id = lookup.find_field("id");
+      check(id.has_value(), "ordered lookup finds leading key");
+      if (id) {
+        check_eq(*id->get_int64(), std::int64_t{1});
+      }
+      check_eq(lookup.position(), std::size_t{1});
+
+      const auto name = lookup.find_field("name");
+      check(name.has_value(), "ordered lookup skips container subtree");
+      if (name) {
+        check_eq(*name->get_string(), std::string_view{"alpha"});
+      }
+      check_eq(lookup.position(), std::size_t{3});
+
+      const auto active = lookup.find_field("active");
+      check(active.has_value(), "ordered lookup finds boolean");
+      if (active) {
+        check_eq(*active->get_bool(), true);
+      }
+      check_eq(lookup.position(), std::size_t{4});
+
+      const auto score = lookup.find_field("score");
+      check(score.has_value(), "ordered lookup finds trailing key");
+      if (score) {
+        check_eq(*score->get_double(), 1.5);
+      }
+      check_eq(lookup.position(), std::size_t{5});
+      check(lookup.at_end(), "ordered lookup consumed object");
+
+      const auto passed = lookup.find_field("id");
+      check(!passed.has_value(), "ordered lookup rejects consumed key");
+      if (!passed) {
+        check_eq(passed.error().code, error_code::missing_key);
+        check_eq(passed.error().message, std::string{"missing key 'id'"});
+        check_eq(passed.error().offset, std::size_t{0});
+        check_eq(passed.error().line, std::uint32_t{1});
+        check_eq(passed.error().column, std::uint32_t{1});
+        check(passed.error().path.empty(), "lookup error has no path");
+      }
+      check_eq(lookup.position(), std::size_t{5});
+
+      lookup.rewind();
+      check_eq(lookup.position(), std::size_t{0});
+      check(!lookup.at_end(), "rewind restores cursor");
+      const auto again = lookup.find_field("id");
+      check(again.has_value(), "ordered lookup after rewind");
+      if (again) {
+        check_eq(*again->get_int64(), std::int64_t{1});
+      }
+      lookup.reset();
+      check_eq(lookup.position(), std::size_t{0});
+      const auto payload = lookup.find_field("payload");
+      check(payload.has_value(), "ordered lookup finds nested object");
+      if (payload) {
+        check(payload->is_object(), "nested payload is object");
+        object_lookup nested = payload->lookup();
+        check(nested.valid(), "nested lookup valid");
+        check_eq(nested.size(), std::size_t{1});
+        const auto nested_missing = nested.find_field("nested");
+        check(nested_missing.has_value(), "nested lookup finds key");
+        if (nested_missing) {
+          check(nested_missing->is_array(), "nested value is array");
+          check_eq(nested_missing->size(), std::size_t{3});
+        }
+      }
+      check_eq(lookup.position(), std::size_t{2});
+
+      // Copies carry independent cursor state and share the document.
+      object_lookup first = root.lookup();
+      object_lookup second = first;
+      const auto first_id = first.find_field("id");
+      check(first_id.has_value(), "copy lookup finds key");
+      check_eq(first.position(), std::size_t{1});
+      check_eq(second.position(), std::size_t{0});
+      const auto second_name = second.find_field("name");
+      check(second_name.has_value(), "copied lookup independent cursor");
+      if (second_name) {
+        check_eq(*second_name->get_string(), std::string_view{"alpha"});
+      }
+      check_eq(second.position(), std::size_t{3});
+      check_eq(first.position(), std::size_t{1});
+
+      // Document and owning-document convenience factories.
+      auto doc_lookup = doc.lookup();
+      check(doc_lookup.valid(), "document lookup valid");
+      const auto doc_id = doc_lookup.find_field("id");
+      check(doc_id.has_value(), "document lookup finds key");
+      auto owned = reflect::json::ondemand::parse_owning(input);
+      check(owned.has_value(), "owning parse for lookup");
+      if (owned) {
+        auto owned_lookup = owned->lookup();
+        check(owned_lookup.valid(), "owning lookup valid");
+        const auto owned_name = owned_lookup.find_field("name");
+        check(owned_name.has_value(), "owning lookup finds key");
+        if (owned_name) {
+          check_eq(*owned_name->get_string(), std::string_view{"alpha"});
+        }
+      }
+    }};
+
+// @test ondemand.object_lookup_unordered_and_rewind
+[[maybe_unused]] static const registrar test_ondemand_object_lookup_unordered{
+    "ondemand.object_lookup_unordered_and_rewind", [] {
+      const document doc = parse_doc("{\"a\":1,\"b\":2,\"c\":3}");
+      const value root = doc.root();
+
+      object_lookup lookup = root.lookup();
+      const auto b = lookup.find_field("b");
+      check(b.has_value(), "ordered lookup finds middle key");
+      if (b) {
+        check_eq(*b->get_int64(), std::int64_t{2});
+      }
+      check_eq(lookup.position(), std::size_t{2});
+
+      const auto passed_a = lookup.find_field("a");
+      check(!passed_a.has_value(), "ordered miss for consumed key");
+      if (!passed_a) {
+        check_eq(passed_a.error().code, error_code::missing_key);
+        check_eq(passed_a.error().message, std::string{"missing key 'a'"});
+      }
+      check_eq(lookup.position(), std::size_t{3});
+      check(lookup.at_end(), "ordered miss leaves cursor at end");
+
+      const auto missing = lookup.find_field("missing");
+      check(!missing.has_value(), "ordered lookup misses absent key");
+      if (!missing) {
+        check_eq(missing.error().code, error_code::missing_key);
+        check_eq(missing.error().message,
+                 std::string{"missing key 'missing'"});
+      }
+
+      lookup.rewind();
+      const auto c = lookup.find_field_unordered("c");
+      check(c.has_value(), "unordered lookup finds trailing key");
+      if (c) {
+        check_eq(*c->get_int64(), std::int64_t{3});
+      }
+      check_eq(lookup.position(), std::size_t{3});
+      check(lookup.at_end(), "unordered lookup consumed suffix");
+
+      const auto a = lookup.find_field_unordered("a");
+      check(a.has_value(), "unordered lookup rewinds for prefix key");
+      if (a) {
+        check_eq(*a->get_int64(), std::int64_t{1});
+      }
+      check_eq(lookup.position(), std::size_t{1});
+      check(!lookup.at_end(), "rewind hit sets cursor after match");
+
+      const auto next_b = lookup.find_field("b");
+      check(next_b.has_value(), "ordered lookup continues after rewind hit");
+      if (next_b) {
+        check_eq(*next_b->get_int64(), std::int64_t{2});
+      }
+      check_eq(lookup.position(), std::size_t{2});
+
+      const auto unordered_missing = lookup.find_field_unordered("missing");
+      check(!unordered_missing.has_value(), "unordered lookup misses key");
+      if (!unordered_missing) {
+        check_eq(unordered_missing.error().code, error_code::missing_key);
+        check_eq(unordered_missing.error().message,
+                 std::string{"missing key 'missing'"});
+      }
+      check_eq(lookup.position(), std::size_t{3});
+      check(lookup.at_end(), "unordered miss leaves cursor at end");
+
+      // From the end, unordered lookup rewinds and scans the full object.
+      const auto from_end = lookup.find_field_unordered("b");
+      check(from_end.has_value(), "unordered lookup from end rewinds");
+      if (from_end) {
+        check_eq(*from_end->get_int64(), std::int64_t{2});
+      }
+      check_eq(lookup.position(), std::size_t{2});
+    }};
+
+// @test ondemand.object_lookup_duplicate_keys
+[[maybe_unused]] static const registrar test_ondemand_object_lookup_duplicates{
+    "ondemand.object_lookup_duplicate_keys", [] {
+      const std::string input = "{\"a\":1,\"b\":2,\"a\":3}";
+      const document last_doc = parse_doc(input);
+      check_eq(*last_doc.root().find_field("a")->get_int64(),
+               std::int64_t{3});
+
+      object_lookup last = last_doc.lookup();
+      const auto first_a = last.find_field("a");
+      check(first_a.has_value(), "streaming lookup first duplicate");
+      if (first_a) {
+        check_eq(*first_a->get_int64(), std::int64_t{1});
+      }
+      check_eq(last.position(), std::size_t{1});
+      const auto middle_b = last.find_field("b");
+      check(middle_b.has_value(), "streaming lookup between duplicates");
+      if (middle_b) {
+        check_eq(*middle_b->get_int64(), std::int64_t{2});
+      }
+      const auto second_a = last.find_field("a");
+      check(second_a.has_value(), "streaming lookup second duplicate");
+      if (second_a) {
+        check_eq(*second_a->get_int64(), std::int64_t{3});
+      }
+      check_eq(last.position(), std::size_t{3});
+      const auto third_a = last.find_field("a");
+      check(!third_a.has_value(), "streaming lookup exhausts duplicates");
+      if (!third_a) {
+        check_eq(third_a.error().code, error_code::missing_key);
+        check_eq(third_a.error().message, std::string{"missing key 'a'"});
+      }
+
+      // Unordered scanning returns the first match in scan order before
+      // rewinding, then the first match from the start after a rewind.
+      last.rewind();
+      const auto skip_b = last.find_field("b");
+      check(skip_b.has_value(), "unordered duplicate setup");
+      const auto suffix_a = last.find_field_unordered("a");
+      check(suffix_a.has_value(), "unordered lookup prefers suffix match");
+      if (suffix_a) {
+        check_eq(*suffix_a->get_int64(), std::int64_t{3});
+      }
+      check_eq(last.position(), std::size_t{3});
+      last.rewind();
+      const auto prefix_a = last.find_field_unordered("a");
+      check(prefix_a.has_value(), "unordered lookup after rewind");
+      if (prefix_a) {
+        check_eq(*prefix_a->get_int64(), std::int64_t{1});
+      }
+      check_eq(last.position(), std::size_t{1});
+
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first_doc = reflect::json::ondemand::parse(input, first_options);
+      check(first_doc.has_value(), "first_wins parse for lookup");
+      if (first_doc) {
+        check_eq(*first_doc->root().find_field("a")->get_int64(),
+                 std::int64_t{1});
+        auto lookup = first_doc->lookup();
+        check(lookup.valid(), "first_wins lookup valid");
+        const auto first = lookup.find_field("a");
+        check(first.has_value(), "first_wins ordered duplicate");
+        if (first) {
+          check_eq(*first->get_int64(), std::int64_t{1});
+        }
+      }
+
+      reflect::engine::format::parse_options reject_options;
+      reject_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      auto reject_doc = reflect::json::ondemand::parse(input, reject_options);
+      check(!reject_doc.has_value(), "reject duplicates at parse");
+      if (!reject_doc) {
+        check_eq(reject_doc.error().code, error_code::duplicate_key);
+      }
+    }};
+
+// @test ondemand.object_lookup_escaped_and_empty_keys
+[[maybe_unused]] static const registrar test_ondemand_object_lookup_escaped{
+    "ondemand.object_lookup_escaped_and_empty_keys", [] {
+      const std::string input =
+          "{\"\":7,\"\\u0061\":1,\"caf\\u00e9\":2,\"caf\xC3\xA9\":3,"
+          "\"a\\/b\":4,\"x\\u0000y\":5}";
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+      const std::string utf8_cafe = "caf\xC3\xA9";
+      const std::string nul_key = std::string{"x\0y", 3};
+
+      // Stateless lookups keep duplicate policy: last duplicate wins.
+      check_eq(*root.find_field("")->get_int64(), std::int64_t{7});
+      check_eq(*root.find_field("a")->get_int64(), std::int64_t{1});
+      check_eq(*root.find_field("caf\xC3\xA9")->get_int64(),
+               std::int64_t{3});
+      check_eq(*root.find_field(std::string_view{utf8_cafe})->get_int64(),
+               std::int64_t{3});
+      check_eq(*root.find_field("a/b")->get_int64(), std::int64_t{4});
+      check_eq(*root.find_field(nul_key)->get_int64(), std::int64_t{5});
+
+      object_lookup lookup = root.lookup();
+      check_eq(*lookup.find_field("")->get_int64(), std::int64_t{7});
+      check_eq(lookup.position(), std::size_t{1});
+      const auto empty_passed = lookup.find_field("");
+      check(!empty_passed.has_value(),
+            "ordered lookup does not revisit consumed empty key");
+      if (!empty_passed) {
+        check_eq(empty_passed.error().code, error_code::missing_key);
+        check_eq(empty_passed.error().message,
+                 std::string{"missing key ''"});
+      }
+      check_eq(lookup.position(), std::size_t{6});
+      check(lookup.at_end(), "empty key miss leaves cursor at end");
+      lookup.rewind();
+      check_eq(*lookup.find_field("")->get_int64(), std::int64_t{7});
+      check_eq(*lookup.find_field("a")->get_int64(), std::int64_t{1});
+      check_eq(*lookup.find_field("caf\xC3\xA9")->get_int64(),
+               std::int64_t{2});
+      check_eq(*lookup.find_field("caf\xC3\xA9")->get_int64(),
+               std::int64_t{3});
+      check_eq(*lookup.find_field("a/b")->get_int64(), std::int64_t{4});
+      check_eq(*lookup.find_field(nul_key)->get_int64(), std::int64_t{5});
+      check_eq(lookup.position(), std::size_t{6});
+      check(lookup.at_end(), "escaped lookup consumed object");
+
+      lookup.rewind();
+      check_eq(*lookup.find_field(std::string_view{})->get_int64(),
+               std::int64_t{7});
+      check_eq(*lookup.find_field(std::string_view{utf8_cafe})->get_int64(),
+               std::int64_t{2});
+      check_eq(*lookup.find_field(std::string_view{utf8_cafe})->get_int64(),
+               std::int64_t{3});
+      check_eq(*lookup.find_field(std::string_view{nul_key})->get_int64(),
+               std::int64_t{5});
+      check_eq(lookup.position(), std::size_t{6});
+
+      // Escaped and UTF-8 keys match by decoded bytes for unordered scans.
+      lookup.rewind();
+      check_eq(*lookup.find_field("a/b")->get_int64(), std::int64_t{4});
+      check_eq(*lookup.find_field_unordered(nul_key)->get_int64(),
+               std::int64_t{5});
+      lookup.rewind();
+      check_eq(*lookup.find_field("x\0y")->get_int64(), std::int64_t{5});
+      const auto escaped_text_miss = lookup.find_field("x\\u0000y");
+      check(!escaped_text_miss.has_value(),
+            "requested key bytes are not JSON-unescaped");
+      if (!escaped_text_miss) {
+        check_eq(escaped_text_miss.error().code, error_code::missing_key);
+      }
+      const auto literal_escaped_miss = lookup.find_field("a\\/b");
+      check(!literal_escaped_miss.has_value(),
+            "requested key bytes are not JSON-unescaped");
+      if (!literal_escaped_miss) {
+        check_eq(literal_escaped_miss.error().code,
+                 error_code::missing_key);
+      }
+    }};
+
+// @test ondemand.object_lookup_errors_and_invalid_objects
+[[maybe_unused]] static const registrar test_ondemand_object_lookup_errors{
+    "ondemand.object_lookup_errors_and_invalid_objects", [] {
+      const std::string input = "[ {\"x\":1} ]";
+      const document array_doc = parse_doc(input);
+      const value root = array_doc.root();
+      object_lookup array_lookup = root.lookup();
+      check(!array_lookup.valid(), "array lookup invalid");
+      check(!array_lookup.is_object(), "array lookup not object");
+      check_eq(array_lookup.size(), std::size_t{0});
+      check_eq(array_lookup.position(), std::size_t{0});
+      check(array_lookup.at_end(), "array lookup at end");
+      const auto array_error = array_lookup.find_field("x");
+      check(!array_error.has_value(), "array lookup fails");
+      if (!array_error) {
+        check_eq(array_error.error().code, error_code::type_mismatch);
+        check_eq(array_error.error().message,
+                 std::string{"expected object"});
+        check_eq(array_error.error().offset, std::size_t{0});
+        check_eq(array_error.error().line, std::uint32_t{1});
+        check_eq(array_error.error().column, std::uint32_t{1});
+      }
+
+      const value element = root[0];
+      check(element.is_object(), "array element is object");
+      object_lookup element_lookup = element.lookup();
+      check(element_lookup.valid(), "element lookup valid");
+      const auto missing = element_lookup.find_field("missing");
+      check(!missing.has_value(), "element lookup missing");
+      if (!missing) {
+        check_eq(missing.error().code, error_code::missing_key);
+        check_eq(missing.error().message,
+                 std::string{"missing key 'missing'"});
+        check_eq(missing.error().offset, input.find('{'));
+        check_eq(missing.error().line, std::uint32_t{1});
+        check_eq(missing.error().column,
+                 static_cast<std::uint32_t>(input.find('{') + 1));
+      }
+
+      const value scalar = root[0]["x"];
+      object_lookup scalar_lookup = scalar.lookup();
+      check(!scalar_lookup.valid(), "scalar lookup invalid");
+      const auto scalar_error = scalar_lookup.find_field_unordered("x");
+      check(!scalar_error.has_value(), "scalar lookup fails");
+      if (!scalar_error) {
+        check_eq(scalar_error.error().code, error_code::type_mismatch);
+        check_eq(scalar_error.error().message,
+                 std::string{"expected object"});
+        check_eq(scalar_error.error().offset, input.find('1'));
+      }
+
+      const document invalid_doc;
+      object_lookup invalid_lookup = invalid_doc.lookup();
+      check(!invalid_lookup.valid(), "invalid doc lookup invalid");
+      const auto invalid_error = invalid_lookup.find_field("x");
+      check(!invalid_error.has_value(), "invalid lookup fails");
+      if (!invalid_error) {
+        check_eq(invalid_error.error().code, error_code::type_mismatch);
+        check_eq(invalid_error.error().message,
+                 std::string{"expected object"});
+        check_eq(invalid_error.error().offset, std::size_t{0});
+      }
+      const auto default_error = object_lookup{}.find_field("x");
+      check(!default_error.has_value(), "default lookup fails");
+      if (!default_error) {
+        check_eq(default_error.error().code, error_code::type_mismatch);
+        check_eq(default_error.error().message,
+                 std::string{"expected object"});
+      }
+      const auto explicit_error =
+          object_lookup{value{}}.find_field_unordered("");
+      check(!explicit_error.has_value(), "invalid value lookup fails");
+      if (!explicit_error) {
+        check_eq(explicit_error.error().code, error_code::type_mismatch);
+      }
+
+      // Multiline located error diagnostics for a miss.
+      const std::string multiline = "{\n  \"present\":1\n}";
+      const document line_doc = parse_doc(multiline);
+      object_lookup line_lookup = line_doc.lookup();
+      const auto line_miss = line_lookup.find_field("absent");
+      check(!line_miss.has_value(), "multiline miss");
+      if (!line_miss) {
+        check_eq(line_miss.error().code, error_code::missing_key);
+        check_eq(line_miss.error().offset, std::size_t{0});
+        check_eq(line_miss.error().line, std::uint32_t{1});
+        check_eq(line_miss.error().column, std::uint32_t{1});
+      }
+    }};
+
+// @test ondemand.object_lookup_wide_objects
+[[maybe_unused]] static const registrar test_ondemand_object_lookup_wide{
+    "ondemand.object_lookup_wide_objects", [] {
+      constexpr int field_count = 96;
+      std::string input = "{";
+      for (int field = 0; field < field_count; ++field) {
+        if (field != 0) {
+          input.push_back(',');
+        }
+        if (field == 0) {
+          input += "\"id\":41";
+        } else if (field == 17) {
+          input += "\"name\":\"wide-name\"";
+        } else if (field == 20) {
+          input += "\"score\":2.5";
+        } else if (field == 41) {
+          input += "\"email\":\"user@example.com\"";
+        } else if (field == 63) {
+          input += "\"status\":\"active\"";
+        } else if (field == 80) {
+          input += "\"updated_at\":1766000041";
+        } else if (field == 5) {
+          input += "\"attr_5\":[1,2,{\"k\":\"v\"}]";
+        } else if (field == 35) {
+          input += "\"attr_35\":{\"nested\":[true,false]}";
+        } else {
+          input += "\"attr_";
+          input += std::to_string(field);
+          input += "\":";
+          input += std::to_string(field * 13);
+        }
+      }
+      input.push_back('}');
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+      check_eq(root.size(), static_cast<std::size_t>(field_count));
+
+      // Stateless lookups remain available and policy-aware.
+      check_eq(*root["id"].get_int64(), std::int64_t{41});
+      check_eq(*root.find_field("name")->get_string(),
+               std::string_view{"wide-name"});
+      check_eq(*root.find_field_unordered("updated_at")->get_int64(),
+               std::int64_t{1766000041});
+
+      object_lookup lookup = root.lookup();
+      check_eq(lookup.size(), static_cast<std::size_t>(field_count));
+      const auto id = lookup.find_field("id");
+      check(id.has_value(), "wide ordered id");
+      if (id) {
+        check_eq(*id->get_int64(), std::int64_t{41});
+      }
+      check_eq(lookup.position(), std::size_t{1});
+      const auto name = lookup.find_field("name");
+      check(name.has_value(), "wide ordered name");
+      if (name) {
+        check_eq(*name->get_string(), std::string_view{"wide-name"});
+      }
+      check_eq(lookup.position(), std::size_t{18});
+      const auto score = lookup.find_field("score");
+      check(score.has_value(), "wide ordered score");
+      if (score) {
+        check_eq(*score->get_double(), 2.5);
+      }
+      check_eq(lookup.position(), std::size_t{21});
+      const auto email = lookup.find_field("email");
+      check(email.has_value(), "wide ordered email");
+      if (email) {
+        check_eq(*email->get_string(),
+                 std::string_view{"user@example.com"});
+      }
+      check_eq(lookup.position(), std::size_t{42});
+      const auto status = lookup.find_field("status");
+      check(status.has_value(), "wide ordered status");
+      if (status) {
+        check_eq(*status->get_string(), std::string_view{"active"});
+      }
+      check_eq(lookup.position(), std::size_t{64});
+      const auto updated = lookup.find_field("updated_at");
+      check(updated.has_value(), "wide ordered updated_at");
+      if (updated) {
+        check_eq(*updated->get_int64(), std::int64_t{1766000041});
+      }
+      check_eq(lookup.position(), std::size_t{81});
+      check(!lookup.at_end(), "wide ordered cursor before end");
+
+      // Out-of-order miss does not rescan consumed fields.
+      const auto passed = lookup.find_field("id");
+      check(!passed.has_value(), "wide ordered passed key");
+      if (!passed) {
+        check_eq(passed.error().code, error_code::missing_key);
+      }
+      check_eq(lookup.position(), static_cast<std::size_t>(field_count));
+      check(lookup.at_end(), "wide ordered cursor at end");
+
+      // Unordered lookups from the end rewind and find the same fields.
+      const auto unordered_id = lookup.find_field_unordered("id");
+      check(unordered_id.has_value(), "wide unordered id");
+      if (unordered_id) {
+        check_eq(*unordered_id->get_int64(), std::int64_t{41});
+      }
+      check_eq(lookup.position(), std::size_t{1});
+      const auto unordered_status = lookup.find_field_unordered("status");
+      check(unordered_status.has_value(), "wide unordered status");
+      if (unordered_status) {
+        check_eq(*unordered_status->get_string(),
+                 std::string_view{"active"});
+      }
+      check_eq(lookup.position(), std::size_t{64});
+
+      // Misses on wide objects leave the cursor at the end.
+      const auto wide_missing = lookup.find_field("absent");
+      check(!wide_missing.has_value(), "wide missing key");
+      if (!wide_missing) {
+        check_eq(wide_missing.error().code, error_code::missing_key);
+        check_eq(wide_missing.error().message,
+                 std::string{"missing key 'absent'"});
+      }
+      check_eq(lookup.position(), static_cast<std::size_t>(field_count));
+      lookup.rewind();
+      check_eq(lookup.position(), std::size_t{0});
+      const auto wide_attr = lookup.find_field_unordered("attr_35");
+      check(wide_attr.has_value(), "wide unordered nested field");
+      if (wide_attr) {
+        check(wide_attr->is_object(), "wide nested field is object");
+        check_eq(wide_attr->size(), std::size_t{1});
       }
     }};
 
