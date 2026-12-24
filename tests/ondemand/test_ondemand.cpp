@@ -3771,4 +3771,246 @@ std::string od_simd_replace_utf8_e_acute(std::string_view text) {
       check_eq(empty_array.root().size(), std::size_t{0});
     }};
 
+
+// @test ondemand.audit.cache_and_direct_parity
+[[maybe_unused]] static const registrar test_ondemand_audit_cache_and_direct_parity{
+    "ondemand.audit.cache_and_direct_parity", [] {
+      const std::string nul_key{"a\0b", 3};
+      const std::string utf8_key = bytes({0x63, 0x61, 0x66, 0xC3, 0xA9});
+      const std::string wide =
+          "{\"id\":7,\"name\":\"wide\",\"dup\":1,\"dup\":2,"
+          "\"esc\\u0061ped\":77,\"" + utf8_key + "\":88,"
+          "\"a\\u0000b\":99,\"abcdefghi\":100,\"\":101,"
+          "\"nested\":{\"x\":1,\"y\":[2,3]},\"tail\":102}";
+      auto linear_lookup = [](const value& root, std::string_view key,
+                              bool first_wins) -> std::optional<value> {
+        std::optional<value> found;
+        for (const auto item : root.items()) {
+          if (item.key != key) {
+            continue;
+          }
+          if (first_wins) {
+            return item.value;
+          }
+          found = item.value;
+        }
+        return found;
+      };
+      auto check_wide = [&](const document& doc, bool first_wins) {
+        const value root = doc.root();
+        const std::string_view keys[] = {
+            std::string_view{"id"}, std::string_view{"name"},
+            std::string_view{"dup"}, std::string_view{"escaped"},
+            std::string_view{utf8_key}, std::string_view{nul_key},
+            std::string_view{"abcdefghi"}, std::string_view{},
+            std::string_view{"nested"}, std::string_view{"tail"},
+            std::string_view{"missing"}, std::string_view{"esc\\u0061ped"}};
+        for (const std::string_view key : keys) {
+          const value actual = root[key];
+          const auto expected = linear_lookup(root, key, first_wins);
+          check_eq(actual.valid(), expected.has_value());
+          if (actual.valid() && expected) {
+            check_eq(actual.offset(), expected->offset());
+            check_eq(actual.type(), expected->type());
+            if (actual.is_int64()) {
+              check_eq(actual.as_int64(), expected->as_int64());
+            }
+          }
+          const auto found = root.find(key);
+          check_eq(found.has_value(), expected.has_value());
+        }
+        if (first_wins) {
+          check_eq(root["dup"].as_int64(), std::int64_t{1});
+        } else {
+          check_eq(root["dup"].as_int64(), std::int64_t{2});
+        }
+        check_eq(root["escaped"].as_int64(), std::int64_t{77});
+        check_eq(root[std::string_view{utf8_key}].as_int64(), std::int64_t{88});
+        check_eq(root[std::string_view{nul_key}].as_int64(), std::int64_t{99});
+        check_eq(root["abcdefghi"].as_int64(), std::int64_t{100});
+        check_eq(root[""].as_int64(), std::int64_t{101});
+        check_eq(root["nested"]["x"].as_int64(), std::int64_t{1});
+        check_eq(root["nested"]["y"][1].as_int64(), std::int64_t{3});
+        check(!root["missing"].valid(), "wide miss cached");
+      };
+      check_wide(parse_doc(wide), false);
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first_doc = reflect::json::ondemand::parse(wide, first_options);
+      check(first_doc.has_value(), "wide first_wins parse");
+      if (first_doc) {
+        check_wide(*first_doc, true);
+      }
+
+      // Force lookup cache slot rotation with five wide child objects.
+      std::string nested_wide = "{";
+      for (int object = 0; object < 5; ++object) {
+        if (object != 0) {
+          nested_wide.push_back(',');
+        }
+        nested_wide += "\"o" + std::to_string(object) + "\":{";
+        for (int member = 0; member < 9; ++member) {
+          if (member != 0) {
+            nested_wide.push_back(',');
+          }
+          nested_wide += "\"k" + std::to_string(member) + "\":";
+          nested_wide += std::to_string(object * 10 + member);
+        }
+        nested_wide.push_back('}');
+      }
+      nested_wide.push_back('}');
+      document nested_doc = parse_doc(nested_wide);
+      const value nested_root = nested_doc.root();
+      for (int round = 0; round < 4; ++round) {
+        for (int object = 0; object < 5; ++object) {
+          const value child = nested_root["o" + std::to_string(object)];
+          check(child.valid(), "wide child lookup");
+          for (int member = 0; member < 9; ++member) {
+            const value actual =
+                child["k" + std::to_string(member)];
+            check_eq(actual.as_int64(),
+                     static_cast<std::int64_t>(object * 10 + member));
+          }
+          check(!child["missing"].valid(), "wide child miss");
+        }
+      }
+      document nested_moved = std::move(nested_doc);
+      check_eq(nested_moved.root()["o3"]["k7"].as_int64(),
+               std::int64_t{37});
+      const value moved_child = nested_moved.root()["o4"];
+      check_eq(moved_child["k8"].as_int64(), std::int64_t{48});
+
+      // Positional cache parity across array/object children and rotation.
+      const document positional = parse_doc(
+          "[0,[10,20,30],[40,[50,60]],{\"a\":1,\"b\":[2,3]},99,8,7,6,5,4]");
+      const value pos_root = positional.root();
+      for (int round = 0; round < 4; ++round) {
+        check_eq(pos_root[std::size_t{9}].as_int64(), std::int64_t{4});
+        check_eq(pos_root[std::size_t{1}][std::size_t{2}].as_int64(),
+                 std::int64_t{30});
+        check_eq(pos_root[std::size_t{2}][std::size_t{1}]
+                     [std::size_t{0}].as_int64(),
+                 std::int64_t{50});
+        check_eq(pos_root[std::size_t{3}]["b"][std::size_t{1}].as_int64(),
+                 std::int64_t{3});
+        check_eq(pos_root[std::size_t{0}].as_int64(), std::int64_t{0});
+        check_eq(pos_root[std::size_t{8}].as_int64(), std::int64_t{5});
+        check(!pos_root[std::size_t{10}].valid(), "positional miss");
+      }
+      const std::string keyed =
+          "{\"x\":[1,2],\"y\":{\"z\":3},\"esc\\u0061ped\":4,\"w\":5}";
+      const document keyed_doc = parse_doc(keyed);
+      const value keyed_root = keyed_doc.root();
+      check_eq(keyed_root.key_at(0), std::string_view{"x"});
+      check_eq(keyed_root.key_at(1), std::string_view{"y"});
+      check_eq(keyed_root.key_at(2), std::string_view{"escaped"});
+      check_eq(keyed_root.key_at(3), std::string_view{"w"});
+      check_eq(keyed_root.key_at(4), std::string_view{});
+      check_eq(keyed_root.key_at(1), std::string_view{"y"});
+
+      // Direct reader vs tape reader on long, UTF-8, escaped, and invalid strings.
+      auto fingerprint = [](const error& problem) {
+        return std::to_string(problem.offset) + ":" +
+               std::to_string(static_cast<int>(problem.code)) + ":" +
+               problem.message + ":" + problem.path;
+      };
+      auto check_text = [&](std::string_view input, bool validate_utf8) {
+        reflect::engine::format::parse_options options;
+        options.validate_utf8 = validate_utf8;
+        auto direct = reflect::json::ondemand::parse<od_text_record_t>(
+            input, options);
+        auto parsed = reflect::json::ondemand::parse(input, options);
+        if (!parsed) {
+          check(!direct.has_value(), "direct rejects same as document parse");
+          if (!direct) {
+            check_eq(fingerprint(direct.error()), fingerprint(parsed.error()));
+          }
+          return;
+        }
+        auto generic = parsed->root().get<od_text_record_t>();
+        check_eq(direct.has_value(), generic.has_value());
+        if (direct && generic) {
+          check_eq(direct->text, generic->text);
+          check_eq(direct->code, generic->code);
+        } else if (!direct && !generic) {
+          check_eq(fingerprint(direct.error()), fingerprint(generic.error()));
+        }
+      };
+      for (const std::size_t length :
+           {std::size_t{0}, std::size_t{1}, std::size_t{7},
+            std::size_t{8}, std::size_t{55}, std::size_t{56},
+            std::size_t{63}, std::size_t{64}, std::size_t{65},
+            std::size_t{119}, std::size_t{120}, std::size_t{121},
+            std::size_t{127}, std::size_t{128}, std::size_t{129},
+            std::size_t{200}}) {
+        const std::string text(length, static_cast<char>('a' + length % 26U));
+        check_text("{\"text\":\"" + text + "\",\"code\":3}", true);
+      }
+      const std::string utf8_sequences[] = {
+          bytes({0xC3, 0xA9}), bytes({0xE2, 0x82, 0xAC}),
+          bytes({0xF0, 0x9F, 0x98, 0x80})};
+      for (const std::size_t prefix :
+           {std::size_t{0}, std::size_t{1}, std::size_t{60},
+            std::size_t{63}, std::size_t{64}, std::size_t{65},
+            std::size_t{127}, std::size_t{128}}) {
+        for (const std::string& sequence : utf8_sequences) {
+          std::string text(prefix, 'a');
+          text += sequence;
+          text.append(70U, 'b');
+          check_text("{\"text\":\"" + text + "\",\"code\":4}", true);
+        }
+      }
+      const std::string invalid_sequences[] = {
+          bytes({0xC0, 0x80}), bytes({0x80}), bytes({0xE2, 0x82}),
+          bytes({0xED, 0xA0, 0x80}), bytes({0xF4, 0x90, 0x80, 0x80}),
+          bytes({0xC2})};
+      for (const std::size_t prefix :
+           {std::size_t{0}, std::size_t{63}, std::size_t{64},
+            std::size_t{127}, std::size_t{128}}) {
+        for (const std::string& sequence : invalid_sequences) {
+          std::string text(prefix, 'a');
+          text += sequence;
+          text.append(70U, 'b');
+          const std::string input =
+              "{\"text\":\"" + text + "\",\"code\":5}";
+          check_text(input, true);
+          check_text(input, false);
+        }
+      }
+      check_text(R"({"text":"line\nnext\u0041","code":6})", true);
+
+      // Direct reader vs tape reader on floating-point boundary lexemes.
+      auto check_double = [&](std::string_view lexeme) {
+        const std::string input =
+            "{\"first\":1,\"second\":\"\",\"third\":false,\"fourth\":" +
+            std::string{lexeme} + "}";
+        auto direct =
+            reflect::json::ondemand::parse<od_order_record_t>(input);
+        auto parsed = reflect::json::ondemand::parse(input);
+        if (!parsed) {
+          check(!direct.has_value(), "direct double rejects invalid");
+          if (!direct) {
+            check_eq(fingerprint(direct.error()), fingerprint(parsed.error()));
+          }
+          return;
+        }
+        auto generic = parsed->root().get<od_order_record_t>();
+        check_eq(direct.has_value(), generic.has_value());
+        if (direct && generic) {
+          check_eq(std::bit_cast<std::uint64_t>(direct->fourth),
+                   std::bit_cast<std::uint64_t>(generic->fourth));
+        } else if (!direct && !generic) {
+          check_eq(fingerprint(direct.error()), fingerprint(generic.error()));
+        }
+      };
+      for (const std::string_view lexeme : {
+               "0", "-0", "0.00", "-0.00", "1.5", "-1.25e2", "1e22",
+               "1e23", "1e-22", "1e-23", "5e-324", "1e-400", "-1e-400",
+               "1e400", "1.7976931348623157e308", "2.2250738585072014e-308",
+               "123456789012345.0", "999999999999999e-300", "0e999999"}) {
+        check_double(lexeme);
+      }
+    }};
+
 }  // namespace
