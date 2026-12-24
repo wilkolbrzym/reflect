@@ -23,17 +23,11 @@ struct alignas(32) avx2_splat {
   std::uint8_t bytes[32];
 };
 
-inline constexpr avx2_splat make_avx2_splat(std::uint8_t value) noexcept {
-  avx2_splat out{};
-  for (std::size_t index = 0; index < 32; ++index) {
-    out.bytes[index] = value;
-  }
-  return out;
-}
-
-inline constexpr avx2_splat kAvx2Splat1F = make_avx2_splat(0x1F);
-inline constexpr avx2_splat kAvx2SplatQuote = make_avx2_splat('"');
-inline constexpr avx2_splat kAvx2SplatBackslash = make_avx2_splat('\\');
+inline constexpr std::uint8_t kAvx2Byte1F = 0x1F;
+inline constexpr std::uint8_t kAvx2ByteCurl = 0x20;
+inline constexpr std::uint8_t kAvx2ByteQuote = static_cast<std::uint8_t>('"');
+inline constexpr std::uint8_t kAvx2ByteBackslash =
+    static_cast<std::uint8_t>('\\');
 
 inline constexpr avx2_splat make_avx2_table(
     const std::uint8_t (&entries)[16]) noexcept {
@@ -156,6 +150,16 @@ load_avx2_splat(const avx2_splat& splat) noexcept {
   return _mm256_load_si256(reinterpret_cast<const __m256i*>(splat.bytes));
 }
 
+// Materializes a single-byte splat with one vpbroadcastb memory operand.
+// Without the volatile read, compilers fold the constant into an immediate
+// and synthesize the broadcast with mov + vmovd + vpbroadcastd, which adds
+// two instructions per splat constant in a short per-block kernel.
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline __m256i
+broadcast_byte_const_avx2(const std::uint8_t& value) noexcept {
+  const volatile std::uint8_t* source = &value;
+  return _mm256_set1_epi8(static_cast<char>(*source));
+}
+
 // Returns the allowed-byte vector for one 32-byte lane of the plain-run scan.
 // Every byte that is not plain (0x20..0x7F except quote and backslash) is 0x00.
 [[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline __m256i
@@ -204,9 +208,10 @@ classify_block_avx2(
   const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
   const __m256i op_table = load_avx2_splat(kAvx2OpTable);
   const __m256i digit_table = load_avx2_splat(kAvx2DigitTable);
-  const __m256i curl_mask = _mm256_set1_epi8(0x20);
-  const __m256i quote_char = load_avx2_splat(kAvx2SplatQuote);
-  const __m256i backslash_char = load_avx2_splat(kAvx2SplatBackslash);
+  const __m256i curl_mask = broadcast_byte_const_avx2(kAvx2ByteCurl);
+  const __m256i quote_char = broadcast_byte_const_avx2(kAvx2ByteQuote);
+  const __m256i backslash_char =
+      broadcast_byte_const_avx2(kAvx2ByteBackslash);
   return classify_block_core_avx2(data, ws_table, op_table, digit_table,
                                   curl_mask, quote_char, backslash_char);
 }
@@ -217,9 +222,10 @@ classify_block_avx2(
   const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
   const __m256i op_table = load_avx2_splat(kAvx2OpTable);
   const __m256i digit_table = load_avx2_splat(kAvx2DigitTable);
-  const __m256i curl_mask = _mm256_set1_epi8(0x20);
-  const __m256i quote_char = load_avx2_splat(kAvx2SplatQuote);
-  const __m256i backslash_char = load_avx2_splat(kAvx2SplatBackslash);
+  const __m256i curl_mask = broadcast_byte_const_avx2(kAvx2ByteCurl);
+  const __m256i quote_char = broadcast_byte_const_avx2(kAvx2ByteQuote);
+  const __m256i backslash_char =
+      broadcast_byte_const_avx2(kAvx2ByteBackslash);
   std::size_t index = 0;
   for (; index + 2 <= block_count; index += 2) {
     out[index] = classify_block_core_avx2(
@@ -247,8 +253,77 @@ scan_plain_run_avx2(
     return size;
   }
   const char* const data = text.data();
-  const __m256i lower_limit = load_avx2_splat(kAvx2Splat1F);
+  const __m256i lower_limit = broadcast_byte_const_avx2(kAvx2Byte1F);
   const __m256i special_table = load_avx2_splat(kAvx2SpecialTable);
+  while (size - pos >= 256) {
+    const __m256i allowed0 = scan_plain_allowed_vec_avx2(
+        data + pos, lower_limit, special_table);
+    const __m256i allowed1 = scan_plain_allowed_vec_avx2(
+        data + pos + 32, lower_limit, special_table);
+    const __m256i allowed2 = scan_plain_allowed_vec_avx2(
+        data + pos + 64, lower_limit, special_table);
+    const __m256i allowed3 = scan_plain_allowed_vec_avx2(
+        data + pos + 96, lower_limit, special_table);
+    const __m256i allowed4 = scan_plain_allowed_vec_avx2(
+        data + pos + 128, lower_limit, special_table);
+    const __m256i allowed5 = scan_plain_allowed_vec_avx2(
+        data + pos + 160, lower_limit, special_table);
+    const __m256i allowed6 = scan_plain_allowed_vec_avx2(
+        data + pos + 192, lower_limit, special_table);
+    const __m256i allowed7 = scan_plain_allowed_vec_avx2(
+        data + pos + 224, lower_limit, special_table);
+    const __m256i all_plain = _mm256_and_si256(
+        _mm256_and_si256(
+            _mm256_and_si256(allowed0, allowed1),
+            _mm256_and_si256(allowed2, allowed3)),
+        _mm256_and_si256(
+            _mm256_and_si256(allowed4, allowed5),
+            _mm256_and_si256(allowed6, allowed7)));
+    // One movemask tests all eight lanes instead of extracting eight masks.
+    if (static_cast<std::uint32_t>(_mm256_movemask_epi8(all_plain)) ==
+        0xFFFFFFFFU) {
+      pos += 256;
+      continue;
+    }
+    const std::uint32_t bad0 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(allowed0));
+    if (bad0 != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(bad0));
+    }
+    const std::uint32_t bad1 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(allowed1));
+    if (bad1 != 0U) {
+      return pos + 32 + static_cast<std::size_t>(std::countr_zero(bad1));
+    }
+    const std::uint32_t bad2 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(allowed2));
+    if (bad2 != 0U) {
+      return pos + 64 + static_cast<std::size_t>(std::countr_zero(bad2));
+    }
+    const std::uint32_t bad3 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(allowed3));
+    if (bad3 != 0U) {
+      return pos + 96 + static_cast<std::size_t>(std::countr_zero(bad3));
+    }
+    const std::uint32_t bad4 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(allowed4));
+    if (bad4 != 0U) {
+      return pos + 128 + static_cast<std::size_t>(std::countr_zero(bad4));
+    }
+    const std::uint32_t bad5 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(allowed5));
+    if (bad5 != 0U) {
+      return pos + 160 + static_cast<std::size_t>(std::countr_zero(bad5));
+    }
+    const std::uint32_t bad6 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(allowed6));
+    if (bad6 != 0U) {
+      return pos + 192 + static_cast<std::size_t>(std::countr_zero(bad6));
+    }
+    const std::uint32_t bad7 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(allowed7));
+    return pos + 224 + static_cast<std::size_t>(std::countr_zero(bad7));
+  }
   while (size - pos >= 128) {
     const __m256i allowed0 = scan_plain_allowed_vec_avx2(
         data + pos, lower_limit, special_table);
@@ -315,6 +390,65 @@ skip_whitespace_avx2(
   }
   const char* const data = text.data();
   const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
+  while (size - pos >= 256) {
+    const __m256i ws0 = whitespace_match_vec_avx2(data + pos, ws_table);
+    const __m256i ws1 = whitespace_match_vec_avx2(data + pos + 32, ws_table);
+    const __m256i ws2 = whitespace_match_vec_avx2(data + pos + 64, ws_table);
+    const __m256i ws3 = whitespace_match_vec_avx2(data + pos + 96, ws_table);
+    const __m256i ws4 = whitespace_match_vec_avx2(data + pos + 128, ws_table);
+    const __m256i ws5 = whitespace_match_vec_avx2(data + pos + 160, ws_table);
+    const __m256i ws6 = whitespace_match_vec_avx2(data + pos + 192, ws_table);
+    const __m256i ws7 = whitespace_match_vec_avx2(data + pos + 224, ws_table);
+    const __m256i all_ws = _mm256_and_si256(
+        _mm256_and_si256(
+            _mm256_and_si256(ws0, ws1), _mm256_and_si256(ws2, ws3)),
+        _mm256_and_si256(
+            _mm256_and_si256(ws4, ws5), _mm256_and_si256(ws6, ws7)));
+    // One movemask tests all eight lanes instead of extracting eight masks.
+    if (static_cast<std::uint32_t>(_mm256_movemask_epi8(all_ws)) ==
+        0xFFFFFFFFU) {
+      pos += 256;
+      continue;
+    }
+    const std::uint32_t bad0 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(ws0));
+    if (bad0 != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(bad0));
+    }
+    const std::uint32_t bad1 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(ws1));
+    if (bad1 != 0U) {
+      return pos + 32 + static_cast<std::size_t>(std::countr_zero(bad1));
+    }
+    const std::uint32_t bad2 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(ws2));
+    if (bad2 != 0U) {
+      return pos + 64 + static_cast<std::size_t>(std::countr_zero(bad2));
+    }
+    const std::uint32_t bad3 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(ws3));
+    if (bad3 != 0U) {
+      return pos + 96 + static_cast<std::size_t>(std::countr_zero(bad3));
+    }
+    const std::uint32_t bad4 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(ws4));
+    if (bad4 != 0U) {
+      return pos + 128 + static_cast<std::size_t>(std::countr_zero(bad4));
+    }
+    const std::uint32_t bad5 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(ws5));
+    if (bad5 != 0U) {
+      return pos + 160 + static_cast<std::size_t>(std::countr_zero(bad5));
+    }
+    const std::uint32_t bad6 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(ws6));
+    if (bad6 != 0U) {
+      return pos + 192 + static_cast<std::size_t>(std::countr_zero(bad6));
+    }
+    const std::uint32_t bad7 = ~static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(ws7));
+    return pos + 224 + static_cast<std::size_t>(std::countr_zero(bad7));
+  }
   while (size - pos >= 128) {
     const __m256i ws0 = whitespace_match_vec_avx2(data + pos, ws_table);
     const __m256i ws1 = whitespace_match_vec_avx2(data + pos + 32, ws_table);
