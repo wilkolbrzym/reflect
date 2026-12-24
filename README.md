@@ -26,52 +26,64 @@ formats are added as modules on top of the same engine.
 
 ## Performance snapshot
 
-Latest full AVX2 run on `main` (2026-12-23): AMD EPYC 7763 (Zen 3, 4 vCPU,
-AVX2 native), GCC 16.0.1 and Clang 23.1.8, Release `-O3 -DNDEBUG -march=native`,
-pinned CPU, 10 iterations x 3 rounds, median wall MiB/s (GCC / Clang). All 653
-standard, 333 hard, and 100 large-tier rows per compiler were checksum-stable
-and identical across compilers and libraries.
+Full AVX2 benchmark snapshot at commit `1df15d5` (2026-12-24): Intel Xeon
+@2.20GHz (4 vCPU, AVX2 native, no AVX-512), 31 GiB RAM; GCC 16.0.1 and Clang
+23.1.8, Release `-O3 -DNDEBUG -march=native` (GCC also
+`-fno-builtin-memcpy`), pinned CPU. Median wall MiB/s (GCC / Clang).
+
+- External comparison (`run_external_compare.sh --iterations 10 --bytes
+  262144 --json`; 5 warmup, 1 round, 168 rows per compiler, standard tier,
+  AVX2 path, records/strings/numbers/nested): all rows checksum-stable;
+  semantic checksums identical across compilers and libraries (serialized
+  bytes differ only where libraries format output differently).
+- Native matrix (`--iterations 20` on records/strings/numbers/nested;
+  auto/avx2/sse42/sse2/swar): 55/55 runs per compiler, 90 summary rows, all
+  checksum-stable. Full CTest suite: 1366/1366 passed on both compilers.
+- Glaze suite (5 warmup, 20 iterations, 3 rounds, Reflect ISA forced to AVX2):
+  43 rows per compiler, all checks verified.
+- Clean and workload spot checks (`--isa avx2 --iterations 10 --warmup 3
+  --rounds 2`): clean on `records`; validate on `records`; validate_many and
+  stream on `ndjson`; patch apply on `patch_target`.
+- The 256 MiB large-tier external comparison was not re-run for this
+  snapshot.
 
 `records` payload (262,150 bytes):
 
 | Mode | Reflect | simdjson 5.5.0 | Glaze 9.1.0 | yyjson 0.13.0 | nlohmann 3.12.0 | RapidJSON 1.1.0 | Jsonifier 1.0.2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| DOM parse | 572.3 / 558.3 | 798.8 / 943.2 | 126.0 / 119.3 | 897.1 / 1122.6 | 75.4 / 71.6 | 297.1 / 225.9 | N/A |
-| DOM parse + checksum | 279.7 / 203.4 | 351.2 / 352.5 | 149.7 / 139.3 | 315.8 / 325.6 | 64.1 / 60.2 | 200.6 / 171.5 | N/A |
-| DOM stringify | 350.9 / 250.1 | N/A | 244.9 / 247.1 | 460.2 / 427.7 | 178.3 / 156.1 | 232.7 / 227.0 | N/A |
-| Typed records | 608.0 / 515.2 (DOM), 609.6 / 525.1 (on-demand) | 525.4 / 541.3 (on-demand) | 576.0 / 519.1 | N/A | N/A | N/A | 456.6 / 512.8 |
-| Typed stringify | 457.6 / 549.2 | N/A | 454.5 / 378.3 | N/A | N/A | N/A | 518.2 / 466.1 |
-| Typed stringify_to | 462.8 / 546.8 | N/A | 470.8 / 373.6 | N/A | N/A | N/A | 517.4 / 445.1 |
+| DOM parse | 332.1 / 306.3 | 601.6 / 590.9 | 87.9 / 85.3 | 663.3 / 674.4 | 33.6 / 39.9 | 177.1 / 163.2 | N/A |
+| DOM parse + checksum | 170.1 / 144.6 | 267.3 / 270.2 | 100.4 / 90.3 | 236.3 / 238.6 | 31.4 / 36.1 | 129.5 / 119.1 | N/A |
+| DOM stringify | 244.3 / 241.5 | N/A | 197.3 / 202.0 | 334.8 / 327.4 | 104.6 / 109.6 | 175.7 / 177.4 | N/A |
+| Typed records | 265.1 / 341.6 (DOM), 267.9 / 350.5 (on-demand) | 276.2 / 352.9 (on-demand) | 323.3 / 339.9 | N/A | N/A | N/A | 236.7 / 310.5 |
+| Typed stringify | 403.5 / 403.0 | N/A | 350.9 / 334.5 | N/A | N/A | N/A | 402.1 / 339.1 |
+| Typed stringify_to | 410.7 / 405.8 | N/A | 363.8 / 346.0 | N/A | N/A | N/A | 406.3 / 337.9 |
 
 On-demand `records`, Reflect / simdjson / Glaze (GCC / Clang):
 
 | Mode | Reflect | simdjson | Glaze |
 | --- | ---: | ---: | ---: |
-| Validate | 730.3 / 659.1 | 794.6 / 944.4 | 623.2 / 719.3 |
-| Parse | 729.1 / 657.0 | 1401.8 / 1925.8 | 395.6 / 440.8 |
-| Traverse | 227.7 / 219.9 | 315.1 / 329.7 | 168.2 / 194.0 |
-| Key lookup | 301.5 / 287.6 | 597.7 / 720.5 | 233.4 / 275.2 |
-| Index | 727.7 / 409.2 | 1858.7 / 2976.9 | 1048.4 / 1155.0 |
+| Validate | 418.6 / 471.0 | 554.4 / 625.4 | 261.7 / 324.5 |
+| Parse | 351.1 / 409.3 | 1282.0 / 1421.6 | 195.3 / 240.1 |
+| Traverse | 154.2 / 161.3 | 256.3 / 251.4 | 121.0 / 125.3 |
+| Key lookup | 145.7 / 106.8 | 495.1 / 343.3 | 107.5 / 142.2 |
+| Index | 358.1 / 305.8 | 2510.3 / 1642.5 | 497.5 / 613.7 |
 
-- **256 MiB `records`, DOM parse (GCC / Clang MiB/s):** Reflect 279.8 / 214.3,
-  simdjson 818.5 / 774.2, yyjson 302.7 / 347.4, RapidJSON 297.5 / 233.1,
-  Glaze 129.0 / 121.0, nlohmann 72.4 / 69.9; worst-case peak RSS across the
-  suite 3.7 GiB with no OOM.
 - **Glaze benchmark suite (GCC / Clang MiB/s):** generic DOM parse large
-  665.7 / 639.8 vs Glaze 202.1 / 185.7; lazy large random access 714.4 / 651.0
-  vs 271.5 / 308.2; validate+parse large 792.8 / 728.3 vs 444.2 / 492.4;
-  contiguous whitespace 39.1 / 42.9 GiB/s vs 2.8 / 2.8. Glaze leads indented
-  whitespace (1455.7 / 1181.0 vs 2717.9 / 2899.4), string/float writing (float
-  write 70.5 / 242.6 vs 548.2 / 508.5), and scalar double parsing
-  (71.5 / 70.8 vs 491.7 / 519.1).
-- **Clean toolkit (GCC / Clang MiB/s):** minify 184.9 / 201.4, pretty
-  163.1 / 173.4, canonical 94.2 / 94.7, prune 155.1 / 134.8, merge
-  155.4 / 132.7, fingerprint 94.1 / 94.6, shape 61.2 / 61.4.
-- **Workloads (GCC / Clang MiB/s):** validate 721.1 / 658.2, validate_many
-  223.1 / 181.3, stream 178.5 / 151.4, patch apply 67.9 / 65.4.
-- **AVX2 SIMD kernels (64 KiB, GCC / Clang MiB/s):** classify 7706 / 4911,
-  scan_plain 32472 / 33183, skip_whitespace 40776 / 45994, parse_u64_digits
-  3274 / 3070.
+  376.1 / 368.7 vs Glaze 128.6 / 120.6; lazy large random access 395.3 / 403.3
+  vs 139.4 / 142.5; validate+parse large 403.0 / 418.2 vs 222.7 / 238.7;
+  contiguous whitespace (4 KiB) 34.4 / 33.8 GiB/s vs 1.64 / 0.70 GiB/s. Glaze
+  leads indented whitespace (8-space, 1057.2 / 916.2 vs 1365.7 / 1712.9),
+  float writing (81.5 / 164.2 vs 327.0 / 329.9), and scalar double parsing
+  (35.1 / 35.2 vs 313.2 / 310.8).
+- **Clean toolkit spot check (`records`, GCC / Clang MiB/s):** minify
+  209.3 / 213.1, pretty 117.0 / 123.1, canonical 55.6 / 62.4, prune
+  121.7 / 116.4, merge 135.0 / 126.1, fingerprint 55.9 / 59.4, shape
+  90.0 / 94.5.
+- **Workload spot check (GCC / Clang MiB/s):** validate 466.8 / 362.4,
+  validate_many 255.5 / 287.4, stream 108.7 / 107.7, patch apply 46.4 / 45.2.
+- **AVX2 SIMD kernels (`records`, ~256 KiB, GCC / Clang MiB/s):** classify
+  5099 / 3722, scan_plain 20579 / 19701, skip_whitespace 35466 / 32772,
+  parse_u64_digits 2620 / 1941.
 
 Full tables and methodology: [benchmarks/EXTERNAL.md](benchmarks/EXTERNAL.md)
 (7 libraries, 18 payloads, standard/hard/large tiers),
