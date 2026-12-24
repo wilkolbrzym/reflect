@@ -664,6 +664,239 @@ static void test_shadow_quarantine_and_capacity(void) {
         1);
 }
 
+struct report_stream_capture {
+  char data[4096];
+  size_t size;
+  int reject_after;
+};
+
+static int capture_report_chunk(void* context, const char* data,
+                                size_t size) {
+  struct report_stream_capture* capture = context;
+  if (capture->reject_after >= 0 &&
+      capture->size + size > (size_t)capture->reject_after) {
+    return 0;
+  }
+  if (capture->size + size > sizeof(capture->data)) {
+    return 0;
+  }
+  memcpy(capture->data + capture->size, data, size);
+  capture->size += size;
+  return 1;
+}
+
+static void test_report_state(void) {
+  CHECK(strcmp(reflectsan_rt_category_name(REFLECTSAN_RT_CATEGORY_REFLECT),
+               "reflect") == 0);
+  CHECK(strcmp(reflectsan_rt_category_name(REFLECTSAN_RT_CATEGORY_ADDRESS),
+               "address") == 0);
+  CHECK(strcmp(reflectsan_rt_category_name(REFLECTSAN_RT_CATEGORY_TEMPORAL),
+               "temporal") == 0);
+  CHECK(strcmp(reflectsan_rt_category_name(REFLECTSAN_RT_CATEGORY_ARITHMETIC),
+               "arithmetic") == 0);
+  CHECK(strcmp(reflectsan_rt_category_name(REFLECTSAN_RT_CATEGORY_TYPE),
+               "type") == 0);
+  CHECK(strcmp(reflectsan_rt_category_name(REFLECTSAN_RT_CATEGORY_CONFIG),
+               "config") == 0);
+  CHECK(strcmp(reflectsan_rt_category_name((reflectsan_rt_category)99),
+               "unknown") == 0);
+  CHECK(reflectsan_rt_category_of(1000U) == REFLECTSAN_RT_CATEGORY_REFLECT);
+  CHECK(reflectsan_rt_category_of(1999U) == REFLECTSAN_RT_CATEGORY_REFLECT);
+  CHECK(reflectsan_rt_category_of(2000U) == REFLECTSAN_RT_CATEGORY_ADDRESS);
+  CHECK(reflectsan_rt_category_of(3000U) == REFLECTSAN_RT_CATEGORY_TEMPORAL);
+  CHECK(reflectsan_rt_category_of(4000U) == REFLECTSAN_RT_CATEGORY_ARITHMETIC);
+  CHECK(reflectsan_rt_category_of(5000U) == REFLECTSAN_RT_CATEGORY_TYPE);
+  CHECK(reflectsan_rt_category_of(6000U) == REFLECTSAN_RT_CATEGORY_CONFIG);
+  CHECK(reflectsan_rt_category_of(65535U) == REFLECTSAN_RT_CATEGORY_CONFIG);
+  CHECK(strcmp(reflectsan_rt_code_name(1001U), "text_range_out_of_bounds") ==
+        0);
+  CHECK(strcmp(reflectsan_rt_code_name(1027U), "unknown") != 0);
+  CHECK(strcmp(reflectsan_rt_code_name(9999U), "unknown") == 0);
+
+  reflectsan_rt_report_state state;
+  memset(&state, 0xA5, sizeof(state));
+  CHECK(reflectsan_rt_report_init(NULL, 8U) == 0);
+  CHECK(reflectsan_rt_report_init(&state, 1000U) == 1);
+  CHECK(reflectsan_rt_report_limit(&state) ==
+        REFLECTSAN_RT_REPORT_ENTRY_CAPACITY);
+  CHECK(reflectsan_rt_report_entry_count(&state) == 0U);
+  CHECK(reflectsan_rt_report_dropped_count(&state) == 0U);
+  CHECK(reflectsan_rt_report_entry_at(&state, 0U) == NULL);
+  CHECK(reflectsan_rt_report_entry_at(NULL, 0U) == NULL);
+  CHECK(reflectsan_rt_report_entry_count(NULL) == 0U);
+  CHECK(reflectsan_rt_report_dropped_count(NULL) == 0U);
+  CHECK(reflectsan_rt_report_limit(NULL) == 0U);
+
+  reflectsan_rt_provenance_entry provenance[2];
+  memset(provenance, 0, sizeof(provenance));
+  provenance[0].kind = "alloc";
+  provenance[0].site_id = 9U;
+  provenance[0].detail = "root";
+  provenance[1].kind = NULL;
+  provenance[1].site_id = 10U;
+  provenance[1].detail = NULL;
+  reflectsan_rt_report_error error;
+  memset(&error, 0, sizeof(error));
+  error.code = 1001U;
+  error.index = REFLECTSAN_RT_NO_VALUE;
+  error.offset = 2U;
+  error.length = 3U;
+  error.limit = 5U;
+  error.path = "p";
+  error.detail = "d";
+  error.provenance = provenance;
+  error.provenance_count = 2U;
+  reflectsan_rt_report_location location;
+  location.file = "a.c";
+  location.line = 4U;
+  location.column = 5U;
+  location.function = "f";
+
+  CHECK(reflectsan_rt_report_add(NULL, 42U, 7U, &error, &location) == 0);
+  CHECK(reflectsan_rt_report_add(&state, 42U, 7U, NULL, &location) == 0);
+  CHECK(reflectsan_rt_report_init(&state, 2U) == 1);
+  CHECK(reflectsan_rt_report_limit(&state) == 2U);
+  CHECK(reflectsan_rt_report_add(&state, 42U, 7U, &error, &location) == 1);
+  CHECK(reflectsan_rt_report_add(&state, 42U, 7U, &error, &location) == 0);
+  CHECK(reflectsan_rt_report_dropped_count(&state) == 1U);
+  const reflectsan_rt_report_entry* entry =
+      reflectsan_rt_report_entry_at(&state, 0U);
+  CHECK(entry != NULL);
+  if (entry != NULL) {
+    CHECK(entry->sequence == 0U);
+    CHECK(entry->thread_id == 7U);
+    CHECK(entry->site_id == 42U);
+    CHECK(entry->code == 1001U);
+    CHECK(entry->index == REFLECTSAN_RT_NO_VALUE);
+    CHECK(entry->offset == 2U);
+    CHECK(entry->length == 3U);
+    CHECK(entry->limit == 5U);
+    CHECK(strcmp(entry->file, "a.c") == 0);
+    CHECK(entry->line == 4U);
+    CHECK(entry->column == 5U);
+    CHECK(strcmp(entry->function, "f") == 0);
+    CHECK(strcmp(entry->path, "p") == 0);
+    CHECK(strcmp(entry->detail, "d") == 0);
+    CHECK(entry->provenance_count == 2U);
+    CHECK(entry->provenance[0].site_id == 9U);
+    CHECK(strcmp(entry->provenance[0].kind, "alloc") == 0);
+    CHECK(strcmp(entry->provenance[0].detail, "root") == 0);
+    CHECK(entry->provenance[1].site_id == 10U);
+    CHECK(entry->provenance[1].kind[0] == '\0');
+    CHECK(entry->provenance[1].detail[0] == '\0');
+  }
+  error.code = 1002U;
+  error.provenance_count = 0U;
+  CHECK(reflectsan_rt_report_add(&state, 43U, 7U, &error, NULL) == 1);
+  error.code = 1003U;
+  CHECK(reflectsan_rt_report_add(&state, 44U, 7U, &error, &location) == 0);
+  CHECK(reflectsan_rt_report_dropped_count(&state) == 2U);
+  CHECK(reflectsan_rt_report_entry_count(&state) == 2U);
+  CHECK(reflectsan_rt_report_entry_at(&state, 1U) != NULL);
+  CHECK(reflectsan_rt_report_entry_at(&state, 2U) == NULL);
+  if (reflectsan_rt_report_entry_at(&state, 1U) != NULL) {
+    CHECK(reflectsan_rt_report_entry_at(&state, 1U)->sequence == 1U);
+    CHECK(reflectsan_rt_report_entry_at(&state, 1U)->file[0] == '\0');
+    CHECK(reflectsan_rt_report_entry_at(&state, 1U)->function[0] == '\0');
+  }
+}
+
+static void test_report_rendering(void) {
+  reflectsan_rt_report_state state;
+  const char* expected =
+      "{\"schema\":\"reflectsan.report.v1\",\"mode\":\"full\","
+      "\"input_size\":10,\"error_count\":1,\"dropped_count\":0,"
+      "\"errors\":[{\"sequence\":0,\"thread_id\":7,\"site_id\":42,"
+      "\"category\":\"reflect\",\"code\":1001,"
+      "\"name\":\"text_range_out_of_bounds\",\"index\":null,\"offset\":2,"
+      "\"length\":3,\"limit\":5,\"file\":\"a.c\",\"line\":4,\"column\":5,"
+      "\"function\":\"f\",\"path\":\"p\",\"detail\":\"d \\\"x\\\"\\n\","
+      "\"provenance\":[{\"kind\":\"alloc\",\"site_id\":9,"
+      "\"detail\":\"root\"}]}]}\n";
+  CHECK(reflectsan_rt_report_init(&state, 1U) == 1);
+  reflectsan_rt_provenance_entry provenance;
+  provenance.kind = "alloc";
+  provenance.site_id = 9U;
+  provenance.detail = "root";
+  reflectsan_rt_report_error error;
+  memset(&error, 0, sizeof(error));
+  error.code = 1001U;
+  error.index = REFLECTSAN_RT_NO_VALUE;
+  error.offset = 2U;
+  error.length = 3U;
+  error.limit = 5U;
+  error.path = "p";
+  error.detail = "d \"x\"\n";
+  error.provenance = &provenance;
+  error.provenance_count = 1U;
+  reflectsan_rt_report_location location;
+  location.file = "a.c";
+  location.line = 4U;
+  location.column = 5U;
+  location.function = "f";
+  CHECK(reflectsan_rt_report_add(&state, 42U, 7U, &error, &location) == 1);
+
+  char buffer[512];
+  int complete = -1;
+  size_t length = reflectsan_rt_report_render_fixed(
+      &state, buffer, sizeof(buffer), "full", 10U, &complete);
+  CHECK(length == strlen(expected));
+  CHECK(complete == 1);
+  CHECK(memcmp(buffer, expected, length) == 0);
+
+  char small[8];
+  memset(small, 0xA5, sizeof(small));
+  complete = -1;
+  length = reflectsan_rt_report_render_fixed(&state, small, 5U, "full", 10U,
+                                             &complete);
+  CHECK(length == strlen(expected));
+  CHECK(complete == 0);
+  CHECK(memcmp(small, expected, 5U) == 0);
+  CHECK(small[5] == (char)0xA5);
+  complete = -1;
+  CHECK(reflectsan_rt_report_render_fixed(&state, NULL, 0U, "full", 10U,
+                                          &complete) == strlen(expected));
+  CHECK(complete == 0);
+  complete = -1;
+  CHECK(reflectsan_rt_report_render_fixed(&state, buffer, sizeof(buffer),
+                                          NULL, 10U, &complete) == 0U);
+  CHECK(complete == 0);
+  complete = -1;
+  CHECK(reflectsan_rt_report_render_fixed(NULL, buffer, sizeof(buffer),
+                                          "full", 10U, &complete) == 0U);
+
+  struct report_stream_capture capture;
+  memset(&capture, 0, sizeof(capture));
+  capture.reject_after = -1;
+  CHECK(reflectsan_rt_report_write_json(&state, "full", 10U,
+                                        capture_report_chunk, &capture) == 1);
+  CHECK(capture.size == strlen(expected));
+  CHECK(memcmp(capture.data, expected, capture.size) == 0);
+  memset(&capture, 0, sizeof(capture));
+  capture.reject_after = 8;
+  CHECK(reflectsan_rt_report_write_json(&state, "full", 10U,
+                                        capture_report_chunk, &capture) == 0);
+  CHECK(reflectsan_rt_report_write_json(&state, "full", 10U, NULL, NULL) ==
+        0);
+  CHECK(reflectsan_rt_report_write_json(NULL, "full", 10U,
+                                        capture_report_chunk, &capture) == 0);
+  CHECK(reflectsan_rt_report_write_json(&state, NULL, 10U,
+                                        capture_report_chunk, &capture) == 0);
+
+  CHECK(reflectsan_rt_report_init(&state, 4U) == 1);
+  const char* empty_expected =
+      "{\"schema\":\"reflectsan.report.v1\",\"mode\":\"ci\","
+      "\"input_size\":null,\"error_count\":0,\"dropped_count\":0,"
+      "\"errors\":[]}\n";
+  complete = -1;
+  length = reflectsan_rt_report_render_fixed(
+      &state, buffer, sizeof(buffer), "ci", REFLECTSAN_RT_NO_VALUE,
+      &complete);
+  CHECK(length == strlen(empty_expected));
+  CHECK(complete == 1);
+  CHECK(memcmp(buffer, empty_expected, length) == 0);
+}
+
 int main(void) {
   test_metadata();
   test_sites();
@@ -673,6 +906,8 @@ int main(void) {
   test_shadow_scope_and_frame();
   test_shadow_provenance_and_arena();
   test_shadow_quarantine_and_capacity();
+  test_report_state();
+  test_report_rendering();
   if (failures != 0) {
     fprintf(stderr, "%d C ABI check(s) failed\n", failures);
     return 1;

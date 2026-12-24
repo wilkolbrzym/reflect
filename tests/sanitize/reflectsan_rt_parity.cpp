@@ -1,6 +1,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -757,6 +759,267 @@ void test_shadow_state() {
         "freed record keeps generation");
 }
 
+void add_report_entry_both(reflect::sanitize::core::report_builder& module,
+                           reflectsan_rt_report_state& abi,
+                           std::uint32_t site_id, std::uint32_t thread_id,
+                           const reflect::sanitize::core::diagnostic& error,
+                           const reflect::sanitize::core::site_location& location) {
+  using namespace reflect::sanitize::core;
+  std::vector<std::string> kinds;
+  std::vector<std::string> details;
+  kinds.reserve(error.provenance.size());
+  details.reserve(error.provenance.size());
+  for (const provenance_entry& item : error.provenance) {
+    kinds.emplace_back(item.kind);
+    details.emplace_back(item.detail);
+  }
+  std::vector<reflectsan_rt_provenance_entry> abi_provenance;
+  abi_provenance.reserve(error.provenance.size());
+  for (std::size_t index = 0; index < error.provenance.size(); ++index) {
+    reflectsan_rt_provenance_entry entry{};
+    entry.kind = kinds[index].c_str();
+    entry.site_id = error.provenance[index].site_id;
+    entry.detail = details[index].c_str();
+    abi_provenance.push_back(entry);
+  }
+  const std::string path{error.path};
+  const std::string detail{error.detail};
+  const std::string file{location.file};
+  const std::string function{location.function};
+  reflectsan_rt_report_error abi_error{};
+  abi_error.code = static_cast<std::uint16_t>(error.code_id);
+  abi_error.index = error.index;
+  abi_error.offset = error.offset;
+  abi_error.length = error.length;
+  abi_error.limit = error.limit;
+  abi_error.path = path.empty() ? nullptr : path.c_str();
+  abi_error.detail = detail.empty() ? nullptr : detail.c_str();
+  abi_error.provenance =
+      abi_provenance.empty() ? nullptr : abi_provenance.data();
+  abi_error.provenance_count = abi_provenance.size();
+  reflectsan_rt_report_location abi_location{};
+  abi_location.file = file.empty() ? nullptr : file.c_str();
+  abi_location.line = location.line;
+  abi_location.column = location.column;
+  abi_location.function = function.empty() ? nullptr : function.c_str();
+  const std::size_t before = module.entries().size();
+  module.add(site_id, error, location, thread_id);
+  const int retained =
+      reflectsan_rt_report_add(&abi, site_id, thread_id, &abi_error,
+                               &abi_location);
+  check((before + 1U == module.entries().size()) == (retained != 0),
+        "report add retention parity");
+}
+
+void compare_report_state(const reflect::sanitize::core::report_builder& module,
+                          const reflectsan_rt_report_state& abi,
+                          std::size_t expected_limit) {
+  check(module.entries().size() ==
+            reflectsan_rt_report_entry_count(&abi),
+        "report entry count parity");
+  check(module.dropped_count() ==
+            reflectsan_rt_report_dropped_count(&abi),
+        "report dropped count parity");
+  check(module.limit() ==
+            reflectsan_rt_report_limit(&abi),
+        "report limit parity");
+  check(reflectsan_rt_report_limit(&abi) == expected_limit,
+        "report clamped limit");
+  const auto& entries = module.entries();
+  for (std::size_t index = 0; index < entries.size(); ++index) {
+    const auto& expected = entries[index];
+    const reflectsan_rt_report_entry* actual =
+        reflectsan_rt_report_entry_at(&abi, index);
+    check(actual != nullptr, "report entry pointer");
+    if (actual == nullptr) {
+      continue;
+    }
+    check(expected.sequence == actual->sequence, "report sequence");
+    check(expected.thread_id == actual->thread_id, "report thread id");
+    check(expected.site_id == actual->site_id, "report site id");
+    check(static_cast<int>(expected.error.code_id) == actual->code,
+          "report code");
+    check(expected.error.index == actual->index, "report index");
+    check(expected.error.offset == actual->offset, "report offset");
+    check(expected.error.length == actual->length, "report length");
+    check(expected.error.limit == actual->limit, "report limit field");
+    check(expected.file == view(actual->file), "report file");
+    check(expected.line == actual->line, "report line");
+    check(expected.column == actual->column, "report column");
+    check(expected.function == view(actual->function), "report function");
+    check(expected.path == view(actual->path), "report path");
+    check(expected.detail == view(actual->detail), "report detail");
+    check(expected.provenance.size() == actual->provenance_count,
+          "report provenance count");
+    const std::size_t count =
+        expected.provenance.size() < actual->provenance_count
+            ? expected.provenance.size()
+            : actual->provenance_count;
+    for (std::size_t item = 0; item < count; ++item) {
+      check(expected.provenance[item].kind ==
+                view(actual->provenance[item].kind),
+            "report provenance kind");
+      check(expected.provenance[item].site_id ==
+                actual->provenance[item].site_id,
+            "report provenance site id");
+      check(expected.provenance[item].detail ==
+                view(actual->provenance[item].detail),
+            "report provenance detail");
+    }
+  }
+  check(reflectsan_rt_report_entry_at(&abi, entries.size()) == nullptr,
+        "report entry at out of range");
+}
+
+void compare_report_render(const reflect::sanitize::core::report_builder& module,
+                           const reflectsan_rt_report_state& abi,
+                           const char* mode, std::size_t input_size) {
+  using namespace reflect::sanitize::core;
+  const std::string expected = render_report_json(module, mode, input_size);
+  std::vector<char> buffer(expected.size() + 16U, static_cast<char>(0xA5));
+  int complete = -1;
+  const std::size_t length = reflectsan_rt_report_render_fixed(
+      &abi, buffer.data(), buffer.size(), mode, input_size, &complete);
+  check(length == expected.size(), "report fixed length");
+  check(complete == 1, "report fixed complete");
+  check(std::memcmp(buffer.data(), expected.data(), expected.size()) == 0,
+        "report fixed bytes");
+
+  const std::size_t capacities[] = {0U, 1U, 5U, expected.size() / 2U,
+                                    expected.size() - 1U, expected.size(),
+                                    expected.size() + 4U};
+  for (const std::size_t capacity : capacities) {
+    std::vector<char> abi_buffer(expected.size() + 8U,
+                                 static_cast<char>(0xA5));
+    std::vector<char> module_buffer(expected.size() + 8U,
+                                    static_cast<char>(0xA5));
+    const auto module_result = render_report_json_fixed(
+        module, module_buffer.data(), capacity, mode, input_size);
+    int abi_complete = -1;
+    const std::size_t abi_length = reflectsan_rt_report_render_fixed(
+        &abi, abi_buffer.data(), capacity, mode, input_size, &abi_complete);
+    check(abi_length == module_result.size, "report fixed size parity");
+    check((abi_complete != 0) == module_result.complete,
+          "report fixed complete parity");
+    check(std::memcmp(abi_buffer.data(), module_buffer.data(),
+                      module_buffer.size()) == 0,
+          "report fixed partial bytes parity");
+  }
+
+}
+
+struct parity_stream_context {
+  std::string data;
+  int reject_after = -1;
+};
+
+int parity_stream_write(void* context, const char* data, std::size_t size) {
+  auto* target = static_cast<parity_stream_context*>(context);
+  if (target->reject_after >= 0 &&
+      target->data.size() + size >
+          static_cast<std::size_t>(target->reject_after)) {
+    return 0;
+  }
+  target->data.append(data, size);
+  return 1;
+}
+
+void compare_report_stream(const reflect::sanitize::core::report_builder& module,
+                           const reflectsan_rt_report_state& abi,
+                           const char* mode, std::size_t input_size) {
+  using namespace reflect::sanitize::core;
+  const std::string expected = render_report_json(module, mode, input_size);
+  parity_stream_context context;
+  check(reflectsan_rt_report_write_json(&abi, mode, input_size,
+                                        parity_stream_write, &context) == 1,
+        "report stream success");
+  check(context.data == expected, "report stream bytes");
+  context = parity_stream_context{};
+  context.reject_after = 7;
+  check(reflectsan_rt_report_write_json(&abi, mode, input_size,
+                                        parity_stream_write, &context) == 0,
+        "report stream rejection");
+  check(reflectsan_rt_report_write_json(&abi, mode, input_size, nullptr,
+                                        nullptr) == 0,
+        "report stream null callback");
+}
+
+void test_report_state() {
+  using namespace reflect::sanitize::core;
+  const std::size_t limit = 2U;
+  report_builder module{limit};
+  reflectsan_rt_report_state abi;
+  check(reflectsan_rt_report_init(&abi, limit) == 1, "report abi init");
+  for (int value = 0; value < 5; ++value) {
+    const auto category = category_of(static_cast<code>(1001U));
+    check(category == category::reflect, "category check");
+  }
+  check(static_cast<int>(category_of(static_cast<code>(2000U))) ==
+            static_cast<int>(REFLECTSAN_RT_CATEGORY_ADDRESS),
+        "category address parity");
+  check(static_cast<int>(category_of(static_cast<code>(65535U))) ==
+            static_cast<int>(REFLECTSAN_RT_CATEGORY_CONFIG),
+        "category config parity");
+  const std::uint16_t code_values[] = {1001U, 1027U, 3006U, 6012U};
+  for (const std::uint16_t code_value : code_values) {
+    check(code_name(static_cast<code>(code_value)) ==
+              std::string_view{reflectsan_rt_code_name(code_value)},
+          "code name parity");
+  }
+  check(std::string_view{reflectsan_rt_code_name(9999U)} == "unknown",
+        "unknown code name");
+  compare_report_state(module, abi, limit);
+  compare_report_render(module, abi, "ci", no_value);
+  compare_report_stream(module, abi, "ci", no_value);
+
+  const std::string path{"src/a.c"};
+  const std::string detail{"detail \"x\"\n\t\\\x01\x7f\xc3\xa9"};
+  const std::string kind0{"alloc"};
+  const std::string provenance_detail0{"root"};
+  const std::string kind1{"copy"};
+  const std::string provenance_detail1{"child"};
+  const provenance_entry provenance_list[] = {
+      provenance_entry{kind0, 9U, provenance_detail0},
+      provenance_entry{kind1, 10U, provenance_detail1},
+  };
+  const std::string file{"src/formats/json/parser.cppm"};
+  const std::string function{"reflect::json::parser::run"};
+  const site_location location{file, 910U, 1U, function};
+  diagnostic error{};
+  error.code_id = code::parser_pos_out_of_bounds;
+  error.index = no_value;
+  error.offset = 2U;
+  error.length = 3U;
+  error.limit = 5U;
+  error.detail = detail;
+  error.path = path;
+  error.provenance = provenance_list;
+  add_report_entry_both(module, abi, 42U, 7U, error, location);
+  add_report_entry_both(module, abi, 42U, 7U, error, location);
+  compare_report_state(module, abi, limit);
+  compare_report_render(module, abi, "fuzz", 9U);
+  compare_report_stream(module, abi, "fuzz", 9U);
+
+  diagnostic second = error;
+  second.code_id = code::utf8_invalid_lead;
+  second.offset = 12U;
+  second.provenance = std::span<const provenance_entry>{};
+  second.path = std::string_view{};
+  second.detail = "plain";
+  add_report_entry_both(module, abi, 43U, 8U, second,
+                        site_location{});
+  compare_report_state(module, abi, limit);
+  compare_report_render(module, abi, "full", no_value);
+  compare_report_stream(module, abi, "full", no_value);
+
+  diagnostic third = second;
+  third.code_id = code::dom_node_kind_invalid;
+  add_report_entry_both(module, abi, 44U, 9U, third, location);
+  compare_report_state(module, abi, limit);
+  compare_report_render(module, abi, "full", 99U);
+  compare_report_stream(module, abi, "full", 99U);
+}
+
 }  // namespace
 
 int main() {
@@ -764,6 +1027,7 @@ int main() {
   test_sites();
   test_options();
   test_shadow_state();
+  test_report_state();
   if (failures != 0) {
     std::fprintf(stderr, "%d ABI parity check(s) failed\n", failures);
     return 1;
