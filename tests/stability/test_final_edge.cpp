@@ -3415,10 +3415,40 @@ std::string error_key(const error& value) {
       check(reflect::simd::is_isa_supported(isa::swar),
             "swar always supported");
       if constexpr (reflect::simd::is_x86) {
-        check(reflect::simd::is_isa_supported(isa::sse2),
-              "x86 sse2 supported");
         check(!reflect::simd::is_isa_supported(isa::neon),
               "x86 neon unsupported");
+#if defined(__x86_64__) || defined(_M_X64)
+        check(reflect::simd::is_isa_supported(isa::sse2),
+              "x86-64 sse2 baseline supported");
+#endif
+        if (reflect::simd::is_isa_supported(isa::sse2)) {
+          check(static_cast<int>(reflect::simd::best_isa()) >=
+                    static_cast<int>(isa::sse2),
+                "x86 best is at least sse2 when sse2 is supported");
+        } else {
+          check(reflect::simd::best_isa() == isa::swar,
+                "sse2-unavailable x86 falls back to swar");
+          check(!reflect::simd::is_isa_supported(isa::sse2),
+                "x86 sse2 unsupported");
+          check(!reflect::simd::is_isa_supported(isa::sse42),
+                "x86 sse42 requires sse2");
+          check(!reflect::simd::is_isa_supported(isa::avx2),
+                "x86 avx2 requires sse2");
+          check(!reflect::simd::is_isa_supported(isa::avx512),
+                "x86 avx512 requires sse2");
+        }
+        if (reflect::simd::is_isa_supported(isa::sse42)) {
+          check(reflect::simd::is_isa_supported(isa::sse2),
+                "sse42 requires sse2");
+        }
+        if (reflect::simd::is_isa_supported(isa::avx2)) {
+          check(reflect::simd::is_isa_supported(isa::sse2),
+                "avx2 requires sse2");
+        }
+        if (reflect::simd::is_isa_supported(isa::avx512)) {
+          check(reflect::simd::is_isa_supported(isa::sse2),
+                "avx512 requires sse2");
+        }
       }
       if constexpr (reflect::simd::is_arm64) {
         check(reflect::simd::is_isa_supported(isa::neon),
