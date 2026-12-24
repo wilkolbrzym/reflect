@@ -1,3 +1,4 @@
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -1281,6 +1282,66 @@ std::vector<std::string> differential_corpus() {
       bad_escape += "\\q\"]";
       expect_same_as_legacy(bad_escape, parse_options{});
       expect_same_as_legacy(bad_escape, lenient);
+    }};
+
+// @test scanner.word_lane_order
+[[maybe_unused]] static const registrar test_scanner_word_lane_order{
+    "scanner.word_lane_order", [] {
+      const std::string raw = bytes({0x01, 0x02, 0x03, 0x04,
+                                     0x05, 0x06, 0x07, 0x08});
+      check_eq(reflect::json::scanner::detail::load_u64_fast(raw.data()),
+               std::uint64_t{0x0807060504030201ULL});
+
+      const std::string plain(8, 'a');
+      check_eq(reflect::json::scanner::detail::string_special_high_bits(
+                   reflect::json::scanner::detail::load_u64_fast(plain.data())),
+               std::uint64_t{0});
+      const unsigned char specials[] = {0x01U, 0x5CU, 0x80U};
+      for (std::size_t lane = 0; lane < 8; ++lane) {
+        for (const unsigned char special : specials) {
+          std::string word = plain;
+          word[lane] = static_cast<char>(special);
+          const std::uint64_t mask =
+              reflect::json::scanner::detail::string_special_high_bits(
+                  reflect::json::scanner::detail::load_u64_fast(word.data()));
+          check(mask != 0, "special byte sets a lane bit");
+          if (mask != 0) {
+            check_eq(static_cast<std::size_t>(std::countr_zero(mask)) / 8U,
+                     lane);
+          }
+        }
+      }
+      // Invalid escapes and controls in an early lane must not be skipped
+      // when a non-ASCII byte follows in the same word.
+      const std::string utf8 = bytes({0xC3, 0xA9});
+      for (std::size_t position = 0; position < 6; ++position) {
+        std::string bad_escape = "[\"";
+        bad_escape.append(position, 'a');
+        bad_escape += "\\q";
+        bad_escape.append(5 - position, 'a');
+        bad_escape += utf8;
+        bad_escape += "\"]";
+        expect_same_as_legacy(bad_escape, parse_options{});
+        check(!build(bad_escape).has_value(),
+              "invalid escape before non-ASCII is rejected");
+      }
+      for (std::size_t position = 0; position < 7; ++position) {
+        std::string control = "[\"";
+        control.append(position, 'a');
+        control.push_back('\x01');
+        control.append(6 - position, 'a');
+        control += utf8;
+        control += "\"]";
+        expect_same_as_legacy(control, parse_options{});
+        check(!build(control).has_value(),
+              "control before non-ASCII is rejected");
+      }
+      std::string body = "\\q";
+      body.append(5, 'a');
+      body += utf8;
+      check(!reflect::json::scanner::detail::validate_string_body_fast(
+                body, true),
+            "validator rejects early invalid escape");
     }};
 
 // @test scanner.stage1_flag_boundaries

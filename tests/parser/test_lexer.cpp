@@ -1767,6 +1767,43 @@ void expect_number_failure(std::string_view input,
       }
     }};
 
+// @test lexer.string.word_lane_order
+[[maybe_unused]] static const registrar test_lexer_string_word_lane_order{
+    "lexer.string.word_lane_order", [] {
+      // Every byte lane in an 8-byte SWAR word must report its own position
+      // as the first special byte on every host byte order.
+      for (std::size_t position = 0; position < 32; ++position) {
+        std::string control = "\"";
+        control.append(position, 'a');
+        control.push_back('\x01');
+        control += "rest\"";
+        expect_string_failure(control, position + 1,
+                              "control character in string");
+
+        std::string escaped = "\"";
+        escaped.append(position, 'a');
+        escaped += "\\n";
+        escaped.append(3, 'b');
+        escaped += "\"";
+        std::string expected(position, 'a');
+        expected.push_back('\n');
+        expected.append(3, 'b');
+        expect_string_ok(escaped, expected, escaped.size());
+
+        std::string utf8 = "\"";
+        utf8.append(position, 'a');
+        utf8 += bytes({0xC3, 0x20});
+        utf8 += "\"";
+        expect_string_failure(utf8, position + 2, "invalid UTF-8");
+      }
+      for (std::size_t position = 0; position < 16; ++position) {
+        std::string input = "\"";
+        input.append(position, 'a');
+        input += "\"trailing";
+        expect_string_ok(input, std::string(position, 'a'), position + 2);
+      }
+    }};
+
 // @test lexer.string.error.boundary_codes_and_locations
 [[maybe_unused]] static const registrar test_lexer_string_error_boundary_codes_and_locations{
     "lexer.string.error.boundary_codes_and_locations", [] {
