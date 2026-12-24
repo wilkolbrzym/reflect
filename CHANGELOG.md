@@ -35,6 +35,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, performance, reflection, tests:** Performance: Reduce typed conversion and builder allocation overhead ([#119](https://github.com/wilkolbrzym/reflect/pull/119)).
 - **api, json, performance, tests:** Performance: Streamline JSON Patch conversion and diff hot paths ([#125](https://github.com/wilkolbrzym/reflect/pull/125)).
 - **ci, docs:** Docs: Remove CodeRabbit configuration and references ([#165](https://github.com/wilkolbrzym/reflect/pull/165)).
+- **docs, json, tests:** Tests: Expand stream and validation edge coverage ([#162](https://github.com/wilkolbrzym/reflect/pull/162)).
 
 ### Fixed
 
