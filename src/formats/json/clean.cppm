@@ -1770,10 +1770,36 @@ inline void minify_update_state(minify_state& state, std::size_t length,
   }
 }
 
+// Copies the bytes selected by a keep mask in order, preserving relative
+// byte order. Runs of kept bytes are copied as contiguous ranges so string
+// contents are moved in bulk while whitespace outside strings is dropped.
+inline void minify_copy_masked(minify_state& state, const char* data,
+                               std::uint64_t keep,
+                               std::size_t length) noexcept {
+  while (keep != 0) {
+    const std::size_t start =
+        static_cast<std::size_t>(std::countr_zero(keep));
+    const std::uint64_t shifted = keep >> start;
+    const std::size_t run =
+        shifted == ~std::uint64_t{0}
+            ? 64
+            : static_cast<std::size_t>(std::countr_zero(~shifted));
+    const std::size_t available = length - start;
+    const std::size_t count = run < available ? run : available;
+    minify_copy(state, data + start, count);
+    if (count == available) {
+      return;
+    }
+    keep &= ~low_bits_mask(start + count);
+  }
+}
+
 // Compact one classified block (up to 64 bytes) of an already-validated JSON
 // document. Outside strings only JSON whitespace is dropped; inside strings
-// every byte is copied verbatim and backslash-escaped bytes are consumed as
-// pairs, matching the scalar state machine exactly.
+// every byte is copied verbatim. Unescaped quotes are paired across blocks
+// with a prefix XOR over the block mask, and escaped bytes are consumed as
+// pairs with the same SWAR scan as minify_update_state, matching the scalar
+// state machine exactly.
 inline void minify_block(minify_state& state, const char* data,
                          std::size_t length,
                          const simd::block_masks& masks) noexcept {
@@ -1791,108 +1817,90 @@ inline void minify_block(minify_state& state, const char* data,
     minify_copy(state, data, length);
     return;
   }
-  std::size_t index = 0;
-  if (state.pending_escape) {
-    state.dst[state.written++] = data[0];
-    state.pending_escape = false;
-    index = 1;
+  std::uint64_t carry = state.pending_escape ? std::uint64_t{1} : 0;
+  const std::uint64_t escaped =
+      minify_escaped_chars(backslash, carry, length);
+  state.pending_escape = (carry & 1U) != 0;
+  const std::uint64_t unescaped_quotes = quote & ~escaped;
+  std::uint64_t inside = unescaped_quotes;
+  inside ^= inside << 1U;
+  inside ^= inside << 2U;
+  inside ^= inside << 4U;
+  inside ^= inside << 8U;
+  inside ^= inside << 16U;
+  inside ^= inside << 32U;
+  inside <<= 1U;
+  if (state.in_string) {
+    inside = ~inside;
   }
-  while (index < length) {
-    const std::uint64_t remaining = all & (~std::uint64_t{0} << index);
-    if (!state.in_string) {
-      const std::uint64_t events = (quote | whitespace) & remaining;
-      if (events == 0) {
-        minify_copy(state, data + index, length - index);
-        return;
-      }
-      const std::size_t hit =
-          static_cast<std::size_t>(std::countr_zero(events));
-      if (hit > index) {
-        const std::uint64_t range =
-            low_bits_mask(hit) & ~low_bits_mask(index);
-        std::uint64_t plain = (~whitespace) & range;
-        while (plain != 0) {
-          const std::size_t start =
-              static_cast<std::size_t>(std::countr_zero(plain));
-          const std::uint64_t ws_after =
-              whitespace & range & (~std::uint64_t{0} << start);
-          const std::size_t stop =
-              ws_after != 0
-                  ? static_cast<std::size_t>(std::countr_zero(ws_after))
-                  : hit;
-          minify_copy(state, data + start, stop - start);
-          plain &= ~low_bits_mask(stop);
-        }
-      }
-      if (((quote >> hit) & 1U) != 0) {
-        state.dst[state.written++] = '"';
-        state.in_string = true;
-        index = hit + 1;
-        continue;
-      }
-      const std::uint64_t after =
-          (~whitespace) & remaining & ~low_bits_mask(hit + 1);
-      if (after == 0) {
-        return;
-      }
-      index = static_cast<std::size_t>(std::countr_zero(after));
-      continue;
-    }
-    const std::uint64_t events = (quote | backslash) & remaining;
-    if (events == 0) {
-      minify_copy(state, data + index, length - index);
-      return;
-    }
-    const std::size_t hit =
-          static_cast<std::size_t>(std::countr_zero(events));
-    if (hit > index) {
-      minify_copy(state, data + index, hit - index);
-    }
-    if (((backslash >> hit) & 1U) != 0) {
-      state.dst[state.written++] = '\\';
-      if (hit + 1 < length) {
-        state.dst[state.written++] = data[hit + 1];
-        index = hit + 2;
-      } else {
-        state.pending_escape = true;
-        return;
-      }
-    } else {
-      state.dst[state.written++] = '"';
-      state.in_string = false;
-      index = hit + 1;
-    }
+  const std::uint64_t keep = (inside | ~whitespace) & all;
+  if (keep == all) {
+    minify_copy(state, data, length);
+  } else {
+    minify_copy_masked(state, data, keep, length);
+  }
+  if ((static_cast<unsigned>(std::popcount(unescaped_quotes)) & 1U) != 0) {
+    state.in_string = !state.in_string;
   }
 }
 
 inline std::string minify_validated(std::string_view input) {
-  std::string out(input.size(), '\0');
-  detail::minify_state state;
-  state.dst = out.data();
-  std::size_t position = 0;
-  constexpr std::size_t kBatchBlocks = 8;
-  constexpr std::size_t kBatchBytes = kBatchBlocks * 64;
-  simd::block_masks batch[kBatchBlocks];
-  const char* const data = input.data();
-  while (position + kBatchBytes <= input.size()) {
-    simd::classify_blocks(data + position, kBatchBlocks, batch);
-    for (std::size_t block = 0; block < kBatchBlocks; ++block) {
-      detail::minify_block(state, data + position + block * 64, 64,
-                           batch[block]);
+  std::string out;
+  if (input.empty()) {
+    return out;
+  }
+  out.resize_and_overwrite(input.size(), [&](char* dst, std::size_t) {
+    detail::minify_state state;
+    state.dst = dst;
+    const char* const data = input.data();
+    const std::size_t size = input.size();
+    constexpr std::size_t kBatchBlocks = 8;
+    constexpr std::size_t kBatchBytes = kBatchBlocks * 64;
+    simd::block_masks batch[kBatchBlocks];
+    std::size_t position = 0;
+    while (position + kBatchBytes <= size) {
+      simd::classify_blocks(data + position, kBatchBlocks, batch);
+      std::uint64_t any_whitespace = 0;
+      std::uint64_t any_backslash = 0;
+      std::uint64_t quote_parity = 0;
+      for (std::size_t block = 0; block < kBatchBlocks; ++block) {
+        any_whitespace |= batch[block].whitespace;
+        any_backslash |= batch[block].backslash;
+        quote_parity ^= batch[block].quote;
+      }
+      if (any_whitespace == 0) {
+        detail::minify_copy(state, data + position, kBatchBytes);
+        if (any_backslash == 0 && !state.pending_escape) {
+          if ((static_cast<unsigned>(std::popcount(quote_parity)) & 1U) != 0) {
+            state.in_string = !state.in_string;
+          }
+        } else {
+          for (std::size_t block = 0; block < kBatchBlocks; ++block) {
+            detail::minify_update_state(state, 64, batch[block].quote,
+                                        batch[block].backslash);
+          }
+        }
+        position += kBatchBytes;
+        continue;
+      }
+      for (std::size_t block = 0; block < kBatchBlocks; ++block) {
+        detail::minify_block(state, data + position + block * 64, 64,
+                             batch[block]);
+      }
+      position += kBatchBytes;
     }
-    position += kBatchBytes;
-  }
-  while (position + 64 <= input.size()) {
-    detail::minify_block(state, data + position, 64,
-                         simd::classify_block(data + position));
-    position += 64;
-  }
-  if (position < input.size()) {
-    const std::size_t tail = input.size() - position;
-    detail::minify_block(state, data + position, tail,
-                         simd::classify_tail(data + position, tail));
-  }
-  out.resize(state.written);
+    while (position + 64 <= size) {
+      detail::minify_block(state, data + position, 64,
+                           simd::classify_block(data + position));
+      position += 64;
+    }
+    if (position < size) {
+      const std::size_t tail = size - position;
+      detail::minify_block(state, data + position, tail,
+                           simd::classify_tail(data + position, tail));
+    }
+    return state.written;
+  });
   return out;
 }
 
