@@ -133,6 +133,8 @@ typedef enum reflectsan_rt_code {
   REFLECTSAN_RT_CODE_SHADOW_UNMAPPED_ACCESS = 2003,
   REFLECTSAN_RT_CODE_SHADOW_PROVENANCE_MISMATCH = 2004,
   REFLECTSAN_RT_CODE_SHADOW_OVERLAPPING_ALLOCATION = 2005,
+  REFLECTSAN_RT_CODE_SHADOW_INVALID_REGION = 2006,
+  REFLECTSAN_RT_CODE_SHADOW_INVALID_PROVENANCE_KIND = 2007,
   REFLECTSAN_RT_CODE_SHADOW_USE_AFTER_FREE = 3000,
   REFLECTSAN_RT_CODE_SHADOW_DOUBLE_FREE = 3001,
   REFLECTSAN_RT_CODE_SHADOW_INVALID_FREE = 3002,
@@ -590,7 +592,8 @@ int reflectsan_rt_witness_utf8(
  * and command renders the replay command line without a trailing newline.
  * Both fixed renderers return the exact byte length, write up to capacity
  * bytes, leave bytes past the written prefix untouched, and set *complete
- * (when non-null) to 1 only when the text fit. Null options produce no output.
+ * (when non-null) to 1 only when the text fit. Null options and options whose
+ * mode is outside fast, full, fuzz, or ci produce no output and return 0.
  */
 size_t reflectsan_rt_replay_canonical_options(
     const reflectsan_rt_options* options, char* buffer, size_t capacity,
@@ -604,7 +607,8 @@ size_t reflectsan_rt_replay_command(const reflectsan_rt_options* options,
  * version, ABI version, mode, canonical options, and input bytes. Returns 1
  * and writes 64 lowercase hex digits plus a NUL terminator on success. Returns
  * 0 without writing output when options, out_sha256, or capacity is invalid,
- * or when input is null with nonzero input_size.
+ * when options->mode is out of range, or when input is null with nonzero
+ * input_size.
  */
 int reflectsan_rt_replay_sha256(const reflectsan_rt_options* options,
                                const void* input, size_t input_size,
@@ -616,6 +620,8 @@ int reflectsan_rt_replay_sha256(const reflectsan_rt_options* options,
  * sha256 is echoed as supplied. The fixed renderer follows the same buffer
  * and *complete contract as the report renderer. The streaming renderer
  * returns 1 when all chunks are accepted and 0 on invalid input or rejection.
+ * Null inputs and an out-of-range options->mode produce no output and return
+ * 0 without calling the callback.
  */
 size_t reflectsan_rt_replay_render_meta_fixed(
     const reflectsan_rt_options* options,
@@ -633,10 +639,12 @@ int reflectsan_rt_replay_write_meta_json(
  * declared_input_size uses REFLECTSAN_RT_NO_VALUE to select input_size for the
  * report input_size field; meta.json always records the actual input_size.
  * options->artifact_dir must contain a NUL terminator within its fixed array;
- * an unterminated value is an invalid argument. The artifact and error outputs
- * are cleared on entry. Returns 1 on success and 0 on invalid arguments, an
- * empty artifact_dir, or filesystem failure, filling error with a stable code
- * and detail.
+ * an unterminated value is an invalid argument. options->mode must be fast,
+ * full, fuzz, or ci. The artifact and error outputs are cleared on entry.
+ * Returns 1 on success and 0 on invalid arguments (including an out-of-range
+ * mode, reported with INVALID_ARGUMENT and detail "invalid mode"), an empty
+ * artifact_dir, or filesystem failure, filling error with a stable code and
+ * detail.
  */
 int reflectsan_rt_replay_write_artifact(
     const reflectsan_rt_options* options,
@@ -662,6 +670,11 @@ const char* reflectsan_rt_provenance_kind_name(int value);
  * and the result is NULL or 0. Returned record pointers reference state
  * storage and remain valid until the next mutation. Detail strings are static
  * and truncated deterministically to the fixed diagnostic capacity.
+ * allocate rejects a region outside the five documented region kinds with
+ * SHADOW_INVALID_REGION ("allocation region is out of range") before other
+ * field validation. append_provenance rejects a kind outside the six
+ * documented provenance kinds with SHADOW_INVALID_PROVENANCE_KIND
+ * ("provenance kind is out of range") before capacity and parent validation.
  */
 int reflectsan_rt_shadow_init(reflectsan_rt_shadow_state* state,
                               size_t quarantine_bytes,
