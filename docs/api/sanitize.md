@@ -65,6 +65,9 @@ symbols and structs have C linkage and fixed-width fields.
 | `reflectsan_rt_compiled_default_mode`, `reflectsan_rt_compiled_default_quarantine_bytes`, `reflectsan_rt_compiled_default_report_limit` | Build-time ReflectSan defaults matching the module runtime |
 | `reflectsan_rt_site_key`, `reflectsan_rt_site_id`, `reflectsan_rt_site_manifest_count`, `reflectsan_rt_site_manifest`, `reflectsan_rt_site_manifest_valid`, `reflectsan_rt_site_find` | Deterministic 64-bit FNV-1a site key, folded 32-bit site id, and sorted 20-site manifest |
 | `reflectsan_rt_options_defaults`, `reflectsan_rt_parse_options` | Deterministic mode defaults and strict `key=value` parsing with fixed `reflectsan_rt_options` and `reflectsan_rt_option_error` |
+| `reflectsan_rt_region_name`, `reflectsan_rt_allocation_state_name`, `reflectsan_rt_provenance_kind_name` | Deterministic name helpers for shadow enums |
+| `reflectsan_rt_shadow_init`, `reflectsan_rt_shadow_record_count`, `reflectsan_rt_shadow_quarantine_count`, `reflectsan_rt_shadow_quarantine_bytes`, `reflectsan_rt_shadow_provenance_count`, `reflectsan_rt_shadow_record_by_id`, `reflectsan_rt_shadow_value` | Fixed-capacity shadow state initialization, queries, and shadow cell lookup |
+| `reflectsan_rt_shadow_append_provenance`, `reflectsan_rt_shadow_allocate`, `reflectsan_rt_shadow_free`, `reflectsan_rt_shadow_leave_scope`, `reflectsan_rt_shadow_return_frame`, `reflectsan_rt_shadow_check_access`, `reflectsan_rt_shadow_check_generation` | Deterministic allocation, free/quarantine, scope/frame, access, generation, and provenance operations with fixed `reflectsan_rt_diagnostic` output |
 
 `reflectsan_rt_options` carries mode, quarantine bytes, report limit, five
 boolean flags, and a fixed 256-byte `artifact_dir`. `reflectsan_rt_parse_options`
@@ -74,14 +77,25 @@ capacities are rejected or truncated deterministically. On failure the output
 options struct is untouched. `reflectsan_rt_site_manifest_valid` recomputes
 every descriptor and checks strict `site_id` ordering and unique keys.
 
+`reflectsan_rt_shadow_state` is a caller-owned fixed-capacity struct matching
+the default `shadow_runtime` capacities: 64 allocation records, 64 quarantine
+entries, 128 provenance nodes, and a 32768-byte shadow window with 8-byte
+granules. `reflectsan_rt_shadow_init` resets the state and fills the shadow
+window with `0xF1`. The operation functions mirror the module state machine,
+never dereference memory, clear the `reflectsan_rt_diagnostic` output on entry,
+return `NULL` or `0` on failure while filling the diagnostic code and numeric
+bounds, and return record pointers that stay valid until the next mutation.
+`reflectsan_rt_code` provides the stable numeric shadow/arena/runtime code
+constants used by those diagnostics.
+
 Tests are `tests/sanitize/reflectsan_rt_c_test.c`, a C11 executable linked
 only against `reflectsan_rt` to prove independent use without the module, and
 `tests/sanitize/reflectsan_rt_parity.cpp`, which compares ABI metadata, site
 tuples, manifest rows, compiled defaults, mode compatibility, parsed options,
-and configuration errors against `reflect.sanitize.runtime`. Report state and
-rendering, shadow/lifetime/provenance/quarantine state, replay artifacts, and
-witness hooks remain in the modules and are planned for migration behind the
-same ABI.
+configuration errors, shadow state transitions, diagnostics, and shadow cells
+against `reflect.sanitize.runtime` and `reflect.sanitize.shadow`. Report state
+and rendering, replay artifacts, and witness hooks remain in the modules and
+are planned for migration behind the same ABI.
 
 ## Diagnostic fields and code ranges
 
@@ -217,7 +231,8 @@ heap allocation; `write_active_report_json` exposes that path directly.
 `reflect.sanitize.shadow::shadow_runtime` is a deterministic, allocation-free,
 fixed-capacity slice over caller-supplied numeric addresses. It never
 dereferences memory. Template parameters bound allocation records, quarantine
-entries, provenance nodes, and shadow window bytes.
+entries, provenance nodes, and shadow window bytes. The default-capacity
+variant is also exposed through the standalone `reflectsan_rt` C ABI.
 
 - `allocate` validates non-null, 8-byte-aligned bases, range overflow, shadow
   window containment, provenance indexes, and overlap with occupied records.
