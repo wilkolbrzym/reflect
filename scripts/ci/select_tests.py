@@ -430,6 +430,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"simd"}
     if path.startswith("src/sanitize/"):
         return True, {"sanitize"}
+    if path.startswith("tools/reflectsan/") or path == "tools/CMakeLists.txt":
+        return True, {"sanitize"}
     if path.startswith("src/formats/json/scanner.cppm"):
         return True, {"scanner", "ondemand", "parser", "reflection"}
     if path.startswith("src/formats/json/ondemand.cppm"):

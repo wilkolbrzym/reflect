@@ -5,9 +5,10 @@ Status: experimental, opt-in ReflectSan layers. `reflect.sanitize.core` and
 the complete `reflectsan.report.v1` JSON report writer, strict option
 parsing, and thread-local runtime state. Reflect-aware witness hooks compile
 only when `REFLECTSAN_WITNESS=ON`; normal builds do not import or run them.
-The compiler pass, shadow memory runtime, quarantine ring, and CLI binary
-described in [../design/reflectsan.md](../design/reflectsan.md) remain
-proposed.
+The optional `reflectsan` CLI builds only when `REFLECT_BUILD_TOOLS=ON` and
+provides deterministic `inspect` and `manifest` subcommands. The compiler
+pass, shadow memory runtime, and quarantine ring described in
+[../design/reflectsan.md](../design/reflectsan.md) remain proposed.
 
 ## Modules and exports
 
@@ -148,6 +149,27 @@ regardless of where artifacts are written. `write_replay_artifact` writes
 input size, SHA-256, the first error entry or `null`, and a deterministic
 replay command. No timestamps, hostnames, or absolute paths are included. A
 fatal violation in `fuzz` mode writes the artifact before aborting.
+
+## CLI tool
+
+`REFLECT_BUILD_TOOLS=ON` builds the opt-in `reflectsan` executable from
+`tools/reflectsan`; normal builds do not build or link it. Subcommands are
+deterministic and emit no timestamps, hostnames, or absolute paths:
+
+- `reflectsan inspect <report.json>` (or `-` for stdin) validates the
+  `reflectsan.report.v1` schema, code/name/category consistency, per-thread
+  contiguous sequences, and duplicate-entry suppression, then reprints the
+  report with canonical field and `(thread_id, sequence)` entry order.
+- `reflectsan manifest` validates the static site table for folded id and key
+  collisions and prints the sorted `reflectsan.manifest.v1` site and proof
+  table. Each site descriptor contains `site_id`, `site_key`, `file`, `line`,
+  `column`, `function`, `check_class`, `proof_status`, `proof_rule`, and
+  `witness_class`.
+
+Exit codes are 0 for success, 2 for an invalid report, and 3 for usage,
+unreadable input, or manifest validation failures. `reflect.sanitize.runtime`
+exports `site_descriptor`, `site_manifest()`, and `site_manifest_valid()` for
+direct use by tooling and tests.
 
 ## Opt-in witness hooks
 

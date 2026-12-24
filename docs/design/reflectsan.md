@@ -550,16 +550,21 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`, and
   completion, serializer document stringify, on-demand decoded string
   insertion, stream segment/rebase checks, and patch pointer/frame/node
   checks. Normal builds compile hooks out.
+- Sorted static site manifest export (`site_descriptor`, `site_manifest()`,
+  `site_manifest_valid()`) and the opt-in `tools/reflectsan` CLI with
+  deterministic `inspect` schema validation/canonicalization and `manifest`
+  output. The tool builds only with `REFLECT_BUILD_TOOLS=ON`.
 
 Tests live in `tests/sanitize/test_sanitize.cpp`,
-`tests/sanitize/test_runtime.cpp`, and `tests/sanitize/test_witness.cpp` and
-cover validators, ordering, ranges, schema bytes, metadata/provenance copies,
-dedup/cap/sequence behavior, option parsing, mode compatibility, policy
-precedence, site identities, and hook fixtures with unchanged outputs.
+`tests/sanitize/test_runtime.cpp`, and `tests/sanitize/test_witness.cpp` plus
+the tool tests under `tools/reflectsan`; they cover validators, ordering,
+ranges, schema bytes, metadata/provenance copies, dedup/cap/sequence behavior,
+option parsing, mode compatibility, policy precedence, site identities,
+manifest ordering, and hook fixtures with unchanged outputs.
 
 Remaining proposed: Clang and GCC compiler passes, shadow memory, allocation
 state machine, provenance propagation, quarantine ring, compiled single
-`reflectsan_rt` library with allocation-free fatal path, CLI binary, remaining
+`reflectsan_rt` library with allocation-free fatal path, remaining
 on-demand token/depth, parser/builder mark, SIMD, and row hooks, CI jobs,
 fuzzer integration, and performance measurements. No normal build target
 depends on ReflectSan instrumentation or changes behavior.
@@ -578,7 +583,9 @@ UBSan in the same target):
 | `REFLECTSAN_QUARANTINE_BYTES` | size, default fixed | Fixed FIFO quarantine capacity |
 | `REFLECTSAN_REPORT_LIMIT` | count, default 256 | Deterministic report entry cap |
 
-Proposed CLI (`reflectsan`):
+`reflectsan` inspect and manifest subcommands are implemented in
+`tools/reflectsan` and build with `REFLECT_BUILD_TOOLS=ON` (default `OFF`).
+`compile` and `run` remain proposed:
 
 - `reflectsan compile --mode <mode> -- <compiler command>`: injects the pass
   or plugin flags and links the runtime; does not hide flags from build logs.
