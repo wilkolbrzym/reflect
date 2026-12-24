@@ -45,6 +45,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, json, tests:** Build: Support 32-bit x86 SSE2 build and tests ([#189](https://github.com/wilkolbrzym/reflect/pull/189)).
 - **json, performance, tests:** Performance: Streamline stage1 and stage2 hot paths ([#129](https://github.com/wilkolbrzym/reflect/pull/129)).
 - **docs, performance:** Docs: Refresh performance snapshot for 2026-12-24 ([#195](https://github.com/wilkolbrzym/reflect/pull/195)).
+- **performance, serializer, tests:** Performance: Streamline serializer number and formatting hot paths ([#131](https://github.com/wilkolbrzym/reflect/pull/131)).
 
 ### Fixed
 
