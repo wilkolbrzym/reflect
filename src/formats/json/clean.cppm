@@ -683,8 +683,8 @@ inline bool values_equal(const engine::value& left,
 
 inline constexpr std::size_t kCompactWriteDepth = 256U;
 
-// Copies short runs without calling libc memcpy, matching the serializer's
-// buffer path under builds that disable memcpy builtins.
+// Copies a short run into the internal buffer without reading past the end of
+// the source. Longer runs use std::memcpy directly.
 inline void compact_copy_bytes(char* destination, const char* source,
                                std::size_t length) noexcept {
   if (length >= 8U) {
@@ -1154,7 +1154,7 @@ class prune_writer {
   prune_writer(const prune_options& options, compact_buffer& out)
       : options_(options), out_(out) {}
 
-  bool emit(const engine::value& input, std::size_t depth) {
+  bool emit(const engine::value& input) {
     switch (input.type()) {
       case engine::kind::null_value:
         if (options_.remove_nulls) {
@@ -1179,7 +1179,6 @@ class prune_writer {
         append_compact_string(out_, input.as_string());
         return true;
       case engine::kind::array: {
-        (void)depth;
         const compact_buffer::checkpoint saved = out_.mark();
         out_.put('[');
         bool first = true;
@@ -1188,7 +1187,7 @@ class prune_writer {
           if (!first) {
             out_.put(',');
           }
-          if (!emit(input[i], depth + 1)) {
+          if (!emit(input[i])) {
             out_.rollback(member);
             continue;
           }
@@ -1202,7 +1201,6 @@ class prune_writer {
         return true;
       }
       case engine::kind::object: {
-        (void)depth;
         const compact_buffer::checkpoint saved = out_.mark();
         out_.put('{');
         bool first = true;
@@ -1213,7 +1211,7 @@ class prune_writer {
           }
           append_compact_string(out_, input.key_at(i));
           out_.put(':');
-          if (!emit(input[i], depth + 1)) {
+          if (!emit(input[i])) {
             out_.rollback(member);
             continue;
           }
@@ -1993,7 +1991,7 @@ inline engine::result<std::string> prune(std::string_view input,
   out.reserve(input.size() + 64);
   detail::compact_buffer buffer{out};
   detail::prune_writer writer{options, buffer};
-  if (!writer.emit(parsed->root(), 0)) {
+  if (!writer.emit(parsed->root())) {
     switch (parsed->root().type()) {
       case engine::kind::array:
         buffer.write("[]", 2U);
