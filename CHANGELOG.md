@@ -42,6 +42,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, serializer, tests:** Stabilize serializer, clean, patch, and stream paths ([#139](https://github.com/wilkolbrzym/reflect/pull/139)).
 - **api, json, tests:** Stabilize engine and on-demand paths ([#140](https://github.com/wilkolbrzym/reflect/pull/140)).
 - **json, parser, tests:** Stabilize parser, scanner, and lexer fast paths ([#142](https://github.com/wilkolbrzym/reflect/pull/142)).
+- **json, reflection, tests:** Stabilize reflection, builder, and IO paths ([#151](https://github.com/wilkolbrzym/reflect/pull/151)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
