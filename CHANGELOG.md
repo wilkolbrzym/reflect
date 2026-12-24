@@ -19,6 +19,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **performance, serializer, tests:** Performance: Audit stringify and clean throughput ([#103](https://github.com/wilkolbrzym/reflect/pull/103)).
 - **docs, json, performance, tests:** Performance: Cache object lookups and positional indexing ([#104](https://github.com/wilkolbrzym/reflect/pull/104)).
 - **json, performance, tests:** Performance: Streamline lazy on-demand scan pipeline ([#105](https://github.com/wilkolbrzym/reflect/pull/105)).
+- **ci, docs, tests, tooling:** CI: Add fail-closed CI gate, manifest, and adaptive test budgets ([#108](https://github.com/wilkolbrzym/reflect/pull/108)).
 
 ### Fixed
 
