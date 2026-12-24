@@ -1493,7 +1493,8 @@ class fast_parser {
     if constexpr (std::endian::native == std::endian::little) {
       constexpr std::uint64_t high_nibbles = 0xF0F0F0F0F0F0F0F0ULL;
       constexpr std::uint64_t ascii_high_nibbles = 0x3030303030303030ULL;
-      while (p + 8 <= end && digits <= 11U && is_digit(p[7])) {
+      while (static_cast<std::size_t>(end - p) >= 8U && digits <= 11U &&
+             is_digit(p[7])) {
         std::uint64_t chunk = 0;
         std::memcpy(&chunk, p, sizeof(chunk));
         if ((chunk & high_nibbles) != ascii_high_nibbles ||

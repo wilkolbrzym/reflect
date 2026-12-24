@@ -2853,4 +2853,103 @@ void expect_error_depth_parity(
             "validation-only path accepts numeric array");
     }};
 
+// @test parser.full_path_integer_and_duplicate_parity
+[[maybe_unused]] static const registrar test_parser_full_path_integer_and_duplicate_parity{
+    "parser.full_path_integer_and_duplicate_parity", [] {
+      std::uint64_t state = 0xD1B54A32D192ED03ULL;
+      const auto next = [&state]() noexcept {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+      };
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+      for (int iter = 0; iter < 30000; ++iter) {
+        std::string token;
+        const bool negative = (next() & 1U) != 0U;
+        if (negative) {
+          token.push_back('-');
+        }
+        const std::size_t length = 1U + static_cast<std::size_t>(next() % 24U);
+        const unsigned first = 1U + static_cast<unsigned>(next() % 9U);
+        token.push_back(static_cast<char>('0' + first));
+        for (std::size_t i = 1; i < length; ++i) {
+          token.push_back(static_cast<char>('0' + (next() % 10U)));
+        }
+        if ((next() & 3U) == 0U) {
+          token.push_back('.');
+          const std::size_t fraction = 1U + static_cast<std::size_t>(next() % 12U);
+          for (std::size_t i = 0; i < fraction; ++i) {
+            token.push_back(static_cast<char>('0' + (next() % 10U)));
+          }
+        }
+        if ((next() & 3U) == 1U) {
+          token.push_back((next() & 1U) ? 'e' : 'E');
+          if (next() & 1U) {
+            token.push_back((next() & 1U) ? '+' : '-');
+          }
+          token += std::to_string(static_cast<int>(next() % 400U));
+        }
+        auto fast = reflect::json::parse(token);
+        auto slow = reflect::json::parse(token, slow_options);
+        check(fast.has_value() == slow.has_value(),
+              "fast/full number acceptance parity for " + token);
+        if (fast && slow) {
+          check_eq(fast->root().is_double(), slow->root().is_double());
+          if (fast->root().is_double()) {
+            check_eq(std::bit_cast<std::uint64_t>(fast->root().as_double()),
+                     std::bit_cast<std::uint64_t>(slow->root().as_double()));
+          } else {
+            check_eq(fast->root().as_int64(), slow->root().as_int64());
+          }
+        } else if (!fast && !slow) {
+          check_eq(fast.error().offset, slow.error().offset);
+          check_eq(std::string_view{fast.error().message},
+                   std::string_view{slow.error().message});
+        }
+      }
+      for (int iter = 0; iter < 300; ++iter) {
+        const std::size_t lengths[] = {0U, 1U, 2U, 7U, 63U, 64U, 65U};
+        std::string object = "{";
+        const int members = 2 + static_cast<int>(next() % 12U);
+        for (int i = 0; i < members; ++i) {
+          if (i != 0) {
+            object.push_back(',');
+          }
+          const std::size_t len =
+              lengths[next() % (sizeof(lengths) / sizeof(lengths[0]))];
+          object.push_back('"');
+          for (std::size_t j = 0; j < len; ++j) {
+            object.push_back(static_cast<char>('a' + (next() % 4U)));
+          }
+          object.push_back('"');
+          object.push_back(':');
+          object += std::to_string(static_cast<int>(next() % 100U));
+        }
+        object.push_back('}');
+        for (const auto policy :
+             {reflect::engine::format::duplicate_keys::last_wins,
+              reflect::engine::format::duplicate_keys::first_wins}) {
+          reflect::engine::format::parse_options options;
+          options.duplicates = policy;
+          auto fast = reflect::json::parse(object, options);
+          const int depth = 130;
+          const std::string wrapped =
+              std::string(static_cast<std::size_t>(depth), '[') + object +
+              std::string(static_cast<std::size_t>(depth), ']');
+          auto full = reflect::json::parse(wrapped, options);
+          check(fast.has_value(), "fast duplicate object parses");
+          check(full.has_value(), "full duplicate object parses");
+          if (fast && full) {
+            const std::string fast_text = reflect::json::stringify(*fast);
+            const std::string full_text = reflect::json::stringify(*full);
+            check_eq(fast_text,
+                     full_text.substr(static_cast<std::size_t>(depth),
+                                      fast_text.size()));
+          }
+        }
+      }
+    }};
+
 }  // namespace

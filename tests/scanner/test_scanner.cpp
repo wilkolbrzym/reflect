@@ -3062,5 +3062,66 @@ std::vector<std::string> differential_corpus() {
         }
       }
     }};
+
+// @test scanner.fast_path_block_boundary_differential
+[[maybe_unused]] static const registrar test_scanner_fast_path_block_boundary_differential{
+    "scanner.fast_path_block_boundary_differential", [] {
+      std::uint64_t state = 0x9E3779B97F4A7C15ULL;
+      const auto next = [&state]() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+      };
+      const char* pieces[] = {
+          "\"", "\\", "\\\\", "\\\"", "\\n", "\\u20ac", "\\uD83D\\uDE00",
+          "\xC3\xA9", "\xE2\x82\xAC", "a", "b", " ", "\t", "[", "]", "{",
+          "}", ",", ":", "0", "12345", "true", "null", "-1.5e+2"};
+      for (int iter = 0; iter < 40000; ++iter) {
+        std::string input;
+        const int shape = static_cast<int>(next() % 3U);
+        if (shape == 0) {
+          const std::size_t pad1 = static_cast<std::size_t>(next() % 600U);
+          const std::size_t pad2 = static_cast<std::size_t>(next() % 600U);
+          input = "[";
+          input.append(pad1, ' ');
+          input += "\"";
+          const std::size_t body = static_cast<std::size_t>(next() % 400U);
+          for (std::size_t i = 0; i < body; ++i) {
+            input += pieces[next() % (sizeof(pieces) / sizeof(pieces[0]))];
+          }
+          input += "\",";
+          input.append(pad2, '\n');
+          input += "{\"k\":\"";
+          const std::size_t body2 = static_cast<std::size_t>(next() % 300U);
+          for (std::size_t i = 0; i < body2; ++i) {
+            input += pieces[next() % (sizeof(pieces) / sizeof(pieces[0]))];
+          }
+          input += "\",\"n\":";
+          input += std::to_string(next() & 0x7FFFFFFFU);
+          input += "}]";
+        } else if (shape == 1) {
+          const std::size_t pad = static_cast<std::size_t>(next() % 300U);
+          input = "\"";
+          input.append(pad, 'x');
+          input += (next() & 1U) ? "\\uD83D\\uDE00" : "\xF0\x9F\x98\x80";
+          input.append(static_cast<std::size_t>(next() % 200U), 'y');
+          input += "\"";
+        } else {
+          const std::size_t len = static_cast<std::size_t>(next() % 1500U);
+          for (std::size_t i = 0; i < len; ++i) {
+            input += pieces[next() % (sizeof(pieces) / sizeof(pieces[0]))];
+          }
+        }
+        parse_options lenient;
+        lenient.validate_utf8 = false;
+        const parse_options& opts = (next() & 1U) ? parse_options{} : lenient;
+        expect_same_as_legacy(input, opts);
+        const auto built = build(input, opts);
+        if (built) {
+          verify_tape(input, *built);
+        }
+      }
+    }};
 }  // namespace
 
