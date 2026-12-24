@@ -103,6 +103,10 @@ GCC/Clang result tables.
   `merge`, `fingerprint`, and `shape`.
 - `reflect_bench_workloads`: `validate`, `validate_many`, `stream` (NDJSON
   document stream), and `patch` (RFC 6902 JSON Patch apply) modes.
+- `reflect_bench_patch`: deterministic `patch::apply_patch` and `patch::diff`
+  document paths (`apply_patch`/`diff` modes on `patch_target`), plus deep
+  document apply/diff paths (`deep` mode on `deep_nesting`), with stable
+  payloads, round-trip verification, and order-preserving structural checksums.
 
 All benchmarks are compiled against `reflect::reflect` with warnings-as-errors
 when `REFLECT_WARNINGS_AS_ERRORS=ON`. The reproducible Release commands use
@@ -171,7 +175,7 @@ Common CLI options:
 - `--payload <name|all>`: payload shape.
 - `--mode <name>`: benchmark-specific mode (for example `parse`, `stringify`,
   `both`, `traverse`, `typed`, `classify`, `clean`, `validate`,
-  `validate_many`, `stream`, `patch`, `all`).
+  `validate_many`, `stream`, `patch`, `apply_patch`, `diff`, `deep`, `all`).
 - `--no-pin`: disable thread CPU pinning.
 
 Each JSON line includes the benchmark name, label (from
@@ -201,6 +205,7 @@ build/bench/benchmarks/reflect_bench_parse --list-isas
 build/bench/benchmarks/reflect_bench_parse --isa avx2 --iterations 20 --rounds 3 --json
 build/bench/benchmarks/reflect_bench_simd --mode all --json
 build/bench/benchmarks/reflect_bench_workloads --mode patch --iterations 5 --json
+build/bench/benchmarks/reflect_bench_patch --mode all --json
 
 # Clang 23 (no -fno-builtin-memcpy needed; clean -Werror build)
 cmake -S . -B build/bench-clang -G Ninja \
