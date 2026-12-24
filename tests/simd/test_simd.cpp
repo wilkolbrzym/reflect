@@ -415,8 +415,10 @@ void check_parse_i64_case(std::string_view text, bool expected_ok,
       }
 #elif defined(__aarch64__) || defined(_M_ARM64)
       check(!sse2_supported, "sse2 unavailable on arm64");
+      check_eq(best, isa::neon, "arm64 best is neon");
 #else
       check(!sse2_supported, "sse2 unavailable");
+      check_eq(best, isa::swar, "fallback best is swar");
 #endif
       if (!sse2_supported) {
         check(!is_isa_supported(isa::sse42), "sse42 requires sse2");
