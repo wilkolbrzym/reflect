@@ -55,6 +55,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, lexer, parser, tests:** Remove byte-order assumptions from format scanners ([#171](https://github.com/wilkolbrzym/reflect/pull/171)).
 - **api, docs, json, tests:** Synchronize lazy lookup caches for shared documents ([#168](https://github.com/wilkolbrzym/reflect/pull/168)).
 - **json, reflection, tests:** Harden reflection traversal and file IO ([#169](https://github.com/wilkolbrzym/reflect/pull/169)).
+- **simd, tests:** Guard SSE2 dispatch on 32-bit x86 ([#176](https://github.com/wilkolbrzym/reflect/pull/176)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
