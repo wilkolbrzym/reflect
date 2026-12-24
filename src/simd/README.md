@@ -27,11 +27,18 @@ bytes, and digits. `classify_block` and `classify_tail` resolve the active
 implementation through the runtime dispatch state (`active_isa()`), which
 chooses the best supported ISA from CPU detection and any cached override.
 
-Automatic dispatch selects SWAR, SSE2, SSE4.2, or AVX2 on x86-64, NEON on
-AArch64, and SWAR elsewhere. AVX-512BW is developer-mode only and is never
-auto-selected: `is_isa_supported(isa::avx512)` requires both CPU support
-(AVX-512F and AVX-512BW) and `REFLECT_ENABLE_AVX512=1`, and selecting it
-requires an explicit `REFLECT_ISA=avx512` or `set_isa_override(isa::avx512)`.
+Automatic dispatch selects SWAR, SSE2, SSE4.2, or AVX2 on x86, NEON on
+AArch64, and SWAR elsewhere. SSE2 is part of the x86-64 baseline, so x86-64
+builds always report it as supported. On 32-bit x86, where SSE2 is optional,
+dispatch probes CPU support at runtime before selecting SSE2 or any later x86
+ISA; a CPU without SSE2 selects the SWAR fallback and rejects
+`set_isa_override(isa::sse2)` and `REFLECT_ISA=sse2` requests. Targets without
+a runtime probe (for example MSVC 32-bit x86) conservatively fall back to SWAR
+for SSE2 instead of executing unsupported instructions. AVX-512BW is
+developer-mode only and is never auto-selected: `is_isa_supported(isa::avx512)`
+requires both CPU support (AVX-512F and AVX-512BW) and
+`REFLECT_ENABLE_AVX512=1`, and selecting it requires an explicit
+`REFLECT_ISA=avx512` or `set_isa_override(isa::avx512)`.
 
 The exported helpers include:
 
@@ -53,9 +60,11 @@ only when the developer gate above is enabled. Format scanners import
 ## Compiler strategy
 
 - **GCC**: x86 ISA partitions are compiled with per-file CMake options
-  (`-msse4.2`, `-mavx2`, `-mavx512f -mavx512bw`) so the rest of the library
-  stays at the baseline ABI. The portable SWAR partition remains available as
-  the fallback.
+  (`-msse2`, `-msse4.2`, `-mavx2`, `-mavx512f -mavx512bw`) so the rest of the
+  library stays at the baseline ABI. The portable SWAR partition remains
+  available as the fallback. On 32-bit x86 the SSE2 partition requires
+  `-msse2`; the baseline code must not be built with SSE2 enabled so the SWAR
+  fallback does not itself emit SSE2 instructions.
 - **Clang**: ISA kernels use function-level target attributes where a target
   cannot be enabled per file, and the build keeps the baseline portable
   fallback. Module interfaces expose only plain value types, never intrinsic
