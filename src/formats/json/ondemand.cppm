@@ -4525,6 +4525,20 @@ struct read_context {
   bool strict_underflow = false;
 };
 
+inline read_context document_read_context(const document& doc,
+                                          bool strict_underflow) noexcept {
+  read_context ctx;
+  ctx.doc = &doc;
+  ctx.tokens = value_access::token_data_of(doc);
+  ctx.token_count = value_access::token_size_of(doc);
+  ctx.data = value_access::input_data(doc);
+  ctx.first_wins =
+      value_access::policy_of(doc) ==
+      engine::format::duplicate_keys::first_wins;
+  ctx.strict_underflow = strict_underflow;
+  return ctx;
+}
+
 inline bool lexeme_has_nonzero_digit(std::string_view text) noexcept {
   for (const char c : text) {
     if (c >= '1' && c <= '9') {
@@ -4789,151 +4803,137 @@ engine::result<T> read_map_tokens(const read_context& ctx,
   return out;
 }
 
-template <class T, class Tuple, std::size_t... Index>
-bool read_object_tokens(const read_context& ctx, std::uint32_t token_index,
+inline constexpr std::uint32_t no_object_member =
+    std::numeric_limits<std::uint32_t>::max();
+
+// Reads a reflected object from the token tape in descriptor order. The key
+// scan selects one value token per descriptor according to the document
+// duplicate policy and the descriptor metadata; the descriptor loop then
+// parses each selected value once. On failure the first descriptor-order
+// error is returned with the same code, message, path, offset, and line/column
+// as the legacy reader. Optional fields omitted from the input remain default
+// initialized, and duplicate keys follow last-wins or first-wins exactly.
+template <class T, class Tuple>
+bool read_object_fields(const read_context& ctx, std::uint32_t token_index,
                         const scanner::token& object_token, T& out,
                         const Tuple& descriptors, const field_metadata& meta,
-                        std::index_sequence<Index...>) {
-  const std::uint32_t end = object_token.subtree_end;
-  if (end > ctx.token_count) {
-    return false;
-  }
-  const scanner::token* const tokens = ctx.tokens;
-  const bool first_wins = ctx.first_wins;
-  constexpr std::size_t field_count = sizeof...(Index);
-  if (object_token.count == field_count) {
-    // Fast path: members appear exactly once in descriptor order. This is the
-    // common case for generated and hand-written JSON records and compiles to
-    // straight-line per-field code. Any mismatch falls through to the general
-    // lookup path below, and ultimately to the legacy diagnostic path.
-    std::uint32_t current = token_index + 1;
-    bool in_order = true;
-    for_each_index<field_count>([&](auto constant) {
-      constexpr std::size_t FieldIndex = decltype(constant)::value;
-      if (!in_order) {
-        return;
-      }
-      if (current + 1 >= end) {
-        in_order = false;
-        return;
-      }
-      const scanner::token* key_token = tokens + current;
-      const scanner::token* value_token = tokens + current + 1;
-      if (!token_is_string(*key_token)) {
-        in_order = false;
-        return;
-      }
-      const auto& descriptor = std::get<FieldIndex>(descriptors);
-      const std::string_view expected_name = descriptor.name;
-      bool key_matches = false;
-      if (key_token->kind == scanner::token_kind::string) {
-        const std::size_t key_length = static_cast<std::size_t>(
-            key_token->end - key_token->begin - 2);
-        key_matches =
-            key_length == expected_name.size() &&
-            (key_length == 0 ||
-             bytes_equal(ctx.data + key_token->begin + 1,
-                         expected_name.data(), key_length));
-      } else {
-        const std::string_view key = token_content(ctx, *key_token);
-        key_matches =
-            key.size() == expected_name.size() &&
-            (key.size() == 0 ||
-             bytes_equal(key.data(), expected_name.data(), key.size()));
-      }
-      if (!key_matches) {
-        in_order = false;
-        return;
-      }
-      using member_type =
-          field_member_t<T, std::remove_cvref_t<decltype(descriptor)>>;
-      member_type& slot = out.*(descriptor.member);
-      if constexpr (is_fast_scalar_v<member_type>) {
-        if (!read_scalar_token_fast(ctx, *value_token, slot)) {
-          in_order = false;
-          return;
-        }
-      } else {
-        engine::result<member_type> parsed =
-            read_token_ctx<member_type>(ctx, current + 1);
-        if (!parsed) {
-          in_order = false;
-          return;
-        }
-        slot = std::move(*parsed);
-      }
-      const std::uint32_t next =
-          token_is_container(*value_token) ? value_token->subtree_end
-                                      : current + 2;
-      if (next > end) {
-        in_order = false;
-        return;
-      }
-      current = next;
-    });
-    if (in_order && current == end) {
-      return true;
-    }
-  }
+                        engine::error& problem) {
+  using bare = std::remove_cvref_t<T>;
+  using descriptors_type = std::remove_cvref_t<Tuple>;
+  constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
   const auto names = collect_field_names(descriptors);
   const bool names_match = field_names_match_metadata(meta, names);
-  std::uint64_t seen = 0;
-  std::uint32_t current = token_index + 1;
-  while (current < end) {
-    if (current + 1 >= end) {
-      return false;
+  std::array<std::uint32_t, field_count> selected{};
+  selected.fill(no_object_member);
+  const std::uint32_t end = object_token.subtree_end;
+  if (ctx.tokens != nullptr && end <= ctx.token_count && end > token_index) {
+    const scanner::token* const tokens = ctx.tokens;
+    std::uint32_t current = token_index + 1;
+    while (current < end) {
+      if (current + 1 >= end) {
+        break;
+      }
+      const scanner::token& key_token = tokens[current];
+      const scanner::token& value_token = tokens[current + 1];
+      if (token_is_string(key_token)) {
+        const std::string_view key = token_content(ctx, key_token);
+        const std::uint8_t field_index =
+            lookup_field(meta, names, names_match, key);
+        if (field_index != field_metadata::no_field &&
+            (!ctx.first_wins ||
+             selected[field_index] == no_object_member)) {
+          selected[field_index] = current + 1;
+        }
+      }
+      const std::uint32_t next =
+          token_is_container(value_token) ? value_token.subtree_end
+                                          : current + 2;
+      if (next <= current || next > end) {
+        break;
+      }
+      current = next;
     }
-    const scanner::token* key_token = tokens + current;
-    const scanner::token* value_token = tokens + current + 1;
-    if (key_token->kind != scanner::token_kind::string &&
-        key_token->kind != scanner::token_kind::string_escaped) {
-      return false;
+  }
+  bool ok = true;
+  for_each_index<field_count>([&](auto constant) {
+    if (!ok) {
+      return;
     }
-    const std::string_view key = token_content(ctx, *key_token);
-    const std::uint8_t field_index =
-        lookup_field(meta, names, names_match, key);
-    if (field_index != field_metadata::no_field) {
-      bool broken = false;
-      const bool handled = dispatch_field_index(
-          field_index,
-          [&](auto constant) {
-            constexpr std::size_t FieldIndex = decltype(constant)::value;
-            const auto& descriptor = std::get<FieldIndex>(descriptors);
-            const std::uint64_t bit = std::uint64_t{1} << FieldIndex;
-            if ((seen & bit) != 0 && first_wins) {
-              return;
-            }
-            using member_type =
-                field_member_t<T, std::remove_cvref_t<decltype(descriptor)>>;
-            member_type& slot = out.*(descriptor.member);
-            if constexpr (is_fast_scalar_v<member_type>) {
-              if (!read_scalar_token_fast(ctx, *value_token, slot)) {
-                broken = true;
-                return;
-              }
-            } else {
-              engine::result<member_type> parsed =
-                  read_token_ctx<member_type>(ctx, current + 1);
-              if (!parsed) {
-                broken = true;
-                return;
-              }
-              slot = std::move(*parsed);
-            }
-            seen |= bit;
-          },
-          std::index_sequence<Index...>{});
-      if (!handled || broken) {
-        return false;
+    constexpr std::size_t FieldIndex = decltype(constant)::value;
+    const auto& descriptor = std::get<FieldIndex>(descriptors);
+    using member_type =
+        field_member_t<bare, std::remove_cvref_t<decltype(descriptor)>>;
+    const std::string_view name = descriptor.name;
+    std::uint32_t value_index = selected[FieldIndex];
+    if constexpr (!is_optional_v<member_type>) {
+      if (value_index == no_object_member) {
+        // Runtime reflect_fields hooks may expose duplicate live field names.
+        // The legacy lookup resolves every descriptor by name, so a required
+        // duplicate consumes the occurrence selected for the earlier
+        // descriptor with the same name. Optional duplicates keep the
+        // first-match behavior of typed extraction.
+        for (std::size_t earlier = 0; earlier < FieldIndex; ++earlier) {
+          if (selected[earlier] != no_object_member &&
+              names[earlier] == name) {
+            value_index = selected[earlier];
+            break;
+          }
+        }
       }
     }
-    current = token_is_container(*value_token) ? value_token->subtree_end
-                                          : current + 2;
-  }
-  using descriptors_type = std::remove_cvref_t<Tuple>;
-  constexpr std::uint64_t required =
-      required_field_mask<T, descriptors_type>(std::index_sequence<Index...>{});
-  return (seen & required) == required;
+    if (value_index == no_object_member) {
+      if constexpr (!is_optional_v<member_type>) {
+        problem = engine::error{};
+        problem.offset = ctx.doc == nullptr
+                             ? 0
+                             : static_cast<std::size_t>(object_token.begin);
+        problem.code = engine::error_code::missing_field;
+        problem.message = "missing field '";
+        problem.message.append(name.data(), name.size());
+        problem.message += "'";
+        problem.path = "/" + escape_pointer_token(name);
+        const std::string_view source =
+            ctx.doc == nullptr ? std::string_view{}
+                               : value_access::input_of(*ctx.doc);
+        engine::locate_error(source, problem);
+        ok = false;
+      }
+      return;
+    }
+    const auto fail_field = [&](engine::error inner) {
+      std::string detail = std::move(inner.message);
+      inner.message = "field '";
+      inner.message.append(name.data(), name.size());
+      inner.message += "': ";
+      inner.message += detail;
+      inner.path = "/" + escape_pointer_token(name) + inner.path;
+      problem = std::move(inner);
+      ok = false;
+    };
+    const scanner::token& value_token = ctx.tokens[value_index];
+    if constexpr (is_fast_scalar_v<member_type>) {
+      member_type& slot = out.*(descriptor.member);
+      if (read_scalar_token_fast(ctx, value_token, slot)) {
+        return;
+      }
+      engine::result<member_type> parsed =
+          read_token_ctx<member_type>(ctx, value_index);
+      if (!parsed) {
+        fail_field(std::move(parsed.error()));
+        return;
+      }
+      slot = std::move(*parsed);
+      return;
+    }
+    engine::result<member_type> parsed =
+        read_token_ctx<member_type>(ctx, value_index);
+    if (!parsed) {
+      fail_field(std::move(parsed.error()));
+      return;
+    }
+    out.*(descriptor.member) = std::move(*parsed);
+  });
+  return ok;
 }
 
 template <class T>
@@ -5096,14 +5096,16 @@ engine::result<T> read_token_ctx(const read_context& ctx,
           if (element_meta == nullptr) {
             element_meta = &metadata_for(descriptors);
           }
-          if (read_object_tokens(ctx, current, *child, slot, descriptors,
-                                 *element_meta,
-                                 std::make_index_sequence<element_fields>{})) {
+          engine::error problem;
+          if (read_object_fields(ctx, current, *child, slot, descriptors,
+                                 *element_meta, problem)) {
             ++element_index;
             current = child->subtree_end;
             continue;
           }
           out.pop_back();
+          problem.path = "/" + std::to_string(element_index) + problem.path;
+          return std::unexpected<engine::error>{std::move(problem)};
         }
       }
       engine::result<element_type> parsed =
@@ -5227,10 +5229,12 @@ engine::result<T> read_token_ctx(const read_context& ctx,
     constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
     if constexpr (field_count <= 64) {
       const field_metadata& meta = metadata_for(descriptors);
-      if (read_object_tokens(ctx, token_index, *token, out, descriptors, meta,
-                             std::make_index_sequence<field_count>{})) {
+      engine::error problem;
+      if (read_object_fields(ctx, token_index, *token, out, descriptors, meta,
+                             problem)) {
         return out;
       }
+      return std::unexpected<engine::error>{std::move(problem)};
     }
     return read_object_legacy<bare>(ctx, token_index);
   } else {
@@ -5285,21 +5289,31 @@ bool direct_parse(std::string_view input,
   if (!doc) {
     return false;
   }
-  read_context ctx;
-  ctx.doc = &*doc;
-  ctx.tokens = value_access::token_data_of(*doc);
-  ctx.token_count = value_access::token_size_of(*doc);
-  ctx.data = value_access::input_data(*doc);
-  ctx.first_wins =
-      value_access::policy_of(*doc) ==
-      engine::format::duplicate_keys::first_wins;
-  ctx.strict_underflow = true;
+  const read_context ctx = document_read_context(*doc, true);
   engine::result<T> parsed = read_token_ctx<T>(ctx, 0);
   if (!parsed) {
     return false;
   }
   out = std::move(*parsed);
   return true;
+}
+
+// Typed on-demand parse with at most one scanner pass and one tape extraction
+// after the direct reader declines the input. Repeated extraction on failure
+// would multiply diagnostics work and slow deep malformed inputs.
+template <class T>
+engine::result<T> parse_ondemand_typed(
+    std::string_view input, const engine::format::parse_options& options) {
+  direct_reader reader{input, options};
+  T candidate{};
+  if (reader.read(candidate)) {
+    return candidate;
+  }
+  engine::result<document> doc = document::parse(input, options);
+  if (!doc) {
+    return std::unexpected<engine::error>{std::move(doc.error())};
+  }
+  return read_token<T>(&*doc, 0);
 }
 
 template <class T>
@@ -5437,15 +5451,7 @@ engine::result<T> parse(std::string_view input,
       "reflect::json::ondemand::parse<T> cannot return string_view members: "
       "escaped strings are decoded into a temporary document; use "
       "from_document/get on a live document or store strings as std::string");
-  T direct{};
-  if (detail::direct_parse(input, options, direct)) {
-    return direct;
-  }
-  engine::result<document> doc = document::parse(input, options);
-  if (!doc) {
-    return std::unexpected<engine::error>{std::move(doc.error())};
-  }
-  return doc->root().template get<T>();
+  return detail::parse_ondemand_typed<T>(input, options);
 }
 
 // Compatibility specialization for the historical top-level string_view use
