@@ -22,11 +22,14 @@ engine-kind `check_dom` wrapper and re-exports the core API.
 | `code`, `code_name` | Stable numeric diagnostic codes and snake_case names across reserved ranges |
 | `diagnostic`, `provenance_entry`, `site_location`, `validation_result` | First-violation description with optional path, provenance, and site metadata |
 | `parser_witness`, `check_parser` | Parser boundary witness: position, source offset overflow, pending member state |
+| `check_stream_segment`, `check_stream_rebase` | Stream framing bounds and error rebase overflow witnesses |
+| `check_patch_path_token`, `check_patch_frame_next`, `check_patch_node` | Patch path decode UTF-8, traversal frame bounds, and copied node kind witnesses |
 | `check_text_range` | Validate a 32-bit text arena slice against an arena size |
 | `check_dom` | Validate flat document node, element, member, and text invariants |
 | `check_tape` | Validate preorder structural tape tokens against the source input |
 | `check_utf8` | RFC 3629 UTF-8 validation with exact failure codes |
-| `report_builder`, `render_report_json` | Deduplicating report builder and complete fixed-field v1 JSON writer |
+| `report_builder`, `render_report_json`, `append_report_entry_json` | Deduplicating report builder and complete fixed-field v1 JSON writer |
+| `sha256_hex`, `sha256_hasher` | Deterministic SHA-256 used for replay artifact naming |
 
 All validators return the first violation in a documented fixed order. None
 consult the clock, random state, allocation addresses, or environment.
@@ -69,6 +72,14 @@ for arrays and the member count for objects.
 `check_parser` validates parser position against input size, source base plus
 input size against uint32 offset capacity, and that no pending member indexes
 remain at a value boundary.
+
+`check_stream_segment` validates ordered stream segment bounds inside the
+input. `check_stream_rebase` validates that a stream error base plus relative
+length stays inside the full source without overflow. `check_patch_path_token`
+maps invalid UTF-8 in a decoded pointer token to
+`patch_path_decode_invalid`. `check_patch_frame_next` validates traversal
+frame next indexes against source size, and `check_patch_node` validates copied
+node kinds.
 
 `check_utf8` reports the sequence start in `offset`, the offending byte in
 `index`, and input size in `limit`. It distinguishes truncated sequences,
@@ -125,11 +136,25 @@ Unavailable optional fields are `null`; string fields use deterministic
 escapes with lowercase hex for control and non-ASCII bytes. Provenance is an
 ordered array of `{\"kind\",\"site_id\",\"detail\"}` objects or `null`.
 
+## Replay artifacts
+
+`replay_sha256` hashes length-prefixed schema, tool version, ABI version, mode,
+canonical sorted options, and input bytes. The canonical option string excludes
+`artifact_dir`, so identical violations produce the same directory name
+regardless of where artifacts are written. `write_replay_artifact` writes
+`input.bin`, `report.json`, `meta.json`, and `command.txt` under
+`<artifact_dir>/<sha256>/`. `meta.json` contains schema
+`reflectsan.replay.v1`, tool version, ABI version, mode, canonical options,
+input size, SHA-256, the first error entry or `null`, and a deterministic
+replay command. No timestamps, hostnames, or absolute paths are included. A
+fatal violation in `fuzz` mode writes the artifact before aborting.
+
 ## Opt-in witness hooks
 
 With `REFLECTSAN_WITNESS=ON`, hooks call the runtime at deterministic site
 identities for engine builder finish and text views, scanner tape build,
-parser run completion, serializer document stringify, and on-demand decoded
-string insertion. Hook failures report the first witness diagnostic without
-changing library return values; valid inputs keep identical serialization and
+parser run completion, serializer document stringify, on-demand decoded
+string insertion, stream segment/rebase checks, and patch pointer/frame/node
+checks. Hook failures report the first witness diagnostic without changing
+library return values; valid inputs keep identical serialization and
 checksums. Normal builds compile the hooks out.

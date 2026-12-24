@@ -506,9 +506,13 @@ Rules:
 A fatal violation in `fuzz` mode or via the CLI writes:
 
 - `input.bin`: exact input bytes;
+- `report.json`: complete `reflectsan.report.v1` bytes;
 - `meta.json`: schema, mode, options, input length, SHA-256, first error
-  entry, and tool version;
-- `repro.sh` or the CLI command line with the same options.
+  entry, tool version, ABI version, and replay command;
+- `command.txt`: replay command line with the same options.
+
+The implemented `write_replay_artifact` emits these four files deterministically
+and is called by the fatal handler in `fuzz` mode before aborting.
 
 The artifact name is derived from the content hash, so identical violations
 deduplicate deterministically. Corpus promotion is manual: reduced inputs and
@@ -535,10 +539,17 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`, and
   precedence, `unsigned_overflow` validation, compiled/runtime mode
   compatibility, per-category policy with exit 2/3/abort, deterministic thread
   registry, site key/id helpers, known site metadata, and hook entry points.
+- Deterministic replay artifacts: `sha256_hex`/`sha256_hasher`,
+  `replay_sha256` over length-prefixed schema/tool/ABI/mode/options/input,
+  and `write_replay_artifact` writing `input.bin`, `report.json`, `meta.json`,
+  and `command.txt` under `<artifact_dir>/<sha256>/`; `fuzz` fatal handling
+  writes the artifact before aborting. The artifact directory is excluded from
+  the canonical option string so names and contents are directory-independent.
 - Opt-in MACRO `REFLECTSAN_WITNESS` hooks at engine `builder::finish` and
   `builder::text_view`, scanner `structural_index::build`, parser `run`
-  completion, serializer document stringify, and on-demand decoded string
-  insertion. Normal builds compile hooks out.
+  completion, serializer document stringify, on-demand decoded string
+  insertion, stream segment/rebase checks, and patch pointer/frame/node
+  checks. Normal builds compile hooks out.
 
 Tests live in `tests/sanitize/test_sanitize.cpp`,
 `tests/sanitize/test_runtime.cpp`, and `tests/sanitize/test_witness.cpp` and
@@ -548,10 +559,10 @@ precedence, site identities, and hook fixtures with unchanged outputs.
 
 Remaining proposed: Clang and GCC compiler passes, shadow memory, allocation
 state machine, provenance propagation, quarantine ring, compiled single
-`reflectsan_rt` library with allocation-free fatal path, replay artifacts,
-CLI binary, remaining stream/patch/builder/SIMD/row hooks, CI jobs, fuzzer
-integration, and performance measurements. No normal build target depends on
-ReflectSan instrumentation or changes behavior.
+`reflectsan_rt` library with allocation-free fatal path, CLI binary, remaining
+on-demand token/depth, parser/builder mark, SIMD, and row hooks, CI jobs,
+fuzzer integration, and performance measurements. No normal build target
+depends on ReflectSan instrumentation or changes behavior.
 
 ## 11. CLI and build modes
 
@@ -624,8 +635,10 @@ Hook calls are deterministic library calls with fixed argument order. They
 report through the same runtime and JSON schema; they never alter returned
 values or error objects when the witness holds. Implemented hooks cover
 engine builder finish/text views, scanner tape build, parser completion,
-serializer document stringify, and on-demand decoded string insertion. Stream,
-patch, and the remaining builder and SIMD boundaries remain proposed. Hook
+serializer document stringify, on-demand decoded string insertion, stream
+segment/rebase checks, and patch pointer/frame/node checks. Remaining
+on-demand token/depth, parser/builder mark, and SIMD boundaries remain
+proposed. Hook
 site constants use repository-relative source paths and 1-based source lines;
 site location lookup attaches file, line, column, and function to report
 entries. In `fast` mode only the highest-value checks are enabled (DOM ranges
@@ -662,7 +675,10 @@ jobs.
 
 ## 14. Performance measurement methodology and acceptance criteria
 
-Methodology (proposed, to be committed before any speed claim):
+The committed protocol is in
+[reflectsan-benchmark.md](reflectsan-benchmark.md). Summary:
+
+Methodology (committed before any speed claim):
 
 - Same host, toolchain, dependency pins, optimization flags, and build type
   for compared configurations; separate build directories. Sanitizer builds

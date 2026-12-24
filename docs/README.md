@@ -31,6 +31,8 @@ without notice. This page indexes the project documentation.
   and engine architecture design proposal.
 - [design/reflectsan.md](design/reflectsan.md): ReflectSan fused sanitizer
   design, deterministic guarantees, prototype scope, and rollout plan.
+- [design/reflectsan-benchmark.md](design/reflectsan-benchmark.md): ReflectSan
+  benchmark protocol, configurations, checksums, and acceptance gates.
 
 ## Project status and benchmarks
 
