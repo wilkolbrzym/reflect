@@ -640,6 +640,55 @@ std::string hex64(std::uint64_t value) {
                std::string{R"({"e":" "})"});
     }};
 
+// @test clean.edge.prune.large_fallback
+[[maybe_unused]] static const registrar test_clean_edge_prune_large{
+    "clean.edge.prune.large_fallback", [] {
+      std::string input = "{\"items\":[";
+      std::string expected = "{\"items\":[";
+      bool first = true;
+      for (int i = 0; i < 2500; ++i) {
+        if (i != 0) {
+          input.push_back(',');
+        }
+        if (i % 5 == 0) {
+          input += "null";
+        } else if (i % 7 == 0) {
+          input += "{\"empty\":[],\"nil\":null}";
+        } else {
+          const std::string item =
+              "{\"id\":" + std::to_string(i) + ",\"note\":\"value-" +
+              std::to_string(i) + "\"}";
+          input += item;
+          if (!first) {
+            expected.push_back(',');
+          }
+          first = false;
+          expected += item;
+        }
+      }
+      input += "],\"empty_after\":{\"x\":[null,{}]}}";
+      expected += "]}";
+      check_eq(clean_ok(prune(input), "large prune fallback"), expected);
+      check_eq(clean_ok(prune("[" + input + "]"), "large wrapped prune"),
+               "[" + expected + "]");
+      std::string empties = "[";
+      for (int i = 0; i < 3000; ++i) {
+        if (i != 0) {
+          empties.push_back(',');
+        }
+        if (i % 3 == 0) {
+          empties += "null";
+        } else if (i % 3 == 1) {
+          empties += "{}";
+        } else {
+          empties += "[]";
+        }
+      }
+      empties.push_back(']');
+      check_eq(clean_ok(prune(empties), "large root prune"),
+               std::string{"[]"});
+    }};
+
 // @test clean.edge.prune.options_nested
 [[maybe_unused]] static const registrar test_clean_edge_prune_options{
     "clean.edge.prune.options_nested", [] {
@@ -865,6 +914,42 @@ std::string hex64(std::uint64_t value) {
       expect_failure_message(merge("[]", "{}", options), 0,
                              error_code::conflict, "merge conflict",
                              "root conflict");
+    }};
+
+// @test clean.edge.merge.compact_formatting
+[[maybe_unused]] static const registrar test_clean_edge_merge_formatting{
+    "clean.edge.merge.compact_formatting", [] {
+      const std::string sample =
+          R"({"z":1.0,"a":[1.50,-0.0,0.1,99999.99,1e5,1e300,1e-300,)"
+          R"(1.7976931348623157e308,2.2250738585072014e-308],)"
+          R"("escaped":"line\nquote\"slash\\\u0001caf\u00e9",)"
+          R"("quote\"slash\\key":null,)"
+          R"("long":"plain-ascii-text-without-escapes-0123456789 then \n",)"
+          R"("long_key_without_escapes_0123456789":true})";
+      auto parsed = reflect::json::parse(sample);
+      check(parsed.has_value(), "sample parses");
+      const std::string expected = reflect::json::stringify(*parsed);
+      reflect::json::clean::merge_options prefer_left;
+      prefer_left.policy = conflict_policy::prefer_left;
+      check_eq(clean_ok(merge(sample, "null", prefer_left),
+                        "compact left formatting"),
+               expected);
+      const std::string wrapped = "[" + sample + "]";
+      auto parsed_wrapped = reflect::json::parse(wrapped);
+      check(parsed_wrapped.has_value(), "array sample parses");
+      const std::string expected_wrapped =
+          reflect::json::stringify(*parsed_wrapped);
+      const std::string inner =
+          expected_wrapped.substr(1, expected_wrapped.size() - 2);
+      reflect::json::clean::merge_options concat;
+      concat.concat_arrays = true;
+      check_eq(clean_ok(merge(wrapped, wrapped, concat),
+                        "array concat formatting"),
+               "[" + inner + "," + inner + "]");
+      check_eq(clean_ok(merge("[]", "[1,2]", concat), "empty left concat"),
+               std::string{"[1,2]"});
+      check_eq(clean_ok(merge("[1,2]", "[]", concat), "empty right concat"),
+               std::string{"[1,2]"});
     }};
 
 // @test clean.edge.fingerprint.known_vectors_more
