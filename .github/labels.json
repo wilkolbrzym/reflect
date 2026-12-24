@@ -235,6 +235,11 @@
     "description": "Not planned for the current milestone."
   },
   {
+    "name": "todo: later",
+    "color": "ededed",
+    "description": "TODO work item deferred for later; not for the current milestone."
+  },
+  {
     "name": "review: needs review",
     "color": "fbca04",
     "description": "Awaiting a maintainer review."
