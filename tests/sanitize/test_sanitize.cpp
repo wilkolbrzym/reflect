@@ -28,6 +28,13 @@ using reflect::sanitize::site_location;
 using reflect::sanitize::category_name;
 using reflect::sanitize::category_of;
 using reflect::sanitize::check_builder_mark;
+using reflect::sanitize::check_ondemand_depth_walk;
+using reflect::sanitize::check_ondemand_token_index;
+using reflect::sanitize::check_ondemand_token_pointer;
+using reflect::sanitize::check_parser;
+using reflect::sanitize::check_simd_block;
+using reflect::sanitize::parser_witness;
+using reflect::sanitize::simd_block_witness;
 using reflect::sanitize::report_builder;
 using reflect::sanitize::render_report_json;
 using reflect::sanitize::render_report_json_fixed;
@@ -672,6 +679,73 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
                std::string{"builder_mark_nonmonotonic"});
       check(category_of(code::builder_mark_nonmonotonic) == category::reflect,
             "builder mark reflect category");
+    }};
+
+// @test sanitize.boundary.ondemand_parser_simd
+[[maybe_unused]] static const registrar test_sanitize_boundary_validators{
+    "sanitize.boundary.ondemand_parser_simd", [] {
+      expect_ok(check_parser(parser_witness{4, 0, 0, 0}),
+                "parser witness defaults");
+      expect_ok(check_parser(parser_witness{4, 4, 0, 0, {}, 3, 3, true}),
+                "parser depth at maximum");
+      const auto depth =
+          check_parser(parser_witness{4, 0, 0, 0, {}, 4, 3, false});
+      expect_code(depth, code::parser_depth_exceeded,
+                  "parser depth above maximum");
+      check_eq(depth.error().offset, std::size_t{4});
+      check_eq(depth.error().limit, std::size_t{3});
+      expect_ok(check_parser(parser_witness{4, 0, 0, 2, {}, 1, 3, false}),
+                "parser value boundary permits pending members");
+
+      expect_ok(check_ondemand_token_pointer(3, 2), "token pointer in array");
+      const auto pointer = check_ondemand_token_pointer(3, 3);
+      expect_code(pointer, code::ondemand_token_pointer_invalid,
+                  "token pointer past array");
+      check_eq(pointer.error().offset, std::size_t{3});
+      check_eq(pointer.error().limit, std::size_t{3});
+
+      expect_ok(check_ondemand_token_index(3, 2), "token index in range");
+      const auto index = check_ondemand_token_index(3, 3);
+      expect_code(index, code::ondemand_token_index_invalid,
+                  "token index past array");
+      check_eq(index.error().offset, std::size_t{3});
+      check_eq(index.error().limit, std::size_t{3});
+
+      expect_ok(check_ondemand_depth_walk(5, 4, 3), "depth walk in range");
+      expect_code(check_ondemand_depth_walk(5, 5, 0),
+                  code::ondemand_depth_walk_invalid,
+                  "depth walk token index past array");
+      expect_code(check_ondemand_depth_walk(5, 4, 5),
+                  code::ondemand_depth_walk_invalid,
+                  "depth exceeds preceding token count");
+      expect_code(check_ondemand_depth_walk(0, 0, 0),
+                  code::ondemand_depth_walk_invalid,
+                  "depth walk empty token array");
+
+      constexpr std::uint64_t all_bits = ~std::uint64_t{0};
+      expect_ok(check_simd_block(simd_block_witness{64, 0, 64, all_bits, 0x5}),
+                "full SIMD block");
+      expect_ok(check_simd_block(simd_block_witness{10, 6, 4, 0xF, 0x5}),
+                "tail SIMD block");
+      const auto bounds =
+          check_simd_block(simd_block_witness{10, 8, 4, 0xF, 0x1});
+      expect_code(bounds, code::simd_block_bounds_invalid,
+                  "SIMD block past input");
+      check_eq(bounds.error().offset, std::size_t{8});
+      check_eq(bounds.error().length, std::size_t{4});
+      check_eq(bounds.error().limit, std::size_t{10});
+      const auto width =
+          check_simd_block(simd_block_witness{128, 0, 65, all_bits, 0});
+      expect_code(width, code::simd_block_bounds_invalid,
+                  "SIMD block wider than classifier");
+      check_eq(width.error().limit, std::size_t{64});
+      expect_code(
+          check_simd_block(simd_block_witness{10, 0, 4, 0x7, 0x1}),
+          code::simd_mask_count_mismatch, "valid mask popcount mismatch");
+      expect_code(
+          check_simd_block(simd_block_witness{10, 0, 4, 0xF, 0x10}),
+          code::simd_mask_count_mismatch,
+          "observed mask outside valid region");
     }};
 
 }  // namespace

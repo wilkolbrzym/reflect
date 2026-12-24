@@ -1,6 +1,7 @@
 module;
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -369,11 +370,15 @@ struct parser_witness {
   std::size_t pending_count = 0;
   // Optional source bytes used only by runtime replay artifacts.
   std::string_view input{};
+  std::size_t depth = 0;
+  std::size_t max_depth = 0;
+  bool require_empty_pending = true;
 };
 
 // Exact parser boundary witness. Position must not pass the input, the
-// builder source base plus input size must fit uint32 offsets, and no
-// temporary pending member indexes may remain at a value boundary.
+// builder source base plus input size must fit uint32 offsets, depth must not
+// exceed the configured maximum, and no temporary pending member indexes may
+// remain at a completed value boundary.
 [[nodiscard]] inline validation_result check_parser(
     const parser_witness& witness) noexcept {
   if (witness.position > witness.input_size) {
@@ -392,10 +397,103 @@ struct parser_witness {
         static_cast<std::size_t>(max_source),
         "parser source base plus input size exceeds uint32 offsets"});
   }
-  if (witness.pending_count != 0U) {
+  if (witness.depth > witness.max_depth) {
+    return std::unexpected(diagnostic{
+        code::parser_depth_exceeded, no_value, witness.depth, no_value,
+        witness.max_depth, "parser depth exceeds configured maximum"});
+  }
+  if (witness.require_empty_pending && witness.pending_count != 0U) {
     return std::unexpected(diagnostic{
         code::parser_pending_index_invalid, witness.pending_count, no_value,
         no_value, 0, "parser retains pending member indexes"});
+  }
+  return {};
+}
+
+// On-demand token pointer witness: the token pointer must refer to an element
+// of the document token array.
+[[nodiscard]] inline validation_result check_ondemand_token_pointer(
+    std::size_t token_count, std::size_t token_offset) noexcept {
+  if (token_offset >= token_count) {
+    return std::unexpected(diagnostic{
+        code::ondemand_token_pointer_invalid, no_value, token_offset,
+        no_value, token_count,
+        "on-demand token pointer lies outside the token array"});
+  }
+  return {};
+}
+
+// On-demand token index witness: an index used by the document token array
+// must be in range.
+[[nodiscard]] inline validation_result check_ondemand_token_index(
+    std::size_t token_count, std::size_t token_index) noexcept {
+  if (token_index >= token_count) {
+    return std::unexpected(diagnostic{
+        code::ondemand_token_index_invalid, no_value, token_index, no_value,
+        token_count, "on-demand token index exceeds the token array"});
+  }
+  return {};
+}
+
+// On-demand depth walk witness: a depth computed for a token in document
+// order cannot exceed the number of preceding tokens in the same document.
+[[nodiscard]] inline validation_result check_ondemand_depth_walk(
+    std::size_t token_count, std::size_t self_index,
+    std::size_t depth) noexcept {
+  if (token_count == 0U || self_index >= token_count) {
+    return std::unexpected(diagnostic{
+        code::ondemand_depth_walk_invalid, no_value, self_index, depth,
+        token_count,
+        "on-demand depth walk token index exceeds the token array"});
+  }
+  if (depth > self_index) {
+    return std::unexpected(diagnostic{
+        code::ondemand_depth_walk_invalid, no_value, self_index, depth,
+        token_count, "on-demand depth exceeds preceding token count"});
+  }
+  return {};
+}
+
+// SIMD block witness: the classified block must lie inside the input, the
+// valid mask must cover exactly block_length bits, and every observed mask bit
+// must be inside the valid region.
+struct simd_block_witness {
+  std::size_t input_size = 0;
+  std::size_t block_offset = 0;
+  std::size_t block_length = 0;
+  std::uint64_t valid_mask = 0;
+  std::uint64_t observed_mask = 0;
+};
+
+[[nodiscard]] inline validation_result check_simd_block(
+    const simd_block_witness& witness) noexcept {
+  if (witness.block_offset > witness.input_size ||
+      witness.block_length > witness.input_size - witness.block_offset) {
+    return std::unexpected(diagnostic{
+        code::simd_block_bounds_invalid, no_value, witness.block_offset,
+        witness.block_length, witness.input_size,
+        "SIMD block exceeds input size"});
+  }
+  if (witness.block_length > 64U) {
+    return std::unexpected(diagnostic{
+        code::simd_block_bounds_invalid, no_value, witness.block_offset,
+        witness.block_length, std::size_t{64},
+        "SIMD block exceeds 64-byte classifier width"});
+  }
+  if (static_cast<std::size_t>(std::popcount(witness.valid_mask)) !=
+      witness.block_length) {
+    return std::unexpected(diagnostic{
+        code::simd_mask_count_mismatch, no_value,
+        static_cast<std::size_t>(std::popcount(witness.valid_mask)),
+        witness.block_length, std::size_t{64},
+        "SIMD valid mask popcount differs from block length"});
+  }
+  if ((witness.observed_mask & ~witness.valid_mask) != 0U) {
+    return std::unexpected(diagnostic{
+        code::simd_mask_count_mismatch, no_value, witness.block_offset,
+        static_cast<std::size_t>(witness.observed_mask & ~witness.valid_mask),
+        witness.block_length,
+        "SIMD observed mask sets bits outside the valid region"});
   }
   return {};
 }

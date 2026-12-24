@@ -585,7 +585,7 @@ inline constexpr std::uint32_t site_serializer_stringify =
                     "reflect::json::stringify", "dom", 0);
 
 inline constexpr std::uint32_t site_ondemand_decode_token =
-    witness_site_id("src/formats/json/ondemand.cppm", 3875, 1,
+    witness_site_id("src/formats/json/ondemand.cppm", 3887, 1,
                     "reflect::json::ondemand::document::decode_token",
                     "utf8", 0);
 
@@ -624,6 +624,32 @@ inline constexpr std::uint32_t site_patch_copy_node =
                     "reflect::json::patch::detail::from_value",
                     "patch-node", 0);
 
+inline constexpr std::uint32_t site_parser_value_boundary =
+    witness_site_id("src/formats/json/parser.cppm", 910, 1,
+                    "reflect::json::parser::detail::parser::parse_value",
+                    "parser", 0);
+
+inline constexpr std::uint32_t site_ondemand_token_pointer =
+    witness_site_id("src/formats/json/ondemand.cppm", 3265, 1,
+                    "reflect::json::ondemand::value::current_depth",
+                    "ondemand-token-pointer", 0);
+
+inline constexpr std::uint32_t site_ondemand_token_index =
+    witness_site_id("src/formats/json/ondemand.cppm", 5244, 1,
+                    "reflect::json::ondemand::read_token",
+                    "ondemand-token-index", 0);
+
+inline constexpr std::uint32_t site_ondemand_depth_walk =
+    witness_site_id("src/formats/json/ondemand.cppm", 3265, 1,
+                    "reflect::json::ondemand::value::current_depth",
+                    "ondemand-depth", 0);
+
+inline constexpr std::uint32_t site_scanner_simd_block =
+    witness_site_id("src/formats/json/scanner.cppm", 1769, 1,
+                    "reflect::json::scanner::detail::stage1_indexer::"
+                    "process_block",
+                    "simd-block", 0);
+
 struct site_descriptor {
   std::uint32_t site_id = 0;
   std::uint64_t site_key = 0;
@@ -649,7 +675,7 @@ inline constexpr site_descriptor make_site_descriptor(
                          "reflect_witness"};
 }
 
-inline constexpr std::array<site_descriptor, 15> site_descriptor_table{{
+inline constexpr std::array<site_descriptor, 20> site_descriptor_table{{
     make_site_descriptor("src/engine/engine.cppm", 1606, 1,
                          "reflect::engine::builder::finish", "dom"),
     make_site_descriptor("src/engine/engine.cppm", 1406, 1,
@@ -662,7 +688,7 @@ inline constexpr std::array<site_descriptor, 15> site_descriptor_table{{
                          "parser"),
     make_site_descriptor("src/formats/json/serializer.cppm", 1730, 1,
                          "reflect::json::stringify", "dom"),
-    make_site_descriptor("src/formats/json/ondemand.cppm", 3875, 1,
+    make_site_descriptor("src/formats/json/ondemand.cppm", 3887, 1,
                          "reflect::json::ondemand::document::decode_token",
                          "utf8"),
     make_site_descriptor(
@@ -692,6 +718,22 @@ inline constexpr std::array<site_descriptor, 15> site_descriptor_table{{
     make_site_descriptor("src/engine/engine.cppm", 1482, 1,
                          "reflect::engine::builder::make_object_since",
                          "builder-mark"),
+    make_site_descriptor("src/formats/json/parser.cppm", 910, 1,
+                         "reflect::json::parser::detail::parser::parse_value",
+                         "parser"),
+    make_site_descriptor("src/formats/json/ondemand.cppm", 3265, 1,
+                         "reflect::json::ondemand::value::current_depth",
+                         "ondemand-token-pointer"),
+    make_site_descriptor("src/formats/json/ondemand.cppm", 5244, 1,
+                         "reflect::json::ondemand::read_token",
+                         "ondemand-token-index"),
+    make_site_descriptor("src/formats/json/ondemand.cppm", 3265, 1,
+                         "reflect::json::ondemand::value::current_depth",
+                         "ondemand-depth"),
+    make_site_descriptor(
+        "src/formats/json/scanner.cppm", 1769, 1,
+        "reflect::json::scanner::detail::stage1_indexer::process_block",
+        "simd-block"),
 }};
 
 }  // namespace detail
@@ -739,6 +781,21 @@ static_assert(detail::site_descriptor_table[13].site_id ==
 static_assert(detail::site_descriptor_table[14].site_id ==
                   site_engine_builder_make_object_since,
               "builder object mark site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[15].site_id ==
+                  site_parser_value_boundary,
+              "parser value boundary site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[16].site_id ==
+                  site_ondemand_token_pointer,
+              "on-demand token pointer site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[17].site_id ==
+                  site_ondemand_token_index,
+              "on-demand token index site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[18].site_id ==
+                  site_ondemand_depth_walk,
+              "on-demand depth walk site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[19].site_id ==
+                  site_scanner_simd_block,
+              "scanner SIMD block site id drifted from descriptor table");
 
 // Sorted static site and proof table for manifest export. The table is
 // ordered by site_id with site_key as a deterministic tie-break so callers can
@@ -1176,6 +1233,45 @@ inline void check_parser_witness(const core::parser_witness& witness,
   detail::report_if_invalid(core::check_parser(witness), site_id,
                             witness.input_size);
   state.replay_input = {};
+}
+
+inline void check_ondemand_token_pointer_witness(
+    std::size_t token_count, std::size_t token_offset,
+    std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(
+      core::check_ondemand_token_pointer(token_count, token_offset), site_id,
+      token_count);
+}
+
+inline void check_ondemand_token_index_witness(
+    std::size_t token_count, std::size_t token_index,
+    std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(
+      core::check_ondemand_token_index(token_count, token_index), site_id,
+      token_count);
+}
+
+inline void check_ondemand_depth_walk_witness(
+    std::size_t token_count, std::size_t self_index, std::size_t depth,
+    std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(
+      core::check_ondemand_depth_walk(token_count, self_index, depth),
+      site_id, token_count);
+}
+
+inline void check_simd_block_witness(
+    const core::simd_block_witness& witness,
+    std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_simd_block(witness), site_id,
+                            witness.input_size);
 }
 
 inline void check_stream_segment_witness(std::size_t input_size,

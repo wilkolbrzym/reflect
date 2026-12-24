@@ -3268,8 +3268,15 @@ inline std::size_t value::current_depth() const noexcept {
     return 0;
   }
   const scanner::token* const base = doc_->tokens_;
+  const std::size_t pointer_offset =
+      static_cast<std::size_t>(item - base);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_ondemand_token_pointer_witness(
+      doc_->token_count_, pointer_offset,
+      reflect::sanitize::runtime::site_ondemand_token_pointer);
+#endif
   const std::uint32_t self_index =
-      static_cast<std::uint32_t>(item - base);
+      static_cast<std::uint32_t>(pointer_offset);
   if (self_index >= doc_->token_count_) {
     return 0;
   }
@@ -3294,6 +3301,11 @@ inline std::size_t value::current_depth() const noexcept {
     }
     ++position;
   }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_ondemand_depth_walk_witness(
+      doc_->token_count_, static_cast<std::size_t>(self_index), depth,
+      reflect::sanitize::runtime::site_ondemand_depth_walk);
+#endif
   return depth;
 }
 
@@ -5239,6 +5251,13 @@ engine::result<T> read_token(const document* doc, std::uint32_t token_index) {
     ctx.first_wins =
         value_access::policy_of(*doc) ==
         engine::format::duplicate_keys::first_wins;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    if (ctx.token_count != 0U) {
+      reflect::sanitize::runtime::check_ondemand_token_index_witness(
+          ctx.token_count, token_index,
+          reflect::sanitize::runtime::site_ondemand_token_index);
+    }
+#endif
   }
   return read_token_ctx<T>(ctx, token_index);
 }

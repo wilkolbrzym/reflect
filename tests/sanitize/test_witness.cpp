@@ -21,12 +21,18 @@ using reflect::sanitize::core::dom_witness;
 using reflect::sanitize::core::member_witness;
 using reflect::sanitize::core::node_kind;
 using reflect::sanitize::core::node_witness;
+using reflect::sanitize::core::parser_witness;
+using reflect::sanitize::core::simd_block_witness;
 using reflect::sanitize::core::tape_kind;
 using reflect::sanitize::core::tape_token;
 using reflect::sanitize::runtime::active_runtime;
 using reflect::sanitize::runtime::build_default_options;
 using reflect::sanitize::runtime::check_dom_witness;
+using reflect::sanitize::runtime::check_ondemand_depth_walk_witness;
+using reflect::sanitize::runtime::check_ondemand_token_index_witness;
+using reflect::sanitize::runtime::check_ondemand_token_pointer_witness;
 using reflect::sanitize::runtime::check_parser_witness;
+using reflect::sanitize::runtime::check_simd_block_witness;
 using reflect::sanitize::runtime::check_patch_frame_next_witness;
 using reflect::sanitize::runtime::check_patch_node_witness;
 using reflect::sanitize::runtime::check_patch_path_witness;
@@ -91,13 +97,17 @@ runtime_options witness_collect_options() {
       const auto decoded = (*ondemand_doc)["k"].get_string();
       check(decoded.has_value(), "escaped on-demand string decodes");
       check_eq(*decoded, std::string_view{"A"});
+      check_eq((*ondemand_doc)["k"].current_depth(), std::size_t{1});
+      const auto typed = (*ondemand_doc)["k"].get<std::string>();
+      check(typed.has_value() && *typed == "A",
+            "typed on-demand string read succeeds");
 
       const auto& state = active_runtime();
       check(!state.violation_seen, "valid inputs produce no violation");
       check_eq(state.report.entries().size(), std::size_t{0});
       check_eq(state.exit_code(), 0);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
-      check(state.checks_checked >= std::uint64_t{6},
+      check(state.checks_checked >= std::uint64_t{8},
             "parser, scanner, builder, serializer, and ondemand hooks ran");
 #else
       check_eq(state.checks_checked, std::uint64_t{0});
@@ -387,5 +397,58 @@ runtime_options witness_collect_options() {
       check(!object_state.violation_seen, "witness build only object hook");
       check_eq(object_state.report.entries().size(), std::size_t{0});
 #endif
+      reset_runtime(build_default_options());
+    }};
+
+// @test sanitize.witness.boundary_hooks
+[[maybe_unused]] static const registrar test_witness_boundary_hooks{
+    "sanitize.witness.boundary_hooks", [] {
+      reset_runtime(witness_collect_options());
+      check_parser_witness(parser_witness{4, 0, 0, 0, {}, 4, 3, true},
+                           reflect::sanitize::runtime::
+                               site_parser_value_boundary);
+      check_ondemand_token_pointer_witness(
+          3, 3, reflect::sanitize::runtime::site_ondemand_token_pointer);
+      check_ondemand_token_index_witness(
+          3, 3, reflect::sanitize::runtime::site_ondemand_token_index);
+      check_ondemand_depth_walk_witness(
+          3, 2, 3, reflect::sanitize::runtime::site_ondemand_depth_walk);
+      check_simd_block_witness(
+          simd_block_witness{8, 6, 4, 0xF, 0x10},
+          reflect::sanitize::runtime::site_scanner_simd_block);
+
+      const auto& state = active_runtime();
+      check(state.violation_seen, "boundary fixtures detected");
+      check_eq(state.report.entries().size(), std::size_t{5});
+      check(state.report.entries()[0].error.code_id ==
+                code::parser_depth_exceeded,
+            "parser depth fixture code");
+      check(state.report.entries()[1].error.code_id ==
+                code::ondemand_token_pointer_invalid,
+            "on-demand pointer fixture code");
+      check(state.report.entries()[2].error.code_id ==
+                code::ondemand_token_index_invalid,
+            "on-demand index fixture code");
+      check(state.report.entries()[3].error.code_id ==
+                code::ondemand_depth_walk_invalid,
+            "on-demand depth fixture code");
+      check(state.report.entries()[4].error.code_id ==
+                code::simd_mask_count_mismatch,
+            "SIMD mask fixture code");
+      check_eq(state.report.entries()[0].file,
+               std::string{"src/formats/json/parser.cppm"});
+      check_eq(state.report.entries()[1].file,
+               std::string{"src/formats/json/ondemand.cppm"});
+      check_eq(state.report.entries()[4].file,
+               std::string{"src/formats/json/scanner.cppm"});
+      check_eq(state.report.entries()[4].site_id,
+               reflect::sanitize::runtime::site_scanner_simd_block);
+      const std::string report = render_active_report_json(8);
+      check(report.find("\"name\":\"parser_depth_exceeded\"") !=
+                std::string::npos,
+            "parser depth code rendered");
+      check(report.find("\"name\":\"simd_mask_count_mismatch\"") !=
+                std::string::npos,
+            "SIMD mask code rendered");
       reset_runtime(build_default_options());
     }};

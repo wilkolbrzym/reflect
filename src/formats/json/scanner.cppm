@@ -1771,6 +1771,13 @@ class stage1_indexer {
     if constexpr (Full) {
       valid = ~std::uint64_t{0};
     }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    reflect::sanitize::runtime::check_simd_block_witness(
+        reflect::sanitize::core::simd_block_witness{
+            size_, pos, static_cast<std::size_t>(popcount64(valid)), valid,
+            masks.structural},
+        reflect::sanitize::runtime::site_scanner_simd_block);
+#endif
     const std::uint64_t ws = masks.whitespace;
     const std::uint64_t structural = masks.structural;
     const std::uint64_t quote = masks.quote;
