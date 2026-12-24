@@ -693,6 +693,263 @@ bool report_entry_matches(const reflectsan_rt_report_entry& existing,
 }  // namespace
 
 
+
+namespace {
+
+struct report_fixed_sink {
+  char* data = nullptr;
+  std::size_t capacity = 0;
+  std::size_t size = 0;
+  bool overflow = false;
+
+  void push_back(char character) noexcept {
+    if (size < capacity) {
+      data[size] = character;
+    } else {
+      overflow = true;
+    }
+    ++size;
+  }
+
+  void append_bytes(const char* bytes, std::size_t count) noexcept {
+    if (count == 0U) {
+      return;
+    }
+    std::size_t stored = 0;
+    if (size < capacity) {
+      stored = capacity - size;
+      if (stored > count) {
+        stored = count;
+      }
+      for (std::size_t index = 0; index < stored; ++index) {
+        data[size + index] = bytes[index];
+      }
+    }
+    if (stored < count) {
+      overflow = true;
+    }
+    size += count;
+  }
+
+  void append(std::string_view text) noexcept {
+    append_bytes(text.data(), text.size());
+  }
+};
+
+template <std::size_t ChunkSize>
+struct report_stream_sink {
+  reflectsan_rt_report_write_function write = nullptr;
+  void* context = nullptr;
+  char buffer[ChunkSize]{};
+  std::size_t used = 0;
+  bool ok = true;
+
+  void flush() noexcept {
+    if (used == 0U) {
+      return;
+    }
+    if (ok && write != nullptr) {
+      ok = write(context, buffer, used) != 0;
+    }
+    used = 0;
+  }
+
+  void push_back(char character) noexcept {
+    if (used == ChunkSize) {
+      flush();
+    }
+    buffer[used] = character;
+    ++used;
+  }
+
+  void append_bytes(const char* bytes, std::size_t count) noexcept {
+    while (count != 0U) {
+      if (used == ChunkSize) {
+        flush();
+      }
+      const std::size_t space = ChunkSize - used;
+      const std::size_t take = count < space ? count : space;
+      for (std::size_t index = 0; index < take; ++index) {
+        buffer[used + index] = bytes[index];
+      }
+      used += take;
+      bytes += take;
+      count -= take;
+    }
+  }
+
+  void append(std::string_view text) noexcept {
+    append_bytes(text.data(), text.size());
+  }
+
+  bool finish() noexcept {
+    flush();
+    return ok;
+  }
+};
+
+template <typename Sink>
+void report_append_unsigned(Sink& out, std::uint64_t value) noexcept {
+  char digits[20];
+  std::size_t count = 0;
+  do {
+    digits[count] = static_cast<char>('0' + (value % 10U));
+    ++count;
+    value /= 10U;
+  } while (value != 0U);
+  while (count != 0U) {
+    --count;
+    out.push_back(digits[count]);
+  }
+}
+
+template <typename Sink>
+void report_append_optional_size(Sink& out, std::size_t value) noexcept {
+  if (value == REFLECTSAN_RT_NO_VALUE) {
+    out.append("null");
+    return;
+  }
+  report_append_unsigned(out, static_cast<std::uint64_t>(value));
+}
+
+template <typename Sink>
+void report_append_optional_u32(Sink& out, std::uint32_t value) noexcept {
+  if (value == 0U) {
+    out.append("null");
+    return;
+  }
+  report_append_unsigned(out, static_cast<std::uint64_t>(value));
+}
+
+template <typename Sink>
+void report_append_escaped(Sink& out, std::string_view text) noexcept {
+  constexpr char hex[] = "0123456789abcdef";
+  out.push_back('"');
+  for (const char character : text) {
+    const unsigned char byte = static_cast<unsigned char>(character);
+    if (byte == '"') {
+      out.append("\\\"");
+    } else if (byte == '\\') {
+      out.append("\\\\");
+    } else if (byte == '\n') {
+      out.append("\\n");
+    } else if (byte == '\r') {
+      out.append("\\r");
+    } else if (byte == '\t') {
+      out.append("\\t");
+    } else if (byte < 0x20U || byte >= 0x7FU) {
+      out.append("\\u00");
+      out.push_back(hex[(byte >> 4U) & 0x0FU]);
+      out.push_back(hex[byte & 0x0FU]);
+    } else {
+      out.push_back(character);
+    }
+  }
+  out.push_back('"');
+}
+
+template <typename Sink>
+void report_append_optional_string(Sink& out, std::string_view text) noexcept {
+  if (text.empty()) {
+    out.append("null");
+    return;
+  }
+  report_append_escaped(out, text);
+}
+
+template <typename Sink>
+void report_append_provenance(
+    Sink& out, const reflectsan_rt_report_entry& entry) noexcept {
+  if (entry.provenance_count == 0U) {
+    out.append("null");
+    return;
+  }
+  out.push_back('[');
+  bool first = true;
+  for (std::size_t index = 0; index < entry.provenance_count; ++index) {
+    if (!first) {
+      out.push_back(',');
+    }
+    first = false;
+    const reflectsan_rt_report_provenance& item = entry.provenance[index];
+    out.append("{\"kind\":");
+    report_append_escaped(out, item.kind);
+    out.append(",\"site_id\":");
+    report_append_unsigned(out, static_cast<std::uint64_t>(item.site_id));
+    out.append(",\"detail\":");
+    report_append_escaped(out, item.detail);
+    out.push_back('}');
+  }
+  out.push_back(']');
+}
+
+template <typename Sink>
+void report_append_entry(Sink& out,
+                         const reflectsan_rt_report_entry& entry) noexcept {
+  out.append("{\"sequence\":");
+  report_append_unsigned(out, entry.sequence);
+  out.append(",\"thread_id\":");
+  report_append_unsigned(out, static_cast<std::uint64_t>(entry.thread_id));
+  out.append(",\"site_id\":");
+  report_append_unsigned(out, static_cast<std::uint64_t>(entry.site_id));
+  out.append(",\"category\":");
+  report_append_escaped(
+      out, report_category_name(report_category_of(entry.code)));
+  out.append(",\"code\":");
+  report_append_unsigned(out, static_cast<std::uint64_t>(entry.code));
+  out.append(",\"name\":");
+  report_append_escaped(out, report_code_name(entry.code));
+  out.append(",\"index\":");
+  report_append_optional_size(out, entry.index);
+  out.append(",\"offset\":");
+  report_append_optional_size(out, entry.offset);
+  out.append(",\"length\":");
+  report_append_optional_size(out, entry.length);
+  out.append(",\"limit\":");
+  report_append_optional_size(out, entry.limit);
+  out.append(",\"file\":");
+  report_append_optional_string(out, entry.file);
+  out.append(",\"line\":");
+  report_append_optional_u32(out, entry.line);
+  out.append(",\"column\":");
+  report_append_optional_u32(out, entry.column);
+  out.append(",\"function\":");
+  report_append_optional_string(out, entry.function);
+  out.append(",\"path\":");
+  report_append_optional_string(out, entry.path);
+  out.append(",\"detail\":");
+  report_append_escaped(out, entry.detail);
+  out.append(",\"provenance\":");
+  report_append_provenance(out, entry);
+  out.push_back('}');
+}
+
+template <typename Sink>
+void report_append_json(Sink& out, const reflectsan_rt_report_state& state,
+                        std::string_view mode,
+                        std::size_t input_size) noexcept {
+  out.append("{\"schema\":\"reflectsan.report.v1\",\"mode\":");
+  report_append_escaped(out, mode);
+  out.append(",\"input_size\":");
+  report_append_optional_size(out, input_size);
+  out.append(",\"error_count\":");
+  report_append_unsigned(out, static_cast<std::uint64_t>(state.entry_count));
+  out.append(",\"dropped_count\":");
+  report_append_unsigned(out, static_cast<std::uint64_t>(state.dropped_count));
+  out.append(",\"errors\":[");
+  bool first = true;
+  for (std::size_t index = 0; index < state.entry_count; ++index) {
+    if (!first) {
+      out.push_back(',');
+    }
+    first = false;
+    report_append_entry(out, state.entries[index]);
+  }
+  out.append("]}\n");
+}
+
+}  // namespace
+
 extern "C" {
 
 uint32_t reflectsan_rt_abi_version(void) {
@@ -1793,4 +2050,36 @@ const reflectsan_rt_report_entry* reflectsan_rt_report_entry_at(
 }
 
 
+size_t reflectsan_rt_report_render_fixed(
+    const reflectsan_rt_report_state* state, char* buffer, size_t capacity,
+    const char* mode, size_t input_size, int* complete) {
+  if (complete != nullptr) {
+    *complete = 0;
+  }
+  if (state == nullptr || mode == nullptr) {
+    return 0U;
+  }
+  report_fixed_sink sink{};
+  sink.data = buffer;
+  sink.capacity = buffer == nullptr ? 0U : capacity;
+  report_append_json(sink, *state, std::string_view{mode}, input_size);
+  if (complete != nullptr) {
+    *complete = sink.overflow ? 0 : 1;
+  }
+  return sink.size;
+}
+
+int reflectsan_rt_report_write_json(
+    const reflectsan_rt_report_state* state, const char* mode,
+    size_t input_size, reflectsan_rt_report_write_function write,
+    void* context) {
+  if (state == nullptr || mode == nullptr || write == nullptr) {
+    return 0;
+  }
+  report_stream_sink<4096> sink{};
+  sink.write = write;
+  sink.context = context;
+  report_append_json(sink, *state, std::string_view{mode}, input_size);
+  return sink.finish() ? 1 : 0;
+}
 }  // extern "C"
