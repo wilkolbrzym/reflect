@@ -25,6 +25,7 @@ import reflect.engine.format;
 import reflect.json.parser;
 import reflect.json.scanner;
 import reflect.json.serializer;
+import reflect.simd;
 
 export namespace reflect::json::clean {
 
@@ -178,11 +179,31 @@ inline std::uint32_t decode_utf8(std::string_view text, std::size_t pos,
   return 0;
 }
 
+inline bool canonical_plain_byte(unsigned char byte,
+                                 bool ascii_only) noexcept {
+  if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
+    return false;
+  }
+  return !ascii_only || byte < 0x80U;
+}
+
 inline void append_canonical_string(std::string& out, std::string_view text,
                                     bool ascii_only) {
   out.push_back('"');
   std::size_t pos = 0;
   while (pos < text.size()) {
+    const std::size_t start = pos;
+    while (pos < text.size() &&
+           canonical_plain_byte(static_cast<unsigned char>(text[pos]),
+                                ascii_only)) {
+      ++pos;
+    }
+    if (pos != start) {
+      out.append(text.data() + start, pos - start);
+    }
+    if (pos == text.size()) {
+      break;
+    }
     const unsigned char byte = static_cast<unsigned char>(text[pos]);
     if (byte < 0x80U) {
       switch (byte) {
@@ -208,18 +229,9 @@ inline void append_canonical_string(std::string& out, std::string_view text,
           out += "\\t";
           break;
         default:
-          if (byte < 0x20U) {
-            append_unicode_escape(out, byte);
-          } else {
-            out.push_back(static_cast<char>(byte));
-          }
+          append_unicode_escape(out, byte);
           break;
       }
-      ++pos;
-      continue;
-    }
-    if (!ascii_only) {
-      out.push_back(static_cast<char>(byte));
       ++pos;
       continue;
     }
@@ -1025,41 +1037,122 @@ struct shape_node {
   std::set<std::string, byte_less> required;
 };
 
-inline shape_node merge_shapes(shape_node left, shape_node right);
+inline shape_kind shape_kind_of(const engine::value& input) noexcept {
+  switch (input.type()) {
+    case engine::kind::null_value:
+      return shape_kind::null_value;
+    case engine::kind::boolean:
+      return shape_kind::boolean;
+    case engine::kind::integer:
+      return shape_kind::integer;
+    case engine::kind::floating:
+      return shape_kind::number;
+    case engine::kind::string:
+      return shape_kind::string;
+    case engine::kind::array:
+      return shape_kind::array;
+    case engine::kind::object:
+      return shape_kind::object;
+  }
+  return shape_kind::mixed;
+}
+
+inline shape_node infer_shape(const engine::value& input);
+
+// Merges the shape of input into target directly, matching the join of
+// infer_shape(input) with target without constructing an intermediate tree.
+inline void merge_shape_into(shape_node& target, const engine::value& input) {
+  const shape_kind incoming = shape_kind_of(input);
+  if (target.kind != incoming) {
+    const bool widen =
+        (target.kind == shape_kind::integer &&
+         incoming == shape_kind::number) ||
+        (target.kind == shape_kind::number &&
+         incoming == shape_kind::integer);
+    target.kind = widen ? shape_kind::number : shape_kind::mixed;
+    target.items.reset();
+    target.fields.clear();
+    target.required.clear();
+    return;
+  }
+  if (target.kind == shape_kind::array) {
+    if (input.size() == 0) {
+      return;
+    }
+    if (target.items == nullptr) {
+      target.items = std::make_unique<shape_node>(infer_shape(input[0]));
+      for (std::size_t i = 1; i < input.size(); ++i) {
+        merge_shape_into(*target.items, input[i]);
+      }
+      return;
+    }
+    for (std::size_t i = 0; i < input.size(); ++i) {
+      merge_shape_into(*target.items, input[i]);
+    }
+    return;
+  }
+  if (target.kind == shape_kind::object) {
+    std::vector<std::string_view> right_keys;
+    const bool track_required = !target.required.empty();
+    if (track_required) {
+      right_keys.reserve(input.size());
+    }
+    for (std::size_t i = 0; i < input.size(); ++i) {
+      const std::string_view key = input.key_at(i);
+      if (track_required) {
+        right_keys.push_back(key);
+      }
+      auto it = target.fields.find(key);
+      if (it == target.fields.end()) {
+        target.fields.emplace(std::string{key}, infer_shape(input[i]));
+      } else {
+        merge_shape_into(it->second, input[i]);
+      }
+    }
+    if (!track_required) {
+      return;
+    }
+    std::sort(right_keys.begin(), right_keys.end(),
+              [](std::string_view left, std::string_view right) {
+                return byte_less::compare(left, right) < 0;
+              });
+    auto it = target.required.begin();
+    std::size_t position = 0;
+    while (it != target.required.end()) {
+      while (position < right_keys.size() &&
+             byte_less::compare(right_keys[position], *it) < 0) {
+        ++position;
+      }
+      if (position == right_keys.size() ||
+          byte_less::compare(*it, right_keys[position]) != 0) {
+        it = target.required.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+}
 
 inline shape_node infer_shape(const engine::value& input) {
   shape_node node;
+  node.kind = shape_kind_of(input);
   switch (input.type()) {
     case engine::kind::null_value:
-      node.kind = shape_kind::null_value;
-      return node;
     case engine::kind::boolean:
-      node.kind = shape_kind::boolean;
-      return node;
     case engine::kind::integer:
-      node.kind = shape_kind::integer;
-      return node;
     case engine::kind::floating:
-      node.kind = shape_kind::number;
-      return node;
     case engine::kind::string:
-      node.kind = shape_kind::string;
       return node;
     case engine::kind::array: {
-      node.kind = shape_kind::array;
-      for (std::size_t i = 0; i < input.size(); ++i) {
-        shape_node child = infer_shape(input[i]);
-        if (node.items == nullptr) {
-          node.items = std::make_unique<shape_node>(std::move(child));
-        } else {
-          node.items = std::make_unique<shape_node>(merge_shapes(
-              std::move(*node.items), std::move(child)));
+      if (input.size() != 0) {
+        node.items = std::make_unique<shape_node>(infer_shape(input[0]));
+        for (std::size_t i = 1; i < input.size(); ++i) {
+          merge_shape_into(*node.items, input[i]);
         }
       }
       return node;
     }
     case engine::kind::object: {
-      node.kind = shape_kind::object;
       for (std::size_t i = 0; i < input.size(); ++i) {
         const std::string_view key = input.key_at(i);
         node.fields.emplace(std::string{key}, infer_shape(input[i]));
@@ -1070,50 +1163,6 @@ inline shape_node infer_shape(const engine::value& input) {
   }
   node.kind = shape_kind::mixed;
   return node;
-}
-
-inline shape_node merge_shapes(shape_node left, shape_node right) {
-  if (left.kind != right.kind) {
-    if ((left.kind == shape_kind::integer &&
-         right.kind == shape_kind::number) ||
-        (left.kind == shape_kind::number &&
-         right.kind == shape_kind::integer)) {
-      shape_node result;
-      result.kind = shape_kind::number;
-      return result;
-    }
-    shape_node result;
-    result.kind = shape_kind::mixed;
-    return result;
-  }
-  if (left.kind == shape_kind::array) {
-    if (left.items == nullptr) {
-      left.items = std::move(right.items);
-    } else if (right.items != nullptr) {
-      left.items = std::make_unique<shape_node>(merge_shapes(
-          std::move(*left.items), std::move(*right.items)));
-    }
-    return left;
-  }
-  if (left.kind == shape_kind::object) {
-    for (auto& [key, field] : right.fields) {
-      auto it = left.fields.find(key);
-      if (it == left.fields.end()) {
-        left.fields.emplace(key, std::move(field));
-      } else {
-        it->second = merge_shapes(std::move(it->second), std::move(field));
-      }
-    }
-    for (auto it = left.required.begin(); it != left.required.end();) {
-      if (right.required.find(*it) == right.required.end()) {
-        it = left.required.erase(it);
-      } else {
-        ++it;
-      }
-    }
-    return left;
-  }
-  return left;
 }
 
 inline void append_shape(std::string& out, const shape_node& node) {
@@ -1175,6 +1224,243 @@ inline void append_shape(std::string& out, const shape_node& node) {
   out.push_back('}');
 }
 
+inline std::uint64_t low_bits_mask(std::size_t count) noexcept {
+  if (count == 0) {
+    return 0;
+  }
+  if (count >= 64) {
+    return ~std::uint64_t{0};
+  }
+  return (std::uint64_t{1} << count) - 1;
+}
+
+struct minify_state {
+  char* dst = nullptr;
+  std::size_t written = 0;
+  bool in_string = false;
+  bool pending_escape = false;
+};
+
+inline void minify_copy(minify_state& state, const char* src,
+                        std::size_t length) noexcept {
+  if (length == 0) {
+    return;
+  }
+  if (length < 16) {
+    for (std::size_t i = 0; i < length; ++i) {
+      state.dst[state.written + i] = src[i];
+    }
+  } else {
+    std::memcpy(state.dst + state.written, src, length);
+  }
+  state.written += length;
+}
+
+// Marks bytes preceded by an odd run of backslashes and carries escape state
+// into the next block.
+inline std::uint64_t minify_escaped_chars(std::uint64_t backslash,
+                                          std::uint64_t& carry) noexcept {
+  if (backslash == 0) {
+    const std::uint64_t escaped = carry;
+    carry = 0;
+    return escaped;
+  }
+  constexpr std::uint64_t kOddBits = 0xAAAAAAAAAAAAAAAAULL;
+  const std::uint64_t potential_escape = backslash & ~carry;
+  const std::uint64_t maybe_escaped = potential_escape << 1;
+  const std::uint64_t maybe_escaped_and_odd = maybe_escaped | kOddBits;
+  const std::uint64_t even_series_codes_and_odd =
+      maybe_escaped_and_odd - potential_escape;
+  const std::uint64_t escape_and_terminal_code =
+      even_series_codes_and_odd ^ kOddBits;
+  const std::uint64_t escaped =
+      escape_and_terminal_code ^ (backslash | carry);
+  const std::uint64_t escape = escape_and_terminal_code & backslash;
+  carry = escape >> 63;
+  return escaped;
+}
+
+// Update string and escape state across a block whose bytes are copied
+// verbatim (no whitespace). Unescaped quotes toggle string state in parallel.
+inline void minify_update_state(minify_state& state, std::size_t length,
+                                std::uint64_t quote,
+                                std::uint64_t backslash) noexcept {
+  const std::uint64_t all = low_bits_mask(length);
+  std::uint64_t carry = state.pending_escape ? std::uint64_t{1} : 0;
+  const std::uint64_t escaped =
+      minify_escaped_chars(backslash & all, carry);
+  state.pending_escape = (carry & 1U) != 0;
+  const std::uint64_t unescaped_quotes = quote & all & ~escaped;
+  if ((static_cast<unsigned>(std::popcount(unescaped_quotes)) & 1U) != 0) {
+    state.in_string = !state.in_string;
+  }
+}
+
+// Compact one classified block (up to 64 bytes) of an already-validated JSON
+// document. Outside strings only JSON whitespace is dropped; inside strings
+// every byte is copied verbatim and backslash-escaped bytes are consumed as
+// pairs, matching the scalar state machine exactly.
+inline void minify_block(minify_state& state, const char* data,
+                         std::size_t length,
+                         const simd::block_masks& masks) noexcept {
+  const std::uint64_t all = low_bits_mask(length);
+  const std::uint64_t quote = masks.quote & all;
+  const std::uint64_t backslash = masks.backslash & all;
+  const std::uint64_t whitespace = masks.whitespace & all;
+  if (whitespace == 0) {
+    minify_copy(state, data, length);
+    minify_update_state(state, length, quote, backslash);
+    return;
+  }
+  if (state.in_string && (quote | backslash) == 0) {
+    state.pending_escape = false;
+    minify_copy(state, data, length);
+    return;
+  }
+  std::size_t index = 0;
+  if (state.pending_escape) {
+    state.dst[state.written++] = data[0];
+    state.pending_escape = false;
+    index = 1;
+  }
+  while (index < length) {
+    const std::uint64_t remaining = all & (~std::uint64_t{0} << index);
+    if (!state.in_string) {
+      const std::uint64_t events = (quote | whitespace) & remaining;
+      if (events == 0) {
+        minify_copy(state, data + index, length - index);
+        return;
+      }
+      const std::size_t hit =
+          static_cast<std::size_t>(std::countr_zero(events));
+      if (hit > index) {
+        const std::uint64_t range =
+            low_bits_mask(hit) & ~low_bits_mask(index);
+        std::uint64_t plain = (~whitespace) & range;
+        while (plain != 0) {
+          const std::size_t start =
+              static_cast<std::size_t>(std::countr_zero(plain));
+          const std::uint64_t ws_after =
+              whitespace & range & (~std::uint64_t{0} << start);
+          const std::size_t stop =
+              ws_after != 0
+                  ? static_cast<std::size_t>(std::countr_zero(ws_after))
+                  : hit;
+          minify_copy(state, data + start, stop - start);
+          plain &= ~low_bits_mask(stop);
+        }
+      }
+      if (((quote >> hit) & 1U) != 0) {
+        state.dst[state.written++] = '"';
+        state.in_string = true;
+        index = hit + 1;
+        continue;
+      }
+      const std::uint64_t after =
+          (~whitespace) & remaining & ~low_bits_mask(hit + 1);
+      if (after == 0) {
+        return;
+      }
+      index = static_cast<std::size_t>(std::countr_zero(after));
+      continue;
+    }
+    const std::uint64_t events = (quote | backslash) & remaining;
+    if (events == 0) {
+      minify_copy(state, data + index, length - index);
+      return;
+    }
+    const std::size_t hit =
+          static_cast<std::size_t>(std::countr_zero(events));
+    if (hit > index) {
+      minify_copy(state, data + index, hit - index);
+    }
+    if (((backslash >> hit) & 1U) != 0) {
+      state.dst[state.written++] = '\\';
+      if (hit + 1 < length) {
+        state.dst[state.written++] = data[hit + 1];
+        index = hit + 2;
+      } else {
+        state.pending_escape = true;
+        return;
+      }
+    } else {
+      state.dst[state.written++] = '"';
+      state.in_string = false;
+      index = hit + 1;
+    }
+  }
+}
+
+inline std::string minify_validated(std::string_view input) {
+  std::string out(input.size(), '\0');
+  detail::minify_state state;
+  state.dst = out.data();
+  std::size_t position = 0;
+  constexpr std::size_t kBatchBlocks = 8;
+  constexpr std::size_t kBatchBytes = kBatchBlocks * 64;
+  simd::block_masks batch[kBatchBlocks];
+  const char* const data = input.data();
+  while (position + kBatchBytes <= input.size()) {
+    simd::classify_blocks(data + position, kBatchBlocks, batch);
+    for (std::size_t block = 0; block < kBatchBlocks; ++block) {
+      detail::minify_block(state, data + position + block * 64, 64,
+                           batch[block]);
+    }
+    position += kBatchBytes;
+  }
+  while (position + 64 <= input.size()) {
+    detail::minify_block(state, data + position, 64,
+                         simd::classify_block(data + position));
+    position += 64;
+  }
+  if (position < input.size()) {
+    const std::size_t tail = input.size() - position;
+    detail::minify_block(state, data + position, tail,
+                         simd::classify_tail(data + position, tail));
+  }
+  out.resize(state.written);
+  return out;
+}
+
+// Reports whether pruning can remove or alter any node in the tree. When no
+// node is affected, rebuilding the document is unnecessary because parsing
+// already produced the normalized value model that stringify consumes.
+inline bool prune_changes(const engine::value& input,
+                          const prune_options& options) {
+  switch (input.type()) {
+    case engine::kind::null_value:
+      return options.remove_nulls;
+    case engine::kind::array: {
+      if (input.size() == 0) {
+        return options.remove_empty_arrays;
+      }
+      for (std::size_t i = 0; i < input.size(); ++i) {
+        if (prune_changes(input[i], options)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    case engine::kind::object: {
+      if (input.size() == 0) {
+        return options.remove_empty_objects;
+      }
+      for (std::size_t i = 0; i < input.size(); ++i) {
+        if (prune_changes(input[i], options)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    case engine::kind::boolean:
+    case engine::kind::integer:
+    case engine::kind::floating:
+    case engine::kind::string:
+      return false;
+  }
+  return true;
+}
+
 }  // namespace detail
 
 inline std::string digest::hex() const {
@@ -1192,33 +1478,7 @@ inline engine::result<std::string> minify(std::string_view input) {
   if (!index) {
     return std::unexpected<engine::error>{std::move(index.error())};
   }
-  std::string out;
-  out.reserve(input.size());
-  bool in_string = false;
-  bool escaped = false;
-  for (const char c : input) {
-    if (in_string) {
-      out.push_back(c);
-      if (escaped) {
-        escaped = false;
-      } else if (c == '\\') {
-        escaped = true;
-      } else if (c == '"') {
-        in_string = false;
-      }
-      continue;
-    }
-    if (c == '"') {
-      in_string = true;
-      out.push_back(c);
-      continue;
-    }
-    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-      continue;
-    }
-    out.push_back(c);
-  }
-  return out;
+  return detail::minify_validated(input);
 }
 
 inline engine::result<std::string> pretty(std::string_view input,
@@ -1253,6 +1513,9 @@ inline engine::result<std::string> prune(std::string_view input,
   engine::result<engine::document> parsed = parser::parse(input);
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};
+  }
+  if (!detail::prune_changes(parsed->root(), options)) {
+    return reflect::json::stringify(*parsed);
   }
   engine::builder builder;
   detail::pruner pruner{options, builder};
