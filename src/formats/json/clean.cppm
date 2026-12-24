@@ -1069,7 +1069,10 @@ inline void merge_shape_into(shape_node& target, const engine::value& input) {
       return;
     }
     if (target.items == nullptr) {
-      target.items = std::make_unique<shape_node>(infer_shape(input));
+      target.items = std::make_unique<shape_node>(infer_shape(input[0]));
+      for (std::size_t i = 1; i < input.size(); ++i) {
+        merge_shape_into(*target.items, input[i]);
+      }
       return;
     }
     for (std::size_t i = 0; i < input.size(); ++i) {
