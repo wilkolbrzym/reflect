@@ -897,6 +897,280 @@ static void test_report_rendering(void) {
   CHECK(memcmp(buffer, empty_expected, length) == 0);
 }
 
+static void test_replay_helpers(void) {
+  reflectsan_rt_options options;
+  CHECK(reflectsan_rt_options_defaults(REFLECTSAN_RT_MODE_FULL,
+                                       &options) == 1);
+  const char* full_canonical =
+      "continue_mode=false;exit_on_error=true;flush_each_report=false;"
+      "mode=full;quarantine_bytes=1048576;report_limit=256;"
+      "symbolize=false;unsigned_overflow=false;";
+  char buffer[512];
+  int complete = -1;
+  size_t length = reflectsan_rt_replay_canonical_options(
+      &options, buffer, sizeof(buffer), &complete);
+  CHECK(length == strlen(full_canonical));
+  CHECK(complete == 1);
+  CHECK(memcmp(buffer, full_canonical, length) == 0);
+
+  char small[8];
+  memset(small, 0xA5, sizeof(small));
+  complete = -1;
+  length = reflectsan_rt_replay_canonical_options(&options, small, 5U,
+                                                   &complete);
+  CHECK(length == strlen(full_canonical));
+  CHECK(complete == 0);
+  CHECK(memcmp(small, full_canonical, 5U) == 0);
+  CHECK(small[5] == (char)0xA5);
+  complete = -1;
+  CHECK(reflectsan_rt_replay_canonical_options(&options, NULL, 0U,
+                                               &complete) ==
+        strlen(full_canonical));
+  CHECK(complete == 0);
+  complete = -1;
+  CHECK(reflectsan_rt_replay_canonical_options(NULL, buffer,
+                                               sizeof(buffer),
+                                               &complete) == 0U);
+  CHECK(complete == 0);
+
+  const char* full_command =
+      "reflectsan replay --mode full --options \""
+      "continue_mode=false;exit_on_error=true;flush_each_report=false;"
+      "mode=full;quarantine_bytes=1048576;report_limit=256;"
+      "symbolize=false;unsigned_overflow=false;\" "
+      "--input input.bin --report report.json";
+  complete = -1;
+  length = reflectsan_rt_replay_command(&options, buffer, sizeof(buffer),
+                                        &complete);
+  CHECK(length == strlen(full_command));
+  CHECK(complete == 1);
+  CHECK(memcmp(buffer, full_command, length) == 0);
+
+  reflectsan_rt_option_error option_error;
+  CHECK(reflectsan_rt_parse_options(
+            "mode=ci quarantine_bytes=4096 report_limit=8 "
+            "continue_mode=true exit_on_error=false symbolize=true "
+            "flush_each_report=true unsigned_overflow=true "
+            "artifact_dir=/tmp/artifacts",
+            &options, &option_error) == 1);
+  const char* ci_canonical =
+      "continue_mode=true;exit_on_error=false;flush_each_report=true;"
+      "mode=ci;quarantine_bytes=4096;report_limit=8;symbolize=true;"
+      "unsigned_overflow=true;";
+  complete = -1;
+  length = reflectsan_rt_replay_canonical_options(
+      &options, buffer, sizeof(buffer), &complete);
+  CHECK(length == strlen(ci_canonical));
+  CHECK(complete == 1);
+  CHECK(memcmp(buffer, ci_canonical, length) == 0);
+  CHECK(strstr(buffer, "artifact_dir") == NULL);
+  complete = -1;
+  length = reflectsan_rt_replay_command(&options, buffer, sizeof(buffer),
+                                        &complete);
+  CHECK(complete == 1);
+  buffer[length] = '\0';
+  CHECK(strstr(buffer, "reflectsan replay --mode ci --options \"") != NULL);
+  CHECK(strstr(buffer, "--input input.bin --report report.json") != NULL);
+
+  CHECK(reflectsan_rt_options_defaults(REFLECTSAN_RT_MODE_FULL,
+                                       &options) == 1);
+  char sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+  memset(sha, 0xA5, sizeof(sha));
+  CHECK(reflectsan_rt_replay_sha256(&options, "{\"bad\":1}", 9U, sha,
+                                    sizeof(sha)) == 1);
+  CHECK(strcmp(sha,
+               "2e8c1023ecf84d13c8ea7af9ebcbbdd5dfa458e66a8b452a5611c9"
+               "bd5a01167e") == 0);
+  char empty_sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+  CHECK(reflectsan_rt_replay_sha256(&options, NULL, 0U, empty_sha,
+                                    sizeof(empty_sha)) == 1);
+  CHECK(strcmp(empty_sha,
+               "37f866794f6064f88cbd876dac8f2e91fc5db8a9de0cb6f36cb7fd2"
+               "1e4b3a0b9") == 0);
+  CHECK(reflectsan_rt_replay_sha256(&options, "", 0U, empty_sha,
+                                    sizeof(empty_sha)) == 1);
+  char unchanged[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+  memset(unchanged, 0x5A, sizeof(unchanged));
+  CHECK(reflectsan_rt_replay_sha256(&options, NULL, 1U, unchanged,
+                                    sizeof(unchanged)) == 0);
+  CHECK((unsigned char)unchanged[0] == 0x5AU);
+  CHECK(reflectsan_rt_replay_sha256(NULL, "x", 1U, unchanged,
+                                    sizeof(unchanged)) == 0);
+  CHECK(reflectsan_rt_replay_sha256(&options, "x", 1U, unchanged, 64U) ==
+        0);
+  CHECK(reflectsan_rt_replay_sha256(&options, "x", 1U, NULL,
+                                    sizeof(unchanged)) == 0);
+
+  reflectsan_rt_options moved_options = options;
+  strcpy(moved_options.artifact_dir, "/tmp/other");
+  char moved_sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+  CHECK(reflectsan_rt_replay_sha256(&moved_options, "{\"bad\":1}", 9U,
+                                    moved_sha, sizeof(moved_sha)) == 1);
+  CHECK(strcmp(moved_sha, sha) == 0);
+  moved_options.report_limit += 1U;
+  CHECK(reflectsan_rt_replay_sha256(&moved_options, "{\"bad\":1}", 9U,
+                                    moved_sha, sizeof(moved_sha)) == 1);
+  CHECK(strcmp(moved_sha, sha) != 0);
+}
+
+static void test_replay_metadata(void) {
+  reflectsan_rt_options options;
+  reflectsan_rt_option_error option_error;
+  CHECK(reflectsan_rt_parse_options("mode=ci", &options, &option_error) ==
+        1);
+  reflectsan_rt_report_state report;
+  CHECK(reflectsan_rt_report_init(&report, 2U) == 1);
+
+  struct report_stream_capture capture;
+  memset(&capture, 0, sizeof(capture));
+  capture.reject_after = -1;
+  CHECK(reflectsan_rt_replay_write_meta_json(
+            &options, &report, 9U, "abc", capture_report_chunk,
+            &capture) == 1);
+  CHECK(capture.size > 0U);
+  const char* meta_text = capture.data;
+  CHECK(strstr(meta_text, "\"schema\":\"reflectsan.replay.v1\"") != NULL);
+  CHECK(strstr(meta_text, "\"tool_version\":\"0.1.0\"") != NULL);
+  CHECK(strstr(meta_text, "\"abi_version\":1") != NULL);
+  CHECK(strstr(meta_text, "\"mode\":\"ci\"") != NULL);
+  CHECK(strstr(meta_text, "\"input_size\":9") != NULL);
+  CHECK(strstr(meta_text, "\"sha256\":\"abc\"") != NULL);
+  CHECK(strstr(meta_text, "\"first_error\":null") != NULL);
+  CHECK(strstr(meta_text, "\"replay_command\":\"reflectsan replay "
+                          "--mode ci --options \\\"continue_mode=false;") !=
+        NULL);
+  const char* expected_suffix =
+      "\"first_error\":null,\"replay_command\":\"reflectsan replay "
+      "--mode ci --options \\\"continue_mode=false;exit_on_error=true;"
+      "flush_each_report=false;mode=ci;quarantine_bytes=1048576;"
+      "report_limit=256;symbolize=false;unsigned_overflow=false;\\\" "
+      "--input input.bin --report report.json\"}\n";
+  CHECK(capture.size >= strlen(expected_suffix));
+  CHECK(memcmp(capture.data + capture.size - strlen(expected_suffix),
+               expected_suffix, strlen(expected_suffix)) == 0);
+
+  char buffer[2048];
+  int complete = -1;
+  size_t length = reflectsan_rt_replay_render_meta_fixed(
+      &options, &report, 9U, "abc", buffer, sizeof(buffer), &complete);
+  CHECK(length == capture.size);
+  CHECK(complete == 1);
+  CHECK(memcmp(buffer, capture.data, length) == 0);
+  char small[16];
+  memset(small, 0xA5, sizeof(small));
+  complete = -1;
+  length = reflectsan_rt_replay_render_meta_fixed(
+      &options, &report, 9U, "abc", small, 10U, &complete);
+  CHECK(length == capture.size);
+  CHECK(complete == 0);
+  CHECK(memcmp(small, capture.data, 10U) == 0);
+  CHECK(small[10] == (char)0xA5);
+  complete = -1;
+  CHECK(reflectsan_rt_replay_render_meta_fixed(
+            &options, &report, 9U, "abc", NULL, 0U, &complete) ==
+        capture.size);
+  CHECK(complete == 0);
+  complete = -1;
+  CHECK(reflectsan_rt_replay_render_meta_fixed(
+            NULL, &report, 9U, "abc", buffer, sizeof(buffer), &complete) ==
+        0U);
+  complete = -1;
+  CHECK(reflectsan_rt_replay_render_meta_fixed(
+            &options, NULL, 9U, "abc", buffer, sizeof(buffer), &complete) ==
+        0U);
+  complete = -1;
+  CHECK(reflectsan_rt_replay_render_meta_fixed(
+            &options, &report, 9U, NULL, buffer, sizeof(buffer),
+            &complete) == 0U);
+  CHECK(reflectsan_rt_replay_write_meta_json(
+            &options, &report, 9U, "abc", NULL, NULL) == 0);
+  CHECK(reflectsan_rt_replay_write_meta_json(
+            NULL, &report, 9U, "abc", capture_report_chunk, &capture) == 0);
+  CHECK(reflectsan_rt_replay_write_meta_json(
+            &options, &report, 9U, NULL, capture_report_chunk, &capture) ==
+        0);
+  memset(&capture, 0, sizeof(capture));
+  capture.reject_after = 8;
+  CHECK(reflectsan_rt_replay_write_meta_json(
+            &options, &report, 9U, "abc", capture_report_chunk,
+            &capture) == 0);
+
+  reflectsan_rt_provenance_entry provenance;
+  provenance.kind = "alloc";
+  provenance.site_id = 9U;
+  provenance.detail = "root";
+  reflectsan_rt_report_error error;
+  memset(&error, 0, sizeof(error));
+  error.code = 1001U;
+  error.index = REFLECTSAN_RT_NO_VALUE;
+  error.offset = 2U;
+  error.length = 3U;
+  error.limit = 5U;
+  error.path = "p";
+  error.detail = "d";
+  error.provenance = &provenance;
+  error.provenance_count = 1U;
+  reflectsan_rt_report_location location;
+  location.file = "a.c";
+  location.line = 4U;
+  location.column = 5U;
+  location.function = "f";
+  CHECK(reflectsan_rt_report_add(&report, 42U, 7U, &error, &location) == 1);
+  complete = -1;
+  length = reflectsan_rt_replay_render_meta_fixed(
+      &options, &report, 9U, "abc", buffer, sizeof(buffer), &complete);
+  CHECK(complete == 1);
+  buffer[length] = '\0';
+  CHECK(strstr(buffer, "\"first_error\":{\"sequence\":0,\"thread_id\":7,"
+                       "\"site_id\":42,") != NULL);
+  CHECK(strstr(buffer, "{\"kind\":\"alloc\",\"site_id\":9,"
+                       "\"detail\":\"root\"}") != NULL);
+}
+
+static void test_replay_artifact_errors(void) {
+  reflectsan_rt_options options;
+  reflectsan_rt_option_error option_error;
+  CHECK(reflectsan_rt_parse_options("mode=fuzz artifact_dir=/tmp/x",
+                                    &options, &option_error) == 1);
+  reflectsan_rt_report_state report;
+  CHECK(reflectsan_rt_report_init(&report, 2U) == 1);
+  reflectsan_rt_replay_artifact artifact;
+  memset(&artifact, 0xA5, sizeof(artifact));
+  reflectsan_rt_replay_error error;
+  memset(&error, 0xA5, sizeof(error));
+  CHECK(reflectsan_rt_replay_write_artifact(NULL, &report, "x", 1U,
+                                            REFLECTSAN_RT_NO_VALUE,
+                                            &artifact, &error) == 0);
+  CHECK(error.code == REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT);
+  CHECK(strcmp(error.detail, "invalid argument") == 0);
+  CHECK(artifact.sha256[0] == '\0');
+  CHECK(artifact.directory[0] == '\0');
+
+  memset(&artifact, 0xA5, sizeof(artifact));
+  CHECK(reflectsan_rt_replay_write_artifact(&options, NULL, "x", 1U,
+                                            REFLECTSAN_RT_NO_VALUE,
+                                            &artifact, &error) == 0);
+  CHECK(error.code == REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT);
+  CHECK(reflectsan_rt_replay_write_artifact(&options, &report, NULL, 1U,
+                                            REFLECTSAN_RT_NO_VALUE,
+                                            &artifact, &error) == 0);
+  CHECK(error.code == REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT);
+  CHECK(reflectsan_rt_replay_write_artifact(&options, &report, "x", 1U,
+                                            REFLECTSAN_RT_NO_VALUE, NULL,
+                                            &error) == 0);
+  CHECK(error.code == REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT);
+
+  memset(&options.artifact_dir, 0, sizeof(options.artifact_dir));
+  memset(&artifact, 0xA5, sizeof(artifact));
+  CHECK(reflectsan_rt_replay_write_artifact(&options, &report, "x", 1U,
+                                            REFLECTSAN_RT_NO_VALUE,
+                                            &artifact, &error) == 0);
+  CHECK(error.code == REFLECTSAN_RT_REPLAY_ARTIFACT_DIR_REQUIRED);
+  CHECK(strcmp(error.detail, "artifact_dir is required") == 0);
+  CHECK(artifact.sha256[0] == '\0');
+  CHECK(artifact.directory[0] == '\0');
+}
+
 int main(void) {
   test_metadata();
   test_sites();
@@ -908,6 +1182,9 @@ int main(void) {
   test_shadow_quarantine_and_capacity();
   test_report_state();
   test_report_rendering();
+  test_replay_helpers();
+  test_replay_metadata();
+  test_replay_artifact_errors();
   if (failures != 0) {
     fprintf(stderr, "%d C ABI check(s) failed\n", failures);
     return 1;
