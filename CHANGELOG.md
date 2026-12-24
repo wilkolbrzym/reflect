@@ -31,6 +31,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, docs, tests, tooling:** CI: Wire adaptive fuzz and stress budgets into workflows ([#126](https://github.com/wilkolbrzym/reflect/pull/126)).
 - **api, json, performance, tests:** Performance: Optimize arena growth for large documents ([#115](https://github.com/wilkolbrzym/reflect/pull/115)).
 - **json, lexer, tests:** Performance: Optimize lexer scanning throughput ([#116](https://github.com/wilkolbrzym/reflect/pull/116)).
+- **json, performance, tests:** Performance: Optimize merge, pretty, and prune fallback paths ([#133](https://github.com/wilkolbrzym/reflect/pull/133)).
 
 ### Fixed
 
