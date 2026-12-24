@@ -327,10 +327,9 @@ const char* reflectsan_rt_report_schema(void);
 const char* reflectsan_rt_replay_schema(void);
 
 /* Mode helpers. parse_mode returns 1 on success and 0 on invalid input. */
-const char* reflectsan_rt_mode_name(reflectsan_rt_mode value);
+const char* reflectsan_rt_mode_name(int value);
 int reflectsan_rt_parse_mode(const char* text, reflectsan_rt_mode* out);
-int reflectsan_rt_mode_compatible(reflectsan_rt_mode compiled,
-                                  reflectsan_rt_mode selected);
+int reflectsan_rt_mode_compatible(int compiled, int selected);
 
 /*
  * Compiled configuration defaults. These are fixed when the runtime library is
@@ -350,8 +349,7 @@ size_t reflectsan_rt_compiled_default_report_limit(void);
  * longer values with invalid_value. Error key and detail strings are
  * NUL-terminated and truncated deterministically to their fixed capacities.
  */
-int reflectsan_rt_options_defaults(reflectsan_rt_mode mode,
-                                   reflectsan_rt_options* out);
+int reflectsan_rt_options_defaults(int mode, reflectsan_rt_options* out);
 int reflectsan_rt_parse_options(const char* text, reflectsan_rt_options* out,
                                 reflectsan_rt_option_error* error);
 
@@ -380,7 +378,7 @@ const reflectsan_rt_site_descriptor* reflectsan_rt_site_find(uint32_t site_id);
  * name; invalid category enum values return "unknown".
  */
 reflectsan_rt_category reflectsan_rt_category_of(uint16_t code);
-const char* reflectsan_rt_category_name(reflectsan_rt_category value);
+const char* reflectsan_rt_category_name(int value);
 const char* reflectsan_rt_code_name(uint16_t code);
 
 /*
@@ -487,12 +485,13 @@ int reflectsan_rt_replay_write_artifact(
     reflectsan_rt_replay_artifact* artifact,
     reflectsan_rt_replay_error* error);
 
-/* Deterministic shadow name helpers. Invalid values return "unknown". */
-const char* reflectsan_rt_region_name(reflectsan_rt_region_kind value);
-const char* reflectsan_rt_allocation_state_name(
-    reflectsan_rt_allocation_state value);
-const char* reflectsan_rt_provenance_kind_name(
-    reflectsan_rt_provenance_kind value);
+/*
+ * Deterministic shadow name helpers. Enum-valued C ABI parameters are passed
+ * as int so out-of-range C enum values remain defined and return "unknown".
+ */
+const char* reflectsan_rt_region_name(int value);
+const char* reflectsan_rt_allocation_state_name(int value);
+const char* reflectsan_rt_provenance_kind_name(int value);
 
 /*
  * Deterministic shadow, allocation state, provenance, and quarantine API
@@ -520,12 +519,11 @@ const reflectsan_rt_allocation_record* reflectsan_rt_shadow_record_by_id(
 int reflectsan_rt_shadow_value(const reflectsan_rt_shadow_state* state,
                                uintptr_t address, uint8_t* out_value);
 int reflectsan_rt_shadow_append_provenance(
-    reflectsan_rt_shadow_state* state, reflectsan_rt_provenance_kind kind,
-    uint32_t site_id, int32_t parent, int32_t* out_node,
-    reflectsan_rt_diagnostic* error);
+    reflectsan_rt_shadow_state* state, int kind, uint32_t site_id,
+    int32_t parent, int32_t* out_node, reflectsan_rt_diagnostic* error);
 const reflectsan_rt_allocation_record* reflectsan_rt_shadow_allocate(
     reflectsan_rt_shadow_state* state, uintptr_t base, size_t size,
-    reflectsan_rt_region_kind region, uint32_t allocator_tag,
+    int region, uint32_t allocator_tag,
     uint32_t alloc_site_id, int32_t provenance, uint32_t scope_id,
     uint32_t frame_id, uint32_t arena_id, uint64_t arena_epoch,
     reflectsan_rt_diagnostic* error);

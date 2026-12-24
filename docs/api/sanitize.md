@@ -74,7 +74,10 @@ symbols and structs have C linkage and fixed-width fields.
 | `reflectsan_rt_replay_canonical_options`, `reflectsan_rt_replay_command`, `reflectsan_rt_replay_sha256`, `reflectsan_rt_replay_render_meta_fixed`, `reflectsan_rt_replay_write_meta_json`, `reflectsan_rt_replay_write_artifact` | Canonical replay options, command line, SHA-256, `reflectsan.replay.v1` metadata renderers, and deterministic replay artifact writer |
 
 `reflectsan_rt_options` carries mode, quarantine bytes, report limit, five
-boolean flags, and a fixed 256-byte `artifact_dir`. `reflectsan_rt_parse_options`
+boolean flags, and a fixed 256-byte `artifact_dir`. Enum-valued C ABI inputs
+are passed as `int` so out-of-range C enum values remain defined: name helpers
+return `"unknown"` and mode checks return zero instead of loading an invalid
+enum value. `reflectsan_rt_parse_options`
 matches the module parser for keys, precedence, validation, and error codes;
 values that exceed the fixed artifact directory capacity or error string
 capacities are rejected or truncated deterministically. On failure the output
