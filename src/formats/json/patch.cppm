@@ -231,13 +231,38 @@ inline bool initialize_node_from_value(node& out, const engine::value& input) {
   return false;
 }
 
+inline constexpr std::size_t kIndexedObjectThreshold = 16;
+
 struct convert_frame {
   engine::value source;
   node* target = nullptr;
   std::size_t next = 0;
   bool object = false;
-  std::unordered_map<std::string, std::size_t> index_by_key;
+  bool use_index = false;
+  std::unordered_map<std::string_view, std::size_t> index_by_key;
 };
+
+inline bool frame_uses_index(bool object, std::size_t member_count) noexcept {
+  return object && member_count > kIndexedObjectThreshold;
+}
+
+inline void configure_convert_frame(convert_frame& frame) {
+  frame.use_index = frame_uses_index(frame.object, frame.source.size());
+  if (frame.use_index) {
+    frame.index_by_key.reserve(frame.source.size());
+  }
+}
+
+inline void push_convert_frame(small_stack<convert_frame, 8>& stack,
+                               const engine::value& source, node* target) {
+  convert_frame frame;
+  frame.source = source;
+  frame.target = target;
+  frame.next = 0;
+  frame.object = source.is_object();
+  configure_convert_frame(frame);
+  stack.push(std::move(frame));
+}
 
 inline node from_value(const engine::value& input) {
   node root;
@@ -250,64 +275,72 @@ inline node from_value(const engine::value& input) {
       reflect::sanitize::runtime::site_patch_copy_node);
 #endif
   small_stack<convert_frame, 8> stack;
-  stack.push(convert_frame{input, &root, 0,
-                           root.kind == engine::kind::object, {}});
-  if (stack.top().object) {
-    stack.top().index_by_key.reserve(input.size());
-  }
+  push_convert_frame(stack, input, &root);
   while (!stack.empty()) {
-    if (stack.top().next >= stack.top().source.size()) {
+    convert_frame& top = stack.top();
+    if (top.next >= top.source.size()) {
       stack.pop();
       continue;
     }
-    const std::size_t index = stack.top().next;
-    const engine::value child_source = stack.top().source[index];
-    const bool is_object = stack.top().object;
-    std::string key;
-    if (is_object) {
-      const std::string_view key_view = stack.top().source.key_at(index);
-      key.assign(key_view.data(), key_view.size());
-    }
-    ++stack.top().next;
+    const std::size_t index = top.next++;
+    const engine::value child_source = top.source[index];
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
     reflect::sanitize::runtime::check_patch_frame_next_witness(
-        stack.top().source.size(), stack.top().next,
+        top.source.size(), top.next,
         reflect::sanitize::runtime::site_patch_frame_next);
 #endif
-
-    node child;
-    const bool child_is_container =
-        initialize_node_from_value(child, child_source);
     node* child_target = nullptr;
-    if (is_object) {
-      convert_frame& top = stack.top();
-      const auto found = top.index_by_key.find(key);
-      if (found != top.index_by_key.end()) {
-        node& member = top.target->object[found->second];
+    if (top.object) {
+      const std::string_view key_view = top.source.key_at(index);
+      std::size_t member_index = top.target->object.size();
+      bool found_member = false;
+      if (top.use_index) {
+        const auto found = top.index_by_key.find(key_view);
+        if (found != top.index_by_key.end()) {
+          member_index = found->second;
+          found_member = true;
+        }
+      } else {
+        for (std::size_t position = 0; position < top.target->object.size();
+             ++position) {
+          if (top.target->object[position].key == key_view) {
+            member_index = position;
+            found_member = true;
+            break;
+          }
+        }
+      }
+      if (found_member) {
+        node child;
+        const bool child_is_container =
+            initialize_node_from_value(child, child_source);
+        node& member = top.target->object[member_index];
         set_member_value(member, std::move(child));
         child_target = &member;
-      } else {
-        child.key = key;
-        top.target->object.push_back(std::move(child));
-        const std::size_t position = top.target->object.size() - 1;
-        child_target = &top.target->object[position];
-        top.index_by_key.emplace(key, position);
+        if (child_is_container) {
+          push_convert_frame(stack, child_source, child_target);
+        }
+        continue;
       }
-    } else {
-      convert_frame& top = stack.top();
-      top.target->array.push_back(std::move(child));
-      child_target = &top.target->array.back();
+      node& added = top.target->object.emplace_back();
+      added.key.assign(key_view.data(), key_view.size());
+      const bool child_is_container =
+          initialize_node_from_value(added, child_source);
+      child_target = &added;
+      if (top.use_index) {
+        top.index_by_key.emplace(key_view, member_index);
+      }
+      if (child_is_container) {
+        push_convert_frame(stack, child_source, child_target);
+      }
+      continue;
     }
+    node& added = top.target->array.emplace_back();
+    const bool child_is_container =
+        initialize_node_from_value(added, child_source);
+    child_target = &added;
     if (child_is_container) {
-      convert_frame frame;
-      frame.source = child_source;
-      frame.target = child_target;
-      frame.next = 0;
-      frame.object = child_source.is_object();
-      if (frame.object) {
-        frame.index_by_key.reserve(child_source.size());
-      }
-      stack.push(std::move(frame));
+      push_convert_frame(stack, child_source, child_target);
     }
   }
   return root;
