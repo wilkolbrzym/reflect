@@ -57,6 +57,27 @@ def main() -> int:
     check(not errors, f"repository conformance check must pass: {errors!r}")
 
     expect_error(
+        "release policy cron drift",
+        lambda root: (root / ".github" / "workflows" / "canary-release.yml").write_text(
+            (root / ".github" / "workflows" / "canary-release.yml")
+            .read_text(encoding="utf-8")
+            .replace('cron: "0 22 * * *"', 'cron: "0 0 * * *"'),
+            encoding="utf-8",
+        ),
+        "does not match release policy schedule_utc",
+    )
+    expect_error(
+        "release policy interval invalid",
+        lambda root: (root / ".github" / "release-policy.json").write_text(
+            (root / ".github" / "release-policy.json")
+            .read_text(encoding="utf-8")
+            .replace('"interval_hours": 24', '"interval_hours": 0'),
+            encoding="utf-8",
+        ),
+        "interval_hours must be a positive integer",
+    )
+
+    expect_error(
         "duplicate marker",
         lambda root: (root / "tests" / "conformance" / "test_conformance.cpp").write_text(
             (root / "tests" / "conformance" / "test_conformance.cpp").read_text(encoding="utf-8")

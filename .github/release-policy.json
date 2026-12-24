@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "schedule_utc": "22:00",
+  "interval_hours": 24,
+  "sequence": ["canary"]
+}

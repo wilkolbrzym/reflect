@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Create the next reflected Canary prerelease from verified main.
+"""Create the next configured Reflect release from verified main.
 
-The workflow checks the cadence, waits for every check run on the resolved
-``main`` commit to finish successfully (including CI gate and all CodeQL
-languages), confirms that ``main`` did not move, builds release notes from
-merged pull request metadata, and creates a prerelease tag with the next
-``v0.1.0-canary.N`` number.
+The workflow reads ``.github/release-policy.json`` for the cadence interval
+and release kind sequence, waits for every check run on the resolved ``main``
+commit to finish successfully (including CI gate and all CodeQL languages),
+confirms that ``main`` did not move, builds release notes from merged pull
+request metadata, and creates the next release for the selected kind.
 """
 
 from __future__ import annotations
@@ -26,14 +26,26 @@ from typing import Any, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import update_changelog  # noqa: E402
 
-CANARY_TAG = re.compile(r"^v0\.1\.0-canary\.(\d+)$")
+ROOT = Path(__file__).resolve().parents[2]
+PROJECT_CMAKE = ROOT / "CMakeLists.txt"
+DEFAULT_POLICY_PATH = ROOT / ".github" / "release-policy.json"
+ALLOWED_KINDS = ("canary", "prerelease", "stable")
+SCHEDULE_UTC_RE = re.compile(r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+PROJECT_VERSION_RE = re.compile(
+    r"\bproject\s*\([^)]*?\bVERSION\s+([0-9]+\.[0-9]+\.[0-9]+)\b",
+    re.DOTALL,
+)
+RELEASE_TAG_PATTERNS = {
+    "canary": re.compile(r"^v([0-9]+\.[0-9]+\.[0-9]+)-canary\.(\d+)$"),
+    "prerelease": re.compile(r"^v([0-9]+\.[0-9]+\.[0-9]+)-rc\.(\d+)$"),
+    "stable": re.compile(r"^v([0-9]+\.[0-9]+\.[0-9]+)$"),
+}
 REQUIRED_CHECKS = (
     "CI gate",
     "Analyze (actions)",
     "Analyze (c-cpp)",
     "Analyze (python)",
 )
-MIN_CANARY_INTERVAL = timedelta(hours=48)
 
 
 class ReleaseError(RuntimeError):
@@ -46,6 +58,117 @@ class GitHubError(RuntimeError):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
+
+
+@dataclass(frozen=True)
+class ReleasePolicy:
+    schema_version: int
+    schedule_utc: str
+    interval_hours: int
+    sequence: tuple[str, ...]
+
+    @property
+    def interval(self) -> timedelta:
+        return timedelta(hours=self.interval_hours)
+
+
+def parse_release_policy(
+    data: Any, source: str = "release policy"
+) -> ReleasePolicy:
+    if not isinstance(data, dict):
+        raise ReleaseError(f"{source}: policy must be a JSON object")
+    expected = ("schema_version", "schedule_utc", "interval_hours", "sequence")
+    missing = [key for key in expected if key not in data]
+    if missing:
+        raise ReleaseError(
+            f"{source}: missing required key(s): {', '.join(missing)}"
+        )
+    unknown = sorted(set(data) - set(expected))
+    if unknown:
+        raise ReleaseError(f"{source}: unknown key(s): {', '.join(unknown)}")
+    schema_version = data["schema_version"]
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int):
+        raise ReleaseError(f"{source}: schema_version must be an integer")
+    if schema_version != 1:
+        raise ReleaseError(
+            f"{source}: unsupported schema_version {schema_version}"
+        )
+    schedule_utc = data["schedule_utc"]
+    if (
+        not isinstance(schedule_utc, str)
+        or SCHEDULE_UTC_RE.fullmatch(schedule_utc) is None
+    ):
+        raise ReleaseError(
+            f"{source}: schedule_utc must use HH:MM 24-hour UTC format"
+        )
+    interval_hours = data["interval_hours"]
+    if isinstance(interval_hours, bool) or not isinstance(interval_hours, int):
+        raise ReleaseError(
+            f"{source}: interval_hours must be a positive integer"
+        )
+    if interval_hours <= 0:
+        raise ReleaseError(
+            f"{source}: interval_hours must be a positive integer"
+        )
+    sequence = data["sequence"]
+    if not isinstance(sequence, list) or not sequence:
+        raise ReleaseError(
+            f"{source}: sequence must be a non-empty list of release kinds"
+        )
+    kinds: list[str] = []
+    for entry in sequence:
+        if not isinstance(entry, str) or entry not in ALLOWED_KINDS:
+            raise ReleaseError(
+                f"{source}: sequence entry {entry!r} must be one of "
+                f"{', '.join(ALLOWED_KINDS)}"
+            )
+        kinds.append(entry)
+    if len(set(kinds)) != len(kinds):
+        raise ReleaseError(f"{source}: sequence must not contain duplicate kinds")
+    return ReleasePolicy(
+        schema_version=schema_version,
+        schedule_utc=schedule_utc,
+        interval_hours=interval_hours,
+        sequence=tuple(kinds),
+    )
+
+
+def load_release_policy(path: Path | str | None = None) -> ReleasePolicy:
+    policy_path = Path(path) if path is not None else DEFAULT_POLICY_PATH
+    try:
+        raw = policy_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ReleaseError(
+            f"cannot read release policy {policy_path}: {exc}"
+        ) from exc
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ReleaseError(
+            f"invalid release policy JSON in {policy_path}: {exc}"
+        ) from exc
+    return parse_release_policy(data, source=str(policy_path))
+
+
+def project_version(
+    cmake_path: Path | None = None,
+    *,
+    text: str | None = None,
+) -> str:
+    path = cmake_path or PROJECT_CMAKE
+    if text is None:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ReleaseError(
+                f"cannot read project version from {path}: {exc}"
+            ) from exc
+    match = PROJECT_VERSION_RE.search(text)
+    if match is None:
+        raise ReleaseError(
+            f"cannot determine project version from project(VERSION ...) in {path}"
+        )
+    return match.group(1)
 
 
 class GitHubAPI:
@@ -184,89 +307,336 @@ def parse_timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def canary_number(tag: Any) -> int | None:
+def parse_release_tag(
+    tag: Any, version: str | None = None
+) -> tuple[str, int] | None:
     if not isinstance(tag, str):
         return None
-    match = CANARY_TAG.match(tag.strip())
-    if not match:
+    text = tag.strip()
+    expected_version = version or project_version()
+    for kind, pattern in RELEASE_TAG_PATTERNS.items():
+        match = pattern.match(text)
+        if match is None:
+            continue
+        tag_version = match.group(1)
+        if tag_version != expected_version:
+            return None
+        if kind == "stable":
+            return kind, 0
+        number = int(match.group(2))
+        if number <= 0:
+            return None
+        return kind, number
+    return None
+
+
+def release_kind(tag: Any, version: str | None = None) -> str | None:
+    parsed = parse_release_tag(tag, version)
+    return parsed[0] if parsed is not None else None
+
+
+def release_number(tag: Any, version: str | None = None) -> int | None:
+    parsed = parse_release_tag(tag, version)
+    return parsed[1] if parsed is not None else None
+
+
+def canary_number(tag: Any) -> int | None:
+    parsed = parse_release_tag(tag, project_version())
+    if parsed is None or parsed[0] != "canary":
         return None
-    number = int(match.group(1))
-    return number if number > 0 else None
+    return parsed[1]
 
 
-def canary_releases(releases: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
+def canary_releases(
+    releases: list[dict[str, Any]], version: str | None = None
+) -> list[tuple[int, dict[str, Any]]]:
+    expected_version = version or project_version()
     found: list[tuple[int, dict[str, Any]]] = []
     for release in releases:
-        number = canary_number(release.get("tag_name"))
-        if number is not None:
-            found.append((number, release))
+        parsed = parse_release_tag(release.get("tag_name"), expected_version)
+        if parsed is None or parsed[0] != "canary":
+            continue
+        found.append((parsed[1], release))
     return sorted(found, key=lambda item: item[0])
 
 
-def latest_canary_release(releases: list[dict[str, Any]]) -> tuple[int, dict[str, Any]] | None:
-    found = canary_releases(releases)
+def latest_canary_release(
+    releases: list[dict[str, Any]], version: str | None = None
+) -> tuple[int, dict[str, Any]] | None:
+    found = canary_releases(releases, version)
     return found[-1] if found else None
+
+
+def all_kind_numbers(
+    releases: list[dict[str, Any]],
+    tags: list[dict[str, Any]],
+    kind: str,
+    version: str | None = None,
+) -> set[int]:
+    expected_version = version or project_version()
+    numbers: set[int] = set()
+    for release in releases:
+        if not isinstance(release, dict):
+            continue
+        parsed = parse_release_tag(release.get("tag_name"), expected_version)
+        if parsed is not None and parsed[0] == kind and parsed[1] > 0:
+            numbers.add(parsed[1])
+    for tag in tags:
+        name = tag.get("name") if isinstance(tag, dict) else tag
+        parsed = parse_release_tag(name, expected_version)
+        if parsed is not None and parsed[0] == kind and parsed[1] > 0:
+            numbers.add(parsed[1])
+    return numbers
 
 
 def all_canary_numbers(
     releases: list[dict[str, Any]], tags: list[dict[str, Any]]
 ) -> set[int]:
-    numbers: set[int] = set()
-    for _, release in canary_releases(releases):
-        number = canary_number(release.get("tag_name"))
-        if number is not None:
-            numbers.add(number)
-    for tag in tags:
-        name = tag.get("name") if isinstance(tag, dict) else tag
-        number = canary_number(name)
-        if number is not None:
-            numbers.add(number)
-    return numbers
+    return all_kind_numbers(releases, tags, "canary")
+
+
+def next_kind_number(
+    releases: list[dict[str, Any]],
+    tags: list[dict[str, Any]],
+    kind: str,
+    version: str | None = None,
+) -> int:
+    numbers = all_kind_numbers(releases, tags, kind, version)
+    return (max(numbers) if numbers else 0) + 1
 
 
 def next_canary_number(
     releases: list[dict[str, Any]], tags: list[dict[str, Any]]
 ) -> int:
-    numbers = all_canary_numbers(releases, tags)
-    return (max(numbers) if numbers else 0) + 1
+    return next_kind_number(releases, tags, "canary")
 
 
-def canary_tag(number: int) -> str:
-    return f"v0.1.0-canary.{number}"
+def release_tag_for(kind: str, number: int, version: str) -> str:
+    if kind == "canary":
+        return f"v{version}-canary.{number}"
+    if kind == "prerelease":
+        return f"v{version}-rc.{number}"
+    if kind == "stable":
+        return f"v{version}"
+    raise ReleaseError(f"unknown release kind: {kind}")
 
 
-def release_label(number: int) -> str:
-    return f"Reflect v0.1.0 Canary {number}"
+def release_name_for(kind: str, number: int, version: str) -> str:
+    if kind == "canary":
+        return f"Reflect v{version} Canary {number}"
+    if kind == "prerelease":
+        return f"Reflect v{version} RC {number}"
+    if kind == "stable":
+        return f"Reflect v{version}"
+    raise ReleaseError(f"unknown release kind: {kind}")
+
+
+def canary_tag(number: int, version: str | None = None) -> str:
+    return release_tag_for("canary", number, version or project_version())
+
+
+def release_label(number: int, version: str | None = None) -> str:
+    return release_name_for("canary", number, version or project_version())
+
+
+def release_timestamp(release: dict[str, Any]) -> datetime | None:
+    return parse_timestamp(
+        release.get("published_at") or release.get("created_at")
+    )
+
+
+def _release_sort_key(
+    release: dict[str, Any],
+    index: int,
+    sequence: tuple[str, ...],
+    version: str,
+) -> tuple[bool, datetime, int, int, int]:
+    timestamp = release_timestamp(release)
+    parsed = parse_release_tag(release.get("tag_name"), version)
+    sequence_index = (
+        sequence.index(parsed[0]) if parsed and parsed[0] in sequence else -1
+    )
+    number = parsed[1] if parsed is not None else 0
+    return (
+        timestamp is not None,
+        timestamp or datetime.min.replace(tzinfo=timezone.utc),
+        sequence_index,
+        number,
+        index,
+    )
+
+
+def latest_published_release(
+    releases: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    version = project_version()
+    candidates: list[
+        tuple[tuple[bool, datetime, int, int, int], dict[str, Any]]
+    ] = []
+    for index, release in enumerate(releases):
+        if not isinstance(release, dict) or release.get("draft") is True:
+            continue
+        tag = release.get("tag_name")
+        if not isinstance(tag, str) or not tag.strip():
+            continue
+        key = _release_sort_key(release, index, ALLOWED_KINDS, version)
+        candidates.append((key, release))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[-1][1]
+
+
+def latest_sequence_release(
+    releases: list[dict[str, Any]],
+    sequence: tuple[str, ...],
+    version: str | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    expected_version = version or project_version()
+    candidates: list[
+        tuple[tuple[bool, datetime, int, int, int], str, dict[str, Any]]
+    ] = []
+    for index, release in enumerate(releases):
+        if not isinstance(release, dict) or release.get("draft") is True:
+            continue
+        parsed = parse_release_tag(release.get("tag_name"), expected_version)
+        if parsed is None or parsed[0] not in sequence:
+            continue
+        key = _release_sort_key(release, index, sequence, expected_version)
+        candidates.append((key, parsed[0], release))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    _, kind, release = candidates[-1]
+    return kind, release
+
+
+def next_release_kind(
+    releases: list[dict[str, Any]],
+    policy: ReleasePolicy,
+    version: str | None = None,
+) -> str:
+    expected_version = version or project_version()
+    latest = latest_published_release(releases)
+    kind = (
+        release_kind(latest.get("tag_name"), expected_version)
+        if latest is not None
+        else None
+    )
+    if kind in policy.sequence:
+        index = policy.sequence.index(kind)
+        return policy.sequence[(index + 1) % len(policy.sequence)]
+    return policy.sequence[0]
+
+
+@dataclass(frozen=True)
+class ReleasePlan:
+    kind: str
+    tag: str
+    name: str
+    prerelease: bool
+    make_latest: str
+
+
+def existing_release_names(
+    releases: list[dict[str, Any]], tags: list[dict[str, Any]]
+) -> set[str]:
+    names = {
+        str(item.get("tag_name") or "")
+        for item in releases
+        if isinstance(item, dict) and item.get("tag_name")
+    }
+    names.update(
+        str(item.get("name") or "")
+        for item in tags
+        if isinstance(item, dict) and item.get("name")
+    )
+    return names
+
+
+def plan_release(
+    kind: str,
+    releases: list[dict[str, Any]],
+    tags: list[dict[str, Any]],
+    version: str | None = None,
+) -> ReleasePlan:
+    expected_version = version or project_version()
+    if kind not in ALLOWED_KINDS:
+        raise ReleaseError(f"unknown release kind: {kind}")
+    existing = existing_release_names(releases, tags)
+    number = 0
+    if kind == "stable":
+        tag = release_tag_for(kind, number, expected_version)
+        if tag in existing:
+            raise ReleaseError(f"refusing to reuse existing tag {tag}")
+    else:
+        number = next_kind_number(releases, tags, kind, expected_version)
+        tag = release_tag_for(kind, number, expected_version)
+        if tag in existing:
+            raise ReleaseError(f"refusing to reuse existing tag {tag}")
+    name = release_name_for(kind, number, expected_version)
+    return ReleasePlan(
+        kind=kind,
+        tag=tag,
+        name=name,
+        prerelease=kind != "stable",
+        make_latest="true" if kind == "stable" else "false",
+    )
+
+
+def latest_tag_for_sequence(
+    tags: list[dict[str, Any]],
+    sequence: tuple[str, ...],
+    version: str | None = None,
+) -> str | None:
+    expected_version = version or project_version()
+    candidates: list[tuple[tuple[int, int, int], str]] = []
+    for index, tag in enumerate(tags):
+        name = tag.get("name") if isinstance(tag, dict) else tag
+        parsed = parse_release_tag(name, expected_version)
+        if parsed is None or parsed[0] not in sequence:
+            continue
+        kind, number = parsed
+        candidates.append(((sequence.index(kind), number, index), str(name)))
+    if not candidates:
+        return None
+    return max(candidates)[1]
 
 
 def cadence_decision(
     releases: list[dict[str, Any]],
     now: datetime,
     force_cadence: bool = False,
+    *,
+    policy: ReleasePolicy | None = None,
+    version: str | None = None,
 ) -> tuple[bool, str]:
-    latest = latest_canary_release(releases)
+    policy = policy or load_release_policy()
+    expected_version = version or project_version()
+    latest = latest_sequence_release(releases, policy.sequence, expected_version)
+    single_canary = policy.sequence == ("canary",)
+    noun = "canary release" if single_canary else "release"
     if latest is None:
-        return True, "no previous canary release"
-    number, release = latest
+        return True, f"no previous {noun}"
+    kind, release = latest
     if force_cadence:
         return True, "cadence override requested by manual dispatch"
-    published = parse_timestamp(
-        release.get("published_at") or release.get("created_at")
-    )
+    published = release_timestamp(release)
     if published is None:
-        return True, "previous canary release has no timestamp"
+        return True, f"previous {noun} has no timestamp"
     elapsed = now - published
-    if elapsed < MIN_CANARY_INTERVAL:
-        hours = elapsed.total_seconds() / 3600.0
+    tag = str(release.get("tag_name") or "")
+    label = "canary" if kind == "canary" else "release"
+    hours = elapsed.total_seconds() / 3600.0
+    if elapsed < policy.interval:
         return (
             False,
-            f"last canary v0.1.0-canary.{number} was {hours:.1f} hours ago; "
-            "at least 48 hours are required",
+            f"last {label} {tag} was {hours:.1f} hours ago; "
+            f"at least {policy.interval_hours} hours are required",
         )
-    hours = elapsed.total_seconds() / 3600.0
     return (
         True,
-        f"last canary v0.1.0-canary.{number} was {hours:.1f} hours ago",
+        f"last {label} {tag} was {hours:.1f} hours ago",
     )
 
 
@@ -288,11 +658,23 @@ def release_targets_sha(
 
 
 def already_released(
-    api: Any, releases: list[dict[str, Any]], sha: str
+    api: Any,
+    releases: list[dict[str, Any]],
+    sha: str,
+    *,
+    kind: str = "canary",
+    version: str | None = None,
 ) -> str | None:
-    for number, release in canary_releases(releases):
+    expected_version = version or project_version()
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft") is True:
+            continue
+        tag = release.get("tag_name")
+        parsed = parse_release_tag(tag, expected_version)
+        if parsed is None or parsed[0] != kind:
+            continue
         if release_targets_sha(api, release, sha):
-            return str(release.get("tag_name") or canary_tag(number))
+            return str(tag)
     return None
 
 
@@ -501,6 +883,7 @@ def run_release(
     api: Any,
     repository: str,
     *,
+    policy: ReleasePolicy | None = None,
     now: datetime | None = None,
     force_cadence: bool = False,
     wait_timeout_seconds: int = 5400,
@@ -510,21 +893,37 @@ def run_release(
     sleep_fn: Callable[[float], None] = time.sleep,
     log: Callable[[str], None] = print,
 ) -> "ReleaseResult":
+    policy = policy or load_release_policy()
+    version = project_version()
     if now is None:
         now = datetime.now(timezone.utc)
-    log(f"canary release for {repository}")
+    log(
+        f"release run for {repository}: every {policy.interval_hours}h, "
+        f"sequence {'/'.join(policy.sequence)}, schedule {policy.schedule_utc} UTC"
+    )
     releases = api.list_releases()
     tags = api.list_tags()
     main_sha = api.get_main_sha()
     log(f"resolved main at {main_sha}")
 
-    released_tag = already_released(api, releases, main_sha)
+    kind = next_release_kind(releases, policy, version)
+    if kind == "stable":
+        stable_tag_value = release_tag_for("stable", 0, version)
+        if stable_tag_value in existing_release_names(releases, tags):
+            raise ReleaseError(
+                f"refusing to reuse existing tag {stable_tag_value}"
+            )
+    released_tag = already_released(
+        api, releases, main_sha, kind=kind, version=version
+    )
     if released_tag:
         reason = f"main {main_sha} is already released as {released_tag}"
         log(f"skip: {reason}")
         return ReleaseResult(created=False, reason=reason, sha=main_sha, tag=released_tag)
 
-    allowed, cadence_reason = cadence_decision(releases, now, force_cadence)
+    allowed, cadence_reason = cadence_decision(
+        releases, now, force_cadence, policy=policy, version=version
+    )
     if not allowed:
         log(f"skip: {cadence_reason}")
         return ReleaseResult(created=False, reason=cadence_reason, sha=main_sha)
@@ -556,53 +955,32 @@ def run_release(
     # cannot collide with the selected number.
     releases = api.list_releases()
     tags = api.list_tags()
-    released_tag = already_released(api, releases, main_sha)
+    kind = next_release_kind(releases, policy, version)
+    released_tag = already_released(
+        api, releases, main_sha, kind=kind, version=version
+    )
     if released_tag:
         reason = f"main {main_sha} became released as {released_tag} while waiting"
         log(f"skip: {reason}")
         return ReleaseResult(created=False, reason=reason, sha=main_sha, tag=released_tag)
 
-    number = next_canary_number(releases, tags)
-    tag = canary_tag(number)
-    existing_names = {
-        str(item.get("tag_name") or "")
-        for item in releases
-        if isinstance(item, dict)
-    } | {
-        str(item.get("name") or "")
-        for item in tags
-        if isinstance(item, dict)
-    }
-    if tag in existing_names:
-        raise ReleaseError(f"refusing to reuse existing tag {tag}")
-
-    latest = latest_canary_release(releases)
+    plan = plan_release(kind, releases, tags, version)
+    latest = latest_sequence_release(releases, policy.sequence, version)
     previous_tag: str | None = None
     since: datetime | None = None
     if latest is not None:
-        latest_number, latest_release = latest
-        previous_tag = str(latest_release.get("tag_name") or canary_tag(latest_number))
-        since = parse_timestamp(
-            latest_release.get("published_at") or latest_release.get("created_at")
-        )
+        _, latest_release = latest
+        previous_tag = str(latest_release.get("tag_name") or "") or None
+        since = release_timestamp(latest_release)
     else:
-        tag_numbers = sorted(
-            value
-            for value in (
-                canary_number(item.get("name") if isinstance(item, dict) else item)
-                for item in tags
-            )
-            if value is not None
-        )
-        if tag_numbers:
-            previous_tag = canary_tag(tag_numbers[-1])
+        previous_tag = latest_tag_for_sequence(tags, policy.sequence, version)
 
     pulls = collect_merged_prs(api, since, log=log)
     metadata = gather_pr_metadata(api, pulls, repository)
     body = update_changelog.build_release_body(
-        metadata, previous_tag, tag, repository, verified_sha=main_sha
+        metadata, previous_tag, plan.tag, repository, verified_sha=main_sha
     )
-    name = release_label(number)
+    name = plan.name
 
     # Final verification after the metadata reads: never tag a SHA that is no
     # longer the tip of main.
@@ -613,24 +991,24 @@ def run_release(
             "the release; aborting without creating a release"
         )
     payload = {
-        "tag_name": tag,
+        "tag_name": plan.tag,
         "target_commitish": main_sha,
         "name": name,
         "body": body,
         "draft": False,
-        "prerelease": True,
-        "make_latest": "false",
+        "prerelease": plan.prerelease,
+        "make_latest": plan.make_latest,
     }
-    log(f"creating {tag} ({name}) on {main_sha}")
+    log(f"creating {plan.tag} ({name}) on {main_sha}")
     try:
         release = api.create_release(payload)
     except GitHubError as exc:
-        raise ReleaseError(f"failed to create release {tag}: {exc}") from exc
-    log(f"created {tag}: {release.get('html_url', '')}")
+        raise ReleaseError(f"failed to create release {plan.tag}: {exc}") from exc
+    log(f"created {plan.tag}: {release.get('html_url', '')}")
     return ReleaseResult(
         created=True,
         reason="created",
-        tag=tag,
+        tag=plan.tag,
         name=name,
         sha=main_sha,
         body=body,
@@ -677,7 +1055,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--force-cadence",
         action="store_true",
-        help="skip the 48 hour cadence check; check gates still apply",
+        help="skip the configured cadence interval check; check gates still apply",
+    )
+    parser.add_argument(
+        "--policy",
+        default="",
+        help="path to release policy JSON (default: .github/release-policy.json)",
     )
     args = parser.parse_args(argv)
     repository = args.repository or str(os.environ.get("GITHUB_REPOSITORY", ""))
@@ -693,9 +1076,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     api = GitHubAPI(repository, token)
     try:
+        policy = load_release_policy(args.policy or None)
         result = run_release(
             api,
             repository,
+            policy=policy,
             force_cadence=force_cadence,
             wait_timeout_seconds=args.wait_timeout_seconds,
             poll_seconds=args.poll_seconds,
