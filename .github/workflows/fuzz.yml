@@ -1,14 +1,16 @@
 name: Fuzz
 
-# Pull requests carrying the needs fuzzing label run a bounded smoke pass for
-# 2 minutes per target. Manual dispatches keep the 60-minute default.
+# Pull requests carrying the needs fuzzing label compute an adaptive budget
+# with scripts/ci/select_tests.py and validate it through
+# scripts/ci/workflow_budget.py before running. Manual dispatches keep the
+# 60-minute default and use the same validated plan contract.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       duration_minutes:
-        description: "Seconds of fuzzing per target (in minutes)"
+        description: "Minutes of fuzzing per target (default 60, maximum 120)"
         required: false
         default: "60"
       seed:
@@ -24,14 +26,77 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  fuzz:
-    name: Fuzz ${{ matrix.target }}
+  plan:
+    name: Plan fuzz budget
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
       contains(github.event.pull_request.labels.*.name, 'needs fuzzing'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    outputs:
+      budget_fuzz: ${{ steps.validate.outputs.budget_fuzz }}
+      job_timeout_fuzz: ${{ steps.validate.outputs.job_timeout_fuzz }}
+      budget_source: ${{ steps.validate.outputs.budget_source }}
+      budget_reasons: ${{ steps.validate.outputs.budget_reasons }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute changed files
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" > changed-files.txt
+          else
+            echo "__all__" > changed-files.txt
+          fi
+          echo "Changed files:"
+          cat changed-files.txt
+
+      - name: Collect pull request labels
+        shell: bash
+        env:
+          PR_LABELS_JSON: ${{ github.event_name == 'pull_request' && toJSON(github.event.pull_request.labels.*.name) || '[]' }}
+        run: |
+          printf '%s\n' "${PR_LABELS_JSON}" > pr-labels.json
+          cat pr-labels.json
+
+      - name: Select fuzz budget
+        id: select
+        shell: bash
+        run: |
+          python3 scripts/ci/select_tests.py changed-files.txt --labels-file pr-labels.json > plan.outputs
+          cat plan.outputs
+
+      - name: Validate fuzz budget
+        id: validate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DURATION_MINUTES: ${{ inputs.duration_minutes }}
+        run: |
+          mode="plan"
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            mode="dispatch"
+          fi
+          python3 scripts/ci/workflow_budget.py \
+            --workflow fuzz \
+            --mode "${mode}" \
+            --plan-outputs plan.outputs \
+            --manual-minutes "${DURATION_MINUTES:-}" \
+            >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    needs: plan
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'needs fuzzing'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_fuzz || 80) }}
     strategy:
       fail-fast: false
       matrix:
@@ -120,35 +185,60 @@ jobs:
 
       - name: Run fuzzer
         shell: bash
+        env:
+          BUDGET_MINUTES: ${{ needs.plan.outputs.budget_fuzz }}
+          BUDGET_SOURCE: ${{ needs.plan.outputs.budget_source }}
+          BUDGET_REASONS: ${{ needs.plan.outputs.budget_reasons }}
+          FUZZ_SEED: ${{ inputs.seed || '0' }}
         run: |
-          duration_minutes="${{ inputs.duration_minutes }}"
-          if [[ -z "${duration_minutes}" ]]; then
-            if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-              duration_minutes=2
-            else
-              duration_minutes=60
-            fi
+          budget_minutes="${BUDGET_MINUTES:-}"
+          if [[ ! "${budget_minutes}" =~ ^[0-9]+$ ]] || (( budget_minutes <= 0 )); then
+            echo "::error::missing or malformed fuzz budget: '${budget_minutes}'" >&2
+            exit 1
           fi
-          duration_seconds=$((duration_minutes * 60))
+          budget_seconds=$((budget_minutes * 60))
+          # libFuzzer stops at the budget; the external timeout is a hang guard.
+          hang_guard_seconds=$((budget_seconds + 60))
           workers="$(nproc)"
-          echo "Running ${{ matrix.target }} for ${duration_minutes} min on ${workers} workers"
+          echo "Running ${{ matrix.target }} for ${budget_minutes} min on ${workers} workers"
+          echo "Fuzz budget: ${budget_minutes} min (source: ${BUDGET_SOURCE})"
+          echo "Budget reasons: ${BUDGET_REASONS}"
           mkdir -p artifacts
           status=0
-          build/fuzz/tests/fuzz/${{ matrix.target }} \
-            -max_total_time="${duration_seconds}" \
+          set +e
+          timeout --signal=TERM --kill-after=10 "${hang_guard_seconds}" \
+            build/fuzz/tests/fuzz/${{ matrix.target }} \
+            -max_total_time="${budget_seconds}" \
             -timeout=30 \
             -rss_limit_mb=3072 \
             -max_len=8192 \
             -workers="${workers}" \
             -jobs="${workers}" \
-            -seed="${{ inputs.seed || '0' }}" \
+            -seed="${FUZZ_SEED}" \
             -print_final_stats=1 \
             -artifact_prefix=artifacts/ \
-            "corpus/${{ matrix.target }}" > fuzz.log 2>&1 || status=$?
+            "corpus/${{ matrix.target }}" > fuzz.log 2>&1
+          status=$?
+          set -e
           tail -80 fuzz.log || true
+          if [[ "${status}" -eq 124 || "${status}" -eq 137 ]]; then
+            echo "::error::fuzz budget of ${budget_minutes} minutes was exceeded"
+          fi
           if [[ "${status}" -ne 0 ]]; then
             exit "${status}"
           fi
+
+      - name: Summary
+        if: always()
+        shell: bash
+        env:
+          BUDGET_MINUTES: ${{ needs.plan.outputs.budget_fuzz }}
+          BUDGET_SOURCE: ${{ needs.plan.outputs.budget_source }}
+          BUDGET_REASONS: ${{ needs.plan.outputs.budget_reasons }}
+        run: |
+          echo "### Fuzz ${{ matrix.target }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budget: ${BUDGET_MINUTES} minutes (source: ${BUDGET_SOURCE})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budget reasons: ${BUDGET_REASONS}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload fuzzer artifacts
         if: failure()

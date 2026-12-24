@@ -89,9 +89,11 @@ Verified on 2026-12-23 in the current tree:
   GCC 16 and Clang 23 ASan+UBSan selected tests, native ARM64 NEON tests, and
   conformance/style/selector self-tests.
 - Four Clang libFuzzer targets in `tests/fuzz/` are built with
-  `REFLECT_BUILD_FUZZERS=ON`; the `Fuzz` workflow runs each for 60 minutes by
-  default on all runner cores with ASan+UBSan. The `Sanitizer stress` workflow
-  runs 60-minute full-suite ASan+UBSan loops for GCC 16 and Clang 23.
+  `REFLECT_BUILD_FUZZERS=ON`; the `Fuzz` workflow uses the manifest-validated
+  adaptive `budget_fuzz` for label-triggered runs and keeps a 60-minute manual
+  default. The dispatch-only `Sanitizer stress` workflow validates
+  `budget_stress` from the full-suite plan, defaults to 60 minutes, and allows
+  up to 120 minutes for full-suite ASan+UBSan loops for GCC 16 and Clang 23.
 - The benchmark matrix covers native x86 GCC 16 and Clang 23, Intel SDE
   AVX-512, QEMU x86 CPU models (`qemu64`, `max`, `Skylake-Server`, `Nehalem`),
   and native ARM64 NEON.

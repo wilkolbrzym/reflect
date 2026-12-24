@@ -452,6 +452,90 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
             )
 
 
+def check_workflow_budgets(root: Path, errors: list[str]) -> None:
+    """Verify Fuzz and stress consume validated manifest-derived budgets."""
+    manifest_path = root / ".github" / "ci_manifest.json"
+    try:
+        manifest = json.loads(read(manifest_path))
+        workflows = manifest["budgets"]["workflows"]
+    except (KeyError, TypeError, json.JSONDecodeError):
+        return
+    if not isinstance(workflows, dict):
+        return
+    for key in ("fuzz", "stress"):
+        entry = workflows.get(key)
+        if not isinstance(entry, dict):
+            errors.append(f"ci manifest missing workflow budget contract: {key}")
+            continue
+        workflow_name = entry.get("workflow")
+        plan_job = entry.get("plan_job")
+        target_job = entry.get("target_job")
+        kind = entry.get("kind")
+        if not all(
+            isinstance(value, str) and value
+            for value in (workflow_name, plan_job, target_job, kind)
+        ):
+            errors.append(f"ci manifest workflow budget contract incomplete: {key}")
+            continue
+        workflow_path = root / ".github" / "workflows" / workflow_name
+        workflow_text = read(workflow_path)
+        if not workflow_text:
+            errors.append(
+                f"missing workflow budget file: .github/workflows/{workflow_name}"
+            )
+            continue
+        prefix = f"{workflow_name} workflow budget wiring"
+        required_items = (
+            "scripts/ci/select_tests.py",
+            "scripts/ci/workflow_budget.py",
+            f"--workflow {key}",
+            "--plan-outputs plan.outputs",
+            f"steps.validate.outputs.budget_{kind}",
+            f"steps.validate.outputs.job_timeout_{kind}",
+            f"needs.plan.outputs.budget_{kind}",
+            f"fromJSON(needs.plan.outputs.job_timeout_{kind}",
+            f"missing or malformed {key} budget",
+            "timeout --signal=TERM --kill-after=10",
+            f"  {plan_job}:",
+            f"  {target_job}:",
+            f"needs: {plan_job}",
+            str(entry.get("manual_input", "")),
+        )
+        for required in required_items:
+            if required not in workflow_text:
+                errors.append(f"{prefix} missing: {required}")
+        trigger = entry.get("trigger")
+        if trigger == "pull_request" and "pull_request:" not in workflow_text:
+            errors.append(f"{prefix} must support pull_request triggers")
+        if trigger == "workflow_dispatch" and "workflow_dispatch:" not in workflow_text:
+            errors.append(f"{prefix} must support workflow_dispatch")
+        plan_mode = entry.get("plan_mode")
+        if plan_mode == "full" and "__all__" not in workflow_text:
+            errors.append(f"{prefix} must plan from __all__ full-suite input")
+        if plan_mode == "pull_request" and "git diff --name-only" not in workflow_text:
+            errors.append(f"{prefix} must plan from pull request changed files")
+        manual_default = entry.get("manual_default_minutes")
+        if isinstance(manual_default, int):
+            default_token = f'default: "{manual_default}"'
+            if default_token not in workflow_text:
+                errors.append(
+                    f"{prefix} missing manual default: {default_token}"
+                )
+    stress_text = read(root / ".github" / "workflows" / "stress.yml")
+    if "pull_request:" in stress_text:
+        errors.append("stress workflow must remain dispatch-only")
+    if "status" in stress_text and "124" not in stress_text:
+        errors.append("stress workflow must handle timeout exit code 124")
+    ci = read(root / ".github" / "workflows" / "ci.yml")
+    if "\n  reflectsan:\n" in ci:
+        for required in (
+            "needs.plan.outputs.budget_reflectsan",
+            "fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
+        ):
+            if required not in ci:
+                errors.append(f"ci.yml reflectsan job missing budget wiring: {required}")
+
+
 def check_ci(root: Path, errors: list[str]) -> None:
     ci = read(root / ".github" / "workflows" / "ci.yml")
     for required in (
@@ -464,6 +548,7 @@ def check_ci(root: Path, errors: list[str]) -> None:
         "test_auto_label.py",
         "test_style_check.py",
         "test_conformance_check.py",
+        "test_workflow_budget.py",
         "test_ci_gate.py",
         "conformance_check.py",
         "scripts/ci/ci_gate.py",
@@ -523,6 +608,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_determinism(root, errors)
     check_docs(root, errors)
     check_ci_manifest(root, errors)
+    check_workflow_budgets(root, errors)
     check_ci(root, errors)
     return errors
 

@@ -151,14 +151,27 @@ flat `budget_*` keys, `budget_reasons`, `job_timeout_minutes` JSON, and flat
 20 minutes for setup, install, configure, and build. The `plan` job writes the
 chosen budgets and reasons to the step summary; the test, sanitize, and arm64
 jobs use the emitted timeouts, including a step-level `timeout` that annotates
-and fails a budget breach. `needs fuzzing` pull requests still run the Fuzz
-workflow for 2 minutes per target; the emitted `budget_fuzz` and
-`budget_stress` values are available for follow-up workflow wiring. Manual
-Fuzz keeps the 60-minute default per target and manual stress keeps the
-60-minute default with a 120-minute maximum. The fail-closed `CI gate` verifies
-the executed scope, selection, budget row, per-kind budgets, and job timeout
-ceilings against the trusted manifest budget model; missing, malformed, stale,
-or mismatched metadata fails the gate.
+and fails a budget breach. The fail-closed `CI gate` verifies the executed
+scope, selection, budget row, per-kind budgets, and job timeout ceilings
+against the trusted manifest budget model; missing, malformed, stale, or
+mismatched metadata fails the gate.
+
+Fuzz and Sanitizer stress consume the same manifest-derived budgets through
+`scripts/ci/workflow_budget.py` and explicit plan contracts recorded under
+`budgets.workflows` in `.github/ci_manifest.json`. Label-triggered Fuzz runs
+compute a pull request plan with `select_tests.py`, require `run_fuzzing=true`,
+and validate `budget_fuzz`, `job_timeout_fuzz`, and the JSON budget/timeout
+outputs before running; a missing, malformed, inconsistent, or out-of-bounds
+budget fails the plan job. Manual Fuzz keeps the 60-minute default per target
+with a 120-minute maximum, computed through the same validator. The
+dispatch-only Sanitizer stress workflow runs a full-suite selector plan and
+validates `budget_stress` and `job_timeout_stress`; its `duration_minutes`
+input defaults to 60 with a 120-minute maximum, and the job timeout ceiling is
+always the selected budget plus the manifest setup allowance. Stress accepts
+exit code 124 only when the loop reaches its own budget deadline; early timeout
+signals and test failures are red. ReflectSan budget wiring remains pending
+until a ReflectSan CI job exists. `scripts/ci/test_workflow_budget.py` covers
+the parser, validation, dispatch overrides, manifest drift, and CLI paths.
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. The `Auto-label pull requests`
@@ -198,8 +211,12 @@ CI workflows:
 - `.github/workflows/benchmarks.yml`: native x86 ISA matrix, AVX-512 under
   Intel SDE 10.17, QEMU x86 CPU models, native ARM64 NEON, and aggregate
   benchmark summary.
-- `.github/workflows/fuzz.yml`: manual 60-minute libFuzzer runs and bounded
-  2-minute runs per target on pull requests labeled `needs fuzzing`.
+- `.github/workflows/fuzz.yml`: label-triggered libFuzzer runs with validated
+  adaptive `budget_fuzz`/`job_timeout_fuzz` bounds and manual 60-minute
+  dispatches validated through the same plan contract.
+- `.github/workflows/stress.yml`: dispatch-only full-suite ASan+UBSan stress
+  loops with validated `budget_stress`/`job_timeout_stress` bounds, a
+  60-minute default, and a 120-minute maximum.
 
 ## Cross-compiling for AArch64 NEON
 

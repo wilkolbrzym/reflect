@@ -98,6 +98,9 @@ jobs:
       - name: Test Canary release script
         run: python3 scripts/ci/test_canary_release.py
 
+      - name: Test workflow budget validator
+        run: python3 scripts/ci/test_workflow_budget.py
+
       - name: Test CI gate
         run: python3 scripts/ci/test_ci_gate.py
 
