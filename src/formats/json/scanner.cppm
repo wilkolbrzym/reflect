@@ -1731,8 +1731,8 @@ class stage1_indexer {
 
  private:
   void ensure_space(std::size_t slack) {
-    if (tail_ + slack <= events_limit_ &&
-        close_tail_ + slack <= closes_limit_) {
+    if (static_cast<std::size_t>(events_limit_ - tail_) >= slack &&
+        static_cast<std::size_t>(closes_limit_ - close_tail_) >= slack) {
       return;
     }
     ensure_space_slow(slack);
@@ -1740,7 +1740,7 @@ class stage1_indexer {
 
   [[gnu::noinline]] void ensure_space_slow(std::size_t slack) {
     const std::size_t event_used = count();
-    if (tail_ + slack > events_limit_) {
+    if (static_cast<std::size_t>(events_limit_ - tail_) < slack) {
       std::size_t next = events_storage_->size();
       next += (next >> 1) + 256;
       if (next < event_used + slack + 256) {
@@ -1752,7 +1752,7 @@ class stage1_indexer {
       events_limit_ = events_ + next;
     }
     const std::size_t close_used = close_count();
-    if (close_tail_ + slack > closes_limit_) {
+    if (static_cast<std::size_t>(closes_limit_ - close_tail_) < slack) {
       std::size_t next = closes_storage_->size();
       next += (next >> 1) + 256;
       if (next < close_used + slack + 256) {
