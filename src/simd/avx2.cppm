@@ -86,10 +86,9 @@ combine_lane_masks_avx2(__m256i low_lane, __m256i high_lane) noexcept {
 
 // AVX2 classifier core: two 32-byte lanes per 64-byte block. Whitespace,
 // structural bytes, and digits come from low-nibble shuffle lookups compared
-// against the input; structural matches include two control-byte false
-// positives from the OR 0x20 fold that are cleared against the outside mask.
-// The control and non-ASCII masks share the signed outside compare and are
-// split with a scalar XOR.
+// against the input; control bytes use the shared signed outside compare and
+// structural matches clear the two control-byte false positives from the
+// OR 0x20 fold.
 [[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline block_masks
 classify_block_core_avx2(
     const char* data, __m256i ws_table, __m256i op_table,
@@ -110,12 +109,20 @@ classify_block_core_avx2(
                                         _mm256_shuffle_epi8(op_table, v0));
   const __m256i op1 = _mm256_cmpeq_epi8(_mm256_or_si256(v1, curl_mask),
                                         _mm256_shuffle_epi8(op_table, v1));
-  const std::uint64_t op_bits = combine_lane_masks_avx2(op0, op1);
 
   // Signed 0x20 > v covers control bytes and non-ASCII bytes (negative).
   const __m256i outside0 = _mm256_cmpgt_epi8(curl_mask, v0);
   const __m256i outside1 = _mm256_cmpgt_epi8(curl_mask, v1);
-  const std::uint64_t outside_bits = combine_lane_masks_avx2(outside0, outside1);
+  const __m256i control0 = _mm256_andnot_si256(v0, outside0);
+  const __m256i control1 = _mm256_andnot_si256(v1, outside1);
+  const std::uint64_t control_bits =
+      combine_lane_masks_avx2(control0, control1);
+  // Structural matches include two control-byte false positives from the
+  // OR 0x20 fold; clearing control bytes removes them.
+  const __m256i structural0 = _mm256_andnot_si256(control0, op0);
+  const __m256i structural1 = _mm256_andnot_si256(control1, op1);
+  const std::uint64_t structural_bits =
+      combine_lane_masks_avx2(structural0, structural1);
   const std::uint64_t non_ascii_bits = combine_lane_masks_avx2(v0, v1);
 
   const __m256i digits0 =
@@ -135,11 +142,10 @@ classify_block_core_avx2(
 
   block_masks masks;
   masks.whitespace = ws_bits;
-  masks.structural = op_bits & ~outside_bits;
+  masks.structural = structural_bits;
   masks.quote = quote_bits;
   masks.backslash = backslash_bits;
-  // Non-ASCII is a subset of outside, so XOR removes it and leaves control.
-  masks.control = outside_bits ^ non_ascii_bits;
+  masks.control = control_bits;
   masks.non_ascii = non_ascii_bits;
   masks.digits = digits_bits;
   return masks;
