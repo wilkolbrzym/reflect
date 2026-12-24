@@ -118,6 +118,7 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
           source_root / "src/engine/engine.cppm",
           source_root / "src/engine/reflection.cppm",
           source_root / "src/engine/format.cppm",
+          source_root / "src/format/format.cppm",
           source_root / "src/formats/json/scanner.cppm",
           source_root / "src/formats/json/ondemand.cppm",
           source_root / "src/formats/json/stream.cppm",
@@ -131,6 +132,7 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
           source_root / "src/formats/json/io.cppm",
           source_root / "src/formats/json/patch.cppm",
           source_root / "src/formats/json/pointer.cppm",
+          source_root / "src/formats/json/format.cppm",
           source_root / "src/formats/json/json.cppm",
           source_root / "src/simd/common.cppm",
           source_root / "src/simd/swar.cppm",
@@ -184,6 +186,8 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
       check(text.find("export import reflect.engine.format;") !=
                 std::string::npos,
             "reflect exports engine format contract");
+      check(text.find("export import reflect.format;") != std::string::npos,
+            "reflect exports unified format API");
       check(text.find("export import reflect.json;") != std::string::npos,
             "reflect exports json");
     }};
@@ -231,6 +235,9 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
       check(text.find("export import reflect.json.pointer;") !=
                 std::string::npos,
             "json exports pointer module");
+      check(text.find("export import reflect.json.format;") !=
+                std::string::npos,
+            "json exports format adapter module");
     }};
 
 // @test architecture.json.pointer_boundaries
@@ -253,6 +260,62 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
       check(pointer.find("export namespace reflect::json::pointer") !=
                 std::string::npos,
             "pointer exports its namespace");
+    }};
+
+// @test architecture.format_api_boundaries
+[[maybe_unused]] static const registrar test_architecture_format_api_boundaries{
+    "architecture.format_api_boundaries", [] {
+      const std::string facade =
+          read_file(source_root / "src/format/format.cppm");
+      check(facade.find("export module reflect.format;") != std::string::npos,
+            "unified format module name");
+      check(facade.find("import reflect.engine;") != std::string::npos,
+            "unified format imports engine");
+      check(facade.find("import reflect.engine.format;") != std::string::npos,
+            "unified format imports format contract");
+      check(facade.find("import reflect.engine.reflection;") !=
+                std::string::npos,
+            "unified format imports engine reflection");
+      std::string lowered = facade;
+      for (char& character : lowered) {
+        character = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(character)));
+      }
+      check(lowered.find("json") == std::string::npos,
+            "unified format module has no format-specific names");
+
+      const std::string adapter =
+          read_file(source_root / "src/formats/json/format.cppm");
+      check(adapter.find("export module reflect.json.format;") !=
+                std::string::npos,
+            "json format adapter module name");
+      check(adapter.find("import reflect.engine;") != std::string::npos,
+            "json format adapter imports engine");
+      check(adapter.find("import reflect.engine.format;") != std::string::npos,
+            "json format adapter imports format contract");
+      check(adapter.find("import reflect.format;") != std::string::npos,
+            "json format adapter imports unified facade");
+      check(adapter.find("import reflect.json.parser;") != std::string::npos,
+            "json format adapter imports parser");
+      check(adapter.find("import reflect.json.serializer;") !=
+                std::string::npos,
+            "json format adapter imports serializer");
+      check(adapter.find("import reflect.json.validate;") != std::string::npos,
+            "json format adapter imports validate");
+      check(adapter.find("import reflect.json.stream;") != std::string::npos,
+            "json format adapter imports stream");
+      check(adapter.find("import reflect.json;") == std::string::npos,
+            "json format adapter does not import the json umbrella");
+      check(adapter.find("export namespace reflect::json") !=
+                std::string::npos,
+            "json format adapter exports its namespace");
+      for (const char* hook :
+           {"format_name", "format_parse", "format_stringify",
+            "format_validate", "format_parse_many",
+            "format_supports_ondemand"}) {
+        check(adapter.find(hook) != std::string::npos,
+              std::string{"json format adapter defines "} + hook);
+      }
     }};
 
 // @test architecture.json.patch_boundaries

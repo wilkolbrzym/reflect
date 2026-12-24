@@ -7,8 +7,8 @@ not part of the Reflect API surface.
 
 All library code under `src/` is consumed through C++26 named modules. The
 umbrella module is `import reflect;`, which exports `reflect.simd`,
-`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`, and
-`reflect.json`. A single format can also be imported directly, for example
+`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`,
+`reflect.format`, and `reflect.json`. A single format can also be imported directly, for example
 `import reflect.json.scanner;` or `import reflect.json.ondemand;`.
 
 ## Contents
@@ -23,6 +23,9 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   `to_document`/`from_document`/`from_value`, traits.
 - [format](core/format.md): `reflect.engine.format` - `parse_options`,
   duplicate policy, depth clamping, format frontend contract and adapters.
+- [unified format API](format-api.md): `reflect.format` - generic
+  `parse`/`stringify`/`validate`/typed/stream entry points, compile-time
+  `format_traits` and concepts, and the `reflect.json` adapter.
 - [simd](core/simd.md): `reflect.simd` - ISA detection, dispatch and
   override, block masks, structural scans and integer parsing helpers.
 
@@ -69,6 +72,7 @@ The module-level compatibility entry point is
 | `reflect.engine` | `import reflect.engine;` | [core/engine.md](core/engine.md) |
 | `reflect.engine.reflection` | `import reflect.engine.reflection;` | [core/reflection.md](core/reflection.md) |
 | `reflect.engine.format` | `import reflect.engine.format;` | [core/format.md](core/format.md) |
+| `reflect.format` | `import reflect.format;` | [format-api.md](format-api.md) |
 | `reflect.sanitize` | `import reflect.sanitize;` | [sanitize.md](sanitize.md) |
 | `reflect.sanitize.core` | `import reflect.sanitize.core;` | [sanitize.md](sanitize.md) |
 | `reflect.sanitize.runtime` | `import reflect.sanitize.runtime;` | [sanitize.md](sanitize.md) |
@@ -87,6 +91,7 @@ The module-level compatibility entry point is
 | `reflect.json.pointer` | `import reflect.json.pointer;` | [json/pointer.md](json/pointer.md) |
 | `reflect.json.stream` | `import reflect.json.stream;` | [json/stream.md](json/stream.md) |
 | `reflect.json.validate` | `import reflect.json.validate;` | [json/validate.md](json/validate.md) |
+| `reflect.json.format` | `import reflect.json.format;` | [format-api.md](format-api.md) |
 
 `reflect.json.lexer` is a standalone partition module and is not exported by
 the `reflect.json` umbrella.

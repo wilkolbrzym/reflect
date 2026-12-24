@@ -70,6 +70,7 @@ set(REFLECT_MODULE_SOURCES
   src/engine/engine.cppm
   src/engine/reflection.cppm
   src/engine/format.cppm
+  src/format/format.cppm
   src/sanitize/core.cppm
   src/sanitize/runtime.cppm
   src/sanitize/shadow.cppm
@@ -87,6 +88,7 @@ set(REFLECT_MODULE_SOURCES
   src/formats/json/io.cppm
   src/formats/json/patch.cppm
   src/formats/json/pointer.cppm
+  src/formats/json/format.cppm
   src/formats/json/json.cppm
   src/reflect.cppm
 )
