@@ -155,7 +155,10 @@ and fails a budget breach. `needs fuzzing` pull requests still run the Fuzz
 workflow for 2 minutes per target; the emitted `budget_fuzz` and
 `budget_stress` values are available for follow-up workflow wiring. Manual
 Fuzz keeps the 60-minute default per target and manual stress keeps the
-60-minute default with a 120-minute maximum.
+60-minute default with a 120-minute maximum. The fail-closed `CI gate` verifies
+the executed scope, selection, budget row, per-kind budgets, and job timeout
+ceilings against the trusted manifest budget model; missing, malformed, stale,
+or mismatched metadata fails the gate.
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. The `Auto-label pull requests`

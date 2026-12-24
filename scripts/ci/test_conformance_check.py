@@ -232,11 +232,58 @@ def main() -> int:
                     "exact": "missing/file.txt",
                     "build": False,
                     "suites": [],
-                    "scope": "docs",
+                    "scope": "docs-only",
                 }
             ),
         ),
         "ci manifest path does not exist: missing/file.txt",
+    )
+    expect_error(
+        "manifest budget model drift",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["budgets"]["floors"].__setitem__("normal", 9),
+        ),
+        "ci manifest budget model drift: floors",
+    )
+    expect_error(
+        "manifest budget output missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "budget_normal: ${{ steps.select.outputs.budget_normal }}",
+                "budget_normal: old",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml missing select output: budget_normal",
+    )
+    expect_error(
+        "gate budget env missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "EXECUTED_BUDGETS: ${{ needs.plan.outputs.budgets }}",
+                "EXECUTED_BUDGETS: old",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml missing plan output: budgets",
+    )
+    expect_error(
+        "adaptive timeout wiring missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: 40",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_sanitize)",
     )
     expect_error(
         "manifest self-test missing",

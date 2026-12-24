@@ -561,4 +561,10 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EXECUTED_LABELS: ${{ needs.plan.outputs.labels }}
           EXECUTED_RUN_BUILD: ${{ needs.plan.outputs.run_build }}
+          EXECUTED_SCOPE: ${{ needs.plan.outputs.scope }}
+          EXECUTED_SELECTION: ${{ needs.plan.outputs.selection }}
+          EXECUTED_BUDGET_ROW: ${{ needs.plan.outputs.budget_row }}
+          EXECUTED_BUDGETS: ${{ needs.plan.outputs.budgets }}
+          EXECUTED_BUDGET_REASONS: ${{ needs.plan.outputs.budget_reasons }}
+          EXECUTED_JOB_TIMEOUTS: ${{ needs.plan.outputs.job_timeout_minutes }}
         run: python3 scripts/ci/ci_gate.py

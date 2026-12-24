@@ -145,6 +145,7 @@ FULL_TRIGGERS = {
     "tests/framework/test_harness.cpp",
     "tests/framework/test_harness.cppm",
     "tests/framework/test_main.cpp",
+    ".github/ci_manifest.json",
 }
 
 DOC_PREFIXES = (
@@ -200,7 +201,11 @@ def scope_for_path(path: str) -> str:
     """Classify one changed path into a deterministic budget scope."""
     if path == FULL:
         return "core"
-    if path.startswith(".github/workflows/") or path.startswith("scripts/ci/"):
+    if (
+        path.startswith(".github/workflows/")
+        or path.startswith("scripts/ci/")
+        or path == ".github/ci_manifest.json"
+    ):
         return "ci"
     if path in BUILD_SCOPE_FILES or path.startswith(BUILD_SCOPE_PREFIXES):
         return "build"
@@ -676,7 +681,11 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
     """Return (needs_build, labels) for one changed path."""
     if path in FULL_TRIGGERS:
         return True, {FULL}
-    if path.startswith("scripts/ci/") or path.startswith(".github/workflows/"):
+    if (
+        path.startswith("scripts/ci/")
+        or path.startswith(".github/workflows/")
+        or path.startswith("cmake/")
+    ):
         return True, {FULL}
     if path in DOC_FILES or path.startswith(DOC_PREFIXES):
         return False, set()

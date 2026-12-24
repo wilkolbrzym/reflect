@@ -136,16 +136,167 @@
     "unsupported_merge_prefix": "merge:"
   },
   "scope_order": [
-    "docs",
+    "docs-only",
     "ci",
     "tooling",
     "build",
-    "benchmark",
+    "benchmark-only",
     "tests",
     "examples",
-    "non_core",
+    "non-core",
     "core"
   ],
+  "budgets": {
+    "kinds": [
+      "normal",
+      "asan",
+      "ubsan",
+      "reflectsan",
+      "fuzz",
+      "stress"
+    ],
+    "floors": {
+      "normal": 10,
+      "asan": 10,
+      "ubsan": 10,
+      "reflectsan": 15,
+      "fuzz": 2,
+      "stress": 15
+    },
+    "ceilings": {
+      "normal": 60,
+      "asan": 60,
+      "ubsan": 60,
+      "reflectsan": 70,
+      "fuzz": 15,
+      "stress": 120
+    },
+    "rows": {
+      "docs-only": {
+        "normal": 0,
+        "asan": 0,
+        "ubsan": 0,
+        "reflectsan": 0,
+        "fuzz": 0,
+        "stress": 0
+      },
+      "benchmark-only": {
+        "normal": 15,
+        "asan": 15,
+        "ubsan": 15,
+        "reflectsan": 20,
+        "fuzz": 2,
+        "stress": 20
+      },
+      "targeted": {
+        "normal": 20,
+        "asan": 20,
+        "ubsan": 20,
+        "reflectsan": 25,
+        "fuzz": 2,
+        "stress": 30
+      },
+      "core-targeted": {
+        "normal": 30,
+        "asan": 30,
+        "ubsan": 30,
+        "reflectsan": 40,
+        "fuzz": 5,
+        "stress": 45
+      },
+      "full-core-build": {
+        "normal": 40,
+        "asan": 40,
+        "ubsan": 40,
+        "reflectsan": 50,
+        "fuzz": 5,
+        "stress": 60
+      },
+      "ci-tooling-full": {
+        "normal": 30,
+        "asan": 25,
+        "ubsan": 25,
+        "reflectsan": 35,
+        "fuzz": 3,
+        "stress": 30
+      }
+    },
+    "priority_order": [
+      "critical",
+      "high",
+      "medium",
+      "low",
+      "backlog"
+    ],
+    "bonus_priorities": [
+      "critical",
+      "high"
+    ],
+    "priority_bonus": {
+      "normal": 10,
+      "asan": 10,
+      "ubsan": 10,
+      "reflectsan": 10,
+      "fuzz": 3,
+      "stress": 30
+    },
+    "fuzz_label": "needs fuzzing",
+    "setup_minutes": 20,
+    "build_required_positive": [
+      "normal",
+      "asan",
+      "ubsan"
+    ],
+    "job_timeouts": {
+      "test": [
+        "normal"
+      ],
+      "arm64": [
+        "normal"
+      ],
+      "sanitize": [
+        "asan",
+        "ubsan"
+      ],
+      "reflectsan": [
+        "reflectsan"
+      ],
+      "fuzz": [
+        "fuzz"
+      ],
+      "stress": [
+        "stress"
+      ]
+    },
+    "outputs": [
+      "scope",
+      "selection",
+      "budget_row",
+      "budgets",
+      "budget_reasons",
+      "job_timeout_minutes",
+      "budget_normal",
+      "budget_asan",
+      "budget_ubsan",
+      "budget_reflectsan",
+      "budget_fuzz",
+      "budget_stress",
+      "job_timeout_test",
+      "job_timeout_sanitize",
+      "job_timeout_arm64",
+      "job_timeout_reflectsan",
+      "job_timeout_fuzz",
+      "job_timeout_stress"
+    ],
+    "gate_outputs": [
+      "scope",
+      "selection",
+      "budget_row",
+      "budgets",
+      "budget_reasons",
+      "job_timeout_minutes"
+    ]
+  },
   "full_triggers": [
     "CMakeLists.txt",
     "CMakePresets.json",
@@ -203,6 +354,12 @@
       "build": true,
       "full": true,
       "scope": "core"
+    },
+    {
+      "prefix": "scripts/",
+      "build": false,
+      "suites": [],
+      "scope": "tooling"
     },
     {
       "exact": "src/engine/engine.cppm",
@@ -378,19 +535,19 @@
       "exact": "tests/framework/test_harness.cpp",
       "build": true,
       "full": true,
-      "scope": "tests"
+      "scope": "build"
     },
     {
       "exact": "tests/framework/test_harness.cppm",
       "build": true,
       "full": true,
-      "scope": "tests"
+      "scope": "build"
     },
     {
       "exact": "tests/framework/test_main.cpp",
       "build": true,
       "full": true,
-      "scope": "tests"
+      "scope": "build"
     },
     {
       "exact": "tests/engine/test_engine.cpp",
@@ -635,31 +792,31 @@
       "prefix": "benchmarks/",
       "build": true,
       "suites": [],
-      "scope": "benchmark"
+      "scope": "benchmark-only"
     },
     {
       "prefix": "docs/",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
     },
     {
       "prefix": "assets/",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
     },
     {
       "prefix": ".github/ISSUE_TEMPLATE/",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
     },
     {
       "exact": ".github/labels.json",
       "build": false,
       "suites": [],
-      "scope": "ci"
+      "scope": "docs-only"
     },
     {
       "exact": ".github/ci_manifest.json",
@@ -671,55 +828,70 @@
       "exact": ".github/dependabot.yml",
       "build": false,
       "suites": [],
-      "scope": "ci"
+      "scope": "docs-only"
     },
     {
       "exact": ".github/pull_request_template.md",
       "build": false,
       "suites": [],
-      "scope": "ci"
+      "scope": "docs-only"
     },
     {
       "exact": "README.md",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
     },
     {
       "exact": "LICENSE",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
     },
     {
       "exact": "CODE_OF_CONDUCT.md",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
     },
     {
       "exact": "CONTRIBUTING.md",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
     },
     {
       "exact": "SECURITY.md",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
     },
     {
       "exact": ".gitignore",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
     },
     {
       "exact": ".gitattributes",
       "build": false,
       "suites": [],
-      "scope": "docs"
+      "scope": "docs-only"
+    },
+    {
+      "prefix": "",
+      "suffixes": [
+        ".md"
+      ],
+      "build": false,
+      "suites": [],
+      "scope": "docs-only"
+    },
+    {
+      "exact": "NOTICE",
+      "build": false,
+      "suites": [],
+      "scope": "docs-only"
     }
   ],
   "jobs": {
@@ -841,6 +1013,6 @@
     "build": false,
     "full": false,
     "suites": [],
-    "scope": "non_core"
+    "scope": "non-core"
   }
 }

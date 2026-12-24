@@ -23,6 +23,11 @@ spec = importlib.util.spec_from_file_location("select_tests", SELECTOR)
 assert spec is not None and spec.loader is not None
 select_tests = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(select_tests)
+GATE = Path(__file__).resolve().parent / "ci_gate.py"
+gate_spec = importlib.util.spec_from_file_location("ci_gate_integration", GATE)
+assert gate_spec is not None and gate_spec.loader is not None
+ci_gate = importlib.util.module_from_spec(gate_spec)
+gate_spec.loader.exec_module(ci_gate)
 
 
 def discovered_labels() -> set[str]:
@@ -1660,6 +1665,83 @@ def main() -> int:
         in core_fuzz["summary"],
         f"core summary scope formatting: {core_fuzz['summary']!r}",
     )
+
+    # Combined selector, manifest, and gate budget model parity.
+    manifest = ci_gate.load_manifest(ROOT / ".github" / "ci_manifest.json")
+    gate_cases = [
+        (["docs/usage.md"], [], "docs-only default"),
+        (["README.md"], [], "README docs"),
+        (["CHANGELOG.md"], [], "markdown suffix scope"),
+        (["NOTICE"], [], "NOTICE docs"),
+        ([".github/labels.json"], [], "label catalog docs scope"),
+        ([".github/dependabot.yml"], [], "dependabot docs scope"),
+        ([".github/ISSUE_TEMPLATE/bug.yml"], [], "issue template docs"),
+        ([".github/workflows/ci.yml"], [], "workflow full trigger"),
+        (["scripts/ci/select_tests.py"], [], "CI script full trigger"),
+        (["scripts/tool.py"], [], "tooling non-build scope"),
+        ([".github/ci_manifest.json"], [], "manifest full trigger"),
+        (["cmake/toolchains/aarch64-linux-gnu.cmake"], [], "cmake full trigger"),
+        (["CMakeLists.txt"], [], "build full trigger"),
+        (["tests/framework/test_harness.cpp"], [], "framework build scope"),
+        (["benchmarks/bench_parse.cpp"], [], "benchmark scope"),
+        (["benchmarks/README.md"], [], "benchmark markdown scope"),
+        (["tests/parser/test_parser.cpp"], [], "tests targeted scope"),
+        (["examples/basic/dom.cpp"], [], "examples targeted scope"),
+        (["src/formats/json/parser.cppm"], [], "core targeted scope"),
+        (["unknown/file.txt"], [], "unknown non-core scope"),
+        (["docs/usage.md"], ["needs tests"], "docs label full"),
+        (["docs/usage.md"], ["priority: high"], "docs inactive priority"),
+        (["docs/usage.md"], ["needs fuzzing"], "docs fuzzing budget"),
+        (
+            ["docs/usage.md"],
+            ["needs fuzzing", "priority: critical"],
+            "docs fuzzing priority bonus",
+        ),
+        (["docs/usage.md"], ["area: parser"], "docs label-driven targeted build"),
+        (["src/formats/json/parser.cppm"], ["priority: high"], "core priority bonus"),
+        (["src/formats/json/parser.cppm"], ["priority: medium"], "core no priority bonus"),
+        (
+            ["src/formats/json/parser.cppm"],
+            ["compiler: msvc", "platform: macos"],
+            "compiler and platform hints",
+        ),
+        (
+            ["src/engine/format.cppm"],
+            [],
+            "format module targeted core",
+        ),
+        (["scripts/tool.py"], ["needs fuzzing"], "tooling fuzzing non-build"),
+        (["src/formats/json/parser.cppm"], ["do not merge"], "hold merge keeps budget"),
+    ]
+    for changed_paths, label_list, why in gate_cases:
+        result = run_selector(changed_paths, label_list=label_list)
+        plan = ci_gate.compute_plan(
+            manifest, changed_paths, label_list, event="pull_request"
+        )
+        expected = ci_gate.compute_expected_budget(manifest, plan)
+        check(
+            result.get("scope") == expected["scope"],
+            f"{why}: selector scope {result.get('scope')!r} != {expected['scope']!r}",
+        )
+        check(
+            result.get("selection") == expected["selection"],
+            f"{why}: selector selection {result.get('selection')!r} != {expected['selection']!r}",
+        )
+        check(
+            result.get("budget_row") == expected["budget_row"],
+            f"{why}: selector row {result.get('budget_row')!r} != {expected['budget_row']!r}",
+        )
+        check(
+            json.loads(result.get("budgets", "{}")) == expected["budgets"],
+            f"{why}: selector budgets {result.get('budgets')!r} != {expected['budgets']!r}",
+        )
+        check(
+            json.loads(result.get("job_timeout_minutes", "{}"))
+            == expected["job_timeout_minutes"],
+            f"{why}: selector timeouts {result.get('job_timeout_minutes')!r} != {expected['job_timeout_minutes']!r}",
+        )
+        if why in {"workflow full trigger", "manifest full trigger", "cmake full trigger"}:
+            check(result.get("labels") == "__all__", f"{why}: expected full suite")
 
     for failure in failures:
         print(f"FAIL: {failure}")

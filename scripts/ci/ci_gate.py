@@ -58,6 +58,10 @@ class ApiNotFound(ApiError):
     """GitHub API resource not found."""
 
 
+class BudgetError(GateError):
+    """Executed budget metadata violation."""
+
+
 def canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
@@ -112,6 +116,12 @@ def _require_bool(value: object, context: str) -> bool:
     return value
 
 
+def _require_int(value: object, context: str, minimum: int = 0) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise ManifestError(f"{context} must be an integer >= {minimum}")
+    return value
+
+
 def _require_str_list(value: object, context: str, allow_empty: bool = False) -> list[str]:
     items = _require_list(value, context, allow_empty=allow_empty)
     for index, item in enumerate(items):
@@ -132,6 +142,145 @@ def _validate_label_map(value: object, context: str) -> dict[str, list[str]]:
     return result
 
 
+def _validate_required_row(rows: dict, row: str, context: str) -> None:
+    if row not in rows:
+        raise ManifestError(f"{context} missing required row: {row}")
+
+
+def validate_budget_config(budgets: object, scope_order: list[str]) -> dict:
+    config = _require_mapping(budgets, "budgets")
+    kinds = _require_str_list(config.get("kinds"), "budgets.kinds")
+    if len(set(kinds)) != len(kinds):
+        raise ManifestError("budgets.kinds entries must be unique")
+    kind_set = set(kinds)
+
+    def validate_kind_values(value: object, context: str) -> dict[str, int]:
+        mapping = _require_mapping(value, context)
+        unknown = sorted(set(mapping) - kind_set)
+        if unknown:
+            raise ManifestError(f"{context} has unknown kinds: {', '.join(unknown)}")
+        missing = sorted(kind_set - set(mapping))
+        if missing:
+            raise ManifestError(f"{context} missing kinds: {', '.join(missing)}")
+        return {
+            kind: _require_int(mapping[kind], f"{context}.{kind}")
+            for kind in kinds
+        }
+
+    floors = validate_kind_values(config.get("floors"), "budgets.floors")
+    ceilings = validate_kind_values(config.get("ceilings"), "budgets.ceilings")
+    for kind in kinds:
+        if floors[kind] > ceilings[kind]:
+            raise ManifestError(
+                f"budgets.{kind} floor exceeds ceiling: {floors[kind]} > {ceilings[kind]}"
+            )
+
+    rows = _require_mapping(config.get("rows"), "budgets.rows")
+    if not rows:
+        raise ManifestError("budgets.rows must not be empty")
+    for row, values in rows.items():
+        _require_str(row, "budgets.rows key")
+        validated = validate_kind_values(values, f"budgets.rows[{row}]")
+        for kind, minutes in validated.items():
+            if minutes and not floors[kind] <= minutes <= ceilings[kind]:
+                raise ManifestError(
+                    f"budgets.rows[{row}].{kind} outside bounds: {minutes}"
+                )
+    for required_row in (
+        "docs-only",
+        "benchmark-only",
+        "targeted",
+        "core-targeted",
+        "full-core-build",
+        "ci-tooling-full",
+    ):
+        _validate_required_row(rows, required_row, "budgets.rows")
+
+    priority_order = _require_str_list(
+        config.get("priority_order"), "budgets.priority_order"
+    )
+    if len(set(priority_order)) != len(priority_order):
+        raise ManifestError("budgets.priority_order entries must be unique")
+    bonus_priorities = _require_str_list(
+        config.get("bonus_priorities"), "budgets.bonus_priorities"
+    )
+    if len(set(bonus_priorities)) != len(bonus_priorities):
+        raise ManifestError("budgets.bonus_priorities entries must be unique")
+    unknown_priorities = sorted(set(bonus_priorities) - set(priority_order))
+    if unknown_priorities:
+        raise ManifestError(
+            "budgets.bonus_priorities has unknown priorities: "
+            + ", ".join(unknown_priorities)
+        )
+    validate_kind_values(config.get("priority_bonus"), "budgets.priority_bonus")
+    _require_str(config.get("fuzz_label"), "budgets.fuzz_label")
+    _require_int(config.get("setup_minutes"), "budgets.setup_minutes")
+
+    positive = _require_str_list(
+        config.get("build_required_positive"),
+        "budgets.build_required_positive",
+        allow_empty=True,
+    )
+    if len(set(positive)) != len(positive):
+        raise ManifestError("budgets.build_required_positive entries must be unique")
+    if not set(positive) <= kind_set:
+        raise ManifestError("budgets.build_required_positive has unknown kinds")
+
+    job_timeouts = _require_mapping(config.get("job_timeouts"), "budgets.job_timeouts")
+    if not job_timeouts:
+        raise ManifestError("budgets.job_timeouts must not be empty")
+    for job, sources in job_timeouts.items():
+        _require_str(job, "budgets.job_timeouts key")
+        source_list = _require_str_list(sources, f"budgets.job_timeouts[{job}]")
+        if len(set(source_list)) != len(source_list):
+            raise ManifestError(
+                f"budgets.job_timeouts[{job}] entries must be unique"
+            )
+        if not set(source_list) <= kind_set:
+            raise ManifestError(
+                f"budgets.job_timeouts[{job}] has unknown kinds"
+            )
+
+    outputs = _require_str_list(config.get("outputs"), "budgets.outputs")
+    if len(set(outputs)) != len(outputs):
+        raise ManifestError("budgets.outputs entries must be unique")
+    for required_output in (
+        "scope",
+        "selection",
+        "budget_row",
+        "budgets",
+        "budget_reasons",
+        "job_timeout_minutes",
+    ):
+        if required_output not in outputs:
+            raise ManifestError(
+                f"budgets.outputs missing required output: {required_output}"
+            )
+    gate_outputs = _require_str_list(
+        config.get("gate_outputs"), "budgets.gate_outputs"
+    )
+    if len(set(gate_outputs)) != len(gate_outputs):
+        raise ManifestError("budgets.gate_outputs entries must be unique")
+    if not set(gate_outputs) <= set(outputs):
+        raise ManifestError("budgets.gate_outputs must be a subset of budgets.outputs")
+    for required_output in (
+        "scope",
+        "selection",
+        "budget_row",
+        "budgets",
+        "budget_reasons",
+        "job_timeout_minutes",
+    ):
+        if required_output not in gate_outputs:
+            raise ManifestError(
+                f"budgets.gate_outputs missing required output: {required_output}"
+            )
+    for scope in ("docs-only", "core", "ci", "tooling", "benchmark-only"):
+        if scope not in scope_order:
+            raise ManifestError(f"scope_order missing budget scope: {scope}")
+    return config
+
+
 def validate_manifest(data: object) -> dict:
     manifest = _require_mapping(data, "manifest")
     if manifest.get("schema_version") != 1:
@@ -139,6 +288,7 @@ def validate_manifest(data: object) -> dict:
     scope_order = _require_str_list(manifest.get("scope_order"), "scope_order")
     if len(set(scope_order)) != len(scope_order):
         raise ManifestError("scope_order entries must be unique")
+    validate_budget_config(manifest.get("budgets"), scope_order)
 
     gate = _require_mapping(manifest.get("gate"), "gate")
     _require_str(gate.get("required_context"), "gate.required_context")
@@ -214,7 +364,15 @@ def validate_manifest(data: object) -> dict:
             raise ManifestError(f"{context} must define exactly one of exact or prefix")
         if has_exact:
             _require_str(entry.get("exact"), f"{context}.exact")
-        if has_prefix and (not default or entry.get("prefix")):
+        if has_prefix and not default:
+            prefix = entry.get("prefix")
+            if not isinstance(prefix, str) or (
+                not prefix.strip() and not entry.get("suffixes")
+            ):
+                raise ManifestError(
+                    f"{context}.prefix must be a non-empty string or define suffixes"
+                )
+        if has_prefix and entry.get("prefix"):
             _require_str(entry.get("prefix"), f"{context}.prefix")
         build = _require_bool(entry.get("build"), f"{context}.build")
         full = _require_bool(entry.get("full", False), f"{context}.full")
@@ -473,7 +631,7 @@ def compute_plan(
     if run_build and not full:
         suites.update(manifest["build_always_suites"])
 
-    if event != "pull_request" or not scopes:
+    if not scopes:
         scope = "core"
     else:
         order = manifest["scope_order"]
@@ -515,6 +673,147 @@ def compute_plan(
     }
     plan["plan_digest"] = digest(plan)
     return plan
+
+
+def budget_row_for(manifest: dict, scope: str, selection: str, run_build: bool) -> str:
+    if selection == "full":
+        if scope in {"ci", "tooling"}:
+            return "ci-tooling-full"
+        return "full-core-build"
+    if not run_build:
+        return "docs-only"
+    if scope == "core":
+        return "core-targeted"
+    if scope == "benchmark-only":
+        return "benchmark-only"
+    return "targeted"
+
+
+def compute_expected_budget(manifest: dict, plan: dict) -> dict:
+    config = manifest["budgets"]
+    kinds = config["kinds"]
+    floors = config["floors"]
+    ceilings = config["ceilings"]
+    setup_minutes = config["setup_minutes"]
+    scope = plan["scope"]
+    selection = "full" if plan.get("full") else "targeted"
+    run_build = bool(plan.get("run_build"))
+    row = budget_row_for(manifest, scope, selection, run_build)
+    budgets = {kind: int(config["rows"][row][kind]) for kind in kinds}
+    labels = set(normalize_labels(plan.get("labels", [])))
+    if config["fuzz_label"] in labels and not run_build:
+        budgets["fuzz"] = floors["fuzz"]
+    priorities = [
+        label[len("priority: ") :]
+        for label in labels
+        if label.startswith("priority: ")
+    ]
+    known_priorities = [
+        priority
+        for priority in priorities
+        if priority in config["priority_order"]
+    ]
+    selected_priority = (
+        min(known_priorities, key=config["priority_order"].index)
+        if known_priorities
+        else ""
+    )
+    if selected_priority in config["bonus_priorities"]:
+        for kind in kinds:
+            if budgets[kind] > 0:
+                budgets[kind] += config["priority_bonus"][kind]
+    for kind in kinds:
+        if budgets[kind] > 0:
+            budgets[kind] = max(
+                floors[kind], min(ceilings[kind], budgets[kind])
+            )
+    job_timeouts = {
+        job: max(budgets[kind] for kind in sources) + setup_minutes
+        for job, sources in config["job_timeouts"].items()
+    }
+    return {
+        "scope": scope,
+        "selection": selection,
+        "budget_row": row,
+        "budgets": budgets,
+        "job_timeout_minutes": job_timeouts,
+    }
+
+
+def _parse_budget_json(raw: object, context: str) -> dict:
+    if isinstance(raw, dict):
+        data = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as problem:
+            raise BudgetError(f"{context}: invalid JSON: {problem}") from problem
+    else:
+        raise BudgetError(f"{context}: missing JSON object")
+    if not isinstance(data, dict):
+        raise BudgetError(f"{context}: expected a JSON object")
+    return data
+
+
+def parse_executed_budget(
+    manifest: dict,
+    *,
+    scope: object,
+    selection: object,
+    budget_row: object,
+    budgets: object,
+    budget_reasons: object,
+    job_timeouts: object,
+) -> dict:
+    config = manifest["budgets"]
+    kinds = config["kinds"]
+    scope_text = "" if scope is None else str(scope).strip()
+    selection_text = "" if selection is None else str(selection).strip()
+    row_text = "" if budget_row is None else str(budget_row).strip()
+    reasons_text = "" if budget_reasons is None else str(budget_reasons).strip()
+    if scope_text not in manifest["scope_order"]:
+        raise BudgetError(f"unknown executed scope: {scope_text!r}")
+    if selection_text not in {"full", "targeted"}:
+        raise BudgetError(f"invalid executed selection: {selection_text!r}")
+    if not row_text:
+        raise BudgetError("missing executed budget row")
+    if not reasons_text or "\n" in reasons_text:
+        raise BudgetError("missing or multiline executed budget reasons")
+    raw_budgets = _parse_budget_json(budgets, "budgets")
+    if set(raw_budgets) != set(kinds):
+        raise BudgetError("budget keys do not match manifest kinds")
+    parsed_budgets: dict[str, int] = {}
+    for kind in kinds:
+        value = raw_budgets[kind]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise BudgetError(f"budget {kind} must be a non-negative integer")
+        if value and not config["floors"][kind] <= value <= config["ceilings"][kind]:
+            raise BudgetError(f"budget {kind} outside bounds: {value}")
+        parsed_budgets[kind] = value
+    raw_timeouts = _parse_budget_json(job_timeouts, "job_timeout_minutes")
+    expected_jobs = set(config["job_timeouts"])
+    if set(raw_timeouts) != expected_jobs:
+        raise BudgetError("job timeout keys do not match manifest jobs")
+    parsed_timeouts: dict[str, int] = {}
+    for job in sorted(expected_jobs):
+        value = raw_timeouts[job]
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < config["setup_minutes"]
+        ):
+            raise BudgetError(
+                f"job timeout {job} must be an integer >= {config['setup_minutes']}"
+            )
+        parsed_timeouts[job] = value
+    return {
+        "scope": scope_text,
+        "selection": selection_text,
+        "budget_row": row_text,
+        "budgets": parsed_budgets,
+        "budget_reasons": reasons_text,
+        "job_timeout_minutes": parsed_timeouts,
+    }
 
 
 def parse_executed_plan(labels_text: object, run_build_text: object) -> dict:
@@ -709,6 +1008,7 @@ def evaluate_gate(
     head_sha: str,
     base_sha: str,
     executed_plan: dict,
+    executed_budget: dict | None = None,
     trusted_plan: dict,
     live_plan: dict,
     run_info: object,
@@ -755,6 +1055,37 @@ def evaluate_gate(
         add(f"coverage-regression:{missing}")
     for missing in coverage_missing(executed_plan, live_plan):
         add(f"stale-plan:{missing}")
+
+    expected_budget = compute_expected_budget(manifest, live_plan)
+    config = manifest["budgets"]
+    if executed_budget is None:
+        add("plan-budget:missing")
+    else:
+        if executed_budget["scope"] != expected_budget["scope"]:
+            add(f"budget-mismatch:scope:{executed_budget['scope']}")
+        if executed_budget["selection"] != expected_budget["selection"]:
+            add(f"budget-mismatch:selection:{executed_budget['selection']}")
+        if executed_budget["budget_row"] != expected_budget["budget_row"]:
+            add(f"budget-mismatch:row:{executed_budget['budget_row']}")
+        for kind in config["kinds"]:
+            actual = executed_budget["budgets"][kind]
+            expected = expected_budget["budgets"][kind]
+            if actual != expected:
+                add(f"budget-mismatch:{kind}:{actual}")
+        for job in sorted(config["job_timeouts"]):
+            actual = executed_budget["job_timeout_minutes"][job]
+            expected = expected_budget["job_timeout_minutes"][job]
+            if actual != expected:
+                add(f"budget-mismatch:timeout:{job}:{actual}")
+        budget_reasons = executed_budget["budget_reasons"]
+        if f"scope={executed_budget['scope']}" not in budget_reasons:
+            add("budget-reasons:scope")
+        if f"selection={executed_budget['selection']}" not in budget_reasons:
+            add("budget-reasons:selection")
+        if executed_plan.get("run_build"):
+            for kind in config["build_required_positive"]:
+                if executed_budget["budgets"].get(kind, 0) <= 0:
+                    add(f"budget-invalid:{kind}:nonpositive")
 
     missing_mandatory = live_plan.get("missing_mandatory") or []
     if pr_number is not None:
@@ -811,11 +1142,16 @@ def evaluate_gate(
             "trusted": trusted_plan,
             "live": live_plan,
         },
+        "budget": {
+            "executed": executed_budget,
+            "expected": expected_budget,
+        },
         "plan_digests": {
             "executed": executed_plan.get("plan_digest", ""),
             "trusted": trusted_plan.get("plan_digest", ""),
             "live": live_plan.get("plan_digest", ""),
             "manifest": manifest_digest(manifest),
+            "executed_budget": digest(executed_budget) if executed_budget else "",
         },
         "labels": {
             "live": live_plan.get("labels", []),
@@ -859,6 +1195,20 @@ def format_summary(summary: dict) -> str:
         f"missing_mandatory={','.join(labels.get('missing_mandatory', [])) or 'none'} "
         f"external={','.join(labels.get('external_requirements', [])) or 'none'}"
     )
+    budget = summary.get("budget", {})
+    executed_budget = budget.get("executed") if isinstance(budget, dict) else None
+    if isinstance(executed_budget, dict):
+        budget_bits = " ".join(
+            f"{kind}={minutes}m"
+            for kind, minutes in sorted(executed_budget.get("budgets", {}).items())
+        )
+        lines.append(
+            "- Budget: "
+            f"scope={executed_budget.get('scope')} "
+            f"selection={executed_budget.get('selection')} "
+            f"row={executed_budget.get('budget_row')} "
+            f"budgets={budget_bits}"
+        )
     reasons = summary.get("reasons", [])
     if reasons:
         lines.append("- Reasons:")
@@ -1221,6 +1571,12 @@ def run_gate(
     event: str,
     executed_labels: object,
     executed_run_build: object,
+    executed_scope: object = "",
+    executed_selection: object = "",
+    executed_budget_row: object = "",
+    executed_budgets: object = "",
+    executed_budget_reasons: object = "",
+    executed_job_timeouts: object = "",
     local_manifest_text: str | None = None,
     local_manifest_path: Path | str | None = None,
     include_external: bool = True,
@@ -1289,6 +1645,19 @@ def run_gate(
                 "suites": [],
                 "plan_digest": digest({"error": "invalid-executed-plan"}),
             }
+        try:
+            executed_budget = parse_executed_budget(
+                manifest,
+                scope=executed_scope,
+                selection=executed_selection,
+                budget_row=executed_budget_row,
+                budgets=executed_budgets,
+                budget_reasons=executed_budget_reasons,
+                job_timeouts=executed_job_timeouts,
+            )
+        except BudgetError as problem:
+            extra_reasons.append(f"plan-budget-invalid:{problem}")
+            executed_budget = None
 
         run_info = client.get_run(run_id)
         jobs = client.get_run_jobs(run_id)
@@ -1322,6 +1691,7 @@ def run_gate(
             head_sha=head_sha,
             base_sha=base_sha,
             executed_plan=executed_plan,
+            executed_budget=executed_budget,
             trusted_plan=trusted_plan,
             live_plan=live_plan,
             run_info=run_info,
@@ -1378,6 +1748,24 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--executed-run-build",
         default=os.environ.get("EXECUTED_RUN_BUILD", ""),
     )
+    parser.add_argument("--executed-scope", default=os.environ.get("EXECUTED_SCOPE", ""))
+    parser.add_argument(
+        "--executed-selection", default=os.environ.get("EXECUTED_SELECTION", "")
+    )
+    parser.add_argument(
+        "--executed-budget-row", default=os.environ.get("EXECUTED_BUDGET_ROW", "")
+    )
+    parser.add_argument(
+        "--executed-budgets", default=os.environ.get("EXECUTED_BUDGETS", "")
+    )
+    parser.add_argument(
+        "--executed-budget-reasons",
+        default=os.environ.get("EXECUTED_BUDGET_REASONS", ""),
+    )
+    parser.add_argument(
+        "--executed-job-timeouts",
+        default=os.environ.get("EXECUTED_JOB_TIMEOUTS", ""),
+    )
     parser.add_argument(
         "--local-manifest",
         default=os.environ.get("LOCAL_MANIFEST", str(MANIFEST_PATH)),
@@ -1417,6 +1805,12 @@ def main(argv: list[str] | None = None) -> int:
         event=args.event,
         executed_labels=args.executed_labels,
         executed_run_build=args.executed_run_build,
+        executed_scope=args.executed_scope,
+        executed_selection=args.executed_selection,
+        executed_budget_row=args.executed_budget_row,
+        executed_budgets=args.executed_budgets,
+        executed_budget_reasons=args.executed_budget_reasons,
+        executed_job_timeouts=args.executed_job_timeouts,
         local_manifest_path=args.local_manifest,
     )
     print(json.dumps(summary, sort_keys=True, indent=2))

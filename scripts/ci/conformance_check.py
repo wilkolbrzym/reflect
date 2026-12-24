@@ -18,14 +18,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def load_ci_gate():
-    path = Path(__file__).resolve().parent / "ci_gate.py"
-    spec = importlib.util.spec_from_file_location("reflect_ci_gate", path)
+def load_module(name: str, filename: str):
+    path = Path(__file__).resolve().parent / filename
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_ci_gate():
+    return load_module("reflect_ci_gate", "ci_gate.py")
+
+
+def load_select_tests():
+    return load_module("reflect_select_tests", "select_tests.py")
+
 
 MARKER_RE = re.compile(r"^// @test ([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)$")
 MODULE_RE = re.compile(r"^export module\s+([A-Za-z0-9_.:]+);", re.MULTILINE)
@@ -278,6 +287,59 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
     if gate["app_id"] != 15368:
         errors.append("ci manifest gate.app_id must be 15368")
 
+    manifest_ci = read(root / ".github" / "workflows" / "ci.yml")
+    manifest_gate_start = manifest_ci.find(
+        f"\n  {manifest['jobs']['gate']['workflow_job']}:\n"
+    )
+    manifest_gate_block = (
+        manifest_ci[manifest_gate_start:] if manifest_gate_start >= 0 else ""
+    )
+    budgets = manifest["budgets"]
+    for output in budgets["outputs"]:
+        token = f"${{{{ steps.select.outputs.{output} }}}}"
+        if token not in manifest_ci:
+            errors.append(f"ci.yml missing select output: {output}")
+    for output in budgets["gate_outputs"]:
+        token = f"${{{{ needs.plan.outputs.{output} }}}}"
+        if token not in manifest_gate_block:
+            errors.append(f"ci.yml missing plan output: {output}")
+    for wiring in (
+        "fromJSON(needs.plan.outputs.job_timeout_test)",
+        "fromJSON(needs.plan.outputs.job_timeout_sanitize)",
+        "fromJSON(needs.plan.outputs.job_timeout_arm64)",
+        "timeout --signal=TERM --kill-after=10",
+    ):
+        if wiring not in manifest_ci:
+            errors.append(f"ci.yml missing adaptive timeout wiring: {wiring}")
+    try:
+        select_tests = load_select_tests()
+        expected_parity = [
+            ("kinds", budgets["kinds"], list(select_tests.BUDGET_KINDS)),
+            ("floors", budgets["floors"], select_tests.BUDGET_FLOORS),
+            ("ceilings", budgets["ceilings"], select_tests.BUDGET_CEILINGS),
+            ("rows", budgets["rows"], select_tests.BUDGET_ROWS),
+            ("priority_order", budgets["priority_order"], list(select_tests.PRIORITY_ORDER)),
+            ("priority_bonus", budgets["priority_bonus"], select_tests.PRIORITY_BUDGET_BONUS),
+            ("setup_minutes", budgets["setup_minutes"], select_tests.JOB_SETUP_MINUTES),
+        ]
+        for name, manifest_value, selector_value in expected_parity:
+            if manifest_value != selector_value:
+                errors.append(f"ci manifest budget model drift: {name}")
+        if set(budgets["bonus_priorities"]) != {"critical", "high"}:
+            errors.append("ci manifest budget model drift: bonus_priorities")
+        expected_timeouts = {
+            "test": ["normal"],
+            "arm64": ["normal"],
+            "sanitize": ["asan", "ubsan"],
+            "reflectsan": ["reflectsan"],
+            "fuzz": ["fuzz"],
+            "stress": ["stress"],
+        }
+        if budgets["job_timeouts"] != expected_timeouts:
+            errors.append("ci manifest budget model drift: job_timeouts")
+    except Exception as problem:
+        errors.append(f"cannot verify budget model parity: {problem}")
+
     ci = read(root / ".github" / "workflows" / "ci.yml")
     for entry in manifest["jobs"]["always"]:
         if entry["name"] not in ci:
@@ -412,6 +474,13 @@ def check_ci(root: Path, errors: list[str]) -> None:
         "actions: read",
         "checks: read",
         "pull-requests: read",
+        "EXECUTED_SCOPE",
+        "EXECUTED_SELECTION",
+        "EXECUTED_BUDGET_ROW",
+        "EXECUTED_BUDGETS",
+        "EXECUTED_BUDGET_REASONS",
+        "EXECUTED_JOB_TIMEOUTS",
+        "timeout --signal=TERM --kill-after=10",
     ):
         if required not in ci:
             errors.append(f"ci.yml missing required coverage item: {required}")
