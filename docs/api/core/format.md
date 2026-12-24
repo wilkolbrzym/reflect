@@ -165,3 +165,14 @@ All parse failures are returned as `engine::error` values. Hooks should populate
 The adapters are stateless; thread safety depends on the tag hooks. Tags
 should be cheap, const, and stateless. Documents passed to `stringify_document`
 are read-only and may be shared across threads.
+
+## Unified public facade
+
+`reflect.format` (`import reflect.format;`) builds the unified cross-format
+public surface on top of this contract: `format_traits`, capability concepts,
+generic `parse`/`parse_typed`/`stringify`/`stringify_typed`/`validate`/
+`is_valid`/`parse_many`, and the optional `format_validate`,
+`format_parse_many`, and `format_supports_ondemand` hooks. The three mandatory
+hooks and all adapters in this module are unchanged. See
+[format-api.md](../format-api.md) for the complete API and JSON adapter
+contract.
