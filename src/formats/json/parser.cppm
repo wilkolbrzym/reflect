@@ -16,10 +16,6 @@ module;
 #include <utility>
 #include <vector>
 
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
-
 export module reflect.json.parser;
 
 import reflect.engine;
@@ -102,24 +98,22 @@ inline std::uint64_t plain_word_mask(const char* bytes,
 }
 
 #if defined(__SSE2__)
-// Bit 7 is not used here: the 16-bit result marks quote, backslash, control,
-// and (when validating UTF-8) non-ASCII bytes in one 16-byte block. Bits are
-// exact, and the first set bit identifies the first special byte.
+// Bit 7 is not used here: the 16-bit result marks the first quote, backslash,
+// control, or (when validating UTF-8) non-ASCII byte in one 16-byte block.
+// Bits are exact, and the first set bit identifies the first special byte.
 [[gnu::always_inline]] inline std::uint32_t string_event_bits_16(
     const char* bytes, bool validate_utf8) noexcept {
-  const __m128i value =
-      _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes));
-  const __m128i quote = _mm_cmpeq_epi8(value, _mm_set1_epi8('"'));
-  const __m128i backslash = _mm_cmpeq_epi8(value, _mm_set1_epi8('\\'));
-  const __m128i control = _mm_cmpeq_epi8(
-      _mm_subs_epu8(value, _mm_set1_epi8(0x1F)), _mm_setzero_si128());
-  __m128i events =
-      _mm_or_si128(_mm_or_si128(quote, backslash), control);
-  if (validate_utf8) {
-    events = _mm_or_si128(events,
-                          _mm_cmpgt_epi8(_mm_setzero_si128(), value));
+  const std::uint64_t low = plain_word_mask(bytes, validate_utf8);
+  if (low != 0) {
+    return std::uint32_t{1} <<
+           (static_cast<std::uint32_t>(std::countr_zero(low)) >> 3U);
   }
-  return static_cast<std::uint32_t>(_mm_movemask_epi8(events)) & 0xFFFFU;
+  const std::uint64_t high = plain_word_mask(bytes + 8U, validate_utf8);
+  if (high != 0) {
+    return std::uint32_t{1}
+           << (8U + (static_cast<std::uint32_t>(std::countr_zero(high)) >> 3U));
+  }
+  return 0U;
 }
 #endif
 
