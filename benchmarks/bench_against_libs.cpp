@@ -276,6 +276,96 @@ bool hash_glaze_value(const glz::generic& value, std::uint64_t& hash) {
   return false;
 }
 
+// Canonical semantic checksum over a generic DOM: objects are hashed in
+// sorted key order so byte-different serializers still compare equal.
+bool hash_canonical_glaze_value(const glz::generic& value,
+                                std::uint64_t& hash) {
+  if (value.holds<std::nullptr_t>()) {
+    hash_tag(hash, 0);
+    return true;
+  }
+  if (const auto* flag = value.get_if<bool>()) {
+    hash_tag(hash, 1);
+    hash_tag(hash, *flag ? 1 : 0);
+    return true;
+  }
+  if (const auto* number = value.get_if<double>()) {
+    hash_tag(hash, 2);
+    hash_double(hash, *number);
+    return true;
+  }
+  if (const auto* text = value.get_if<std::string>()) {
+    hash_tag(hash, 3);
+    hash_bytes(hash, *text);
+    return true;
+  }
+  if (const auto* array = value.get_if<glz::generic::array_t>()) {
+    hash_tag(hash, 4);
+    hash_u64(hash, array->size());
+    for (const auto& child : *array) {
+      if (!hash_canonical_glaze_value(child, hash)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (const auto* object = value.get_if<glz::generic::object_t>()) {
+    hash_tag(hash, 5);
+    hash_u64(hash, object->size());
+    std::vector<std::pair<std::string_view, const glz::generic*>> entries;
+    entries.reserve(object->size());
+    for (const auto& [key, child] : *object) {
+      entries.emplace_back(std::string_view{key}, &child);
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const auto& lhs, const auto& rhs) {
+                return lhs.first < rhs.first;
+              });
+    for (const auto& [key, child] : entries) {
+      hash_bytes(hash, key);
+      if (!hash_canonical_glaze_value(*child, hash)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+template <class Fn>
+bool for_each_ndjson_line(std::string_view payload, Fn&& fn) {
+  std::size_t start = 0;
+  while (start < payload.size()) {
+    const std::size_t newline = payload.find('\n', start);
+    const std::size_t end =
+        newline == std::string_view::npos ? payload.size() : newline;
+    if (end > start && !fn(payload.substr(start, end - start))) {
+      return false;
+    }
+    if (newline == std::string_view::npos) {
+      break;
+    }
+    start = newline + 1;
+  }
+  return true;
+}
+
+std::optional<std::uint64_t> semantic_hash_json(std::string_view output) {
+  try {
+    glz::generic document;
+    if (glz::read_json(document, output)) {
+      return std::nullopt;
+    }
+    std::uint64_t hash = 1469598103934665603ULL;
+    if (!hash_canonical_glaze_value(document, hash)) {
+      return std::nullopt;
+    }
+    return hash;
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
 #ifdef REFLECT_BENCH_EXT_LIBS
 constexpr unsigned kRapidJsonParseFlags =
     static_cast<unsigned>(rapidjson::kParseFullPrecisionFlag) |
@@ -491,37 +581,6 @@ bool hash_rapidjson_value(const rapidjson::Value& value,
     return true;
   }
   return false;
-}
-
-template <class Fn>
-bool for_each_ndjson_line(std::string_view payload, Fn&& fn) {
-  std::size_t start = 0;
-  while (start < payload.size()) {
-    const std::size_t newline = payload.find('\n', start);
-    const std::size_t end =
-        newline == std::string_view::npos ? payload.size() : newline;
-    if (end > start && !fn(payload.substr(start, end - start))) {
-      return false;
-    }
-    if (newline == std::string_view::npos) {
-      break;
-    }
-    start = newline + 1;
-  }
-  return true;
-}
-
-std::optional<std::uint64_t> semantic_hash_json(std::string_view output) {
-  try {
-    const auto document = parse_nlohmann<nlohmann::json>(output);
-    std::uint64_t hash = 1469598103934665603ULL;
-    if (!hash_nlohmann_value(document, hash)) {
-      return std::nullopt;
-    }
-    return hash;
-  } catch (...) {
-    return std::nullopt;
-  }
 }
 #endif
 
