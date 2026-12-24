@@ -1,5 +1,6 @@
 module;
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -312,6 +313,8 @@ struct parser_witness {
   std::size_t position = 0;
   std::uint64_t source_base = 0;
   std::size_t pending_count = 0;
+  // Optional source bytes used only by runtime replay artifacts.
+  std::string_view input{};
 };
 
 // Exact parser boundary witness. Position must not pass the input, the
@@ -1015,6 +1018,53 @@ inline void append_provenance(std::string& out,
 
 }  // namespace report_detail
 
+// JSON string literal using the same escaping as report output.
+inline void append_json_string(std::string& out, std::string_view text) {
+  report_detail::append_escaped(out, text);
+}
+
+// Single report entry in the fixed reflectsan.report.v1 field order.
+inline void append_report_entry_json(std::string& out,
+                                     const report_entry& entry) {
+  const diagnostic& error = entry.error;
+  out += "{\"sequence\":";
+  out += std::to_string(entry.sequence);
+  out += ",\"thread_id\":";
+  out += std::to_string(entry.thread_id);
+  out += ",\"site_id\":";
+  out += std::to_string(entry.site_id);
+  out += ",\"category\":";
+  report_detail::append_escaped(
+      out, category_name(category_of(error.code_id)));
+  out += ",\"code\":";
+  out += std::to_string(static_cast<unsigned int>(error.code_id));
+  out += ",\"name\":";
+  report_detail::append_escaped(out, code_name(error.code_id));
+  out += ",\"index\":";
+  report_detail::append_optional_size(out, error.index);
+  out += ",\"offset\":";
+  report_detail::append_optional_size(out, error.offset);
+  out += ",\"length\":";
+  report_detail::append_optional_size(out, error.length);
+  out += ",\"limit\":";
+  report_detail::append_optional_size(out, error.limit);
+  out += ",\"file\":";
+  report_detail::append_optional_string(out, entry.file);
+  out += ",\"line\":";
+  report_detail::append_optional_u32(out, entry.line);
+  out += ",\"column\":";
+  report_detail::append_optional_u32(out, entry.column);
+  out += ",\"function\":";
+  report_detail::append_optional_string(out, entry.function);
+  out += ",\"path\":";
+  report_detail::append_optional_string(out, entry.path);
+  out += ",\"detail\":";
+  report_detail::append_escaped(out, entry.detail);
+  out += ",\"provenance\":";
+  report_detail::append_provenance(out, entry.provenance);
+  out.push_back('}');
+}
+
 // Complete reflectsan.report.v1 writer. Top-level and entry field order are
 // fixed, unavailable optional fields render as null, and the report ends with
 // a newline. mode is echoed verbatim from normalized runtime options.
@@ -1037,45 +1087,169 @@ inline std::string render_report_json(const report_builder& report,
       out.push_back(',');
     }
     first = false;
-    const diagnostic& error = entry.error;
-    out += "{\"sequence\":";
-    out += std::to_string(entry.sequence);
-    out += ",\"thread_id\":";
-    out += std::to_string(entry.thread_id);
-    out += ",\"site_id\":";
-    out += std::to_string(entry.site_id);
-    out += ",\"category\":";
-    report_detail::append_escaped(
-        out, category_name(category_of(error.code_id)));
-    out += ",\"code\":";
-    out += std::to_string(static_cast<unsigned int>(error.code_id));
-    out += ",\"name\":";
-    report_detail::append_escaped(out, code_name(error.code_id));
-    out += ",\"index\":";
-    report_detail::append_optional_size(out, error.index);
-    out += ",\"offset\":";
-    report_detail::append_optional_size(out, error.offset);
-    out += ",\"length\":";
-    report_detail::append_optional_size(out, error.length);
-    out += ",\"limit\":";
-    report_detail::append_optional_size(out, error.limit);
-    out += ",\"file\":";
-    report_detail::append_optional_string(out, entry.file);
-    out += ",\"line\":";
-    report_detail::append_optional_u32(out, entry.line);
-    out += ",\"column\":";
-    report_detail::append_optional_u32(out, entry.column);
-    out += ",\"function\":";
-    report_detail::append_optional_string(out, entry.function);
-    out += ",\"path\":";
-    report_detail::append_optional_string(out, entry.path);
-    out += ",\"detail\":";
-    report_detail::append_escaped(out, entry.detail);
-    out += ",\"provenance\":";
-    report_detail::append_provenance(out, entry.provenance);
-    out.push_back('}');
+    append_report_entry_json(out, entry);
   }
   out += "]}\n";
+  return out;
+}
+
+// Streaming SHA-256 used by deterministic replay artifact naming. The state
+// is value-initialized from the standard initial hash and update order is part
+// of the canonical artifact contract.
+class sha256_hasher {
+ public:
+  void update(std::string_view data) noexcept {
+    for (const char character : data) {
+      buffer_[buffered_] = static_cast<std::uint8_t>(
+          static_cast<unsigned char>(character));
+      ++buffered_;
+      if (buffered_ == buffer_.size()) {
+        compress(buffer_.data());
+        buffered_ = 0;
+        total_bytes_ += 64U;
+      }
+    }
+  }
+
+  [[nodiscard]] std::array<std::uint8_t, 32> finish() noexcept {
+    const std::uint64_t total_bits = (total_bytes_ + buffered_) * 8U;
+    buffer_[buffered_] = 0x80U;
+    ++buffered_;
+    if (buffered_ > 56U) {
+      while (buffered_ < 64U) {
+        buffer_[buffered_] = 0U;
+        ++buffered_;
+      }
+      compress(buffer_.data());
+      buffered_ = 0;
+    }
+    while (buffered_ < 56U) {
+      buffer_[buffered_] = 0U;
+      ++buffered_;
+    }
+    for (unsigned int shift = 56U;; shift -= 8U) {
+      buffer_[buffered_] =
+          static_cast<std::uint8_t>((total_bits >> shift) & 0xFFU);
+      ++buffered_;
+      if (shift == 0U) {
+        break;
+      }
+    }
+    compress(buffer_.data());
+    std::array<std::uint8_t, 32> digest{};
+    for (std::size_t index = 0; index < 8U; ++index) {
+      const std::uint32_t word = state_[index];
+      digest[index * 4U] = static_cast<std::uint8_t>(word >> 24U);
+      digest[index * 4U + 1U] = static_cast<std::uint8_t>(word >> 16U);
+      digest[index * 4U + 2U] = static_cast<std::uint8_t>(word >> 8U);
+      digest[index * 4U + 3U] = static_cast<std::uint8_t>(word);
+    }
+    return digest;
+  }
+
+ private:
+  static constexpr std::uint32_t rotate_right(std::uint32_t value,
+                                              unsigned int amount) noexcept {
+    return (value >> amount) | (value << (32U - amount));
+  }
+
+  static constexpr std::array<std::uint32_t, 64> round_constants() noexcept {
+    return {
+        0x428A2F98U, 0x71374491U, 0xB5C0FBCFU, 0xE9B5DBA5U, 0x3956C25BU,
+        0x59F111F1U, 0x923F82A4U, 0xAB1C5ED5U, 0xD807AA98U, 0x12835B01U,
+        0x243185BEU, 0x550C7DC3U, 0x72BE5D74U, 0x80DEB1FEU, 0x9BDC06A7U,
+        0xC19BF174U, 0xE49B69C1U, 0xEFBE4786U, 0x0FC19DC6U, 0x240CA1CCU,
+        0x2DE92C6FU, 0x4A7484AAU, 0x5CB0A9DCU, 0x76F988DAU, 0x983E5152U,
+        0xA831C66DU, 0xB00327C8U, 0xBF597FC7U, 0xC6E00BF3U, 0xD5A79147U,
+        0x06CA6351U, 0x14292967U, 0x27B70A85U, 0x2E1B2138U, 0x4D2C6DFCU,
+        0x53380D13U, 0x650A7354U, 0x766A0ABBU, 0x81C2C92EU, 0x92722C85U,
+        0xA2BFE8A1U, 0xA81A664BU, 0xC24B8B70U, 0xC76C51A3U, 0xD192E819U,
+        0xD6990624U, 0xF40E3585U, 0x106AA070U, 0x19A4C116U, 0x1E376C08U,
+        0x2748774CU, 0x34B0BCB5U, 0x391C0CB3U, 0x4ED8AA4AU, 0x5B9CCA4FU,
+        0x682E6FF3U, 0x748F82EEU, 0x78A5636FU, 0x84C87814U, 0x8CC70208U,
+        0x90BEFFFAU, 0xA4506CEBU, 0xBEF9A3F7U, 0xC67178F2U};
+  }
+
+  void compress(const std::uint8_t* block) noexcept {
+    constexpr std::array<std::uint32_t, 64> constants = round_constants();
+    std::array<std::uint32_t, 64> words{};
+    for (std::size_t index = 0; index < 16U; ++index) {
+      const std::size_t offset = index * 4U;
+      words[index] =
+          (static_cast<std::uint32_t>(block[offset]) << 24U) |
+          (static_cast<std::uint32_t>(block[offset + 1U]) << 16U) |
+          (static_cast<std::uint32_t>(block[offset + 2U]) << 8U) |
+          static_cast<std::uint32_t>(block[offset + 3U]);
+    }
+    for (std::size_t index = 16U; index < 64U; ++index) {
+      const std::uint32_t previous = words[index - 15U];
+      const std::uint32_t older = words[index - 2U];
+      const std::uint32_t sigma0 = rotate_right(previous, 7U) ^
+                                   rotate_right(previous, 18U) ^
+                                   (previous >> 3U);
+      const std::uint32_t sigma1 = rotate_right(older, 17U) ^
+                                   rotate_right(older, 19U) ^ (older >> 10U);
+      words[index] = words[index - 16U] + sigma0 + words[index - 7U] +
+                     sigma1;
+    }
+    std::uint32_t a = state_[0];
+    std::uint32_t b = state_[1];
+    std::uint32_t c = state_[2];
+    std::uint32_t d = state_[3];
+    std::uint32_t e = state_[4];
+    std::uint32_t f = state_[5];
+    std::uint32_t g = state_[6];
+    std::uint32_t h = state_[7];
+    for (std::size_t index = 0; index < 64U; ++index) {
+      const std::uint32_t sum1 =
+          rotate_right(e, 6U) ^ rotate_right(e, 11U) ^
+          rotate_right(e, 25U);
+      const std::uint32_t choice = (e & f) ^ (~e & g);
+      const std::uint32_t temp1 =
+          h + sum1 + choice + constants[index] + words[index];
+      const std::uint32_t sum0 =
+          rotate_right(a, 2U) ^ rotate_right(a, 13U) ^
+          rotate_right(a, 22U);
+      const std::uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
+      const std::uint32_t temp2 = sum0 + majority;
+      h = g;
+      g = f;
+      f = e;
+      e = d + temp1;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2;
+    }
+    state_[0] += a;
+    state_[1] += b;
+    state_[2] += c;
+    state_[3] += d;
+    state_[4] += e;
+    state_[5] += f;
+    state_[6] += g;
+    state_[7] += h;
+  }
+
+  std::array<std::uint32_t, 8> state_{
+      0x6A09E667U, 0xBB67AE85U, 0x3C6EF372U, 0xA54FF53AU,
+      0x510E527FU, 0x9B05688CU, 0x1F83D9ABU, 0x5BE0CD19U};
+  std::array<std::uint8_t, 64> buffer_{};
+  std::size_t buffered_ = 0;
+  std::uint64_t total_bytes_ = 0;
+};
+
+inline std::string sha256_hex(std::string_view data) {
+  sha256_hasher hasher;
+  hasher.update(data);
+  const std::array<std::uint8_t, 32> digest = hasher.finish();
+  constexpr char hex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(64);
+  for (const std::uint8_t byte : digest) {
+    out.push_back(hex[(byte >> 4U) & 0x0FU]);
+    out.push_back(hex[byte & 0x0FU]);
+  }
   return out;
 }
 

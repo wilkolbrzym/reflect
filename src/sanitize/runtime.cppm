@@ -6,11 +6,14 @@ module;
 #include <cstdio>
 #include <cstdlib>
 #include <expected>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 export module reflect.sanitize.runtime;
@@ -650,6 +653,7 @@ struct runtime_state {
   bool violation_seen = false;
   std::uint64_t violations_seen = 0;
   std::uint64_t checks_checked = 0;
+  std::string_view replay_input{};
 
   explicit runtime_state(runtime_options configured = build_default_options())
       : options(std::move(configured)),
@@ -696,6 +700,7 @@ struct runtime_state {
     violation_seen = false;
     violations_seen = 0;
     checks_checked = 0;
+    replay_input = {};
   }
 };
 
@@ -719,6 +724,171 @@ inline std::string render_active_report_json(
       state.report, mode_name(state.options.selected_mode), input_size);
 }
 
+inline constexpr std::string_view replay_schema = "reflectsan.replay.v1";
+inline constexpr std::string_view tool_version = "0.1.0";
+inline constexpr std::uint32_t abi_version = 1;
+
+namespace detail {
+
+inline void append_hash_field(std::string& out, std::string_view field) {
+  out += std::to_string(field.size());
+  out.push_back(':');
+  out += field;
+  out.push_back(';');
+}
+
+inline void append_hash_bool(std::string& out, std::string_view key,
+                             bool value) {
+  out += key;
+  out.push_back('=');
+  out += value ? "true" : "false";
+  out.push_back(';');
+}
+
+inline void append_hash_size(std::string& out, std::string_view key,
+                             std::size_t value) {
+  out += key;
+  out.push_back('=');
+  out += std::to_string(value);
+  out.push_back(';');
+}
+
+}  // namespace detail
+
+// Canonical sorted option string for replay hashing and metadata. The
+// artifact directory is intentionally excluded so the same violation hashes
+// and names identically regardless of where artifacts are written.
+inline std::string canonical_replay_options(
+    const runtime_options& options) {
+  std::string out;
+  detail::append_hash_bool(out, "continue_mode", options.continue_mode);
+  detail::append_hash_bool(out, "exit_on_error", options.exit_on_error);
+  detail::append_hash_bool(out, "flush_each_report",
+                           options.flush_each_report);
+  out += "mode=";
+  out += mode_name(options.selected_mode);
+  out.push_back(';');
+  detail::append_hash_size(out, "quarantine_bytes",
+                           options.quarantine_bytes);
+  detail::append_hash_size(out, "report_limit", options.report_limit);
+  detail::append_hash_bool(out, "symbolize", options.symbolize);
+  detail::append_hash_bool(out, "unsigned_overflow",
+                           options.unsigned_overflow);
+  return out;
+}
+
+// Canonical replay hash over length-prefixed schema, tool version, ABI
+// version, mode, canonical options, and input bytes.
+inline std::string replay_sha256(const runtime_options& options,
+                                 std::string_view input) {
+  std::string canonical;
+  detail::append_hash_field(canonical, replay_schema);
+  detail::append_hash_field(canonical, tool_version);
+  detail::append_hash_field(canonical, std::to_string(abi_version));
+  detail::append_hash_field(canonical, mode_name(options.selected_mode));
+  detail::append_hash_field(canonical, canonical_replay_options(options));
+  detail::append_hash_field(canonical, input);
+  return core::sha256_hex(canonical);
+}
+
+// Deterministic replay command line independent of the artifact directory.
+inline std::string replay_command_text(const runtime_options& options) {
+  std::string command = "reflectsan replay --mode ";
+  command += mode_name(options.selected_mode);
+  command += " --options \"";
+  command += canonical_replay_options(options);
+  command += "\" --input input.bin --report report.json";
+  return command;
+}
+
+// Deterministic replay metadata renderer. Field order is fixed and no
+// absolute path, timestamp, hostname, or environment data is included.
+inline std::string render_replay_meta_json(
+    const runtime_options& options, const core::report_builder& report,
+    std::string_view input, std::string_view sha256) {
+  const std::string canonical = canonical_replay_options(options);
+  const std::string command = replay_command_text(options);
+  std::string out;
+  out += "{\"schema\":";
+  core::append_json_string(out, replay_schema);
+  out += ",\"tool_version\":";
+  core::append_json_string(out, tool_version);
+  out += ",\"abi_version\":";
+  out += std::to_string(abi_version);
+  out += ",\"mode\":";
+  core::append_json_string(out, mode_name(options.selected_mode));
+  out += ",\"canonical_options\":";
+  core::append_json_string(out, canonical);
+  out += ",\"input_size\":";
+  out += std::to_string(input.size());
+  out += ",\"sha256\":";
+  core::append_json_string(out, sha256);
+  out += ",\"first_error\":";
+  if (report.entries().empty()) {
+    out += "null";
+  } else {
+    core::append_report_entry_json(out, report.entries().front());
+  }
+  out += ",\"replay_command\":";
+  core::append_json_string(out, command);
+  out += "}\n";
+  return out;
+}
+
+struct replay_artifact {
+  std::string sha256{};
+  std::string directory{};
+
+  [[nodiscard]] bool ok() const noexcept { return !sha256.empty(); }
+};
+
+// Write input.bin, report.json, meta.json, and command.txt under
+// <artifact_dir>/<sha256>/. Returns an empty result on filesystem failure.
+inline replay_artifact write_replay_artifact(
+    const runtime_options& options, const core::report_builder& report,
+    std::string_view input, std::size_t input_size = core::no_value) {
+  if (options.artifact_dir.empty()) {
+    return {};
+  }
+  replay_artifact artifact{};
+  artifact.sha256 = replay_sha256(options, input);
+  const std::filesystem::path root = options.artifact_dir;
+  const std::filesystem::path directory = root / artifact.sha256;
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error) {
+    return {};
+  }
+  const std::size_t declared_size =
+      input_size == core::no_value ? input.size() : input_size;
+  const std::string report_json =
+      core::render_report_json(report, mode_name(options.selected_mode),
+                               declared_size);
+  const std::string meta_json =
+      render_replay_meta_json(options, report, input, artifact.sha256);
+  std::string command_text = replay_command_text(options);
+  command_text.push_back('\n');
+  const auto write_file = [&](const char* name,
+                              std::string_view content) -> bool {
+    std::ofstream stream{directory / name,
+                         std::ios::binary | std::ios::trunc};
+    if (!stream) {
+      return false;
+    }
+    stream.write(content.data(),
+                 static_cast<std::streamsize>(content.size()));
+    return static_cast<bool>(stream);
+  };
+  if (!write_file("input.bin", input) ||
+      !write_file("report.json", report_json) ||
+      !write_file("meta.json", meta_json) ||
+      !write_file("command.txt", command_text)) {
+    return {};
+  }
+  artifact.directory = directory.string();
+  return artifact;
+}
+
 namespace detail {
 
 inline void handle_violation_action(violation_action action,
@@ -726,7 +896,13 @@ inline void handle_violation_action(violation_action action,
   if (action == violation_action::record_only) {
     return;
   }
+  const runtime_state& state = active_runtime();
   const std::string report = render_active_report_json(input_size);
+  if (state.options.selected_mode == mode::fuzz &&
+      !state.options.artifact_dir.empty()) {
+    static_cast<void>(write_replay_artifact(
+        state.options, state.report, state.replay_input, input_size));
+  }
   static_cast<void>(std::fwrite(report.data(), 1, report.size(), stderr));
   static_cast<void>(std::fflush(stderr));
   if (action == violation_action::exit_three) {
@@ -779,23 +955,29 @@ inline void check_tape_witness(std::span<const core::tape_token> tokens,
                                std::uint32_t site_id) noexcept {
   runtime_state& state = active_runtime();
   ++state.checks_checked;
+  state.replay_input = input;
   detail::report_if_invalid(core::check_tape(tokens, input, max_depth),
                             site_id, input.size());
+  state.replay_input = {};
 }
 
 inline void check_utf8_witness(std::string_view text,
                                std::uint32_t site_id) noexcept {
   runtime_state& state = active_runtime();
   ++state.checks_checked;
+  state.replay_input = text;
   detail::report_if_invalid(core::check_utf8(text), site_id, text.size());
+  state.replay_input = {};
 }
 
 inline void check_parser_witness(const core::parser_witness& witness,
                                  std::uint32_t site_id) noexcept {
   runtime_state& state = active_runtime();
   ++state.checks_checked;
+  state.replay_input = witness.input;
   detail::report_if_invalid(core::check_parser(witness), site_id,
                             witness.input_size);
+  state.replay_input = {};
 }
 
 }  // namespace reflect::sanitize::runtime

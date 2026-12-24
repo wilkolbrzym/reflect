@@ -224,7 +224,7 @@ class parser {
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
     reflect::sanitize::runtime::check_parser_witness(
         reflect::sanitize::core::parser_witness{
-            input_.size(), pos_, source_base_, pending_.size()},
+            input_.size(), pos_, source_base_, pending_.size(), input_},
         reflect::sanitize::runtime::site_parser_run);
 #endif
     return builder_.finish(root);

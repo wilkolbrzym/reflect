@@ -2,6 +2,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -471,4 +474,113 @@ const config_error& expect_config_error(const Result& result,
                std::string_view{"config_unknown_option"});
 
       reset_runtime(build_default_options());
+    }};
+
+// @test sanitize.runtime.replay_artifact_deterministic
+[[maybe_unused]] static const registrar test_runtime_replay_artifact{
+    "sanitize.runtime.replay_artifact_deterministic", [] {
+      check_eq(reflect::sanitize::core::sha256_hex(""),
+               std::string_view{
+                   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b"
+                   "7852b855"});
+      check_eq(reflect::sanitize::core::sha256_hex("abc"),
+               std::string_view{
+                   "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff6"
+                   "1f20015ad"});
+
+      const std::filesystem::path root =
+          std::filesystem::temp_directory_path() /
+          "reflectsan-replay-artifact-test";
+      std::error_code cleanup_error;
+      std::filesystem::remove_all(root, cleanup_error);
+      std::filesystem::create_directories(root, cleanup_error);
+      check(!cleanup_error, "temporary artifact root created");
+
+      runtime_options options = collect_options();
+      options.selected_mode = mode::fuzz;
+      options.artifact_dir = root.string();
+      reset_runtime(options);
+      check_text_range_witness(
+          16, 17, 0, reflect::sanitize::runtime::site_engine_builder_finish);
+      const auto& state = active_runtime();
+      check_eq(state.report.entries().size(), std::size_t{1});
+      const std::string_view input{"{\"bad\":1}"};
+
+      const auto first =
+          reflect::sanitize::runtime::write_replay_artifact(
+              options, state.report, input, input.size());
+      check(first.ok(), "first artifact written");
+      check_eq(first.sha256.size(), std::size_t{64});
+      check_eq(reflect::sanitize::runtime::replay_sha256(options, input),
+               first.sha256);
+      const std::filesystem::path directory = root / first.sha256;
+      check_eq(first.directory, directory.string());
+      check(std::filesystem::exists(directory / "input.bin"),
+            "input artifact exists");
+      check(std::filesystem::exists(directory / "report.json"),
+            "report artifact exists");
+      check(std::filesystem::exists(directory / "meta.json"),
+            "meta artifact exists");
+      check(std::filesystem::exists(directory / "command.txt"),
+            "command artifact exists");
+
+      const auto read = [](const std::filesystem::path& path) {
+        std::ifstream stream{path, std::ios::binary};
+        return std::string{std::istreambuf_iterator<char>{stream},
+                           std::istreambuf_iterator<char>{}};
+      };
+      const std::string input_bytes = read(directory / "input.bin");
+      const std::string report_bytes = read(directory / "report.json");
+      const std::string meta_bytes = read(directory / "meta.json");
+      const std::string command_bytes = read(directory / "command.txt");
+      check_eq(input_bytes, std::string{input});
+      check_eq(report_bytes,
+               reflect::sanitize::core::render_report_json(
+                   state.report, "fuzz", input.size()));
+      check(meta_bytes.find("\"schema\":\"reflectsan.replay.v1\"") !=
+                std::string::npos,
+            "meta schema");
+      check(meta_bytes.find("\"tool_version\":\"0.1.0\"") !=
+                std::string::npos,
+            "meta tool version");
+      check(meta_bytes.find("\"abi_version\":1") != std::string::npos,
+            "meta abi version");
+      check(meta_bytes.find("\"mode\":\"fuzz\"") != std::string::npos,
+            "meta mode");
+      check(meta_bytes.find("mode=fuzz;") != std::string::npos,
+            "meta canonical options");
+      check(meta_bytes.find("\"input_size\":9") != std::string::npos,
+            "meta input size");
+      check(meta_bytes.find(first.sha256) != std::string::npos,
+            "meta sha256");
+      check(meta_bytes.find("\"name\":\"text_offset_out_of_range\"") !=
+                std::string::npos,
+            "meta first error");
+      check(meta_bytes.find(root.string()) == std::string::npos,
+            "meta excludes artifact directory path");
+      check(command_bytes.find("reflectsan replay --mode fuzz") == 0U,
+            "command text starts with replay command");
+      check(command_bytes.find("mode=fuzz;") != std::string::npos,
+            "command carries canonical options");
+
+      const auto second =
+          reflect::sanitize::runtime::write_replay_artifact(
+              options, state.report, input, input.size());
+      check_eq(second.sha256, first.sha256);
+      check_eq(read(directory / "input.bin"), input_bytes);
+      check_eq(read(directory / "report.json"), report_bytes);
+      check_eq(read(directory / "meta.json"), meta_bytes);
+      check_eq(read(directory / "command.txt"), command_bytes);
+
+      runtime_options moved = options;
+      moved.artifact_dir = (root / "other").string();
+      check_eq(reflect::sanitize::runtime::replay_sha256(moved, input),
+               first.sha256);
+      moved.report_limit = options.report_limit + 1U;
+      check(reflect::sanitize::runtime::replay_sha256(moved, input) !=
+                first.sha256,
+            "report limit participates in replay hash");
+
+      reset_runtime(build_default_options());
+      std::filesystem::remove_all(root, cleanup_error);
     }};
