@@ -64,6 +64,13 @@ struct enum_entry {
   std::string_view name;
 };
 
+// Deterministic bound on reflected container nesting for to_document and
+// from_document/from_value. This mirrors the format frontend hard depth limit
+// (engine::format::hard_max_depth = 4096) so reflection accepts the same
+// container depth as the parsers and builders; the format module imports this
+// module, so the value is duplicated rather than imported back.
+inline constexpr std::size_t reflection_max_depth = 4096;
+
 namespace detail {
 
 template <class T>
@@ -755,6 +762,16 @@ inline std::unexpected<error> failure(error_code code, std::string message,
       error{0, std::move(message), code, 0, 0, std::move(path)}};
 }
 
+inline std::unexpected<error> reflection_depth_failure() {
+  return failure(error_code::max_depth, "maximum nesting depth exceeded");
+}
+
+inline void check_reflection_depth(std::size_t depth) {
+  if (depth >= reflection_max_depth) {
+    throw std::length_error("maximum nesting depth exceeded");
+  }
+}
+
 inline std::string escape_token(std::string_view token) {
   std::string out;
   out.reserve(token.size());
@@ -785,7 +802,7 @@ inline void merge_stats(build_stats& total, const build_stats& part) noexcept {
 }
 
 template <class T>
-build_stats measure_node(const T& input);
+build_stats measure_node(const T& input, std::size_t depth = 0);
 
 inline std::string_view map_key_view(const std::string& key) noexcept {
   return key;
@@ -796,7 +813,7 @@ inline std::string_view map_key_view(std::string_view key) noexcept {
 }
 
 template <class T>
-build_stats measure_node(const T& input) {
+build_stats measure_node(const T& input, std::size_t depth) {
   using bare = bare_t<T>;
   build_stats stats;
   if constexpr (std::is_same_v<bare, bool>) {
@@ -813,9 +830,10 @@ build_stats measure_node(const T& input) {
     if (!input.has_value()) {
       stats.nodes = 1;
     } else {
-      stats = measure_node(*input);
+      stats = measure_node(*input, depth);
     }
   } else if constexpr (is_vector_v<bare>) {
+    check_reflection_depth(depth);
     using element_type = typename vector_traits<bare>::value_type;
     stats.nodes = 1;
     stats.elements = input.size();
@@ -823,16 +841,17 @@ build_stats measure_node(const T& input) {
       stats.nodes += input.size();
     } else {
       for (const auto& item : input) {
-        const build_stats child = measure_node(item);
+        const build_stats child = measure_node(item, depth + 1);
         merge_stats(stats, child);
       }
     }
   } else if constexpr (is_fixed_sequence_v<bare>) {
+    check_reflection_depth(depth);
     stats.nodes = 1;
     stats.elements = std::tuple_size_v<bare>;
     for_each_index<std::tuple_size_v<bare>>([&](auto constant) {
       constexpr std::size_t Index = decltype(constant)::value;
-      merge_stats(stats, measure_node(std::get<Index>(input)));
+      merge_stats(stats, measure_node(std::get<Index>(input), depth + 1));
     });
   } else if constexpr (is_map_v<bare>) {
     using key_type = typename map_traits<bare>::key_type;
@@ -840,16 +859,18 @@ build_stats measure_node(const T& input) {
       static_assert(unsupported<key_type>,
                     "map key type must be std::string or std::string_view");
     } else {
+      check_reflection_depth(depth);
       stats.nodes = 1;
       stats.members = input.size();
       for (const auto& entry : input) {
         stats.text_bytes += map_key_view(entry.first).size();
-        merge_stats(stats, measure_node(entry.second));
+        merge_stats(stats, measure_node(entry.second, depth + 1));
       }
     }
   } else if constexpr (std::is_enum_v<bare>) {
     stats.nodes = 1;
   } else if constexpr (reflected_object<bare>) {
+    check_reflection_depth(depth);
     stats.nodes = 1;
     if constexpr (reflectable<bare> && !has_bases<bare>) {
       static_assert(
@@ -857,23 +878,23 @@ build_stats measure_node(const T& input) {
           "reflect.engine.reflection: duplicate serialized field name across "
           "inherited and own reflected fields; every field name must be unique "
           "across the base hierarchy and the derived type");
-      for_each_own_field(input, [&stats](std::string_view name,
-                                         const auto& item) {
+      for_each_own_field(input, [&stats, depth](std::string_view name,
+                                                const auto& item) {
         using member_type = bare_t<decltype(item)>;
         static_assert(reflection_supported<member_type>(),
                       unsupported_field_message<bare, member_type>());
-        build_stats child = measure_node(item);
+        build_stats child = measure_node(item, depth + 1);
         child.text_bytes += name.size();
         child.members += 1;
         merge_stats(stats, child);
       });
     } else {
-      for_each_field(input, [&stats](std::string_view name,
-                                     const auto& item) {
+      for_each_field(input, [&stats, depth](std::string_view name,
+                                            const auto& item) {
         using member_type = bare_t<decltype(item)>;
         static_assert(reflection_supported<member_type>(),
                       unsupported_field_message<bare, member_type>());
-        build_stats child = measure_node(item);
+        build_stats child = measure_node(item, depth + 1);
         child.text_bytes += name.size();
         child.members += 1;
         merge_stats(stats, child);
@@ -886,7 +907,8 @@ build_stats measure_node(const T& input) {
 }
 
 template <class T>
-std::uint32_t build_node(builder& out, const T& input) {
+std::uint32_t build_node(builder& out, const T& input,
+                         std::size_t depth = 0) {
   using bare = bare_t<T>;
   if constexpr (std::is_same_v<bare, bool>) {
     return out.make_bool(input);
@@ -913,8 +935,9 @@ std::uint32_t build_node(builder& out, const T& input) {
     if (!input.has_value()) {
       return out.make_null();
     }
-    return build_node(out, *input);
+    return build_node(out, *input, depth);
   } else if constexpr (is_vector_v<bare>) {
+    check_reflection_depth(depth);
     using element_type = typename vector_traits<bare>::value_type;
     std::vector<std::uint32_t> elements;
     elements.reserve(input.size());
@@ -924,16 +947,17 @@ std::uint32_t build_node(builder& out, const T& input) {
       }
     } else {
       for (const auto& item : input) {
-        elements.push_back(build_node(out, item));
+        elements.push_back(build_node(out, item, depth + 1));
       }
     }
     return out.make_array(std::move(elements));
   } else if constexpr (is_fixed_sequence_v<bare>) {
+    check_reflection_depth(depth);
     std::vector<std::uint32_t> elements;
     elements.reserve(std::tuple_size_v<bare>);
     for_each_index<std::tuple_size_v<bare>>([&](auto constant) {
       constexpr std::size_t Index = decltype(constant)::value;
-      elements.push_back(build_node(out, std::get<Index>(input)));
+      elements.push_back(build_node(out, std::get<Index>(input), depth + 1));
     });
     return out.make_array(std::move(elements));
   } else if constexpr (is_map_v<bare>) {
@@ -943,6 +967,7 @@ std::uint32_t build_node(builder& out, const T& input) {
                     "map key type must be std::string or std::string_view");
       return out.make_null();
     } else {
+      check_reflection_depth(depth);
       std::vector<builder::object_entry> entries;
       entries.reserve(input.size());
       if constexpr (map_traits<bare>::is_unordered) {
@@ -961,12 +986,13 @@ std::uint32_t build_node(builder& out, const T& input) {
         for (const auto* entry : ordered) {
           entries.push_back(builder::object_entry{
               map_key_view(entry->first),
-              build_node(out, entry->second)});
+              build_node(out, entry->second, depth + 1)});
         }
       } else {
         for (const auto& entry : input) {
           entries.push_back(builder::object_entry{
-              map_key_view(entry.first), build_node(out, entry.second)});
+              map_key_view(entry.first),
+              build_node(out, entry.second, depth + 1)});
         }
       }
       return out.make_object(std::move(entries));
@@ -993,9 +1019,10 @@ std::uint32_t build_node(builder& out, const T& input) {
     } else if constexpr (std::is_same_v<underlying, bool>) {
       return out.make_bool(static_cast<underlying>(input));
     } else {
-      return build_node(out, static_cast<underlying>(input));
+      return build_node(out, static_cast<underlying>(input), depth);
     }
   } else if constexpr (reflected_object<bare>) {
+    check_reflection_depth(depth);
     if constexpr (reflectable<bare> && !has_bases<bare>) {
       static_assert(
           inheritance_names_unique<bare>(),
@@ -1023,19 +1050,19 @@ std::uint32_t build_node(builder& out, const T& input) {
                         unsupported_field_message<bare, member_type>());
           entries[Index] = builder::object_entry{
               descriptor.name,
-              build_node(out, input.*(descriptor.member))};
+              build_node(out, input.*(descriptor.member), depth + 1)};
         });
         return out.make_object_from(entries.data(), field_count);
       }
     } else {
       std::vector<builder::object_entry> entries;
-      for_each_field(input, [&out, &entries](std::string_view name,
-                                             const auto& item) {
+      for_each_field(input, [&out, &entries, depth](
+                                std::string_view name, const auto& item) {
         using member_type = bare_t<decltype(item)>;
         static_assert(reflection_supported<member_type>(),
                       unsupported_field_message<bare, member_type>());
         entries.push_back(builder::object_entry{
-            name, build_node(out, item)});
+            name, build_node(out, item, depth + 1)});
       });
       return out.make_object(std::move(entries));
     }
@@ -1209,12 +1236,13 @@ inline std::uint8_t lookup_field(
 }
 
 template <class T>
-result<T> read_node(const value& input);
+result<T> read_node(const value& input, std::size_t depth = 0);
 
 template <class T, class Tuple, std::size_t... Index>
 result<T> read_object_fields_in_order(const value& input, T& out,
                                       const Tuple& descriptors,
                                       const field_metadata& meta,
+                                      std::size_t depth,
                                       std::index_sequence<Index...>) {
   constexpr std::size_t field_count = sizeof...(Index);
   constexpr std::size_t no_member = static_cast<std::size_t>(-1);
@@ -1261,7 +1289,7 @@ result<T> read_object_fields_in_order(const value& input, T& out,
       return;
     }
     const value member = input[member_index];
-    result<member_type> parsed = read_node<member_type>(member);
+    result<member_type> parsed = read_node<member_type>(member, depth + 1);
     if (!parsed) {
       error nested = std::move(parsed.error());
       std::string detail_message = std::move(nested.message);
@@ -1284,7 +1312,7 @@ result<T> read_object_fields_in_order(const value& input, T& out,
 }
 
 template <class T>
-result<T> read_object_fields_legacy(const value& input) {
+result<T> read_object_fields_legacy(const value& input, std::size_t depth) {
   T out{};
   const auto& descriptors = reflect_fields(out);
   error current;
@@ -1312,7 +1340,7 @@ result<T> read_object_fields_legacy(const value& input) {
             }
             return;
           }
-          result<member_type> parsed = read_node<member_type>(*found);
+          result<member_type> parsed = read_node<member_type>(*found, depth + 1);
           if (!parsed) {
             error problem = std::move(parsed.error());
             std::string detail_message = std::move(problem.message);
@@ -1337,9 +1365,12 @@ result<T> read_object_fields_legacy(const value& input) {
 }
 
 template <class T>
-result<T> read_inherited_object(const value& input) {
+result<T> read_inherited_object(const value& input, std::size_t depth) {
   if (!input.is_object()) {
     return failure(error_code::type_mismatch, "expected object");
+  }
+  if (depth >= reflection_max_depth) {
+    return reflection_depth_failure();
   }
   T out{};
   error current;
@@ -1376,7 +1407,7 @@ result<T> read_inherited_object(const value& input) {
           }
           return true;
         }
-        result<member_type> parsed = read_node<member_type>(*found);
+        result<member_type> parsed = read_node<member_type>(*found, depth + 1);
         if (!parsed) {
           error problem = std::move(parsed.error());
           std::string detail_message = std::move(problem.message);
@@ -1398,7 +1429,7 @@ result<T> read_inherited_object(const value& input) {
 }
 
 template <class T>
-result<T> read_node(const value& input) {
+result<T> read_node(const value& input, std::size_t depth) {
   using bare = bare_t<T>;
   if constexpr (std::is_same_v<bare, bool>) {
     if (!input.is_bool()) {
@@ -1451,7 +1482,7 @@ result<T> read_node(const value& input) {
     if (input.is_null()) {
       return T{std::nullopt};
     }
-    result<inner_type> inner = read_node<inner_type>(input);
+    result<inner_type> inner = read_node<inner_type>(input, depth);
     if (!inner) {
       return std::unexpected<error>{std::move(inner.error())};
     }
@@ -1461,11 +1492,15 @@ result<T> read_node(const value& input) {
     if (!input.is_array()) {
       return failure(error_code::type_mismatch, "expected array");
     }
+    if (depth >= reflection_max_depth) {
+      return reflection_depth_failure();
+    }
     T out{};
     const std::size_t count = input.size();
     out.reserve(count);
     for (std::size_t index = 0; index < count; ++index) {
-      result<element_type> element = read_node<element_type>(input[index]);
+      result<element_type> element =
+          read_node<element_type>(input[index], depth + 1);
       if (!element) {
         error problem = std::move(element.error());
         problem.path = "/" + std::to_string(index) + problem.path;
@@ -1477,6 +1512,9 @@ result<T> read_node(const value& input) {
   } else if constexpr (is_fixed_sequence_v<bare>) {
     if (!input.is_array()) {
       return failure(error_code::type_mismatch, "expected array");
+    }
+    if (depth >= reflection_max_depth) {
+      return reflection_depth_failure();
     }
     constexpr std::size_t expected_size = std::tuple_size_v<bare>;
     if (input.size() != expected_size) {
@@ -1494,7 +1532,7 @@ result<T> read_node(const value& input) {
       }
       using element_type = std::tuple_element_t<Index, bare>;
       result<element_type> parsed =
-          read_node<element_type>(input[Index]);
+          read_node<element_type>(input[Index], depth + 1);
       if (!parsed) {
         problem = std::move(parsed.error());
         problem.path = "/" + std::to_string(Index) + problem.path;
@@ -1519,12 +1557,16 @@ result<T> read_node(const value& input) {
       if (!input.is_object()) {
         return failure(error_code::type_mismatch, "expected object");
       }
+      if (depth >= reflection_max_depth) {
+        return reflection_depth_failure();
+      }
       T out{};
       const std::size_t count = input.size();
       for (std::size_t index = 0; index < count; ++index) {
         const std::string_view key_text = input.key_at(index);
         const value member = input[index];
-        result<mapped_type> parsed = read_node<mapped_type>(member);
+        result<mapped_type> parsed =
+            read_node<mapped_type>(member, depth + 1);
         if (!parsed) {
           error problem = std::move(parsed.error());
           std::string message = "field '";
@@ -1564,17 +1606,20 @@ result<T> read_node(const value& input) {
       return result_value;
     } else {
       using underlying = std::underlying_type_t<bare>;
-      result<underlying> parsed = read_node<underlying>(input);
+      result<underlying> parsed = read_node<underlying>(input, depth);
       if (!parsed) {
         return std::unexpected<error>{std::move(parsed.error())};
       }
       return static_cast<bare>(*parsed);
     }
   } else if constexpr (has_bases<bare>) {
-    return read_inherited_object<T>(input);
+    return read_inherited_object<T>(input, depth);
   } else if constexpr (reflectable<bare>) {
     if (!input.is_object()) {
       return failure(error_code::type_mismatch, "expected object");
+    }
+    if (depth >= reflection_max_depth) {
+      return reflection_depth_failure();
     }
     T out{};
     static_assert(
@@ -1588,10 +1633,10 @@ result<T> read_node(const value& input) {
     if constexpr (field_count <= 64) {
       const field_metadata& meta = metadata_for(descriptors);
       return read_object_fields_in_order<T>(
-          input, out, descriptors, meta,
+          input, out, descriptors, meta, depth,
           std::make_index_sequence<field_count>{});
     }
-    return read_object_fields_legacy<T>(input);
+    return read_object_fields_legacy<T>(input, depth);
   } else {
     static_assert(unsupported<bare>, unsupported_type_message<bare>());
     return failure(error_code::type_mismatch,
