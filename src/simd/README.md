@@ -15,7 +15,9 @@ no format syntax and imports no engine or format module.
 - `simd.cppm` (`reflect.simd`): umbrella export and runtime dispatch
 
 The umbrella conditionally exports x86 partitions on x86 targets and the NEON
-partition on aarch64 targets. The SWAR partition is always available.
+partition on aarch64 targets. The SWAR partition is always available. SWAR
+byte-lane masks and integer chunk loads use explicit little-endian scalar loads,
+so results are independent of host byte order.
 
 ## Runtime dispatch
 

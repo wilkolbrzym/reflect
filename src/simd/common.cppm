@@ -1,6 +1,8 @@
 module;
 
+#include <bit>
 #include <cstdint>
+#include <cstring>
 
 export module reflect.simd:common;
 
@@ -28,6 +30,26 @@ struct block_masks {
 };
 
 namespace detail {
+
+// Loads little-endian scalars from unaligned byte buffers. The byte at data[0]
+// occupies the least significant bits on every host byte order.
+inline std::uint16_t load_u16_le(const char* data) noexcept {
+  std::uint16_t value = 0;
+  std::memcpy(&value, data, sizeof(value));
+  if constexpr (std::endian::native == std::endian::big) {
+    value = std::byteswap(value);
+  }
+  return value;
+}
+
+inline std::uint64_t load_u64_le(const char* data) noexcept {
+  std::uint64_t value = 0;
+  std::memcpy(&value, data, sizeof(value));
+  if constexpr (std::endian::native == std::endian::big) {
+    value = std::byteswap(value);
+  }
+  return value;
+}
 
 // Shared nibble lookup tables for SIMD classifiers. For each byte, the class
 // byte is the AND of the low-nibble and high-nibble lookups. Bit 0 and bit 1
