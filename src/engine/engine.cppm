@@ -352,6 +352,24 @@ inline bool key_aliases_text(std::string_view key, const char* begin,
   return !before(key.data(), begin) && before(key.data(), end);
 }
 
+// Grows a vector geometrically so repeated small appends stay amortized O(1),
+// while a single large batch still reserves exactly what it needs.
+template <class T, class Allocator>
+inline void reserve_for_append(std::vector<T, Allocator>& values,
+                               std::size_t extra) {
+  if (extra == 0) {
+    return;
+  }
+  const std::size_t needed = values.size() + extra;
+  if (needed <= values.capacity()) {
+    return;
+  }
+  const std::size_t max = std::numeric_limits<std::size_t>::max();
+  const std::size_t capacity = values.capacity();
+  const std::size_t doubled = capacity > max / 2 ? max : capacity * 2;
+  values.reserve(doubled > needed ? doubled : needed);
+}
+
 template <class T>
 class pooled_allocator {
  public:
@@ -1380,7 +1398,7 @@ inline std::uint32_t builder::make_string(std::string_view value) {
 inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
   const auto offset = static_cast<std::uint32_t>(doc_.elements_.size());
   const auto count = elements.size();
-  doc_.elements_.reserve(doc_.elements_.size() + count);
+  detail::reserve_for_append(doc_.elements_, count);
   if (!elements.empty()) {
     doc_.elements_.insert(doc_.elements_.end(), elements.begin(),
                           elements.end());
@@ -1406,9 +1424,9 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
     aliased = aliased ||
               detail::key_aliases_text(entry.key, text_begin, text_end);
   }
-  doc_.members_.reserve(doc_.members_.size() + members.size());
+  detail::reserve_for_append(doc_.members_, members.size());
   if (!aliased) {
-    doc_.text_.reserve(doc_.text_.size() + key_bytes);
+    detail::reserve_for_append(doc_.text_, key_bytes);
   }
   for (const auto& entry : members) {
     const auto key_offset = static_cast<std::uint32_t>(doc_.text_.size());
@@ -1435,7 +1453,7 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
     count = 0;
   }
   const auto offset = static_cast<std::uint32_t>(doc_.elements_.size());
-  doc_.elements_.reserve(doc_.elements_.size() + count);
+  detail::reserve_for_append(doc_.elements_, count);
   if (count != 0) {
     doc_.elements_.insert(doc_.elements_.end(), elements, elements + count);
   }
@@ -1464,9 +1482,9 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
     aliased = aliased ||
               detail::key_aliases_text(members[i].key, text_begin, text_end);
   }
-  doc_.members_.reserve(doc_.members_.size() + count);
+  detail::reserve_for_append(doc_.members_, count);
   if (!aliased) {
-    doc_.text_.reserve(doc_.text_.size() + key_bytes);
+    detail::reserve_for_append(doc_.text_, key_bytes);
   }
   for (std::size_t i = 0; i < count; ++i) {
     const object_entry& entry = members[i];
@@ -1592,7 +1610,7 @@ inline std::uint32_t builder::make_object_from_ranges(
     count = 0;
   }
   const auto offset = static_cast<std::uint32_t>(doc_.members_.size());
-  doc_.members_.reserve(doc_.members_.size() + count);
+  detail::reserve_for_append(doc_.members_, count);
   for (std::size_t i = 0; i < count; ++i) {
     document::member entry;
     entry.key_offset = entries[i].key_offset;
