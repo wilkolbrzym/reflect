@@ -42,6 +42,15 @@ set(
   "256"
   CACHE STRING "Default ReflectSan report entry cap"
 )
+set(
+  REFLECTSAN_PLUGIN
+  "OFF"
+  CACHE STRING "ReflectSan compiler pass plugin target (OFF or clang)"
+)
+
+if(NOT REFLECTSAN_PLUGIN MATCHES "^(OFF|clang)$")
+  message(FATAL_ERROR "REFLECTSAN_PLUGIN must be OFF or clang")
+endif()
 
 if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
   if(NOT REFLECTSAN_MODE MATCHES "^(fast|full|fuzz|ci)$")
@@ -218,6 +227,10 @@ endif()
 if(REFLECT_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+if(REFLECTSAN_PLUGIN STREQUAL "clang")
+  add_subdirectory(tools/reflectsan_plugin)
 endif()
 
 if(REFLECT_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/CMakeLists.txt")
