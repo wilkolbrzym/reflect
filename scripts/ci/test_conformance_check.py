@@ -340,6 +340,81 @@ def main() -> int:
         "auto-label.yml must not check out pull request head code",
     )
 
+    expect_error(
+        "fuzz adaptive timeout wiring",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_fuzz || 80) }}",
+                "timeout-minutes: 90",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz.yml workflow budget wiring missing: fromJSON(needs.plan.outputs.job_timeout_fuzz",
+    )
+    expect_error(
+        "fuzz budget validator missing",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace("scripts/ci/workflow_budget.py", "echo skip"),
+            encoding="utf-8",
+        ),
+        "fuzz.yml workflow budget wiring missing: scripts/ci/workflow_budget.py",
+    )
+    expect_error(
+        "fuzz budget output missing",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace("steps.validate.outputs.budget_fuzz", "old"),
+            encoding="utf-8",
+        ),
+        "fuzz.yml workflow budget wiring missing: steps.validate.outputs.budget_fuzz",
+    )
+    expect_error(
+        "stress adaptive timeout wiring",
+        lambda root: (root / ".github" / "workflows" / "stress.yml").write_text(
+            (root / ".github" / "workflows" / "stress.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_stress || 80) }}",
+                "timeout-minutes: 90",
+            ),
+            encoding="utf-8",
+        ),
+        "stress.yml workflow budget wiring missing: fromJSON(needs.plan.outputs.job_timeout_stress",
+    )
+    expect_error(
+        "stress dispatch only",
+        lambda root: (root / ".github" / "workflows" / "stress.yml").write_text(
+            (root / ".github" / "workflows" / "stress.yml").read_text(encoding="utf-8")
+            + "\npull_request:\n",
+            encoding="utf-8",
+        ),
+        "stress workflow must remain dispatch-only",
+    )
+    expect_error(
+        "manifest workflow contract drift",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["budgets"]["workflows"]["stress"].__setitem__(
+                "manual_max_minutes", 30
+            ),
+        ),
+        "manual_max_minutes must be >=",
+    )
+    expect_error(
+        "reflectsan job budget wiring",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+            + "\n  reflectsan:\n    runs-on: ubuntu-24.04\n",
+            encoding="utf-8",
+        ),
+        "ci.yml reflectsan job missing budget wiring: needs.plan.outputs.budget_reflectsan",
+    )
+
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")
