@@ -1262,6 +1262,85 @@ auto reflect_fields(const edge_bag&) {
       check(document_overload.has_value(), "value pointer overload");
     }};
 
+// @test api.edge.dom.find_path_invalid_root
+[[maybe_unused]] static const registrar test_api_edge_find_path_invalid_root{
+    "api.edge.dom.find_path_invalid_root", [] {
+      const value invalid{};
+      check(!invalid.valid(), "default DOM value invalid");
+      check(invalid.failed(), "default DOM value failed");
+      check(parse_dom("null").root().valid(), "parsed null root valid");
+      check(!parse_dom("1").root()["missing"].valid(),
+            "non-object key lookup invalid");
+      check(!parse_dom("[1]").root()[5].valid(),
+            "out-of-range lookup invalid");
+      const document empty_doc;
+      check(!empty_doc.root().valid(), "empty document root invalid");
+
+      auto expect_invalid_root = [&](const auto& result,
+                                     std::string_view pointer,
+                                     std::string_view what) {
+        if (result) {
+          fail(std::string{what} + " unexpectedly succeeded");
+        }
+        const auto& error = result.error();
+        if (error.code != error_code::missing_key ||
+            error.message != "invalid root value" ||
+            std::string_view{error.path} != pointer ||
+            error.offset != 0 || error.line != 0 || error.column != 0) {
+          fail(std::string{what} + " wrong error: got " +
+               reflect::test::describe(error));
+        }
+      };
+
+      for (const std::string_view pointer :
+           {std::string_view{}, std::string_view{"/a"}}) {
+        expect_invalid_root(reflect::json::find_path(invalid, pointer),
+                            pointer, "invalid value find_path");
+        expect_invalid_root(reflect::json::find_path(empty_doc, pointer),
+                            pointer, "empty document find_path");
+        expect_invalid_root(reflect::json::get_path<int>(invalid, pointer),
+                            pointer, "invalid value get_path");
+        expect_invalid_root(reflect::json::get_path<int>(empty_doc, pointer),
+                            pointer, "empty document get_path");
+      }
+
+      const reflect::json::ondemand::value od_invalid{};
+      const auto dom_error = reflect::json::get_path<int>(invalid, "");
+      const auto od_error = od_invalid.get_path<int>("");
+      check(!dom_error.has_value(), "DOM invalid root get_path fails");
+      check(!od_error.has_value(), "on-demand invalid root get_path fails");
+      if (!dom_error && !od_error) {
+        check_eq(dom_error.error().code, od_error.error().code);
+        check_eq(dom_error.error().message, od_error.error().message);
+        check_eq(dom_error.error().path, od_error.error().path);
+      }
+    }};
+
+// @test api.edge.numbers.negative_zero_unsigned
+[[maybe_unused]] static const registrar test_api_edge_negative_zero_unsigned{
+    "api.edge.numbers.negative_zero_unsigned", [] {
+      const document doc = parse_dom("-0");
+      check_eq(*reflect::json::get<std::uint64_t>(doc), std::uint64_t{0});
+      check_eq(*reflect::json::get_path<std::uint64_t>(doc, ""),
+               std::uint64_t{0});
+      check_eq(*reflect::json::get<std::int64_t>(doc), std::int64_t{0});
+      const auto negative =
+          reflect::json::get<std::uint64_t>(parse_dom("-1"));
+      expect_result_error(negative, error_code::out_of_range, "",
+                          "DOM unsigned get rejects -1");
+      if (!negative) {
+        check_eq(negative.error().message,
+                 std::string{"integer out of range"});
+      }
+      const auto fraction =
+          reflect::json::get<std::uint64_t>(parse_dom("-0.0"));
+      expect_result_error(fraction, error_code::type_mismatch, "",
+                          "DOM unsigned get rejects -0.0");
+      if (!fraction) {
+        check_eq(fraction.error().message, std::string{"expected integer"});
+      }
+    }};
+
 // @test api.edge.dom.get_path_typed
 [[maybe_unused]] static const registrar test_api_edge_get_path_typed{
     "api.edge.dom.get_path_typed", [] {
