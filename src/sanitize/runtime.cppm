@@ -1,8 +1,6 @@
 module;
 
-#include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -722,22 +720,9 @@ static_assert(detail::site_descriptor_table[12].site_id ==
 
 // Sorted static site and proof table for manifest export. The table is
 // ordered by site_id with site_key as a deterministic tie-break so callers can
-// detect and reject unresolved 32-bit collisions.
-inline std::span<const site_descriptor> site_manifest() noexcept {
-  static constexpr auto ordered = []() constexpr {
-    std::array<site_descriptor, detail::site_descriptor_table.size()> items =
-        detail::site_descriptor_table;
-    std::sort(items.begin(), items.end(),
-              [](const site_descriptor& left, const site_descriptor& right) {
-                if (left.site_id != right.site_id) {
-                  return left.site_id < right.site_id;
-                }
-                return left.site_key < right.site_key;
-              });
-    return items;
-  }();
-  return ordered;
-}
+// detect and reject unresolved 32-bit collisions. The definition is emitted
+// once in the compiled module implementation unit.
+std::span<const site_descriptor> site_manifest() noexcept;
 
 // Verifies the static manifest contract: every descriptor recomputes from its
 // tuple and no two descriptors share a folded 32-bit site id or 64-bit key.
@@ -798,16 +783,11 @@ inline constexpr std::string_view violation_action_name(
 // Deterministic process-wide thread registry. Thread 0 is the first thread
 // that touches the runtime, which is the main thread for single-threaded
 // programs. Registration order is fixed by program execution; cross-thread
-// execution order is not part of the deterministic guarantee.
-inline std::uint32_t allocate_thread_id() noexcept {
-  static std::atomic<std::uint32_t> next_id{0};
-  return next_id.fetch_add(1, std::memory_order_relaxed);
-}
+// execution order is not part of the deterministic guarantee. Definitions are
+// emitted once in the compiled module implementation unit.
+std::uint32_t allocate_thread_id() noexcept;
 
-inline std::uint32_t current_thread_id() noexcept {
-  static thread_local const std::uint32_t identifier = allocate_thread_id();
-  return identifier;
-}
+std::uint32_t current_thread_id() noexcept;
 
 struct runtime_state {
   runtime_options options{};
@@ -867,10 +847,10 @@ struct runtime_state {
   }
 };
 
-inline runtime_state& active_runtime() noexcept {
-  static thread_local runtime_state state;
-  return state;
-}
+// Thread-local active runtime state with a single definition in the compiled
+// module implementation unit so every importer shares one registry and state
+// instance instead of a per-TU inline function-local static.
+runtime_state& active_runtime() noexcept;
 
 inline void reset_runtime(const runtime_options& options) {
   active_runtime().reset(options);

@@ -106,11 +106,20 @@ def check_repository(root: Path = ROOT) -> tuple[list[str], str]:
         if path.suffix in {".h", ".hpp", ".hxx", ".hh"}:
             errors.append(f"project header not allowed: {path.relative_to(root)}")
         if path.suffix == ".cpp":
-            errors.append(f"cpp source outside module unit: {path.relative_to(root)}")
+            text = path.read_text(encoding="utf-8")
+            is_implementation = bool(
+                re.search(
+                    r"(?m)^module\s+[A-Za-z_][A-Za-z0-9_.]*\s*;\s*$", text
+                )
+            )
+            if not is_implementation:
+                errors.append(f"cpp source outside module unit: {path.relative_to(root)}")
         if path.suffix == ".cppm":
             text = path.read_text(encoding="utf-8")
             if "export module" not in text:
-                errors.append(f"module unit without export module: {path.relative_to(root)}")
+                errors.append(
+                    f"module unit without export module: {path.relative_to(root)}"
+                )
             if '#include "' in text:
                 errors.append(f"project header include in module: {path.relative_to(root)}")
 
