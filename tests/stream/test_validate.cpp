@@ -947,3 +947,283 @@ void expect_validate_many_error(
                  "unexpected token");
       }
     }};
+
+// @test validate.fast_path.parity
+[[maybe_unused]] static const registrar test_validate_fast_path_parity{
+    "validate.fast_path.parity", [] {
+      const auto same = [](std::string_view input,
+                           const parse_options& options,
+                           std::string_view what) {
+        const auto reference = reflect::json::scanner::build(input, options);
+        const auto result = validate(input, options);
+        if (reference) {
+          if (!result) {
+            fail(std::string{what} + " rejected valid input: " +
+                 reflect::test::describe(result.error()));
+          }
+          check(is_valid(input, options), "is_valid agrees on valid input");
+          return;
+        }
+        if (result) {
+          fail(std::string{what} + " accepted invalid input");
+        }
+        const error& expected = reference.error();
+        const error& actual = result.error();
+        if (actual.offset != expected.offset || actual.code != expected.code ||
+            actual.line != expected.line ||
+            actual.column != expected.column ||
+            std::string_view{actual.message} != expected.message ||
+            std::string_view{actual.path} != expected.path) {
+          fail(std::string{what} + " diagnostic mismatch: got " +
+               reflect::test::describe(actual) + " expected " +
+               reflect::test::describe(expected));
+        }
+        check(!is_valid(input, options), "is_valid agrees on invalid input");
+      };
+
+      const std::string_view corpus[] = {
+          "",           " ",          "\t\r\n",       "null",
+          "true",       "false",      "0",            "-0",
+          "01",         "-",          "1.",           "1e",
+          "1e+",        "1e-2",       "1.5E+3",       "\"\"",
+          "\"abc\"",    "\"abc",      "\"a\\\"b\"",   "\"\\u0041\"",
+          "\"\\uD834\\uDD1E\"",        "\"\\uD834\"",  "\"\\uDD1E\"",
+          "\"\\uD834x\"",              "\"\\uD834\\u0041\"",
+          "\"\\q\"",    "\"a\nb\"",   "\"\\/\\b\\f\\n\\r\\t\"",
+          "[]",         "[1,2,3]",    "[1,]",         "[1 2]",
+          "{}",         "{\"a\":1}",  "{\"a\":}",     "{\"a\":1,}",
+          "{\"a\" 1}",  "{\"a\":1} x", "\"\\u0000\"", "N",
+      };
+      for (const std::string_view input : corpus) {
+        same(input, parse_options{}, "corpus default");
+      }
+
+      const std::string invalid_utf8 = [] {
+        std::string text = "\"";
+        text.push_back(static_cast<char>(0xFF));
+        text += "\"";
+        return text;
+      }();
+      same(invalid_utf8, parse_options{}, "invalid utf8 strict");
+      parse_options no_utf8;
+      no_utf8.validate_utf8 = false;
+      same(invalid_utf8, no_utf8, "invalid utf8 lenient");
+
+      parse_options allow;
+      allow.allow_trailing = true;
+      same("1 2", allow, "allow trailing");
+      same("1x", allow, "allow trailing prefix");
+      same("[1] junk", allow, "allow trailing container");
+      same("{\"a\":1} trailing", allow, "allow trailing object");
+
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      same("{\"a\":1,\"a\":2}", reject, "reject duplicate");
+      same("{\"a\":1,\"b\":2}", reject, "reject unique");
+      same("{\"a\":1}\n{\"a\":2}", reject, "reject second");
+
+      parse_options shallow;
+      shallow.max_depth = 2;
+      same("[[1]]", shallow, "depth ok");
+      same("[[[1]]]", shallow, "depth exceeded");
+      same("{\"a\":{\"b\":1}}", shallow, "object depth ok");
+      same("{\"a\":{\"b\":{}}}", shallow, "object depth exceeded");
+
+      const std::string document =
+          "{\"a\":[1,-2.5e+3,true,false,null,\"x\\n\\u00e9\","
+          "{\"b\":[]}],\"c\":\"tail\"}";
+      for (std::size_t length = 0; length <= document.size(); ++length) {
+        same(std::string_view{document}.substr(0, length), parse_options{},
+             "prefix");
+      }
+
+      std::string big = "[";
+      for (int i = 0; i < 1200; ++i) {
+        if (i != 0) {
+          big.push_back(',');
+        }
+        big += "{\"i\":";
+        big += std::to_string(i);
+        big += ",\"s\":\"abcdefghij\"}";
+      }
+      big.push_back(']');
+      same(big, parse_options{}, "large valid");
+      same(std::string_view{big}.substr(0, big.size() - 1), parse_options{},
+           "large truncated");
+      same(std::string{big} + "x", parse_options{}, "large trailing");
+      same("[]", parse_options{}, "small after large");
+
+      for (int i = 0; i < 120; ++i) {
+        std::string valid = "{\"i\":";
+        valid += std::to_string(i);
+        valid += ",\"s\":\"";
+        valid.append(static_cast<std::size_t>((i * 37) % 300), 'a');
+        valid += "\"}";
+        same(valid, parse_options{}, "reuse valid");
+        same(std::string_view{valid}.substr(0, valid.size() - 1),
+             parse_options{}, "reuse malformed");
+      }
+    }};
+
+// @test validate.many.malformed_exact
+[[maybe_unused]] static const registrar test_validate_many_malformed_exact{
+    "validate.many.malformed_exact", [] {
+      const std::string crlf_input =
+          "{\"a\":1}\r\n  {\"b\":[1,2]}\r\n\t{\"c\":}\r\n{\"d\":4}\n";
+      check_eq(count_ok(
+                   validate_many("{\"a\":1}\r\n  {\"b\":[1,2]}\r\n",
+                                 stream_options{}),
+                   "crlf valid prefix"),
+               2U);
+      expect_validate_many_error(validate_many(crlf_input), 30,
+                                 error_code::syntax, 3, 7, "/2",
+                                 "unexpected token", "crlf malformed doc");
+
+      expect_validate_many_error(validate_many("1 2\n",
+                                               stream_format::newline_delimited),
+                                 2, error_code::syntax, 1, 3, "/1",
+                                 "expected newline after JSON value",
+                                 "newline same line");
+      expect_validate_many_error(
+          validate_many("1\n{\"a\":\n1}\n", stream_format::newline_delimited),
+          7, error_code::syntax, 2, 6, "/1",
+          "unexpected newline inside newline_delimited document",
+          "newline embedded");
+      expect_validate_many_error(
+          validate_many("[1, 2, ]", stream_format::comma_delimited_array), 7,
+          error_code::syntax, 1, 8, "/2",
+          "trailing comma in comma_delimited_array stream",
+          "array trailing comma");
+      expect_validate_many_error(
+          validate_many("\x1e" "1\n 2", stream_format::json_sequence), 4,
+          error_code::syntax, 2, 2, "/1",
+          "expected record separator (0x1E) before JSON text",
+          "sequence missing separator");
+
+      std::string invalid_utf8 = "{\"ok\":1}\n{\"s\":\"";
+      invalid_utf8.push_back(static_cast<char>(0xFF));
+      invalid_utf8 += "\"}\n";
+      expect_validate_many_error(validate_many(invalid_utf8), 15,
+                                 error_code::invalid_utf8, 2, 7, "/1",
+                                 "invalid UTF-8 sequence",
+                                 "ndjson second invalid utf8");
+
+      parse_options reject_options;
+      reject_options.duplicates = duplicate_keys::reject;
+      stream_options reject_stream;
+      reject_stream.value_options = reject_options;
+      expect_validate_many_error(
+          validate_many("{\"a\":1}\n{\"b\":2}\n{\"d\":1,\"d\":2}\n",
+                        reject_stream),
+          23, error_code::duplicate_key, 3, 8, "/2", "duplicate object key",
+          "ndjson second duplicate");
+
+      expect_validate_many_error(validate_many("  {\"x\":[1,]}"), 10,
+                                 error_code::syntax, 1, 11, "/0",
+                                 "trailing comma in array",
+                                 "first doc malformed");
+
+      std::string large;
+      constexpr int documents = 1500;
+      large.reserve(static_cast<std::size_t>(documents) * 12 + 32);
+      for (int i = 0; i < documents; ++i) {
+        large += "{\"i\":";
+        large += std::to_string(i);
+        large += "}\n";
+      }
+      check_eq(count_ok(validate_many(large), "large many"), 1500U);
+      check(is_valid_many(large), "large many is_valid_many");
+      const std::string malformed_tail =
+          "{\"i\":" + std::to_string(documents) + ",\"bad\":}\n";
+      large += malformed_tail;
+      expect_validate_many_error(
+          validate_many(large), large.size() - 2, error_code::syntax,
+          static_cast<std::uint32_t>(documents + 1), 17, "/1500",
+          "unexpected token", "large many malformed tail");
+      check(!is_valid_many(large), "large malformed is_valid_many false");
+    }};
+
+// @test validate.many.parity
+[[maybe_unused]] static const registrar test_validate_many_parity{
+    "validate.many.parity", [] {
+      const auto check_parity = [](std::string_view input,
+                                   const stream_options& options,
+                                   std::string_view what) {
+        reflect::engine::result<std::size_t> validated = validate_many(input, options);
+        reflect::json::stream::document_stream documents =
+            reflect::json::stream::parse_many(input, options);
+        reflect::engine::result<std::size_t> streamed = [&] {
+          std::size_t count = 0;
+          for (;;) {
+            auto next = documents.next();
+            if (!next) {
+              return reflect::engine::result<std::size_t>{
+                  std::unexpected<error>{std::move(next.error())}};
+            }
+            if (!*next) {
+              break;
+            }
+            ++count;
+          }
+          return reflect::engine::result<std::size_t>{count};
+        }();
+        if (validated.has_value() != streamed.has_value()) {
+          fail(std::string{what} + " validity mismatch");
+        }
+        if (validated) {
+          check_eq(validated.value(), streamed.value());
+          return;
+        }
+        const error& got = validated.error();
+        const error& expected = streamed.error();
+        if (got.offset != expected.offset || got.code != expected.code ||
+            got.line != expected.line || got.column != expected.column ||
+            std::string_view{got.path} != expected.path ||
+            std::string_view{got.message} != expected.message) {
+          fail(std::string{what} + " error mismatch: got " +
+               reflect::test::describe(got) + " expected " +
+               reflect::test::describe(expected));
+        }
+      };
+
+      stream_options ws;
+      check_parity("1 2 \"x\" {} true", ws, "ws valid");
+      check_parity("1,2", ws, "ws comma");
+      check_parity("\"a\" truex 3", ws, "ws literal error");
+      check_parity("{\"a\":1}  {\"b\":}", ws, "ws malformed second");
+
+      stream_options nl;
+      nl.format = stream_format::newline_delimited;
+      check_parity("{\"a\":1}\r\n\n  [2]\n\"x\"", nl, "newline valid");
+      check_parity("{\"a\":1}\n{\"b\":}\n", nl, "newline malformed second");
+      check_parity("{\"a\":\n1}\n", nl, "newline embedded");
+      check_parity("1\n2 3\n", nl, "newline framing error");
+
+      stream_options comma;
+      comma.format = stream_format::comma_delimited;
+      check_parity("1, [2], {\"a\":3}", comma, "comma valid");
+      check_parity("1, 2,", comma, "comma trailing");
+      check_parity("1 2", comma, "comma missing");
+
+      stream_options array;
+      array.format = stream_format::comma_delimited_array;
+      check_parity("[1, {\"a\":2}, [3]]", array, "array valid");
+      check_parity("[1, 2, ]", array, "array trailing comma");
+      check_parity("[1, 2] junk", array, "array trailing data");
+      check_parity("[1, 2", array, "array eof");
+
+      stream_options sequence;
+      sequence.format = stream_format::json_sequence;
+      check_parity("\x1e" "1\n\x1e" "{\"a\":2}\n", sequence,
+                   "sequence valid");
+      check_parity("\x1e" " 1", sequence, "sequence eof");
+      check_parity("\x1e" "1\n\x1e" "truex", sequence, "sequence malformed");
+
+      stream_options lenient;
+      lenient.value_options.validate_utf8 = false;
+      std::string raw_utf8 = "\"";
+      raw_utf8.push_back(static_cast<char>(0xFF));
+      raw_utf8 += "\"";
+      check_parity(raw_utf8, lenient, "lenient utf8 valid");
+      check_parity(raw_utf8, stream_options{}, "strict utf8 invalid");
+    }};
