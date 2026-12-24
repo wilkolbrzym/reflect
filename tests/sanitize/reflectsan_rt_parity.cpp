@@ -553,6 +553,12 @@ void test_shadow_state() {
   check(env.allocate("allocate overlap", 0x1008U, 8U, region_kind::heap, 1U,
                      106U) == nullptr,
         "overlapping allocation rejected");
+  check(env.allocate("zero-size inside allocation", 0x1008U, 0U,
+                     region_kind::heap, 1U, 106U) == nullptr,
+        "zero-size point inside allocation rejected");
+  check(env.allocate("zero-size at allocation end", 0x1018U, 0U,
+                     region_kind::heap, 1U, 106U) == nullptr,
+        "zero-size point at allocation end rejected");
   check(env.allocate("allocate null", 0U, 8U, region_kind::heap, 1U, 107U) ==
             nullptr,
         "null allocation rejected");

@@ -344,8 +344,9 @@ size_t reflectsan_rt_compiled_default_report_limit(void);
  * Deterministic option handling. options_defaults writes the mode defaults
  * and returns 1 on success. parse_options parses strict key=value syntax with
  * the same keys, validation, precedence, and error codes as the module
- * runtime. On failure *out is untouched, error is filled when non-null, and 0
- * is returned. The C ABI bounds artifact_dir to a fixed capacity and rejects
+ * runtime. On failure, including null text or out arguments, *out is untouched,
+ * error is filled when non-null with a non-OK configuration error, and 0 is
+ * returned. The C ABI bounds artifact_dir to a fixed capacity and rejects
  * longer values with invalid_value. Error key and detail strings are
  * NUL-terminated and truncated deterministically to their fixed capacities.
  */
@@ -473,9 +474,11 @@ int reflectsan_rt_replay_write_meta_json(
  * <artifact_dir>/<sha256>/ and fills artifact with the hash and directory.
  * declared_input_size uses REFLECTSAN_RT_NO_VALUE to select input_size for the
  * report input_size field; meta.json always records the actual input_size.
- * The artifact and error outputs are cleared on entry. Returns 1 on success
- * and 0 on invalid arguments, an empty artifact_dir, or filesystem failure,
- * filling error with a stable code and detail.
+ * options->artifact_dir must contain a NUL terminator within its fixed array;
+ * an unterminated value is an invalid argument. The artifact and error outputs
+ * are cleared on entry. Returns 1 on success and 0 on invalid arguments, an
+ * empty artifact_dir, or filesystem failure, filling error with a stable code
+ * and detail.
  */
 int reflectsan_rt_replay_write_artifact(
     const reflectsan_rt_options* options,
@@ -494,6 +497,8 @@ const char* reflectsan_rt_provenance_kind_name(
 /*
  * Deterministic shadow, allocation state, provenance, and quarantine API
  * mirroring reflect.sanitize.shadow::shadow_runtime default capacities.
+ * Zero-size allocations are points and overlap a record when the point falls
+ * inside or on that record's boundary.
  * Diagnostic outputs are cleared on entry; on failure the diagnostic is filled
  * and the result is NULL or 0. Returned record pointers reference state
  * storage and remain valid until the next mutation. Detail strings are static

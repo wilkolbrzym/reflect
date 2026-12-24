@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -643,6 +644,11 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
                                                     33);
       check(!counted.complete, "null buffer reports incomplete");
       check_eq(counted.size, required);
+      const auto null_with_capacity =
+          render_report_json_fixed(report, nullptr, 16U, "ci", 33);
+      check(!null_with_capacity.complete,
+            "null buffer with capacity reports incomplete");
+      check_eq(null_with_capacity.size, required);
 
       std::string streamed;
       const bool stream_ok = write_report_json(
@@ -661,6 +667,25 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
           },
           nullptr, report, "ci", 33);
       check(!rejected, "stream writer propagates callback failure");
+      check(!write_report_json(nullptr, nullptr, report, "ci", 33),
+            "stream writer rejects a null callback");
+    }};
+
+
+// @test sanitize.report.huge_limit_and_null_buffers
+[[maybe_unused]] static const registrar test_sanitize_report_limits{
+    "sanitize.report.huge_limit_and_null_buffers", [] {
+      constexpr std::size_t huge = std::numeric_limits<std::size_t>::max();
+      report_builder report{huge};
+      check_eq(report.limit(), huge);
+      report.add(1, diagnostic{code::tape_empty, no_value, no_value, no_value,
+                               no_value, "tape is empty"});
+      check_eq(report.entries().size(), std::size_t{1});
+      check_eq(report.entries()[0].sequence, std::uint64_t{0});
+      const auto counted = render_report_json_fixed(report, nullptr, 64U,
+                                                    "full", 4U);
+      check(!counted.complete, "null buffer with capacity is incomplete");
+      check(counted.size > 0U, "null buffer reports rendered size");
     }};
 
 // @test sanitize.builder.mark_valid_and_invalid

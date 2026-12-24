@@ -379,7 +379,8 @@ bool shadow_ranges_overlap(
     const reflectsan_rt_allocation_record& left,
     const reflectsan_rt_allocation_record& right) noexcept {
   if (left.size == 0U || right.size == 0U) {
-    return left.base == right.base;
+    return left.base <= right.base + right.size &&
+           right.base <= left.base + left.size;
   }
   return left.base < right.base + right.size &&
          right.base < left.base + left.size;
@@ -706,7 +707,7 @@ struct report_fixed_sink {
   bool overflow = false;
 
   void push_back(char character) noexcept {
-    if (size < capacity) {
+    if (data != nullptr && size < capacity) {
       data[size] = character;
     } else {
       overflow = true;
@@ -719,7 +720,7 @@ struct report_fixed_sink {
       return;
     }
     std::size_t stored = 0;
-    if (size < capacity) {
+    if (data != nullptr && size < capacity) {
       stored = capacity - size;
       if (stored > count) {
         stored = count;
@@ -1372,6 +1373,8 @@ int reflectsan_rt_parse_options(const char* text, reflectsan_rt_options* out,
     error->detail[0] = '\0';
   }
   if (text == nullptr || out == nullptr) {
+    set_option_error(error, REFLECTSAN_RT_CONFIG_INVALID_VALUE, "",
+                     "text and out must not be null");
     return 0;
   }
   const std::string_view input{text};
@@ -2508,6 +2511,12 @@ int reflectsan_rt_replay_write_artifact(
       (input == nullptr && input_size != 0U)) {
     set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
                      "invalid argument");
+    return 0;
+  }
+  if (std::memchr(options->artifact_dir, '\0',
+                  sizeof(options->artifact_dir)) == nullptr) {
+    set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
+                     "artifact_dir is not NUL-terminated");
     return 0;
   }
   if (options->artifact_dir[0] == '\0') {

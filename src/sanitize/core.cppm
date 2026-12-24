@@ -1099,9 +1099,7 @@ struct report_entry {
 
 class report_builder {
  public:
-  explicit report_builder(std::size_t limit = 256) : limit_(limit) {
-    entries_.reserve(limit_);
-  }
+  explicit report_builder(std::size_t limit = 256) : limit_(limit) {}
 
   void add(std::uint32_t site_id, const diagnostic& error,
            const site_location& location = {}, std::uint32_t thread_id = 0) {
@@ -1123,7 +1121,6 @@ class report_builder {
       return;
     }
     const std::uint64_t sequence = next_sequence_;
-    ++next_sequence_;
     report_entry entry{};
     entry.sequence = sequence;
     entry.thread_id = thread_id;
@@ -1141,6 +1138,7 @@ class report_builder {
           std::string{item.kind}, item.site_id, std::string{item.detail}});
     }
     entries_.push_back(std::move(entry));
+    ++next_sequence_;
   }
 
   const std::vector<report_entry>& entries() const noexcept {
@@ -1191,7 +1189,7 @@ struct fixed_buffer_sink {
   bool overflow = false;
 
   void push_back(char character) noexcept {
-    if (size < capacity) {
+    if (data != nullptr && size < capacity) {
       data[size] = character;
     } else {
       overflow = true;
@@ -1204,7 +1202,7 @@ struct fixed_buffer_sink {
       return;
     }
     std::size_t stored = 0;
-    if (size < capacity) {
+    if (data != nullptr && size < capacity) {
       stored = capacity - size;
       if (stored > count) {
         stored = count;
@@ -1421,7 +1419,8 @@ inline fixed_report_result render_report_json_fixed(
     const report_builder& report, char* buffer, std::size_t capacity,
     std::string_view mode = "full",
     std::size_t input_size = no_value) noexcept {
-  report_detail::fixed_buffer_sink sink{buffer, capacity, 0, false};
+  report_detail::fixed_buffer_sink sink{
+      buffer, buffer == nullptr ? 0U : capacity, 0, false};
   report_detail::append_report(sink, report, mode, input_size);
   return fixed_report_result{sink.size, !sink.overflow};
 }
@@ -1445,8 +1444,12 @@ struct stream_sink {
     if (used == 0U) {
       return;
     }
-    if (ok && write != nullptr) {
-      ok = write(context, buffer, used);
+    if (ok) {
+      if (write == nullptr) {
+        ok = false;
+      } else {
+        ok = write(context, buffer, used);
+      }
     }
     used = 0;
   }
@@ -1494,6 +1497,9 @@ inline bool write_report_json(report_write_function write, void* context,
                               const report_builder& report,
                               std::string_view mode = "full",
                               std::size_t input_size = no_value) noexcept {
+  if (write == nullptr) {
+    return false;
+  }
   report_detail::stream_sink<4096> sink{};
   sink.write = write;
   sink.context = context;
