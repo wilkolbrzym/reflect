@@ -25,6 +25,7 @@ import reflect.engine.format;
 import reflect.json.parser;
 import reflect.json.scanner;
 import reflect.json.serializer;
+import reflect.simd;
 
 export namespace reflect::json::clean {
 
@@ -1175,6 +1176,144 @@ inline void append_shape(std::string& out, const shape_node& node) {
   out.push_back('}');
 }
 
+inline std::uint64_t low_bits_mask(std::size_t count) noexcept {
+  if (count == 0) {
+    return 0;
+  }
+  if (count >= 64) {
+    return ~std::uint64_t{0};
+  }
+  return (std::uint64_t{1} << count) - 1;
+}
+
+struct minify_state {
+  char* dst = nullptr;
+  std::size_t written = 0;
+  bool in_string = false;
+  bool pending_escape = false;
+};
+
+inline void minify_copy(minify_state& state, const char* src,
+                        std::size_t length) noexcept {
+  if (length == 0) {
+    return;
+  }
+  if (length < 16) {
+    for (std::size_t i = 0; i < length; ++i) {
+      state.dst[state.written + i] = src[i];
+    }
+  } else {
+    std::memcpy(state.dst + state.written, src, length);
+  }
+  state.written += length;
+}
+
+// Compact one classified block (up to 64 bytes) of an already-validated JSON
+// document. Outside strings only JSON whitespace is dropped; inside strings
+// every byte is copied verbatim and backslash-escaped bytes are consumed as
+// pairs, matching the scalar state machine exactly.
+inline void minify_block(minify_state& state, const char* data,
+                         std::size_t length,
+                         const simd::block_masks& masks) noexcept {
+  const std::uint64_t all = low_bits_mask(length);
+  const std::uint64_t quote = masks.quote & all;
+  const std::uint64_t backslash = masks.backslash & all;
+  const std::uint64_t whitespace = masks.whitespace & all;
+  std::size_t index = 0;
+  if (state.pending_escape) {
+    state.dst[state.written++] = data[0];
+    state.pending_escape = false;
+    index = 1;
+  }
+  while (index < length) {
+    const std::uint64_t remaining = all & (~std::uint64_t{0} << index);
+    if (!state.in_string) {
+      const std::uint64_t events = (quote | whitespace) & remaining;
+      if (events == 0) {
+        minify_copy(state, data + index, length - index);
+        return;
+      }
+      const std::size_t hit =
+          static_cast<std::size_t>(std::countr_zero(events));
+      if (hit > index) {
+        const std::uint64_t range =
+            low_bits_mask(hit) & ~low_bits_mask(index);
+        std::uint64_t plain = (~whitespace) & range;
+        while (plain != 0) {
+          const std::size_t start =
+              static_cast<std::size_t>(std::countr_zero(plain));
+          const std::uint64_t ws_after =
+              whitespace & range & (~std::uint64_t{0} << start);
+          const std::size_t stop =
+              ws_after != 0
+                  ? static_cast<std::size_t>(std::countr_zero(ws_after))
+                  : hit;
+          minify_copy(state, data + start, stop - start);
+          plain &= ~low_bits_mask(stop);
+        }
+      }
+      if (((quote >> hit) & 1U) != 0) {
+        state.dst[state.written++] = '"';
+        state.in_string = true;
+        index = hit + 1;
+        continue;
+      }
+      const std::uint64_t after =
+          (~whitespace) & remaining & ~low_bits_mask(hit + 1);
+      if (after == 0) {
+        return;
+      }
+      index = static_cast<std::size_t>(std::countr_zero(after));
+      continue;
+    }
+    const std::uint64_t events = (quote | backslash) & remaining;
+    if (events == 0) {
+      minify_copy(state, data + index, length - index);
+      return;
+    }
+    const std::size_t hit =
+          static_cast<std::size_t>(std::countr_zero(events));
+    if (hit > index) {
+      minify_copy(state, data + index, hit - index);
+    }
+    if (((backslash >> hit) & 1U) != 0) {
+      state.dst[state.written++] = '\\';
+      if (hit + 1 < length) {
+        state.dst[state.written++] = data[hit + 1];
+        index = hit + 2;
+      } else {
+        state.pending_escape = true;
+        return;
+      }
+    } else {
+      state.dst[state.written++] = '"';
+      state.in_string = false;
+      index = hit + 1;
+    }
+  }
+}
+
+inline std::string minify_validated(std::string_view input) {
+  std::string out(input.size(), '\0');
+  detail::minify_state state;
+  state.dst = out.data();
+  std::size_t position = 0;
+  while (position + 64 <= input.size()) {
+    detail::minify_block(
+        state, input.data() + position, 64,
+        simd::classify_block(input.data() + position));
+    position += 64;
+  }
+  if (position < input.size()) {
+    const std::size_t tail = input.size() - position;
+    detail::minify_block(
+        state, input.data() + position, tail,
+        simd::classify_tail(input.data() + position, tail));
+  }
+  out.resize(state.written);
+  return out;
+}
+
 }  // namespace detail
 
 inline std::string digest::hex() const {
@@ -1192,33 +1331,7 @@ inline engine::result<std::string> minify(std::string_view input) {
   if (!index) {
     return std::unexpected<engine::error>{std::move(index.error())};
   }
-  std::string out;
-  out.reserve(input.size());
-  bool in_string = false;
-  bool escaped = false;
-  for (const char c : input) {
-    if (in_string) {
-      out.push_back(c);
-      if (escaped) {
-        escaped = false;
-      } else if (c == '\\') {
-        escaped = true;
-      } else if (c == '"') {
-        in_string = false;
-      }
-      continue;
-    }
-    if (c == '"') {
-      in_string = true;
-      out.push_back(c);
-      continue;
-    }
-    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-      continue;
-    }
-    out.push_back(c);
-  }
-  return out;
+  return detail::minify_validated(input);
 }
 
 inline engine::result<std::string> pretty(std::string_view input,
