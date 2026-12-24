@@ -42,6 +42,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, repo:** Chore: Add todo: later deferred-work label ([#188](https://github.com/wilkolbrzym/reflect/pull/188)).
 - **numbers, simd, tests:** Performance: Streamline integer parsing and dispatch kernels ([#128](https://github.com/wilkolbrzym/reflect/pull/128)).
 - **docs:** Docs: Document reflection depth and file IO limits ([#190](https://github.com/wilkolbrzym/reflect/pull/190)).
+- **build, json, tests:** Build: Support 32-bit x86 SSE2 build and tests ([#189](https://github.com/wilkolbrzym/reflect/pull/189)).
 
 ### Fixed
 
