@@ -24,6 +24,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **performance, serializer, tests:** Performance: Scan escaped strings and keys with SIMD ([#111](https://github.com/wilkolbrzym/reflect/pull/111)).
 - **json, performance, tests:** Performance: Optimize minify, prune, shape, and canonical paths ([#113](https://github.com/wilkolbrzym/reflect/pull/113)).
 - **json, performance, tests:** Performance: Optimize stream and validation throughput ([#114](https://github.com/wilkolbrzym/reflect/pull/114)).
+- **ci, docs, tests, tooling:** CI: Wire adaptive fuzz and stress budgets into workflows ([#126](https://github.com/wilkolbrzym/reflect/pull/126)).
 
 ### Fixed
 
