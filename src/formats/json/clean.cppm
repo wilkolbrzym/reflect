@@ -1374,6 +1374,45 @@ inline std::string minify_validated(std::string_view input) {
   return out;
 }
 
+// Reports whether pruning can remove or alter any node in the tree. When no
+// node is affected, rebuilding the document is unnecessary because parsing
+// already produced the normalized value model that stringify consumes.
+inline bool prune_changes(const engine::value& input,
+                          const prune_options& options) {
+  switch (input.type()) {
+    case engine::kind::null_value:
+      return options.remove_nulls;
+    case engine::kind::array: {
+      if (input.size() == 0) {
+        return options.remove_empty_arrays;
+      }
+      for (std::size_t i = 0; i < input.size(); ++i) {
+        if (prune_changes(input[i], options)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    case engine::kind::object: {
+      if (input.size() == 0) {
+        return options.remove_empty_objects;
+      }
+      for (std::size_t i = 0; i < input.size(); ++i) {
+        if (prune_changes(input[i], options)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    case engine::kind::boolean:
+    case engine::kind::integer:
+    case engine::kind::floating:
+    case engine::kind::string:
+      return false;
+  }
+  return true;
+}
+
 }  // namespace detail
 
 inline std::string digest::hex() const {
@@ -1426,6 +1465,9 @@ inline engine::result<std::string> prune(std::string_view input,
   engine::result<engine::document> parsed = parser::parse(input);
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};
+  }
+  if (!detail::prune_changes(parsed->root(), options)) {
+    return reflect::json::stringify(*parsed);
   }
   engine::builder builder;
   detail::pruner pruner{options, builder};
