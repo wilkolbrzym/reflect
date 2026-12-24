@@ -15,6 +15,7 @@ option(REFLECT_BUILD_TESTS "Build the Reflect test suite" ON)
 option(REFLECT_BUILD_EXAMPLES "Build the Reflect examples" ON)
 option(REFLECT_BUILD_BENCHMARKS "Build the Reflect benchmarks" ON)
 option(REFLECT_BUILD_FUZZERS "Build Clang libFuzzer harnesses" OFF)
+option(REFLECT_BUILD_TOOLS "Build optional developer tools" OFF)
 option(REFLECT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(
   REFLECTSAN_ENABLE
@@ -163,6 +164,10 @@ endif()
 if(REFLECT_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+if(REFLECT_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/CMakeLists.txt")
+  add_subdirectory(tools)
 endif()
 
 if(REFLECT_BUILD_EXAMPLES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/CMakeLists.txt")
