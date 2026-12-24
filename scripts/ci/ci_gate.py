@@ -147,7 +147,12 @@ def _validate_required_row(rows: dict, row: str, context: str) -> None:
         raise ManifestError(f"{context} missing required row: {row}")
 
 
-def validate_budget_config(budgets: object, scope_order: list[str]) -> dict:
+def validate_budget_config(
+    budgets: object,
+    scope_order: list[str],
+    *,
+    require_workflow_contracts: bool = True,
+) -> dict:
     config = _require_mapping(budgets, "budgets")
     kinds = _require_str_list(config.get("kinds"), "budgets.kinds")
     if len(set(kinds)) != len(kinds):
@@ -278,17 +283,115 @@ def validate_budget_config(budgets: object, scope_order: list[str]) -> dict:
     for scope in ("docs-only", "core", "ci", "tooling", "benchmark-only"):
         if scope not in scope_order:
             raise ManifestError(f"scope_order missing budget scope: {scope}")
+
+    if "workflows" not in config and not require_workflow_contracts:
+        return config
+    workflows = _require_mapping(config.get("workflows"), "budgets.workflows")
+    if not workflows:
+        raise ManifestError("budgets.workflows must not be empty")
+    for required_workflow in ("fuzz", "stress"):
+        if required_workflow not in workflows:
+            raise ManifestError(
+                f"budgets.workflows missing required workflow: {required_workflow}"
+            )
+    workflow_keys = {
+        "workflow",
+        "kind",
+        "plan_job",
+        "target_job",
+        "trigger",
+        "plan_mode",
+        "budget_output",
+        "job_timeout_output",
+        "manual_input",
+        "manual_default_minutes",
+        "manual_max_minutes",
+        "require_plan_output",
+    }
+    for name, raw_entry in workflows.items():
+        context = f"budgets.workflows[{name}]"
+        _require_str(name, "budgets.workflows key")
+        entry = _require_mapping(raw_entry, context)
+        unknown = set(entry) - workflow_keys
+        if unknown:
+            raise ManifestError(
+                f"{context} has unknown keys: {', '.join(sorted(unknown))}"
+            )
+        _require_str(entry.get("workflow"), f"{context}.workflow")
+        kind = _require_str(entry.get("kind"), f"{context}.kind")
+        if kind not in kind_set:
+            raise ManifestError(f"{context}.kind has unknown kind: {kind}")
+        if kind not in job_timeouts:
+            raise ManifestError(f"{context}.kind has no job_timeouts source: {kind}")
+        _require_str(entry.get("plan_job"), f"{context}.plan_job")
+        _require_str(entry.get("target_job"), f"{context}.target_job")
+        trigger = _require_str(entry.get("trigger"), f"{context}.trigger")
+        if trigger not in {"pull_request", "workflow_dispatch"}:
+            raise ManifestError(f"{context}.trigger is invalid: {trigger}")
+        plan_mode = _require_str(entry.get("plan_mode"), f"{context}.plan_mode")
+        if plan_mode not in {"pull_request", "full"}:
+            raise ManifestError(f"{context}.plan_mode is invalid: {plan_mode}")
+        budget_output = _require_str(
+            entry.get("budget_output"), f"{context}.budget_output"
+        )
+        expected_budget_output = f"budget_{kind}"
+        if budget_output != expected_budget_output:
+            raise ManifestError(
+                f"{context}.budget_output must be {expected_budget_output}"
+            )
+        if budget_output not in outputs:
+            raise ManifestError(
+                f"{context}.budget_output missing from budgets.outputs: {budget_output}"
+            )
+        job_timeout_output = _require_str(
+            entry.get("job_timeout_output"), f"{context}.job_timeout_output"
+        )
+        expected_timeout_output = f"job_timeout_{kind}"
+        if job_timeout_output != expected_timeout_output:
+            raise ManifestError(
+                f"{context}.job_timeout_output must be {expected_timeout_output}"
+            )
+        if job_timeout_output not in outputs:
+            raise ManifestError(
+                f"{context}.job_timeout_output missing from budgets.outputs: "
+                f"{job_timeout_output}"
+            )
+        _require_str(entry.get("manual_input"), f"{context}.manual_input")
+        manual_default = _require_int(
+            entry.get("manual_default_minutes"), f"{context}.manual_default_minutes", 1
+        )
+        manual_max = _require_int(
+            entry.get("manual_max_minutes"), f"{context}.manual_max_minutes", 1
+        )
+        if manual_max < manual_default:
+            raise ManifestError(
+                f"{context}.manual_max_minutes must be >= manual_default_minutes"
+            )
+        if "require_plan_output" in entry:
+            requirement = _require_mapping(
+                entry.get("require_plan_output"), f"{context}.require_plan_output"
+            )
+            _require_str(
+                requirement.get("name"), f"{context}.require_plan_output.name"
+            )
+            _require_str(
+                requirement.get("value"), f"{context}.require_plan_output.value"
+            )
     return config
 
 
-def validate_manifest(data: object) -> dict:
+def validate_manifest(data: object, *, require_workflow_contracts: bool = True) -> dict:
     manifest = _require_mapping(data, "manifest")
     if manifest.get("schema_version") != 1:
         raise ManifestError("manifest schema_version must be 1")
     scope_order = _require_str_list(manifest.get("scope_order"), "scope_order")
     if len(set(scope_order)) != len(scope_order):
         raise ManifestError("scope_order entries must be unique")
-    validate_budget_config(manifest.get("budgets"), scope_order)
+    validate_budget_config(
+        manifest.get("budgets"),
+        scope_order,
+        require_workflow_contracts=require_workflow_contracts,
+    )
 
     gate = _require_mapping(manifest.get("gate"), "gate")
     _require_str(gate.get("required_context"), "gate.required_context")
@@ -1533,7 +1636,15 @@ def load_trusted_manifest(
             data = json.loads(base_text)
         except json.JSONDecodeError as problem:
             raise ManifestError(f"invalid trusted base manifest JSON: {problem}") from problem
-        return validate_manifest(data), {"source": "base", "ref": base_sha, "bootstrap": False}
+        # Trusted base revisions may predate optional manifest extensions such
+        # as budgets.workflows. Missing workflow contracts are tolerated for the
+        # trusted base only; malformed contracts and local manifests remain
+        # fail-closed.
+        return validate_manifest(data, require_workflow_contracts=False), {
+            "source": "base",
+            "ref": base_sha,
+            "bootstrap": False,
+        }
     if local_manifest_text is None:
         path = MANIFEST_PATH if local_manifest_path is None else Path(local_manifest_path)
         try:
