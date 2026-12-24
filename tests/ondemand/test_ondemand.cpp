@@ -1,6 +1,7 @@
 #include <array>
 #include <bit>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -4010,6 +4011,249 @@ std::string od_simd_replace_utf8_e_acute(std::string_view text) {
                "1e400", "1.7976931348623157e308", "2.2250738585072014e-308",
                "123456789012345.0", "999999999999999e-300", "0e999999"}) {
         check_double(lexeme);
+      }
+    }};
+
+template <int Depth>
+struct od_deep_node_t {
+  od_deep_node_t<Depth - 1> inner;
+};
+
+template <>
+struct od_deep_node_t<0> {
+  int leaf = 0;
+};
+
+template <int Depth>
+auto reflect_fields(const od_deep_node_t<Depth>&) {
+  if constexpr (Depth == 0) {
+    return std::tuple{field{"leaf", &od_deep_node_t<0>::leaf}};
+  } else {
+    return std::tuple{field{"inner", &od_deep_node_t<Depth>::inner}};
+  }
+}
+
+template <int Depth>
+struct od_deep_pair_t {
+  od_deep_pair_t<Depth - 1> inner;
+};
+
+template <>
+struct od_deep_pair_t<0> {
+  int first = 0;
+  int second = 0;
+};
+
+template <int Depth>
+auto reflect_fields(const od_deep_pair_t<Depth>&) {
+  if constexpr (Depth == 0) {
+    return std::tuple{
+        field{"first", &od_deep_pair_t<0>::first},
+        field{"second", &od_deep_pair_t<0>::second},
+    };
+  } else {
+    return std::tuple{field{"inner", &od_deep_pair_t<Depth>::inner}};
+  }
+}
+
+template <int Depth>
+const od_deep_pair_t<0>& od_deep_pair_leaf(
+    const od_deep_pair_t<Depth>& node) {
+  if constexpr (Depth == 0) {
+    return node;
+  } else {
+    return od_deep_pair_leaf(node.inner);
+  }
+}
+
+std::string od_nest_inner(std::string_view leaf, int depth) {
+  std::string text{leaf};
+  for (int level = 0; level < depth; ++level) {
+    text = "{\"inner\":" + text + "}";
+  }
+  return text;
+}
+
+std::string od_repeat_inner_path(int depth, std::string_view leaf) {
+  std::string path;
+  for (int level = 0; level < depth; ++level) {
+    path += "/inner";
+  }
+  path += leaf;
+  return path;
+}
+
+std::string od_repeat_inner_message(int depth, std::string_view leaf) {
+  std::string message;
+  for (int level = 0; level < depth; ++level) {
+    message += "field 'inner': ";
+  }
+  message += leaf;
+  return message;
+}
+
+// @test ondemand.deep_typed_error_budget
+[[maybe_unused]] static const registrar test_ondemand_deep_typed_error_budget{
+    "ondemand.deep_typed_error_budget", [] {
+      constexpr int depth = 40;
+      constexpr std::string_view prefix = "{\"inner\":";
+      const std::string input = od_nest_inner("{}", depth);
+      const std::size_t leaf_offset =
+          static_cast<std::size_t>(depth) * prefix.size();
+      const std::string expected_path = od_repeat_inner_path(depth, "/leaf");
+      const std::string expected_message =
+          od_repeat_inner_message(depth, "missing field 'leaf'");
+
+      const auto started = std::chrono::steady_clock::now();
+      auto parsed =
+          reflect::json::ondemand::parse<od_deep_node_t<depth>>(input);
+      const double elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - started)
+              .count();
+      check(!parsed.has_value(), "deep missing leaf rejected");
+      if (!parsed) {
+        check_eq(parsed.error().code, error_code::missing_field);
+        check_eq(parsed.error().offset, leaf_offset);
+        check_eq(parsed.error().path, expected_path);
+        check_eq(parsed.error().message, expected_message);
+        check_eq(parsed.error().line, std::uint32_t{1});
+        check_eq(parsed.error().column,
+                 static_cast<std::uint32_t>(leaf_offset + 1));
+      }
+      check(elapsed_ms < 5000.0,
+            "deep on-demand parse within budget: " +
+                std::to_string(elapsed_ms) + " ms");
+
+      auto document = reflect::json::ondemand::parse(input);
+      check(document.has_value(), "deep malformed document parses");
+      if (document) {
+        const auto value_started = std::chrono::steady_clock::now();
+        auto extracted = document->root().get<od_deep_node_t<depth>>();
+        const double value_elapsed_ms =
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - value_started)
+                .count();
+        check(!extracted.has_value(), "deep value extraction rejected");
+        if (!extracted) {
+          check_eq(extracted.error().code, error_code::missing_field);
+          check_eq(extracted.error().offset, leaf_offset);
+          check_eq(extracted.error().path, expected_path);
+          check_eq(extracted.error().message, expected_message);
+        }
+        check(value_elapsed_ms < 5000.0,
+              "deep value extraction within budget: " +
+                  std::to_string(value_elapsed_ms) + " ms");
+      }
+
+      const std::string vector_input = "[" + input + "]";
+      const auto vector_started = std::chrono::steady_clock::now();
+      auto vector_parsed = reflect::json::ondemand::parse<
+          std::vector<od_deep_node_t<depth>>>(vector_input);
+      const double vector_elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - vector_started)
+              .count();
+      check(!vector_parsed.has_value(), "deep vector element rejected");
+      if (!vector_parsed) {
+        check_eq(vector_parsed.error().code, error_code::missing_field);
+        check_eq(vector_parsed.error().offset, leaf_offset + 1);
+        check_eq(vector_parsed.error().path, "/0" + expected_path);
+        check_eq(vector_parsed.error().message, expected_message);
+      }
+      check(vector_elapsed_ms < 5000.0,
+            "deep vector parse within budget: " +
+                std::to_string(vector_elapsed_ms) + " ms");
+    }};
+
+// @test ondemand.deep_typed_error_precedence
+[[maybe_unused]] static const registrar test_ondemand_deep_typed_error_precedence{
+    "ondemand.deep_typed_error_precedence", [] {
+      constexpr int depth = 24;
+      constexpr std::string_view prefix = "{\"inner\":";
+      const std::size_t leaf_offset =
+          static_cast<std::size_t>(depth) * prefix.size();
+      const std::string path_first =
+          od_repeat_inner_path(depth, "/first");
+      const std::string missing_first_message =
+          od_repeat_inner_message(depth, "missing field 'first'");
+      const std::string type_first_message =
+          od_repeat_inner_message(depth, "field 'first': expected integer");
+
+      const std::string missing_first =
+          od_nest_inner(R"({"second":"bad"})", depth);
+      auto missing = reflect::json::ondemand::parse<
+          od_deep_pair_t<depth>>(missing_first);
+      check(!missing.has_value(), "descriptor-order missing field wins");
+      if (!missing) {
+        check_eq(missing.error().code, error_code::missing_field);
+        check_eq(missing.error().offset, leaf_offset);
+        check_eq(missing.error().path, path_first);
+        check_eq(missing.error().message, missing_first_message);
+      }
+
+      const std::string reversed_errors =
+          od_nest_inner(R"({"second":"bad","first":"worse"})", depth);
+      auto reversed =
+          reflect::json::ondemand::parse<od_deep_pair_t<depth>>(
+              reversed_errors);
+      check(!reversed.has_value(),
+            "descriptor-order error wins over JSON member order");
+      if (!reversed) {
+        check_eq(reversed.error().code, error_code::type_mismatch);
+        check_eq(reversed.error().offset,
+                 reversed_errors.find("\"worse\""));
+        check_eq(reversed.error().path, path_first);
+        check_eq(reversed.error().message, type_first_message);
+      }
+
+      const std::string last_good =
+          od_nest_inner(R"({"first":"bad","second":1,"first":7})", depth);
+      auto last_ok =
+          reflect::json::ondemand::parse<od_deep_pair_t<depth>>(last_good);
+      check(last_ok.has_value(), "last-wins deep duplicate succeeds");
+      if (last_ok) {
+        const auto& leaf = od_deep_pair_leaf(*last_ok);
+        check_eq(leaf.first, 7);
+        check_eq(leaf.second, 1);
+      }
+
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      const std::string first_bad =
+          od_nest_inner(R"({"first":"bad","second":1,"first":7})", depth);
+      auto first_fail = reflect::json::ondemand::parse<
+          od_deep_pair_t<depth>>(first_bad, first_options);
+      check(!first_fail.has_value(), "first-wins deep duplicate keeps bad");
+      if (!first_fail) {
+        check_eq(first_fail.error().code, error_code::type_mismatch);
+        check_eq(first_fail.error().offset, first_bad.find("\"bad\""));
+        check_eq(first_fail.error().path, path_first);
+        check_eq(first_fail.error().message, type_first_message);
+      }
+
+      const std::string last_bad =
+          od_nest_inner(R"({"first":7,"second":1,"first":"bad"})", depth);
+      auto last_fail = reflect::json::ondemand::parse<
+          od_deep_pair_t<depth>>(last_bad);
+      check(!last_fail.has_value(), "last-wins deep duplicate keeps bad");
+      if (!last_fail) {
+        check_eq(last_fail.error().code, error_code::type_mismatch);
+        check_eq(last_fail.error().offset, last_bad.find("\"bad\""));
+        check_eq(last_fail.error().path, path_first);
+        check_eq(last_fail.error().message, type_first_message);
+      }
+
+      const std::string first_good =
+          od_nest_inner(R"({"first":7,"second":1,"first":"bad"})", depth);
+      auto first_ok = reflect::json::ondemand::parse<
+          od_deep_pair_t<depth>>(first_good, first_options);
+      check(first_ok.has_value(), "first-wins deep duplicate succeeds");
+      if (first_ok) {
+        const auto& leaf = od_deep_pair_leaf(*first_ok);
+        check_eq(leaf.first, 7);
+        check_eq(leaf.second, 1);
       }
     }};
 
