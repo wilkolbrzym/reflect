@@ -17,6 +17,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, json, performance, tests, tooling:** Performance: Bench: add deterministic JSON Patch benchmark coverage ([#83](https://github.com/wilkolbrzym/reflect/pull/83)).
 - **json, parser, tests:** Performance: Reduce DOM duplicate key scans and integer digit work ([#102](https://github.com/wilkolbrzym/reflect/pull/102)).
 - **performance, serializer, tests:** Performance: Audit stringify and clean throughput ([#103](https://github.com/wilkolbrzym/reflect/pull/103)).
+- **docs, json, performance, tests:** Performance: Cache object lookups and positional indexing ([#104](https://github.com/wilkolbrzym/reflect/pull/104)).
 
 ### Fixed
 
