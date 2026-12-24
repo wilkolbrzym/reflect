@@ -633,223 +633,6 @@ class canonical_writer {
   std::string scratch_;
 };
 
-class pretty_writer {
- public:
-  pretty_writer(std::string_view input,
-                const scanner::structural_index& index,
-                const pretty_options& options)
-      : input_(input), index_(index), options_(options) {}
-
-  std::string run() {
-    out_.reserve(input_.size() + input_.size() / 8 + 16);
-    emit(0, 0);
-    if (options_.trailing_newline) {
-      out_.push_back('\n');
-    }
-    return std::move(out_);
-  }
-
- private:
-  void newline_indent(std::size_t depth) {
-    out_.push_back('\n');
-    out_.append(depth * options_.indent, ' ');
-  }
-
-  void append_raw(const scanner::token& item) {
-    out_.append(input_.data() + item.begin,
-                static_cast<std::size_t>(item.end - item.begin));
-  }
-
-  void emit(std::size_t token_index, std::size_t depth) {
-    const scanner::token& item = index_.at(token_index);
-    switch (item.kind) {
-      case scanner::token_kind::null_value:
-      case scanner::token_kind::true_value:
-      case scanner::token_kind::false_value:
-      case scanner::token_kind::number:
-      case scanner::token_kind::string:
-      case scanner::token_kind::string_escaped:
-        append_raw(item);
-        return;
-      case scanner::token_kind::array: {
-        if (item.count == 0) {
-          out_ += "[]";
-          return;
-        }
-        out_.push_back('[');
-        std::size_t cursor = token_index + 1;
-        for (std::uint32_t i = 0; i < item.count; ++i) {
-          if (i != 0U) {
-            out_.push_back(',');
-          }
-          newline_indent(depth + 1);
-          emit(cursor, depth + 1);
-          const scanner::token& child = index_.at(cursor);
-          cursor = child.is_container() ? child.subtree_end : cursor + 1;
-        }
-        newline_indent(depth);
-        out_.push_back(']');
-        return;
-      }
-      case scanner::token_kind::object: {
-        if (item.count == 0) {
-          out_ += "{}";
-          return;
-        }
-        out_.push_back('{');
-        if (!options_.sort_keys) {
-          std::size_t cursor = token_index + 1;
-          for (std::uint32_t i = 0; i < item.count; ++i) {
-            if (i != 0U) {
-              out_.push_back(',');
-            }
-            newline_indent(depth + 1);
-            const std::size_t value_index = cursor + 1;
-            append_raw(index_.at(cursor));
-            out_ += ": ";
-            const scanner::token& value_token = index_.at(value_index);
-            if (value_token.is_container()) {
-              emit(value_index, depth + 1);
-            } else {
-              append_raw(value_token);
-            }
-            cursor = value_token.is_container() ? value_token.subtree_end
-                                                : value_index + 1;
-          }
-          newline_indent(depth);
-          out_.push_back('}');
-          return;
-        }
-        struct member_ref {
-          std::size_t key_index = 0;
-          std::size_t value_index = 0;
-          std::string decoded;
-          std::string_view raw_key;
-          bool escaped = false;
-        };
-        std::vector<member_ref> members;
-        members.reserve(item.count);
-        std::size_t cursor = token_index + 1;
-        for (std::uint32_t i = 0; i < item.count; ++i) {
-          const scanner::token& key_token = index_.at(cursor);
-          const std::size_t value_index = cursor + 1;
-          member_ref entry;
-          entry.key_index = cursor;
-          entry.value_index = value_index;
-          entry.raw_key = input_.substr(
-              key_token.begin + 1,
-              static_cast<std::size_t>(key_token.end - key_token.begin - 2));
-          if (key_token.kind == scanner::token_kind::string_escaped) {
-            entry.escaped = true;
-            engine::error ignored;
-            std::string scratch;
-            static_cast<void>(decode_token_string(input_, key_token, scratch,
-                                                  ignored));
-            entry.decoded = std::move(scratch);
-          }
-          members.push_back(std::move(entry));
-          const scanner::token& value_token = index_.at(value_index);
-          cursor = value_token.is_container() ? value_token.subtree_end
-                                              : value_index + 1;
-        }
-        const auto key_of = [](const member_ref& entry) noexcept {
-          return entry.escaped ? std::string_view{entry.decoded}
-                               : entry.raw_key;
-        };
-        std::stable_sort(
-            members.begin(), members.end(),
-            [&key_of](const member_ref& left, const member_ref& right) {
-              return byte_less::compare(key_of(left), key_of(right)) < 0;
-            });
-        for (std::size_t i = 0; i < members.size(); ++i) {
-          if (i != 0U) {
-            out_.push_back(',');
-          }
-          newline_indent(depth + 1);
-          append_raw(index_.at(members[i].key_index));
-          out_ += ": ";
-          emit(members[i].value_index, depth + 1);
-        }
-        newline_indent(depth);
-        out_.push_back('}');
-        return;
-      }
-    }
-  }
-
-  std::string_view input_;
-  const scanner::structural_index& index_;
-  pretty_options options_;
-  std::string out_;
-};
-
-class pruner {
- public:
-  pruner(const prune_options& options, engine::builder& builder)
-      : options_(options), builder_(builder) {}
-
-  bool build(const engine::value& input, std::uint32_t& out) {
-    switch (input.type()) {
-      case engine::kind::null_value:
-        if (options_.remove_nulls) {
-          return false;
-        }
-        out = builder_.make_null();
-        return true;
-      case engine::kind::boolean:
-        out = builder_.make_bool(input.as_bool());
-        return true;
-      case engine::kind::integer:
-        out = builder_.make_int64(input.as_int64());
-        return true;
-      case engine::kind::floating:
-        out = builder_.make_double(input.as_double());
-        return true;
-      case engine::kind::string:
-        out = builder_.make_string(input.as_string());
-        return true;
-      case engine::kind::array: {
-        std::vector<std::uint32_t> elements;
-        const std::size_t count = input.size();
-        elements.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) {
-          std::uint32_t child = 0;
-          if (build(input[i], child)) {
-            elements.push_back(child);
-          }
-        }
-        if (elements.empty() && options_.remove_empty_arrays) {
-          return false;
-        }
-        out = builder_.make_array(std::move(elements));
-        return true;
-      }
-      case engine::kind::object: {
-        std::vector<engine::builder::object_entry> entries;
-        const std::size_t count = input.size();
-        entries.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) {
-          std::uint32_t child = 0;
-          if (build(input[i], child)) {
-            entries.push_back(engine::builder::object_entry{
-                input.key_at(i), child});
-          }
-        }
-        if (entries.empty() && options_.remove_empty_objects) {
-          return false;
-        }
-        out = builder_.make_object(std::move(entries));
-        return true;
-      }
-    }
-    return false;
-  }
-
- private:
-  prune_options options_;
-  engine::builder& builder_;
-};
-
 inline bool values_equal(const engine::value& left,
                          const engine::value& right) {
   if (left.type() != right.type()) {
@@ -900,6 +683,52 @@ inline bool values_equal(const engine::value& left,
 
 inline constexpr std::size_t kCompactWriteDepth = 256U;
 
+// Copies short runs without calling libc memcpy, matching the serializer's
+// buffer path under builds that disable memcpy builtins.
+inline void compact_copy_bytes(char* destination, const char* source,
+                               std::size_t length) noexcept {
+  if (length >= 8U) {
+    if (length <= 16U) {
+      std::memcpy(destination, source, 8U);
+      if (length != 8U) {
+        std::memcpy(destination + length - 8U, source + length - 8U, 8U);
+      }
+      return;
+    }
+    std::memcpy(destination, source, length);
+    return;
+  }
+  switch (length) {
+    case 0:
+      return;
+    case 1:
+      destination[0] = source[0];
+      return;
+    case 2:
+      std::memcpy(destination, source, 2U);
+      return;
+    case 3:
+      std::memcpy(destination, source, 2U);
+      destination[2] = source[2];
+      return;
+    case 4:
+      std::memcpy(destination, source, 4U);
+      return;
+    case 5:
+      std::memcpy(destination, source, 4U);
+      destination[4] = source[4];
+      return;
+    case 6:
+      std::memcpy(destination, source, 4U);
+      std::memcpy(destination + 4U, source + 4U, 2U);
+      return;
+    default:
+      std::memcpy(destination, source, 4U);
+      std::memcpy(destination + 3U, source + 3U, 4U);
+      return;
+  }
+}
+
 // Small stack buffer mirroring the compact serializer's output path.
 class compact_buffer {
  public:
@@ -926,7 +755,7 @@ class compact_buffer {
     const std::size_t available =
         static_cast<std::size_t>(limit_ - cursor_);
     if (length <= available) {
-      std::memcpy(cursor_, data, length);
+      compact_copy_bytes(cursor_, data, length);
       cursor_ += length;
       return;
     }
@@ -935,11 +764,32 @@ class compact_buffer {
       target_.append(data, length);
       return;
     }
-    std::memcpy(cursor_, data, length);
+    compact_copy_bytes(cursor_, data, length);
     cursor_ += length;
   }
 
   inline void write(std::string_view text) { write(text.data(), text.size()); }
+
+  inline void put_spaces(std::size_t count) {
+    while (count != 0U) {
+      const std::size_t available =
+          static_cast<std::size_t>(limit_ - cursor_);
+      if (available == 0U) {
+        flush();
+        continue;
+      }
+      const std::size_t chunk = count < available ? count : available;
+      if (chunk < 16U) {
+        for (std::size_t i = 0; i < chunk; ++i) {
+          cursor_[i] = ' ';
+        }
+      } else {
+        std::memset(cursor_, ' ', chunk);
+      }
+      cursor_ += chunk;
+      count -= chunk;
+    }
+  }
 
   inline char* reserve_head(std::size_t minimum) {
     if (static_cast<std::size_t>(limit_ - cursor_) < minimum) {
@@ -951,6 +801,25 @@ class compact_buffer {
   inline void commit(char* position) noexcept { cursor_ = position; }
 
   inline char* limit() const noexcept { return limit_; }
+
+  struct checkpoint {
+    std::size_t target_size = 0;
+    std::size_t buffer_size = 0;
+  };
+
+  checkpoint mark() const noexcept {
+    return checkpoint{target_.size(),
+                      static_cast<std::size_t>(cursor_ - storage_)};
+  }
+
+  void rollback(checkpoint saved) {
+    if (target_.size() == saved.target_size) {
+      cursor_ = storage_ + saved.buffer_size;
+      return;
+    }
+    target_.resize(saved.target_size + saved.buffer_size);
+    cursor_ = storage_;
+  }
 
   void flush() {
     if (cursor_ != storage_) {
@@ -1044,9 +913,11 @@ inline void append_compact_escape(compact_buffer& out, unsigned char byte) {
       char* const start = out.reserve_head(6U);
       start[0] = '\\';
       start[1] = 'u';
-      start[2] = hex_digits[static_cast<std::size_t>((byte >> 4U) & 0x0FU)];
-      start[3] = hex_digits[static_cast<std::size_t>(byte & 0x0FU)];
-      out.commit(start + 4U);
+      start[2] = '0';
+      start[3] = '0';
+      start[4] = hex_digits[static_cast<std::size_t>((byte >> 4U) & 0x0FU)];
+      start[5] = hex_digits[static_cast<std::size_t>(byte & 0x0FU)];
+      out.commit(start + 6U);
       break;
     }
   }
@@ -1058,9 +929,7 @@ inline void append_compact_string(compact_buffer& out, std::string_view text) {
   if (size <= 8U && !compact_short_has_escape(data, size)) {
     char* const start = out.reserve_head(size + 2U);
     start[0] = '"';
-    if (size != 0U) {
-      std::memcpy(start + 1U, data, size);
-    }
+    compact_copy_bytes(start + 1U, data, size);
     start[size + 1U] = '"';
     out.commit(start + size + 2U);
     return;
@@ -1279,6 +1148,249 @@ inline void append_compact_value(compact_buffer& out,
   }
   out.write("null", 4U);
 }
+
+class prune_writer {
+ public:
+  prune_writer(const prune_options& options, compact_buffer& out)
+      : options_(options), out_(out) {}
+
+  bool emit(const engine::value& input, std::size_t depth) {
+    switch (input.type()) {
+      case engine::kind::null_value:
+        if (options_.remove_nulls) {
+          return false;
+        }
+        out_.write("null", 4U);
+        return true;
+      case engine::kind::boolean:
+        if (input.as_bool()) {
+          out_.write("true", 4U);
+        } else {
+          out_.write("false", 5U);
+        }
+        return true;
+      case engine::kind::integer:
+        append_compact_int64(out_, input.as_int64());
+        return true;
+      case engine::kind::floating:
+        append_compact_double(out_, input.as_double());
+        return true;
+      case engine::kind::string:
+        append_compact_string(out_, input.as_string());
+        return true;
+      case engine::kind::array: {
+        (void)depth;
+        const compact_buffer::checkpoint saved = out_.mark();
+        out_.put('[');
+        bool first = true;
+        for (std::size_t i = 0; i < input.size(); ++i) {
+          const compact_buffer::checkpoint member = out_.mark();
+          if (!first) {
+            out_.put(',');
+          }
+          if (!emit(input[i], depth + 1)) {
+            out_.rollback(member);
+            continue;
+          }
+          first = false;
+        }
+        if (first && options_.remove_empty_arrays) {
+          out_.rollback(saved);
+          return false;
+        }
+        out_.put(']');
+        return true;
+      }
+      case engine::kind::object: {
+        (void)depth;
+        const compact_buffer::checkpoint saved = out_.mark();
+        out_.put('{');
+        bool first = true;
+        for (std::size_t i = 0; i < input.size(); ++i) {
+          const compact_buffer::checkpoint member = out_.mark();
+          if (!first) {
+            out_.put(',');
+          }
+          append_compact_string(out_, input.key_at(i));
+          out_.put(':');
+          if (!emit(input[i], depth + 1)) {
+            out_.rollback(member);
+            continue;
+          }
+          first = false;
+        }
+        if (first && options_.remove_empty_objects) {
+          out_.rollback(saved);
+          return false;
+        }
+        out_.put('}');
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  prune_options options_;
+  compact_buffer& out_;
+};
+
+class pretty_writer {
+ public:
+  pretty_writer(std::string_view input,
+                const scanner::structural_index& index,
+                const pretty_options& options)
+      : input_(input), index_(index), options_(options), out_(target_) {}
+
+  std::string run() {
+    target_.reserve(input_.size() + input_.size() / 2 + 64);
+    emit(0, 0);
+    if (options_.trailing_newline) {
+      out_.put('\n');
+    }
+    out_.flush();
+    return std::move(target_);
+  }
+
+ private:
+  void newline_indent(std::size_t depth) {
+    out_.put('\n');
+    out_.put_spaces(depth * options_.indent);
+  }
+
+  void append_raw(const scanner::token& item) {
+    out_.write(input_.data() + item.begin,
+               static_cast<std::size_t>(item.end - item.begin));
+  }
+
+  void emit(std::size_t token_index, std::size_t depth) {
+    const scanner::token& item = index_.at(token_index);
+    switch (item.kind) {
+      case scanner::token_kind::null_value:
+      case scanner::token_kind::true_value:
+      case scanner::token_kind::false_value:
+      case scanner::token_kind::number:
+      case scanner::token_kind::string:
+      case scanner::token_kind::string_escaped:
+        append_raw(item);
+        return;
+      case scanner::token_kind::array: {
+        if (item.count == 0) {
+          out_.write("[]", 2U);
+          return;
+        }
+        out_.put('[');
+        std::size_t cursor = token_index + 1;
+        for (std::uint32_t i = 0; i < item.count; ++i) {
+          if (i != 0U) {
+            out_.put(',');
+          }
+          newline_indent(depth + 1);
+          const scanner::token& child = index_.at(cursor);
+          if (child.is_container()) {
+            emit(cursor, depth + 1);
+            cursor = child.subtree_end;
+          } else {
+            append_raw(child);
+            cursor += 1;
+          }
+        }
+        newline_indent(depth);
+        out_.put(']');
+        return;
+      }
+      case scanner::token_kind::object: {
+        if (item.count == 0) {
+          out_.write("{}", 2U);
+          return;
+        }
+        out_.put('{');
+        if (!options_.sort_keys) {
+          std::size_t cursor = token_index + 1;
+          for (std::uint32_t i = 0; i < item.count; ++i) {
+            if (i != 0U) {
+              out_.put(',');
+            }
+            newline_indent(depth + 1);
+            const std::size_t value_index = cursor + 1;
+            append_raw(index_.at(cursor));
+            out_.write(": ", 2U);
+            const scanner::token& value_token = index_.at(value_index);
+            if (value_token.is_container()) {
+              emit(value_index, depth + 1);
+              cursor = value_token.subtree_end;
+            } else {
+              append_raw(value_token);
+              cursor = value_index + 1;
+            }
+          }
+          newline_indent(depth);
+          out_.put('}');
+          return;
+        }
+        struct member_ref {
+          std::size_t key_index = 0;
+          std::size_t value_index = 0;
+          std::string decoded;
+          std::string_view raw_key;
+          bool escaped = false;
+        };
+        std::vector<member_ref> members;
+        members.reserve(item.count);
+        std::size_t cursor = token_index + 1;
+        for (std::uint32_t i = 0; i < item.count; ++i) {
+          const scanner::token& key_token = index_.at(cursor);
+          const std::size_t value_index = cursor + 1;
+          member_ref entry;
+          entry.key_index = cursor;
+          entry.value_index = value_index;
+          entry.raw_key = input_.substr(
+              key_token.begin + 1,
+              static_cast<std::size_t>(key_token.end - key_token.begin - 2));
+          if (key_token.kind == scanner::token_kind::string_escaped) {
+            entry.escaped = true;
+            engine::error ignored;
+            std::string scratch;
+            static_cast<void>(decode_token_string(input_, key_token, scratch,
+                                                  ignored));
+            entry.decoded = std::move(scratch);
+          }
+          members.push_back(std::move(entry));
+          const scanner::token& value_token = index_.at(value_index);
+          cursor = value_token.is_container() ? value_token.subtree_end
+                                              : value_index + 1;
+        }
+        const auto key_of = [](const member_ref& entry) noexcept {
+          return entry.escaped ? std::string_view{entry.decoded}
+                               : entry.raw_key;
+        };
+        std::stable_sort(
+            members.begin(), members.end(),
+            [&key_of](const member_ref& left, const member_ref& right) {
+              return byte_less::compare(key_of(left), key_of(right)) < 0;
+            });
+        for (std::size_t i = 0; i < members.size(); ++i) {
+          if (i != 0U) {
+            out_.put(',');
+          }
+          newline_indent(depth + 1);
+          append_raw(index_.at(members[i].key_index));
+          out_.write(": ", 2U);
+          emit(members[i].value_index, depth + 1);
+        }
+        newline_indent(depth);
+        out_.put('}');
+        return;
+      }
+    }
+  }
+
+  std::string_view input_;
+  const scanner::structural_index& index_;
+  pretty_options options_;
+  std::string target_;
+  compact_buffer out_;
+};
 
 class merge_writer {
  public:
@@ -1877,27 +1989,26 @@ inline engine::result<std::string> prune(std::string_view input,
   if (!detail::prune_changes(parsed->root(), options)) {
     return reflect::json::stringify(*parsed);
   }
-  engine::builder builder;
-  detail::pruner pruner{options, builder};
-  std::uint32_t root = 0;
-  if (!pruner.build(parsed->root(), root)) {
+  std::string out;
+  out.reserve(input.size() + 64);
+  detail::compact_buffer buffer{out};
+  detail::prune_writer writer{options, buffer};
+  if (!writer.emit(parsed->root(), 0)) {
     switch (parsed->root().type()) {
-      case engine::kind::null_value:
-        root = builder.make_null();
-        break;
       case engine::kind::array:
-        root = builder.make_array_from(nullptr, 0);
+        buffer.write("[]", 2U);
         break;
       case engine::kind::object:
-        root = builder.make_object_from(nullptr, 0);
+        buffer.write("{}", 2U);
         break;
+      case engine::kind::null_value:
       default:
-        root = builder.make_null();
+        buffer.write("null", 4U);
         break;
     }
   }
-  const engine::document result = builder.finish(root);
-  return reflect::json::stringify(result);
+  buffer.flush();
+  return out;
 }
 
 inline engine::result<std::string> merge(std::string_view left,

@@ -640,6 +640,55 @@ std::string hex64(std::uint64_t value) {
                std::string{R"({"e":" "})"});
     }};
 
+// @test clean.edge.prune.large_fallback
+[[maybe_unused]] static const registrar test_clean_edge_prune_large{
+    "clean.edge.prune.large_fallback", [] {
+      std::string input = "{\"items\":[";
+      std::string expected = "{\"items\":[";
+      bool first = true;
+      for (int i = 0; i < 2500; ++i) {
+        if (i != 0) {
+          input.push_back(',');
+        }
+        if (i % 5 == 0) {
+          input += "null";
+        } else if (i % 7 == 0) {
+          input += "{\"empty\":[],\"nil\":null}";
+        } else {
+          const std::string item =
+              "{\"id\":" + std::to_string(i) + ",\"note\":\"value-" +
+              std::to_string(i) + "\"}";
+          input += item;
+          if (!first) {
+            expected.push_back(',');
+          }
+          first = false;
+          expected += item;
+        }
+      }
+      input += "],\"empty_after\":{\"x\":[null,{}]}}";
+      expected += "]}";
+      check_eq(clean_ok(prune(input), "large prune fallback"), expected);
+      check_eq(clean_ok(prune("[" + input + "]"), "large wrapped prune"),
+               "[" + expected + "]");
+      std::string empties = "[";
+      for (int i = 0; i < 3000; ++i) {
+        if (i != 0) {
+          empties.push_back(',');
+        }
+        if (i % 3 == 0) {
+          empties += "null";
+        } else if (i % 3 == 1) {
+          empties += "{}";
+        } else {
+          empties += "[]";
+        }
+      }
+      empties.push_back(']');
+      check_eq(clean_ok(prune(empties), "large root prune"),
+               std::string{"[]"});
+    }};
+
 // @test clean.edge.prune.options_nested
 [[maybe_unused]] static const registrar test_clean_edge_prune_options{
     "clean.edge.prune.options_nested", [] {
