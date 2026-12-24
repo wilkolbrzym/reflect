@@ -55,7 +55,8 @@ struct json_value {
   bool boolean = false;
   std::string scalar{};
   std::vector<json_value> items{};
-  std::vector<std::pair<std::string, json_value>> members{};
+  std::vector<std::string> keys{};
+  std::vector<json_value> values{};
 };
 
 class json_parser {
@@ -428,7 +429,8 @@ class json_parser {
       if (!parse_value(value, depth + 1U)) {
         return false;
       }
-      out.members.emplace_back(std::move(key), std::move(value));
+      out.keys.push_back(std::move(key));
+      out.values.push_back(std::move(value));
       skip_whitespace();
       if (position_ >= input_.size()) {
         return fail("unterminated object");
@@ -516,12 +518,13 @@ class report_validator {
     if (object.type != json_value::kind::object) {
       return fail(std::string{context} + " must be an object");
     }
-    if (object.members.size() != expected.size()) {
+    if (object.keys.size() != expected.size() ||
+        object.keys.size() != object.values.size()) {
       return fail(std::string{context} + " has unexpected field set");
     }
-    for (const auto& member : object.members) {
+    for (const std::string& member_key : object.keys) {
       const bool known = std::find(expected.begin(), expected.end(),
-                                   std::string_view{member.first}) !=
+                                   std::string_view{member_key}) !=
                          expected.end();
       if (!known) {
         return fail(std::string{context} + " has an unknown field");
@@ -529,8 +532,8 @@ class report_validator {
     }
     for (const std::string_view key : expected) {
       std::size_t matches = 0;
-      for (const auto& member : object.members) {
-        if (member.first == key) {
+      for (const std::string& member_key : object.keys) {
+        if (member_key == key) {
           ++matches;
         }
       }
@@ -544,9 +547,9 @@ class report_validator {
 
   const json_value* member(const json_value& object,
                            std::string_view key) const noexcept {
-    for (const auto& item : object.members) {
-      if (item.first == key) {
-        return &item.second;
+    for (std::size_t index = 0; index < object.keys.size(); ++index) {
+      if (object.keys[index] == key) {
+        return &object.values[index];
       }
     }
     return nullptr;
