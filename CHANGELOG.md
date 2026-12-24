@@ -52,6 +52,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, tests:** Bound typed extraction error fallback ([#164](https://github.com/wilkolbrzym/reflect/pull/164)).
 - **build, ci, docs, tests, tooling:** Harden runtime, C ABI, and CLI edge cases ([#161](https://github.com/wilkolbrzym/reflect/pull/161)).
 - **json, lexer, parser, tests:** Remove byte-order assumptions from format scanners ([#171](https://github.com/wilkolbrzym/reflect/pull/171)).
+- **api, docs, json, tests:** Synchronize lazy lookup caches for shared documents ([#168](https://github.com/wilkolbrzym/reflect/pull/168)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
