@@ -47,7 +47,8 @@ namespace reflect::json::detail {
 
 #if defined(__GNUC__) || defined(__clang__)
 #define REFLECT_SERIALIZER_INLINE inline __attribute__((always_inline))
-#define REFLECT_SERIALIZER_NOINLINE __attribute__((noinline))
+#define REFLECT_SERIALIZER_NOINLINE \
+  __attribute__((noinline, aligned(64)))
 #else
 #define REFLECT_SERIALIZER_INLINE inline
 #define REFLECT_SERIALIZER_NOINLINE
@@ -742,26 +743,15 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_slow(
   out.put('"');
 }
 
-// Copies at most sixteen bytes with fixed-width overlapping loads and stores
-// that never read or write outside the requested length.
 REFLECT_SERIALIZER_INLINE void copy_short_bytes(char* destination,
                                                 const char* source,
                                                 std::size_t length) noexcept {
-  if (length >= 8U) {
-    std::memcpy(destination, source, 8U);
-    if (length > 8U) {
-      std::memcpy(destination + length - 8U, source + length - 8U, 8U);
-    }
-    return;
-  }
   if (length >= 4U) {
     std::memcpy(destination, source, 4U);
     if (length > 4U) {
       std::memcpy(destination + length - 4U, source + length - 4U, 4U);
     }
-    return;
-  }
-  if (length >= 2U) {
+  } else if (length >= 2U) {
     std::memcpy(destination, source, 2U);
     if (length == 3U) {
       destination[2] = source[2];
@@ -771,18 +761,11 @@ REFLECT_SERIALIZER_INLINE void copy_short_bytes(char* destination,
   }
 }
 
-// Tests a string of at most sixteen bytes for characters that need escaping,
+// Tests a string of at most eight bytes for characters that need escaping,
 // using overlapping fixed-width loads so no byte outside the string is read.
 // The two overlapping windows are packed into one word and checked together.
 REFLECT_SERIALIZER_INLINE bool short_has_escape(const char* data,
                                                 std::size_t size) noexcept {
-  if (size >= 8U) {
-    std::uint64_t head = 0;
-    std::uint64_t tail = 0;
-    std::memcpy(&head, data, 8U);
-    std::memcpy(&tail, data + size - 8U, 8U);
-    return (escape_mask(head) | escape_mask(tail)) != 0U;
-  }
   if (size >= 4U) {
     std::uint32_t head = 0;
     std::uint32_t tail = 0;
@@ -806,6 +789,16 @@ REFLECT_SERIALIZER_INLINE bool short_has_escape(const char* data,
     return byte < 0x20U || byte == 0x22U || byte == 0x5CU;
   }
   return false;
+}
+
+// Tests a string of nine to sixteen bytes using two overlapping 8-byte loads.
+REFLECT_SERIALIZER_NOINLINE bool medium_has_escape(const char* data,
+                                                   std::size_t size) noexcept {
+  std::uint64_t head = 0;
+  std::uint64_t tail = 0;
+  std::memcpy(&head, data, 8U);
+  std::memcpy(&tail, data + size - 8U, 8U);
+  return (escape_mask(head) | escape_mask(tail)) != 0U;
 }
 
 REFLECT_SERIALIZER_INLINE void write_quoted_short(output_buffer& out,
@@ -881,7 +874,7 @@ REFLECT_SERIALIZER_INLINE void append_escaped_plain(output_buffer& out,
                                                     std::string_view text) {
   const char* const data = text.data();
   const std::size_t size = text.size();
-  if (size <= 16U) {
+  if (size <= 8U) {
     if (short_has_escape(data, size)) {
       append_escaped_plain_slow(out, text);
       return;
@@ -1013,7 +1006,7 @@ REFLECT_SERIALIZER_INLINE void append_escaped_key(output_buffer& out,
   if constexpr (!EscapeNonAscii) {
     const char* const data = text.data();
     const std::size_t size = text.size();
-    if (size <= 16U && !short_has_escape(data, size)) {
+    if (size <= 8U && !short_has_escape(data, size)) {
       char* const start = out.reserve_head(size + 3U);
       start[0] = '"';
       copy_short_bytes(start + 1U, data, size);
@@ -1035,7 +1028,7 @@ REFLECT_SERIALIZER_INLINE void append_escaped_key_pretty(
   if constexpr (!EscapeNonAscii) {
     const char* const data = text.data();
     const std::size_t size = text.size();
-    if (size <= 16U && !short_has_escape(data, size)) {
+    if (size <= 8U && !short_has_escape(data, size)) {
       char* const start = out.reserve_head(size + 4U);
       start[0] = '"';
       copy_short_bytes(start + 1U, data, size);
@@ -1148,25 +1141,126 @@ inline char* write_uint64(char* buffer, std::uint64_t value) noexcept {
 REFLECT_SERIALIZER_INLINE void append_int64(output_buffer& out,
                                             std::int64_t number) {
   char* const start = out.reserve_head(20U);
-  char* cursor = start;
-  if (number < 0) {
-    *cursor++ = '-';
-    const std::uint64_t magnitude =
-        static_cast<std::uint64_t>(-(number + 1)) + 1ULL;
-    cursor = write_uint64(cursor, magnitude);
+  char* const finish = start + 20U;
+  char* cursor = finish;
+  const bool negative = number < 0;
+  std::uint64_t magnitude = negative
+                                ? static_cast<std::uint64_t>(-(number + 1)) +
+                                      1ULL
+                                : static_cast<std::uint64_t>(number);
+  while (magnitude >= 100ULL) {
+    const std::uint64_t quotient = magnitude / 100ULL;
+    const std::uint32_t remainder =
+        static_cast<std::uint32_t>(magnitude - quotient * 100ULL) * 2U;
+    cursor -= 2;
+    cursor[0] = digit_pairs[remainder];
+    cursor[1] = digit_pairs[remainder + 1U];
+    magnitude = quotient;
+  }
+  if (magnitude >= 10ULL) {
+    const std::uint32_t pair = static_cast<std::uint32_t>(magnitude) * 2U;
+    cursor -= 2;
+    cursor[0] = digit_pairs[pair];
+    cursor[1] = digit_pairs[pair + 1U];
   } else {
-    cursor = write_uint64(cursor, static_cast<std::uint64_t>(number));
+    *--cursor = static_cast<char>('0' + magnitude);
+  }
+  if (negative) {
+    *--cursor = '-';
+  }
+  const std::size_t length = static_cast<std::size_t>(finish - cursor);
+  if (cursor != start) {
+    for (std::size_t index = 0; index < length; ++index) {
+      start[index] = cursor[index];
+    }
+  }
+  out.commit(start + length);
+}
+
+// Formats exact integers in [100000, 2^53) directly, matching the fixed or
+// trailing-zero-stripped scientific spelling std::to_chars(general) chooses.
+// The out-of-line path keeps the common small-decimal fast path compact.
+REFLECT_SERIALIZER_NOINLINE bool append_double_exact_integer(
+    output_buffer& out, double magnitude, bool negative) {
+  constexpr double exact_integer_limit = 9007199254740992.0;  // 2^53
+  if (!(magnitude < exact_integer_limit)) {
+    return false;
+  }
+  const double truncated =
+      static_cast<double>(static_cast<std::int64_t>(magnitude));
+  if (truncated != magnitude) {
+    return false;
+  }
+  char fixed[24];
+  char* const fixed_end =
+      write_uint64(fixed, static_cast<std::uint64_t>(truncated));
+  const std::size_t length = static_cast<std::size_t>(fixed_end - fixed);
+  std::size_t trailing = 0;
+  while (trailing + 1U < length && fixed[length - 1U - trailing] == '0') {
+    ++trailing;
+  }
+  const std::size_t significant = length - trailing;
+  const std::size_t exponent = length - 1U;
+  std::size_t exponent_digits = 0;
+  for (std::size_t digits = exponent;; digits /= 10U) {
+    ++exponent_digits;
+    if (digits < 10U) {
+      break;
+    }
+  }
+  if (exponent_digits < 2U) {
+    exponent_digits = 2U;
+  }
+  const std::size_t scientific_length =
+      significant + (significant > 1U ? 1U : 0U) + 2U + exponent_digits;
+  if (scientific_length == length) {
+    return false;
+  }
+  const bool scientific = scientific_length < length;
+  const std::size_t body_length = scientific ? scientific_length : length;
+  char* const start = out.reserve_head(body_length + (negative ? 1U : 0U));
+  char* cursor = start;
+  if (negative) {
+    *cursor++ = '-';
+  }
+  if (scientific) {
+    *cursor++ = fixed[0];
+    if (significant > 1U) {
+      *cursor++ = '.';
+      for (std::size_t index = 1; index < significant; ++index) {
+        *cursor++ = fixed[index];
+      }
+    }
+    *cursor++ = 'e';
+    *cursor++ = '+';
+    char exponent_buffer[8];
+    char* const exponent_end = exponent_buffer + sizeof(exponent_buffer);
+    char* exponent_cursor = exponent_end;
+    std::size_t value = exponent;
+    do {
+      *--exponent_cursor = static_cast<char>('0' + value % 10U);
+      value /= 10U;
+    } while (value != 0U);
+    if (exponent_end - exponent_cursor < 2) {
+      *--exponent_cursor = '0';
+    }
+    while (exponent_cursor != exponent_end) {
+      *cursor++ = *exponent_cursor++;
+    }
+  } else {
+    copy_bytes(cursor, fixed, length);
+    cursor += length;
   }
   out.commit(cursor);
+  return true;
 }
 
 // Formats the common small decimal values without the general shortest
 // conversion routine. Every candidate is verified to round exactly to the
 // input double, and the value is range-limited so the fixed decimal spelling
-// is the same one std::to_chars(general) chooses. Exact integers below 2^53
-// are formatted directly when their fixed or trailing-zero-stripped scientific
-// spelling is unambiguously shorter; ties fall back to the general routine.
-// Returns false when the general routine is required.
+// is the same one std::to_chars(general) chooses. Larger exact integers use
+// the out-of-line helper above. Returns false when the general routine is
+// required.
 REFLECT_SERIALIZER_INLINE bool append_double_small(output_buffer& out,
                                                    double number) {
   const bool negative = std::signbit(number);
@@ -1210,71 +1304,7 @@ REFLECT_SERIALIZER_INLINE bool append_double_small(output_buffer& out,
     out.commit(cursor);
     return true;
   }
-  constexpr double exact_integer_limit = 9007199254740992.0;  // 2^53
-  if (magnitude < exact_integer_limit) {
-    const double truncated = static_cast<double>(static_cast<std::int64_t>(magnitude));
-    if (truncated == magnitude) {
-      char fixed[24];
-      char* const fixed_end =
-          write_uint64(fixed, static_cast<std::uint64_t>(truncated));
-      const std::size_t length =
-          static_cast<std::size_t>(fixed_end - fixed);
-      std::size_t trailing = 0;
-      while (trailing + 1U < length && fixed[length - 1U - trailing] == '0') {
-        ++trailing;
-      }
-      const std::size_t significant = length - trailing;
-      const std::size_t exponent = length - 1U;
-      std::size_t exponent_digits = 0;
-      for (std::size_t digits = exponent;; digits /= 10U) {
-        ++exponent_digits;
-        if (digits < 10U) {
-          break;
-        }
-      }
-      const std::size_t scientific_length =
-          significant + (significant > 1U ? 1U : 0U) + 2U + exponent_digits;
-      if (scientific_length == length) {
-        return false;
-      }
-      const bool scientific = scientific_length < length;
-      const std::size_t body_length = scientific ? scientific_length : length;
-      char* const start =
-          out.reserve_head(body_length + (negative ? 1U : 0U));
-      char* cursor = start;
-      if (negative) {
-        *cursor++ = '-';
-      }
-      if (scientific) {
-        *cursor++ = fixed[0];
-        if (significant > 1U) {
-          *cursor++ = '.';
-          for (std::size_t index = 1; index < significant; ++index) {
-            *cursor++ = fixed[index];
-          }
-        }
-        *cursor++ = 'e';
-        *cursor++ = '+';
-        char exponent_buffer[8];
-        char* const exponent_end = exponent_buffer + sizeof(exponent_buffer);
-        char* exponent_cursor = exponent_end;
-        std::size_t value = exponent;
-        do {
-          *--exponent_cursor = static_cast<char>('0' + value % 10U);
-          value /= 10U;
-        } while (value != 0U);
-        while (exponent_cursor != exponent_end) {
-          *cursor++ = *exponent_cursor++;
-        }
-      } else {
-        copy_bytes(cursor, fixed, length);
-        cursor += length;
-      }
-      out.commit(cursor);
-      return true;
-    }
-  }
-  return false;
+  return append_double_exact_integer(out, magnitude, negative);
 }
 
 REFLECT_SERIALIZER_INLINE void append_double(output_buffer& out,
