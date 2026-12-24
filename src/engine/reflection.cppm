@@ -240,19 +240,6 @@ using field_member_t =
     std::remove_cvref_t<decltype(std::declval<T&>().*(
         std::declval<const Descriptor&>().member))>;
 
-template <class T, class Tuple, std::size_t I>
-constexpr std::uint64_t required_field_bit() {
-  using descriptor_type = std::tuple_element_t<I, Tuple>;
-  return is_optional_v<field_member_t<T, descriptor_type>>
-             ? 0ULL
-             : (std::uint64_t{1} << I);
-}
-
-template <class T, class Tuple, std::size_t... Index>
-constexpr std::uint64_t required_field_mask(std::index_sequence<Index...>) {
-  return (required_field_bit<T, Tuple, Index>() | ... | 0ULL);
-}
-
 template <class T>
 struct member_pointer_value {};
 
@@ -1221,68 +1208,79 @@ inline std::uint8_t lookup_field(
   }
 }
 
-template <class Function, std::size_t... Index>
-bool dispatch_field_index(std::size_t index, Function&& function,
-                          std::index_sequence<Index...>) {
-  return ((index == Index
-               ? (function(std::integral_constant<std::size_t, Index>{}),
-                  true)
-               : false) ||
-          ...);
-}
-
 template <class T>
 result<T> read_node(const value& input);
 
 template <class T, class Tuple, std::size_t... Index>
-bool read_object_fields_once(const value& input, T& out,
-                             const Tuple& descriptors,
-                             const field_metadata& meta,
-                             std::index_sequence<Index...>) {
+result<T> read_object_fields_in_order(const value& input, T& out,
+                                      const Tuple& descriptors,
+                                      const field_metadata& meta,
+                                      std::index_sequence<Index...>) {
+  constexpr std::size_t field_count = sizeof...(Index);
+  constexpr std::size_t no_member = static_cast<std::size_t>(-1);
+  std::array<std::size_t, field_count> member_indices;
+  member_indices.fill(no_member);
   const std::size_t count = input.size();
-  std::uint64_t seen = 0;
-  const auto names = collect_field_names(descriptors);
-  const bool names_match = field_names_match_metadata(meta, names);
-  for (std::size_t member_index = 0; member_index < count; ++member_index) {
-    const std::string_view key = input.key_at(member_index);
-    const value member = input[member_index];
-    const std::uint8_t field_index =
-        lookup_field(meta, names, names_match, key);
-    if (field_index == field_metadata::no_field) {
-      continue;
-    }
-    bool broken = false;
-    const bool handled = dispatch_field_index(
-        field_index,
-        [&](auto constant) {
-          constexpr std::size_t FieldIndex = decltype(constant)::value;
-          const auto& descriptor = std::get<FieldIndex>(descriptors);
-          const std::uint64_t bit = std::uint64_t{1} << FieldIndex;
-          if ((seen & bit) != 0) {
-            broken = true;
-            return;
-          }
-          using member_type =
-              field_member_t<T, std::remove_cvref_t<decltype(descriptor)>>;
-          static_assert(reflection_supported<member_type>(),
-                        unsupported_field_message<T, member_type>());
-          result<member_type> parsed = read_node<member_type>(member);
-          if (!parsed) {
-            broken = true;
-            return;
-          }
-          seen |= bit;
-          out.*(descriptor.member) = std::move(*parsed);
-        },
-        std::index_sequence<Index...>{});
-    if (!handled || broken) {
-      return false;
+  if (count > 0) {
+    const auto names = collect_field_names(descriptors);
+    const bool names_match = field_names_match_metadata(meta, names);
+    for (std::size_t member_index = 0; member_index < count; ++member_index) {
+      const std::string_view key = input.key_at(member_index);
+      const std::uint8_t field_index =
+          lookup_field(meta, names, names_match, key);
+      if (field_index == field_metadata::no_field) {
+        continue;
+      }
+      const std::size_t index = static_cast<std::size_t>(field_index);
+      if (index < field_count && member_indices[index] == no_member) {
+        member_indices[index] = member_index;
+      }
     }
   }
-  using descriptors_type = std::remove_cvref_t<Tuple>;
-  constexpr std::uint64_t required =
-      required_field_mask<T, descriptors_type>(std::index_sequence<Index...>{});
-  return (seen & required) == required;
+  error problem;
+  bool ok = true;
+  [[maybe_unused]] auto visit = [&]<std::size_t I>() {
+    if (!ok) {
+      return;
+    }
+    const auto& descriptor = std::get<I>(descriptors);
+    using descriptor_type = std::remove_cvref_t<decltype(descriptor)>;
+    using member_type = field_member_t<T, descriptor_type>;
+    const std::size_t member_index = member_indices[I];
+    if (member_index == no_member) {
+      if constexpr (!is_optional_v<member_type>) {
+        problem = error{};
+        problem.offset = 0;
+        problem.code = error_code::missing_field;
+        problem.message = "missing field '";
+        problem.message.append(descriptor.name.data(), descriptor.name.size());
+        problem.message += "'";
+        problem.path = "/" + escape_token(descriptor.name);
+        ok = false;
+      }
+      return;
+    }
+    const value member = input[member_index];
+    result<member_type> parsed = read_node<member_type>(member);
+    if (!parsed) {
+      error nested = std::move(parsed.error());
+      std::string detail_message = std::move(nested.message);
+      problem = std::move(nested);
+      problem.message = "field '";
+      problem.message.append(descriptor.name.data(), descriptor.name.size());
+      problem.message += "': ";
+      problem.message += detail_message;
+      problem.path = "/" + escape_token(descriptor.name) + problem.path;
+      ok = false;
+      return;
+    }
+    out.*(descriptor.member) = std::move(*parsed);
+  };
+  (visit.template operator()<Index>(), ...);
+  if (!ok) {
+    return std::unexpected<error>{std::move(problem)};
+  }
+  return out;
 }
 
 template <class T>
@@ -1589,10 +1587,9 @@ result<T> read_node(const value& input) {
     constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
     if constexpr (field_count <= 64) {
       const field_metadata& meta = metadata_for(descriptors);
-      if (read_object_fields_once(input, out, descriptors, meta,
-                                  std::make_index_sequence<field_count>{})) {
-        return out;
-      }
+      return read_object_fields_in_order<T>(
+          input, out, descriptors, meta,
+          std::make_index_sequence<field_count>{});
     }
     return read_object_fields_legacy<T>(input);
   } else {

@@ -891,4 +891,39 @@ void expect_same_parse_error(std::string_view input,
             std::string::npos);
     }};
 
+// @test io.text_file.path_with_nul_byte
+[[maybe_unused]] static const registrar test_io_text_file_path_with_nul_byte{
+    "io.text_file.path_with_nul_byte", [] {
+      const temp_dir dir;
+      const fs::path target = dir.file("prefix-target");
+      check(write_text_file(target, "keep").has_value());
+      std::string raw = target.string();
+      raw.push_back('\0');
+      raw += ".json";
+      const fs::path nul_path{raw};
+      check(nul_path.string().find('\0') != std::string::npos);
+
+      auto read = read_text_file(nul_path);
+      expect_io_failure(read, "path contains a NUL byte");
+      check(read.error().message.find("cannot access file") !=
+            std::string::npos);
+      auto parsed = parse_file(nul_path);
+      expect_io_failure(parsed, "path contains a NUL byte");
+
+      auto written = write_text_file(nul_path, "overwritten");
+      expect_io_failure(written, "path contains a NUL byte");
+      check(written.error().message.find("cannot open file") !=
+            std::string::npos);
+      const document doc = parse_ok(R"json({"a":1})json");
+      auto document_written = write_file(nul_path, doc);
+      expect_io_failure(document_written, "path contains a NUL byte");
+
+      auto after = read_text_file(target);
+      if (!after) {
+        fail("reading untouched prefix target failed: " +
+             reflect::test::describe(after.error()));
+      }
+      check_eq(*after, std::string{"keep"});
+    }};
+
 }  // namespace
