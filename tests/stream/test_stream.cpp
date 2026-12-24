@@ -13,6 +13,7 @@
 #include <vector>
 
 import reflect;
+import reflect.simd;
 import reflect.test.harness;
 
 using reflect::engine::error;
@@ -400,6 +401,162 @@ void expect_failure_at(
       expect_failure_at(invalid_utf8, stream_format::whitespace_delimited, 1,
                         error_code::invalid_utf8, 1, 2, "/0",
                         "invalid UTF-8 sequence", "invalid UTF-8 string");
+    }};
+
+// @test stream.frame.block_boundaries
+[[maybe_unused]] static const registrar test_stream_frame_block_boundaries{
+    "stream.frame.block_boundaries", [] {
+      std::string escaped_boundary = "\"";
+      escaped_boundary.append(63, 'a');
+      escaped_boundary += "\\\"";
+      escaped_boundary.append(70, 'b');
+      escaped_boundary.push_back('"');
+      std::string escaped_expected(63, 'a');
+      escaped_expected.push_back('"');
+      escaped_expected.append(70, 'b');
+      {
+        const stream_snapshot snapshot =
+            expect_ok(escaped_boundary, {escaped_boundary},
+                      "escaped quote crossing block boundary");
+        check_eq(snapshot.slices.size(), std::size_t{1});
+        auto next = parse_many(escaped_boundary).next();
+        check(next.has_value() && next->has_value(),
+              "escaped boundary string doc");
+        auto text = (*next)->get<std::string>();
+        if (!text) {
+          fail("escaped boundary get failed: " +
+               reflect::test::describe(text.error()));
+        }
+        check_eq(*text, escaped_expected);
+      }
+
+      std::string in_block = "\"";
+      in_block.append(62, 'c');
+      in_block.push_back('\\');
+      in_block.push_back('"');
+      in_block.append(70, 'd');
+      in_block.push_back('"');
+      std::string in_block_expected(62, 'c');
+      in_block_expected.push_back('"');
+      in_block_expected.append(70, 'd');
+      {
+        expect_ok(in_block, {in_block},
+                  "escaped quote inside first full block");
+        auto next = parse_many(in_block).next();
+        check(next.has_value() && next->has_value(),
+              "in-block escaped quote doc");
+        auto text = (*next)->get<std::string>();
+        if (!text) {
+          fail("in-block escaped get failed: " +
+               reflect::test::describe(text.error()));
+        }
+        check_eq(*text, in_block_expected);
+      }
+
+      std::string paired_slashes = "\"";
+      paired_slashes.append(62, 'e');
+      paired_slashes.push_back('\\');
+      paired_slashes.push_back('\\');
+      paired_slashes.push_back('"');
+      std::string paired_expected(62, 'e');
+      paired_expected.push_back('\\');
+      {
+        expect_ok(paired_slashes, {paired_slashes},
+                  "paired backslashes across block boundary");
+        auto next = parse_many(paired_slashes).next();
+        check(next.has_value() && next->has_value(), "paired slash doc");
+        auto text = (*next)->get<std::string>();
+        if (!text) {
+          fail("paired slash get failed: " +
+               reflect::test::describe(text.error()));
+        }
+        check_eq(*text, paired_expected);
+      }
+
+      std::string object = "{\"key\":\"";
+      object.append(55, 'x');
+      object += "\\\"";
+      object += "}]";
+      object.append(60, 'y');
+      object += "\"}";
+      std::string key_expected(55, 'x');
+      key_expected.push_back('"');
+      key_expected += "}]";
+      key_expected.append(60, 'y');
+      {
+        const stream_snapshot snapshot =
+            expect_ok(object, {object},
+                      "container escape and closing bytes across blocks");
+        check_eq(snapshot.slices.size(), std::size_t{1});
+        auto parsed = parse_many(object).next();
+        check(parsed.has_value() && parsed->has_value(),
+              "boundary object doc");
+        auto key = (*parsed)->get_path<std::string>("/key");
+        if (!key) {
+          fail("boundary object key failed: " +
+               reflect::test::describe(key.error()));
+        }
+        check_eq(*key, key_expected);
+      }
+
+      const reflect::simd::isa saved_isa = reflect::simd::active_isa();
+      const reflect::simd::isa candidates[] = {
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512};
+      for (const reflect::simd::isa candidate : candidates) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set stream boundary isa override");
+        const stream_snapshot snapshot =
+            expect_ok(object, {object}, "cross-isa boundary object");
+        check_eq(snapshot.slices.size(), std::size_t{1});
+      }
+      check(reflect::simd::set_isa_override(saved_isa),
+            "restore active isa after stream boundary checks");
+
+      std::string unterminated = "\"";
+      unterminated.append(100, 'z');
+      expect_failure_at(unterminated, stream_format::whitespace_delimited, 0,
+                        error_code::invalid_string, 1, 1, "/0",
+                        "unterminated string",
+                        "long unterminated string");
+
+      std::string unclosed = "[{\"a\":\"";
+      unclosed.append(100, 'q');
+      unclosed += "\"}";
+      document_stream unclosed_stream = parse_many(unclosed);
+      auto unclosed_result = unclosed_stream.next();
+      check(!unclosed_result.has_value(), "long unclosed container rejected");
+      check(unclosed_stream.failed(), "long unclosed container failed");
+    }};
+
+// @test stream.newline.block_boundaries
+[[maybe_unused]] static const registrar test_stream_newline_block_boundaries{
+    "stream.newline.block_boundaries", [] {
+      std::string line = "{\"text\":\"";
+      line.append(70, 'n');
+      line += "\"}";
+      const std::string input = line + "\n" + line + "\n";
+      const stream_snapshot snapshot =
+          expect_ok(input, stream_format::newline_delimited, {line, line},
+                    "long newline documents");
+      check_eq(snapshot.slices.size(), std::size_t{2});
+
+      std::string embedded = "{\"text\":\"";
+      embedded.append(70, 'm');
+      const std::size_t newline_offset = embedded.size();
+      embedded.push_back('\n');
+      embedded.append(40, 'p');
+      embedded += "\"}\n";
+      expect_failure_at(
+          embedded, stream_format::newline_delimited, newline_offset,
+          error_code::syntax, 1,
+          static_cast<std::uint32_t>(newline_offset + 1), "/0",
+          "unexpected newline inside newline_delimited document",
+          "newline after block boundary");
     }};
 
 // @test stream.whitespace.nested

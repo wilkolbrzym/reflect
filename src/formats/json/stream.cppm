@@ -60,8 +60,14 @@ inline bool is_whitespace(char c) noexcept {
 
 inline std::size_t skip_whitespace(std::string_view input,
                                    std::size_t pos) noexcept {
-  while (pos < input.size() && is_whitespace(input[pos])) {
+  const std::size_t size = input.size();
+  std::size_t steps = 0;
+  while (pos < size && steps < 16 && is_whitespace(input[pos])) {
     ++pos;
+    ++steps;
+  }
+  if (pos < size && steps == 16 && is_whitespace(input[pos])) {
+    pos = simd::skip_whitespace(input, pos);
   }
   return pos;
 }
