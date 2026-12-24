@@ -1967,4 +1967,111 @@ constexpr auto reflect_fields(const reflection_typed_double_t&) {
       }
     }};
 
+template <int Depth>
+struct reflection_nest_t {
+  reflection_nest_t<Depth - 1> inner;
+};
+
+template <>
+struct reflection_nest_t<0> {
+  int leaf = 0;
+};
+
+template <int Depth>
+constexpr auto reflect_fields(const reflection_nest_t<Depth>&) {
+  if constexpr (Depth == 0) {
+    return std::tuple{
+        field{"leaf", &reflection_nest_t<Depth>::leaf},
+    };
+  } else {
+    return std::tuple{
+        field{"inner", &reflection_nest_t<Depth>::inner},
+    };
+  }
+}
+
+struct reflection_order_types_t {
+  int a = 0;
+  int b = 0;
+};
+
+constexpr auto reflect_fields(const reflection_order_types_t&) {
+  return std::tuple{
+      field{"a", &reflection_order_types_t::a},
+      field{"b", &reflection_order_types_t::b},
+  };
+}
+
+// @test reflection.audit.deep_error_single_pass
+[[maybe_unused]] static const registrar test_reflection_audit_deep_error_single_pass{
+    "reflection.audit.deep_error_single_pass", [] {
+      constexpr int depth = 40;
+      std::string nested = "{}";
+      for (int level = 0; level < depth; ++level) {
+        nested = "{\"inner\":" + nested + "}";
+      }
+      auto doc = reflect::json::parse(nested);
+      check(doc.has_value(), "deep missing leaf document parse");
+      if (!doc) {
+        return;
+      }
+      const auto failed =
+          reflect::engine::from_document<reflection_nest_t<depth>>(*doc);
+      check(!failed.has_value(), "deep missing leaf fails");
+      if (!failed) {
+        check_eq(failed.error().code,
+                 reflect::engine::error_code::missing_field);
+        check(failed.error().message.find("missing field 'leaf'") !=
+                  std::string::npos,
+              "deep error names missing leaf");
+        std::string expected_path;
+        for (int level = 0; level < depth; ++level) {
+          expected_path += "/inner";
+        }
+        expected_path += "/leaf";
+        check_eq(failed.error().path, expected_path);
+      }
+    }};
+
+// @test reflection.audit.ordered_error_precedence
+[[maybe_unused]] static const registrar test_reflection_audit_ordered_error_precedence{
+    "reflection.audit.ordered_error_precedence", [] {
+      const auto both_bad = reflect::json::parse<reflection_order_types_t>(
+          R"({"b":"bad","a":"bad"})");
+      check(!both_bad.has_value(), "out-of-order invalid fields fail");
+      if (!both_bad) {
+        check_eq(both_bad.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(both_bad.error().message,
+                 std::string{"field 'a': expected integer"});
+        check_eq(both_bad.error().path, std::string{"/a"});
+      }
+      const auto missing_first = reflect::json::parse<reflection_order_types_t>(
+          R"({"b":"bad"})");
+      check(!missing_first.has_value(), "missing required field precedes error");
+      if (!missing_first) {
+        check_eq(missing_first.error().code,
+                 reflect::engine::error_code::missing_field);
+        check_eq(missing_first.error().message,
+                 std::string{"missing field 'a'"});
+        check_eq(missing_first.error().path, std::string{"/a"});
+      }
+
+      reflect::engine::builder raw;
+      const auto one = raw.make_int64(1);
+      const auto two = raw.make_int64(2);
+      const auto invalid = raw.make_string("bad");
+      const document duplicate_doc = raw.finish(raw.make_object(
+          {{"a", one}, {"a", invalid}, {"b", two}}));
+      const auto duplicate =
+          reflect::engine::from_document<reflection_order_types_t>(
+              duplicate_doc);
+      check(duplicate.has_value(),
+            "duplicate input keys use the first occurrence");
+      if (duplicate) {
+        check_eq(duplicate->a, 1);
+        check_eq(duplicate->b, 2);
+      }
+    }};
+
 }  // namespace
