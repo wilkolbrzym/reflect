@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -1959,6 +1960,64 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       check_eq(alias_doc.root().key_at(1), std::string_view{"beta"});
       check_eq(alias_doc.root()["alpha"].as_int64(), std::int64_t{5});
       check_eq(alias_doc.root()["beta"].as_int64(), std::int64_t{5});
+    }};
+
+// @test engine.builder.aliased_text_growth_preserves_bytes
+[[maybe_unused]] static const registrar test_engine_builder_aliased_text_growth_preserves_bytes{
+    "engine.builder.aliased_text_growth_preserves_bytes", [] {
+      builder b;
+      b.reserve(16, 10, 4, 4);
+      const std::uint32_t base = b.append_text("alpha-beta");
+      const std::uint32_t number = b.make_int64(5);
+      std::vector<builder::object_entry> entries;
+      entries.push_back(builder::object_entry{b.text_view(base, 5), number});
+      entries.push_back(builder::object_entry{b.text_view(base + 6, 4), number});
+      const auto object = b.make_object(std::move(entries));
+      document doc = b.finish(object);
+      check_eq(doc.root().size(), std::size_t{2});
+      check_eq(doc.root().key_at(0), std::string_view{"alpha"});
+      check_eq(doc.root().key_at(1), std::string_view{"beta"});
+      check_eq(doc.root()["alpha"].as_int64(), std::int64_t{5});
+      check_eq(doc.root()["beta"].as_int64(), std::int64_t{5});
+
+      builder from;
+      from.reserve(16, 10, 4, 4);
+      const std::uint32_t from_base = from.append_text("alpha-beta");
+      const std::uint32_t from_value = from.make_int64(6);
+      const std::array<builder::object_entry, 2> source{{
+          builder::object_entry{from.text_view(from_base, 5), from_value},
+          builder::object_entry{from.text_view(from_base + 6, 4), from_value}}};
+      const auto from_object =
+          from.make_object_from(source.data(), source.size());
+      document from_doc = from.finish(from_object);
+      check_eq(from_doc.root().size(), std::size_t{2});
+      check_eq(from_doc.root().key_at(0), std::string_view{"alpha"});
+      check_eq(from_doc.root().key_at(1), std::string_view{"beta"});
+      check_eq(from_doc.root()["alpha"].as_int64(), std::int64_t{6});
+      check_eq(from_doc.root()["beta"].as_int64(), std::int64_t{6});
+
+      builder text_builder;
+      text_builder.reserve(8, 8, 0, 0);
+      const std::uint32_t text_base = text_builder.append_text("abcdefgh");
+      const auto copied =
+          text_builder.make_string(text_builder.text_view(text_base, 8));
+      const std::uint32_t extended =
+          text_builder.append_text(text_builder.text_view(text_base, 8));
+      const std::uint32_t bound =
+          text_builder.bind_source(text_builder.text_view(text_base, 8));
+      const auto member_value = text_builder.make_int64(7);
+      text_builder.push_member(text_builder.text_view(text_base, 8),
+                               member_value);
+      check_eq(text_builder.member_key(0), std::string_view{"abcdefgh"});
+      check(text_builder.text_range_equals(text_base, 8, extended, 8),
+            "append_text alias copied");
+      check(text_builder.text_range_equals(text_base, 8, bound, 8),
+            "bind_source alias copied");
+      const auto text_root = text_builder.make_array({copied, member_value});
+      document text_doc = text_builder.finish(text_root);
+      check_eq(text_doc.root().size(), std::size_t{2});
+      check_eq(text_doc.root()[std::size_t{0}].as_string(),
+               std::string_view{"abcdefgh"});
     }};
 
 // @test engine.document.deep_move_clear_reuse_checksum
