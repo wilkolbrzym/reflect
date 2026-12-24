@@ -1,7 +1,9 @@
 module;
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <iterator>
 #include <memory>
@@ -17,6 +19,7 @@ import reflect.engine;
 import reflect.engine.format;
 import reflect.engine.reflection;
 import reflect.json.ondemand;
+import reflect.simd;
 
 export namespace reflect::json::stream {
 
@@ -73,12 +76,10 @@ struct boundary {
   std::size_t end = 0;
 };
 
-// Find the end of a quoted string; an unterminated string runs to the end of
-// input so the per-document parser reports the exact string diagnostic.
-inline std::size_t scan_quoted(std::string_view input,
-                               std::size_t start) noexcept {
-  std::size_t i = start + 1;
-  while (i < input.size()) {
+inline std::size_t scan_quoted_tail(std::string_view input,
+                                    std::size_t i) noexcept {
+  const std::size_t size = input.size();
+  while (i < size) {
     const char c = input[i];
     if (c == '\\') {
       i += 2;
@@ -89,20 +90,111 @@ inline std::size_t scan_quoted(std::string_view input,
     }
     ++i;
   }
-  return input.size();
+  return size;
+}
+
+// Find the end of a quoted string; an unterminated string runs to the end of
+// input so the per-document parser reports the exact string diagnostic.
+// Full blocks use the runtime-dispatched classifier to skip plain text and
+// process only quotes and escapes in order. The scalar tail keeps the exact
+// byte-by-byte state for partial blocks.
+inline std::size_t scan_quoted(std::string_view input,
+                               std::size_t start) noexcept {
+  const std::size_t size = input.size();
+  const char* const data = input.data();
+  std::size_t i = start + 1;
+  while (i <= size && size - i >= 64) {
+    const simd::block_masks masks = simd::classify_block(data + i);
+    std::uint64_t special = masks.quote | masks.backslash;
+    bool skip_next_block_byte = false;
+    while (special != 0) {
+      const unsigned bit =
+          static_cast<unsigned>(std::countr_zero(special));
+      const std::uint64_t flag = std::uint64_t{1} << bit;
+      special &= ~flag;
+      if ((masks.quote & flag) != 0) {
+        return i + bit + 1;
+      }
+      if (bit == 63) {
+        skip_next_block_byte = true;
+      } else {
+        special &= ~(std::uint64_t{1} << (bit + 1));
+      }
+    }
+    i += 64;
+    if (skip_next_block_byte) {
+      ++i;
+    }
+  }
+  return scan_quoted_tail(input, i);
 }
 
 // Track container depth outside strings. Mismatched brackets stop the scan at
 // depth zero and are diagnosed by the per-document parser, which sees the
-// offending byte inside the slice.
+// offending byte inside the slice. Full blocks use classifier masks for quote,
+// backslash, and structural bytes so plain content is skipped in 64-byte steps
+// while preserving the scalar quote and escape state.
 inline std::size_t scan_container(std::string_view input,
                                   std::size_t start) noexcept {
+  const std::size_t size = input.size();
+  const char* const data = input.data();
   std::size_t depth = 0;
   std::size_t i = start;
-  while (i < input.size()) {
-    const char c = input[i];
+  bool in_string = false;
+  while (i <= size && size - i >= 64) {
+    const simd::block_masks masks = simd::classify_block(data + i);
+    std::uint64_t special = masks.quote | masks.backslash | masks.structural;
+    bool skip_next_block_byte = false;
+    while (special != 0) {
+      const unsigned bit =
+          static_cast<unsigned>(std::countr_zero(special));
+      const std::uint64_t flag = std::uint64_t{1} << bit;
+      special &= ~flag;
+      const char c = data[i + bit];
+      if (in_string) {
+        if (c == '"') {
+          in_string = false;
+        } else if (c == '\\') {
+          if (bit == 63) {
+            skip_next_block_byte = true;
+          } else {
+            special &= ~(std::uint64_t{1} << (bit + 1));
+          }
+        }
+        continue;
+      }
+      if (c == '"') {
+        in_string = true;
+      } else if (c == '{' || c == '[') {
+        ++depth;
+      } else if (c == '}' || c == ']') {
+        --depth;
+        if (depth == 0) {
+          return i + bit + 1;
+        }
+      }
+    }
+    i += 64;
+    if (skip_next_block_byte) {
+      ++i;
+    }
+  }
+  while (i < size) {
+    const char c = data[i];
+    if (in_string) {
+      if (c == '\\') {
+        i += 2;
+        continue;
+      }
+      if (c == '"') {
+        in_string = false;
+      }
+      ++i;
+      continue;
+    }
     if (c == '"') {
-      i = scan_quoted(input, i);
+      in_string = true;
+      ++i;
       continue;
     }
     if (c == '{' || c == '[') {
@@ -120,7 +212,7 @@ inline std::size_t scan_container(std::string_view input,
     }
     ++i;
   }
-  return input.size();
+  return size;
 }
 
 inline bool scan_value(std::string_view input, std::size_t pos,
@@ -542,11 +634,12 @@ class document_stream {
     if (!detail::scan_value(input_, pos, range)) {
       return fail(pos, engine::error_code::syntax, "expected JSON value");
     }
-    for (std::size_t i = range.begin; i < range.end; ++i) {
-      if (input_[i] == '\n') {
-        return fail(i, engine::error_code::syntax,
-                    "unexpected newline inside newline_delimited document");
-      }
+    const char* const newline = static_cast<const char*>(std::memchr(
+        input_.data() + range.begin, '\n', range.end - range.begin));
+    if (newline != nullptr) {
+      return fail(static_cast<std::size_t>(newline - input_.data()),
+                  engine::error_code::syntax,
+                  "unexpected newline inside newline_delimited document");
     }
     engine::result<stream_document> item =
         parse_value_at(range.begin, range.end);
