@@ -372,11 +372,15 @@ std::string build_nested_arrays(std::size_t depth) {
         const padded_string padded{input};
         auto baseline = reflect::json::parse(input);
         auto actual = facade.parse(padded);
-        if (baseline || actual) {
-          fail("padded error parity expected failure for " + quote(input));
+        if (baseline.has_value() != actual.has_value()) {
+          fail("padded success parity mismatch for " + quote(input));
         }
-        expect_errors_equal(actual.error(), baseline.error(),
-                            "padded error parity");
+        if (baseline) {
+          expect_documents_equal(*actual, *baseline, "padded success parity");
+        } else {
+          expect_errors_equal(actual.error(), baseline.error(),
+                              "padded error parity");
+        }
       }
 
       parse_options first_wins;
