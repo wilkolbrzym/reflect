@@ -1032,6 +1032,11 @@
       "job": "plan"
     },
     {
+      "path": "scripts/ci/test_run_external_compare.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
       "path": "scripts/ci/test_workflow_budget.py",
       "workflow": "ci.yml",
       "job": "plan"
