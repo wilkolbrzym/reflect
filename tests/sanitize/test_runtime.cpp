@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
@@ -42,6 +43,7 @@ using reflect::sanitize::runtime::fold_site_key;
 using reflect::sanitize::runtime::witness_site_key;
 using reflect::sanitize::runtime::witness_site_id;
 using reflect::sanitize::runtime::violation_action_name;
+using reflect::sanitize::runtime::write_active_report_json;
 using reflect::sanitize::core::category_name;
 using reflect::sanitize::core::category_of;
 using reflect::test::check;
@@ -637,4 +639,37 @@ const config_error& expect_config_error(const Result& result,
 
       reset_runtime(build_default_options());
       std::filesystem::remove_all(root, cleanup_error);
+    }};
+
+// @test sanitize.runtime.fatal_report_stream_matches_renderer
+[[maybe_unused]] static const registrar test_runtime_fatal_stream{
+    "sanitize.runtime.fatal_report_stream_matches_renderer", [] {
+      reset_runtime(collect_options());
+      const diagnostic error{code::parser_pos_out_of_bounds, 1, 2, 3, 4,
+                             "streamed \"detail\""};
+      static_cast<void>(active_runtime().record(23, error));
+      const std::string expected = render_active_report_json(31);
+
+      std::FILE* file = std::tmpfile();
+      check(file != nullptr, "temporary report stream");
+      if (file == nullptr) {
+        return;
+      }
+      const bool written = write_active_report_json(file, 31);
+      check(written, "fatal report stream writes");
+      check(std::fflush(file) == 0, "fatal report stream flush");
+      std::rewind(file);
+      std::string actual;
+      char chunk[64];
+      for (;;) {
+        const std::size_t read =
+            std::fread(chunk, 1, sizeof(chunk), file);
+        if (read == 0U) {
+          break;
+        }
+        actual.append(chunk, read);
+      }
+      check(std::fclose(file) == 0, "temporary report stream close");
+      check_eq(actual, expected);
+      reset_runtime(build_default_options());
     }};

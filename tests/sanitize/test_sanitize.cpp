@@ -29,6 +29,8 @@ using reflect::sanitize::category_name;
 using reflect::sanitize::category_of;
 using reflect::sanitize::report_builder;
 using reflect::sanitize::render_report_json;
+using reflect::sanitize::render_report_json_fixed;
+using reflect::sanitize::write_report_json;
 using reflect::sanitize::tape_kind;
 using reflect::sanitize::tape_token;
 using reflect::test::check;
@@ -585,6 +587,72 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
       check_eq(report.entries()[1].sequence, std::uint64_t{1});
       check_eq(report.entries()[2].sequence, std::uint64_t{2});
       check_eq(report.entries()[3].sequence, std::uint64_t{3});
+    }};
+
+// @test sanitize.report.fixed_and_stream_writers
+[[maybe_unused]] static const registrar test_sanitize_report_fixed_stream{
+    "sanitize.report.fixed_and_stream_writers", [] {
+      report_builder report(8);
+      std::string detail = "quote \" slash \\ newline \n tab \t high \x7F";
+      std::string path = "/items/0";
+      std::string provenance_detail = "allocation 12";
+      const provenance_entry provenance[] = {
+          provenance_entry{"alloc", 11, provenance_detail},
+      };
+      const site_location location{"src/a.cppm", 12, 3,
+                                   "reflect::detail::parse"};
+      report.add(5,
+                 diagnostic{code::parser_pos_out_of_bounds, 1, 2, 3, 4,
+                            detail, path, provenance},
+                 location, 0);
+      report.add(17,
+                 diagnostic{code::utf8_truncated, 1, 1, no_value, 2,
+                            "second detail"},
+                 {}, 0);
+      const std::string expected = render_report_json(report, "ci", 33);
+      const std::size_t required = expected.size();
+
+      std::string buffer(required + 8U, static_cast<char>(0xAA));
+      const auto fixed = render_report_json_fixed(
+          report, buffer.data(), buffer.size(), "ci", 33);
+      check(fixed.complete, "fixed buffer fits exact report");
+      check_eq(fixed.size, required);
+      check_eq(buffer.substr(0, required), expected);
+      check(buffer[required] == static_cast<char>(0xAA),
+            "fixed buffer tail untouched");
+
+      std::string small(12U, static_cast<char>(0xAA));
+      const auto truncated =
+          render_report_json_fixed(report, small.data(), 8U, "ci", 33);
+      check(!truncated.complete, "small buffer reports incomplete");
+      check_eq(truncated.size, required);
+      check_eq(small.substr(0, 8U), expected.substr(0, 8U));
+      check(small[8] == static_cast<char>(0xAA) &&
+                small[11] == static_cast<char>(0xAA),
+            "small buffer bytes past capacity untouched");
+
+      const auto counted = render_report_json_fixed(report, nullptr, 0U, "ci",
+                                                    33);
+      check(!counted.complete, "null buffer reports incomplete");
+      check_eq(counted.size, required);
+
+      std::string streamed;
+      const bool stream_ok = write_report_json(
+          [](void* context, const char* data,
+             std::size_t size) noexcept -> bool {
+            static_cast<std::string*>(context)->append(data, size);
+            return true;
+          },
+          &streamed, report, "ci", 33);
+      check(stream_ok, "stream writer succeeds");
+      check_eq(streamed, expected);
+
+      const bool rejected = write_report_json(
+          [](void*, const char*, std::size_t) noexcept -> bool {
+            return false;
+          },
+          nullptr, report, "ci", 33);
+      check(!rejected, "stream writer propagates callback failure");
     }};
 
 }  // namespace

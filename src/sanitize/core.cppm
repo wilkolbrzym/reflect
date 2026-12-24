@@ -1014,49 +1014,105 @@ class report_builder {
 
 namespace report_detail {
 
-inline void append_escaped(std::string& out, std::string_view text);
+struct string_sink {
+  std::string& out;
 
-inline void append_optional_size(std::string& out, std::size_t value) {
+  void push_back(char character) { out.push_back(character); }
+
+  void append(std::string_view text) { out += text; }
+};
+
+struct fixed_buffer_sink {
+  char* data = nullptr;
+  std::size_t capacity = 0;
+  std::size_t size = 0;
+  bool overflow = false;
+
+  void push_back(char character) noexcept {
+    if (size < capacity) {
+      data[size] = character;
+    } else {
+      overflow = true;
+    }
+    ++size;
+  }
+
+  void append_bytes(const char* bytes, std::size_t count) noexcept {
+    if (count == 0U) {
+      return;
+    }
+    std::size_t stored = 0;
+    if (size < capacity) {
+      stored = capacity - size;
+      if (stored > count) {
+        stored = count;
+      }
+      for (std::size_t index = 0; index < stored; ++index) {
+        data[size + index] = bytes[index];
+      }
+    }
+    if (stored < count) {
+      overflow = true;
+    }
+    size += count;
+  }
+
+  void append(std::string_view text) noexcept {
+    append_bytes(text.data(), text.size());
+  }
+};
+
+template <typename Sink>
+inline void append_unsigned(Sink& out, std::uint64_t value) {
+  char digits[20];
+  std::size_t count = 0;
+  do {
+    digits[count] = static_cast<char>('0' + (value % 10U));
+    ++count;
+    value /= 10U;
+  } while (value != 0U);
+  while (count != 0U) {
+    --count;
+    out.push_back(digits[count]);
+  }
+}
+
+template <typename Sink>
+inline void append_optional_size(Sink& out, std::size_t value) {
   if (value == no_value) {
-    out += "null";
+    out.append("null");
     return;
   }
-  out += std::to_string(value);
+  append_unsigned(out, static_cast<std::uint64_t>(value));
 }
 
-inline void append_optional_u32(std::string& out, std::uint32_t value) {
+template <typename Sink>
+inline void append_optional_u32(Sink& out, std::uint32_t value) {
   if (value == 0U) {
-    out += "null";
+    out.append("null");
     return;
   }
-  out += std::to_string(value);
+  append_unsigned(out, static_cast<std::uint64_t>(value));
 }
 
-inline void append_optional_string(std::string& out, std::string_view text) {
-  if (text.empty()) {
-    out += "null";
-    return;
-  }
-  append_escaped(out, text);
-}
-
-inline void append_escaped(std::string& out, std::string_view text) {
+template <typename Sink>
+inline void append_escaped(Sink& out, std::string_view text) {
   constexpr char hex[] = "0123456789abcdef";
   out.push_back('"');
   for (const char character : text) {
     const unsigned char byte = static_cast<unsigned char>(character);
     if (byte == '"') {
-      out += "\\\"";
+      out.append("\\\"");
     } else if (byte == '\\') {
-      out += "\\\\";
+      out.append("\\\\");
     } else if (byte == '\n') {
-      out += "\\n";
+      out.append("\\n");
     } else if (byte == '\r') {
-      out += "\\r";
+      out.append("\\r");
     } else if (byte == '\t') {
-      out += "\\t";
+      out.append("\\t");
     } else if (byte < 0x20U || byte >= 0x7FU) {
-      out += "\\u00";
+      out.append("\\u00");
       out.push_back(hex[(byte >> 4U) & 0x0FU]);
       out.push_back(hex[byte & 0x0FU]);
     } else {
@@ -1066,10 +1122,20 @@ inline void append_escaped(std::string& out, std::string_view text) {
   out.push_back('"');
 }
 
-inline void append_provenance(std::string& out,
+template <typename Sink>
+inline void append_optional_string(Sink& out, std::string_view text) {
+  if (text.empty()) {
+    out.append("null");
+    return;
+  }
+  append_escaped(out, text);
+}
+
+template <typename Sink>
+inline void append_provenance(Sink& out,
                               const std::vector<owned_provenance>& items) {
   if (items.empty()) {
-    out += "null";
+    out.append("null");
     return;
   }
   out.push_back('[');
@@ -1079,64 +1145,93 @@ inline void append_provenance(std::string& out,
       out.push_back(',');
     }
     first = false;
-    out += "{\"kind\":";
+    out.append("{\"kind\":");
     append_escaped(out, item.kind);
-    out += ",\"site_id\":";
-    out += std::to_string(item.site_id);
-    out += ",\"detail\":";
+    out.append(",\"site_id\":");
+    append_unsigned(out, static_cast<std::uint64_t>(item.site_id));
+    out.append(",\"detail\":");
     append_escaped(out, item.detail);
     out.push_back('}');
   }
   out.push_back(']');
 }
 
+template <typename Sink>
+inline void append_report_entry(Sink& out, const report_entry& entry) {
+  const diagnostic& error = entry.error;
+  out.append("{\"sequence\":");
+  append_unsigned(out, entry.sequence);
+  out.append(",\"thread_id\":");
+  append_unsigned(out, static_cast<std::uint64_t>(entry.thread_id));
+  out.append(",\"site_id\":");
+  append_unsigned(out, static_cast<std::uint64_t>(entry.site_id));
+  out.append(",\"category\":");
+  append_escaped(out, category_name(category_of(error.code_id)));
+  out.append(",\"code\":");
+  append_unsigned(out, static_cast<std::uint64_t>(error.code_id));
+  out.append(",\"name\":");
+  append_escaped(out, code_name(error.code_id));
+  out.append(",\"index\":");
+  append_optional_size(out, error.index);
+  out.append(",\"offset\":");
+  append_optional_size(out, error.offset);
+  out.append(",\"length\":");
+  append_optional_size(out, error.length);
+  out.append(",\"limit\":");
+  append_optional_size(out, error.limit);
+  out.append(",\"file\":");
+  append_optional_string(out, entry.file);
+  out.append(",\"line\":");
+  append_optional_u32(out, entry.line);
+  out.append(",\"column\":");
+  append_optional_u32(out, entry.column);
+  out.append(",\"function\":");
+  append_optional_string(out, entry.function);
+  out.append(",\"path\":");
+  append_optional_string(out, entry.path);
+  out.append(",\"detail\":");
+  append_escaped(out, entry.detail);
+  out.append(",\"provenance\":");
+  append_provenance(out, entry.provenance);
+  out.push_back('}');
+}
+
+template <typename Sink>
+inline void append_report(Sink& out, const report_builder& report,
+                          std::string_view mode, std::size_t input_size) {
+  out.append("{\"schema\":\"reflectsan.report.v1\",\"mode\":");
+  append_escaped(out, mode);
+  out.append(",\"input_size\":");
+  append_optional_size(out, input_size);
+  out.append(",\"error_count\":");
+  append_unsigned(out, static_cast<std::uint64_t>(report.entries().size()));
+  out.append(",\"dropped_count\":");
+  append_unsigned(out, static_cast<std::uint64_t>(report.dropped_count()));
+  out.append(",\"errors\":[");
+  bool first = true;
+  for (const report_entry& entry : report.entries()) {
+    if (!first) {
+      out.push_back(',');
+    }
+    first = false;
+    append_report_entry(out, entry);
+  }
+  out.append("]}\n");
+}
+
 }  // namespace report_detail
 
 // JSON string literal using the same escaping as report output.
 inline void append_json_string(std::string& out, std::string_view text) {
-  report_detail::append_escaped(out, text);
+  report_detail::string_sink sink{out};
+  report_detail::append_escaped(sink, text);
 }
 
 // Single report entry in the fixed reflectsan.report.v1 field order.
 inline void append_report_entry_json(std::string& out,
                                      const report_entry& entry) {
-  const diagnostic& error = entry.error;
-  out += "{\"sequence\":";
-  out += std::to_string(entry.sequence);
-  out += ",\"thread_id\":";
-  out += std::to_string(entry.thread_id);
-  out += ",\"site_id\":";
-  out += std::to_string(entry.site_id);
-  out += ",\"category\":";
-  report_detail::append_escaped(
-      out, category_name(category_of(error.code_id)));
-  out += ",\"code\":";
-  out += std::to_string(static_cast<unsigned int>(error.code_id));
-  out += ",\"name\":";
-  report_detail::append_escaped(out, code_name(error.code_id));
-  out += ",\"index\":";
-  report_detail::append_optional_size(out, error.index);
-  out += ",\"offset\":";
-  report_detail::append_optional_size(out, error.offset);
-  out += ",\"length\":";
-  report_detail::append_optional_size(out, error.length);
-  out += ",\"limit\":";
-  report_detail::append_optional_size(out, error.limit);
-  out += ",\"file\":";
-  report_detail::append_optional_string(out, entry.file);
-  out += ",\"line\":";
-  report_detail::append_optional_u32(out, entry.line);
-  out += ",\"column\":";
-  report_detail::append_optional_u32(out, entry.column);
-  out += ",\"function\":";
-  report_detail::append_optional_string(out, entry.function);
-  out += ",\"path\":";
-  report_detail::append_optional_string(out, entry.path);
-  out += ",\"detail\":";
-  report_detail::append_escaped(out, entry.detail);
-  out += ",\"provenance\":";
-  report_detail::append_provenance(out, entry.provenance);
-  out.push_back('}');
+  report_detail::string_sink sink{out};
+  report_detail::append_report_entry(sink, entry);
 }
 
 // Complete reflectsan.report.v1 writer. Top-level and entry field order are
@@ -1146,25 +1241,102 @@ inline std::string render_report_json(const report_builder& report,
                                       std::string_view mode = "full",
                                       std::size_t input_size = no_value) {
   std::string out;
-  out += "{\"schema\":\"reflectsan.report.v1\",\"mode\":";
-  report_detail::append_escaped(out, mode);
-  out += ",\"input_size\":";
-  report_detail::append_optional_size(out, input_size);
-  out += ",\"error_count\":";
-  out += std::to_string(report.entries().size());
-  out += ",\"dropped_count\":";
-  out += std::to_string(report.dropped_count());
-  out += ",\"errors\":[";
-  bool first = true;
-  for (const report_entry& entry : report.entries()) {
-    if (!first) {
-      out.push_back(',');
-    }
-    first = false;
-    append_report_entry_json(out, entry);
-  }
-  out += "]}\n";
+  report_detail::string_sink sink{out};
+  report_detail::append_report(sink, report, mode, input_size);
   return out;
+}
+
+struct fixed_report_result {
+  std::size_t size = 0;
+  bool complete = false;
+};
+
+// Allocation-free report renderer into a caller-owned fixed buffer. Returns
+// the exact byte length of the complete report and whether it fit. When the
+// buffer is too small, every byte that fit is written and the remaining bytes
+// are not touched.
+inline fixed_report_result render_report_json_fixed(
+    const report_builder& report, char* buffer, std::size_t capacity,
+    std::string_view mode = "full",
+    std::size_t input_size = no_value) noexcept {
+  report_detail::fixed_buffer_sink sink{buffer, capacity, 0, false};
+  report_detail::append_report(sink, report, mode, input_size);
+  return fixed_report_result{sink.size, !sink.overflow};
+}
+
+// Callback used by the allocation-free streaming report writer. The callback
+// returns true when all bytes were accepted.
+using report_write_function = bool (*)(void* context, const char* data,
+                                       std::size_t size) noexcept;
+
+namespace report_detail {
+
+template <std::size_t ChunkSize>
+struct stream_sink {
+  report_write_function write = nullptr;
+  void* context = nullptr;
+  char buffer[ChunkSize]{};
+  std::size_t used = 0;
+  bool ok = true;
+
+  void flush() noexcept {
+    if (used == 0U) {
+      return;
+    }
+    if (ok && write != nullptr) {
+      ok = write(context, buffer, used);
+    }
+    used = 0;
+  }
+
+  void push_back(char character) noexcept {
+    if (used == ChunkSize) {
+      flush();
+    }
+    buffer[used] = character;
+    ++used;
+  }
+
+  void append_bytes(const char* bytes, std::size_t count) noexcept {
+    while (count != 0U) {
+      if (used == ChunkSize) {
+        flush();
+      }
+      const std::size_t space = ChunkSize - used;
+      const std::size_t take = count < space ? count : space;
+      for (std::size_t index = 0; index < take; ++index) {
+        buffer[used + index] = bytes[index];
+      }
+      used += take;
+      bytes += take;
+      count -= take;
+    }
+  }
+
+  void append(std::string_view text) noexcept {
+    append_bytes(text.data(), text.size());
+  }
+
+  bool finish() noexcept {
+    flush();
+    return ok;
+  }
+};
+
+}  // namespace report_detail
+
+// Allocation-free streaming report renderer. Bytes are emitted in chunks
+// through the callback with identical output to render_report_json. Returns
+// false if the callback rejects a chunk.
+inline bool write_report_json(report_write_function write, void* context,
+                              const report_builder& report,
+                              std::string_view mode = "full",
+                              std::size_t input_size = no_value) noexcept {
+  report_detail::stream_sink<4096> sink{};
+  sink.write = write;
+  sink.context = context;
+  report_detail::append_report(sink, report, mode, input_size);
+  return sink.finish();
 }
 
 // Streaming SHA-256 used by deterministic replay artifact naming. The state

@@ -887,6 +887,31 @@ inline std::string render_active_report_json(
       state.report, mode_name(state.options.selected_mode), input_size);
 }
 
+namespace detail {
+
+inline bool write_file_chunk(void* context, const char* data,
+                             std::size_t size) noexcept {
+  auto* file = static_cast<std::FILE*>(context);
+  if (file == nullptr) {
+    return false;
+  }
+  return std::fwrite(data, 1, size, file) == size;
+}
+
+}  // namespace detail
+
+// Allocation-free fatal report writer. Streams the active report in chunks
+// through a stack buffer so memory or lifetime violations can be reported
+// without general heap allocation. Output bytes match
+// render_active_report_json exactly.
+inline bool write_active_report_json(
+    std::FILE* file, std::size_t input_size = core::no_value) noexcept {
+  const runtime_state& state = active_runtime();
+  return core::write_report_json(
+      detail::write_file_chunk, file, state.report,
+      mode_name(state.options.selected_mode), input_size);
+}
+
 inline constexpr std::string_view replay_schema = "reflectsan.replay.v1";
 inline constexpr std::string_view tool_version = "0.1.0";
 inline constexpr std::uint32_t abi_version = 1;
@@ -1060,13 +1085,12 @@ inline void handle_violation_action(violation_action action,
     return;
   }
   const runtime_state& state = active_runtime();
-  const std::string report = render_active_report_json(input_size);
   if (state.options.selected_mode == mode::fuzz &&
       !state.options.artifact_dir.empty()) {
     static_cast<void>(write_replay_artifact(
         state.options, state.report, state.replay_input, input_size));
   }
-  static_cast<void>(std::fwrite(report.data(), 1, report.size(), stderr));
+  static_cast<void>(write_active_report_json(stderr, input_size));
   static_cast<void>(std::fflush(stderr));
   if (action == violation_action::exit_three) {
     std::exit(3);
