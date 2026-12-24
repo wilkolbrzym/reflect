@@ -293,6 +293,25 @@ def main() -> int:
     check(ci_gate.validate_manifest(copy.deepcopy(base_manifest)) == base_manifest, "manifest validates")
     check(ci_gate.manifest_digest(base_manifest) == ci_gate.manifest_digest(copy.deepcopy(base_manifest)), "manifest digest stable")
 
+    old_budget_manifest = copy.deepcopy(base_manifest)
+    old_budget_manifest["budgets"]["rows"]["core-targeted"]["normal"] = 30
+    merged_budget, budget_source = ci_gate.load_budget_override(
+        old_budget_manifest, json.dumps(base_manifest), None
+    )
+    check(budget_source == "local", "budget calibration uses checked-out manifest")
+    check(
+        merged_budget["budgets"]["rows"]["core-targeted"]["normal"] == 10,
+        "budget calibration keeps checked-out row values",
+    )
+    fallback_budget, fallback_source = ci_gate.load_budget_override(
+        old_budget_manifest, "{bad", None
+    )
+    check(fallback_source == "base", "malformed local manifest falls back to base budget")
+    check(
+        fallback_budget["budgets"]["rows"]["core-targeted"]["normal"] == 30,
+        "base budget fallback keeps trusted values",
+    )
+
     drift_cases = []
     bad = copy.deepcopy(base_manifest)
     bad["schema_version"] = 2

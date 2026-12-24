@@ -1105,6 +1105,7 @@ def evaluate_jobs(manifest: dict, jobs: object, build_required: bool) -> tuple[l
 def evaluate_gate(
     manifest: dict,
     *,
+    budget_manifest: dict | None = None,
     event: str,
     run_id: int,
     pr_number: int | None,
@@ -1159,8 +1160,9 @@ def evaluate_gate(
     for missing in coverage_missing(executed_plan, live_plan):
         add(f"stale-plan:{missing}")
 
-    expected_budget = compute_expected_budget(manifest, live_plan)
-    config = manifest["budgets"]
+    budget_model = manifest if budget_manifest is None else budget_manifest
+    expected_budget = compute_expected_budget(budget_model, live_plan)
+    config = budget_model["budgets"]
     if executed_budget is None:
         add("plan-budget:missing")
     else:
@@ -1671,6 +1673,38 @@ def minimal_summary(reason: str, gate_fields: dict | None = None) -> dict:
     }
 
 
+def load_budget_override(
+    base_manifest: dict,
+    local_manifest_text: str | None,
+    local_manifest_path: Path | str | None,
+) -> tuple[dict, str]:
+    """Use the checked-out manifest budget model when it is valid.
+
+    The trusted base manifest continues to define coverage, selection,
+    job expectations, and gate policy. Budget calibration rows, floors,
+    ceilings, priority bonuses, and setup minutes may come from the
+    checked-out manifest so budget calibration changes are validated against
+    the model that produced the executed plan.
+    """
+    text = local_manifest_text
+    if text is None:
+        path = MANIFEST_PATH if local_manifest_path is None else Path(local_manifest_path)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return base_manifest, "base"
+    try:
+        data = json.loads(text)
+        local = validate_manifest(data, require_workflow_contracts=False)
+    except (json.JSONDecodeError, ManifestError):
+        return base_manifest, "base"
+    if local["budgets"] == base_manifest["budgets"]:
+        return base_manifest, "base"
+    merged = dict(base_manifest)
+    merged["budgets"] = local["budgets"]
+    return merged, "local"
+
+
 def run_gate(
     client: GitHubClient | None,
     *,
@@ -1708,6 +1742,10 @@ def run_gate(
         )
         gate_fields["required_context"] = manifest["gate"]["required_context"]
         gate_fields["app_id"] = manifest["gate"]["app_id"]
+        budget_manifest, budget_source = load_budget_override(
+            manifest, local_manifest_text, local_manifest_path
+        )
+        manifest_info["budget_source"] = budget_source
     except ManifestError as problem:
         return minimal_summary(f"manifest-invalid:{problem}", gate_fields)
     except ApiError as problem:
@@ -1758,7 +1796,7 @@ def run_gate(
             }
         try:
             executed_budget = parse_executed_budget(
-                manifest,
+                budget_manifest,
                 scope=executed_scope,
                 selection=executed_selection,
                 budget_row=executed_budget_row,
@@ -1796,6 +1834,7 @@ def run_gate(
 
         summary = evaluate_gate(
             manifest,
+            budget_manifest=budget_manifest,
             event=event,
             run_id=run_id,
             pr_number=pr_number,
