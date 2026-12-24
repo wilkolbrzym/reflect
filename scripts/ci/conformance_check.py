@@ -334,16 +334,22 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
         errors.append("ci manifest gate.app_id must be 15368")
 
     manifest_ci = read(root / ".github" / "workflows" / "ci.yml")
-    manifest_gate_start = manifest_ci.find(
-        f"\n  {manifest['jobs']['gate']['workflow_job']}:\n"
-    )
-    manifest_gate_block = (
-        manifest_ci[manifest_gate_start:] if manifest_gate_start >= 0 else ""
-    )
+    manifest_blocks = job_blocks(manifest_ci)
+    manifest_plan_block = manifest_blocks.get("plan", "")
+    gate_job_name = manifest["jobs"]["gate"]["workflow_job"]
+    manifest_gate_block = manifest_blocks.get(gate_job_name, "")
     budgets = manifest["budgets"]
+    for kind in budgets["kinds"]:
+        flat = f"budget_{kind}"
+        if flat not in budgets["outputs"]:
+            errors.append(f"ci manifest budgets.outputs missing flat output: {flat}")
+    for job in budgets["job_timeouts"]:
+        flat = f"job_timeout_{job}"
+        if flat not in budgets["outputs"]:
+            errors.append(f"ci manifest budgets.outputs missing flat output: {flat}")
     for output in budgets["outputs"]:
         token = f"${{{{ steps.select.outputs.{output} }}}}"
-        if token not in manifest_ci:
+        if token not in manifest_plan_block:
             errors.append(f"ci.yml missing select output: {output}")
     for output in budgets["gate_outputs"]:
         token = f"${{{{ needs.plan.outputs.{output} }}}}"
@@ -498,15 +504,52 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
             )
 
 
+def job_blocks(workflow_text: str) -> dict[str, str]:
+    """Split a workflow into job-name to job-block sections."""
+    blocks: dict[str, str] = {}
+    current: str | None = None
+    lines: list[str] = []
+    for line in workflow_text.splitlines(keepends=True):
+        header = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if header is not None:
+            if current is not None:
+                blocks[current] = "".join(lines)
+            current = header.group(1)
+            lines = [line]
+        elif current is not None:
+            lines.append(line)
+    if current is not None:
+        blocks[current] = "".join(lines)
+    return blocks
+
+
+def budget_env_references(block: str, kinds: list[str]) -> set[str]:
+    """Return plan budget outputs wired into env variables in a job block."""
+    allowed = {f"budget_{kind}" for kind in kinds}
+    refs = set(
+        re.findall(
+            r"^[ \t]+[A-Z0-9_]*BUDGET[A-Z0-9_]*:[ \t]*"
+            r"\$\{\{[ \t]*needs\.plan\.outputs\.(budget_[a-z]+)[ \t]*\}\}",
+            block,
+            re.MULTILINE,
+        )
+    )
+    return refs & allowed
+
+
 def check_workflow_budgets(root: Path, errors: list[str]) -> None:
-    """Verify Fuzz and stress consume validated manifest-derived budgets."""
+    """Verify CI, Fuzz, and stress consume validated manifest-derived budgets."""
     manifest_path = root / ".github" / "ci_manifest.json"
     try:
         manifest = json.loads(read(manifest_path))
         workflows = manifest["budgets"]["workflows"]
+        budgets = manifest["budgets"]
     except (KeyError, TypeError, json.JSONDecodeError):
         return
-    if not isinstance(workflows, dict):
+    if not isinstance(workflows, dict) or not isinstance(budgets, dict):
+        return
+    kinds = budgets.get("kinds")
+    if not isinstance(kinds, list) or not all(isinstance(kind, str) for kind in kinds):
         return
     for key in ("fuzz", "stress"):
         entry = workflows.get(key)
@@ -561,18 +604,133 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
         if plan_mode == "pull_request" and "git diff --name-only" not in workflow_text:
             errors.append(f"{prefix} must plan from pull request changed files")
         manual_default = entry.get("manual_default_minutes")
+        manual_max = entry.get("manual_max_minutes")
         if isinstance(manual_default, int):
             default_token = f'default: "{manual_default}"'
             if default_token not in workflow_text:
                 errors.append(
                     f"{prefix} missing manual default: {default_token}"
                 )
+        if isinstance(manual_max, int):
+            maximum_token = f"maximum {manual_max}"
+            if maximum_token not in workflow_text:
+                errors.append(
+                    f"{prefix} missing manual maximum: {maximum_token}"
+                )
+        blocks = job_blocks(workflow_text)
+        plan_block = blocks.get(plan_job, "")
+        target_block = blocks.get(target_job, "")
+        if not plan_block:
+            errors.append(f"{prefix} missing plan job block: {plan_job}")
+        if not target_block:
+            errors.append(f"{prefix} missing target job block: {target_job}")
+        for output in (f"budget_{kind}", f"job_timeout_{kind}"):
+            declaration = f"{output}: ${{{{ steps.validate.outputs.{output} }}}}"
+            if declaration not in plan_block:
+                errors.append(f"{prefix} missing plan output: {declaration}")
+        if plan_mode == "full":
+            if "--mode dispatch" not in plan_block:
+                errors.append(f"{prefix} plan job must validate in dispatch mode")
+        elif plan_mode == "pull_request":
+            for token in ('mode="plan"', 'mode="dispatch"', '--mode "${mode}"'):
+                if token not in plan_block:
+                    errors.append(f"{prefix} plan job missing mode wiring: {token}")
+        if isinstance(manual_default, int):
+            setup_minutes = budgets.get("setup_minutes")
+            if isinstance(setup_minutes, int):
+                fallback = manual_default + setup_minutes
+                timeout_line = (
+                    f"timeout-minutes: ${{{{ fromJSON("
+                    f"needs.plan.outputs.job_timeout_{kind} || {fallback}) }}}}"
+                )
+                if timeout_line not in target_block:
+                    errors.append(
+                        f"{prefix} target job timeout ceiling mismatch: {timeout_line}"
+                    )
+        expected_refs = {f"budget_{kind}"}
+        actual_refs = budget_env_references(target_block, kinds)
+        if actual_refs != expected_refs:
+            errors.append(
+                f"{prefix} step budget wiring mismatch: expected "
+                f"{sorted(expected_refs)}, got {sorted(actual_refs)}"
+            )
+        common_step_wiring = (
+            "budget_seconds=$((budget_minutes * 60))",
+            "timeout --signal=TERM --kill-after=10",
+        )
+        for token in common_step_wiring:
+            if token not in target_block:
+                errors.append(f"{prefix} step timeout wiring missing: {token}")
+        if key == "fuzz":
+            for token in (
+                "hang_guard_seconds=$((budget_seconds + 60))",
+                'timeout --signal=TERM --kill-after=10 "${hang_guard_seconds}"',
+                '-max_total_time="${budget_seconds}"',
+            ):
+                if token not in target_block:
+                    errors.append(f"{prefix} fuzz step timeout wiring missing: {token}")
+        elif key == "stress":
+            for token in (
+                'timeout --signal=TERM --kill-after=10 "${budget_seconds}"',
+                "elapsed_seconds < budget_seconds",
+                "exit 0",
+            ):
+                if token not in target_block:
+                    errors.append(
+                        f"{prefix} stress step timeout wiring missing: {token}"
+                    )
     stress_text = read(root / ".github" / "workflows" / "stress.yml")
     if "pull_request:" in stress_text:
         errors.append("stress workflow must remain dispatch-only")
     if "status" in stress_text and "124" not in stress_text:
         errors.append("stress workflow must handle timeout exit code 124")
     ci = read(root / ".github" / "workflows" / "ci.yml")
+    ci_blocks = job_blocks(ci)
+    plan_block = ci_blocks.get("plan", "")
+    plan_job_timeouts = budgets.get("job_timeouts")
+    if isinstance(plan_job_timeouts, dict):
+        for job, sources in plan_job_timeouts.items():
+            if job in {"fuzz", "stress"}:
+                continue
+            block = ci_blocks.get(job)
+            if block is None:
+                if job == "reflectsan":
+                    continue
+                errors.append(f"ci.yml missing budget job block: {job}")
+                continue
+            timeout_line = (
+                f"timeout-minutes: ${{{{ fromJSON("
+                f"needs.plan.outputs.job_timeout_{job}) }}}}"
+            )
+            if timeout_line not in block:
+                errors.append(
+                    f"ci.yml job {job} timeout ceiling mismatch: {timeout_line}"
+                )
+            output_line = (
+                f"job_timeout_{job}: ${{{{ "
+                f"steps.select.outputs.job_timeout_{job} }}}}"
+            )
+            if output_line not in plan_block:
+                errors.append(f"ci.yml plan job missing output: {output_line}")
+            expected_refs = {f"budget_{source}" for source in sources}
+            actual_refs = budget_env_references(block, kinds)
+            if actual_refs != expected_refs:
+                errors.append(
+                    f"ci.yml job {job} step budget wiring mismatch: expected "
+                    f"{sorted(expected_refs)}, got {sorted(actual_refs)}"
+                )
+            for token in (
+                "budget_seconds=$((budget_minutes * 60))",
+                'timeout --signal=TERM --kill-after=10 "${budget_seconds}"',
+            ):
+                if token not in block:
+                    errors.append(
+                        f"ci.yml job {job} step timeout wiring missing: {token}"
+                    )
+            if len(sources) > 1 and '-gt "${budget_minutes}"' not in block:
+                errors.append(
+                    f"ci.yml job {job} step timeout must use the largest budget"
+                )
     if "\n  reflectsan:\n" in ci:
         for required in (
             "needs.plan.outputs.budget_reflectsan",
