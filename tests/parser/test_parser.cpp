@@ -2146,6 +2146,63 @@ void expect_error_depth_parity(
       }
     }};
 
+// @test parser.c2.word_lane_order
+[[maybe_unused]] static const registrar test_parser_c2_word_lane_order{
+    "parser.c2.word_lane_order", [] {
+      // Every byte lane in an 8-byte SWAR word must report its own position
+      // as the first special byte on every host byte order.
+      for (std::size_t position = 0; position < 80; ++position) {
+        std::string control = "\"";
+        control.append(position, 'a');
+        control.push_back('\x01');
+        control += "rest\"";
+        expect_error(control, position + 1, "control character in string");
+
+        std::string invalid_utf8 = "\"";
+        invalid_utf8.append(position, 'a');
+        invalid_utf8 += bytes({0xC3, 0x28});
+        invalid_utf8 += "\"";
+        expect_error(invalid_utf8, position + 2, "invalid UTF-8");
+
+        std::string escaped = "\"";
+        escaped.append(position, 'a');
+        escaped += "\\n";
+        escaped.append(3, 'b');
+        escaped += "\"";
+        std::string expected(position, 'a');
+        expected.push_back('\n');
+        expected.append(3, 'b');
+        const document doc = parse_ok(escaped);
+        check_eq(doc.root().as_string(), std::string_view{expected});
+      }
+      for (std::size_t position = 0; position < 16; ++position) {
+        std::string key = "{\"";
+        key.append(position, 'k');
+        key.push_back('\x01');
+        key += "\":1}";
+        expect_error(key, position + 2, "control character in string");
+      }
+      // Integer chunks are loaded and packed in little-endian lane order.
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+      const std::pair<const char*, std::int64_t> integers[] = {
+          {"12345678", 12345678LL},
+          {"87654321", 87654321LL},
+          {"10203040", 10203040LL},
+          {"90000009", 90000009LL},
+          {"1234567890123456", 1234567890123456LL},
+          {"9000000000000009", 9000000000000009LL}};
+      for (const auto& [text, expected_value] : integers) {
+        const auto slow = reflect::json::parse(text, slow_options);
+        check(slow.has_value(), "full parser accepts integer chunk");
+        if (slow) {
+          check_eq(slow->root().as_int64(), expected_value);
+        }
+        const document fast = parse_ok(text);
+        check_eq(fast.root().as_int64(), expected_value);
+      }
+    }};
+
 // @test parser.c2.simd_error_parity_and_options
 [[maybe_unused]] static const registrar test_parser_c2_simd_error_parity_and_options{
     "parser.c2.simd_error_parity_and_options", [] {

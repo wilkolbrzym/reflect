@@ -4,7 +4,6 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <string>
 #include <string_view>
 
@@ -134,15 +133,16 @@ inline void set_error(engine::error& err, std::size_t offset,
 }
 
 // Bit 7 of every byte that is a quote, backslash, control byte, or non-ASCII
-// byte. Plain bytes never borrow across lanes, so the first set byte is exact.
+// byte. Bytes are loaded in little-endian lane order so bit 8 * i corresponds
+// to data[i] on every host byte order. Plain bytes never borrow across lanes,
+// so the lowest set bit is the first special byte.
 inline std::uint64_t non_plain_word_mask(const char* bytes) noexcept {
   constexpr std::uint64_t high_bits = 0x8080808080808080ULL;
   constexpr std::uint64_t low_bits = 0x0101010101010101ULL;
   constexpr std::uint64_t space_bytes = 0x2020202020202020ULL;
   constexpr std::uint64_t quote_bytes = 0x2222222222222222ULL;
   constexpr std::uint64_t slash_bytes = 0x5C5C5C5C5C5C5C5CULL;
-  std::uint64_t word = 0;
-  std::memcpy(&word, bytes, sizeof(word));
+  const std::uint64_t word = reflect::simd::detail::load_u64_le(bytes);
   const std::uint64_t control = (word - space_bytes) & ~word & high_bits;
   const std::uint64_t quoted = word ^ quote_bytes;
   const std::uint64_t quote = (quoted - low_bits) & ~quoted & high_bits;

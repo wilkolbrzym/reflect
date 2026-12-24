@@ -69,8 +69,10 @@ inline bool is_plain_string_byte_mode(unsigned char byte,
 }
 
 // Bit 7 of every byte that is a quote, backslash, control byte, or (when
-// validation is enabled) non-ASCII. Plain bytes never borrow across lanes, so
-// the first set byte identifies the first special byte exactly.
+// validation is enabled) non-ASCII. Bytes are loaded in little-endian lane
+// order so bit 8 * i corresponds to data[i] on every host byte order. Plain
+// bytes never borrow across lanes, so the lowest set bit identifies the first
+// special byte exactly.
 inline std::uint64_t plain_word_mask(const char* bytes,
                                      bool validate_utf8) noexcept {
   constexpr std::uint64_t high_bits = 0x8080808080808080ULL;
@@ -78,8 +80,7 @@ inline std::uint64_t plain_word_mask(const char* bytes,
   constexpr std::uint64_t space_bytes = 0x2020202020202020ULL;
   constexpr std::uint64_t quote_bytes = 0x2222222222222222ULL;
   constexpr std::uint64_t slash_bytes = 0x5C5C5C5C5C5C5C5CULL;
-  std::uint64_t word = 0;
-  std::memcpy(&word, bytes, sizeof(word));
+  const std::uint64_t word = reflect::simd::detail::load_u64_le(bytes);
   const std::uint64_t control = (word - space_bytes) & ~word & high_bits;
   const std::uint64_t quoted = word ^ quote_bytes;
   const std::uint64_t quote = (quoted - low_bits) & ~quoted & high_bits;
@@ -1490,13 +1491,15 @@ class fast_parser {
     }
     std::uint64_t magnitude = 0;
     std::size_t digits = 0;
-    if constexpr (std::endian::native == std::endian::little) {
+    {
       constexpr std::uint64_t high_nibbles = 0xF0F0F0F0F0F0F0F0ULL;
       constexpr std::uint64_t ascii_high_nibbles = 0x3030303030303030ULL;
       while (static_cast<std::size_t>(end - p) >= 8U && digits <= 11U &&
              is_digit(p[7])) {
-        std::uint64_t chunk = 0;
-        std::memcpy(&chunk, p, sizeof(chunk));
+        // Little-endian lane order places p[0] in the least significant byte.
+        // The packing below combines adjacent byte lanes into the 8-digit
+        // numeric magnitude.
+        std::uint64_t chunk = reflect::simd::detail::load_u64_le(p);
         if ((chunk & high_nibbles) != ascii_high_nibbles ||
             ((chunk + 0x0606060606060606ULL) & high_nibbles) !=
                 ascii_high_nibbles) {

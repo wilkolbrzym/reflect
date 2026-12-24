@@ -3,7 +3,6 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <expected>
 #include <limits>
 #include <span>
@@ -1372,16 +1371,18 @@ inline bool validate_number_fast(const char* data,
   return i == size;
 }
 
+// Loads eight bytes in little-endian lane order: data[0] occupies the least
+// significant byte so bit 8 * i corresponds to data[i] on every host byte
+// order.
 inline std::uint64_t load_u64_fast(const char* data) noexcept {
-  std::uint64_t value = 0;
-  std::memcpy(&value, data, sizeof(value));
-  return value;
+  return reflect::simd::detail::load_u64_le(data);
 }
 
 // Returns the high bit of each byte in a string body that must be handled
-// individually: backslash, control (< 0x20), or non-ASCII. The earliest set
-// bit is exact; carry or borrow may set later bits after it. This mirrors
-// simdjson's SWAR byte-run checks.
+// individually: backslash, control (< 0x20), or non-ASCII. `word` must come
+// from load_u64_fast so lane order matches byte order. The lowest set bit is
+// exact; carry or borrow may set later bits after it. This mirrors simdjson's
+// SWAR byte-run checks.
 inline std::uint64_t string_special_high_bits(std::uint64_t word) noexcept {
   constexpr std::uint64_t kHigh = 0x8080808080808080ULL;
   constexpr std::uint64_t kOnes = 0x0101010101010101ULL;
