@@ -717,6 +717,126 @@ inline double decode_double_token(std::string_view token) noexcept {
   return decode_double_slow(token);
 }
 
+// Short key comparisons for DOM object lookups. Reads only the exact key
+// bytes so arena slices and caller-owned views are both safe; the fixed-size
+// variants let string-literal lookups compile to one or two wide loads.
+[[gnu::always_inline]] inline bool key_bytes_equal(const char* left,
+                                                   const char* right,
+                                                   std::size_t size) noexcept {
+  if (size == 8) {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    std::memcpy(&a, left, 8);
+    std::memcpy(&b, right, 8);
+    return a == b;
+  }
+  if (size <= 8) {
+    if (size >= 4) {
+      std::uint32_t a = 0;
+      std::uint32_t b = 0;
+      std::memcpy(&a, left, 4);
+      std::memcpy(&b, right, 4);
+      if (a != b) {
+        return false;
+      }
+      if (size == 4) {
+        return true;
+      }
+      std::memcpy(&a, left + size - 4, 4);
+      std::memcpy(&b, right + size - 4, 4);
+      return a == b;
+    }
+    if (size >= 2) {
+      std::uint16_t a = 0;
+      std::uint16_t b = 0;
+      std::memcpy(&a, left, 2);
+      std::memcpy(&b, right, 2);
+      if (a != b) {
+        return false;
+      }
+      if (size == 2) {
+        return true;
+      }
+      return left[2] == right[2];
+    }
+    if (size == 1) {
+      return left[0] == right[0];
+    }
+    return true;
+  }
+  if (size <= 16) {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    std::memcpy(&a, left, 8);
+    std::memcpy(&b, right, 8);
+    if (a != b) {
+      return false;
+    }
+    std::memcpy(&a, left + size - 8, 8);
+    std::memcpy(&b, right + size - 8, 8);
+    return a == b;
+  }
+  return std::memcmp(left, right, size) == 0;
+}
+
+template <std::size_t Size>
+[[gnu::always_inline]] inline bool key_bytes_equal_fixed(
+    const char* left, const char* right) noexcept {
+  if constexpr (Size == 0) {
+    return true;
+  } else if constexpr (Size == 1) {
+    return left[0] == right[0];
+  } else if constexpr (Size == 2) {
+    std::uint16_t a = 0;
+    std::uint16_t b = 0;
+    std::memcpy(&a, left, 2);
+    std::memcpy(&b, right, 2);
+    return a == b;
+  } else if constexpr (Size == 3) {
+    std::uint16_t a = 0;
+    std::uint16_t b = 0;
+    std::memcpy(&a, left, 2);
+    std::memcpy(&b, right, 2);
+    return a == b && left[2] == right[2];
+  } else if constexpr (Size == 4) {
+    std::uint32_t a = 0;
+    std::uint32_t b = 0;
+    std::memcpy(&a, left, 4);
+    std::memcpy(&b, right, 4);
+    return a == b;
+  } else if constexpr (Size == 8) {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    std::memcpy(&a, left, 8);
+    std::memcpy(&b, right, 8);
+    return a == b;
+  } else if constexpr (Size < 8) {
+    std::uint32_t a = 0;
+    std::uint32_t b = 0;
+    std::memcpy(&a, left, 4);
+    std::memcpy(&b, right, 4);
+    if (a != b) {
+      return false;
+    }
+    std::memcpy(&a, left + Size - 4, 4);
+    std::memcpy(&b, right + Size - 4, 4);
+    return a == b;
+  } else if constexpr (Size <= 16) {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    std::memcpy(&a, left, 8);
+    std::memcpy(&b, right, 8);
+    if (a != b) {
+      return false;
+    }
+    std::memcpy(&a, left + Size - 8, 8);
+    std::memcpy(&b, right + Size - 8, 8);
+    return a == b;
+  } else {
+    return std::memcmp(left, right, Size) == 0;
+  }
+}
+
 struct value_access;
 
 }  // namespace detail
@@ -739,6 +859,9 @@ class document {
   kind type() const noexcept;
   bool contains(std::string_view key) const noexcept;
   value operator[](std::string_view key) const noexcept;
+  template <std::size_t N>
+  [[gnu::always_inline]] inline value operator[](const char (&key)[N])
+      const noexcept;
   value operator[](std::size_t index) const noexcept;
   template <std::integral I>
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
@@ -875,6 +998,11 @@ class value {
   bool contains(std::string_view key) const noexcept;
 
   value operator[](std::string_view key) const noexcept;
+  template <std::size_t N>
+  [[gnu::always_inline]] inline value operator[](
+      const char (&key)[N]) const noexcept {
+    return find_key_fixed<N - 1>(key);
+  }
   value operator[](std::size_t index) const noexcept;
   template <std::integral I>
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
@@ -890,7 +1018,8 @@ class value {
   friend class builder;
   friend struct detail::value_access;
 
-  value(const document* doc, std::uint32_t index) noexcept
+  [[gnu::always_inline]] inline value(const document* doc,
+                                     std::uint32_t index) noexcept
       : doc_(doc) {
     if (doc != nullptr &&
         static_cast<std::size_t>(index) < doc->nodes_.size()) {
@@ -909,6 +1038,8 @@ class value {
   [[gnu::always_inline]] inline std::string_view key_view(
       const document::member& member) const noexcept;
   const document::member* find_member(std::string_view key) const noexcept;
+  template <std::size_t FixedSize>
+  value find_key_fixed(const char* key_data) const noexcept;
 
   const document* doc_ = nullptr;
   const document::node* node_ = nullptr;
@@ -1151,28 +1282,85 @@ inline void builder::sanitize_size(std::size_t current_size,
   return string_view_for(member.key_offset, member.key_length);
 }
 
-inline const document::member* value::find_member(std::string_view key) const noexcept {
+inline const document::member* value::find_member(
+    std::string_view key) const noexcept {
   const auto* node = raw();
   if (doc_ == nullptr || node == nullptr || node->type != kind::object) {
     return nullptr;
   }
   const auto base = static_cast<std::size_t>(node->data.range.offset);
   const auto count = node->data.range.length;
-  if (count == 0 || base > doc_->members_.size() ||
-      count > doc_->members_.size() - base) {
+  const std::size_t total = doc_->members_.size();
+  if (count == 0 || base > total || count > total - base) {
     return nullptr;
   }
   const auto* entries = doc_->members_.data() + base;
+  const std::size_t key_size = key.size();
+  if (key_size == 0) {
+    for (std::uint32_t i = 0; i < count; ++i) {
+      if (entries[i].key_length == 0) {
+        return &entries[i];
+      }
+    }
+    return nullptr;
+  }
+  const char first = key[0];
+  const char* const text_data = doc_->text_.data();
+  const std::size_t text_size = doc_->text_.size();
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto& member = entries[i];
-    if (member.key_length != key.size()) {
+    if (member.key_length != key_size) {
       continue;
     }
-    if (member.key_length == 0 || key_view(member) == key) {
+    const std::size_t offset = member.key_offset;
+    if (offset > text_size || key_size > text_size - offset) {
+      continue;
+    }
+    const char* const stored = text_data + offset;
+    if (stored[0] == first &&
+        detail::key_bytes_equal(stored, key.data(), key_size)) {
       return &member;
     }
   }
   return nullptr;
+}
+
+template <std::size_t FixedSize>
+[[gnu::always_inline]] inline value value::find_key_fixed(
+    const char* key_data) const noexcept {
+  const auto* node = raw();
+  if (doc_ == nullptr || node == nullptr || node->type != kind::object) {
+    return {};
+  }
+  const std::size_t total = doc_->members_.size();
+  const std::size_t base = node->data.range.offset;
+  const auto count = node->data.range.length;
+  if (count != 0 && base <= total &&
+      static_cast<std::size_t>(count) <= total - base) {
+    const auto* const entries = doc_->members_.data() + base;
+    const char* const text_data = doc_->text_.data();
+    const std::size_t text_size = doc_->text_.size();
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto& member = entries[i];
+      if (member.key_length != FixedSize) {
+        continue;
+      }
+      if constexpr (FixedSize == 0) {
+        return value{doc_, member.value_index};
+      } else {
+        const std::size_t offset = member.key_offset;
+        if (offset > text_size || FixedSize > text_size - offset) {
+          continue;
+        }
+        if (detail::key_bytes_equal_fixed<FixedSize>(
+                text_data + offset, key_data)) {
+          return value{doc_, member.value_index};
+        }
+      }
+    }
+  }
+  // Valid object handles resolve missing keys to the stored null node.
+  return value{doc_, std::uint32_t{0}};
 }
 
 inline bool value::valid() const noexcept {
@@ -1402,6 +1590,12 @@ inline bool document::contains(std::string_view key) const noexcept {
 }
 
 inline value document::operator[](std::string_view key) const noexcept {
+  return root()[key];
+}
+
+template <std::size_t N>
+[[gnu::always_inline]] inline value document::operator[](
+    const char (&key)[N]) const noexcept {
   return root()[key];
 }
 
