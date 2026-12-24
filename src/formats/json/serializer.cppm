@@ -316,6 +316,261 @@ inline bool avx2_escape_enabled() noexcept {
   return reflect::simd::active_isa() == reflect::simd::isa::avx2;
 }
 
+// Writes one \XXXX escape at a caller-reserved position and returns the end.
+REFLECT_SERIALIZER_INLINE char* write_unicode_escape_raw(
+    char* destination, std::uint32_t unit) noexcept {
+  destination[0] = '\\';
+  destination[1] = 'u';
+  destination[2] =
+      hex_digits[static_cast<std::size_t>((unit >> 12U) & 0x0FU)];
+  destination[3] =
+      hex_digits[static_cast<std::size_t>((unit >> 8U) & 0x0FU)];
+  destination[4] =
+      hex_digits[static_cast<std::size_t>((unit >> 4U) & 0x0FU)];
+  destination[5] = hex_digits[static_cast<std::size_t>(unit & 0x0FU)];
+  return destination + 6U;
+}
+
+REFLECT_SERIALIZER_INLINE char* write_escaped_byte_raw(
+    char* destination, unsigned char byte) noexcept {
+  switch (byte) {
+    case 0x22U:
+      destination[0] = '\\';
+      destination[1] = '"';
+      return destination + 2U;
+    case 0x5CU:
+      destination[0] = '\\';
+      destination[1] = '\\';
+      return destination + 2U;
+    case 0x08U:
+      destination[0] = '\\';
+      destination[1] = 'b';
+      return destination + 2U;
+    case 0x0CU:
+      destination[0] = '\\';
+      destination[1] = 'f';
+      return destination + 2U;
+    case 0x0AU:
+      destination[0] = '\\';
+      destination[1] = 'n';
+      return destination + 2U;
+    case 0x0DU:
+      destination[0] = '\\';
+      destination[1] = 'r';
+      return destination + 2U;
+    case 0x09U:
+      destination[0] = '\\';
+      destination[1] = 't';
+      return destination + 2U;
+    default:
+      if (byte < 0x20U) {
+        return write_unicode_escape_raw(destination, byte);
+      }
+      destination[0] = static_cast<char>(byte);
+      return destination + 1U;
+  }
+}
+
+inline constexpr std::size_t kEscapeBlockSize = 64U;
+// Block classification is used for escaped strings and keys at least this
+// long; shorter inputs stay on the scalar SWAR loop.
+inline constexpr std::size_t kEscapeBlockThreshold = 64U;
+inline constexpr std::size_t kEscapeTailThreshold = 32U;
+// Upper bound on escaped output for one 64-byte input block: six bytes per
+// byte plus the extra cost of a UTF-8 scalar straddling the block boundary.
+inline constexpr std::size_t kEscapeBlockExpansion = 64U * 6U + 12U;
+
+REFLECT_SERIALIZER_INLINE std::uint64_t block_escape_mask(
+    const reflect::simd::block_masks& masks, bool escape_non_ascii) noexcept {
+  const std::uint64_t escaped =
+      masks.control | masks.quote | masks.backslash;
+  return escape_non_ascii ? (escaped | masks.non_ascii) : escaped;
+}
+
+// Emits one classified block whose special bytes are in `special`. The caller
+// has already flushed the clean prefix up to `run` and reserved
+// kEscapeBlockExpansion bytes at `cursor`.
+template <bool EscapeNonAscii>
+REFLECT_SERIALIZER_INLINE char* emit_escaped_block(
+    const char* data, std::string_view text, std::size_t pos,
+    std::size_t block_end, std::uint64_t special, std::size_t& run,
+    char* cursor) noexcept {
+  while (special != 0U) {
+    const std::size_t bit =
+        static_cast<std::size_t>(std::countr_zero(special));
+    special &= special - 1U;
+    const std::size_t hit = pos + bit;
+    if constexpr (EscapeNonAscii) {
+      if (hit < run) {
+        continue;
+      }
+    }
+    if (hit > run) {
+      copy_bytes(cursor, data + run, hit - run);
+      cursor += hit - run;
+    }
+    const unsigned char byte = static_cast<unsigned char>(data[hit]);
+    if constexpr (!EscapeNonAscii) {
+      cursor = write_escaped_byte_raw(cursor, byte);
+      run = hit + 1U;
+    } else if (byte < 0x80U) {
+      cursor = write_escaped_byte_raw(cursor, byte);
+      run = hit + 1U;
+    } else {
+      std::size_t length = 0;
+      const std::uint32_t codepoint = decode_utf8(text, hit, length);
+      if (codepoint == 0U) {
+        cursor = write_unicode_escape_raw(cursor, byte);
+        run = hit + 1U;
+      } else if (codepoint <= 0xFFFFU) {
+        cursor = write_unicode_escape_raw(cursor, codepoint);
+        run = hit + length;
+      } else {
+        const std::uint32_t adjusted = codepoint - 0x10000U;
+        cursor =
+            write_unicode_escape_raw(cursor, 0xD800U + (adjusted >> 10U));
+        cursor = write_unicode_escape_raw(
+            cursor, 0xDC00U + (adjusted & 0x3FFU));
+        run = hit + length;
+      }
+    }
+  }
+  if (run < block_end) {
+    copy_bytes(cursor, data + run, block_end - run);
+    cursor += block_end - run;
+    run = block_end;
+  }
+  return cursor;
+}
+
+// Escaped strings long enough to amortize runtime-dispatched block
+// classification use block masks to locate escape and non-ASCII positions,
+// then emit clean runs and escapes into reserved output space. Short and
+// clean strings stay on the scalar and scan fast paths.
+template <bool EscapeNonAscii>
+REFLECT_SERIALIZER_NOINLINE void append_escaped_blocks_slow(
+    output_buffer& out, std::string_view text) {
+  out.put('"');
+  const char* const data = text.data();
+  const std::size_t size = text.size();
+  std::size_t run = 0;
+  std::size_t pos = 0;
+  while (size - pos >= kEscapeBlockSize) {
+    const reflect::simd::block_masks masks =
+        reflect::simd::classify_block(data + pos);
+    const std::uint64_t special =
+        block_escape_mask(masks, EscapeNonAscii);
+    if (special == 0U) {
+      pos += kEscapeBlockSize;
+      continue;
+    }
+    const std::size_t block_end = pos + kEscapeBlockSize;
+    const std::size_t first_hit =
+        pos + static_cast<std::size_t>(std::countr_zero(special));
+    if (first_hit > run) {
+      out.write_bytes(data + run, first_hit - run);
+      run = first_hit;
+    }
+    char* cursor = out.reserve_head(kEscapeBlockExpansion);
+    cursor = emit_escaped_block<EscapeNonAscii>(data, text, pos, block_end,
+                                                special, run, cursor);
+    out.commit(cursor);
+    pos = run;
+  }
+  if (size - pos >= kEscapeTailThreshold) {
+    const std::size_t remaining = size - pos;
+    const reflect::simd::block_masks masks =
+        reflect::simd::classify_tail(data + pos, remaining);
+    const std::uint64_t special =
+        block_escape_mask(masks, EscapeNonAscii);
+    if (special == 0U) {
+      pos = size;
+    } else {
+      const std::size_t first_hit =
+          pos + static_cast<std::size_t>(std::countr_zero(special));
+      if (first_hit > run) {
+        out.write_bytes(data + run, first_hit - run);
+        run = first_hit;
+      }
+      char* cursor = out.reserve_head(kEscapeBlockExpansion);
+      cursor = emit_escaped_block<EscapeNonAscii>(data, text, pos, size,
+                                                  special, run, cursor);
+      out.commit(cursor);
+      pos = run;
+    }
+  }
+  if constexpr (!EscapeNonAscii) {
+    while (size - pos >= 8U) {
+      std::uint64_t word = 0;
+      std::memcpy(&word, data + pos, sizeof(word));
+      const std::uint64_t special = escape_mask(word);
+      if (special == 0U) {
+        pos += 8U;
+        continue;
+      }
+      const std::size_t offset =
+          static_cast<std::size_t>(std::countr_zero(special)) >> 3;
+      const std::size_t hit = pos + offset;
+      if (hit > run) {
+        out.write_bytes(data + run, hit - run);
+      }
+      put_escaped_byte(out, static_cast<unsigned char>(data[hit]));
+      run = hit + 1U;
+      pos = run;
+    }
+    while (pos < size) {
+      const unsigned char byte = static_cast<unsigned char>(data[pos]);
+      if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
+        if (pos > run) {
+          out.write_bytes(data + run, pos - run);
+        }
+        put_escaped_byte(out, byte);
+        run = pos + 1U;
+      }
+      ++pos;
+    }
+  } else {
+    while (pos < size) {
+      const unsigned char byte = static_cast<unsigned char>(data[pos]);
+      if (byte < 0x80U) {
+        if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
+          if (pos > run) {
+            out.write_bytes(data + run, pos - run);
+          }
+          put_escaped_byte(out, byte);
+          run = pos + 1U;
+        }
+        ++pos;
+        continue;
+      }
+      std::size_t length = 0;
+      const std::uint32_t codepoint = decode_utf8(text, pos, length);
+      if (pos > run) {
+        out.write_bytes(data + run, pos - run);
+      }
+      if (codepoint == 0U) {
+        put_unicode_escape(out, byte);
+        ++pos;
+        run = pos;
+        continue;
+      }
+      if (codepoint <= 0xFFFFU) {
+        put_unicode_escape(out, codepoint);
+      } else {
+        const std::uint32_t adjusted = codepoint - 0x10000U;
+        put_unicode_escape(out, 0xD800U + (adjusted >> 10U));
+        put_unicode_escape(out, 0xDC00U + (adjusted & 0x3FFU));
+      }
+      pos += length;
+      run = pos;
+    }
+  }
+  if (run < size) {
+    out.write_bytes(data + run, size - run);
+  }
+  out.put('"');
+}
+
 REFLECT_SERIALIZER_INLINE void write_quoted_clean(output_buffer& out,
                                                   const char* data,
                                                   std::size_t size) {
@@ -334,9 +589,53 @@ REFLECT_SERIALIZER_INLINE void write_quoted_clean(output_buffer& out,
 
 REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_slow(
     output_buffer& out, std::string_view text) {
-  out.put('"');
   const char* const data = text.data();
   const std::size_t size = text.size();
+  if (size < kEscapeBlockSize) {
+    char* cursor = out.reserve_head(kEscapeBlockExpansion);
+    *cursor++ = '"';
+    std::size_t run = 0;
+    std::size_t pos = 0;
+    while (size - pos >= 8U) {
+      std::uint64_t word = 0;
+      std::memcpy(&word, data + pos, sizeof(word));
+      std::uint64_t special = escape_mask(word);
+      while (special != 0U) {
+        const std::size_t bit =
+            static_cast<std::size_t>(std::countr_zero(special));
+        special &= special - 1U;
+        const std::size_t hit = pos + (bit >> 3);
+        if (hit > run) {
+          copy_bytes(cursor, data + run, hit - run);
+          cursor += hit - run;
+        }
+        cursor = write_escaped_byte_raw(
+            cursor, static_cast<unsigned char>(data[hit]));
+        run = hit + 1U;
+      }
+      pos += 8U;
+    }
+    while (pos < size) {
+      const unsigned char byte = static_cast<unsigned char>(data[pos]);
+      if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
+        if (pos > run) {
+          copy_bytes(cursor, data + run, pos - run);
+          cursor += pos - run;
+        }
+        cursor = write_escaped_byte_raw(cursor, byte);
+        run = pos + 1U;
+      }
+      ++pos;
+    }
+    if (run < size) {
+      copy_bytes(cursor, data + run, size - run);
+      cursor += size - run;
+    }
+    *cursor++ = '"';
+    out.commit(cursor);
+    return;
+  }
+  out.put('"');
   std::size_t run = 0;
   std::size_t pos = 0;
   while (size - pos >= 8U) {
@@ -443,7 +742,11 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_wide(
       return;
     }
     if (static_cast<unsigned char>(data[stop]) < 0x80U) {
-      append_escaped_plain_slow(out, text);
+      if (size >= kEscapeBlockThreshold) {
+        append_escaped_blocks_slow<false>(out, text);
+      } else {
+        append_escaped_plain_slow(out, text);
+      }
       return;
     }
   }
@@ -454,7 +757,11 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_wide(
     std::memcpy(&first, data + pos, sizeof(first));
     std::memcpy(&second, data + pos + 8U, sizeof(second));
     if ((escape_mask(first) | escape_mask(second)) != 0U) {
-      append_escaped_plain_slow(out, text);
+      if (size >= kEscapeBlockThreshold && avx2_escape_enabled()) {
+        append_escaped_blocks_slow<false>(out, text);
+      } else {
+        append_escaped_plain_slow(out, text);
+      }
       return;
     }
     pos += 16U;
@@ -463,13 +770,21 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_wide(
     std::uint64_t word = 0;
     std::memcpy(&word, data + pos, sizeof(word));
     if (escape_mask(word) != 0U) {
-      append_escaped_plain_slow(out, text);
+      if (size >= kEscapeBlockThreshold && avx2_escape_enabled()) {
+        append_escaped_blocks_slow<false>(out, text);
+      } else {
+        append_escaped_plain_slow(out, text);
+      }
       return;
     }
     pos += 8U;
   }
   if (pos < size && short_has_escape(data + pos, size - pos)) {
-    append_escaped_plain_slow(out, text);
+    if (size >= kEscapeBlockThreshold && avx2_escape_enabled()) {
+      append_escaped_blocks_slow<false>(out, text);
+    } else {
+      append_escaped_plain_slow(out, text);
+    }
     return;
   }
   write_quoted_clean(out, data, size);
@@ -492,9 +807,60 @@ REFLECT_SERIALIZER_INLINE void append_escaped_plain(output_buffer& out,
 
 REFLECT_SERIALIZER_NOINLINE void append_escaped_ascii_only_slow(
     output_buffer& out, std::string_view text) {
-  out.put('"');
   const char* const data = text.data();
   const std::size_t size = text.size();
+  if (size < kEscapeBlockSize) {
+    char* cursor = out.reserve_head(kEscapeBlockExpansion);
+    *cursor++ = '"';
+    std::size_t run = 0;
+    std::size_t pos = 0;
+    while (pos < size) {
+      const unsigned char byte = static_cast<unsigned char>(data[pos]);
+      if (byte < 0x80U) {
+        if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
+          if (pos > run) {
+            copy_bytes(cursor, data + run, pos - run);
+            cursor += pos - run;
+          }
+          cursor = write_escaped_byte_raw(cursor, byte);
+          run = pos + 1U;
+        }
+        ++pos;
+        continue;
+      }
+      std::size_t length = 0;
+      const std::uint32_t codepoint = decode_utf8(text, pos, length);
+      if (pos > run) {
+        copy_bytes(cursor, data + run, pos - run);
+        cursor += pos - run;
+      }
+      if (codepoint == 0U) {
+        cursor = write_unicode_escape_raw(cursor, byte);
+        ++pos;
+        run = pos;
+        continue;
+      }
+      if (codepoint <= 0xFFFFU) {
+        cursor = write_unicode_escape_raw(cursor, codepoint);
+      } else {
+        const std::uint32_t adjusted = codepoint - 0x10000U;
+        cursor =
+            write_unicode_escape_raw(cursor, 0xD800U + (adjusted >> 10U));
+        cursor = write_unicode_escape_raw(
+            cursor, 0xDC00U + (adjusted & 0x3FFU));
+      }
+      pos += length;
+      run = pos;
+    }
+    if (run < size) {
+      copy_bytes(cursor, data + run, size - run);
+      cursor += size - run;
+    }
+    *cursor++ = '"';
+    out.commit(cursor);
+    return;
+  }
+  out.put('"');
   std::size_t run = 0;
   std::size_t pos = 0;
   while (pos < size) {
@@ -541,10 +907,15 @@ inline void append_escaped_ascii_only(output_buffer& out,
                                       std::string_view text) {
   const char* const data = text.data();
   const std::size_t size = text.size();
-  if (size >= 32U && avx2_escape_enabled() &&
-      reflect::simd::scan_plain_run(text, 0) == size) {
-    write_quoted_clean(out, data, size);
-    return;
+  if (size >= 32U && avx2_escape_enabled()) {
+    if (reflect::simd::scan_plain_run(text, 0) == size) {
+      write_quoted_clean(out, data, size);
+      return;
+    }
+    if (size >= kEscapeBlockThreshold) {
+      append_escaped_blocks_slow<true>(out, text);
+      return;
+    }
   }
   append_escaped_ascii_only_slow(out, text);
 }

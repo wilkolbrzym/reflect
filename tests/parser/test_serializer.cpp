@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -1424,6 +1426,335 @@ auto reflect_fields(const serializer_test_tree&) {
             std::string(reflect::simd::isa_name(candidate));
         check(outputs == baseline_outputs, message);
         reflect::simd::clear_isa_override();
+      }
+    }};
+
+// @test serializer.simd.escaped_mixed_blocks
+[[maybe_unused]] static const registrar test_serializer_simd_escaped_mixed_blocks{
+    "serializer.simd.escaped_mixed_blocks", [] {
+      isa_override_scope scope;
+      constexpr std::size_t lengths[] = {
+          63U,   64U,   65U,   95U,   96U,   127U,  128U,  129U,
+          255U,  256U,  257U,  4095U, 4096U, 4097U, 16384U, 16385U};
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      const auto make_mixed = [](std::size_t length, int mode) {
+        std::string text(length, 'a');
+        const auto put = [&text](std::size_t index, std::string_view bytes) {
+          if (index + bytes.size() <= text.size()) {
+            for (std::size_t offset = 0; offset < bytes.size(); ++offset) {
+              text[index + offset] = bytes[offset];
+            }
+          }
+        };
+        if (length == 0U) {
+          return text;
+        }
+        if (mode == 0) {
+          put(0U, "\"\\\x01\n");
+          put(length - 1U, "\x1f");
+        } else if (mode == 1) {
+          put(length / 2U, std::string_view{"\\\"\x00\t", 4U});
+          put(31U, "\n");
+          if (length >= 69U) {
+            put(62U, "\xE2\x82\xAC\xF0\x9F\x98\x80");
+          }
+          put(length - 2U, "\"\\");
+        } else {
+          put(0U, "plain-utf8-\xC3\xA9-");
+          put(63U, "\"\\");
+          put(64U, "\x01");
+          put(127U, "\xF0\x9F\x98\x80");
+          put(128U, "\\");
+          put(length - 3U, "\x0a\x09");
+        }
+        return text;
+      };
+      std::vector<std::string> texts;
+      texts.reserve(std::size(lengths) * 3U);
+      for (const std::size_t length : lengths) {
+        for (int mode = 0; mode < 3; ++mode) {
+          texts.push_back(make_mixed(length, mode));
+        }
+      }
+      for (const std::string& text : texts) {
+        const document doc = make_string_document(text);
+        const std::string expected_plain = reference_escape(text, false);
+        const std::string expected_ascii = reference_escape(text, true);
+        check_eq(reflect::json::stringify(doc), expected_plain);
+        check_eq(reflect::json::stringify(text), expected_plain);
+        check_eq(reflect::json::stringify(doc, ascii), expected_ascii);
+        check_eq(reflect::json::stringify(text, ascii), expected_ascii);
+        std::string reused = "stale output";
+        reflect::json::stringify_to(reused, doc, ascii);
+        check_eq(reused, expected_ascii);
+        reused = "stale output";
+        reflect::json::stringify_to(reused, text);
+        check_eq(reused, expected_plain);
+      }
+      const auto collect = [&texts, &ascii]() {
+        std::vector<std::string> outputs;
+        outputs.reserve(texts.size() * 2U);
+        for (const std::string& text : texts) {
+          outputs.push_back(reflect::json::stringify(text));
+          outputs.push_back(reflect::json::stringify(text, ascii));
+        }
+        return outputs;
+      };
+      const std::vector<std::string> baseline_outputs = collect();
+      const reflect::simd::isa candidates[] = {
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512};
+      for (const reflect::simd::isa candidate : candidates) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set supported ISA override");
+        const std::vector<std::string> outputs = collect();
+        check(outputs == baseline_outputs,
+              std::string("mixed escaping differs under ") +
+                  std::string(reflect::simd::isa_name(candidate)));
+      }
+    }};
+
+// @test serializer.simd.escaped_keys_and_options
+[[maybe_unused]] static const registrar test_serializer_simd_escaped_keys_and_options{
+    "serializer.simd.escaped_keys_and_options", [] {
+      isa_override_scope scope;
+      std::string key8 = "12345678";
+      std::string key9 = "123456789";
+      std::string key31(31U, 'k');
+      key31[0] = '"';
+      key31[30] = '\\';
+      std::string key64(64U, 'm');
+      key64[0] = '"';
+      key64[31] = '\\';
+      key64[62] = '\n';
+      key64[63] = '\x01';
+      std::string key65(65U, 'n');
+      key65[63] = '"';
+      key65[64] = '\\';
+      std::string key129(129U, 'p');
+      key129[63] = '"';
+      key129[64] = '\\';
+      key129.replace(120U, 4U, "\xF0\x9F\x98\x80");
+      key129[128] = '\x1f';
+      std::string key4097(4097U, 'q');
+      key4097[0] = '\x01';
+      key4097[2048] = '\\';
+      key4097.replace(4090U, 3U, "\xE2\x82\xAC");
+      key4097[4096] = '"';
+      std::string value_mixed(200U, 'v');
+      value_mixed[0] = '"';
+      value_mixed[31] = '\\';
+      value_mixed[63] = '\n';
+      value_mixed[64] = '\x00';
+      value_mixed.replace(124U, 3U, "\xE2\x82\xAC");
+      value_mixed[199] = '\x1f';
+      const std::vector<std::pair<std::string, std::string>> members = {
+          {"short", "value"},
+          {key8, "eight"},
+          {key9, "nine"},
+          {key31, "tail"},
+          {key64, "\x0a" + value_mixed},
+          {key65, "sixty-five"},
+          {key129, value_mixed},
+          {key4097, "long-key"},
+      };
+      builder b;
+      std::vector<builder::object_entry> entries;
+      entries.reserve(members.size());
+      for (const auto& [key, value] : members) {
+        entries.push_back(builder::object_entry{key, b.make_string(value)});
+      }
+      const document doc = b.finish(b.make_object(std::move(entries)));
+      const auto ordered = [&members](bool sorted) {
+        std::vector<std::pair<std::string, std::string>> result = members;
+        if (sorted) {
+          std::stable_sort(result.begin(), result.end(),
+                           [](const auto& left, const auto& right) {
+                             return left.first < right.first;
+                           });
+        }
+        return result;
+      };
+      const auto expected_compact = [&ordered](bool escape_ascii,
+                                               bool sorted) {
+        const auto list = ordered(sorted);
+        std::string out = "{";
+        bool first = true;
+        for (const auto& [key, value] : list) {
+          if (!first) {
+            out.push_back(',');
+          }
+          first = false;
+          out += reference_escape(key, escape_ascii);
+          out.push_back(':');
+          out += reference_escape(value, escape_ascii);
+        }
+        out.push_back('}');
+        return out;
+      };
+      const auto expected_pretty = [&ordered](bool escape_ascii, bool sorted,
+                                              std::size_t indent) {
+        const auto list = ordered(sorted);
+        const std::string pad(indent, ' ');
+        std::string out = "{\n";
+        bool first = true;
+        for (const auto& [key, value] : list) {
+          if (!first) {
+            out += ",\n";
+          }
+          first = false;
+          out += pad;
+          out += reference_escape(key, escape_ascii);
+          out += ": ";
+          out += reference_escape(value, escape_ascii);
+        }
+        out += "\n}\n";
+        return out;
+      };
+      const auto verify_options = [&doc, &expected_compact, &expected_pretty]() {
+        std::vector<std::string> outputs;
+        outputs.reserve(8U);
+        for (int index = 0; index < 8; ++index) {
+          const bool escape_ascii = (index & 1) != 0;
+          const bool sorted = (index & 2) != 0;
+          const bool pretty = (index & 4) != 0;
+          reflect::json::write_options options;
+          options.sort_keys = sorted;
+          options.escape_non_ascii = escape_ascii;
+          options.pretty = pretty;
+          options.indent = 2U;
+          options.trailing_newline = pretty;
+          const std::string expected =
+              pretty ? expected_pretty(escape_ascii, sorted, 2U)
+                     : expected_compact(escape_ascii, sorted);
+          check_eq(reflect::json::stringify(doc, options), expected);
+          outputs.push_back(reflect::json::stringify(doc, options));
+          std::string reused = "stale output";
+          reflect::json::stringify_to(reused, doc, options);
+          check_eq(reused, expected);
+        }
+        return outputs;
+      };
+      const std::vector<std::string> baseline_outputs = verify_options();
+      const reflect::simd::isa candidates[] = {
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512};
+      for (const reflect::simd::isa candidate : candidates) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set supported ISA override");
+        const std::vector<std::string> outputs = verify_options();
+        check(outputs == baseline_outputs,
+              std::string("key escaping differs under ") +
+                  std::string(reflect::simd::isa_name(candidate)));
+      }
+      std::map<std::string, std::string> typed_map;
+      for (const auto& [key, value] : members) {
+        typed_map.emplace(key, value);
+      }
+      std::string expected_map = "{";
+      bool map_first = true;
+      for (const auto& [key, value] : typed_map) {
+        if (!map_first) {
+          expected_map.push_back(',');
+        }
+        map_first = false;
+        expected_map += reference_escape(key, false);
+        expected_map.push_back(':');
+        expected_map += reference_escape(value, false);
+      }
+      expected_map.push_back('}');
+      check_eq(reflect::json::stringify(typed_map), expected_map);
+      std::string reused = "stale output";
+      reflect::json::stringify_to(reused, typed_map);
+      check_eq(reused, expected_map);
+    }};
+
+// @test serializer.simd.utf8_block_boundaries
+[[maybe_unused]] static const registrar test_serializer_simd_utf8_block_boundaries{
+    "serializer.simd.utf8_block_boundaries", [] {
+      isa_override_scope scope;
+      constexpr std::string_view valid_sequences[] = {
+          "\xC3\xA9", "\xE2\x82\xAC", "\xE4\xB8\xAD",
+          "\xF0\x9F\x98\x80", "\xC5\xBC"};
+      constexpr std::size_t offsets[] = {59U,  60U,  61U,  62U,  63U,
+                                         64U,  65U,  124U, 125U, 126U,
+                                         127U, 128U, 129U};
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      std::vector<std::string> texts;
+      for (const std::size_t offset : offsets) {
+        for (const std::string_view sequence : valid_sequences) {
+          for (const std::size_t tail : {std::size_t{0}, std::size_t{17}}) {
+            std::string text(offset, 'q');
+            text += sequence;
+            text.append(tail, 'r');
+            texts.push_back(text);
+          }
+          std::string with_escape(offset, 's');
+          with_escape += "\\\"";
+          with_escape += sequence;
+          with_escape += "\x01";
+          texts.push_back(with_escape);
+        }
+      }
+      constexpr std::string_view malformed_sequences[] = {
+          "\xC3" "a",         "\xE2\x82" "a",    "\xF0\x9F\x98" "a",
+          "\xFF",             "\xC0\xAF",         "\xED\xA0\x80",
+          "\xF4\x90\x80\x80", "\xC2"};
+      for (const std::size_t offset :
+           {std::size_t{60}, std::size_t{61}, std::size_t{62},
+            std::size_t{63}, std::size_t{64}, std::size_t{126},
+            std::size_t{127}, std::size_t{128}}) {
+        for (const std::string_view sequence : malformed_sequences) {
+          std::string text(offset, 'u');
+          text += sequence;
+          text += "\"\\\n";
+          texts.push_back(text);
+        }
+      }
+      for (const std::string& text : texts) {
+        const document doc = make_string_document(text);
+        const std::string expected_plain = reference_escape(text, false);
+        const std::string expected_ascii = reference_escape(text, true);
+        check_eq(reflect::json::stringify(doc), expected_plain);
+        check_eq(reflect::json::stringify(text), expected_plain);
+        check_eq(reflect::json::stringify(doc, ascii), expected_ascii);
+        check_eq(reflect::json::stringify(text, ascii), expected_ascii);
+        const auto parsed = reflect::json::parse(expected_ascii);
+        check(parsed.has_value(), "utf8 boundary output parses");
+      }
+      const auto collect = [&texts, &ascii]() {
+        std::vector<std::string> outputs;
+        for (std::size_t index = 0; index < texts.size(); index += 7U) {
+          outputs.push_back(reflect::json::stringify(texts[index]));
+          outputs.push_back(reflect::json::stringify(texts[index], ascii));
+        }
+        return outputs;
+      };
+      const std::vector<std::string> baseline_outputs = collect();
+      const reflect::simd::isa candidates[] = {
+          reflect::simd::isa::swar, reflect::simd::isa::sse2,
+          reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+          reflect::simd::isa::avx512};
+      for (const reflect::simd::isa candidate : candidates) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set supported ISA override");
+        const std::vector<std::string> outputs = collect();
+        check(outputs == baseline_outputs,
+              std::string("utf8 boundary escaping differs under ") +
+                  std::string(reflect::simd::isa_name(candidate)));
       }
     }};
 
