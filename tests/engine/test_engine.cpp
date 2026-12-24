@@ -1,4 +1,5 @@
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +34,54 @@ std::string bytes(std::initializer_list<unsigned char> values) {
 }
 
 std::string_view view(std::string_view text) { return text; }
+
+std::uint64_t mix_checksum(std::uint64_t hash,
+                           std::uint64_t value) noexcept {
+  hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6U) + (hash >> 2U);
+  return hash;
+}
+
+std::uint64_t hash_bytes(std::uint64_t hash,
+                         std::string_view bytes) noexcept {
+  for (const char byte : bytes) {
+    hash ^= static_cast<unsigned char>(byte);
+    hash *= 1099511628211ULL;
+  }
+  return hash;
+}
+
+std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
+  hash = mix_checksum(hash, static_cast<std::uint64_t>(node.type()));
+  switch (node.type()) {
+    case kind::null_value:
+      return hash;
+    case kind::boolean:
+      return mix_checksum(hash, node.as_bool() ? 1U : 0U);
+    case kind::integer:
+      return mix_checksum(hash, static_cast<std::uint64_t>(node.as_int64()));
+    case kind::floating:
+      return mix_checksum(
+          hash, std::bit_cast<std::uint64_t>(node.as_double()));
+    case kind::string:
+      return hash_bytes(hash, node.as_string());
+    case kind::array: {
+      hash = mix_checksum(hash, node.size());
+      for (std::size_t index = 0; index < node.size(); ++index) {
+        hash = hash_value_tree(node[index], hash);
+      }
+      return hash;
+    }
+    case kind::object: {
+      hash = mix_checksum(hash, node.size());
+      for (std::size_t index = 0; index < node.size(); ++index) {
+        hash = hash_bytes(hash, node.key_at(index));
+        hash = hash_value_tree(node[index], hash);
+      }
+      return hash;
+    }
+  }
+  return hash;
+}
 
 // @test engine.document.type_traits
 [[maybe_unused]] static const registrar test_engine_document_type_traits{
@@ -1810,6 +1859,212 @@ std::string_view view(std::string_view text) { return text; }
                std::string_view{"value-299"});
       check_eq(doc.root()[std::size_t{299}]["key_150"].as_string(),
                std::string_view{"value-150"});
+    }};
+
+// @test engine.builder.growth_boundaries_large_flat
+[[maybe_unused]] static const registrar test_engine_builder_growth_boundaries_large_flat{
+    "engine.builder.growth_boundaries_large_flat", [] {
+      builder b;
+      const std::size_t first_count = 5000;
+      const std::size_t first_mark = b.element_mark();
+      for (std::size_t index = 0; index < first_count; ++index) {
+        const auto node = b.make_int64(static_cast<std::int64_t>(index * 3));
+        b.push_element(node);
+      }
+      const auto first_array = b.make_array_since(first_mark);
+
+      const std::size_t second_count = 3000;
+      const std::size_t second_mark = b.element_mark();
+      for (std::size_t index = 0; index < second_count; ++index) {
+        const auto node = b.make_int64(
+            static_cast<std::int64_t>(index * 5 + 1));
+        b.push_element(node);
+      }
+      const auto second_array = b.make_array_since(second_mark);
+
+      const auto root = b.make_array({first_array, second_array});
+      document doc = b.finish(root);
+      check_eq(doc.root().size(), std::size_t{2});
+      check_eq(doc.root()[std::size_t{0}].size(), first_count);
+      check_eq(doc.root()[std::size_t{1}].size(), second_count);
+      check_eq(doc.root()[std::size_t{0}][std::size_t{0}].as_int64(),
+               std::int64_t{0});
+      check_eq(
+          doc.root()[std::size_t{0}][first_count - 1].as_int64(),
+          static_cast<std::int64_t>((first_count - 1) * 3));
+      check_eq(
+          doc.root()[std::size_t{1}][second_count - 1].as_int64(),
+          static_cast<std::int64_t>((second_count - 1) * 5 + 1));
+      check(doc.capacity() >= doc.node_count(),
+            "capacity covers grown node arena");
+
+      const auto reuse_value = b.make_int64(77);
+      document reused = b.finish(reuse_value);
+      check_eq(reused.root().as_int64(), std::int64_t{77});
+      check_eq(reused.node_count(), std::size_t{2});
+    }};
+
+// @test engine.builder.large_object_members_reserve_and_alias
+[[maybe_unused]] static const registrar test_engine_builder_large_object_members_reserve_and_alias{
+    "engine.builder.large_object_members_reserve_and_alias", [] {
+      builder b;
+      const std::size_t count = 2048;
+      std::vector<std::string> keys;
+      keys.reserve(count);
+      std::vector<builder::object_entry> entries;
+      entries.reserve(count);
+      for (std::size_t index = 0; index < count; ++index) {
+        keys.push_back("field_" + std::to_string(index));
+        const auto value = b.make_int64(static_cast<std::int64_t>(index));
+        entries.push_back(builder::object_entry{keys.back(), value});
+      }
+      const auto object = b.make_object(std::move(entries));
+      document doc = b.finish(object);
+      check_eq(doc.root().size(), count);
+      check_eq(doc.root().key_at(0), std::string_view{"field_0"});
+      check_eq(doc.root().key_at(count / 2),
+               std::string_view{"field_1024"});
+      check_eq(doc.root().key_at(count - 1),
+               std::string_view{"field_2047"});
+      check_eq(doc.root()[0].as_int64(), std::int64_t{0});
+      check_eq(doc.root()[count - 1].as_int64(), std::int64_t{2047});
+
+      builder aliased;
+      aliased.reserve(16, 512, 8, 8);
+      const std::uint32_t base = aliased.append_text("alpha-beta");
+      const std::uint32_t number = aliased.make_int64(5);
+      std::vector<builder::object_entry> alias_entries;
+      alias_entries.push_back(builder::object_entry{
+          aliased.text_view(base, 5), number});
+      alias_entries.push_back(builder::object_entry{
+          aliased.text_view(base + 6, 4), number});
+      const auto alias_object = aliased.make_object(std::move(alias_entries));
+      document alias_doc = aliased.finish(alias_object);
+      check_eq(alias_doc.root().size(), std::size_t{2});
+      check_eq(alias_doc.root().key_at(0), std::string_view{"alpha"});
+      check_eq(alias_doc.root().key_at(1), std::string_view{"beta"});
+      check_eq(alias_doc.root()["alpha"].as_int64(), std::int64_t{5});
+      check_eq(alias_doc.root()["beta"].as_int64(), std::int64_t{5});
+    }};
+
+// @test engine.document.deep_move_clear_reuse_checksum
+[[maybe_unused]] static const registrar test_engine_document_deep_move_clear_reuse_checksum{
+    "engine.document.deep_move_clear_reuse_checksum", [] {
+      constexpr int depth_count = 300;
+      constexpr std::uint64_t seed = 1469598103934665603ULL;
+      auto build_deep = []() {
+        builder b;
+        b.reserve(2048, 4096, 1024, 1024);
+        std::uint32_t current = b.make_int64(7);
+        for (int depth = 0; depth < depth_count; ++depth) {
+          if ((depth & 1) == 0) {
+            current = b.make_array({current});
+          } else {
+            const auto marker = b.make_int64(depth);
+            current = b.make_object({{"k", current}, {"d", marker}});
+          }
+        }
+        return b.finish(current);
+      };
+
+      document deep = build_deep();
+      const std::uint64_t expected = hash_value_tree(deep.root(), seed);
+      value cursor = deep.root();
+      for (int depth = depth_count - 1; depth >= 0; --depth) {
+        if ((depth & 1) == 0) {
+          check(cursor.is_array(), "deep array layer type");
+          cursor = cursor[std::size_t{0}];
+        } else {
+          check(cursor.is_object(), "deep object layer type");
+          check_eq(cursor["d"].as_int64(), std::int64_t{depth});
+          cursor = cursor["k"];
+        }
+      }
+      check_eq(cursor.as_int64(), std::int64_t{7});
+
+      document moved{std::move(deep)};
+      check_eq(hash_value_tree(moved.root(), seed), expected);
+      builder other;
+      const auto flag = other.make_bool(true);
+      document target = other.finish(flag);
+      target = std::move(moved);
+      check_eq(hash_value_tree(target.root(), seed), expected);
+
+      document second = build_deep();
+      check_eq(hash_value_tree(second.root(), seed), expected);
+
+      builder small;
+      const auto small_value = small.make_string("clear");
+      document replacement = small.finish(small_value);
+      target = std::move(replacement);
+      check_eq(target.root().as_string(), std::string_view{"clear"});
+      check_eq(hash_value_tree(second.root(), seed), expected);
+    }};
+
+// @test engine.pool.large_reserve_reuse_and_flush
+[[maybe_unused]] static const registrar test_engine_pool_large_reserve_reuse_and_flush{
+    "engine.pool.large_reserve_reuse_and_flush", [] {
+      constexpr std::size_t boundary = std::size_t{4} * 1024 * 1024;
+      constexpr std::size_t large_nodes = boundary / 16 + 1;
+      constexpr std::size_t large_elements = boundary / 4 + 1;
+      constexpr std::size_t large_members = boundary / 12 + 1;
+      constexpr std::size_t large_text = boundary + 1;
+      auto build = [](std::size_t nodes, std::string_view text) {
+        builder b;
+        b.reserve(nodes, large_text, large_elements, large_members);
+        const auto value = b.make_string(text);
+        return b.finish(value);
+      };
+
+      for (int repeat = 0; repeat < 3; ++repeat) {
+        document doc = build(large_nodes, "large-arena");
+        check(doc.capacity() >= large_nodes,
+              "large node reserve capacity preserved");
+        check_eq(doc.root().as_string(), std::string_view{"large-arena"});
+        document moved{std::move(doc)};
+        check_eq(moved.root().as_string(), std::string_view{"large-arena"});
+      }
+
+      document first = build(large_nodes, "first-large");
+      document shifted = build(large_nodes + 1, "shifted-large");
+      check(shifted.capacity() >= large_nodes + 1,
+            "shifted large reserve capacity preserved");
+      check_eq(shifted.root().as_string(),
+               std::string_view{"shifted-large"});
+      first = std::move(shifted);
+      check_eq(first.root().as_string(), std::string_view{"shifted-large"});
+      check(first.capacity() >= large_nodes + 1,
+            "moved large capacity preserved");
+    }};
+
+// @test engine.pool.large_block_thread_churn
+[[maybe_unused]] static const registrar test_engine_pool_large_block_thread_churn{
+    "engine.pool.large_block_thread_churn", [] {
+      constexpr std::size_t large_nodes =
+          (std::size_t{4} * 1024 * 1024) / 16 + 1;
+      std::atomic<bool> ok{true};
+      std::vector<std::thread> workers;
+      for (int worker = 0; worker < 3; ++worker) {
+        workers.emplace_back([&ok, worker] {
+          const std::size_t nodes =
+              large_nodes + static_cast<std::size_t>(worker);
+          for (int round = 0; round < 6; ++round) {
+            builder b;
+            b.reserve(nodes, 0, 0, 0);
+            const auto value = b.make_int64(worker);
+            document doc = b.finish(value);
+            if (doc.capacity() < nodes ||
+                doc.root().as_int64() != static_cast<std::int64_t>(worker)) {
+              ok.store(false, std::memory_order_relaxed);
+            }
+          }
+        });
+      }
+      for (std::thread& worker : workers) {
+        worker.join();
+      }
+      check(ok.load(std::memory_order_relaxed),
+            "large block concurrent reuse completed");
     }};
 
 }  // namespace
