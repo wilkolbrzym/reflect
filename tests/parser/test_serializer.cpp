@@ -1174,6 +1174,34 @@ auto reflect_fields(const serializer_test_tree&) {
       }
     }};
 
+// @test serializer.string.medium_plain_boundaries
+[[maybe_unused]] static const registrar test_serializer_string_medium_plain_boundaries{
+    "serializer.string.medium_plain_boundaries", [] {
+      constexpr unsigned char specials[] = {0x22U, 0x5CU, 0x0AU, 0x01U};
+      for (std::size_t length = 9U; length <= 40U; ++length) {
+        const std::string plain(length, 'm');
+        const std::string plain_expected = reference_escape(plain, false);
+        const document plain_doc = make_string_document(plain);
+        check_eq(reflect::json::stringify(plain_doc), plain_expected);
+        check_eq(reflect::json::stringify(plain), plain_expected);
+        if (length <= 34U) {
+          for (std::size_t position = 0; position < length; ++position) {
+            std::string escaped(length, 'm');
+            escaped[position] = static_cast<char>(
+                specials[(position + length) % (sizeof(specials) /
+                                                sizeof(specials[0]))]);
+            const std::string expected = reference_escape(escaped, false);
+            const document escaped_doc = make_string_document(escaped);
+            check_eq(reflect::json::stringify(escaped_doc), expected);
+            check_eq(reflect::json::stringify(escaped), expected);
+            std::string reused = "stale output";
+            reflect::json::stringify_to(reused, escaped_doc);
+            check_eq(reused, expected);
+          }
+        }
+      }
+    }};
+
 // @test serializer.avx2.utf8_escape_non_ascii_modes
 [[maybe_unused]] static const registrar test_serializer_avx2_utf8_escape_non_ascii_modes{
     "serializer.avx2.utf8_escape_non_ascii_modes", [] {

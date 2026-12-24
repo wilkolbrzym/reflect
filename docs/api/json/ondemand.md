@@ -185,10 +185,11 @@ Document semantics:
 - `current_depth()` returns root depth 0; `current_location()` returns a
   pointer to the root token's first byte or `nullptr` when invalid.
 - `find_field` and `find_field_unordered` are order-insensitive aliases of
-  `root().find()`; lookups scan the full object and honor the document's
-  duplicate policy (`first_wins` returns the first match, `last_wins` returns
-  the last; `reject` fails at parse time). Object iteration still visits
-  duplicate members in source order.
+  `root().find()`; results are identical to a full object scan and honor the
+  document's duplicate policy (`first_wins` returns the first match,
+  `last_wins` returns the last; `reject` fails at parse time). Per-document
+  lookup caches may be populated lazily; they never change the result.
+  Object iteration still visits duplicate members in source order.
 - `duplicate_policy()` returns the policy stored from parse options.
 - `index()` exposes the immutable scanner tape; `token_count()` is its size.
 
@@ -334,9 +335,11 @@ Value semantics:
 - `key_at(index)` returns the decoded key for object member position, or empty
   for non-objects/out of range.
 - `find`/`find_field`/`find_field_unordered` are stateless, order-insensitive
-  aliases scanning the whole object and honoring the document duplicate
-  policy. `operator[](key)` uses the same policy-aware scan. Missing keys,
-  wrong kinds, and out-of-range indices return invalid handles.
+  aliases honoring the document duplicate policy with results identical to a
+  full scan. `operator[](key)` uses the same policy-aware lookup. Positional
+  indexing (`operator[](index)`, `key_at`) caches child token positions per
+  document; results match sequential traversal. Missing keys, wrong kinds,
+  and out-of-range indices return invalid handles.
 - Character-array subscripts treat `N-1` bytes as the key; `N == 1` is the
   empty key. Integral subscripts exclude `bool`/`char`; negative signed values
   convert to `size_t` and miss.
@@ -601,10 +604,11 @@ same value categories as engine reflection:
   apply to `value` (copyable handle) and views (copyable). A moved-from
   `document` is invalid until rebound/assigned.
 - Concurrent read-only access to the same immutable document is safe with the
-  exception that escaped-string decoding populates a per-document decoded
-  cache lazily; concurrent first-time decode of the same document is not
-  synchronized. Use separate documents per thread or pre-decode/warm the
-  cache before sharing. Independent documents and parses are thread-safe.
+  exception that escaped-string decoding, object key lookup, and positional
+  indexing populate per-document caches lazily; concurrent first-time cache
+  population for the same document is not synchronized. Use separate
+  documents per thread or pre-populate/warm those caches before sharing.
+  Independent documents and parses are thread-safe.
 - `parse<T>` and `get<T>` have no shared mutable state apart from thread-safe
   function-local enum/metadata caches and the per-document decode cache.
 
