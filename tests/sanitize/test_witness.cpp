@@ -414,7 +414,7 @@ runtime_options witness_collect_options() {
       check_ondemand_depth_walk_witness(
           3, 2, 3, reflect::sanitize::runtime::site_ondemand_depth_walk);
       check_simd_block_witness(
-          simd_block_witness{8, 6, 4, 0xF, 0x10},
+          simd_block_witness{10, 6, 4, 0xF, 0x10},
           reflect::sanitize::runtime::site_scanner_simd_block);
 
       const auto& state = active_runtime();
