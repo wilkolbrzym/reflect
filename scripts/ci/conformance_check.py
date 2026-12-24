@@ -9,12 +9,32 @@ documentation coverage, and CI compiler/sanitizer coverage.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_module(name: str, filename: str):
+    path = Path(__file__).resolve().parent / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_ci_gate():
+    return load_module("reflect_ci_gate", "ci_gate.py")
+
+
+def load_select_tests():
+    return load_module("reflect_select_tests", "select_tests.py")
+
 
 MARKER_RE = re.compile(r"^// @test ([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)$")
 MODULE_RE = re.compile(r"^export module\s+([A-Za-z0-9_.:]+);", re.MULTILINE)
@@ -249,6 +269,189 @@ def check_docs(root: Path, errors: list[str]) -> None:
             errors.append(f"README.md missing link to {target}")
 
 
+def check_ci_manifest(root: Path, errors: list[str]) -> None:
+    manifest_path = root / ".github" / "ci_manifest.json"
+    if not manifest_path.is_file():
+        errors.append("missing .github/ci_manifest.json")
+        return
+    try:
+        ci_gate = load_ci_gate()
+        manifest = ci_gate.load_manifest(manifest_path)
+    except Exception as problem:
+        errors.append(f".github/ci_manifest.json invalid: {problem}")
+        return
+
+    gate = manifest["gate"]
+    if gate["required_context"] != "CI gate":
+        errors.append("ci manifest gate.required_context must be CI gate")
+    if gate["app_id"] != 15368:
+        errors.append("ci manifest gate.app_id must be 15368")
+
+    manifest_ci = read(root / ".github" / "workflows" / "ci.yml")
+    manifest_gate_start = manifest_ci.find(
+        f"\n  {manifest['jobs']['gate']['workflow_job']}:\n"
+    )
+    manifest_gate_block = (
+        manifest_ci[manifest_gate_start:] if manifest_gate_start >= 0 else ""
+    )
+    budgets = manifest["budgets"]
+    for output in budgets["outputs"]:
+        token = f"${{{{ steps.select.outputs.{output} }}}}"
+        if token not in manifest_ci:
+            errors.append(f"ci.yml missing select output: {output}")
+    for output in budgets["gate_outputs"]:
+        token = f"${{{{ needs.plan.outputs.{output} }}}}"
+        if token not in manifest_gate_block:
+            errors.append(f"ci.yml missing plan output: {output}")
+    for wiring in (
+        "fromJSON(needs.plan.outputs.job_timeout_test)",
+        "fromJSON(needs.plan.outputs.job_timeout_sanitize)",
+        "fromJSON(needs.plan.outputs.job_timeout_arm64)",
+        "timeout --signal=TERM --kill-after=10",
+    ):
+        if wiring not in manifest_ci:
+            errors.append(f"ci.yml missing adaptive timeout wiring: {wiring}")
+    try:
+        select_tests = load_select_tests()
+        expected_parity = [
+            ("kinds", budgets["kinds"], list(select_tests.BUDGET_KINDS)),
+            ("floors", budgets["floors"], select_tests.BUDGET_FLOORS),
+            ("ceilings", budgets["ceilings"], select_tests.BUDGET_CEILINGS),
+            ("rows", budgets["rows"], select_tests.BUDGET_ROWS),
+            ("priority_order", budgets["priority_order"], list(select_tests.PRIORITY_ORDER)),
+            ("priority_bonus", budgets["priority_bonus"], select_tests.PRIORITY_BUDGET_BONUS),
+            ("setup_minutes", budgets["setup_minutes"], select_tests.JOB_SETUP_MINUTES),
+        ]
+        for name, manifest_value, selector_value in expected_parity:
+            if manifest_value != selector_value:
+                errors.append(f"ci manifest budget model drift: {name}")
+        if set(budgets["bonus_priorities"]) != {"critical", "high"}:
+            errors.append("ci manifest budget model drift: bonus_priorities")
+        expected_timeouts = {
+            "test": ["normal"],
+            "arm64": ["normal"],
+            "sanitize": ["asan", "ubsan"],
+            "reflectsan": ["reflectsan"],
+            "fuzz": ["fuzz"],
+            "stress": ["stress"],
+        }
+        if budgets["job_timeouts"] != expected_timeouts:
+            errors.append("ci manifest budget model drift: job_timeouts")
+    except Exception as problem:
+        errors.append(f"cannot verify budget model parity: {problem}")
+
+    ci = read(root / ".github" / "workflows" / "ci.yml")
+    for entry in manifest["jobs"]["always"]:
+        if entry["name"] not in ci:
+            errors.append(f"ci.yml missing manifest job name: {entry['name']}")
+    for entry in manifest["jobs"]["conditional"]:
+        if entry["name"] not in ci:
+            errors.append(f"ci.yml missing manifest job name: {entry['name']}")
+    for entry in manifest["jobs"]["build"]:
+        if entry["name"] not in ci:
+            errors.append(f"ci.yml missing manifest job name: {entry['name']}")
+        if f"  {entry['workflow_job']}:" not in ci:
+            errors.append(
+                f"ci.yml missing manifest workflow job: {entry['workflow_job']}"
+            )
+    gate_job = manifest["jobs"]["gate"]
+    if gate_job["name"] not in ci:
+        errors.append(f"ci.yml missing manifest gate job name: {gate_job['name']}")
+    if f"  {gate_job['workflow_job']}:" not in ci:
+        errors.append(
+            f"ci.yml missing manifest gate workflow job: {gate_job['workflow_job']}"
+        )
+
+    gate_start = ci.find(f"\n  {gate_job['workflow_job']}:\n")
+    gate_block = ci[gate_start:] if gate_start >= 0 else ""
+    needs_match = re.search(r"^\s+needs:\s*\[([^\]]+)\]", gate_block, re.MULTILINE)
+    if needs_match is None:
+        errors.append("ci.yml gate job must define needs list")
+    else:
+        needs = {item.strip() for item in needs_match.group(1).split(",") if item.strip()}
+        expected_needs = {entry["key"] for entry in manifest["jobs"]["always"]}
+        expected_needs.update(entry["key"] for entry in manifest["jobs"]["conditional"])
+        expected_needs.update(entry["workflow_job"] for entry in manifest["jobs"]["build"])
+        missing_needs = sorted(expected_needs - needs)
+        if missing_needs:
+            errors.append("ci.yml gate job missing needs: " + ", ".join(missing_needs))
+    if "if: always()" not in gate_block:
+        errors.append("ci.yml gate job must use if: always()")
+
+    catalog = read(root / manifest["labels"]["catalog"])
+    try:
+        catalog_entries = json.loads(catalog)
+    except json.JSONDecodeError as problem:
+        errors.append(f"label catalog is not valid JSON: {problem}")
+        catalog_names: set[str] = set()
+    else:
+        catalog_names = {
+            entry.get("name")
+            for entry in catalog_entries
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+        }
+    labels = manifest["labels"]
+    mapped_labels = set(labels["full"])
+    mapped_labels.update(labels["area_suites"])
+    mapped_labels.update(labels["type_suites"])
+    mapped_labels.update(labels["merge_choices"])
+    mapped_labels.update(labels["external"])
+    mapped_labels.add(labels["hold"])
+    mapped_labels.add(labels["merge_instruction"])
+    for label in sorted(mapped_labels):
+        if label not in catalog_names:
+            errors.append(f"ci manifest label missing from catalog: {label}")
+
+    known_suites = {"unit", "examples"}
+    for path in sorted((root / "tests").rglob("test_*.cpp")):
+        for line in read(path).splitlines():
+            if not line.startswith("// @test "):
+                continue
+            name = line[len("// @test ") :].strip()
+            if name:
+                known_suites.add(name.split(".", 1)[0])
+    suite_names = set(manifest["build_always_suites"])
+    for rule in manifest["paths"]:
+        suite_names.update(rule.get("suites", []))
+        if "exact" in rule:
+            if not (root / rule["exact"]).is_file():
+                errors.append(
+                    f"ci manifest path does not exist: {rule['exact']}"
+                )
+        else:
+            prefix = rule["prefix"]
+            target = root / prefix.rstrip("/") if prefix else root
+            if prefix and not target.exists():
+                errors.append(
+                    f"ci manifest path does not exist: {prefix}"
+                )
+    for label, suites in labels["area_suites"].items():
+        suite_names.update(suites)
+    for label, suites in labels["type_suites"].items():
+        suite_names.update(suites)
+    for suite in sorted(suite_names):
+        if suite not in known_suites:
+            errors.append(f"ci manifest suite has no CTest label: {suite}")
+
+    job_keys = {
+        entry["key"]
+        for group in ("always", "conditional", "build")
+        for entry in manifest["jobs"][group]
+    }
+    job_keys.add(manifest["jobs"]["gate"]["key"])
+    for entry in manifest["tool_self_tests"]:
+        test_path = root / entry["path"]
+        if not test_path.is_file():
+            errors.append(f"ci manifest self-test missing: {entry['path']}")
+        filename = Path(entry["path"]).name
+        if filename not in ci:
+            errors.append(f"ci.yml missing required self-test: {entry['path']}")
+        if entry["job"] not in job_keys:
+            errors.append(
+                f"ci manifest self-test job is unknown: {entry['path']} -> {entry['job']}"
+            )
+
+
 def check_ci(root: Path, errors: list[str]) -> None:
     ci = read(root / ".github" / "workflows" / "ci.yml")
     for required in (
@@ -261,13 +464,36 @@ def check_ci(root: Path, errors: list[str]) -> None:
         "test_auto_label.py",
         "test_style_check.py",
         "test_conformance_check.py",
+        "test_ci_gate.py",
         "conformance_check.py",
+        "scripts/ci/ci_gate.py",
         "--labels-file",
         "Label guidance",
-        "if: always() && !cancelled()",
+        "if: always()",
+        "cancel-in-progress: false",
+        "actions: read",
+        "checks: read",
+        "pull-requests: read",
+        "EXECUTED_SCOPE",
+        "EXECUTED_SELECTION",
+        "EXECUTED_BUDGET_ROW",
+        "EXECUTED_BUDGETS",
+        "EXECUTED_BUDGET_REASONS",
+        "EXECUTED_JOB_TIMEOUTS",
+        "timeout --signal=TERM --kill-after=10",
     ):
         if required not in ci:
             errors.append(f"ci.yml missing required coverage item: {required}")
+    if "!cancelled()" in ci:
+        errors.append("ci.yml must not suppress the gate after cancellation")
+    if "continue-on-error" in ci:
+        errors.append("ci.yml must not use continue-on-error")
+    if "cancel-in-progress: true" in ci:
+        errors.append("ci.yml must not cancel required runs")
+    if "github.event.pull_request.head.sha" not in ci:
+        errors.append("ci.yml concurrency must key on the pull request head SHA")
+    if "github.event.pull_request.number" not in ci:
+        errors.append("ci.yml concurrency must key on the pull request number")
     if "ASan+UBSan" not in ci:
         errors.append("ci.yml missing ASan+UBSan coverage")
     if ci.count("compiler: clang") < 2:
@@ -296,6 +522,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_labels(root, errors)
     check_determinism(root, errors)
     check_docs(root, errors)
+    check_ci_manifest(root, errors)
     check_ci(root, errors)
     return errors
 
