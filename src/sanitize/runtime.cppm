@@ -579,6 +579,41 @@ inline constexpr std::uint32_t site_ondemand_decode_token =
                     "reflect::json::ondemand::document::decode_token",
                     "utf8", 0);
 
+inline constexpr std::uint32_t site_stream_segment_bounds =
+    witness_site_id("src/formats/json/stream.cppm", 485, 1,
+                    "reflect::json::stream::document_stream::parse_value_at",
+                    "stream", 0);
+
+inline constexpr std::uint32_t site_stream_rebase =
+    witness_site_id("src/formats/json/stream.cppm", 268, 1,
+                    "reflect::json::stream::stream_document::rebase",
+                    "stream", 0);
+
+inline constexpr std::uint32_t site_stream_rebase_error =
+    witness_site_id("src/formats/json/stream.cppm", 189, 1,
+                    "reflect::json::stream::detail::rebase_error",
+                    "stream", 0);
+
+inline constexpr std::uint32_t site_patch_path_token =
+    witness_site_id("src/formats/json/patch.cppm", 605, 1,
+                    "reflect::json::patch::detail::parse_pointer",
+                    "patch", 0);
+
+inline constexpr std::uint32_t site_patch_frame_next =
+    witness_site_id("src/formats/json/patch.cppm", 273, 1,
+                    "reflect::json::patch::detail::from_value",
+                    "patch-frame", 0);
+
+inline constexpr std::uint32_t site_patch_emit_next =
+    witness_site_id("src/formats/json/patch.cppm", 361, 1,
+                    "reflect::json::patch::detail::to_document",
+                    "patch-frame", 0);
+
+inline constexpr std::uint32_t site_patch_copy_node =
+    witness_site_id("src/formats/json/patch.cppm", 248, 1,
+                    "reflect::json::patch::detail::from_value",
+                    "patch-node", 0);
+
 inline core::site_location site_location_for(
     std::uint32_t site_id) noexcept {
   if (site_id == site_engine_builder_finish) {
@@ -606,6 +641,41 @@ inline core::site_location site_location_for(
     return core::site_location{
         "src/formats/json/ondemand.cppm", 3776, 1,
         "reflect::json::ondemand::document::decode_token"};
+  }
+  if (site_id == site_stream_segment_bounds) {
+    return core::site_location{
+        "src/formats/json/stream.cppm", 485, 1,
+        "reflect::json::stream::document_stream::parse_value_at"};
+  }
+  if (site_id == site_stream_rebase) {
+    return core::site_location{
+        "src/formats/json/stream.cppm", 268, 1,
+        "reflect::json::stream::stream_document::rebase"};
+  }
+  if (site_id == site_stream_rebase_error) {
+    return core::site_location{
+        "src/formats/json/stream.cppm", 189, 1,
+        "reflect::json::stream::detail::rebase_error"};
+  }
+  if (site_id == site_patch_path_token) {
+    return core::site_location{
+        "src/formats/json/patch.cppm", 605, 1,
+        "reflect::json::patch::detail::parse_pointer"};
+  }
+  if (site_id == site_patch_frame_next) {
+    return core::site_location{
+        "src/formats/json/patch.cppm", 273, 1,
+        "reflect::json::patch::detail::from_value"};
+  }
+  if (site_id == site_patch_emit_next) {
+    return core::site_location{
+        "src/formats/json/patch.cppm", 361, 1,
+        "reflect::json::patch::detail::to_document"};
+  }
+  if (site_id == site_patch_copy_node) {
+    return core::site_location{
+        "src/formats/json/patch.cppm", 248, 1,
+        "reflect::json::patch::detail::from_value"};
   }
   return {};
 }
@@ -978,6 +1048,51 @@ inline void check_parser_witness(const core::parser_witness& witness,
   detail::report_if_invalid(core::check_parser(witness), site_id,
                             witness.input_size);
   state.replay_input = {};
+}
+
+inline void check_stream_segment_witness(std::size_t input_size,
+                                         std::size_t begin, std::size_t end,
+                                         std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(
+      core::check_stream_segment(input_size, begin, end), site_id,
+      input_size);
+}
+
+inline void check_stream_rebase_witness(std::size_t source_size,
+                                        std::size_t base, std::size_t length,
+                                        std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(
+      core::check_stream_rebase(source_size, base, length), site_id,
+      source_size);
+}
+
+inline void check_patch_path_witness(std::string_view token,
+                                     std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_patch_path_token(token), site_id,
+                            token.size());
+}
+
+inline void check_patch_frame_next_witness(std::size_t source_size,
+                                           std::size_t next,
+                                           std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_patch_frame_next(source_size, next),
+                            site_id, source_size);
+}
+
+inline void check_patch_node_witness(std::uint8_t kind_value,
+                                     std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_patch_node(kind_value), site_id,
+                            core::no_value);
 }
 
 }  // namespace reflect::sanitize::runtime

@@ -834,6 +834,80 @@ struct frame {
   return {};
 }
 
+// Stream framing segment witness: begin and end must lie in input order
+// within the stream input.
+[[nodiscard]] inline validation_result check_stream_segment(
+    std::size_t input_size, std::size_t begin, std::size_t end) noexcept {
+  if (begin > end) {
+    return std::unexpected(diagnostic{
+        code::stream_segment_bounds_invalid, no_value, begin, no_value, end,
+        "stream segment end precedes begin"});
+  }
+  if (end > input_size) {
+    return std::unexpected(diagnostic{
+        code::stream_segment_bounds_invalid, no_value, end, no_value,
+        input_size, "stream segment exceeds input size"});
+  }
+  return {};
+}
+
+// Stream error rebase witness: base plus relative length must stay inside the
+// full stream input without overflowing size_t.
+[[nodiscard]] inline validation_result check_stream_rebase(
+    std::size_t source_size, std::size_t base,
+    std::size_t length) noexcept {
+  if (base > source_size) {
+    return std::unexpected(diagnostic{
+        code::stream_rebase_overflow, no_value, base, length, source_size,
+        "stream rebase base exceeds source size"});
+  }
+  if (length > source_size - base) {
+    return std::unexpected(diagnostic{
+        code::stream_rebase_overflow, no_value, base, length, source_size,
+        "stream rebase range exceeds source size"});
+  }
+  return {};
+}
+
+// Patch pointer token witness: a decoded token must be valid UTF-8.
+[[nodiscard]] inline validation_result check_patch_path_token(
+    std::string_view token) noexcept {
+  const validation_result utf8 = check_utf8(token);
+  if (utf8) {
+    return {};
+  }
+  const diagnostic& problem = utf8.error();
+  return std::unexpected(diagnostic{
+      code::patch_path_decode_invalid, problem.index, problem.offset,
+      problem.length, token.size(),
+      "decoded patch path token is not valid UTF-8"});
+}
+
+// Patch traversal frame witness: the next child index must not pass the
+// source container size.
+[[nodiscard]] inline validation_result check_patch_frame_next(
+    std::size_t source_size, std::size_t next) noexcept {
+  if (next > source_size) {
+    return std::unexpected(diagnostic{
+        code::patch_frame_next_out_of_range, no_value, next, no_value,
+        source_size, "patch frame next index exceeds source size"});
+  }
+  return {};
+}
+
+// Patch copy conversion witness: copied node kinds must stay in the engine
+// kind range.
+[[nodiscard]] inline validation_result check_patch_node(
+    std::uint8_t kind_value) noexcept {
+  constexpr std::uint8_t max_kind = 6U;
+  if (kind_value > max_kind) {
+    return std::unexpected(diagnostic{
+        code::patch_copy_node_invalid, no_value, kind_value, no_value,
+        max_kind, "copied node kind is outside the engine kind range"});
+  }
+  return {};
+}
+
 struct site_location {
   std::string_view file{};
   std::uint32_t line = 0;

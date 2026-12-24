@@ -7,9 +7,11 @@
 
 import reflect.engine;
 import reflect.json.ondemand;
+import reflect.json.patch;
 import reflect.json.parser;
 import reflect.json.scanner;
 import reflect.json.serializer;
+import reflect.json.stream;
 import reflect.sanitize.core;
 import reflect.sanitize.runtime;
 import reflect.test.harness;
@@ -25,6 +27,11 @@ using reflect::sanitize::runtime::active_runtime;
 using reflect::sanitize::runtime::build_default_options;
 using reflect::sanitize::runtime::check_dom_witness;
 using reflect::sanitize::runtime::check_parser_witness;
+using reflect::sanitize::runtime::check_patch_frame_next_witness;
+using reflect::sanitize::runtime::check_patch_node_witness;
+using reflect::sanitize::runtime::check_patch_path_witness;
+using reflect::sanitize::runtime::check_stream_rebase_witness;
+using reflect::sanitize::runtime::check_stream_segment_witness;
 using reflect::sanitize::runtime::check_tape_witness;
 using reflect::sanitize::runtime::check_text_range_witness;
 using reflect::sanitize::runtime::check_utf8_witness;
@@ -217,5 +224,92 @@ runtime_options witness_collect_options() {
 #endif
       check(first.find("\"category\":\"reflect\"") != std::string::npos,
             "reflect category rendered");
+      reset_runtime(build_default_options());
+    }};
+
+// @test sanitize.witness.stream_and_patch_hooks
+[[maybe_unused]] static const registrar test_witness_stream_patch{
+    "sanitize.witness.stream_and_patch_hooks", [] {
+      reset_runtime(witness_collect_options());
+      auto stream = reflect::json::stream::parse_many(
+          "1 2",
+          reflect::json::stream::stream_format::whitespace_delimited);
+      const auto first = stream.next();
+      check(first.has_value() && first->has_value(),
+            "first streamed document parses");
+      const auto second = stream.next();
+      check(second.has_value() && second->has_value(),
+            "second streamed document parses");
+      const auto end = stream.next();
+      check(end.has_value() && !end->has_value(), "stream ends cleanly");
+
+      const auto patched = reflect::json::patch::apply_patch(
+          std::string_view{"[1,2]"},
+          std::string_view{
+              "[{\"op\":\"replace\",\"path\":\"/1\",\"value\":3}]"});
+      check(patched.has_value(), "valid patch applies");
+      check_eq(reflect::json::stringify(*patched), std::string{"[1,3]"});
+
+      const auto& clean_state = active_runtime();
+      check(!clean_state.violation_seen,
+            "valid stream and patch inputs stay clean");
+      check_eq(clean_state.report.entries().size(), std::size_t{0});
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      check(clean_state.checks_checked >= std::uint64_t{6},
+            "stream and patch hooks ran");
+#else
+      check_eq(clean_state.checks_checked, std::uint64_t{0});
+#endif
+
+      reset_runtime(witness_collect_options());
+      check_stream_segment_witness(
+          10, 8, 12,
+          reflect::sanitize::runtime::site_stream_segment_bounds);
+      check_stream_rebase_witness(
+          10, 8, 5,
+          reflect::sanitize::runtime::site_stream_rebase);
+      const std::string invalid_utf8{"\xC0\xAF", 2};
+      check_patch_path_witness(
+          invalid_utf8,
+          reflect::sanitize::runtime::site_patch_path_token);
+      check_patch_frame_next_witness(
+          4, 5, reflect::sanitize::runtime::site_patch_frame_next);
+      check_patch_node_witness(
+          9, reflect::sanitize::runtime::site_patch_copy_node);
+
+      const auto& state = active_runtime();
+      check_eq(state.report.entries().size(), std::size_t{5});
+      check(state.report.entries()[0].error.code_id ==
+                code::stream_segment_bounds_invalid,
+            "stream segment fixture code");
+      check(state.report.entries()[1].error.code_id ==
+                code::stream_rebase_overflow,
+            "stream rebase fixture code");
+      check(state.report.entries()[2].error.code_id ==
+                code::patch_path_decode_invalid,
+            "patch path fixture code");
+      check(state.report.entries()[3].error.code_id ==
+                code::patch_frame_next_out_of_range,
+            "patch frame fixture code");
+      check(state.report.entries()[4].error.code_id ==
+                code::patch_copy_node_invalid,
+            "patch node fixture code");
+      check_eq(state.report.entries()[0].site_id,
+               reflect::sanitize::runtime::site_stream_segment_bounds);
+      check_eq(state.report.entries()[2].site_id,
+               reflect::sanitize::runtime::site_patch_path_token);
+      check_eq(state.report.entries()[4].site_id,
+               reflect::sanitize::runtime::site_patch_copy_node);
+      check_eq(state.report.entries()[0].file,
+               std::string{"src/formats/json/stream.cppm"});
+      check_eq(state.report.entries()[2].file,
+               std::string{"src/formats/json/patch.cppm"});
+      const std::string report = render_active_report_json(10);
+      check(report.find("\"name\":\"stream_segment_bounds_invalid\"") !=
+                std::string::npos,
+            "stream segment code rendered");
+      check(report.find("\"name\":\"patch_copy_node_invalid\"") !=
+                std::string::npos,
+            "patch node code rendered");
       reset_runtime(build_default_options());
     }};
