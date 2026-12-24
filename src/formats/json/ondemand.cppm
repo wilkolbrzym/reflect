@@ -559,6 +559,53 @@ template <std::size_t Size>
   }
 }
 
+// Loads a compile-time-sized key once so literal comparisons in object scans
+// compare against register values instead of re-reading the key on every
+// member. Sizes above 16 keep using bytes_equal_fixed/memcmp directly.
+template <std::size_t Size>
+struct fixed_key_words {
+  std::uint64_t first = 0;
+  std::uint64_t second = 0;
+};
+
+template <std::size_t Size>
+[[gnu::always_inline]] inline fixed_key_words<Size> load_fixed_key(
+    const char* data) noexcept {
+  fixed_key_words<Size> out;
+  if constexpr (Size == 1) {
+    out.first = static_cast<unsigned char>(data[0]);
+  } else if constexpr (Size == 2) {
+    std::uint16_t value = 0;
+    std::memcpy(&value, data, 2);
+    out.first = value;
+  } else if constexpr (Size == 3) {
+    std::uint16_t value = 0;
+    std::memcpy(&value, data, 2);
+    out.first = static_cast<std::uint64_t>(value) |
+                (static_cast<std::uint64_t>(
+                     static_cast<unsigned char>(data[2]))
+                 << 16U);
+  } else if constexpr (Size == 4) {
+    std::uint32_t value = 0;
+    std::memcpy(&value, data, 4);
+    out.first = value;
+  } else if constexpr (Size == 8) {
+    std::uint64_t value = 0;
+    std::memcpy(&value, data, 8);
+    out.first = value;
+  } else if constexpr (Size > 4 && Size < 8) {
+    std::uint32_t low = 0;
+    std::uint32_t high = 0;
+    std::memcpy(&low, data, 4);
+    std::memcpy(&high, data + Size - 4, 4);
+    out.first = (static_cast<std::uint64_t>(high) << 32U) | low;
+  } else if constexpr (Size > 8 && Size <= 16) {
+    std::memcpy(&out.first, data, 8);
+    std::memcpy(&out.second, data + Size - 8, 8);
+  }
+  return out;
+}
+
 // Deterministic key hash for the on-demand object lookup cache. Reads only
 // the exact key bytes (never past the end) so caller-owned string_views and
 // unpadded input slices are both safe. Equal byte strings always hash equal.
@@ -3247,10 +3294,11 @@ inline engine::kind value::type() const noexcept {
     case scanner::token_kind::number: {
       const std::string_view text = doc_->slice(*item);
       std::int64_t parsed = 0;
-      if (reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
-        return engine::kind::integer;
+      if (!detail::parse_i64_ascii_short(text.data(), text.size(), parsed) &&
+          !reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
+        return engine::kind::floating;
       }
-      return engine::kind::floating;
+      return engine::kind::integer;
     }
     case scanner::token_kind::string:
     case scanner::token_kind::string_escaped:
@@ -3647,6 +3695,11 @@ template <std::size_t FixedSize>
   const bool first_wins = doc_->duplicate_policy_ ==
                           engine::format::duplicate_keys::first_wins;
   const char* const input_data = doc_->input_.data();
+  const char key_first = key_size == 0 ? '\0' : key_data[0];
+  detail::fixed_key_words<FixedSize> expected_words;
+  if constexpr (FixedSize != 0 && FixedSize <= 16) {
+    expected_words = detail::load_fixed_key<FixedSize>(key_data);
+  }
   value matched;
   while (cursor < stop) {
     if (cursor + 1 >= stop) {
@@ -3660,24 +3713,49 @@ template <std::size_t FixedSize>
           static_cast<std::size_t>(key_token.end - key_token.begin - 2);
       const char* const stored = input_data + key_token.begin + 1;
       if constexpr (FixedSize != 0) {
-        matches = length == FixedSize &&
-                  detail::bytes_equal_fixed<FixedSize>(stored, key_data);
+        if (length == FixedSize) {
+          if constexpr (FixedSize <= 16) {
+            const detail::fixed_key_words<FixedSize> candidate =
+                detail::load_fixed_key<FixedSize>(stored);
+            if constexpr (FixedSize <= 8) {
+              matches = candidate.first == expected_words.first;
+            } else {
+              matches = candidate.first == expected_words.first &&
+                        candidate.second == expected_words.second;
+            }
+          } else {
+            matches = detail::bytes_equal_fixed<FixedSize>(stored, key_data);
+          }
+        }
       } else {
         matches =
             length == key_size &&
             (key_size == 0 ||
-             (stored[0] == key_data[0] &&
+             (stored[0] == key_first &&
               detail::bytes_equal(stored, key_data, key_size)));
       }
     } else {
       const std::string_view decoded = doc_->string_content(key_token);
       if constexpr (FixedSize != 0) {
-        matches = decoded.size() == FixedSize &&
-                  detail::bytes_equal_fixed<FixedSize>(decoded.data(), key_data);
+        if (decoded.size() == FixedSize) {
+          if constexpr (FixedSize <= 16) {
+            const detail::fixed_key_words<FixedSize> candidate =
+                detail::load_fixed_key<FixedSize>(decoded.data());
+            if constexpr (FixedSize <= 8) {
+              matches = candidate.first == expected_words.first;
+            } else {
+              matches = candidate.first == expected_words.first &&
+                        candidate.second == expected_words.second;
+            }
+          } else {
+            matches = detail::bytes_equal_fixed<FixedSize>(decoded.data(),
+                                                           key_data);
+          }
+        }
       } else {
         matches = decoded.size() == key_size &&
                   (key_size == 0 ||
-                   (decoded.front() == key_data[0] &&
+                   (decoded.front() == key_first &&
                     detail::bytes_equal(decoded.data(), key_data, key_size)));
       }
     }
