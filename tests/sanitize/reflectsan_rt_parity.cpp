@@ -2,6 +2,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1020,6 +1023,380 @@ void test_report_state() {
   compare_report_stream(module, abi, "full", 99U);
 }
 
+reflect::sanitize::runtime::runtime_options module_options_from_abi(
+    const reflectsan_rt_options& abi) {
+  using namespace reflect::sanitize::runtime;
+  runtime_options options = default_options(static_cast<mode>(abi.mode));
+  options.quarantine_bytes = abi.quarantine_bytes;
+  options.report_limit = abi.report_limit;
+  options.continue_mode = abi.continue_mode != 0U;
+  options.exit_on_error = abi.exit_on_error != 0U;
+  options.symbolize = abi.symbolize != 0U;
+  options.flush_each_report = abi.flush_each_report != 0U;
+  options.unsigned_overflow = abi.unsigned_overflow != 0U;
+  options.artifact_dir = abi.artifact_dir;
+  return options;
+}
+
+std::string read_file_bytes(const std::filesystem::path& path) {
+  std::ifstream stream{path, std::ios::binary};
+  return std::string{std::istreambuf_iterator<char>{stream},
+                     std::istreambuf_iterator<char>{}};
+}
+
+void compare_replay_texts(const reflectsan_rt_options& abi_options,
+                          const reflect::sanitize::runtime::runtime_options&
+                              module_options,
+                          const reflect::sanitize::core::report_builder&
+                              module_report,
+                          const reflectsan_rt_report_state& abi_report,
+                          std::size_t input_size) {
+  using namespace reflect::sanitize::runtime;
+  const std::string canonical =
+      canonical_replay_options(module_options);
+  char buffer[1024];
+  int complete = -1;
+  std::size_t length = reflectsan_rt_replay_canonical_options(
+      &abi_options, buffer, sizeof(buffer), &complete);
+  check(length == canonical.size(), "canonical options length");
+  check(complete == 1, "canonical options complete");
+  check(std::string_view{buffer, length} == canonical,
+        "canonical options bytes");
+
+  const std::size_t canonical_caps[] = {0U, 4U, canonical.size() - 1U,
+                                        canonical.size(),
+                                        canonical.size() + 3U};
+  for (const std::size_t capacity : canonical_caps) {
+    char partial[1024];
+    std::memset(partial, 0xA5, sizeof(partial));
+    complete = -1;
+    length = reflectsan_rt_replay_canonical_options(
+        &abi_options, partial, capacity, &complete);
+    check(length == canonical.size(), "canonical partial length");
+    check((complete != 0) == (canonical.size() <= capacity),
+          "canonical partial complete");
+    const std::size_t written =
+        capacity < canonical.size() ? capacity : canonical.size();
+    check(std::memcmp(partial, canonical.data(), written) == 0,
+          "canonical partial bytes");
+    if (written < sizeof(partial)) {
+      check(static_cast<unsigned char>(partial[written]) == 0xA5U,
+            "canonical partial untouched tail");
+    }
+  }
+  complete = -1;
+  check(reflectsan_rt_replay_canonical_options(nullptr, buffer,
+                                               sizeof(buffer),
+                                               &complete) == 0U,
+        "canonical null options");
+  check(complete == 0, "canonical null options complete");
+
+  const std::string command = replay_command_text(module_options);
+  complete = -1;
+  length = reflectsan_rt_replay_command(&abi_options, buffer,
+                                        sizeof(buffer), &complete);
+  check(length == command.size(), "replay command length");
+  check(complete == 1, "replay command complete");
+  check(std::string_view{buffer, length} == command,
+        "replay command bytes");
+  complete = -1;
+  check(reflectsan_rt_replay_command(&abi_options, nullptr, 0U,
+                                     &complete) == command.size(),
+        "replay command null buffer");
+  check(complete == 0, "replay command null buffer complete");
+
+  const std::string meta = render_replay_meta_json(
+      module_options, module_report, std::string_view{}, "abc");
+  char meta_buffer[8192];
+  complete = -1;
+  length = reflectsan_rt_replay_render_meta_fixed(
+      &abi_options, &abi_report, 0U, "abc", meta_buffer,
+      sizeof(meta_buffer), &complete);
+  check(length == meta.size(), "replay meta length");
+  check(complete == 1, "replay meta complete");
+  check(std::string_view{meta_buffer, length} == meta,
+        "replay meta bytes");
+
+  parity_stream_context stream_context;
+  check(reflectsan_rt_replay_write_meta_json(
+            &abi_options, &abi_report, 0U, "abc", parity_stream_write,
+            &stream_context) == 1,
+        "replay meta stream success");
+  check(stream_context.data == meta, "replay meta stream bytes");
+  stream_context = parity_stream_context{};
+  stream_context.reject_after = 5;
+  check(reflectsan_rt_replay_write_meta_json(
+            &abi_options, &abi_report, 0U, "abc", parity_stream_write,
+            &stream_context) == 0,
+        "replay meta stream rejection");
+  (void)input_size;
+}
+
+void test_replay_metadata_and_hash() {
+  using namespace reflect::sanitize::core;
+  using namespace reflect::sanitize::runtime;
+  const std::vector<std::string> option_texts = {
+      "",
+      "mode=fast",
+      "mode=full",
+      "mode=fuzz artifact_dir=/tmp/artifacts",
+      "mode=ci quarantine_bytes=4096 report_limit=8 continue_mode=true "
+      "exit_on_error=false symbolize=true flush_each_report=true "
+      "unsigned_overflow=true artifact_dir=/tmp/artifacts",
+      "mode=full unsigned_overflow=true",
+  };
+  const std::string input{"{\"bad\":1}"};
+  const std::string binary_input{"a\0b\xff", 4};
+  for (const std::string& text : option_texts) {
+    reflectsan_rt_options abi_options;
+    reflectsan_rt_option_error option_error;
+    int abi_ok = 0;
+    if (text.empty()) {
+      abi_ok = reflectsan_rt_options_defaults(REFLECTSAN_RT_MODE_FULL,
+                                              &abi_options);
+    } else {
+      abi_ok = reflectsan_rt_parse_options(text.c_str(), &abi_options,
+                                           &option_error);
+    }
+    check(abi_ok == 1, "replay options parsed");
+    if (abi_ok == 0) {
+      continue;
+    }
+    const runtime_options module_options =
+        module_options_from_abi(abi_options);
+    report_builder module_report;
+    reflectsan_rt_report_state abi_report;
+    check(reflectsan_rt_report_init(&abi_report, 256U) == 1,
+          "replay report init");
+    compare_replay_texts(abi_options, module_options, module_report,
+                         abi_report, 0U);
+
+    for (const std::string* sample : {&input, &binary_input}) {
+      const std::string expected = replay_sha256(module_options, *sample);
+      char sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+      check(reflectsan_rt_replay_sha256(&abi_options, sample->data(),
+                                        sample->size(), sha,
+                                        sizeof(sha)) == 1,
+            "replay sha success");
+      check(std::string_view{sha} == expected, "replay sha bytes");
+    }
+    char sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+    check(reflectsan_rt_replay_sha256(&abi_options, nullptr, 0U, sha,
+                                      sizeof(sha)) == 1,
+          "replay sha empty");
+    check(std::string_view{sha} == replay_sha256(module_options, ""),
+          "replay sha empty parity");
+
+    const std::string path{"p"};
+    const std::string detail{"detail \"x\"\n"};
+    const std::string file{"a.c"};
+    const std::string function{"f"};
+    diagnostic error{};
+    error.code_id = code::parser_pos_out_of_bounds;
+    error.index = no_value;
+    error.offset = 1U;
+    error.length = 2U;
+    error.limit = 3U;
+    error.detail = detail;
+    error.path = path;
+    add_report_entry_both(module_report, abi_report, 42U, 7U, error,
+                          site_location{file, 4U, 5U, function});
+    compare_replay_texts(abi_options, module_options, module_report,
+                         abi_report, 9U);
+    const std::string meta = render_replay_meta_json(
+        module_options, module_report, input, "deadbeef");
+    char meta_buffer[8192];
+    int complete = -1;
+    const std::size_t length = reflectsan_rt_replay_render_meta_fixed(
+        &abi_options, &abi_report, input.size(), "deadbeef", meta_buffer,
+        sizeof(meta_buffer), &complete);
+    check(length == meta.size(), "replay meta first error length");
+    check(complete == 1, "replay meta first error complete");
+    check(std::string_view{meta_buffer, length} == meta,
+          "replay meta first error bytes");
+    check(meta.find("\"first_error\":{") != std::string::npos,
+          "replay meta first error present");
+  }
+}
+
+void test_replay_artifact_writer() {
+  using namespace reflect::sanitize::core;
+  using namespace reflect::sanitize::runtime;
+  reflectsan_rt_options abi_options;
+  reflectsan_rt_option_error option_error;
+  check(reflectsan_rt_parse_options(
+            "mode=fuzz artifact_dir=/tmp/placeholder", &abi_options,
+            &option_error) == 1,
+        "replay writer options parsed");
+  const std::filesystem::path root =
+      std::filesystem::temp_directory_path() /
+      "reflectsan-rt-replay-parity-test";
+  std::error_code cleanup_error;
+  std::filesystem::remove_all(root, cleanup_error);
+  std::filesystem::create_directories(root, cleanup_error);
+  check(!cleanup_error, "replay temp root created");
+  const std::string root_text = root.string();
+  check(root_text.size() < REFLECTSAN_RT_ARTIFACT_DIR_CAPACITY,
+        "replay temp root fits");
+  std::memcpy(abi_options.artifact_dir, root_text.c_str(),
+              root_text.size() + 1U);
+  runtime_options module_options = module_options_from_abi(abi_options);
+  module_options.artifact_dir = root_text;
+
+  report_builder module_report;
+  reflectsan_rt_report_state abi_report;
+  check(reflectsan_rt_report_init(&abi_report, 4U) == 1,
+        "replay writer report init");
+  const std::string input{"{\"bad\":1}"};
+  diagnostic error{};
+  error.code_id = code::text_range_out_of_bounds;
+  error.offset = 1U;
+  error.length = 2U;
+  error.limit = 3U;
+  error.detail = "detail \"x\"\n";
+  error.path = "path";
+  add_report_entry_both(module_report, abi_report, 77U, 3U, error,
+                        site_location{"file.c", 10U, 2U, "fn"});
+  add_report_entry_both(module_report, abi_report, 77U, 3U, error,
+                        site_location{"file.c", 10U, 2U, "fn"});
+
+  const replay_artifact module_artifact = write_replay_artifact(
+      module_options, module_report, input, input.size());
+  check(module_artifact.ok(), "module replay artifact written");
+  reflectsan_rt_replay_artifact abi_artifact;
+  std::memset(&abi_artifact, 0xA5, sizeof(abi_artifact));
+  reflectsan_rt_replay_error abi_error;
+  std::memset(&abi_error, 0xA5, sizeof(abi_error));
+  check(reflectsan_rt_replay_write_artifact(
+            &abi_options, &abi_report, input.data(), input.size(),
+            REFLECTSAN_RT_NO_VALUE, &abi_artifact, &abi_error) == 1,
+        "abi replay artifact written");
+  check(abi_error.code == REFLECTSAN_RT_REPLAY_OK, "abi replay ok error");
+  check(abi_error.detail[0] == '\0', "abi replay empty error detail");
+  check(abi_artifact.sha256 == module_artifact.sha256,
+        "replay artifact sha parity");
+  check(std::string_view{abi_artifact.sha256} ==
+            replay_sha256(module_options, input),
+        "replay artifact sha matches canonical hash");
+  check(abi_artifact.directory == module_artifact.directory,
+        "replay artifact directory parity");
+  const std::filesystem::path directory = root / abi_artifact.sha256;
+  check(std::string_view{abi_artifact.directory} == directory.string(),
+        "replay artifact directory path");
+  for (const char* name : {"input.bin", "report.json", "meta.json",
+                           "command.txt"}) {
+    const std::filesystem::path path = directory / name;
+    check(std::filesystem::exists(path), "replay artifact file exists");
+    const std::string bytes = read_file_bytes(path);
+    check(!bytes.empty(), "replay artifact file nonempty");
+    if (std::string_view{name} == "input.bin") {
+      check(bytes == input, "replay input bytes");
+    }
+    if (std::string_view{name} == "report.json") {
+      check(bytes == render_report_json(module_report, "fuzz",
+                                        input.size()),
+            "replay report bytes");
+    }
+    if (std::string_view{name} == "meta.json") {
+      check(bytes == render_replay_meta_json(
+                          module_options, module_report, input,
+                          module_artifact.sha256),
+            "replay meta bytes");
+      check(bytes.find(root_text) == std::string::npos,
+            "replay meta excludes artifact root");
+    }
+    if (std::string_view{name} == "command.txt") {
+      check(bytes == replay_command_text(module_options) + "\n",
+            "replay command bytes");
+    }
+  }
+
+  reflectsan_rt_report_state declared_report = abi_report;
+  const std::size_t declared_size = input.size() + 5U;
+  reflectsan_rt_replay_artifact declared_artifact;
+  memset(&declared_artifact, 0xA5, sizeof(declared_artifact));
+  check(reflectsan_rt_replay_write_artifact(
+            &abi_options, &declared_report, input.data(), input.size(),
+            declared_size, &declared_artifact, &abi_error) == 1,
+        "abi replay declared input size written");
+  check(declared_artifact.sha256[0] != '\0', "declared replay sha");
+  check(std::string_view{declared_artifact.sha256} ==
+            replay_sha256(module_options, input),
+        "declared replay sha unchanged");
+  check(read_file_bytes(directory / "report.json").find(
+            "\"input_size\":" + std::to_string(declared_size)) !=
+            std::string::npos,
+        "declared report input size recorded");
+  check(read_file_bytes(directory / "meta.json").find(
+            "\"input_size\":" + std::to_string(input.size())) !=
+            std::string::npos,
+        "meta input size remains actual");
+
+  reflectsan_rt_options moved = abi_options;
+  const std::string moved_text = (root / "other").string();
+  std::memcpy(moved.artifact_dir, moved_text.c_str(),
+              moved_text.size() + 1U);
+  reflectsan_rt_replay_artifact moved_artifact;
+  check(reflectsan_rt_replay_write_artifact(
+            &moved, &abi_report, input.data(), input.size(),
+            REFLECTSAN_RT_NO_VALUE, &moved_artifact, &abi_error) == 1,
+        "abi replay moved artifact written");
+  check(std::string_view{moved_artifact.sha256} ==
+            module_artifact.sha256,
+        "moved replay sha unchanged");
+  check(std::string_view{moved_artifact.directory} !=
+            abi_artifact.directory,
+        "moved replay directory changes");
+
+  reflectsan_rt_options empty_now = abi_options;
+  std::memset(empty_now.artifact_dir, 0, sizeof(empty_now.artifact_dir));
+  reflectsan_rt_replay_artifact failed_artifact;
+  memset(&failed_artifact, 0xA5, sizeof(failed_artifact));
+  memset(&abi_error, 0x5A, sizeof(abi_error));
+  check(reflectsan_rt_replay_write_artifact(
+            &empty_now, &abi_report, input.data(), input.size(),
+            REFLECTSAN_RT_NO_VALUE, &failed_artifact, &abi_error) == 0,
+        "empty artifact dir rejected");
+  check(abi_error.code ==
+            REFLECTSAN_RT_REPLAY_ARTIFACT_DIR_REQUIRED,
+        "empty artifact dir code");
+  check(failed_artifact.sha256[0] == '\0' &&
+            failed_artifact.directory[0] == '\0',
+        "failed artifact cleared");
+
+  const std::filesystem::path file_root = root / "not-a-directory";
+  {
+    std::ofstream marker{file_root, std::ios::binary | std::ios::trunc};
+    marker << "x";
+  }
+  const std::string file_root_text = file_root.string();
+  reflectsan_rt_options blocked = abi_options;
+  std::memcpy(blocked.artifact_dir, file_root_text.c_str(),
+              file_root_text.size() + 1U);
+  memset(&failed_artifact, 0xA5, sizeof(failed_artifact));
+  check(reflectsan_rt_replay_write_artifact(
+            &blocked, &abi_report, input.data(), input.size(),
+            REFLECTSAN_RT_NO_VALUE, &failed_artifact, &abi_error) == 0,
+        "filesystem failure rejected");
+  check(abi_error.code == REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+        "filesystem failure code");
+  check(std::string_view{abi_error.detail} ==
+            "failed to create artifact directory",
+        "filesystem failure detail");
+  check(failed_artifact.sha256[0] == '\0' &&
+            failed_artifact.directory[0] == '\0',
+        "filesystem failure artifact cleared");
+
+  check(reflectsan_rt_replay_write_artifact(
+            &abi_options, &abi_report, nullptr, 1U,
+            REFLECTSAN_RT_NO_VALUE, &failed_artifact, &abi_error) == 0,
+        "null input with size rejected");
+  check(abi_error.code == REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
+        "null input code");
+
+  std::filesystem::remove_all(root, cleanup_error);
+}
+
 }  // namespace
 
 int main() {
@@ -1028,6 +1405,8 @@ int main() {
   test_options();
   test_shadow_state();
   test_report_state();
+  test_replay_metadata_and_hash();
+  test_replay_artifact_writer();
   if (failures != 0) {
     std::fprintf(stderr, "%d ABI parity check(s) failed\n", failures);
     return 1;
