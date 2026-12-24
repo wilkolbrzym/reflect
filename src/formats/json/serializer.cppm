@@ -122,6 +122,43 @@ REFLECT_SERIALIZER_INLINE void copy_bytes(char* destination,
   }
 }
 
+// Writes `count` space bytes. Short runs use overlapping stores so the
+// common indentation path avoids a library memset call.
+REFLECT_SERIALIZER_INLINE void fill_spaces(char* destination,
+                                           std::size_t count) noexcept {
+  if (count > 16U) {
+    std::memset(destination, ' ', count);
+    return;
+  }
+  if (count >= 8U) {
+    constexpr std::uint64_t spaces = 0x2020202020202020ULL;
+    std::memcpy(destination, &spaces, sizeof(spaces));
+    if (count > 8U) {
+      std::memcpy(destination + count - 8U, &spaces, sizeof(spaces));
+    }
+    return;
+  }
+  if (count >= 4U) {
+    constexpr std::uint32_t spaces = 0x20202020U;
+    std::memcpy(destination, &spaces, sizeof(spaces));
+    if (count > 4U) {
+      std::memcpy(destination + count - 4U, &spaces, sizeof(spaces));
+    }
+    return;
+  }
+  if (count >= 2U) {
+    constexpr std::uint16_t spaces = 0x2020U;
+    std::memcpy(destination, &spaces, sizeof(spaces));
+    if (count == 3U) {
+      destination[2] = ' ';
+    }
+    return;
+  }
+  if (count == 1U) {
+    destination[0] = ' ';
+  }
+}
+
 // Small stack buffer that batches output into the target std::string. This
 // keeps per-token writes cheap and preserves stringify_to buffer reuse.
 class output_buffer {
@@ -174,10 +211,39 @@ class output_buffer {
         continue;
       }
       const std::size_t chunk = count < available ? count : available;
-      std::memset(cursor_, ' ', chunk);
+      fill_spaces(cursor_, chunk);
       cursor_ += chunk;
       count -= chunk;
     }
+  }
+
+  // Writes an optional comma, a newline, and `count` indentation spaces in
+  // one reserved append when they fit in the internal buffer.
+  REFLECT_SERIALIZER_INLINE void put_separator_indent(std::size_t count,
+                                                       bool comma) {
+    const std::size_t prefix = comma ? 2U : 1U;
+    const std::size_t required = count + prefix;
+    std::size_t available = static_cast<std::size_t>(limit_ - cursor_);
+    if (required > available) {
+      flush();
+      available = kCapacity;
+    }
+    if (required > available) {
+      if (comma) {
+        put(',');
+      }
+      put('\n');
+      put_spaces(count);
+      return;
+    }
+    char* const start = cursor_;
+    char* cursor = start;
+    if (comma) {
+      *cursor++ = ',';
+    }
+    *cursor++ = '\n';
+    fill_spaces(cursor, count);
+    cursor_ = start + required;
   }
 
   REFLECT_SERIALIZER_INLINE char* reserve_head(std::size_t minimum) {
@@ -673,15 +739,26 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_slow(
   out.put('"');
 }
 
+// Copies at most sixteen bytes with fixed-width overlapping loads and stores
+// that never read or write outside the requested length.
 REFLECT_SERIALIZER_INLINE void copy_short_bytes(char* destination,
                                                 const char* source,
                                                 std::size_t length) noexcept {
+  if (length >= 8U) {
+    std::memcpy(destination, source, 8U);
+    if (length > 8U) {
+      std::memcpy(destination + length - 8U, source + length - 8U, 8U);
+    }
+    return;
+  }
   if (length >= 4U) {
     std::memcpy(destination, source, 4U);
     if (length > 4U) {
       std::memcpy(destination + length - 4U, source + length - 4U, 4U);
     }
-  } else if (length >= 2U) {
+    return;
+  }
+  if (length >= 2U) {
     std::memcpy(destination, source, 2U);
     if (length == 3U) {
       destination[2] = source[2];
@@ -691,11 +768,18 @@ REFLECT_SERIALIZER_INLINE void copy_short_bytes(char* destination,
   }
 }
 
-// Tests a string of at most eight bytes for characters that need escaping,
+// Tests a string of at most sixteen bytes for characters that need escaping,
 // using overlapping fixed-width loads so no byte outside the string is read.
 // The two overlapping windows are packed into one word and checked together.
 REFLECT_SERIALIZER_INLINE bool short_has_escape(const char* data,
                                                 std::size_t size) noexcept {
+  if (size >= 8U) {
+    std::uint64_t head = 0;
+    std::uint64_t tail = 0;
+    std::memcpy(&head, data, 8U);
+    std::memcpy(&tail, data + size - 8U, 8U);
+    return (escape_mask(head) | escape_mask(tail)) != 0U;
+  }
   if (size >= 4U) {
     std::uint32_t head = 0;
     std::uint32_t tail = 0;
@@ -794,7 +878,7 @@ REFLECT_SERIALIZER_INLINE void append_escaped_plain(output_buffer& out,
                                                     std::string_view text) {
   const char* const data = text.data();
   const std::size_t size = text.size();
-  if (size <= 8U) {
+  if (size <= 16U) {
     if (short_has_escape(data, size)) {
       append_escaped_plain_slow(out, text);
       return;
@@ -926,7 +1010,7 @@ REFLECT_SERIALIZER_INLINE void append_escaped_key(output_buffer& out,
   if constexpr (!EscapeNonAscii) {
     const char* const data = text.data();
     const std::size_t size = text.size();
-    if (size <= 8U && !short_has_escape(data, size)) {
+    if (size <= 16U && !short_has_escape(data, size)) {
       char* const start = out.reserve_head(size + 3U);
       start[0] = '"';
       copy_short_bytes(start + 1U, data, size);
@@ -940,6 +1024,29 @@ REFLECT_SERIALIZER_INLINE void append_escaped_key(output_buffer& out,
     append_escaped_ascii_only(out, text);
   }
   out.put(':');
+}
+
+template <bool EscapeNonAscii>
+REFLECT_SERIALIZER_INLINE void append_escaped_key_pretty(
+    output_buffer& out, std::string_view text) {
+  if constexpr (!EscapeNonAscii) {
+    const char* const data = text.data();
+    const std::size_t size = text.size();
+    if (size <= 16U && !short_has_escape(data, size)) {
+      char* const start = out.reserve_head(size + 4U);
+      start[0] = '"';
+      copy_short_bytes(start + 1U, data, size);
+      start[size + 1U] = '"';
+      start[size + 2U] = ':';
+      start[size + 3U] = ' ';
+      out.commit(start + size + 4U);
+      return;
+    }
+    append_escaped_plain(out, text);
+  } else {
+    append_escaped_ascii_only(out, text);
+  }
+  out.write_bytes(": ", 2U);
 }
 
 template <bool EscapeNonAscii>
@@ -959,67 +1066,34 @@ inline constexpr char digit_pairs[] =
     "6061626364656667686970717273747576777879"
     "8081828384858687888990919293949596979899";
 
-REFLECT_SERIALIZER_INLINE void append_int64(output_buffer& out,
-                                            std::int64_t number) {
-  char* const start = out.reserve_head(20U);
-  char* const finish = start + 20U;
-  char* cursor = finish;
-  const bool negative = number < 0;
-  std::uint64_t magnitude = negative
-                                ? static_cast<std::uint64_t>(-(number + 1)) +
-                                      1ULL
-                                : static_cast<std::uint64_t>(number);
-  while (magnitude >= 100ULL) {
-    const std::uint64_t quotient = magnitude / 100ULL;
-    const std::uint32_t remainder =
-        static_cast<std::uint32_t>(magnitude - quotient * 100ULL) * 2U;
-    cursor -= 2;
-    cursor[0] = digit_pairs[remainder];
-    cursor[1] = digit_pairs[remainder + 1U];
-    magnitude = quotient;
-  }
-  if (magnitude >= 10ULL) {
-    const std::uint32_t pair = static_cast<std::uint32_t>(magnitude) * 2U;
-    cursor -= 2;
-    cursor[0] = digit_pairs[pair];
-    cursor[1] = digit_pairs[pair + 1U];
-  } else {
-    *--cursor = static_cast<char>('0' + magnitude);
-  }
-  if (negative) {
-    *--cursor = '-';
-  }
-  const std::size_t length = static_cast<std::size_t>(finish - cursor);
-  if (cursor != start) {
-    for (std::size_t index = 0; index < length; ++index) {
-      start[index] = cursor[index];
-    }
-  }
-  out.commit(start + length);
+inline char* write_uint32_padded4(char* buffer,
+                                  std::uint32_t value) noexcept {
+  const std::uint32_t high = (value / 100U) * 2U;
+  const std::uint32_t low = (value % 100U) * 2U;
+  buffer[0] = digit_pairs[high];
+  buffer[1] = digit_pairs[high + 1U];
+  buffer[2] = digit_pairs[low];
+  buffer[3] = digit_pairs[low + 1U];
+  return buffer + 4;
 }
 
 inline char* write_uint32(char* buffer, std::uint32_t value) noexcept {
+  if (value >= 100000000U) {
+    const std::uint32_t top = value / 100000000U;
+    value %= 100000000U;
+    buffer = write_uint32(buffer, top);
+    buffer = write_uint32_padded4(buffer, value / 10000U);
+    return write_uint32_padded4(buffer, value % 10000U);
+  }
   if (value >= 10000U) {
     const std::uint32_t high = value / 10000U;
-    value %= 10000U;
-    if (high >= 10U) {
-      buffer[0] = static_cast<char>('0' + high / 10U);
-      buffer[1] = static_cast<char>('0' + high % 10U);
-      buffer += 2;
-    } else {
-      *buffer++ = static_cast<char>('0' + high);
-    }
-    const std::uint32_t first = (value / 100U) * 2U;
-    const std::uint32_t second = (value % 100U) * 2U;
-    buffer[0] = digit_pairs[first];
-    buffer[1] = digit_pairs[first + 1U];
-    buffer[2] = digit_pairs[second];
-    buffer[3] = digit_pairs[second + 1U];
-    return buffer + 4;
+    const std::uint32_t low = value % 10000U;
+    buffer = write_uint32(buffer, high);
+    return write_uint32_padded4(buffer, low);
   }
   if (value >= 100U) {
     const std::uint32_t high = value / 100U;
-    const std::uint32_t low = (value % 100U) * 2U;
+    const std::uint32_t low = value % 100U;
     if (high >= 10U) {
       const std::uint32_t pair = high * 2U;
       buffer[0] = digit_pairs[pair];
@@ -1028,8 +1102,9 @@ inline char* write_uint32(char* buffer, std::uint32_t value) noexcept {
     } else {
       *buffer++ = static_cast<char>('0' + high);
     }
-    buffer[0] = digit_pairs[low];
-    buffer[1] = digit_pairs[low + 1U];
+    const std::uint32_t low_pair = low * 2U;
+    buffer[0] = digit_pairs[low_pair];
+    buffer[1] = digit_pairs[low_pair + 1U];
     return buffer + 2;
   }
   if (value >= 10U) {
@@ -1042,67 +1117,170 @@ inline char* write_uint32(char* buffer, std::uint32_t value) noexcept {
   return buffer;
 }
 
+inline char* write_uint32_padded8(char* buffer,
+                                  std::uint32_t value) noexcept {
+  buffer = write_uint32_padded4(buffer, value / 10000U);
+  return write_uint32_padded4(buffer, value % 10000U);
+}
+
+inline char* write_uint64(char* buffer, std::uint64_t value) noexcept {
+  constexpr std::uint64_t base = 100000000ULL;
+  if (value < base) {
+    return write_uint32(buffer, static_cast<std::uint32_t>(value));
+  }
+  const std::uint64_t high = value / base;
+  const std::uint32_t low =
+      static_cast<std::uint32_t>(value - high * base);
+  if (high < base) {
+    buffer = write_uint32(buffer, static_cast<std::uint32_t>(high));
+    return write_uint32_padded8(buffer, low);
+  }
+  const std::uint64_t upper = high / base;
+  const std::uint32_t middle = static_cast<std::uint32_t>(high - upper * base);
+  buffer = write_uint32(buffer, static_cast<std::uint32_t>(upper));
+  buffer = write_uint32_padded8(buffer, middle);
+  return write_uint32_padded8(buffer, low);
+}
+
+REFLECT_SERIALIZER_INLINE void append_int64(output_buffer& out,
+                                            std::int64_t number) {
+  char* const start = out.reserve_head(20U);
+  char* cursor = start;
+  if (number < 0) {
+    *cursor++ = '-';
+    const std::uint64_t magnitude =
+        static_cast<std::uint64_t>(-(number + 1)) + 1ULL;
+    cursor = write_uint64(cursor, magnitude);
+  } else {
+    cursor = write_uint64(cursor, static_cast<std::uint64_t>(number));
+  }
+  out.commit(cursor);
+}
+
 // Formats the common small decimal values without the general shortest
 // conversion routine. Every candidate is verified to round exactly to the
 // input double, and the value is range-limited so the fixed decimal spelling
-// is the same one std::to_chars(general) chooses. Returns false when the
-// general routine is required.
+// is the same one std::to_chars(general) chooses. Exact integers below 2^53
+// are formatted directly when their fixed or trailing-zero-stripped scientific
+// spelling is unambiguously shorter; ties fall back to the general routine.
+// Returns false when the general routine is required.
 REFLECT_SERIALIZER_INLINE bool append_double_small(output_buffer& out,
                                                    double number) {
-  if (!std::isfinite(number)) {
-    return false;
-  }
   const bool negative = std::signbit(number);
   const double magnitude = negative ? -number : number;
-  if (!(magnitude < 100000.0)) {
-    return false;
-  }
-  const double truncated =
-      static_cast<double>(static_cast<std::int64_t>(magnitude));
-  if (truncated == magnitude) {
+  if (magnitude < 100000.0) {
+    const double truncated =
+        static_cast<double>(static_cast<std::int64_t>(magnitude));
+    if (truncated == magnitude) {
+      char* const start = out.reserve_head(16U);
+      char* cursor = start;
+      if (negative) {
+        *cursor++ = '-';
+      }
+      cursor = write_uint32(cursor, static_cast<std::uint32_t>(magnitude));
+      out.commit(cursor);
+      return true;
+    }
+    const std::int64_t hundredths =
+        static_cast<std::int64_t>(magnitude * 100.0 + 0.5);
+    if (static_cast<double>(hundredths) / 100.0 != magnitude) {
+      return false;
+    }
     char* const start = out.reserve_head(16U);
     char* cursor = start;
     if (negative) {
       *cursor++ = '-';
     }
-    cursor = write_uint32(cursor, static_cast<std::uint32_t>(magnitude));
+    cursor = write_uint32(cursor, static_cast<std::uint32_t>(hundredths / 100));
+    const std::uint32_t fraction =
+        static_cast<std::uint32_t>(hundredths % 100);
+    if (fraction != 0U) {
+      *cursor++ = '.';
+      if (fraction % 10U == 0U) {
+        *cursor++ = static_cast<char>('0' + fraction / 10U);
+      } else {
+        const std::uint32_t pair = fraction * 2U;
+        *cursor++ = digit_pairs[pair];
+        *cursor++ = digit_pairs[pair + 1U];
+      }
+    }
     out.commit(cursor);
     return true;
   }
-  const std::int64_t hundredths =
-      static_cast<std::int64_t>(magnitude * 100.0 + 0.5);
-  if (static_cast<double>(hundredths) / 100.0 != magnitude) {
-    return false;
-  }
-  char* const start = out.reserve_head(16U);
-  char* cursor = start;
-  if (negative) {
-    *cursor++ = '-';
-  }
-  cursor = write_uint32(cursor, static_cast<std::uint32_t>(hundredths / 100));
-  const std::uint32_t fraction =
-      static_cast<std::uint32_t>(hundredths % 100);
-  if (fraction != 0U) {
-    *cursor++ = '.';
-    if (fraction % 10U == 0U) {
-      *cursor++ = static_cast<char>('0' + fraction / 10U);
-    } else {
-      const std::uint32_t pair = fraction * 2U;
-      *cursor++ = digit_pairs[pair];
-      *cursor++ = digit_pairs[pair + 1U];
+  constexpr double exact_integer_limit = 9007199254740992.0;  // 2^53
+  if (magnitude < exact_integer_limit) {
+    const double truncated = static_cast<double>(static_cast<std::int64_t>(magnitude));
+    if (truncated == magnitude) {
+      char fixed[24];
+      char* const fixed_end =
+          write_uint64(fixed, static_cast<std::uint64_t>(truncated));
+      const std::size_t length =
+          static_cast<std::size_t>(fixed_end - fixed);
+      std::size_t trailing = 0;
+      while (trailing + 1U < length && fixed[length - 1U - trailing] == '0') {
+        ++trailing;
+      }
+      const std::size_t significant = length - trailing;
+      const std::size_t exponent = length - 1U;
+      std::size_t exponent_digits = 0;
+      for (std::size_t digits = exponent;; digits /= 10U) {
+        ++exponent_digits;
+        if (digits < 10U) {
+          break;
+        }
+      }
+      const std::size_t scientific_length =
+          significant + (significant > 1U ? 1U : 0U) + 2U + exponent_digits;
+      if (scientific_length == length) {
+        return false;
+      }
+      const bool scientific = scientific_length < length;
+      const std::size_t body_length = scientific ? scientific_length : length;
+      char* const start =
+          out.reserve_head(body_length + (negative ? 1U : 0U));
+      char* cursor = start;
+      if (negative) {
+        *cursor++ = '-';
+      }
+      if (scientific) {
+        *cursor++ = fixed[0];
+        if (significant > 1U) {
+          *cursor++ = '.';
+          for (std::size_t index = 1; index < significant; ++index) {
+            *cursor++ = fixed[index];
+          }
+        }
+        *cursor++ = 'e';
+        *cursor++ = '+';
+        char exponent_buffer[8];
+        char* const exponent_end = exponent_buffer + sizeof(exponent_buffer);
+        char* exponent_cursor = exponent_end;
+        std::size_t value = exponent;
+        do {
+          *--exponent_cursor = static_cast<char>('0' + value % 10U);
+          value /= 10U;
+        } while (value != 0U);
+        while (exponent_cursor != exponent_end) {
+          *cursor++ = *exponent_cursor++;
+        }
+      } else {
+        copy_bytes(cursor, fixed, length);
+        cursor += length;
+      }
+      out.commit(cursor);
+      return true;
     }
   }
-  out.commit(cursor);
-  return true;
+  return false;
 }
 
 REFLECT_SERIALIZER_INLINE void append_double(output_buffer& out,
                                              double number) {
-  if (append_double_small(out, number)) {
-    return;
-  }
   if (!std::isfinite(number)) {
     out.write_bytes("null", 4U);
+    return;
+  }
+  if (append_double_small(out, number)) {
     return;
   }
   char* const start = out.reserve_head(64U);
@@ -1151,6 +1329,7 @@ class serializer {
   };
 
   static constexpr std::size_t kIterativeDepth = 256U;
+  static constexpr std::size_t kInlineSort = 8U;
 
   REFLECT_SERIALIZER_INLINE void write_item(const engine::value& current,
                                             std::size_t depth) {
@@ -1186,9 +1365,8 @@ class serializer {
     }
   }
 
-  void newline_indent(std::size_t depth) {
-    out_.put('\n');
-    out_.put_spaces(depth * indent_);
+  void newline_indent(std::size_t depth, bool comma = false) {
+    out_.put_separator_indent(depth * indent_, comma);
   }
 
   REFLECT_SERIALIZER_NOINLINE void write_array(const engine::value& current,
@@ -1206,10 +1384,7 @@ class serializer {
     }
     if constexpr (Pretty) {
       for (std::size_t index = 0; index < count; ++index) {
-        if (index != 0U) {
-          out_.put(',');
-        }
-        newline_indent(depth + 1U);
+        newline_indent(depth + 1U, index != 0U);
         write_item(access::array_child(view, index), depth + 1U);
       }
       newline_indent(depth);
@@ -1242,13 +1417,9 @@ class serializer {
     }
     if constexpr (Pretty) {
       for (std::size_t index = 0; index < count; ++index) {
-        if (index != 0U) {
-          out_.put(',');
-        }
-        newline_indent(depth + 1U);
-        append_escaped<EscapeNonAscii>(out_, access::object_key(view, index));
-        out_.put(':');
-        out_.put(' ');
+        newline_indent(depth + 1U, index != 0U);
+        append_escaped_key_pretty<EscapeNonAscii>(
+            out_, access::object_key(view, index));
         write_item(access::object_child(view, index), depth + 1U);
       }
       newline_indent(depth);
@@ -1262,6 +1433,29 @@ class serializer {
       }
     }
     out_.put('}');
+  }
+
+  static void sort_keyed(keyed_member* entries, std::size_t count) {
+    if (count <= 1U) {
+      return;
+    }
+    constexpr std::size_t inline_sort_limit = kInlineSort;
+    if (count <= inline_sort_limit) {
+      for (std::size_t index = 1; index < count; ++index) {
+        const keyed_member current = entries[index];
+        std::size_t position = index;
+        while (position != 0U && current.key < entries[position - 1U].key) {
+          entries[position] = entries[position - 1U];
+          --position;
+        }
+        entries[position] = current;
+      }
+      return;
+    }
+    std::stable_sort(entries, entries + count,
+                     [](const keyed_member& left, const keyed_member& right) {
+                       return left.key < right.key;
+                     });
   }
 
   void begin_iterative_container(const access::container& view, bool object,
@@ -1285,15 +1479,7 @@ class serializer {
         sorted_arena.push_back(
             keyed_member{access::object_key(view, index), index});
       }
-      if (count > 1U) {
-        std::stable_sort(
-            sorted_arena.begin() +
-                static_cast<std::ptrdiff_t>(frame.sorted_base),
-            sorted_arena.end(),
-            [](const keyed_member& left, const keyed_member& right) {
-              return left.key < right.key;
-            });
-      }
+      sort_keyed(sorted_arena.data() + frame.sorted_base, count);
     }
     stack.push_back(frame);
   }
@@ -1339,12 +1525,11 @@ class serializer {
       if (top.next < top.view.count) {
         const std::size_t index = top.next;
         ++top.next;
-        if (index != 0U) {
-          out_.put(',');
-        }
         const std::size_t child_depth = top.depth + 1U;
         if constexpr (Pretty) {
-          newline_indent(child_depth);
+          newline_indent(child_depth, index != 0U);
+        } else if (index != 0U) {
+          out_.put(',');
         }
         engine::value child;
         if (top.object) {
@@ -1359,9 +1544,7 @@ class serializer {
             key = access::object_key(top.view, index);
           }
           if constexpr (Pretty) {
-            append_escaped<EscapeNonAscii>(out_, key);
-            out_.put(':');
-            out_.put(' ');
+            append_escaped_key_pretty<EscapeNonAscii>(out_, key);
           } else {
             append_escaped_key<EscapeNonAscii>(out_, key);
           }
@@ -1398,32 +1581,37 @@ class serializer {
 
   REFLECT_SERIALIZER_NOINLINE void write_object_sorted(
       const access::container& view, std::size_t depth, std::size_t count) {
-    std::vector<keyed_member> ordered;
-    ordered.reserve(count);
-    for (std::size_t index = 0; index < count; ++index) {
-      ordered.push_back(keyed_member{access::object_key(view, index), index});
-    }
-    if (count > 1U) {
-      std::stable_sort(ordered.begin(), ordered.end(),
-                       [](const keyed_member& left,
-                          const keyed_member& right) {
-                         return left.key < right.key;
-                       });
+    keyed_member* ordered = nullptr;
+    std::array<keyed_member, kInlineSort> inline_entries;
+    std::vector<keyed_member> heap_entries;
+    if (count <= kInlineSort) {
+      for (std::size_t index = 0; index < count; ++index) {
+        inline_entries[index] =
+            keyed_member{access::object_key(view, index), index};
+      }
+      sort_keyed(inline_entries.data(), count);
+      ordered = inline_entries.data();
+    } else {
+      heap_entries.reserve(count);
+      for (std::size_t index = 0; index < count; ++index) {
+        heap_entries.push_back(
+            keyed_member{access::object_key(view, index), index});
+      }
+      sort_keyed(heap_entries.data(), count);
+      ordered = heap_entries.data();
     }
     for (std::size_t position = 0; position < count; ++position) {
-      if (position != 0U) {
-        out_.put(',');
-      }
+      const keyed_member& entry = ordered[position];
       if constexpr (Pretty) {
-        newline_indent(depth + 1U);
-        append_escaped<EscapeNonAscii>(out_, ordered[position].key);
-        out_.put(':');
-        out_.put(' ');
+        newline_indent(depth + 1U, position != 0U);
+        append_escaped_key_pretty<EscapeNonAscii>(out_, entry.key);
       } else {
-        append_escaped_key<EscapeNonAscii>(out_, ordered[position].key);
+        if (position != 0U) {
+          out_.put(',');
+        }
+        append_escaped_key<EscapeNonAscii>(out_, entry.key);
       }
-      write_item(access::object_child(view, ordered[position].index),
-                 depth + 1U);
+      write_item(access::object_child(view, entry.index), depth + 1U);
     }
     if constexpr (Pretty) {
       newline_indent(depth);
