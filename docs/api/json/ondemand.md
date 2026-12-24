@@ -188,7 +188,8 @@ Document semantics:
   `root().find()`; results are identical to a full object scan and honor the
   document's duplicate policy (`first_wins` returns the first match,
   `last_wins` returns the last; `reject` fails at parse time). Per-document
-  lookup caches may be populated lazily; they never change the result.
+  lookup caches may be populated lazily; population is synchronized, so
+  concurrent read-only access is safe.
   Object iteration still visits duplicate members in source order.
 - `duplicate_policy()` returns the policy stored from parse options.
 - `index()` exposes the immutable scanner tape; `token_count()` is its size.
@@ -338,8 +339,9 @@ Value semantics:
   aliases honoring the document duplicate policy with results identical to a
   full scan. `operator[](key)` uses the same policy-aware lookup. Positional
   indexing (`operator[](index)`, `key_at`) caches child token positions per
-  document; results match sequential traversal. Missing keys, wrong kinds,
-  and out-of-range indices return invalid handles.
+  document; results match sequential traversal. Lazily populated lookup and
+  positional caches are synchronized for concurrent read-only access. Missing
+  keys, wrong kinds, and out-of-range indices return invalid handles.
 - Character-array subscripts treat `N-1` bytes as the key; `N == 1` is the
   empty key. Integral subscripts exclude `bool`/`char`; negative signed values
   convert to `size_t` and miss.
@@ -603,14 +605,17 @@ same value categories as engine reflection:
 - `document` and `owning_document` are move-only; default move/copy rules
   apply to `value` (copyable handle) and views (copyable). A moved-from
   `document` is invalid until rebound/assigned.
-- Concurrent read-only access to the same immutable document is safe with the
-  exception that escaped-string decoding, object key lookup, and positional
-  indexing populate per-document caches lazily; concurrent first-time cache
-  population for the same document is not synchronized. Use separate
-  documents per thread or pre-populate/warm those caches before sharing.
-  Independent documents and parses are thread-safe.
+- Concurrent read-only access to the same immutable document is safe. Lazy
+  per-document cache population (escaped-string decoding, object key lookup,
+  and positional indexing) is synchronized internally, so a shared `const`
+  document may be read from multiple threads without pre-warming or external
+  locking. Views returned from the document remain valid as documented while
+  the document and input are alive. Moving or destroying a document, or
+  mutating/rebinding its input, requires exclusive access. Independent
+  documents and parses are thread-safe.
 - `parse<T>` and `get<T>` have no shared mutable state apart from thread-safe
-  function-local enum/metadata caches and the per-document decode cache.
+  function-local enum/metadata caches and the synchronized per-document caches
+  described above.
 
 ## Usage
 
