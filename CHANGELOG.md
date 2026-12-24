@@ -37,6 +37,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 
 - **api, docs, json, numbers, reflection, serializer, tests:** DOM/on-demand pointer and unsigned contracts plus stringify_to nested aliasing ([#82](https://github.com/wilkolbrzym/reflect/pull/82)).
 - **build, ci, performance, tests, tooling:** Build comparison harness without external deps ([#136](https://github.com/wilkolbrzym/reflect/pull/136)).
+- **json, serializer, tests:** Stabilize serializer, clean, patch, and stream paths ([#139](https://github.com/wilkolbrzym/reflect/pull/139)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
