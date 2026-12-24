@@ -1,16 +1,15 @@
 # ReflectSan design: fused, deterministic sanitizer for Reflect
 
-Status: design proposal for issue #68 with implemented core, runtime, and
-shadow layers, the standalone `reflectsan_rt` C ABI library slice covering
-metadata, options, sites, manifest, and the deterministic shadow state, the
-opt-in `reflectsan` CLI, and opt-in witness hooks. This document separates the
+Status: design proposal for issue #68 with implemented core, runtime, shadow,
+report, replay, and standalone `reflectsan_rt` C ABI layers, the opt-in
+`reflectsan` CLI, and opt-in witness hooks. This document separates the
 implemented `reflect.sanitize.core`, `reflect.sanitize.runtime`,
 `reflect.sanitize.shadow`, complete `reflectsan.report.v1` writer with
-allocation-free fatal output, deterministic shadow/quarantine slice, standalone
-C ABI runtime library slice, CLI subcommands, and opt-in Reflect witness hooks
-from the compiler pass, automatic hook insertion, and full CI integration that
-remain proposed. Unless a section is explicitly marked "Implemented", the
-artifacts described here do not exist yet.
+allocation-free fatal output, deterministic shadow/quarantine slice, replay
+artifacts, standalone C ABI runtime library slice, CLI subcommands, and opt-in
+Reflect witness hooks from the compiler pass, automatic hook insertion, and
+full CI integration that remain proposed. Unless a section is explicitly
+marked "Implemented", the artifacts described here do not exist yet.
 
 ## 1. Summary
 
@@ -211,11 +210,14 @@ Components, all proposed unless marked implemented:
   instrumentation and without AVX2-only requirements.
 - Reflect-aware hooks, partially implemented behind `REFLECTSAN_WITNESS=ON`:
   engine builder finish/text views and element/member marks, scanner tape
-  build, parser completion, serializer document stringify, on-demand decoded
-  string insertion, stream segment/rebase checks, and patch pointer/frame/node
-  checks. Remaining on-demand token/depth, parser boundary, SIMD, and row
-  boundaries remain proposed. Witness calls never change return values or
-  checksums when validation succeeds.
+  build and SIMD block classification, parser completion and value
+  boundaries, serializer document stringify, on-demand decoded string
+  insertion, typed token read, token pointer and depth walk, stream
+  segment/rebase checks, and patch pointer/frame/node checks. Automatic hook
+  insertion, C ABI migration of the hook entry points, and the compiler pass
+  remain proposed; the scanner has no separate row-level helper because the
+  64-byte block classifier is the SIMD boundary. Witness calls never change
+  return values or checksums when validation succeeds.
 
 Build separation rule: a sanitizer configuration is a separate build tree
 with consistent compile options for every module interface unit, module
@@ -262,8 +264,9 @@ the report.
 ### 6.2 Reflect-specific witnesses
 
 These checks are value-level invariants over Reflect's flat representation.
-They are implemented as pure witness validators first (see section 10) and
-are proposed to be called from sanitizer builds at the listed boundaries.
+They are implemented as pure witness validators first (see section 10) and are
+called from sanitizer builds at the listed boundaries when
+`REFLECTSAN_WITNESS=ON`; remaining gaps are marked in the status column.
 
 | Area | Exact invariant | Boundary | Prototype status |
 | --- | --- | --- | --- |
@@ -273,10 +276,10 @@ are proposed to be called from sanitizer builds at the listed boundaries.
 | Scanner tape | every token range satisfies `begin <= end <= input.size()`; container delimiters match kind; scalar lexemes are non-empty and match literal/quote shape; `subtree_end` is one past the subtree and lies in `(index, token_count]`; container `count` equals direct element count or member count; object children alternate key string and value; depth does not exceed configured limit | `scanner::structural_index::build`, on-demand document parse | Implemented as `check_tape` |
 | On-demand views | token pointer lies in the document token array; token index used by decoded cache is in range; decoded result is valid UTF-8; `current_depth` walk stays inside the token array | on-demand value construction and decode cache lookup | Implemented as `check_utf8`, `check_ondemand_token_pointer`, `check_ondemand_token_index`, and `check_ondemand_depth_walk`; hooks at decode insertion, typed read, and depth walk |
 | Parser offsets | `pos_ <= input.size()`, `source_base_ + offset` does not exceed `UINT32_MAX`, pending marks and member indexes are in range, depth never exceeds `max_depth` | parser value, member, and finish paths | Implemented as `check_parser`; position, source base overflow, depth, and pending-empty checks at value boundary and run completion |
-| UTF-8 and escape decode | output bytes are valid UTF-8 for escaped and raw string paths; accepted escapes reject overlong forms, surrogates, and values above U+10FFFF | scanner decode, on-demand decode, parser decode | UTF-8 validation implemented as `check_utf8`; decode witnesses proposed |
-| Patch traversal | operation paths decode to valid pointers, frame `next <= source.size()`, array indices parse without overflow, copied node conversion indexes stay in range | `apply_patch`, `diff` conversion | Proposed |
-| Stream framing | each document segment is within input capacity, rebased offsets do not overflow, document index paths are consistent | `document_stream` boundaries | Proposed |
-| Builder and arena | LIFO marks monotonic; pushed node indexes fit `uint32_t`; pool allocator size class is in range; reserved sizes and text appends do not truncate `uint32_t` | `engine::builder` push/mark/append | Partially implemented: `builder::finish` DOM and `text_view` range hooks; marks, push overflow, pool class, and append truncation proposed |
+| UTF-8 and escape decode | output bytes are valid UTF-8 for escaped and raw string paths; accepted escapes reject overlong forms, surrogates, and values above U+10FFFF | scanner decode, on-demand decode, parser decode | UTF-8 validation implemented as `check_utf8` with the on-demand decode insertion hook; scanner and parser decode witnesses proposed |
+| Patch traversal | operation paths decode to valid pointers, frame `next <= source.size()`, array indices parse without overflow, copied node conversion indexes stay in range | `apply_patch`, `diff` conversion | Implemented as `check_patch_path_token`, `check_patch_frame_next`, and `check_patch_node`; hooks at pointer decode, frame traversal, and copy conversion |
+| Stream framing | each document segment is within input capacity, rebased offsets do not overflow, document index paths are consistent | `document_stream` boundaries | Implemented as `check_stream_segment` and `check_stream_rebase`; hooks at segment bounds, document rebase, and error rebase |
+| Builder and arena | LIFO marks monotonic; pushed node indexes fit `uint32_t`; pool allocator size class is in range; reserved sizes and text appends do not truncate `uint32_t` | `engine::builder` push/mark/append | Partially implemented: `builder::finish` DOM, `text_view` range, and `make_array_since`/`make_object_since` mark hooks; push overflow, pool class, and append truncation proposed |
 | SIMD scanning | block reads stay within size or guarded tail; mask popcounts match emitted indices; parser guarded AVX2 path reads only within `size - index >= 32` | SIMD kernels, parser fast paths | Implemented as `check_simd_block`: block bounds, valid-mask popcount, and observed-mask containment at scanner block classification |
 
 These invariants are derived from the current implementation, including
@@ -623,7 +626,7 @@ unchanged outputs.
 
 Remaining proposed: Clang and GCC compiler passes, automatic hook insertion,
 C ABI migration of witness hook entry points, CI jobs, fuzzer integration, and
-full benchmark measurements. No
+the full benchmark matrix against ASan, UBSan, and ASan+UBSan. No
 normal build target depends on ReflectSan instrumentation or changes behavior.
 
 Host feasibility check: `/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and
@@ -635,17 +638,20 @@ development headers are available.
 
 ## 11. CLI and build modes
 
-Proposed build options (separate build directory, never mixed with ASan or
+Implemented build options (separate build directory, never mixed with ASan or
 UBSan in the same target):
 
 | Option | Values | Effect |
 | --- | --- | --- |
-| `REFLECTSAN_ENABLE` | `OFF` (default), `ON` | Build the runtime and instrument targets |
-| `REFLECTSAN_MODE` | `fast`, `full`, `fuzz`, `ci` | Selects check set and runtime defaults |
-| `REFLECTSAN_PLUGIN` | `OFF`, `clang`, `gcc` | Selects the compiler pass; `clang` requires LLVM 23 development headers and plugin build |
-| `REFLECTSAN_WITNESS` | `OFF`, `ON` | Adds Reflect-aware witness calls in sanitizer builds |
-| `REFLECTSAN_QUARANTINE_BYTES` | size, default fixed | Fixed FIFO quarantine capacity |
-| `REFLECTSAN_REPORT_LIMIT` | count, default 256 | Deterministic report entry cap |
+| `REFLECTSAN_ENABLE` | `OFF` (default), `ON` | Build `reflectsan_rt` and define runtime defaults for instrumented targets |
+| `REFLECTSAN_MODE` | `fast`, `full`, `fuzz`, `ci` (default `full`) | Selects compiled default mode and validates runtime mode compatibility |
+| `REFLECTSAN_WITNESS` | `OFF` (default), `ON` | Adds Reflect-aware witness calls and builds `reflectsan_rt` |
+| `REFLECTSAN_QUARANTINE_BYTES` | size, default `1048576` | Compiled default FIFO quarantine capacity |
+| `REFLECTSAN_REPORT_LIMIT` | count, default `256` | Compiled default deterministic report entry cap |
+
+A `REFLECTSAN_PLUGIN` option selecting `clang` or `gcc` is proposed for the
+compiler pass and is not defined in CMake until plugin development headers
+are available.
 
 `reflectsan inspect`, `manifest`, `compile`, `run`, and `help` subcommands are
 implemented in `tools/reflectsan` and build with `REFLECT_BUILD_TOOLS=ON`
@@ -702,7 +708,7 @@ Compiler constraints:
 
 ## 12. Reflect-aware hooks
 
-Proposed hook placement keeps normal builds untouched:
+Implemented hook placement keeps normal builds untouched:
 
 - Engine: call `check_dom`-equivalent witness validation after parser/builder
   finish in sanitizer builds and before serializer traversal in `full`.
@@ -857,6 +863,12 @@ at least 1.10x where fusion and elision are active. `full` has no speed
 target; its acceptance is correctness and bounded, reported overhead.
 
 ## 15. Staged milestones
+
+Status: Phase 0 is complete. Phase 2's opt-in witness hooks, replay artifacts,
+and CLI and part of Phase 4 (witness-overhead measurements and the benchmark
+protocol) are implemented as opt-in slices; the Phase 1 compiler pass, Phase 3
+plugin/fuzz integration, and the full Phase 4 ASan/UBSan comparison matrix
+remain open.
 
 Phase 0 (this change): design specification, threat model, deterministic
 guarantee contract, prototype witness validators, deterministic report
