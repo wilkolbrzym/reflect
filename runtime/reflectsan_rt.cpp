@@ -483,7 +483,215 @@ void shadow_evict_oldest(reflectsan_rt_shadow_state* state) noexcept {
   }
 }
 
+
+constexpr std::size_t report_entry_capacity =
+    REFLECTSAN_RT_REPORT_ENTRY_CAPACITY;
+constexpr std::size_t report_provenance_depth =
+    REFLECTSAN_RT_REPORT_PROVENANCE_DEPTH;
+
+struct code_name_entry {
+  uint16_t code;
+  const char* name;
+};
+
+const code_name_entry code_names[] = {
+    {1000U, "text_offset_out_of_range"},
+    {1001U, "text_range_out_of_bounds"},
+    {1002U, "dom_root_out_of_range"},
+    {1003U, "dom_node_zero_not_null"},
+    {1004U, "dom_node_kind_invalid"},
+    {1005U, "dom_flag_invalid"},
+    {1006U, "dom_node_range_out_of_bounds"},
+    {1007U, "dom_child_index_out_of_range"},
+    {1008U, "dom_key_offset_out_of_range"},
+    {1009U, "dom_key_range_out_of_bounds"},
+    {1010U, "tape_empty"},
+    {1011U, "tape_kind_invalid"},
+    {1012U, "tape_range_invalid"},
+    {1013U, "tape_offset_out_of_range"},
+    {1014U, "tape_delimiter_mismatch"},
+    {1015U, "tape_literal_invalid"},
+    {1016U, "tape_subtree_range_invalid"},
+    {1017U, "tape_child_count_mismatch"},
+    {1018U, "tape_object_member_invalid"},
+    {1019U, "tape_depth_limit"},
+    {1020U, "tape_trailing_tokens"},
+    {1021U, "utf8_truncated"},
+    {1022U, "utf8_invalid_lead"},
+    {1023U, "utf8_invalid_continuation"},
+    {1024U, "utf8_overlong"},
+    {1025U, "utf8_surrogate"},
+    {1026U, "utf8_codepoint_out_of_range"},
+    {1027U, "parser_pos_out_of_bounds"},
+    {1028U, "parser_source_base_overflow"},
+    {1029U, "parser_pending_index_invalid"},
+    {1030U, "parser_depth_exceeded"},
+    {1031U, "ondemand_token_pointer_invalid"},
+    {1032U, "ondemand_token_index_invalid"},
+    {1033U, "ondemand_decoded_invalid_utf8"},
+    {1034U, "ondemand_depth_walk_invalid"},
+    {1035U, "patch_path_decode_invalid"},
+    {1036U, "patch_frame_next_out_of_range"},
+    {1037U, "patch_index_overflow"},
+    {1038U, "patch_copy_node_invalid"},
+    {1039U, "stream_segment_bounds_invalid"},
+    {1040U, "stream_rebase_overflow"},
+    {1041U, "stream_document_index_invalid"},
+    {1042U, "builder_mark_nonmonotonic"},
+    {1043U, "builder_node_index_overflow"},
+    {1044U, "builder_pool_class_invalid"},
+    {1045U, "builder_size_truncated"},
+    {1046U, "simd_block_bounds_invalid"},
+    {1047U, "simd_mask_count_mismatch"},
+    {1048U, "arena_epoch_mismatch"},
+    {1049U, "escape_decode_invalid"},
+    {2000U, "shadow_null_access"},
+    {2001U, "shadow_misaligned_access"},
+    {2002U, "shadow_out_of_bounds"},
+    {2003U, "shadow_unmapped_access"},
+    {2004U, "shadow_provenance_mismatch"},
+    {2005U, "shadow_overlapping_allocation"},
+    {3000U, "shadow_use_after_free"},
+    {3001U, "shadow_double_free"},
+    {3002U, "shadow_invalid_free"},
+    {3003U, "shadow_mismatched_free"},
+    {3004U, "shadow_use_after_scope"},
+    {3005U, "shadow_use_after_return"},
+    {3006U, "shadow_quarantine_access"},
+    {3007U, "shadow_stale_generation"},
+    {6000U, "config_unknown_option"},
+    {6001U, "config_duplicate_conflicting_option"},
+    {6002U, "config_invalid_value"},
+    {6003U, "config_missing_value"},
+    {6004U, "config_seed_rejected"},
+    {6005U, "config_artifact_dir_required"},
+    {6006U, "config_mode_mismatch"},
+    {6007U, "config_abi_mismatch"},
+    {6008U, "runtime_internal_failure"},
+    {6009U, "runtime_allocation_table_overflow"},
+    {6010U, "runtime_quarantine_overflow"},
+    {6011U, "runtime_provenance_overflow"},
+    {6012U, "runtime_shadow_window_overflow"},
+};
+
+constexpr std::size_t code_name_count =
+    sizeof(code_names) / sizeof(code_names[0]);
+
+const char* report_code_name(uint16_t code) noexcept {
+  for (std::size_t index = 0; index < code_name_count; ++index) {
+    if (code_names[index].code == code) {
+      return code_names[index].name;
+    }
+  }
+  return "unknown";
+}
+
+reflectsan_rt_category report_category_of(uint16_t code) noexcept {
+  if (code < 2000U) {
+    return REFLECTSAN_RT_CATEGORY_REFLECT;
+  }
+  if (code < 3000U) {
+    return REFLECTSAN_RT_CATEGORY_ADDRESS;
+  }
+  if (code < 4000U) {
+    return REFLECTSAN_RT_CATEGORY_TEMPORAL;
+  }
+  if (code < 5000U) {
+    return REFLECTSAN_RT_CATEGORY_ARITHMETIC;
+  }
+  if (code < 6000U) {
+    return REFLECTSAN_RT_CATEGORY_TYPE;
+  }
+  return REFLECTSAN_RT_CATEGORY_CONFIG;
+}
+
+const char* report_category_name(reflectsan_rt_category value) noexcept {
+  switch (value) {
+    case REFLECTSAN_RT_CATEGORY_ADDRESS:
+      return "address";
+    case REFLECTSAN_RT_CATEGORY_TEMPORAL:
+      return "temporal";
+    case REFLECTSAN_RT_CATEGORY_ARITHMETIC:
+      return "arithmetic";
+    case REFLECTSAN_RT_CATEGORY_TYPE:
+      return "type";
+    case REFLECTSAN_RT_CATEGORY_REFLECT:
+      return "reflect";
+    case REFLECTSAN_RT_CATEGORY_CONFIG:
+      return "config";
+  }
+  return "unknown";
+}
+
+bool report_truncated_equals(const char* stored, std::size_t capacity,
+                             const char* incoming) noexcept {
+  if (incoming == nullptr) {
+    incoming = "";
+  }
+  const std::size_t stored_length = std::strlen(stored);
+  std::size_t incoming_length = std::strlen(incoming);
+  const std::size_t maximum = capacity - 1U;
+  if (incoming_length > maximum) {
+    incoming_length = maximum;
+  }
+  return stored_length == incoming_length &&
+         std::memcmp(stored, incoming, incoming_length) == 0;
+}
+
+std::size_t report_effective_provenance_count(
+    const reflectsan_rt_report_error* error) noexcept {
+  if (error->provenance == nullptr) {
+    return 0U;
+  }
+  return error->provenance_count > report_provenance_depth
+             ? report_provenance_depth
+             : error->provenance_count;
+}
+
+bool report_provenance_matches(const reflectsan_rt_report_entry& existing,
+                               const reflectsan_rt_report_error* error) {
+  const std::size_t count = report_effective_provenance_count(error);
+  if (existing.provenance_count != count) {
+    return false;
+  }
+  for (std::size_t index = 0; index < count; ++index) {
+    const reflectsan_rt_provenance_entry& incoming =
+        error->provenance[index];
+    const reflectsan_rt_report_provenance& stored =
+        existing.provenance[index];
+    if (stored.site_id != incoming.site_id ||
+        !report_truncated_equals(
+            stored.kind, REFLECTSAN_RT_REPORT_PROVENANCE_KIND_CAPACITY,
+            incoming.kind) ||
+        !report_truncated_equals(
+            stored.detail,
+            REFLECTSAN_RT_REPORT_PROVENANCE_DETAIL_CAPACITY,
+            incoming.detail)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool report_entry_matches(const reflectsan_rt_report_entry& existing,
+                          uint32_t site_id, uint32_t thread_id,
+                          const reflectsan_rt_report_error* error) {
+  return existing.site_id == site_id &&
+         existing.thread_id == thread_id &&
+         existing.code == error->code && existing.index == error->index &&
+         existing.offset == error->offset &&
+         existing.length == error->length && existing.limit == error->limit &&
+         report_truncated_equals(existing.path,
+                                 REFLECTSAN_RT_REPORT_PATH_CAPACITY,
+                                 error->path) &&
+         report_truncated_equals(existing.detail,
+                                 REFLECTSAN_RT_REPORT_DETAIL_CAPACITY,
+                                 error->detail) &&
+         report_provenance_matches(existing, error);
+}
+
 }  // namespace
+
 
 extern "C" {
 
@@ -1478,5 +1686,111 @@ int reflectsan_rt_shadow_check_generation(
       "pointer base has no allocation record");
   return 0;
 }
+
+
+reflectsan_rt_category reflectsan_rt_category_of(uint16_t code) {
+  return report_category_of(code);
+}
+
+const char* reflectsan_rt_category_name(reflectsan_rt_category value) {
+  return report_category_name(value);
+}
+
+const char* reflectsan_rt_code_name(uint16_t code) {
+  return report_code_name(code);
+}
+
+int reflectsan_rt_report_init(reflectsan_rt_report_state* state,
+                              size_t limit) {
+  if (state == nullptr) {
+    return 0;
+  }
+  std::memset(state, 0, sizeof(*state));
+  state->limit = limit > report_entry_capacity ? report_entry_capacity
+                                               : limit;
+  return 1;
+}
+
+int reflectsan_rt_report_add(reflectsan_rt_report_state* state,
+                             uint32_t site_id, uint32_t thread_id,
+                             const reflectsan_rt_report_error* error,
+                             const reflectsan_rt_report_location* location) {
+  if (state == nullptr || error == nullptr) {
+    return 0;
+  }
+  for (size_t index = 0; index < state->entry_count; ++index) {
+    if (report_entry_matches(state->entries[index], site_id, thread_id,
+                             error)) {
+      ++state->dropped_count;
+      return 0;
+    }
+  }
+  if (state->entry_count >= state->limit ||
+      state->entry_count >= report_entry_capacity) {
+    ++state->dropped_count;
+    return 0;
+  }
+  reflectsan_rt_report_entry& entry = state->entries[state->entry_count];
+  std::memset(&entry, 0, sizeof(entry));
+  entry.sequence = state->next_sequence;
+  ++state->next_sequence;
+  entry.site_id = site_id;
+  entry.thread_id = thread_id;
+  entry.code = error->code;
+  entry.index = error->index;
+  entry.offset = error->offset;
+  entry.length = error->length;
+  entry.limit = error->limit;
+  copy_truncated(entry.path, sizeof(entry.path),
+                 error->path == nullptr ? "" : error->path);
+  copy_truncated(entry.detail, sizeof(entry.detail),
+                 error->detail == nullptr ? "" : error->detail);
+  if (location != nullptr) {
+    entry.line = location->line;
+    entry.column = location->column;
+    copy_truncated(entry.file, sizeof(entry.file),
+                   location->file == nullptr ? "" : location->file);
+    copy_truncated(entry.function, sizeof(entry.function),
+                   location->function == nullptr ? "" : location->function);
+  }
+  const size_t provenance_count =
+      report_effective_provenance_count(error);
+  entry.provenance_count = provenance_count;
+  for (size_t index = 0; index < provenance_count; ++index) {
+    const reflectsan_rt_provenance_entry& incoming =
+        error->provenance[index];
+    reflectsan_rt_report_provenance& stored = entry.provenance[index];
+    stored.site_id = incoming.site_id;
+    copy_truncated(stored.kind, sizeof(stored.kind),
+                   incoming.kind == nullptr ? "" : incoming.kind);
+    copy_truncated(stored.detail, sizeof(stored.detail),
+                   incoming.detail == nullptr ? "" : incoming.detail);
+  }
+  ++state->entry_count;
+  return 1;
+}
+
+size_t reflectsan_rt_report_entry_count(
+    const reflectsan_rt_report_state* state) {
+  return state == nullptr ? 0U : state->entry_count;
+}
+
+size_t reflectsan_rt_report_dropped_count(
+    const reflectsan_rt_report_state* state) {
+  return state == nullptr ? 0U : state->dropped_count;
+}
+
+size_t reflectsan_rt_report_limit(const reflectsan_rt_report_state* state) {
+  return state == nullptr ? 0U : state->limit;
+}
+
+const reflectsan_rt_report_entry* reflectsan_rt_report_entry_at(
+    const reflectsan_rt_report_state* state, size_t index) {
+  if (state == nullptr || index >= state->entry_count) {
+    return nullptr;
+  }
+  return &state->entries[index];
+}
+
 
 }  // extern "C"

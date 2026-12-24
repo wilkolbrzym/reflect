@@ -20,6 +20,14 @@ extern "C" {
 #define REFLECTSAN_RT_SHADOW_ALIGN_GRANULE 8U
 #define REFLECTSAN_RT_SHADOW_MAX_PROVENANCE_DEPTH 16U
 #define REFLECTSAN_RT_SHADOW_DIAGNOSTIC_DETAIL_CAPACITY 96U
+#define REFLECTSAN_RT_REPORT_ENTRY_CAPACITY 32U
+#define REFLECTSAN_RT_REPORT_PROVENANCE_DEPTH 8U
+#define REFLECTSAN_RT_REPORT_FILE_CAPACITY 96U
+#define REFLECTSAN_RT_REPORT_FUNCTION_CAPACITY 96U
+#define REFLECTSAN_RT_REPORT_PATH_CAPACITY 64U
+#define REFLECTSAN_RT_REPORT_DETAIL_CAPACITY 192U
+#define REFLECTSAN_RT_REPORT_PROVENANCE_KIND_CAPACITY 24U
+#define REFLECTSAN_RT_REPORT_PROVENANCE_DETAIL_CAPACITY 64U
 #define REFLECTSAN_RT_NO_VALUE SIZE_MAX
 
 #define REFLECTSAN_RT_SHADOW_REDZONE 0xF1U
@@ -75,6 +83,15 @@ typedef struct reflectsan_rt_site_descriptor {
   const char* proof_rule;
   const char* witness_class;
 } reflectsan_rt_site_descriptor;
+
+typedef enum reflectsan_rt_category {
+  REFLECTSAN_RT_CATEGORY_ADDRESS = 0,
+  REFLECTSAN_RT_CATEGORY_TEMPORAL = 1,
+  REFLECTSAN_RT_CATEGORY_ARITHMETIC = 2,
+  REFLECTSAN_RT_CATEGORY_TYPE = 3,
+  REFLECTSAN_RT_CATEGORY_REFLECT = 4,
+  REFLECTSAN_RT_CATEGORY_CONFIG = 5
+} reflectsan_rt_category;
 
 typedef enum reflectsan_rt_region_kind {
   REFLECTSAN_RT_REGION_HEAP = 0,
@@ -202,6 +219,84 @@ typedef struct reflectsan_rt_shadow_state {
              REFLECTSAN_RT_SHADOW_ALIGN_GRANULE];
 } reflectsan_rt_shadow_state;
 
+/* Report provenance item as provided by the caller. Null strings are empty. */
+typedef struct reflectsan_rt_provenance_entry {
+  const char* kind;
+  uint32_t site_id;
+  const char* detail;
+} reflectsan_rt_provenance_entry;
+
+/*
+ * Report diagnostic input matching the module diagnostic fields. SIZE_MAX
+ * (REFLECTSAN_RT_NO_VALUE) marks an absent optional field. Null strings are
+ * empty; null provenance is treated as a zero-length chain.
+ */
+typedef struct reflectsan_rt_report_error {
+  uint16_t code;
+  size_t index;
+  size_t offset;
+  size_t length;
+  size_t limit;
+  const char* path;
+  const char* detail;
+  const reflectsan_rt_provenance_entry* provenance;
+  size_t provenance_count;
+} reflectsan_rt_report_error;
+
+typedef struct reflectsan_rt_report_location {
+  const char* file;
+  uint32_t line;
+  uint32_t column;
+  const char* function;
+} reflectsan_rt_report_location;
+
+typedef struct reflectsan_rt_report_provenance {
+  uint32_t site_id;
+  char kind[REFLECTSAN_RT_REPORT_PROVENANCE_KIND_CAPACITY];
+  char detail[REFLECTSAN_RT_REPORT_PROVENANCE_DETAIL_CAPACITY];
+} reflectsan_rt_report_provenance;
+
+typedef struct reflectsan_rt_report_entry {
+  uint64_t sequence;
+  uint32_t thread_id;
+  uint32_t site_id;
+  uint16_t code;
+  size_t index;
+  size_t offset;
+  size_t length;
+  size_t limit;
+  uint32_t line;
+  uint32_t column;
+  char file[REFLECTSAN_RT_REPORT_FILE_CAPACITY];
+  char function[REFLECTSAN_RT_REPORT_FUNCTION_CAPACITY];
+  char path[REFLECTSAN_RT_REPORT_PATH_CAPACITY];
+  char detail[REFLECTSAN_RT_REPORT_DETAIL_CAPACITY];
+  size_t provenance_count;
+  reflectsan_rt_report_provenance
+      provenance[REFLECTSAN_RT_REPORT_PROVENANCE_DEPTH];
+} reflectsan_rt_report_entry;
+
+/*
+ * Caller-owned fixed-capacity report builder matching the module
+ * reflect.sanitize.core report_builder behavior for entries within the fixed
+ * string and provenance capacities. Initialize with reflectsan_rt_report_init
+ * before use. Best-effort report strings are NUL-terminated and clipped to
+ * their capacity minus one byte; provenance beyond the per-entry depth is
+ * dropped deterministically.
+ */
+typedef struct reflectsan_rt_report_state {
+  size_t limit;
+  size_t entry_count;
+  size_t dropped_count;
+  uint64_t next_sequence;
+  reflectsan_rt_report_entry
+      entries[REFLECTSAN_RT_REPORT_ENTRY_CAPACITY];
+} reflectsan_rt_report_state;
+
+typedef int (*reflectsan_rt_report_write_function)(void* context,
+                                                    const char* data,
+                                                    size_t size);
+
 /* Runtime ABI and schema identifiers. */
 uint32_t reflectsan_rt_abi_version(void);
 const char* reflectsan_rt_tool_version(void);
@@ -253,6 +348,59 @@ size_t reflectsan_rt_site_manifest_count(void);
 const reflectsan_rt_site_descriptor* reflectsan_rt_site_manifest(void);
 int reflectsan_rt_site_manifest_valid(void);
 const reflectsan_rt_site_descriptor* reflectsan_rt_site_find(uint32_t site_id);
+
+/*
+ * Deterministic category and code name helpers matching
+ * reflect.sanitize.core category_of and code_name. Unknown numeric codes use
+ * the frozen numeric range rule for category and return "unknown" for code
+ * name; invalid category enum values return "unknown".
+ */
+reflectsan_rt_category reflectsan_rt_category_of(uint16_t code);
+const char* reflectsan_rt_category_name(reflectsan_rt_category value);
+const char* reflectsan_rt_code_name(uint16_t code);
+
+/*
+ * Deterministic report builder operations mirroring the module report_builder.
+ * init clamps limit to REFLECTSAN_RT_REPORT_ENTRY_CAPACITY and clears state.
+ * add copies the diagnostic, provenance, and resolved location, assigning a
+ * contiguous sequence only when the entry is retained. Duplicates over the
+ * rendered fields (site_id, thread_id, code, index, offset, length, limit,
+ * path, detail, provenance) and entries beyond the limit increment
+ * dropped_count. add returns 1 when retained, 0 when dropped or when state or
+ * error is null. Query functions accept null state and return zero or null.
+ */
+int reflectsan_rt_report_init(reflectsan_rt_report_state* state,
+                              size_t limit);
+int reflectsan_rt_report_add(reflectsan_rt_report_state* state,
+                             uint32_t site_id, uint32_t thread_id,
+                             const reflectsan_rt_report_error* error,
+                             const reflectsan_rt_report_location* location);
+size_t reflectsan_rt_report_entry_count(
+    const reflectsan_rt_report_state* state);
+size_t reflectsan_rt_report_dropped_count(
+    const reflectsan_rt_report_state* state);
+size_t reflectsan_rt_report_limit(const reflectsan_rt_report_state* state);
+const reflectsan_rt_report_entry* reflectsan_rt_report_entry_at(
+    const reflectsan_rt_report_state* state, size_t index);
+
+/*
+ * Deterministic reflectsan.report.v1 renderers with the same field order,
+ * escaping, null rules, and trailing newline as the module renderers. A null
+ * mode is invalid and produces no output. input_size uses
+ * REFLECTSAN_RT_NO_VALUE for null. The fixed renderer returns the exact byte
+ * length, writes up to capacity bytes, leaves bytes past the written prefix
+ * untouched, and sets *complete (when non-null) to 1 only when the report
+ * fit. A null buffer is treated as zero capacity. The streaming renderer
+ * emits chunks to write and returns 1 when all chunks are accepted, 0 when
+ * invalid or the callback rejects a chunk.
+ */
+size_t reflectsan_rt_report_render_fixed(
+    const reflectsan_rt_report_state* state, char* buffer, size_t capacity,
+    const char* mode, size_t input_size, int* complete);
+int reflectsan_rt_report_write_json(
+    const reflectsan_rt_report_state* state, const char* mode,
+    size_t input_size, reflectsan_rt_report_write_function write,
+    void* context);
 
 /* Deterministic shadow name helpers. Invalid values return "unknown". */
 const char* reflectsan_rt_region_name(reflectsan_rt_region_kind value);
