@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -149,14 +150,182 @@ def main() -> int:
         "PR template missing mandatory labels checklist item",
     )
     expect_error(
-        "cancelled gate failure",
+        "gate cancellation suppression",
         lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
-            .replace("if: always() && !cancelled()", "if: always()"),
+            .replace("if: always()", "if: always() && !cancelled()"),
             encoding="utf-8",
         ),
-        "ci.yml missing required coverage item: if: always() && !cancelled()",
+        "ci.yml must not suppress the gate after cancellation",
+    )
+    expect_error(
+        "gate missing always",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("if: always()", "if: success()"),
+            encoding="utf-8",
+        ),
+        "ci.yml gate job must use if: always()",
+    )
+    expect_error(
+        "gate script missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("scripts/ci/ci_gate.py", "scripts/ci/old_gate.sh"),
+            encoding="utf-8",
+        ),
+        "missing required coverage item: scripts/ci/ci_gate.py",
+    )
+    expect_error(
+        "gate self-test missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("python3 scripts/ci/test_ci_gate.py", "echo skipped"),
+            encoding="utf-8",
+        ),
+        "ci.yml missing required self-test: scripts/ci/test_ci_gate.py",
+    )
+    expect_error(
+        "continue on error forbidden",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+            + "      continue-on-error: true\n",
+            encoding="utf-8",
+        ),
+        "ci.yml must not use continue-on-error",
+    )
+    expect_error(
+        "cancel in progress forbidden",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("cancel-in-progress: false", "cancel-in-progress: true"),
+            encoding="utf-8",
+        ),
+        "ci.yml must not cancel required runs",
+    )
+
+    def mutate_manifest(root, mutate) -> None:
+        path = root / ".github" / "ci_manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mutate(data)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    expect_error(
+        "manifest job name drift",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["jobs"]["always"][0].__setitem__("name", "Select old tests"),
+        ),
+        "ci.yml missing manifest job name: Select old tests",
+    )
+    expect_error(
+        "manifest path missing",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["paths"].append(
+                {
+                    "exact": "missing/file.txt",
+                    "build": False,
+                    "suites": [],
+                    "scope": "docs-only",
+                }
+            ),
+        ),
+        "ci manifest path does not exist: missing/file.txt",
+    )
+    expect_error(
+        "manifest budget model drift",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["budgets"]["floors"].__setitem__("normal", 9),
+        ),
+        "ci manifest budget model drift: floors",
+    )
+    expect_error(
+        "manifest budget output missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "budget_normal: ${{ steps.select.outputs.budget_normal }}",
+                "budget_normal: old",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml missing select output: budget_normal",
+    )
+    expect_error(
+        "gate budget env missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "EXECUTED_BUDGETS: ${{ needs.plan.outputs.budgets }}",
+                "EXECUTED_BUDGETS: old",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml missing plan output: budgets",
+    )
+    expect_error(
+        "adaptive timeout wiring missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: 40",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_sanitize)",
+    )
+    expect_error(
+        "manifest self-test missing",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["tool_self_tests"].append(
+                {
+                    "path": "scripts/ci/test_missing.py",
+                    "workflow": "ci.yml",
+                    "job": "plan",
+                }
+            ),
+        ),
+        "ci manifest self-test missing: scripts/ci/test_missing.py",
+    )
+    expect_error(
+        "manifest label drift",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["labels"]["area_suites"].__setitem__(
+                "area: missing", ["parser"]
+            ),
+        ),
+        "ci manifest label missing from catalog: area: missing",
+    )
+    expect_error(
+        "manifest app id drift",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["gate"].__setitem__("app_id", 123),
+        ),
+        "ci manifest gate.app_id must be 15368",
+    )
+    expect_error(
+        "manifest suite drift",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["labels"]["area_suites"]["area: parser"].append(
+                "missing_suite"
+            ),
+        ),
+        "ci manifest suite has no CTest label: missing_suite",
     )
     expect_error(
         "auto-label checks out head",
