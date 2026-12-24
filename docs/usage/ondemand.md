@@ -109,7 +109,8 @@ parity helpers matching the DOM names where practical:
   `get_uint16()`, `get_uint8()`, `get_double()`, `get_raw_json_string()`,
   `get_array()`, `get_object()`; `document` and `owning_document` expose the
   same root accessors. Narrow getters range check (`out_of_range`);
-  unsigned getters reject negatives/fractions with `type_mismatch`; `get_double()`
+  unsigned getters accept `-0` as zero and reject nonzero negatives/fractions
+  with `type_mismatch`; `get_double()`
   rejects non-finite results with `number_out_of_range`.
 
 ```cpp
