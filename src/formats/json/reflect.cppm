@@ -288,6 +288,11 @@ inline std::size_t count_elements(const engine::document& doc) noexcept {
 // step with a code and pointer path.
 inline engine::result<engine::value> find_path(const engine::value& root,
                                                std::string_view pointer) {
+  if (!root.valid()) {
+    return detail::pointer_failure(engine::error_code::missing_key,
+                                   "invalid root value",
+                                   std::string{pointer});
+  }
   if (pointer.empty()) {
     return root;
   }

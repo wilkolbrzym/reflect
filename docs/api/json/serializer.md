@@ -58,6 +58,11 @@ void stringify_to(std::string& out, const T& input,
 - `stringify_to` clears `out`, reserves capacity for the expected output, and
   reuses the `std::string`'s allocation. On success `out` contains only the
   serialized document/value. It does not preserve any previous content.
+  When `out` aliases any reachable `std::string` or `std::string_view` inside
+  `input` (including container elements, reflected struct members, nested
+  containers and maps), `stringify_to` serializes through a temporary buffer
+  and assigns the result, producing the same bytes as `stringify(input)`
+  without observing the cleared buffer in the input.
 - `stringify(const T&)` and `stringify_to(out, const T&)` support the same
   value categories as engine reflection: `bool`, integrals, floating point,
   `std::string`/`std::string_view`, `std::optional`, `std::vector` (including
