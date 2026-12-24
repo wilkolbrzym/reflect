@@ -366,7 +366,7 @@ void check_parse_i64_case(std::string_view text, bool expected_ok,
         check(static_cast<int>(best) >= static_cast<int>(isa::sse2),
               "x86 best is at least sse2 when sse2 is supported");
       } else {
-        check_eq(best, isa::swar, "x86 falls back to swar without sse2");
+        check(best == isa::swar, "x86 falls back to swar without sse2");
       }
 #endif
       if (best == isa::avx512) {
@@ -405,20 +405,20 @@ void check_parse_i64_case(std::string_view text, bool expected_ok,
         check(static_cast<int>(best) >= static_cast<int>(isa::sse2),
               "x86 best is at least sse2");
       } else {
-        check_eq(best, isa::swar, "x86 best falls back to swar");
-        check_eq(reflect::simd::active_isa(), isa::swar,
-                 "x86 active falls back to swar");
+        check(best == isa::swar, "x86 best falls back to swar");
+        check(reflect::simd::active_isa() == isa::swar,
+              "x86 active falls back to swar");
         check(!set_isa_override(isa::sse2),
               "sse2 override rejected without SSE2");
-        check_eq(reflect::simd::active_isa(), isa::swar,
-                 "rejected override leaves swar active");
+        check(reflect::simd::active_isa() == isa::swar,
+              "rejected override leaves swar active");
       }
 #elif defined(__aarch64__) || defined(_M_ARM64)
       check(!sse2_supported, "sse2 unavailable on arm64");
-      check_eq(best, isa::neon, "arm64 best is neon");
+      check(best == isa::neon, "arm64 best is neon");
 #else
       check(!sse2_supported, "sse2 unavailable");
-      check_eq(best, isa::swar, "fallback best is swar");
+      check(best == isa::swar, "fallback best is swar");
 #endif
       if (!sse2_supported) {
         check(!is_isa_supported(isa::sse42), "sse42 requires sse2");
