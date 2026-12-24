@@ -64,6 +64,7 @@ class FakeGitHubAPI:
         self.commit_shas: dict[str, str] = {}
         self.created: list[dict[str, Any]] = []
         self.create_error: Exception | None = None
+        self.main_sha_provider = None
 
     def list_releases(self) -> list[dict[str, Any]]:
         return list(self.releases)
@@ -72,6 +73,8 @@ class FakeGitHubAPI:
         return list(self.tags)
 
     def get_main_sha(self) -> str:
+        if self.main_sha_provider is not None:
+            return self.main_sha_provider()
         index = min(self.main_calls, len(self.main_shas) - 1)
         self.main_calls += 1
         return self.main_shas[index]
@@ -522,6 +525,24 @@ def main() -> int:
         "release creation API failure is explicit",
     )
 
+    # A concurrent creation of the same SHA is treated as idempotent, not failed.
+    api = configured_api()
+    raced_error = canary_release.GitHubError(422, "already_exists")
+
+    def raced_create(payload: dict[str, Any]) -> dict[str, Any]:
+        api.releases.append(release("v0.1.0-canary.2", MAIN_SHA))
+        raise raced_error
+
+    api.create_release = raced_create
+    result = canary_release.run_release(
+        api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
+    )
+    check_result(
+        not result.created and result.tag == "v0.1.0-canary.2",
+        "concurrent creation race is idempotent",
+    )
+    check_result(not api.created, "concurrent creation race does not duplicate")
+
     api = configured_api()
     api.check_runs[MAIN_SHA] = green_checks() + [
         check("Style and architecture", conclusion="action_required")
@@ -535,78 +556,180 @@ def main() -> int:
     )
     check_result(not api.created, "failed main check creates nothing")
 
-    # Main moves during polling.
+    # Main moves during polling: restart the wait on the latest main.
     api = configured_api()
     api.main_shas = [MAIN_SHA, MOVED_SHA]
     api.check_runs[MOVED_SHA] = green_checks()
-    expect_error(
-        lambda: canary_release.run_release(
-            api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
-        ),
-        "main moved",
-        "main moving during wait blocks release",
+    result = canary_release.run_release(
+        api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
     )
-    check_result(not api.created, "moved main creates nothing")
+    check_result(
+        result.created and result.sha == MOVED_SHA,
+        "main moving during wait restarts and releases new main",
+    )
+    check_result(
+        len(api.created) == 1
+        and api.created[0]["target_commitish"] == MOVED_SHA,
+        "moved main release targets latest main once",
+    )
+    check_result(
+        api.check_calls == [MOVED_SHA],
+        "checks fetched on the restarted main",
+    )
 
-    # Main moving while checks are still pending aborts promptly.
+    # Main moving while checks are pending restarts and finishes within timeout.
     api = configured_api()
-    api.main_shas = [MAIN_SHA, MOVED_SHA]
+    api.main_shas = [MAIN_SHA, MAIN_SHA, MOVED_SHA]
     api.check_runs[MAIN_SHA] = [
         check("CI gate"),
         check("Analyze (actions)"),
         check("Analyze (c-cpp)", status="in_progress", conclusion=None),
         check("Analyze (python)"),
     ]
+    api.check_runs[MOVED_SHA] = green_checks()
     clock = FakeClock()
+    result = canary_release.run_release(
+        api,
+        REPO,
+        now=NOW,
+        wait_timeout_seconds=100,
+        poll_seconds=10,
+        settle_polls=1,
+        clock_fn=clock.now,
+        sleep_fn=clock.sleep,
+        log=lambda _msg: None,
+    )
+    check_result(
+        result.created and result.sha == MOVED_SHA,
+        "main moving during pending poll restarts on new main",
+    )
+    check_result(clock.value < 100, "pending main move finishes before timeout")
+    check_result(
+        api.check_calls == [MAIN_SHA, MOVED_SHA],
+        "pending moved main polls old then new main",
+    )
+    check_result(
+        len(api.created) == 1
+        and api.created[0]["target_commitish"] == MOVED_SHA,
+        "pending moved main targets new main once",
+    )
+
+    # Main moving during multi-poll settle resets the settle count on the new SHA.
+    api = configured_api()
+    api.main_shas = [MAIN_SHA, MAIN_SHA, MAIN_SHA, MOVED_SHA]
+    api.check_runs[MOVED_SHA] = green_checks()
+    clock = FakeClock()
+    result = canary_release.run_release(
+        api,
+        REPO,
+        now=NOW,
+        wait_timeout_seconds=100,
+        poll_seconds=10,
+        settle_polls=3,
+        clock_fn=clock.now,
+        sleep_fn=clock.sleep,
+        log=lambda _msg: None,
+    )
+    check_result(
+        result.created and result.sha == MOVED_SHA,
+        "main moving during settle restarts and releases new main",
+    )
+    check_result(clock.value < 100, "settle move finishes within overall timeout")
+    check_result(
+        api.check_calls.count(MAIN_SHA) == 1
+        and api.check_calls.count(MOVED_SHA) == 3,
+        "settle polls restart on moved main",
+    )
+    check_result(
+        len(api.created) == 1
+        and api.created[0]["target_commitish"] == MOVED_SHA,
+        "settle moved main targets new main once",
+    )
+
+    # Main moving while pull request metadata is collected restarts before create.
+    api = configured_api()
+    api.main_shas = [MAIN_SHA, MAIN_SHA, MAIN_SHA, MOVED_SHA]
+    api.check_runs[MOVED_SHA] = green_checks()
+    result = canary_release.run_release(
+        api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
+    )
+    check_result(
+        result.created and result.sha == MOVED_SHA,
+        "main moving before release creation restarts and releases new main",
+    )
+    check_result(
+        api.check_calls == [MAIN_SHA, MOVED_SHA],
+        "metadata move waits for checks on both mains",
+    )
+    check_result(
+        len(api.created) == 1
+        and api.created[0]["target_commitish"] == MOVED_SHA,
+        "metadata moved main targets new main once",
+    )
+
+    # A moved main with a failed required check still blocks release.
+    api = configured_api()
+    api.main_shas = [MAIN_SHA, MOVED_SHA]
+    api.check_runs[MOVED_SHA] = [
+        check("CI gate"),
+        check("Analyze (actions)"),
+        check("Analyze (c-cpp)", conclusion="failure"),
+        check("Analyze (python)"),
+    ]
+    expect_error(
+        lambda: canary_release.run_release(
+            api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
+        ),
+        "Analyze (c-cpp)",
+        "moved main failure still blocks release",
+    )
+    check_result(not api.created, "moved main failure creates nothing")
+
+    # Main moving to an already released SHA skips without duplicating.
+    api = configured_api()
+    api.releases.append(
+        release("v0.1.0-canary.2", MOVED_SHA, "2026-12-22T00:00:00Z")
+    )
+    api.main_shas = [MAIN_SHA, MOVED_SHA]
+    result = canary_release.run_release(
+        api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
+    )
+    check_result(
+        not result.created and result.tag == "v0.1.0-canary.2",
+        "moved main already released is idempotent",
+    )
+    check_result(not api.created, "idempotent moved main creates nothing")
+    check_result(not api.check_calls, "idempotent moved main avoids checks")
+
+    # A permanently moving main exhausts the overall wait timeout.
+    api = configured_api()
+    api.check_runs[MAIN_SHA] = green_checks()
+    api.check_runs[MOVED_SHA] = green_checks()
+    clock = FakeClock()
+    main_counter = {"calls": 0}
+
+    def moving_main() -> str:
+        main_counter["calls"] += 1
+        clock.value += 10
+        return MAIN_SHA if main_counter["calls"] % 2 else MOVED_SHA
+
+    api.main_sha_provider = moving_main
     expect_error(
         lambda: canary_release.run_release(
             api,
             REPO,
             now=NOW,
-            wait_timeout_seconds=100,
-            poll_seconds=10,
+            wait_timeout_seconds=30,
+            poll_seconds=5,
             settle_polls=1,
             clock_fn=clock.now,
             sleep_fn=clock.sleep,
             log=lambda _msg: None,
         ),
-        "main moved",
-        "main moving during pending poll blocks release",
+        "timed out waiting for checks",
+        "moving main exhausts overall timeout",
     )
-    check_result(clock.value < 100, "pending main move aborts before timeout")
-    check_result(not api.created, "pending moved main creates nothing")
-
-    # Main moving during multi-poll settle aborts.
-    api = configured_api()
-    api.main_shas = [MAIN_SHA, MOVED_SHA]
-    expect_error(
-        lambda: canary_release.run_release(
-            api,
-            REPO,
-            now=NOW,
-            wait_timeout_seconds=100,
-            poll_seconds=10,
-            settle_polls=3,
-            clock_fn=FakeClock().now,
-            sleep_fn=lambda _seconds: None,
-            log=lambda _msg: None,
-        ),
-        "main moved",
-        "main moving during settle blocks release",
-    )
-    check_result(not api.created, "settle moved main creates nothing")
-
-    # Main moving while pull request metadata is collected aborts before create.
-    api = configured_api()
-    api.main_shas = [MAIN_SHA, MAIN_SHA, MAIN_SHA, MAIN_SHA, MOVED_SHA]
-    expect_error(
-        lambda: canary_release.run_release(
-            api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
-        ),
-        "main moved",
-        "main moving before release creation blocks release",
-    )
-    check_result(not api.created, "late moved main creates nothing")
+    check_result(not api.created, "timed out moving main creates nothing")
 
     # Forced cadence still enforces the check gates.
     api = configured_api()
@@ -917,20 +1040,156 @@ def main() -> int:
 
     # Interval from configuration gates cadence and messages.
     policy_6h = canary_release.parse_release_policy(policy_data(interval_hours=6))
+    six_hour_release = release(
+        "v0.1.0-canary.1", OLD_SHA, "2026-12-19T06:00:00Z"
+    )
     allowed, reason = canary_release.cadence_decision(
-        [release("v0.1.0-canary.1", OLD_SHA)],
-        datetime(2026, 12, 20, 5, 59, 0, tzinfo=timezone.utc),
+        [six_hour_release],
+        datetime(2026, 12, 19, 11, 59, 0, tzinfo=timezone.utc),
         policy=policy_6h,
     )
     check_result(
         not allowed and "6 hours" in reason, "configured interval blocks early"
     )
     allowed, reason = canary_release.cadence_decision(
-        [release("v0.1.0-canary.1", OLD_SHA)],
-        datetime(2026, 12, 20, 6, 0, 0, tzinfo=timezone.utc),
+        [six_hour_release],
+        datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc),
         policy=policy_6h,
     )
     check_result(allowed, "configured interval allows at boundary")
+
+    # Scheduled window helper and hourly tick catch-up semantics.
+    check_result(
+        canary_release.scheduled_window(
+            datetime(2026, 12, 23, 21, 59, 59, tzinfo=timezone.utc), "22:00"
+        )
+        == datetime(2026, 12, 22, 22, 0, 0, tzinfo=timezone.utc),
+        "window before schedule time uses previous day",
+    )
+    check_result(
+        canary_release.scheduled_window(
+            datetime(2026, 12, 23, 22, 0, 0, tzinfo=timezone.utc), "22:00"
+        )
+        == datetime(2026, 12, 23, 22, 0, 0, tzinfo=timezone.utc),
+        "exact schedule time is current window",
+    )
+    check_result(
+        canary_release.scheduled_window(
+            datetime(2026, 12, 23, 22, 0, 1, tzinfo=timezone.utc), "22:00"
+        )
+        == datetime(2026, 12, 23, 22, 0, 0, tzinfo=timezone.utc),
+        "after schedule time is current window",
+    )
+    check_result(
+        canary_release.next_scheduled_window(
+            datetime(2026, 12, 23, 21, 59, 59, tzinfo=timezone.utc), "22:00"
+        )
+        == datetime(2026, 12, 23, 22, 0, 0, tzinfo=timezone.utc),
+        "next window before schedule time is same day",
+    )
+    check_result(
+        canary_release.next_scheduled_window(
+            datetime(2026, 12, 23, 22, 0, 0, tzinfo=timezone.utc), "22:00"
+        )
+        == datetime(2026, 12, 24, 22, 0, 0, tzinfo=timezone.utc),
+        "next window at schedule time is following day",
+    )
+
+    schedule_1h = canary_release.parse_release_policy(
+        policy_data(interval_hours=1, schedule_utc="22:00")
+    )
+    midday = release("v0.1.0-canary.1", OLD_SHA, "2026-12-23T12:00:00Z")
+    allowed, reason = canary_release.cadence_decision(
+        [midday],
+        datetime(2026, 12, 23, 13, 0, 0, tzinfo=timezone.utc),
+        policy=schedule_1h,
+    )
+    check_result(
+        not allowed
+        and "scheduled window" in reason
+        and "next window is 2026-12-23T22:00:00+00:00 UTC" in reason,
+        "interval elapsed but scheduled window not yet reached",
+    )
+    allowed, reason = canary_release.cadence_decision(
+        [midday],
+        datetime(2026, 12, 23, 22, 0, 0, tzinfo=timezone.utc),
+        policy=schedule_1h,
+    )
+    check_result(
+        allowed and "scheduled window" in reason,
+        "scheduled window allows release",
+    )
+    allowed, _ = canary_release.cadence_decision(
+        [midday],
+        datetime(2026, 12, 23, 23, 0, 0, tzinfo=timezone.utc),
+        policy=schedule_1h,
+    )
+    check_result(allowed, "delayed tick catches up after schedule window")
+
+    late_window = release("v0.1.0-canary.1", OLD_SHA, "2026-12-23T22:05:00Z")
+    allowed, reason = canary_release.cadence_decision(
+        [late_window],
+        datetime(2026, 12, 23, 23, 30, 0, tzinfo=timezone.utc),
+        policy=schedule_1h,
+    )
+    check_result(
+        not allowed and "scheduled window" in reason,
+        "same scheduled window releases only once",
+    )
+    allowed, _ = canary_release.cadence_decision(
+        [late_window],
+        datetime(2026, 12, 24, 22, 0, 0, tzinfo=timezone.utc),
+        policy=schedule_1h,
+    )
+    check_result(allowed, "next day scheduled window releases again")
+
+    schedule_2230 = canary_release.parse_release_policy(
+        policy_data(interval_hours=1, schedule_utc="22:30")
+    )
+    early_evening = release("v0.1.0-canary.1", OLD_SHA, "2026-12-23T21:20:00Z")
+    allowed, reason = canary_release.cadence_decision(
+        [early_evening],
+        datetime(2026, 12, 23, 22, 29, 0, tzinfo=timezone.utc),
+        policy=schedule_2230,
+    )
+    check_result(
+        not allowed and "scheduled window" in reason,
+        "non-zero schedule minute waits for its window",
+    )
+    allowed, _ = canary_release.cadence_decision(
+        [early_evening],
+        datetime(2026, 12, 23, 22, 30, 0, tzinfo=timezone.utc),
+        policy=schedule_2230,
+    )
+    check_result(allowed, "non-zero schedule minute releases at window")
+
+    old_canary = release("v0.1.0-canary.1", OLD_SHA, "2026-12-22T22:00:30Z")
+    allowed, _ = canary_release.cadence_decision(
+        [old_canary],
+        datetime(2026, 12, 24, 23, 15, 0, tzinfo=timezone.utc),
+        policy=default_policy,
+    )
+    check_result(allowed, "missed daily ticks catch up at next tick")
+
+    api = configured_api()
+    api.releases = [release("v0.1.0-canary.1", OLD_SHA, "2026-12-22T23:00:00Z")]
+    api.tags = [{"name": "v0.1.0-canary.1"}]
+    result = canary_release.run_release(
+        api,
+        REPO,
+        policy=schedule_1h,
+        now=datetime(2026, 12, 23, 0, 0, 0, tzinfo=timezone.utc),
+        settle_polls=1,
+        log=lambda _msg: None,
+    )
+    check_result(
+        not result.created and "scheduled window" in result.reason,
+        "run skips before scheduled window",
+    )
+    check_result(
+        not api.check_calls and not api.created,
+        "scheduled window skip avoids checks and release",
+    )
 
     # Rotating sequence creates prerelease then stable releases.
     api = configured_api()

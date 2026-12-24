@@ -792,27 +792,26 @@ def check_release_policy(root: Path, errors: list[str]) -> None:
     minute, hour, day, month, weekday = fields
     if (
         not minute.isdigit()
-        or not hour.isdigit()
+        or hour != "*"
         or (day, month, weekday) != ("*", "*", "*")
     ):
         errors.append(
-            "canary-release.yml cron must be a daily HH:MM UTC schedule: "
-            f"{crons[0]}"
+            "canary-release.yml cron must be an hourly tick at the schedule "
+            f"minute (M * * * *): {crons[0]}"
         )
         return
     minute_value = int(minute)
-    hour_value = int(hour)
-    if not (0 <= minute_value <= 59 and 0 <= hour_value <= 23):
+    if not 0 <= minute_value <= 59:
         errors.append(
-            f"canary-release.yml cron has an invalid time: {crons[0]}"
+            f"canary-release.yml cron has an invalid minute: {crons[0]}"
         )
         return
-    cron_time = f"{hour_value:02d}:{minute_value:02d}"
-    if cron_time != policy.schedule_utc:
+    policy_minute = int(policy.schedule_utc.split(":", 1)[1])
+    if minute_value != policy_minute:
         errors.append(
-            "canary-release.yml cron time "
-            f"{cron_time} does not match release policy schedule_utc "
-            f"{policy.schedule_utc}"
+            "canary-release.yml cron minute "
+            f"{minute_value:02d} does not match release policy schedule_utc "
+            f"minute {policy_minute:02d} (schedule_utc {policy.schedule_utc})"
         )
 
 
