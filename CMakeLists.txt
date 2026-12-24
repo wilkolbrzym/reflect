@@ -164,6 +164,50 @@ else()
   endif()
 endif()
 
+if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
+  add_library(reflectsan_rt STATIC runtime/reflectsan_rt.cpp)
+  add_library(reflect::reflectsan_rt ALIAS reflectsan_rt)
+  target_compile_features(reflectsan_rt PRIVATE cxx_std_17)
+  target_include_directories(
+    reflectsan_rt
+    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/runtime>"
+  )
+  target_compile_definitions(
+    reflectsan_rt
+    PRIVATE
+      REFLECTSAN_ENABLED=1
+      REFLECTSAN_DEFAULT_MODE="${REFLECTSAN_MODE}"
+      REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}
+      REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}
+  )
+  if(MSVC)
+    target_compile_options(reflectsan_rt PRIVATE /W4 /permissive- /utf-8)
+    if(REFLECT_WARNINGS_AS_ERRORS)
+      target_compile_options(reflectsan_rt PRIVATE /WX)
+    endif()
+  else()
+    target_compile_options(
+      reflectsan_rt
+      PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Wconversion
+        -Wsign-conversion
+        -Wshadow
+        -Wold-style-cast
+        -Wnon-virtual-dtor
+        -Woverloaded-virtual
+        -Wformat=2
+        -Wimplicit-fallthrough
+        -Wundef
+    )
+    if(REFLECT_WARNINGS_AS_ERRORS)
+      target_compile_options(reflectsan_rt PRIVATE -Werror)
+    endif()
+  endif()
+endif()
+
 if(REFLECT_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
   enable_testing()
   add_subdirectory(tests)

@@ -390,6 +390,8 @@ TEST_LABEL_MAP = {
     "tests/sanitize/test_runtime.cpp": {"sanitize"},
     "tests/sanitize/test_shadow.cpp": {"sanitize"},
     "tests/sanitize/test_witness.cpp": {"sanitize"},
+    "tests/sanitize/reflectsan_rt_c_test.c": {"sanitize"},
+    "tests/sanitize/reflectsan_rt_parity.cpp": {"sanitize"},
     "tests/parser/test_lexer.cpp": {"lexer"},
     "tests/parser/test_parser.cpp": {"parser"},
     "tests/parser/test_serializer.cpp": {"serializer"},
@@ -429,7 +431,7 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"format", "reflection", "serializer", "parser"}
     if path.startswith("src/simd/"):
         return True, {"simd"}
-    if path.startswith("src/sanitize/"):
+    if path.startswith("src/sanitize/") or path.startswith("runtime/"):
         return True, {"sanitize"}
     if path.startswith("tools/reflectsan/") or path == "tools/CMakeLists.txt":
         return True, {"sanitize"}
