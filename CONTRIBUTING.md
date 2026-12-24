@@ -133,23 +133,6 @@ labels:
 | `do not merge` | Hold the pull request even if checks pass. |
 | `codeql` | Run CodeQL code scanning on the pull request. |
 
-## CodeRabbit review
-
-[.coderabbit.yaml](.coderabbit.yaml) configures CodeRabbit for advisory review
-comments and label suggestions only. It must not edit files, commit, push, or
-apply fixes to a pull request branch. All fixes require maintainer verification
-and manual application.
-
-CodeRabbit comments, suggested labels, and review status may be wrong or
-outdated. Verify every finding against the source, compiler behavior, tests,
-and benchmark or checksum evidence before acting. Core and deep changes
-(engine, JSON scanner, parser, on-demand, serializer, reflection, validation,
-stream, patch, builder, clean, IO, SIMD, sanitizer, and core tests) require
-mandatory thorough verification and tests regardless of review status.
-CodeRabbit status and labels are advisory and do not replace the mandatory
-`type:*` and `area:*` labels, maintainer review, or the required `CI gate`
-check.
-
 ## Changelog and Canary releases
 
 Merged pull requests are recorded in `CHANGELOG.md` under `## Unreleased` by
