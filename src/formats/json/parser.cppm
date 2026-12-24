@@ -1034,72 +1034,50 @@ class fast_parser {
     return true;
   }
  private:
-  static constexpr std::size_t window_blocks = 16;
-
-  [[gnu::noinline]] const simd::block_masks& load_block_masks(
-      std::size_t block) noexcept {
-    const std::size_t offset = block << 6U;
-    if (offset + 64U <= size_) {
-      std::size_t count = (size_ - offset) >> 6U;
-      if (count > window_blocks) {
-        count = window_blocks;
-      }
-      simd::classify_blocks(data_ + offset, count, window_);
-      window_start_ = block;
-      window_count_ = count;
-      return window_[0];
-    }
-    window_start_ = ~std::size_t{0};
-    window_count_ = 0;
-    tail_block_ = block;
-    tail_masks_ = simd::classify_tail(data_ + offset, size_ - offset);
-    return tail_masks_;
-  }
-
-  [[gnu::always_inline]] inline const simd::block_masks& block_masks_for(
-      std::size_t pos) noexcept {
-    const std::size_t block = pos >> 6U;
-    if (block - window_start_ < window_count_) {
-      return window_[block - window_start_];
-    }
-    if (block == tail_block_) {
-      return tail_masks_;
-    }
-    return load_block_masks(block);
-  }
-
-  std::uint64_t valid_bits_at(std::size_t offset) const noexcept {
-    const std::size_t block_offset = offset & ~std::size_t{63};
-    const std::size_t remaining = size_ - block_offset;
-    if (remaining >= 64U) {
-      return ~std::uint64_t{0};
-    }
-    return (std::uint64_t{1} << remaining) - 1U;
-  }
-
   void skip_ws() noexcept {
-    if (pos_ >= size_) {
-      return;
+    std::size_t index = pos_;
+    const std::size_t limit = size_;
+    const char* const bytes = data_;
+    for (unsigned int count = 0; count < 4U; ++count) {
+      if (index >= limit) {
+        pos_ = index;
+        return;
+      }
+      const unsigned char byte = static_cast<unsigned char>(bytes[index]);
+      if (byte > 0x20U) {
+        pos_ = index;
+        return;
+      }
+      if (!is_json_whitespace(byte)) {
+        pos_ = index;
+        return;
+      }
+      ++index;
     }
-    if (static_cast<unsigned char>(data_[pos_]) > 0x20U) {
-      return;
-    }
+    pos_ = index;
     skip_ws_slow();
   }
 
+  static bool is_json_whitespace(unsigned char byte) noexcept {
+    return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+  }
+
   [[gnu::noinline]] void skip_ws_slow() noexcept {
-    while (pos_ < size_) {
-      const simd::block_masks& masks = block_masks_for(pos_);
-      const std::uint64_t valid = valid_bits_at(pos_);
-      const std::uint64_t after = ~std::uint64_t{0} << (pos_ & 63U);
-      const std::uint64_t non_ws = ~masks.whitespace & valid & after;
-      if (non_ws != 0) {
-        pos_ = (pos_ & ~std::size_t{63}) +
-               static_cast<std::size_t>(std::countr_zero(non_ws));
-        return;
+    std::size_t index = pos_;
+    const std::size_t limit = size_;
+    const char* const bytes = data_;
+    const std::size_t start = index;
+    while (index < limit) {
+      const unsigned char byte = static_cast<unsigned char>(bytes[index]);
+      if (!is_json_whitespace(byte)) {
+        break;
       }
-      pos_ = (pos_ & ~std::size_t{63}) + 64U;
+      ++index;
     }
+    if (index - start >= 16U && index < limit) {
+      index = reflect::simd::skip_whitespace(input_, index);
+    }
+    pos_ = index;
   }
 
   [[gnu::always_inline]] inline bool skip_ws_peek(char& current) noexcept {
@@ -1111,12 +1089,36 @@ class fast_parser {
       current = static_cast<char>(byte);
       return true;
     }
-    skip_ws_slow();
-    if (pos_ < size_) {
-      current = data_[pos_];
-      return true;
+    std::size_t index = pos_;
+    const std::size_t limit = size_;
+    const char* const bytes = data_;
+    if (is_json_whitespace(byte)) {
+      // Short runs (the common single space or newline) stay inline; longer
+      // runs fall back to the scalar/SIMD helper.
+      for (unsigned int count = 0; count < 4U; ++count) {
+        ++index;
+        if (index >= limit) {
+          pos_ = index;
+          return false;
+        }
+        const unsigned char next =
+            static_cast<unsigned char>(bytes[index]);
+        if (!is_json_whitespace(next)) {
+          pos_ = index;
+          current = static_cast<char>(next);
+          return true;
+        }
+      }
+      pos_ = index;
+      skip_ws_slow();
+      if (pos_ < limit) {
+        current = data_[pos_];
+        return true;
+      }
+      return false;
     }
-    return false;
+    current = static_cast<char>(byte);
+    return true;
   }
 
   enum class string_event : std::uint8_t { continue_scan, done, fail };
@@ -1139,6 +1141,10 @@ class fast_parser {
     if (byte < 0x20U) {
       return string_event::fail;
     }
+    if (!options_.validate_utf8) {
+      next_index = event_pos + 1U;
+      return string_event::continue_scan;
+    }
     const std::size_t length =
         utf8_sequence_length(data_, event_pos, size_);
     if (length == 0) {
@@ -1157,42 +1163,7 @@ class fast_parser {
     const bool check_utf8 = options_.validate_utf8;
     const char* const data = data_;
     const std::size_t size = size_;
-#if defined(__AVX2__)
-    if (size - index >= 32U) {
-      const __m256i quote_char = _mm256_set1_epi8('"');
-      const __m256i slash_char = _mm256_set1_epi8('\\');
-      const __m256i control_limit = _mm256_set1_epi8(0x1F);
-      const __m256i zero = _mm256_setzero_si256();
-      while (index + 32U <= size) {
-        const __m256i v = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i*>(data + index));
-        const __m256i quote_mask = _mm256_cmpeq_epi8(v, quote_char);
-        const __m256i slash_mask = _mm256_cmpeq_epi8(v, slash_char);
-        const __m256i control_mask = _mm256_cmpeq_epi8(
-            _mm256_subs_epu8(v, control_limit), zero);
-        std::uint32_t event_bits = static_cast<std::uint32_t>(
-            _mm256_movemask_epi8(_mm256_or_si256(
-                _mm256_or_si256(quote_mask, slash_mask), control_mask)));
-        if (check_utf8) {
-          event_bits |= static_cast<std::uint32_t>(_mm256_movemask_epi8(v));
-        }
-        if (event_bits != 0U) {
-          const std::size_t event_pos =
-              index + static_cast<std::size_t>(std::countr_zero(event_bits));
-          const string_event result =
-              handle_string_event(event_pos, index, stop, escaped);
-          if (result == string_event::done) {
-            return true;
-          }
-          if (result == string_event::fail) {
-            return false;
-          }
-          continue;
-        }
-        index += 32U;
-      }
-    }
-#endif
+    std::size_t plain_run = 0;
     while (index + 8U <= size) {
       const std::uint64_t mask = plain_word_mask(data + index, check_utf8);
       if (mask != 0) {
@@ -1206,9 +1177,28 @@ class fast_parser {
         if (result == string_event::fail) {
           return false;
         }
+        plain_run = 0;
         continue;
       }
       index += 8U;
+      plain_run += 8U;
+      if (plain_run >= 16U) {
+        index = reflect::simd::scan_plain_run(input_, index);
+        if (index >= size) {
+          return false;
+        }
+        std::size_t next_index = index;
+        const string_event result =
+            handle_string_event(index, next_index, stop, escaped);
+        if (result == string_event::done) {
+          return true;
+        }
+        if (result == string_event::fail) {
+          return false;
+        }
+        index = next_index;
+        plain_run = 0;
+      }
     }
     while (index < size) {
       const unsigned char byte =
@@ -1273,6 +1263,7 @@ class fast_parser {
   }
 
   [[gnu::noinline]] bool decode_string(std::size_t quote_pos,
+                                      std::size_t first_stop,
                                       std::string& out) {
     const bool check_utf8 = options_.validate_utf8;
     const char* const data = data_;
@@ -1280,8 +1271,12 @@ class fast_parser {
         reinterpret_cast<const unsigned char*>(data);
     const std::size_t size = size_;
     out.clear();
-    std::size_t index = quote_pos + 1U;
-    std::size_t segment_start = index;
+    const std::size_t content_start = quote_pos + 1U;
+    if (first_stop > content_start) {
+      out.assign(data + content_start, first_stop - content_start);
+    }
+    std::size_t index = first_stop;
+    std::size_t segment_start = first_stop;
     const auto parse_hex4 = [&](std::uint32_t& value) noexcept {
       if (size - index < 4U) {
         return false;
@@ -1414,8 +1409,8 @@ class fast_parser {
     }
   }
 
-  void set_double_range(std::uint32_t& out, const char* start,
-                        const char* stop) noexcept {
+  [[gnu::always_inline]] inline void set_double_range(
+      std::uint32_t& out, const char* start, const char* stop) noexcept {
     const std::size_t offset = static_cast<std::size_t>(start - data_);
     const std::size_t length = static_cast<std::size_t>(stop - start);
     pos_ = static_cast<std::size_t>(stop - data_);
@@ -1689,7 +1684,7 @@ class fast_parser {
             static_cast<std::uint32_t>(key_stop - key_quote - 1U);
         pos_ = key_stop + 1U;
       } else {
-        if (!decode_string(key_quote, key_arena_)) {
+        if (!decode_string(key_quote, key_stop, key_arena_)) {
           return false;
         }
         key_offset = builder_.append_text(std::string_view{key_arena_});
@@ -1848,7 +1843,7 @@ class fast_parser {
           pos_ = stop + 1U;
           return true;
         }
-        if (!decode_string(quote_pos, scratch_)) {
+        if (!decode_string(quote_pos, stop, scratch_)) {
           return false;
         }
         out = builder_.make_string(scratch_);
@@ -1873,11 +1868,6 @@ class fast_parser {
   std::size_t size_ = 0;
   std::size_t pos_ = 0;
   std::uint32_t source_base_ = 0;
-  std::size_t window_start_ = ~std::size_t{0};
-  std::size_t window_count_ = 0;
-  std::size_t tail_block_ = ~std::size_t{0};
-  simd::block_masks window_[window_blocks]{};
-  simd::block_masks tail_masks_{};
   std::string scratch_;
   std::string key_arena_;
   std::vector<pending_member> pending_;
