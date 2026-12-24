@@ -249,13 +249,33 @@ class builder {
     return true;
   }
 
+  // Tracks staged arena requirements so build() can reserve once. Fluent
+  // values are counted exactly; embedded subtrees count their root and
+  // immediate arity only, so their reserve is a lower bound and arena growth
+  // remains safe.
+  void account_node(const staged_node& node) noexcept {
+    ++staged_nodes_;
+    if (node.type == engine::kind::string) {
+      staged_text_ += node.text.size();
+    } else if (node.type == engine::kind::array) {
+      staged_elements_ += node.elements.size();
+    } else if (node.type == engine::kind::object) {
+      staged_members_ += node.members.size();
+      for (const std::string& key : node.keys) {
+        staged_text_ += key.size();
+      }
+    }
+  }
+
   void attach_ready(staged_node node) {
     if (stack_.empty()) {
+      account_node(node);
       root_ = std::move(node);
       return;
     }
     frame& top = stack_.back();
     if (!top.object) {
+      account_node(node);
       top.items.push_back(std::move(node));
       return;
     }
@@ -264,10 +284,12 @@ class builder {
       return;
     }
     if (top.action == pending_action::replace) {
+      account_node(node);
       top.items[top.existing] = std::move(node);
       top.reset_key();
       return;
     }
+    account_node(node);
     top.keys.push_back(std::move(top.pending_key));
     top.items.push_back(std::move(node));
     top.reset_key();
@@ -290,6 +312,10 @@ class builder {
   builder_options options_{};
   std::vector<frame> stack_;
   std::optional<staged_node> root_;
+  std::size_t staged_nodes_ = 0;
+  std::size_t staged_text_ = 0;
+  std::size_t staged_elements_ = 0;
+  std::size_t staged_members_ = 0;
   engine::error error_{};
   bool failed_ = false;
 
@@ -368,9 +394,9 @@ inline builder& builder::key(std::string_view name) {
               "' received a value");
     return *this;
   }
+  std::string key_text{name};
   std::size_t found = frame::no_key;
   if (top.hash_index) {
-    const std::string key_text{name};
     const auto found_it = top.index.find(key_text);
     if (found_it != top.index.end()) {
       found = found_it->second;
@@ -387,7 +413,7 @@ inline builder& builder::key(std::string_view name) {
     switch (options_.duplicates) {
       case engine::format::duplicate_keys::reject:
         latch(engine::error_code::duplicate_key,
-              "duplicate object key '" + std::string{name} + "'");
+              "duplicate object key '" + key_text + "'");
         return *this;
       case engine::format::duplicate_keys::first_wins:
         top.action = pending_action::skip;
@@ -398,7 +424,7 @@ inline builder& builder::key(std::string_view name) {
         top.existing = found;
         break;
     }
-    top.pending_key = std::string{name};
+    top.pending_key = std::move(key_text);
     top.key_ready = true;
     return *this;
   }
@@ -409,7 +435,6 @@ inline builder& builder::key(std::string_view name) {
     }
     top.hash_index = true;
   }
-  std::string key_text{name};
   top.pending_key = std::move(key_text);
   if (top.hash_index) {
     top.index.emplace(top.pending_key, top.keys.size());
@@ -1031,6 +1056,8 @@ inline engine::result<engine::document> builder::build() {
         "cannot build: document has no root value")};
   }
   engine::builder out;
+  out.reserve(staged_nodes_ + 1, staged_text_, staged_elements_,
+              staged_members_);
   const std::uint32_t root_index = compile_node(out, *root_);
   engine::document doc = out.finish(root_index);
   clear();
@@ -1048,6 +1075,10 @@ inline engine::result<std::string> builder::str(const write_options& options) {
 inline void builder::clear() noexcept {
   stack_.clear();
   root_.reset();
+  staged_nodes_ = 0;
+  staged_text_ = 0;
+  staged_elements_ = 0;
+  staged_members_ = 0;
   error_ = engine::error{};
   failed_ = false;
 }
