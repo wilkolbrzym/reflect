@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1756,6 +1757,121 @@ auto reflect_fields(const serializer_test_tree&) {
               std::string("utf8 boundary escaping differs under ") +
                   std::string(reflect::simd::isa_name(candidate)));
       }
+    }};
+
+// @test serializer.double.exact_integer_general_format
+[[maybe_unused]] static const registrar test_serializer_double_exact_integer_general_format{
+    "serializer.double.exact_integer_general_format", [] {
+      const auto reference = [](double value) {
+        char buffer[64];
+        const auto [ptr, ec] = std::to_chars(buffer, buffer + sizeof(buffer),
+                                             value);
+        check(ec == std::errc{}, "reference to_chars succeeds");
+        return std::string(buffer, ptr);
+      };
+      const double values[] = {
+          99999.0,         100000.0,            999999.0,
+          1000000.0,       1234567.0,           12500000000.0,
+          -12500000000.0,  1000000000000000.0,  1234500000.0,
+          123456789012345.0, 9007199254740991.0, 9007199254740992.0,
+          -0.0,            1234500.0,           12000000000.0};
+      for (const double value : values) {
+        const std::string expected = reference(value);
+        check_eq(reflect::json::stringify(value), expected);
+        builder b;
+        const document doc = b.finish(b.make_double(value));
+        check_eq(reflect::json::stringify(doc), expected);
+      }
+      std::uint64_t state = 0x9e3779b97f4a7c15ULL;
+      for (int index = 0; index < 300; ++index) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        const std::uint64_t bits = (state >> 11U) & ((1ULL << 53U) - 1U);
+        const double value = static_cast<double>(bits);
+        check_eq(reflect::json::stringify(value), reference(value));
+      }
+    }};
+
+// @test serializer.format.pretty_sorted_objects
+[[maybe_unused]] static const registrar test_serializer_format_pretty_sorted_objects{
+    "serializer.format.pretty_sorted_objects", [] {
+      std::vector<std::pair<std::string, std::string>> members;
+      for (int index = 19; index >= 0; --index) {
+        const int number = index;
+        const std::string suffix = number < 10 ? "0" + std::to_string(number)
+                                               : std::to_string(number);
+        members.emplace_back("key" + suffix, "v\"\\\n" + suffix);
+      }
+      members.emplace_back("esc\"\\key", "caf\xC3\xA9");
+      members.emplace_back("long-key-with-many-bytes", "tail");
+      builder b;
+      std::vector<builder::object_entry> entries;
+      entries.reserve(members.size());
+      for (const auto& [key, value] : members) {
+        entries.push_back(builder::object_entry{key, b.make_string(value)});
+      }
+      const document doc = b.finish(b.make_object(std::move(entries)));
+      auto sorted = members;
+      std::stable_sort(sorted.begin(), sorted.end(),
+                       [](const auto& left, const auto& right) {
+                         return left.first < right.first;
+                       });
+      const auto expected_compact = [&sorted](bool escape_ascii) {
+        std::string out = "{";
+        bool first = true;
+        for (const auto& [key, value] : sorted) {
+          if (!first) {
+            out.push_back(',');
+          }
+          first = false;
+          out += reference_escape(key, escape_ascii);
+          out.push_back(':');
+          out += reference_escape(value, escape_ascii);
+        }
+        out.push_back('}');
+        return out;
+      };
+      const auto expected_pretty = [&sorted](bool escape_ascii,
+                                             std::size_t indent) {
+        const std::string pad(indent, ' ');
+        std::string out = "{\n";
+        bool first = true;
+        for (const auto& [key, value] : sorted) {
+          if (!first) {
+            out += ",\n";
+          }
+          first = false;
+          out += pad;
+          out += reference_escape(key, escape_ascii);
+          out += ": ";
+          out += reference_escape(value, escape_ascii);
+        }
+        out += "\n}";
+        return out;
+      };
+      for (const bool escape_ascii : {false, true}) {
+        reflect::json::write_options options;
+        options.sort_keys = true;
+        options.escape_non_ascii = escape_ascii;
+        check_eq(reflect::json::stringify(doc, options),
+                 expected_compact(escape_ascii));
+        options.pretty = true;
+        options.indent = 2U;
+        check_eq(reflect::json::stringify(doc, options),
+                 expected_pretty(escape_ascii, 2U));
+        options.indent = 4U;
+        check_eq(reflect::json::stringify(doc, options),
+                 expected_pretty(escape_ascii, 4U));
+      }
+      builder large_indent;
+      const document large_doc = large_indent.finish(large_indent.make_object(
+          {builder::object_entry{"a", large_indent.make_string("b")}}));
+      reflect::json::write_options wide;
+      wide.pretty = true;
+      wide.indent = 20000U;
+      std::string expected = "{\n";
+      expected.append(20000U, ' ');
+      expected += "\"a\": \"b\"\n}";
+      check_eq(reflect::json::stringify(large_doc, wide), expected);
     }};
 
 }  // namespace
