@@ -8,6 +8,7 @@
 
 import reflect.engine;
 import reflect.json.lexer;
+import reflect.simd;
 import reflect.test.harness;
 
 using reflect::engine::error;
@@ -1647,6 +1648,490 @@ void expect_number_failure(std::string_view input,
       check_eq(failure.offset, std::size_t{2});
       check_eq(std::string_view{failure.message},
                std::string_view{"invalid UTF-8"});
+    }};
+
+
+// @test lexer.string.word_simd_boundary_lengths
+[[maybe_unused]] static const registrar test_lexer_string_word_simd_boundary_lengths{
+    "lexer.string.word_simd_boundary_lengths", [] {
+      const std::string utf8 = bytes({0xC3, 0xA9});
+      for (const std::size_t length :
+           {1U, 7U, 8U, 9U, 31U, 32U, 33U, 63U, 64U, 65U, 95U, 96U, 97U,
+            127U, 128U, 129U, 191U, 192U, 193U, 255U, 256U, 257U}) {
+        const std::string content(length, 'm');
+        std::string input = "\"";
+        input += content;
+        input += "\"";
+        expect_string_ok(input, content, input.size());
+      }
+      for (const std::size_t position :
+           {0U, 1U, 7U, 8U, 15U, 16U, 31U, 32U, 33U, 62U, 63U, 64U, 65U,
+            95U, 96U, 97U, 127U, 128U, 129U, 255U, 256U}) {
+        std::string input = "\"";
+        input.append(position, 'a');
+        input += utf8;
+        input.append(3, 'b');
+        input += "\"";
+        std::string expected(position, 'a');
+        expected += utf8;
+        expected.append(3, 'b');
+        expect_string_ok(input, expected, input.size());
+      }
+    }};
+
+// @test lexer.string.utf8_and_escape_boundaries
+[[maybe_unused]] static const registrar test_lexer_string_utf8_and_escape_boundaries{
+    "lexer.string.utf8_and_escape_boundaries", [] {
+      const std::string euro = bytes({0xE2, 0x82, 0xAC});
+      const std::string utf8 = bytes({0xC3, 0xA9});
+      const std::size_t positions[] = {0U, 7U, 8U, 31U, 32U, 33U, 63U,
+                                       64U, 65U, 95U, 96U, 97U, 127U,
+                                       128U, 129U, 255U, 256U};
+      for (const std::size_t position : positions) {
+        std::string input = "\"";
+        input.append(position, 'a');
+        input += euro;
+        input += "\\n\\u20AC\\\"";
+        input.append(3, 'b');
+        input += "\"";
+        std::string expected(position, 'a');
+        expected += euro;
+        expected.push_back('\n');
+        expected += euro;
+        expected.push_back('"');
+        expected.append(3, 'b');
+        expect_string_ok(input, expected, input.size());
+
+        {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xC3, 0x20});
+          bad += "tail\"";
+          expect_string_failure(bad, position + 2, "invalid UTF-8");
+        }
+        {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xC0});
+          bad += "tail\"";
+          expect_string_failure(bad, position + 1, "invalid UTF-8");
+        }
+        {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xE0, 0x80, 0x80});
+          bad += "\"";
+          expect_string_failure(bad, position + 2, "invalid UTF-8");
+        }
+        {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xED, 0xA0, 0x80});
+          bad += "\"";
+          expect_string_failure(bad, position + 2, "invalid UTF-8");
+        }
+        {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xF4, 0x90, 0x80, 0x80});
+          bad += "\"";
+          expect_string_failure(bad, position + 2, "invalid UTF-8");
+        }
+        {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xE2, 0x82, 0x20});
+          bad += "\"";
+          expect_string_failure(bad, position + 3, "invalid UTF-8");
+        }
+        {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xF0, 0x90, 0x80, 0x20});
+          bad += "\"";
+          expect_string_failure(bad, position + 4, "invalid UTF-8");
+        }
+        {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xE2, 0x82});
+          bad += "\"";
+          expect_string_failure(bad, position + 3, "invalid UTF-8");
+        }
+        {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xE2, 0x82});
+          expect_string_failure(bad, bad.size(), "unterminated string");
+        }
+      }
+    }};
+
+// @test lexer.string.error.boundary_codes_and_locations
+[[maybe_unused]] static const registrar test_lexer_string_error_boundary_codes_and_locations{
+    "lexer.string.error.boundary_codes_and_locations", [] {
+      const std::size_t positions[] = {0U, 7U, 8U, 31U, 32U, 33U, 63U,
+                                       64U, 65U, 95U, 96U, 97U, 127U,
+                                       128U, 129U, 255U};
+      for (const std::size_t position : positions) {
+        {
+          std::string input = "\"";
+          input.append(position, 'a');
+          input.push_back('\t');
+          input += "tail\"";
+          cursor state{input, 0};
+          std::string out;
+          error failure;
+          check(!state.scan_string(out, failure), "control rejected");
+          check_eq(failure.offset, position + 1);
+          check_eq(std::string_view{failure.message},
+                   std::string_view{"control character in string"});
+          check_eq(failure.code,
+                   reflect::engine::error_code::invalid_string);
+          check_eq(failure.line, std::uint32_t{1});
+          check_eq(failure.column,
+                   static_cast<std::uint32_t>(position + 2));
+        }
+        {
+          std::string input = "\"";
+          input.append(position, 'a');
+          input += "\\qtail\"";
+          cursor state{input, 0};
+          std::string out;
+          error failure;
+          check(!state.scan_string(out, failure), "escape rejected");
+          check_eq(failure.offset, position + 2);
+          check_eq(std::string_view{failure.message},
+                   std::string_view{"invalid escape sequence"});
+          check_eq(failure.code,
+                   reflect::engine::error_code::invalid_escape);
+          check_eq(failure.line, std::uint32_t{1});
+          check_eq(failure.column,
+                   static_cast<std::uint32_t>(position + 3));
+        }
+        for (std::size_t digit = 0; digit < 4; ++digit) {
+          std::string input = "\"";
+          input.append(position, 'a');
+          input += "\\u";
+          input.append(digit, '1');
+          input.push_back('G');
+          input += "\"";
+          cursor state{input, 0};
+          std::string out;
+          error failure;
+          check(!state.scan_string(out, failure), "hex rejected");
+          check_eq(failure.offset, position + 3 + digit);
+          check_eq(std::string_view{failure.message},
+                   std::string_view{"invalid unicode escape"});
+          check_eq(failure.code,
+                   reflect::engine::error_code::invalid_escape);
+          check_eq(failure.line, std::uint32_t{1});
+          check_eq(failure.column,
+                   static_cast<std::uint32_t>(position + 4 + digit));
+        }
+      }
+      {
+        const std::string input{"xx\n\"a\\q\""};
+        cursor state{input, 3};
+        std::string out;
+        error failure;
+        check(!state.scan_string(out, failure), "multiline escape rejected");
+        check_eq(failure.offset, std::size_t{6});
+        check_eq(std::string_view{failure.message},
+                 std::string_view{"invalid escape sequence"});
+        check_eq(failure.code, reflect::engine::error_code::invalid_escape);
+        check_eq(failure.line, std::uint32_t{2});
+        check_eq(failure.column, std::uint32_t{4});
+      }
+    }};
+
+// @test lexer.number.digit_run_word_boundaries
+[[maybe_unused]] static const registrar test_lexer_number_digit_run_word_boundaries{
+    "lexer.number.digit_run_word_boundaries", [] {
+      for (const std::size_t length :
+           {1U, 2U, 7U, 8U, 9U, 15U, 16U, 17U, 31U, 32U, 33U, 62U, 63U,
+            64U, 65U, 66U, 127U, 128U, 129U, 191U, 192U, 193U, 255U,
+            256U, 257U}) {
+        const std::string digits(length, '6');
+        {
+          const std::string input = digits + ",";
+          expect_number_ok(input, digits, length);
+        }
+        {
+          const std::string input = "-" + digits + " ";
+          const std::string expected = "-" + digits;
+          expect_number_ok(input, expected, expected.size());
+        }
+        {
+          const std::string input = "0." + digits + "e+1";
+          expect_number_ok(input, input, input.size());
+        }
+        {
+          const std::string input = "1e+" + digits + "x";
+          const std::string expected = "1e+" + digits;
+          expect_number_ok(input, expected, expected.size());
+        }
+      }
+    }};
+
+// @test lexer.number.non_digit_word_positions
+[[maybe_unused]] static const registrar test_lexer_number_non_digit_word_positions{
+    "lexer.number.non_digit_word_positions", [] {
+      for (std::size_t position = 0; position <= 16; ++position) {
+        for (std::uint32_t candidate = 0; candidate <= 255U; ++candidate) {
+          std::string input = "1";
+          input.append(position, '2');
+          input.push_back(static_cast<char>(candidate));
+          input += " 123456789";
+          const std::size_t prefix_length = 1 + position;
+          const std::string_view view{input};
+          const bool digit = candidate >= 0x30U && candidate <= 0x39U;
+          if (digit) {
+            expect_number_ok(input, view.substr(0, prefix_length + 1),
+                             prefix_length + 1);
+          } else if (candidate == 0x2EU) {
+            expect_number_failure(input, prefix_length + 1,
+                                  "expected digit in fraction");
+          } else if (candidate == 0x65U || candidate == 0x45U) {
+            expect_number_failure(input, prefix_length + 1,
+                                  "expected digit in exponent");
+          } else {
+            expect_number_ok(input, view.substr(0, prefix_length),
+                             prefix_length);
+          }
+        }
+      }
+    }};
+
+// @test lexer.whitespace.boundary_lengths
+[[maybe_unused]] static const registrar test_lexer_whitespace_boundary_lengths{
+    "lexer.whitespace.boundary_lengths", [] {
+      for (const std::size_t length :
+           {0U, 1U, 2U, 3U, 7U, 8U, 9U, 15U, 16U, 17U, 31U, 32U, 33U,
+            63U, 64U, 65U, 95U, 96U, 97U, 127U, 128U, 129U, 255U,
+            256U, 257U}) {
+        std::string spaces(length, ' ');
+        spaces.push_back('x');
+        cursor space_state{spaces, 0};
+        space_state.skip_whitespace();
+        check_eq(space_state.pos, length);
+        check_eq(space_state.peek(), 'x');
+
+        std::string mixed;
+        mixed.reserve(length + 2);
+        for (std::size_t i = 0; i < length; ++i) {
+          mixed.push_back(" \t\n\r"[i % 4U]);
+        }
+        mixed.push_back('x');
+        cursor mixed_state{mixed, 0};
+        mixed_state.skip_whitespace();
+        check_eq(mixed_state.pos, length);
+        check_eq(mixed_state.peek(), 'x');
+
+        std::string stopped = std::string(length, ' ');
+        stopped.push_back('\v');
+        stopped.push_back('x');
+        cursor stop_state{stopped, 0};
+        stop_state.skip_whitespace();
+        check_eq(stop_state.pos, length);
+        check_eq(stop_state.peek(), '\v');
+      }
+    }};
+
+// @test lexer.number.error.codes_and_locations
+[[maybe_unused]] static const registrar test_lexer_number_error_codes_and_locations{
+    "lexer.number.error.codes_and_locations", [] {
+      {
+        cursor state{std::string_view{""}, 0};
+        std::string_view raw{"sentinel"};
+        error failure;
+        check(!state.scan_number(raw, failure), "empty rejected");
+        check_eq(failure.offset, std::size_t{0});
+        check_eq(std::string_view{failure.message},
+                 std::string_view{"invalid number"});
+        check_eq(failure.code, reflect::engine::error_code::invalid_number);
+        check_eq(failure.line, std::uint32_t{1});
+        check_eq(failure.column, std::uint32_t{1});
+      }
+      {
+        cursor state{std::string_view{"01"}, 0};
+        std::string_view raw{"sentinel"};
+        error failure;
+        check(!state.scan_number(raw, failure), "leading zero rejected");
+        check_eq(failure.offset, std::size_t{1});
+        check_eq(std::string_view{failure.message},
+                 std::string_view{"leading zero in number"});
+        check_eq(failure.code, reflect::engine::error_code::invalid_number);
+        check_eq(failure.line, std::uint32_t{1});
+        check_eq(failure.column, std::uint32_t{2});
+      }
+      {
+        const std::string input{"x\n  01"};
+        cursor state{input, 4};
+        std::string_view raw{"sentinel"};
+        error failure;
+        check(!state.scan_number(raw, failure), "multiline leading zero");
+        check_eq(failure.offset, std::size_t{5});
+        check_eq(failure.code, reflect::engine::error_code::invalid_number);
+        check_eq(failure.line, std::uint32_t{2});
+        check_eq(failure.column, std::uint32_t{4});
+      }
+      {
+        const std::string input{"x\n 1."};
+        cursor state{input, 3};
+        std::string_view raw{"sentinel"};
+        error failure;
+        check(!state.scan_number(raw, failure), "multiline fraction");
+        check_eq(failure.offset, std::size_t{5});
+        check_eq(std::string_view{failure.message},
+                 std::string_view{"expected digit in fraction"});
+        check_eq(failure.code, reflect::engine::error_code::invalid_number);
+        check_eq(failure.line, std::uint32_t{2});
+        check_eq(failure.column, std::uint32_t{4});
+      }
+      {
+        cursor state{std::string_view{"1e+"}, 0};
+        std::string_view raw{"sentinel"};
+        error failure;
+        check(!state.scan_number(raw, failure), "exponent rejected");
+        check_eq(failure.offset, std::size_t{3});
+        check_eq(std::string_view{failure.message},
+                 std::string_view{"expected digit in exponent"});
+        check_eq(failure.code, reflect::engine::error_code::invalid_number);
+      }
+    }};
+
+// @test lexer.isa.kernel_parity
+[[maybe_unused]] static const registrar test_lexer_isa_kernel_parity{
+    "lexer.isa.kernel_parity", [] {
+      struct parity_state {
+        std::uint64_t strings = 0;
+        std::uint64_t numbers = 0;
+        std::uint64_t whitespace = 0;
+        std::uint64_t errors = 0;
+      };
+      const auto mix = [](std::uint64_t seed, std::uint64_t value) {
+        return (seed ^ value) * 1099511628211ULL;
+      };
+      const auto collect = [&mix]() {
+        parity_state state;
+        const std::uint64_t string_lengths[] = {
+            0U, 1U, 7U, 8U, 9U, 31U, 32U, 33U, 63U, 64U, 65U, 95U,
+            96U, 97U, 127U, 128U, 129U, 255U, 256U, 257U, 511U, 512U,
+            513U};
+        for (const std::size_t length : string_lengths) {
+          std::string input = "\"";
+          input.append(length, 'a');
+          input += "\"";
+          cursor cursor_state{input, 0};
+          std::string out;
+          error failure;
+          if (!cursor_state.scan_string(out, failure)) {
+            state.errors = mix(state.errors, failure.offset);
+            state.errors = mix(state.errors, 1U);
+            continue;
+          }
+          state.strings = mix(state.strings, out.size());
+          state.strings = mix(state.strings, cursor_state.pos);
+        }
+        for (const std::size_t position :
+             {0U, 31U, 32U, 33U, 63U, 64U, 65U, 127U, 128U, 129U}) {
+          std::string input = "\"";
+          input.append(position, 'b');
+          input += bytes({0xE2, 0x82, 0xAC});
+          input += "\\n\\u20ac\\\"";
+          input.append(2, 'c');
+          input += "\"";
+          cursor cursor_state{input, 0};
+          std::string out;
+          error failure;
+          if (!cursor_state.scan_string(out, failure)) {
+            state.errors = mix(state.errors, failure.offset);
+            state.errors = mix(state.errors, 2U);
+            continue;
+          }
+          state.strings = mix(state.strings, out.size());
+          state.strings = mix(state.strings,
+                              static_cast<unsigned char>(out.back()));
+        }
+        for (const std::size_t position : {0U, 31U, 63U, 64U, 65U, 128U}) {
+          std::string bad = "\"";
+          bad.append(position, 'a');
+          bad += bytes({0xC2, 0x20});
+          bad += "\"";
+          cursor cursor_state{bad, 0};
+          std::string out;
+          error failure;
+          if (cursor_state.scan_string(out, failure)) {
+            state.errors = mix(state.errors, 999U);
+          } else {
+            state.errors = mix(state.errors, failure.offset);
+            state.errors = mix(state.errors,
+                               static_cast<std::uint64_t>(failure.code));
+          }
+        }
+        const std::uint64_t number_lengths[] = {
+            1U, 2U, 7U, 8U, 9U, 31U, 32U, 33U, 63U, 64U, 65U, 127U,
+            128U, 129U, 255U, 256U, 257U};
+        for (const std::size_t length : number_lengths) {
+          const std::string digits(length, '6');
+          const std::string inputs[] = {digits + ",",
+                                        "-" + digits + " ",
+                                        "0." + digits + "e+1",
+                                        "1e+" + digits + "x"};
+          for (const std::string& input : inputs) {
+            cursor cursor_state{input, 0};
+            std::string_view raw;
+            error failure;
+            if (!cursor_state.scan_number(raw, failure)) {
+              state.errors = mix(state.errors, failure.offset);
+              state.errors = mix(state.errors, 3U);
+              continue;
+            }
+            state.numbers = mix(state.numbers, raw.size());
+            state.numbers = mix(state.numbers, cursor_state.pos);
+            state.numbers = mix(
+                state.numbers,
+                static_cast<unsigned char>(raw[raw.size() - 1U]));
+          }
+        }
+        const std::uint64_t whitespace_lengths[] = {
+            0U, 1U, 3U, 15U, 16U, 17U, 31U, 32U, 33U, 63U, 64U, 65U,
+            127U, 128U, 129U};
+        for (const std::size_t length : whitespace_lengths) {
+          std::string input(length, ' ');
+          input.push_back('x');
+          cursor cursor_state{input, 0};
+          cursor_state.skip_whitespace();
+          state.whitespace = mix(state.whitespace, cursor_state.pos);
+          state.whitespace = mix(
+              state.whitespace,
+              static_cast<unsigned char>(cursor_state.peek()));
+        }
+        return state;
+      };
+      const auto compare = [](const parity_state& actual,
+                              const parity_state& expected) {
+        check_eq(actual.strings, expected.strings);
+        check_eq(actual.numbers, expected.numbers);
+        check_eq(actual.whitespace, expected.whitespace);
+        check_eq(actual.errors, expected.errors);
+      };
+      reflect::simd::clear_isa_override();
+      const parity_state reference = collect();
+      for (const reflect::simd::isa candidate :
+           {reflect::simd::isa::swar, reflect::simd::isa::sse2,
+            reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+            reflect::simd::isa::avx512, reflect::simd::isa::neon}) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "apply isa override");
+        compare(collect(), reference);
+      }
+      reflect::simd::clear_isa_override();
+      compare(collect(), reference);
     }};
 
 }  // namespace
