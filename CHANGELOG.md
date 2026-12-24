@@ -13,6 +13,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, repo:** Docs: Treat automated review comments as advisory ([#99](https://github.com/wilkolbrzym/reflect/pull/99)).
 - **ci, docs, repo:** Docs: Open pull requests when starting work on issues ([#101](https://github.com/wilkolbrzym/reflect/pull/101)).
 - **json, parser, performance, simd:** Performance: Accelerate string and number validation ([#80](https://github.com/wilkolbrzym/reflect/pull/80)).
+- **ci, docs, tests, tooling:** CI: Configure review-only CodeRabbit guidance and advisory review policy ([#100](https://github.com/wilkolbrzym/reflect/pull/100)).
 
 ### Fixed
 
