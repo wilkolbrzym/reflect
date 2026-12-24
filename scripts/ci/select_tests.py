@@ -677,6 +677,7 @@ TEST_LABEL_MAP = {
     "tests/stability/test_stability.cpp": {"stability"},
     "tests/stability/test_final_edge.cpp": {"final"},
     "tests/parser/test_perf_dom.cpp": {"perf_dom"},
+    "tests/dom/test_dom.cpp": {"dom"},
     "tests/ondemand/test_perf_typed.cpp": {"perf_typed"},
     "tests/simd/test_perf_simd.cpp": {"perf_simd"},
     "tests/architecture/test_architecture.cpp": {"style", "architecture"},
@@ -732,6 +733,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"io"}
     if path.startswith("src/formats/json/patch.cppm"):
         return True, {"patch"}
+    if path.startswith("src/formats/json/dom.cppm"):
+        return True, {"dom", "parser", "stream", "validate"}
     if path.startswith("src/formats/json/json.cppm"):
         return True, {
             "scanner",
@@ -745,6 +748,7 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
             "builder",
             "io",
             "patch",
+            "dom",
         }
     test_labels = TEST_LABEL_MAP.get(path)
     if test_labels is not None:
@@ -782,6 +786,7 @@ AREA_LABEL_TESTS = {
     "area: json": {
         "builder",
         "clean",
+        "dom",
         "io",
         "ondemand",
         "parser",

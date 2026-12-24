@@ -45,6 +45,8 @@ tests/
     test_validate.cpp
   patch/                  # RFC 6902 patch and diff
     test_patch.cpp
+  dom/                    # padded input types and stateful DOM parser facade
+    test_dom.cpp
   api/                    # public API and edge cases
     test_api_modern.cpp
     test_api_edge.cpp
@@ -59,8 +61,8 @@ The test suite is intentionally large and focused.
 - Test names start with a suite label: `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
   `reflection`, `inheritance`, `format`, `clean`, `builder`, `io`, `patch`,
-  `dom_api`, `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`,
-  `api`, `style`, or `architecture`.
+  `dom_api`, `dom`, `stability`, `final`, `perf_dom`, `perf_typed`,
+  `perf_simd`, `api`, `style`, or `architecture`.
 - Test code must remain at least 2x the library code LOC.
 - A dependency-free harness lives in `framework/test_harness.cppm` and
   `framework/test_harness.cpp`; `framework/test_main.cpp` parses runner flags.
@@ -70,6 +72,10 @@ The test suite is intentionally large and focused.
   format contract, generic adapters, typed roundtrips, options, and offsets.
 - `test_clean.cpp` and `test_clean_edge.cpp` cover deterministic JSON cleanup
   (minify, pretty, canonical, prune, merge, fingerprint, shape).
+- `test_dom.cpp` covers `reflect.json.dom` (`padded_string` owning/reuse
+  semantics and padding contract, `padded_string_view` borrowing, stateful
+  parser reuse/options/error parity, `parse_many`, validation helpers, large
+  inputs, and edge cases).
 - `test_stream.cpp` covers `reflect.json.stream` (`parse_many`, stream formats,
   lazy range iteration, source offsets, per-document diagnostics, typed and
   owning streams).

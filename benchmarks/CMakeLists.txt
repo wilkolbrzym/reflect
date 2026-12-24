@@ -25,6 +25,7 @@ reflect_add_benchmark(reflect_bench_typed bench_typed.cpp)
 reflect_add_benchmark(reflect_bench_clean bench_clean.cpp)
 reflect_add_benchmark(reflect_bench_workloads bench_workloads.cpp)
 reflect_add_benchmark(reflect_bench_patch bench_patch.cpp)
+reflect_add_benchmark(reflect_bench_dom bench_dom.cpp)
 
 # Optional fair comparison harness against pinned Glaze, simdjson,
 # yyjson, nlohmann/json, RapidJSON, and Jsonifier releases.
