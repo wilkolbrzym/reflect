@@ -552,6 +552,38 @@
       "scope": "core"
     },
     {
+      "prefix": "runtime/",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "non-core"
+    },
+    {
+      "prefix": "tools/reflectsan/",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "non-core"
+    },
+    {
+      "exact": "tools/CMakeLists.txt",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "non-core"
+    },
+    {
+      "prefix": "src/sanitize/",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "core"
+    },
+    {
       "prefix": "src/",
       "build": true,
       "full": true,
@@ -803,6 +835,62 @@
       "build": true,
       "suites": [
         "conformance"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_sanitize.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_report_limits.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_runtime.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_shadow.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_witness.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/reflectsan_rt_c_test.c",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/reflectsan_rt_parity.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
       ],
       "scope": "tests"
     },
