@@ -3471,4 +3471,304 @@ std::string od_simd_replace_utf8_e_acute(std::string_view text) {
       }
     }};
 
+// @test ondemand.lookup.cache_parity
+[[maybe_unused]] static const registrar test_ondemand_lookup_cache_parity{
+    "ondemand.lookup.cache_parity", [] {
+      const std::string utf8_key = bytes({0x63, 0x61, 0x66, 0xC3, 0xA9});
+      const std::string long_key(48U, 'k');
+      std::string wide = "{";
+      std::vector<std::pair<std::string, std::int64_t>> numeric_fields;
+      const auto append_member = [&](std::string_view raw_key,
+                                     std::string_view raw_value) {
+        if (wide.size() > 1U) {
+          wide.push_back(',');
+        }
+        wide.push_back('"');
+        wide.append(raw_key);
+        wide += "\":";
+        wide.append(raw_value);
+      };
+      for (std::size_t index = 0; index < 64U; ++index) {
+        if (index == 0U) {
+          append_member("id", "7");
+        } else if (index == 8U) {
+          append_member("name", "\"wide\"");
+        } else if (index == 15U) {
+          append_member("esc\\u0061ped", "77");
+          numeric_fields.emplace_back("escaped", 77);
+        } else if (index == 22U) {
+          append_member(utf8_key, "88");
+          numeric_fields.emplace_back(utf8_key, 88);
+        } else if (index == 33U) {
+          append_member(long_key, "99");
+          numeric_fields.emplace_back(long_key, 99);
+        } else if (index == 45U) {
+          append_member(
+              "nested",
+              "{\"a\":[1,2,{\"b\":3}],\"c\":{\"d\":4}}");
+        } else {
+          const std::string key = "f" + std::to_string(index);
+          append_member(key, std::to_string(index * 3U));
+          numeric_fields.emplace_back(
+              key, static_cast<std::int64_t>(index * 3U));
+        }
+      }
+      wide.push_back('}');
+      const document doc = parse_doc(wide);
+      const value root = doc.root();
+      check_eq(*root["id"].get_int64(), std::int64_t{7});
+      check_eq(*root["name"].get_string(), std::string_view{"wide"});
+      check_eq(*root["escaped"].get_int64(), std::int64_t{77});
+      check_eq(*root[std::string_view{utf8_key}].get_int64(),
+               std::int64_t{88});
+      check_eq(*root[std::string_view{long_key}].get_int64(),
+               std::int64_t{99});
+      check_eq(*root.at("/nested/a/2/b").get_int64(), std::int64_t{3});
+      check_eq(*root["nested"].at("/c/d").get_int64(), std::int64_t{4});
+      check_eq(*root["f63"].get_int64(), std::int64_t{189});
+      check_eq(*root["f44"].get_int64(), std::int64_t{132});
+      check_eq(*root["f46"].get_int64(), std::int64_t{138});
+      for (const auto& [key, expected] : numeric_fields) {
+        const std::string_view key_view = key;
+        const value by_view = root[key_view];
+        const std::optional<value> by_literal =
+            root.find_field(std::string_view{key_view});
+        const std::optional<value> by_unordered =
+            root.find_field_unordered(std::string_view{key_view});
+        check(by_view.valid(), "wide lookup operator[]");
+        check(by_literal.has_value(), "wide lookup find_field");
+        check(by_unordered.has_value(),
+              "wide lookup find_field_unordered");
+        check_eq(by_view.as_int64(), expected);
+        if (by_literal) {
+          check_eq(by_literal->as_int64(), expected);
+          check_eq(by_literal->offset(), by_view.offset());
+        }
+        if (by_unordered) {
+          check_eq(by_unordered->as_int64(), expected);
+        }
+        check(root.contains(key_view), "wide contains");
+      }
+      check(!root["missing"].valid(), "wide miss operator[]");
+      check(!root.find_field("missing").has_value(),
+            "wide miss find_field");
+      check(!root.find_field_unordered("missing").has_value(),
+            "wide miss find_field_unordered");
+      check(!root.contains("missing"), "wide miss contains");
+      check(!root.at("/missing").valid(), "wide miss pointer");
+      check_eq(root.find_field("id")->as_int64(), std::int64_t{7});
+      check_eq(root.find_field_unordered("id")->as_int64(),
+               std::int64_t{7});
+
+      for (int round = 0; round < 3; ++round) {
+        for (const auto& [key, expected] : numeric_fields) {
+          check_eq(root[std::string_view{key}].as_int64(), expected);
+          check(!root["absent"].valid(), "repeated miss");
+        }
+        doc.root().reset();
+        check_eq(root["id"].as_int64(), std::int64_t{7});
+        check_eq(root["f47"].as_int64(), std::int64_t{141});
+        check_eq(root.at("/nested/c/d").as_int64(), std::int64_t{4});
+      }
+
+      const std::string duplicate =
+          "{\"dup\":1,\"x\":{\"y\":2},\"dup\":3,\"other\":4,\"dup\":5}";
+      const document last = parse_doc(duplicate);
+      check_eq(*last.root()["dup"].get_int64(), std::int64_t{5});
+      check_eq(*last.root().find_field("dup")->get_int64(), std::int64_t{5});
+      check_eq(*last.root().find_field_unordered("dup")->get_int64(),
+               std::int64_t{5});
+      check_eq(*last.root().find_field("other")->get_int64(),
+               std::int64_t{4});
+      check(!last.root().find_field("y").has_value(),
+            "duplicate nested key not leaked");
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first = reflect::json::ondemand::parse(duplicate, first_options);
+      check(first.has_value(), "duplicate first_wins parse");
+      if (first) {
+        check_eq(*first->root()["dup"].get_int64(), std::int64_t{1});
+        check_eq(*first->root().find_field("dup")->get_int64(),
+                 std::int64_t{1});
+      }
+      const std::string escaped_duplicate = "{\"a\":1,\"\\u0061\":2}";
+      const document escaped_last = parse_doc(escaped_duplicate);
+      check_eq(*escaped_last.root()["a"].get_int64(), std::int64_t{2});
+      auto escaped_first =
+          reflect::json::ondemand::parse(escaped_duplicate, first_options);
+      check(escaped_first.has_value(), "escaped duplicate first_wins parse");
+      if (escaped_first) {
+        check_eq(*escaped_first->root()["a"].get_int64(),
+                 std::int64_t{1});
+      }
+      reflect::engine::format::parse_options reject_options;
+      reject_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      auto rejected = reflect::json::ondemand::parse(duplicate, reject_options);
+      check(!rejected.has_value(), "duplicate reject parse fails");
+      if (!rejected) {
+        check_eq(rejected.error().code, error_code::duplicate_key);
+      }
+
+      document moved_from = parse_doc(wide);
+      check_eq(*moved_from.root()["f47"].get_int64(), std::int64_t{141});
+      document moved_to = std::move(moved_from);
+      check_eq(*moved_to.root()["f47"].get_int64(), std::int64_t{141});
+      check_eq(*moved_to.root()["id"].get_int64(), std::int64_t{7});
+      check(!moved_to.root()["missing"].valid(), "moved miss");
+      auto owned = reflect::json::ondemand::parse_owning(wide);
+      check(owned.has_value(), "owned wide parse");
+      if (owned) {
+        check_eq(*owned->find_field("id")->get_int64(), std::int64_t{7});
+        check_eq(*owned->root()[std::string_view{long_key}].get_int64(),
+                 std::int64_t{99});
+        check(!owned->find_field("missing").has_value(), "owned miss");
+      }
+
+      std::string deep;
+      for (int level = 0; level < 128; ++level) {
+        deep += "{\"n\":";
+      }
+      deep += "{\"v\":321,\"w\":\"deep\"}";
+      for (int level = 0; level < 128; ++level) {
+        deep.push_back('}');
+      }
+      const document deep_doc = parse_doc(deep);
+      value current = deep_doc.root();
+      for (int level = 0; level < 128; ++level) {
+        const auto next = current.find_field("n");
+        check(next.has_value(), "deep lookup step");
+        if (!next) {
+          break;
+        }
+        current = *next;
+      }
+      check_eq(*current["v"].get_int64(), std::int64_t{321});
+      check_eq(*current["w"].get_string(), std::string_view{"deep"});
+      check(!current["missing"].valid(), "deep miss");
+
+      auto malformed = reflect::json::ondemand::parse("{\"a\":1,");
+      check(!malformed.has_value(), "malformed lookup input rejected");
+      if (!malformed) {
+        check_eq(malformed.error().code, error_code::unexpected_eof);
+      }
+    }};
+
+// @test ondemand.positional.cache_parity
+[[maybe_unused]] static const registrar test_ondemand_positional_cache_parity{
+    "ondemand.positional.cache_parity", [] {
+      const std::string input =
+          "[0,[10,11,{\"deep\":12}],{\"a\":1,\"b\":[2,3]},\"s\","
+          "[4,[5,6]],99,{\"k\":7},8,9]";
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{9});
+      check_eq(*root[0].get_int64(), std::int64_t{0});
+      check_eq(*root[1][0].get_int64(), std::int64_t{10});
+      check_eq(*root[1][1].get_int64(), std::int64_t{11});
+      check_eq(*root[1][2]["deep"].get_int64(), std::int64_t{12});
+      check_eq(*root[2]["a"].get_int64(), std::int64_t{1});
+      check_eq(*root[2]["b"][0].get_int64(), std::int64_t{2});
+      check_eq(*root[2]["b"][1].get_int64(), std::int64_t{3});
+      check_eq(*root[3].get_string(), std::string_view{"s"});
+      check_eq(*root[4][0].get_int64(), std::int64_t{4});
+      check_eq(*root[4][1][0].get_int64(), std::int64_t{5});
+      check_eq(*root[4][1][1].get_int64(), std::int64_t{6});
+      check_eq(*root[5].get_int64(), std::int64_t{99});
+      check_eq(*root[6]["k"].get_int64(), std::int64_t{7});
+      check_eq(*root[7].get_int64(), std::int64_t{8});
+      check_eq(*root[8].get_int64(), std::int64_t{9});
+      check_eq(*root.at("/1/2/deep").get_int64(), std::int64_t{12});
+      check_eq(*root.at("/5").get_int64(), std::int64_t{99});
+      check(!root.at("/9").valid(), "pointer out of range");
+      check(!root.at("/01").valid(), "pointer leading zero");
+      check(!root[9].valid(), "index out of range");
+      check(!root[std::size_t{1000}].valid(), "large index out of range");
+
+      std::vector<std::uint64_t> expected;
+      for (const value child : root.elements()) {
+        expected.push_back(
+            child.size() == 0U
+                ? static_cast<std::uint64_t>(child.as_int64())
+                : static_cast<std::uint64_t>(child.size()));
+      }
+      for (int round = 0; round < 3; ++round) {
+        for (std::size_t index = 0; index < expected.size(); ++index) {
+          const value child = root[index];
+          const std::uint64_t actual =
+              child.size() == 0U
+                  ? static_cast<std::uint64_t>(child.as_int64())
+                  : static_cast<std::uint64_t>(child.size());
+          check_eq(actual, expected[index]);
+        }
+        for (std::size_t index = expected.size(); index > 0; --index) {
+          const value child = root[index - 1U];
+          const std::uint64_t actual =
+              child.size() == 0U
+                  ? static_cast<std::uint64_t>(child.as_int64())
+                  : static_cast<std::uint64_t>(child.size());
+          check_eq(actual, expected[index - 1U]);
+        }
+        check_eq(*root[5].get_int64(), std::int64_t{99});
+        doc.root().reset();
+        check_eq(*root[0].get_int64(), std::int64_t{0});
+      }
+
+      const std::string object_input =
+          "{\"x\":[1,2],\"y\":{\"z\":3},\"w\":4,\"keep\":5}";
+      const document object_doc = parse_doc(object_input);
+      const value object = object_doc.root();
+      check_eq(object.key_at(0), std::string_view{"x"});
+      check_eq(object.key_at(1), std::string_view{"y"});
+      check_eq(object.key_at(2), std::string_view{"w"});
+      check_eq(object.key_at(3), std::string_view{"keep"});
+      check_eq(object.key_at(4), std::string_view{});
+      check_eq(object.key_at(0), std::string_view{"x"});
+      for (int round = 0; round < 3; ++round) {
+        for (std::size_t index = 0; index < 4U; ++index) {
+          check(object.key_at(index).size() > 0U, "key_at non-empty");
+        }
+        for (std::size_t index = 4U; index > 0; --index) {
+          check(object.key_at(index - 1U).size() > 0U,
+                "reverse key_at non-empty");
+        }
+        check_eq(object.key_at(3), std::string_view{"keep"});
+      }
+      check_eq(*object["keep"].get_int64(), std::int64_t{5});
+      check_eq(*object["y"]["z"].get_int64(), std::int64_t{3});
+
+      std::string deep;
+      deep.reserve(256);
+      for (int level = 0; level < 100; ++level) {
+        deep.push_back('[');
+      }
+      deep.push_back('1');
+      for (int level = 0; level < 100; ++level) {
+        deep.push_back(']');
+      }
+      const document deep_doc = parse_doc(deep);
+      value nested = deep_doc.root();
+      for (int level = 0; level < 100; ++level) {
+        check(nested.is_array(), "deep positional array");
+        nested = nested[0];
+      }
+      check_eq(*nested.get_int64(), std::int64_t{1});
+      value nested_again = deep_doc.root();
+      for (int level = 0; level < 100; ++level) {
+        nested_again = nested_again[0];
+      }
+      check_eq(*nested_again.get_int64(), std::int64_t{1});
+
+      const std::string malformed_inputs[] = {
+          "[1,2", "[1,2,]", "[1 2]", "{\"a\":[1,}"};
+      for (const std::string& malformed : malformed_inputs) {
+        auto parsed = reflect::json::ondemand::parse(malformed);
+        check(!parsed.has_value(), "malformed positional input rejected");
+      }
+      const document empty_array = parse_doc("[]");
+      check(!empty_array.root()[0].valid(), "empty array index invalid");
+      check_eq(empty_array.root().size(), std::size_t{0});
+    }};
+
 }  // namespace
