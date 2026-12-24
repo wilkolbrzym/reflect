@@ -1,20 +1,25 @@
-# `reflect.sanitize` (core and runtime)
+# `reflect.sanitize` (core, runtime, and shadow)
 
-Status: experimental, opt-in ReflectSan layers. `reflect.sanitize.core` and
-`reflect.sanitize.runtime` provide pure deterministic witness validators,
-the complete `reflectsan.report.v1` JSON report writer, strict option
-parsing, and thread-local runtime state. Reflect-aware witness hooks compile
-only when `REFLECTSAN_WITNESS=ON`; normal builds do not import or run them.
-The optional `reflectsan` CLI builds only when `REFLECT_BUILD_TOOLS=ON` and
-provides deterministic `inspect` and `manifest` subcommands. The compiler
-pass, shadow memory runtime, and quarantine ring described in
-[../design/reflectsan.md](../design/reflectsan.md) remain proposed.
+Status: experimental, opt-in ReflectSan layers. `reflect.sanitize.core`,
+`reflect.sanitize.runtime`, and `reflect.sanitize.shadow` provide pure
+deterministic witness validators, the complete `reflectsan.report.v1` JSON
+report writer with allocation-free fixed-buffer and streaming renderers, strict
+option parsing, thread-local runtime state defined once in a compiled module
+implementation unit, and a deterministic fixed-capacity shadow, allocation,
+provenance, and quarantine slice. Reflect-aware witness hooks compile only
+when `REFLECTSAN_WITNESS=ON`; normal builds do not import or run them. The
+optional `reflectsan` CLI builds only when `REFLECT_BUILD_TOOLS=ON` and
+provides deterministic `inspect` and `manifest` subcommands. The compiler pass,
+automatic hook insertion, and CI/fuzz integration described in
+[../design/reflectsan.md](../design/reflectsan.md) remain proposed; LLVM 23
+plugin development headers are not installed on the current host.
 
 ## Modules and exports
 
-`reflect.sanitize.core` exports the std-only validators and report writer;
-`reflect.sanitize.runtime` exports modes, option layers, site identities,
-the runtime state, and hook entry points. `reflect.sanitize` keeps the
+`reflect.sanitize.core` exports the std-only validators and report writers;
+`reflect.sanitize.runtime` exports modes, option layers, site identities, the
+runtime state, and hook entry points; `reflect.sanitize.shadow` exports the
+deterministic shadow and lifetime slice. `reflect.sanitize` keeps the
 engine-kind `check_dom` wrapper and re-exports the core API.
 
 | Export | Purpose |
@@ -25,12 +30,14 @@ engine-kind `check_dom` wrapper and re-exports the core API.
 | `parser_witness`, `check_parser` | Parser boundary witness: position, source offset overflow, pending member state |
 | `check_stream_segment`, `check_stream_rebase` | Stream framing bounds and error rebase overflow witnesses |
 | `check_patch_path_token`, `check_patch_frame_next`, `check_patch_node` | Patch path decode UTF-8, traversal frame bounds, and copied node kind witnesses |
+| `check_builder_mark` | Builder element or member mark does not exceed the current table size |
 | `check_text_range` | Validate a 32-bit text arena slice against an arena size |
 | `check_dom` | Validate flat document node, element, member, and text invariants |
 | `check_tape` | Validate preorder structural tape tokens against the source input |
 | `check_utf8` | RFC 3629 UTF-8 validation with exact failure codes |
-| `report_builder`, `render_report_json`, `append_report_entry_json` | Deduplicating report builder and complete fixed-field v1 JSON writer |
+| `report_builder`, `render_report_json`, `render_report_json_fixed`, `write_report_json` | Deduplicating report builder and complete fixed-field v1 JSON writers into strings, fixed buffers, or streamed chunks without heap allocation |
 | `sha256_hex`, `sha256_hasher` | Deterministic SHA-256 used for replay artifact naming |
+| `shadow_runtime`, `allocation_record`, `provenance_node`, `quarantine_entry`, `access_query` | Fixed-capacity shadow, allocation state machine, provenance chains, and quarantine ring slice |
 
 All validators return the first violation in a documented fixed order. None
 consult the clock, random state, allocation addresses, or environment.
@@ -87,6 +94,10 @@ node kinds.
 invalid leads, invalid continuations, overlong forms, surrogates, and code
 points above U+10FFFF.
 
+`check_builder_mark` reports `builder_mark_nonmonotonic` when a builder element
+or member mark exceeds the current table size; the builder keeps its existing
+fallback behavior while the witness records the invalid mark.
+
 ## Runtime and options
 
 `parse_option_layer` parses strict `key=value` tokens separated by commas or
@@ -113,6 +124,12 @@ return `exit_two`, otherwise `abort_process`. The process-wide thread registry
 assigns thread id 0 to the first thread touching the runtime and later ids in
 registration order.
 
+The active runtime state, thread registry, and sorted site manifest are
+defined once in the compiled module implementation unit
+`src/sanitize/runtime_impl.cpp` (module `reflect.sanitize.runtime`) instead of
+as inline function-local statics in the interface. Importers share one state
+instance and one manifest table per linked runtime.
+
 ## Report writer
 
 `report_builder` retains an entry only after duplicate and cap checks, so
@@ -136,6 +153,59 @@ Each error entry contains `sequence`, `thread_id`, `site_id`, `category`,
 Unavailable optional fields are `null`; string fields use deterministic
 escapes with lowercase hex for control and non-ASCII bytes. Provenance is an
 ordered array of `{\"kind\",\"site_id\",\"detail\"}` objects or `null`.
+`append_report_entry_json` writes one entry with the same fixed field order.
+
+`render_report_json_fixed(report, buffer, capacity, mode, input_size)` renders
+into a caller-owned buffer without heap allocation, returns the exact required
+byte length and a completeness flag, and leaves bytes past the buffer capacity
+untouched. `write_report_json(callback, context, report, mode, input_size)`
+streams identical bytes in 4096-byte stack chunks without heap allocation and
+returns false when the callback rejects a chunk. The fatal runtime path uses
+the streaming writer for stderr, so fatal reporting does not depend on general
+heap allocation; `write_active_report_json` exposes that path directly.
+
+## Shadow, allocation, provenance, and quarantine slice
+
+`reflect.sanitize.shadow::shadow_runtime` is a deterministic, allocation-free,
+fixed-capacity slice over caller-supplied numeric addresses. It never
+dereferences memory. Template parameters bound allocation records, quarantine
+entries, provenance nodes, and shadow window bytes.
+
+- `allocate` validates non-null, 8-byte-aligned bases, range overflow, shadow
+  window containment, provenance indexes, and overlap with occupied records.
+  Records are created directly in the `live` state with monotonic ids.
+- `free_block` requires an exact heap or arena base, matching allocator tag,
+  and a live state. Interior, stack, global, return-slot, and recycled bases
+  report `shadow_invalid_free`; tag mismatches report
+  `shadow_mismatched_free`; repeated frees report `shadow_double_free`.
+- Frees enter a FIFO quarantine ring measured in bytes and entries. Oldest
+  entries are evicted in free order until the new entry fits. Allocations
+  larger than the quarantine byte capacity bypass quarantine and are recycled
+  immediately; a zero capacity leaves freed records in the `freed` state.
+  Eviction transitions `quarantined -> recycled` and increments the
+  generation.
+- `leave_scope` transitions live stack records in a scope to `scope_left`;
+  `return_frame` transitions live stack and return-slot records in a frame to
+  `frame_returned`. Heap and global records are unaffected.
+- `check_access` evaluates in fixed order: null, alignment, record bounds,
+  temporal state, expected generation, provenance, arena identity, and arena
+  epoch. State failures map to `shadow_use_after_free`,
+  `shadow_quarantine_access`, `shadow_use_after_scope`,
+  `shadow_use_after_return`, or `shadow_stale_generation`. Unknown provenance
+  (`-1`) skips only the provenance comparison; concrete mismatches report
+  `shadow_provenance_mismatch`. Stale arena epochs report
+  `arena_epoch_mismatch`.
+- `append_provenance` appends `alloc`, `free`, `scope`, `arena`, `epoch`, or
+  `copy` nodes with monotonic parent indexes and a bounded chain depth.
+  `check_generation` compares a recorded pointer generation against a base.
+- Shadow cells cover an 8-byte-granule window initialized to `0xF1` (redzone).
+  Live allocations store 0..7 addressable bytes per granule; freed and
+  recycled records store `0xF1`, scope exits `0xF2`, frame returns `0xF3`, and
+  quarantined records `0xF4`.
+- Table overflow fails closed with `runtime_allocation_table_overflow`,
+  `runtime_provenance_overflow`, or `runtime_shadow_window_overflow` in the
+  config/runtime code range. Recycled allocation slots are reused in slot
+  order with a new id and incremented generation.
 
 ## Replay artifacts
 
@@ -174,9 +244,11 @@ direct use by tooling and tests.
 ## Opt-in witness hooks
 
 With `REFLECTSAN_WITNESS=ON`, hooks call the runtime at deterministic site
-identities for engine builder finish and text views, scanner tape build,
-parser run completion, serializer document stringify, on-demand decoded
-string insertion, stream segment/rebase checks, and patch pointer/frame/node
-checks. Hook failures report the first witness diagnostic without changing
-library return values; valid inputs keep identical serialization and
-checksums. Normal builds compile the hooks out.
+identities for engine builder finish, text views, and element/member marks,
+scanner tape build, parser run completion, serializer document stringify,
+on-demand decoded string insertion, stream segment/rebase checks, and patch
+pointer/frame/node checks. Builder mark hooks report
+`builder_mark_nonmonotonic` at the updated site descriptors without changing
+the builder fallback result. Hook failures report the first witness diagnostic
+without changing library return values; valid inputs keep identical
+serialization and checksums. Normal builds compile the hooks out.

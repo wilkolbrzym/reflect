@@ -50,6 +50,7 @@ directly.
 | `reflect.sanitize` | [sanitize.md](api/sanitize.md) |
 | `reflect.sanitize.core` | [sanitize.md](api/sanitize.md) |
 | `reflect.sanitize.runtime` | [sanitize.md](api/sanitize.md) |
+| `reflect.sanitize.shadow` | [sanitize.md](api/sanitize.md) |
 | `reflect.json` | [json/README.md](api/json/README.md) |
 | `reflect.json.scanner` | [json/scanner.md](api/json/scanner.md) |
 | `reflect.json.clean` | [json/clean.md](api/json/clean.md) |

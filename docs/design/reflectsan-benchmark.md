@@ -4,6 +4,14 @@ Status: committed measurement protocol. No ReflectSan speed claim is made
 until this protocol is run and raw logs, output checksums, and normalized
 tables are committed alongside the implementation.
 
+Compiler pass status: the host currently provides Clang 23 without LLVM 23
+development headers (`/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and
+`PassBuilder.h` are absent) and GCC 16 without plugin headers
+(`gcc-plugin.h` and `plugin/include` are absent). ReflectSan `fast` and `full`
+measurements in this protocol therefore refer to witness builds until a
+compiler pass plugin is buildable; no automated instrumentation speed claim
+is made.
+
 ## Purpose and scope
 
 This protocol measures ReflectSan `fast` and `full` modes against the existing

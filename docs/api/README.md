@@ -70,6 +70,7 @@ The module-level compatibility entry point is
 | `reflect.sanitize` | `import reflect.sanitize;` | [sanitize.md](sanitize.md) |
 | `reflect.sanitize.core` | `import reflect.sanitize.core;` | [sanitize.md](sanitize.md) |
 | `reflect.sanitize.runtime` | `import reflect.sanitize.runtime;` | [sanitize.md](sanitize.md) |
+| `reflect.sanitize.shadow` | `import reflect.sanitize.shadow;` | [sanitize.md](sanitize.md) |
 | `reflect.json` | `import reflect.json;` | [json/README.md](json/README.md) |
 | `reflect.json.scanner` | `import reflect.json.scanner;` | [json/scanner.md](json/scanner.md) |
 | `reflect.json.clean` | `import reflect.json.clean;` | [json/clean.md](json/clean.md) |

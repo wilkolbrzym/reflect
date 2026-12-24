@@ -1,12 +1,14 @@
 # ReflectSan design: fused, deterministic sanitizer for Reflect
 
-Status: design proposal for issue #68 with implemented core/runtime layers
-and opt-in witness hooks. This document separates the implemented
-`reflect.sanitize.core`, `reflect.sanitize.runtime`, complete
-`reflectsan.report.v1` writer, and opt-in Reflect witness hooks from the
-compiler pass, shadow runtime, CLI, and CI integration that remain proposed.
-Unless a section is explicitly marked "Implemented", the artifacts described
-here do not exist yet.
+Status: design proposal for issue #68 with implemented core, runtime, and
+shadow layers plus opt-in witness hooks. This document separates the
+implemented `reflect.sanitize.core`, `reflect.sanitize.runtime`,
+`reflect.sanitize.shadow`, complete `reflectsan.report.v1` writer with
+allocation-free fatal output, deterministic shadow/quarantine slice, and
+opt-in Reflect witness hooks from the compiler pass, automatic hook
+insertion, CLI compile/run subcommands, and CI integration that remain
+proposed. Unless a section is explicitly marked "Implemented", the artifacts
+described here do not exist yet.
 
 ## 1. Summary
 
@@ -182,23 +184,29 @@ Components, all proposed unless marked implemented:
   rules and metadata contract. If the plugin is unavailable or unsupported on
   a platform, ReflectSan still provides witness checks and the runtime
   contract, but full automatic instrumentation is not claimed.
-- `src/sanitize/core.cppm` and `src/sanitize/runtime.cppm` (`reflect.sanitize.core`
-  and `reflect.sanitize.runtime`, implemented): range-based category catalog,
+- `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
+  `src/sanitize/runtime_impl.cpp`, and `src/sanitize/shadow.cppm`
+  (`reflect.sanitize.core`, `reflect.sanitize.runtime`, and
+  `reflect.sanitize.shadow`, implemented): range-based category catalog,
   complete `reflectsan.report.v1` schema with site metadata and provenance,
   deduplication including limit/path/provenance, contiguous retained
   sequences, strict option parsing with `unsigned_overflow`, compiled/runtime
-  mode compatibility, per-category policy, deterministic thread registry, and
-  site key/id helpers.
-- Runtime library `reflectsan_rt`, proposed: shadow map, allocation and
-  lifetime tables, provenance table, quarantine ring, recursive-safe
-  allocation-free fatal path, and C ABI. It is compiled without ReflectSan
-  instrumentation and without AVX2-only requirements.
+  mode compatibility, per-category policy, deterministic thread registry,
+  site key/id helpers, a compiled module implementation unit that emits the
+  runtime state and sorted site manifest once, and a fixed-capacity shadow,
+  allocation state machine, provenance table, and quarantine slice.
+- Runtime library `reflectsan_rt`, partially implemented in-process: the
+  allocation-free fatal report writer and the deterministic shadow, lifetime,
+  provenance, and quarantine slice exist; the separate linked C ABI library
+  target remains proposed. It is compiled without ReflectSan instrumentation
+  and without AVX2-only requirements.
 - Reflect-aware hooks, partially implemented behind `REFLECTSAN_WITNESS=ON`:
-  engine builder finish/text views, scanner tape build, parser completion,
-  serializer document stringify, and on-demand decoded string insertion.
-  Stream, patch, and remaining builder/SIMD boundaries remain proposed.
-  Witness calls never change return values or checksums when validation
-  succeeds.
+  engine builder finish/text views and element/member marks, scanner tape
+  build, parser completion, serializer document stringify, on-demand decoded
+  string insertion, stream segment/rebase checks, and patch pointer/frame/node
+  checks. Remaining on-demand token/depth, parser boundary, SIMD, and row
+  boundaries remain proposed. Witness calls never change return values or
+  checksums when validation succeeds.
 
 Build separation rule: a sanitizer configuration is a separate build tree
 with consistent compile options for every module interface unit, module
@@ -521,32 +529,44 @@ after review.
 
 ## 10. Implemented status
 
-Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`, and
+Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
+`src/sanitize/runtime_impl.cpp`, `src/sanitize/shadow.cppm`, and
 `src/sanitize/sanitize.cppm` (modules `reflect.sanitize.core`,
-`reflect.sanitize.runtime`, and `reflect.sanitize`):
+`reflect.sanitize.runtime`, `reflect.sanitize.shadow`, and
+`reflect.sanitize`):
 
 - Range-based category catalog and frozen numeric code ranges, including
-  reflect witness codes 1027+ and config/runtime codes 6000+.
+  reflect witness codes 1027+, address codes 2000-2005, temporal codes
+  3000-3007, and config/runtime codes 6000-6012.
 - `category`, `code`, `code_name`, `category_name`, `category_of`, and
   `diagnostic` with optional path and provenance plus owned report copies.
-- `check_text_range`, `check_dom`, `check_tape`, `check_utf8`, and
-  `check_parser` with fixed first-failure order.
+- `check_text_range`, `check_dom`, `check_tape`, `check_utf8`, `check_parser`,
+  and `check_builder_mark` with fixed first-failure order.
 - `report_builder` with contiguous retained sequences, deduplication over
   limit/path/provenance, cap and duplicate accounting, and the complete
   `reflectsan.report.v1` writer including mode, thread_id, site metadata,
-  path, and provenance.
+  path, provenance, allocation-free fixed-buffer rendering, and allocation-free
+  streaming rendering used by the fatal path.
 - Runtime modes, strict `key=value` option layers, CLI/environment/config
   precedence, `unsigned_overflow` validation, compiled/runtime mode
   compatibility, per-category policy with exit 2/3/abort, deterministic thread
-  registry, site key/id helpers, known site metadata, and hook entry points.
+  registry, site key/id helpers, known site metadata, hook entry points, and a
+  module implementation unit emitting shared state and manifest definitions
+  once.
+- Deterministic fixed-capacity shadow, allocation, provenance, and quarantine
+  slice: 8-byte granule shadow cells, live/freed/quarantined/recycled and
+  stack scope/frame states, generation recycling, byte-and-entry FIFO
+  quarantine, bounded provenance chains with unknown handling, arena
+  identity/epoch checks, and fail-closed table overflow diagnostics.
 - Deterministic replay artifacts: `sha256_hex`/`sha256_hasher`,
   `replay_sha256` over length-prefixed schema/tool/ABI/mode/options/input,
   and `write_replay_artifact` writing `input.bin`, `report.json`, `meta.json`,
   and `command.txt` under `<artifact_dir>/<sha256>/`; `fuzz` fatal handling
   writes the artifact before aborting. The artifact directory is excluded from
   the canonical option string so names and contents are directory-independent.
-- Opt-in MACRO `REFLECTSAN_WITNESS` hooks at engine `builder::finish` and
-  `builder::text_view`, scanner `structural_index::build`, parser `run`
+- Opt-in MACRO `REFLECTSAN_WITNESS` hooks at engine `builder::finish`,
+  `builder::text_view`, `builder::make_array_since`, and
+  `builder::make_object_since`, scanner `structural_index::build`, parser `run`
   completion, serializer document stringify, on-demand decoded string
   insertion, stream segment/rebase checks, and patch pointer/frame/node
   checks. Normal builds compile hooks out.
@@ -556,18 +576,26 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`, and
   output. The tool builds only with `REFLECT_BUILD_TOOLS=ON`.
 
 Tests live in `tests/sanitize/test_sanitize.cpp`,
-`tests/sanitize/test_runtime.cpp`, and `tests/sanitize/test_witness.cpp` plus
-the tool tests under `tools/reflectsan`; they cover validators, ordering,
-ranges, schema bytes, metadata/provenance copies, dedup/cap/sequence behavior,
-option parsing, mode compatibility, policy precedence, site identities,
-manifest ordering, and hook fixtures with unchanged outputs.
+`tests/sanitize/test_runtime.cpp`, `tests/sanitize/test_shadow.cpp`, and
+`tests/sanitize/test_witness.cpp` plus the tool tests under `tools/reflectsan`;
+they cover validators, ordering, ranges, schema bytes, fixed/stream writer
+byte identity, metadata/provenance copies, dedup/cap/sequence behavior, option
+parsing, mode compatibility, policy precedence, site identities, manifest
+ordering, shadow/lifetime/quarantine/provenance transitions, and hook fixtures
+with unchanged outputs.
 
-Remaining proposed: Clang and GCC compiler passes, shadow memory, allocation
-state machine, provenance propagation, quarantine ring, compiled single
-`reflectsan_rt` library with allocation-free fatal path, remaining
-on-demand token/depth, parser/builder mark, SIMD, and row hooks, CI jobs,
-fuzzer integration, and performance measurements. No normal build target
-depends on ReflectSan instrumentation or changes behavior.
+Remaining proposed: Clang and GCC compiler passes, automatic hook insertion,
+a separate linked `reflectsan_rt` C ABI target, remaining on-demand
+token/depth, parser boundary, SIMD, and row hooks, `reflectsan` compile/run
+subcommands, CI jobs, fuzzer integration, and benchmark measurements. No
+normal build target depends on ReflectSan instrumentation or changes behavior.
+
+Host feasibility check: `/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and
+`PassBuilder.h` are not installed; only the Clang 23 compiler and shared
+libraries are present. GCC 16 has no `plugin/include` or `gcc-plugin.h`
+headers. The compiler pass MVP is therefore not buildable or testable on this
+host, and the witness-only configuration remains the supported baseline until
+development headers are available.
 
 ## 11. CLI and build modes
 
@@ -610,6 +638,11 @@ Compiler constraints:
   separate from ReflectSan flags and does not change normal build files. The
   GCC plugin is optional; until it exists, GCC ReflectSan builds provide
   witness checks and runtime APIs only.
+- Host feasibility check: this host has no `/usr/lib/llvm-23/include`,
+  `LLVMConfig.cmake`, or `PassBuilder.h`, and GCC 16 has no plugin headers
+  (`plugin/include` or `gcc-plugin.h`). The compiler pass plugin is not
+  buildable here; witness-only builds remain the supported baseline and the
+  pass MVP stays proposed until development headers are installed.
 - AVX2 and target attributes: checks around vector accesses cover the whole
   vector byte range or are split per element, and checks must not force
   scalarization or change codegen output. Runtime code is compiled for the
@@ -641,12 +674,12 @@ Proposed hook placement keeps normal builds untouched:
 Hook calls are deterministic library calls with fixed argument order. They
 report through the same runtime and JSON schema; they never alter returned
 values or error objects when the witness holds. Implemented hooks cover
-engine builder finish/text views, scanner tape build, parser completion,
-serializer document stringify, on-demand decoded string insertion, stream
-segment/rebase checks, and patch pointer/frame/node checks. Remaining
-on-demand token/depth, parser/builder mark, and SIMD boundaries remain
-proposed. Hook
-site constants use repository-relative source paths and 1-based source lines;
+engine builder finish/text views and element/member marks, scanner tape build,
+parser completion, serializer document stringify, on-demand decoded string
+insertion, stream segment/rebase checks, and patch pointer/frame/node checks.
+Remaining on-demand token/depth, parser boundary, SIMD, and row hooks remain
+proposed. Hook site constants use repository-relative source paths and 1-based
+source lines;
 site location lookup attaches file, line, column, and function to report
 entries. In `fast` mode only the highest-value checks are enabled (DOM ranges
 and tape token bounds), and the set is documented and fixed rather than chosen
