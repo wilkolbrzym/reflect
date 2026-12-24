@@ -437,6 +437,7 @@ class json_parser {
         return fail("expected ':' after object key");
       }
       ++position_;
+      skip_whitespace();
       json_value value;
       if (!parse_value(value, depth + 1U)) {
         return false;
@@ -974,6 +975,8 @@ bool read_file(std::string_view path, std::string& out) {
 
 struct subcommand_arguments {
   bool dry_run = false;
+  bool has_mode = false;
+  bool has_options = false;
   std::string mode_text{};
   std::string options_text{};
   std::vector<std::string_view> command{};
@@ -997,10 +1000,11 @@ inline bool parse_subcommand_arguments(
       continue;
     }
     if (argument == "--mode" || argument.starts_with("--mode=")) {
-      if (!parsed.mode_text.empty()) {
+      if (parsed.has_mode) {
         error = "mode specified more than once";
         return false;
       }
+      parsed.has_mode = true;
       if (argument == "--mode") {
         if (index + 1U >= args.size()) {
           error = "mode requires a value";
@@ -1020,10 +1024,11 @@ inline bool parse_subcommand_arguments(
     }
     if (allow_options &&
         (argument == "--options" || argument.starts_with("--options="))) {
-      if (!parsed.options_text.empty()) {
+      if (parsed.has_options) {
         error = "options specified more than once";
         return false;
       }
+      parsed.has_options = true;
       if (argument == "--options") {
         if (index + 1U >= args.size()) {
           error = "options requires a value";

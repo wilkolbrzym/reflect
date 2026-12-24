@@ -215,7 +215,11 @@ static void test_options(void) {
   CHECK(error.code == REFLECTSAN_RT_CONFIG_INVALID_VALUE);
   CHECK(strcmp(error.key, "artifact_dir") == 0);
   CHECK(reflectsan_rt_parse_options(NULL, &options, &error) == 0);
+  CHECK(error.code == REFLECTSAN_RT_CONFIG_INVALID_VALUE);
+  CHECK(strcmp(error.detail, "text and out must not be null") == 0);
   CHECK(reflectsan_rt_parse_options("mode=full", NULL, &error) == 0);
+  CHECK(error.code == REFLECTSAN_RT_CONFIG_INVALID_VALUE);
+  CHECK(strcmp(error.detail, "text and out must not be null") == 0);
 }
 
 static void check_diag(const reflectsan_rt_diagnostic* diag, uint16_t code,
@@ -350,6 +354,17 @@ static void test_shadow_lifecycle(void) {
       &state, 0x1020U, 0U, REFLECTSAN_RT_REGION_HEAP, 1U, 3U, -1, 0U, 0U,
       0U, 0U, &diag);
   CHECK(record != NULL && record->size == 0U);
+  CHECK(reflectsan_rt_shadow_record_count(&state) == 2U);
+  record = reflectsan_rt_shadow_allocate(
+      &state, 0x1008U, 0U, REFLECTSAN_RT_REGION_HEAP, 1U, 4U, -1, 0U, 0U,
+      0U, 0U, &diag);
+  CHECK(record == NULL &&
+        diag.code == REFLECTSAN_RT_CODE_SHADOW_OVERLAPPING_ALLOCATION);
+  record = reflectsan_rt_shadow_allocate(
+      &state, 0x1010U, 0U, REFLECTSAN_RT_REGION_HEAP, 1U, 5U, -1, 0U, 0U,
+      0U, 0U, &diag);
+  CHECK(record == NULL &&
+        diag.code == REFLECTSAN_RT_CODE_SHADOW_OVERLAPPING_ALLOCATION);
   CHECK(reflectsan_rt_shadow_record_count(&state) == 2U);
 
   reflectsan_rt_access_query query;
@@ -1159,6 +1174,19 @@ static void test_replay_artifact_errors(void) {
                                             REFLECTSAN_RT_NO_VALUE, NULL,
                                             &error) == 0);
   CHECK(error.code == REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT);
+
+  reflectsan_rt_options unterminated;
+  memset(&unterminated, 0, sizeof(unterminated));
+  unterminated.mode = REFLECTSAN_RT_MODE_FUZZ;
+  memset(unterminated.artifact_dir, 'A', sizeof(unterminated.artifact_dir));
+  memset(&artifact, 0xA5, sizeof(artifact));
+  CHECK(reflectsan_rt_replay_write_artifact(&unterminated, &report, "x", 1U,
+                                            REFLECTSAN_RT_NO_VALUE,
+                                            &artifact, &error) == 0);
+  CHECK(error.code == REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT);
+  CHECK(strcmp(error.detail, "artifact_dir is not NUL-terminated") == 0);
+  CHECK(artifact.sha256[0] == '\0');
+  CHECK(artifact.directory[0] == '\0');
 
   memset(&options.artifact_dir, 0, sizeof(options.artifact_dir));
   memset(&artifact, 0xA5, sizeof(artifact));

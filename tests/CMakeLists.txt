@@ -23,6 +23,7 @@ target_sources(
     conformance/test_conformance.cpp
     engine/test_format.cpp
     sanitize/test_sanitize.cpp
+    sanitize/test_report_limits.cpp
     sanitize/test_runtime.cpp
     sanitize/test_shadow.cpp
     sanitize/test_witness.cpp

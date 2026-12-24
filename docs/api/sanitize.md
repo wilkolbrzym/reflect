@@ -74,7 +74,10 @@ symbols and structs have C linkage and fixed-width fields.
 | `reflectsan_rt_replay_canonical_options`, `reflectsan_rt_replay_command`, `reflectsan_rt_replay_sha256`, `reflectsan_rt_replay_render_meta_fixed`, `reflectsan_rt_replay_write_meta_json`, `reflectsan_rt_replay_write_artifact` | Canonical replay options, command line, SHA-256, `reflectsan.replay.v1` metadata renderers, and deterministic replay artifact writer |
 
 `reflectsan_rt_options` carries mode, quarantine bytes, report limit, five
-boolean flags, and a fixed 256-byte `artifact_dir`. `reflectsan_rt_parse_options`
+boolean flags, and a fixed 256-byte `artifact_dir`. Enum-valued C ABI inputs
+are passed as `int` so out-of-range C enum values remain defined: name helpers
+return `"unknown"` and mode checks return zero instead of loading an invalid
+enum value. `reflectsan_rt_parse_options`
 matches the module parser for keys, precedence, validation, and error codes;
 values that exceed the fixed artifact directory capacity or error string
 capacities are rejected or truncated deterministically. On failure the output
@@ -238,12 +241,14 @@ ordered array of `{\"kind\",\"site_id\",\"detail\"}` objects or `null`.
 
 `render_report_json_fixed(report, buffer, capacity, mode, input_size)` renders
 into a caller-owned buffer without heap allocation, returns the exact required
-byte length and a completeness flag, and leaves bytes past the buffer capacity
-untouched. `write_report_json(callback, context, report, mode, input_size)`
+byte length and a completeness flag, treats a null buffer as zero capacity,
+and leaves bytes past the buffer capacity untouched. `write_report_json(callback, context, report, mode, input_size)`
 streams identical bytes in 4096-byte stack chunks without heap allocation and
-returns false when the callback rejects a chunk. The fatal runtime path uses
-the streaming writer for stderr, so fatal reporting does not depend on general
-heap allocation; `write_active_report_json` exposes that path directly.
+returns false when the callback is null or rejects a chunk. The fatal runtime
+path uses the streaming writer for stderr, so fatal reporting does not depend
+on general heap allocation; `write_active_report_json` exposes that path
+directly. `report_builder` accepts any entry limit without preallocating the
+full limit, so extreme configured limits do not fail at construction.
 
 ## Shadow, allocation, provenance, and quarantine slice
 
@@ -255,7 +260,10 @@ variant is also exposed through the standalone `reflectsan_rt` C ABI.
 
 - `allocate` validates non-null, 8-byte-aligned bases, range overflow, shadow
   window containment, provenance indexes, and overlap with occupied records.
-  Records are created directly in the `live` state with monotonic ids.
+  Zero-size allocations are points and overlap a record when the point falls
+  inside or on that record's boundary, keeping zero-size access lookup
+  unambiguous. Records are created directly in the `live` state with monotonic
+  ids.
 - `free_block` requires an exact heap or arena base, matching allocator tag,
   and a live state. Interior, stack, global, return-slot, and recycled bases
   report `shadow_invalid_free`; tag mismatches report
