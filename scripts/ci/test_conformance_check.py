@@ -242,9 +242,17 @@ def main() -> int:
         "manifest budget model drift",
         lambda root: mutate_manifest(
             root,
-            lambda data: data["budgets"]["floors"].__setitem__("normal", 9),
+            lambda data: data["budgets"]["floors"].__setitem__("normal", 4),
         ),
         "ci manifest budget model drift: floors",
+    )
+    expect_error(
+        "manifest flat budget output missing",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["budgets"]["outputs"].remove("budget_normal"),
+        ),
+        "ci manifest budgets.outputs missing flat output: budget_normal",
     )
     expect_error(
         "manifest budget output missing",
@@ -432,6 +440,110 @@ def main() -> int:
         lambda root: guard_benchmark_helper(root, "bool for_each_ndjson_line("),
         "must define for_each_ndjson_line outside REFLECT_BENCH_EXT_LIBS",
     )
+    expect_error(
+        "ci job timeout ceiling wiring",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: 90",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml job sanitize timeout ceiling mismatch: "
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+    )
+    expect_error(
+        "ci job step budget wiring",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "ASAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_asan }}",
+                "ASAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_normal }}",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml job sanitize step budget wiring mismatch",
+    )
+    expect_error(
+        "ci job step timeout expression",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                'timeout --signal=TERM --kill-after=10 "${budget_seconds}"',
+                "timeout --signal=TERM --kill-after=10 3600",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml job test step timeout wiring missing: "
+        'timeout --signal=TERM --kill-after=10 "${budget_seconds}"',
+    )
+    expect_error(
+        "fuzz timeout fallback wiring",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace("job_timeout_fuzz || 80", "job_timeout_fuzz || 90"),
+            encoding="utf-8",
+        ),
+        "fuzz.yml workflow budget wiring target job timeout ceiling mismatch: "
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_fuzz || 80) }}",
+    )
+    expect_error(
+        "fuzz step budget env wiring",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "BUDGET_MINUTES: ${{ needs.plan.outputs.budget_fuzz }}",
+                "BUDGET_MINUTES: 60",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz.yml workflow budget wiring step budget wiring mismatch",
+    )
+    expect_error(
+        "fuzz hang guard wiring",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "hang_guard_seconds=$((budget_seconds + 60))",
+                "hang_guard_seconds=$((budget_seconds + 30))",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz.yml workflow budget wiring fuzz step timeout wiring missing: "
+        "hang_guard_seconds=$((budget_seconds + 60))",
+    )
+    expect_error(
+        "stress deadline wiring",
+        lambda root: (root / ".github" / "workflows" / "stress.yml").write_text(
+            (root / ".github" / "workflows" / "stress.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "elapsed_seconds < budget_seconds",
+                "elapsed_seconds <= budget_seconds",
+            ),
+            encoding="utf-8",
+        ),
+        "stress.yml workflow budget wiring stress step timeout wiring missing: "
+        "elapsed_seconds < budget_seconds",
+    )
+    expect_error(
+        "fuzz manual maximum wiring",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace("maximum 120", "max 120"),
+            encoding="utf-8",
+        ),
+        "fuzz.yml workflow budget wiring missing manual maximum: maximum 120",
+    )
+
     expect_error(
         "reflectsan job budget wiring",
         lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
