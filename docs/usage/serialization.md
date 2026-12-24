@@ -62,8 +62,8 @@ int main() {
   valid JSON.
 - `trailing_newline` appends one `\n`.
 - `stringify_to` clears the target string and reuses its capacity.
-- The serializer works from DOM values with `std::to_chars`; it normalizes
-  number and string spellings. Use `reflect.json.clean` when lexeme or token
+- The serializer works from DOM values with its shortest round-trip float and
+  double formatter; it normalizes number and string spellings. Use `reflect.json.clean` when lexeme or token
   preservation is required.
 - `stringify<T>` and `stringify_to<T>` accept the same options after converting
   the value with `engine::to_document`. With default options, typed values use

@@ -76,6 +76,7 @@ set(REFLECT_MODULE_SOURCES
   src/formats/json/validate.cppm
   src/formats/json/lexer.cppm
   src/formats/json/parser.cppm
+  src/formats/json/float_format.cppm
   src/formats/json/serializer.cppm
   src/formats/json/reflect.cppm
   src/formats/json/builder.cppm

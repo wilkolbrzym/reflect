@@ -8,6 +8,7 @@ export import reflect.json.ondemand;
 export import reflect.json.stream;
 export import reflect.json.validate;
 export import reflect.json.parser;
+export import reflect.json.float_format;
 export import reflect.json.serializer;
 export import reflect.json.reflect;
 export import reflect.json.builder;

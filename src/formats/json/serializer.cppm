@@ -3,7 +3,6 @@ module;
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <charconv>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
@@ -27,6 +26,7 @@ export module reflect.json.serializer;
 import reflect.engine;
 import reflect.engine.reflection;
 import reflect.simd;
+import reflect.json.float_format;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
 import reflect.sanitize.runtime;
 #endif
@@ -1285,13 +1285,19 @@ REFLECT_SERIALIZER_INLINE void append_double(output_buffer& out,
   if (append_double_small(out, number)) {
     return;
   }
-  char* const start = out.reserve_head(64U);
-  const auto [ptr, ec] = std::to_chars(start, out.limit(), number);
-  if (ec == std::errc{}) {
-    out.commit(ptr);
-  } else {
+  char* const start = out.reserve_head(32U);
+  char* const end = write_double_decimal(start, number);
+  out.commit(end);
+}
+
+REFLECT_SERIALIZER_INLINE void append_float(output_buffer& out, float number) {
+  if (!std::isfinite(number)) {
     out.write_bytes("null", 4U);
+    return;
   }
+  char* const start = out.reserve_head(32U);
+  char* const end = write_float_decimal(start, number);
+  out.commit(end);
 }
 
 template <bool Pretty, bool EscapeNonAscii>
@@ -2097,11 +2103,17 @@ class typed_serializer {
         append_double(out_, static_cast<double>(input));
       }
     } else if constexpr (std::is_floating_point_v<bare>) {
-      const double narrowed = static_cast<double>(input);
-      if (!std::isfinite(narrowed)) {
-        out_.write_bytes("null", 4U);
+      if constexpr (std::is_same_v<bare, float>) {
+        append_float(out_, input);
+      } else if constexpr (std::is_same_v<bare, double>) {
+        append_double(out_, input);
       } else {
-        append_double(out_, narrowed);
+        const double narrowed = static_cast<double>(input);
+        if (!std::isfinite(narrowed)) {
+          out_.write_bytes("null", 4U);
+        } else {
+          append_double(out_, narrowed);
+        }
       }
     } else if constexpr (std::is_same_v<bare, std::string> ||
                          std::is_same_v<bare, std::string_view>) {

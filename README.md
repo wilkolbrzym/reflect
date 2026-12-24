@@ -447,7 +447,7 @@ The implementation is designed for throughput:
 - reserved builder arenas and reusable parser scratch buffers
 - SWAR number parsing and `std::from_chars` fallback
 - zero-copy unescaped strings in on-demand mode
-- compact serializer with reserved output and `std::to_chars`
+- compact serializer with reserved output and custom shortest float/double formatting
 
 Earlier internal ISA and mode measurements are archived in
 [docs/results.md](docs/results.md). Emulated SDE/QEMU throughput is useful for

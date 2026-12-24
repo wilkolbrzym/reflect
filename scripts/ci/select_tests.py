@@ -720,6 +720,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"lexer", "parser", "reflection"}
     if path.startswith("src/formats/json/parser.cppm"):
         return True, {"parser", "reflection"}
+    if path.startswith("src/formats/json/float_format.cppm"):
+        return True, {"serializer", "reflection"}
     if path.startswith("src/formats/json/serializer.cppm"):
         return True, {"serializer", "reflection"}
     if path.startswith("src/formats/json/reflect.cppm"):

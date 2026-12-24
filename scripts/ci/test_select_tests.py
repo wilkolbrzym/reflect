@@ -249,6 +249,7 @@ def main() -> int:
     expect_labels("src/formats/json/scanner.cppm", {"scanner", "ondemand", "parser", "reflection", "perf_typed"})
     expect_labels("src/formats/json/stream.cppm", {"stream", "ondemand", "scanner", "validate"})
     expect_labels("src/formats/json/validate.cppm", {"validate", "stream", "clean", "scanner"})
+    expect_labels("src/formats/json/float_format.cppm", {"serializer", "builder", "io", "reflection"})
     expect_labels("src/formats/json/serializer.cppm", {"serializer", "builder", "io", "reflection"})
     expect_labels("src/formats/json/clean.cppm", {"clean", "parser", "scanner", "serializer"})
     expect_labels("src/formats/json/builder.cppm", {"builder", "perf_typed", "serializer"})
