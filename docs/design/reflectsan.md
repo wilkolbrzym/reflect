@@ -200,7 +200,7 @@ Components, all proposed unless marked implemented:
   target (`runtime/reflectsan_rt.h`, `runtime/reflectsan_rt.cpp`) built when
   `REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS` is enabled: ABI/schema
   identifiers, mode helpers and compatibility, compiled defaults, strict
-  option parsing, site key/id helpers, the sorted 20-site manifest, and the
+  option parsing, site key/id helpers, the sorted 25-site manifest, and the
   deterministic shadow, allocation state, provenance, and quarantine state
   with fixed-capacity C structs and diagnostic outputs are exported with C
   linkage without module imports or a `reflect` link dependency. The C ABI
@@ -210,8 +210,9 @@ Components, all proposed unless marked implemented:
   library is compiled without ReflectSan instrumentation and without AVX2-only
   requirements.
 - Reflect-aware hooks, partially implemented behind `REFLECTSAN_WITNESS=ON`:
-  engine builder finish/text views and element/member marks, scanner tape
-  build and SIMD block classification, parser completion and value
+  engine builder finish/text views, element/member marks, push bounds, pool
+  class selection, and reserve/append size checks, scanner tape build, SIMD
+  block classification, and string decode outputs, parser completion, value
   boundaries, serializer document stringify, on-demand decoded string
   insertion, typed token read, token pointer and depth walk, stream
   segment/rebase checks, and patch pointer/frame/node checks. Automatic hook
@@ -277,10 +278,10 @@ called from sanitizer builds at the listed boundaries when
 | Scanner tape | every token range satisfies `begin <= end <= input.size()`; container delimiters match kind; scalar lexemes are non-empty and match literal/quote shape; `subtree_end` is one past the subtree and lies in `(index, token_count]`; container `count` equals direct element count or member count; object children alternate key string and value; depth does not exceed configured limit | `scanner::structural_index::build`, on-demand document parse | Implemented as `check_tape` |
 | On-demand views | token pointer lies in the document token array; token index used by decoded cache is in range; decoded result is valid UTF-8; `current_depth` walk stays inside the token array | on-demand value construction and decode cache lookup | Implemented as `check_utf8`, `check_ondemand_token_pointer`, `check_ondemand_token_index`, and `check_ondemand_depth_walk`; hooks at decode insertion, typed read, and depth walk |
 | Parser offsets | `pos_ <= input.size()`, `source_base_ + offset` does not exceed `UINT32_MAX`, pending marks and member indexes are in range, depth never exceeds `max_depth` | parser value, member, and finish paths | Implemented as `check_parser`; position, source base overflow, depth, and pending-empty checks at value boundary and run completion |
-| UTF-8 and escape decode | output bytes are valid UTF-8 for escaped and raw string paths; accepted escapes reject overlong forms, surrogates, and values above U+10FFFF | scanner decode, on-demand decode, parser decode | UTF-8 validation implemented as `check_utf8` with the on-demand decode insertion hook; scanner and parser decode witnesses proposed |
+| UTF-8 and escape decode | output bytes are valid UTF-8 for escaped and raw string paths; accepted escapes reject overlong forms, surrogates, and values above U+10FFFF | scanner decode, on-demand decode, parser decode | Implemented as `check_utf8` and `check_escape_decode`; hooks at on-demand decode insertion, scanner `decode_string` output, and parser escaped/raw string and key paths (both full and fast parser implementations) |
 | Patch traversal | operation paths decode to valid pointers, frame `next <= source.size()`, array indices parse without overflow, copied node conversion indexes stay in range | `apply_patch`, `diff` conversion | Implemented as `check_patch_path_token`, `check_patch_frame_next`, and `check_patch_node`; hooks at pointer decode, frame traversal, and copy conversion |
 | Stream framing | each document segment is within input capacity, rebased offsets do not overflow, document index paths are consistent | `document_stream` boundaries | Implemented as `check_stream_segment` and `check_stream_rebase`; hooks at segment bounds, document rebase, and error rebase |
-| Builder and arena | LIFO marks monotonic; pushed node indexes fit `uint32_t`; pool allocator size class is in range; reserved sizes and text appends do not truncate `uint32_t` | `engine::builder` push/mark/append | Partially implemented: `builder::finish` DOM, `text_view` range, and `make_array_since`/`make_object_since` mark hooks; push overflow, pool class, and append truncation proposed |
+| Builder and arena | LIFO marks monotonic; pushed node indexes fit `uint32_t`; pool allocator size class is in range; reserved sizes and text appends do not truncate `uint32_t` | `engine::builder` push/mark/append | Implemented as `check_builder_mark`, `check_builder_node_index`, `check_builder_size`, and `check_builder_pool_class`; hooks at `finish` DOM, `text_view` range, marks, `push`, pool allocation, `reserve`, and size/appending builder methods; cross-call LIFO mark history remains proposed |
 | SIMD scanning | block reads stay within size or guarded tail; mask popcounts match emitted indices; parser guarded AVX2 path reads only within `size - index >= 32` | SIMD kernels, parser fast paths | Implemented as `check_simd_block`: block bounds, valid-mask popcount, and observed-mask containment at scanner block classification |
 
 These invariants are derived from the current implementation, including
@@ -557,7 +558,9 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   `check_ondemand_token_pointer`, `check_ondemand_token_index`,
   `check_ondemand_depth_walk`, `check_simd_block`, `check_stream_segment`,
   `check_stream_rebase`, `check_patch_path_token`, `check_patch_frame_next`,
-  `check_patch_node`, and `check_builder_mark` with fixed first-failure order.
+  `check_patch_node`, `check_builder_mark`, `check_builder_node_index`,
+  `check_builder_size`, `check_builder_pool_class`, and `check_escape_decode`
+  with fixed first-failure order.
 - `report_builder` with contiguous retained sequences, deduplication over
   limit/path/provenance, cap and duplicate accounting, and the complete
   `reflectsan.report.v1` writer including mode, thread_id, site metadata,
@@ -581,14 +584,17 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   writes the artifact before aborting. The artifact directory is excluded from
   the canonical option string so names and contents are directory-independent.
 - Opt-in `REFLECTSAN_WITNESS` hooks at engine `builder::finish`,
-  `builder::text_view`, `builder::make_array_since`, and
-  `builder::make_object_since`, scanner `structural_index::build` and SIMD
-  block classification, parser `run` completion and per-value boundaries,
-  serializer document stringify, on-demand decoded string insertion, typed
-  token read, token pointer and depth walk, stream segment/rebase checks, and
-  patch pointer/frame/node checks. Normal builds compile hooks out.
+  `builder::text_view`, `builder::make_array_since`, `builder::make_object_since`,
+  `builder::push`, `builder::reserve`, builder size and text append sites,
+  and pooled allocator size class selection, scanner
+  `structural_index::build`, SIMD block classification, and string decode
+  output, parser `run` completion, per-value boundaries, and escaped/raw string
+  and key decode outputs, serializer document stringify, on-demand decoded
+  string insertion, typed token read, token pointer and depth walk, stream
+  segment/rebase checks, and patch pointer/frame/node checks. Normal builds
+  compile hooks out.
 - Sorted static site manifest export (`site_descriptor`, `site_manifest()`,
-  `site_manifest_valid()`, 20 sites) and the opt-in `tools/reflectsan` CLI with
+  `site_manifest_valid()`, 25 sites) and the opt-in `tools/reflectsan` CLI with
   deterministic `inspect` schema validation/canonicalization, `manifest`
   output, and witness `compile`/`run` wrappers with explicit `--dry-run` and
   `help`. The tool builds only with `REFLECT_BUILD_TOOLS=ON`.
@@ -596,7 +602,7 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   (`runtime/reflectsan_rt.h`, `runtime/reflectsan_rt.cpp`): C linkage exports
   for ABI/tool/report/replay identifiers, mode names/parsing/compatibility,
   compiled defaults, strict `key=value` option defaults/parsing with fixed
-  capacity structs, FNV-1a site key/id helpers, the sorted 20-site manifest
+  capacity structs, FNV-1a site key/id helpers, the sorted 25-site manifest
   with validation and lookup, and a caller-owned fixed-capacity shadow state
   with allocation, free/quarantine, scope/frame exit, access, generation, and
   provenance operations plus fixed diagnostic outputs. It also exposes

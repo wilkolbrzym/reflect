@@ -373,7 +373,7 @@ const config_error& expect_config_error(const Result& result,
     "sanitize.runtime.site_manifest", [] {
       check(site_manifest_valid(), "static site manifest is valid");
       const auto sites = site_manifest();
-      check_eq(sites.size(), std::size_t{20});
+      check_eq(sites.size(), std::size_t{25});
       for (std::size_t index = 0; index < sites.size(); ++index) {
         const auto& site = sites[index];
         check(!site.file.empty(), "descriptor has a file");

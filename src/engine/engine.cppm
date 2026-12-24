@@ -415,6 +415,11 @@ class pooled_allocator {
     pool_state* const state = document_pool();
     if (state != nullptr && bytes <= pool_max_class_bytes) {
       const std::size_t size_class = pool_size_class(bytes);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      reflect::sanitize::runtime::check_builder_pool_class_witness(
+          bytes, size_class, pool_min_bytes, pool_class_count,
+          reflect::sanitize::runtime::site_engine_builder_pool_class);
+#endif
       lock_pool(state);
       void* block = state->heads[size_class];
       if (block != nullptr) {
@@ -431,6 +436,11 @@ class pooled_allocator {
       return static_cast<T*>(fresh);
     }
     if (state != nullptr) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      reflect::sanitize::runtime::check_builder_pool_class_witness(
+          bytes, pool_class_count, pool_min_bytes, pool_class_count,
+          reflect::sanitize::runtime::site_engine_builder_pool_class);
+#endif
       if (void* block = pool_take_large(state, bytes)) {
         return static_cast<T*>(block);
       }
@@ -1104,9 +1114,22 @@ class builder {
 
  private:
   std::uint32_t push(document::node node);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  void sanitize_size(std::size_t current_size,
+                     std::size_t add_size) const noexcept;
+#endif
 
   document doc_;
 };
+
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+inline void builder::sanitize_size(std::size_t current_size,
+                                   std::size_t add_size) const noexcept {
+  reflect::sanitize::runtime::check_builder_size_witness(
+      current_size, add_size,
+      reflect::sanitize::runtime::site_engine_builder_size);
+}
+#endif
 
 [[gnu::always_inline]] inline std::string_view value::string_view_for(
     std::uint32_t offset, std::uint32_t length) const noexcept {
@@ -1396,6 +1419,12 @@ inline builder::builder() {
 
 inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
                              std::size_t elements, std::size_t members) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(0, nodes);
+  sanitize_size(0, text_bytes);
+  sanitize_size(0, elements);
+  sanitize_size(0, members);
+#endif
   if (nodes > doc_.nodes_.capacity()) {
     doc_.nodes_.reserve(nodes);
   }
@@ -1415,6 +1444,11 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
     doc_.nodes_.push_back(document::node{});
   }
   doc_.nodes_.push_back(node);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_builder_node_index_witness(
+      doc_.nodes_.size(), doc_.nodes_.size() - 1U,
+      reflect::sanitize::runtime::site_engine_builder_push);
+#endif
   return static_cast<std::uint32_t>(doc_.nodes_.size() - 1);
 }
 
@@ -1454,6 +1488,9 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 }
 
 inline std::uint32_t builder::make_string(std::string_view value) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.text_.size(), value.size());
+#endif
   const auto offset = static_cast<std::uint32_t>(doc_.text_.size());
   detail::append_arena_text(doc_.text_, value);
 
@@ -1465,6 +1502,9 @@ inline std::uint32_t builder::make_string(std::string_view value) {
 }
 
 inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.elements_.size(), elements.size());
+#endif
   const auto offset = static_cast<std::uint32_t>(doc_.elements_.size());
   const auto count = elements.size();
   detail::reserve_for_append(doc_.elements_, count);
@@ -1502,6 +1542,10 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
   }
   detail::reserve_for_append(doc_.members_, members.size());
   detail::reserve_for_append(doc_.text_, key_bytes);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.members_.size(), members.size());
+  sanitize_size(doc_.text_.size(), key_bytes);
+#endif
   for (std::size_t index = 0; index < members.size(); ++index) {
     const std::string_view key =
         aliased ? std::string_view{staged_keys[index]}
@@ -1527,6 +1571,9 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
   if (elements == nullptr) {
     count = 0;
   }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.elements_.size(), count);
+#endif
   const auto offset = static_cast<std::uint32_t>(doc_.elements_.size());
   detail::reserve_for_append(doc_.elements_, count);
   if (count != 0) {
@@ -1566,6 +1613,10 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
   }
   detail::reserve_for_append(doc_.members_, count);
   detail::reserve_for_append(doc_.text_, key_bytes);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.members_.size(), count);
+  sanitize_size(doc_.text_.size(), key_bytes);
+#endif
   for (std::size_t i = 0; i < count; ++i) {
     const std::string_view key =
         aliased ? std::string_view{staged_keys[i]} : members[i].key;
@@ -1586,6 +1637,9 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
 }
 
 inline std::uint32_t builder::bind_source(std::string_view source) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.text_.size(), source.size());
+#endif
   const auto base = static_cast<std::uint32_t>(doc_.text_.size());
   detail::append_arena_text(doc_.text_, source);
   return base;
@@ -1601,6 +1655,9 @@ inline std::uint32_t builder::bind_source(std::string_view source) {
 }
 
 inline std::uint32_t builder::append_text(std::string_view text) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.text_.size(), text.size());
+#endif
   const auto offset = static_cast<std::uint32_t>(doc_.text_.size());
   detail::append_arena_text(doc_.text_, text);
   return offset;
@@ -1625,6 +1682,9 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 [[gnu::always_inline]] inline void builder::push_element(std::uint32_t index) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.elements_.size(), 1);
+#endif
   doc_.elements_.push_back(index);
 }
 
@@ -1653,6 +1713,10 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 inline void builder::push_member(std::string_view key, std::uint32_t value) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.text_.size(), key.size());
+  sanitize_size(doc_.members_.size(), 1);
+#endif
   const auto key_offset = static_cast<std::uint32_t>(doc_.text_.size());
   detail::append_arena_text(doc_.text_, key);
   document::member entry;
@@ -1665,6 +1729,9 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
 [[gnu::always_inline]] inline void builder::push_member_range(std::uint32_t key_offset,
                                        std::uint32_t key_length,
                                        std::uint32_t value) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.members_.size(), 1);
+#endif
   document::member entry;
   entry.key_offset = key_offset;
   entry.key_length = key_length;
@@ -1697,6 +1764,9 @@ inline std::uint32_t builder::make_object_from_ranges(
   if (entries == nullptr) {
     count = 0;
   }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  sanitize_size(doc_.members_.size(), count);
+#endif
   const auto offset = static_cast<std::uint32_t>(doc_.members_.size());
   detail::reserve_for_append(doc_.members_, count);
   for (std::size_t i = 0; i < count; ++i) {

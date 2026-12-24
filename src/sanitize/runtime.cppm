@@ -650,6 +650,30 @@ inline constexpr std::uint32_t site_scanner_simd_block =
                     "process_block",
                     "simd-block", 0);
 
+inline constexpr std::uint32_t site_engine_builder_size =
+    witness_site_id("src/engine/engine.cppm", 1126, 1,
+                    "reflect::engine::builder::sanitize_size",
+                    "builder-size", 0);
+
+inline constexpr std::uint32_t site_engine_builder_push =
+    witness_site_id("src/engine/engine.cppm", 1442, 1,
+                    "reflect::engine::builder::push", "builder-push", 0);
+
+inline constexpr std::uint32_t site_engine_builder_pool_class =
+    witness_site_id("src/engine/engine.cppm", 407, 1,
+                    "reflect::engine::detail::pooled_allocator::allocate",
+                    "builder-pool", 0);
+
+inline constexpr std::uint32_t site_scanner_decode_string =
+    witness_site_id("src/formats/json/scanner.cppm", 2221, 1,
+                    "reflect::json::scanner::decode_string",
+                    "escape-decode", 0);
+
+inline constexpr std::uint32_t site_parser_decode_string =
+    witness_site_id("src/formats/json/parser.cppm", 37, 1,
+                    "reflect::json::parser::detail::sanitize_decoded_string",
+                    "escape-decode", 0);
+
 struct site_descriptor {
   std::uint32_t site_id = 0;
   std::uint64_t site_key = 0;
@@ -675,7 +699,7 @@ inline constexpr site_descriptor make_site_descriptor(
                          "reflect_witness"};
 }
 
-inline constexpr std::array<site_descriptor, 20> site_descriptor_table{{
+inline constexpr std::array<site_descriptor, 25> site_descriptor_table{{
     make_site_descriptor("src/engine/engine.cppm", 1606, 1,
                          "reflect::engine::builder::finish", "dom"),
     make_site_descriptor("src/engine/engine.cppm", 1406, 1,
@@ -734,6 +758,20 @@ inline constexpr std::array<site_descriptor, 20> site_descriptor_table{{
         "src/formats/json/scanner.cppm", 1769, 1,
         "reflect::json::scanner::detail::stage1_indexer::process_block",
         "simd-block"),
+    make_site_descriptor("src/engine/engine.cppm", 1126, 1,
+                         "reflect::engine::builder::sanitize_size",
+                         "builder-size"),
+    make_site_descriptor("src/engine/engine.cppm", 1442, 1,
+                         "reflect::engine::builder::push", "builder-push"),
+    make_site_descriptor(
+        "src/engine/engine.cppm", 407, 1,
+        "reflect::engine::detail::pooled_allocator::allocate", "builder-pool"),
+    make_site_descriptor("src/formats/json/scanner.cppm", 2221, 1,
+                         "reflect::json::scanner::decode_string",
+                         "escape-decode"),
+    make_site_descriptor("src/formats/json/parser.cppm", 37, 1,
+                         "reflect::json::parser::detail::sanitize_decoded_string",
+                         "escape-decode"),
 }};
 
 }  // namespace detail
@@ -796,6 +834,21 @@ static_assert(detail::site_descriptor_table[18].site_id ==
 static_assert(detail::site_descriptor_table[19].site_id ==
                   site_scanner_simd_block,
               "scanner SIMD block site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[20].site_id ==
+                  site_engine_builder_size,
+              "builder size site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[21].site_id ==
+                  site_engine_builder_push,
+              "builder push site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[22].site_id ==
+                  site_engine_builder_pool_class,
+              "builder pool site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[23].site_id ==
+                  site_scanner_decode_string,
+              "scanner decode site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[24].site_id ==
+                  site_parser_decode_string,
+              "parser decode site id drifted from descriptor table");
 
 // Sorted static site and proof table for manifest export. The table is
 // ordered by site_id with site_key as a deterministic tie-break so callers can
@@ -1317,6 +1370,46 @@ inline void check_patch_node_witness(std::uint8_t kind_value,
   ++state.checks_checked;
   detail::report_if_invalid(core::check_patch_node(kind_value), site_id,
                             core::no_value);
+}
+
+inline void check_builder_node_index_witness(std::size_t node_count,
+                                             std::size_t index,
+                                             std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(
+      core::check_builder_node_index(node_count, index), site_id, node_count);
+}
+
+inline void check_builder_size_witness(std::size_t current_size,
+                                       std::size_t add_size,
+                                       std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_builder_size(current_size, add_size),
+                            site_id, current_size);
+}
+
+inline void check_builder_pool_class_witness(
+    std::size_t requested_bytes, std::size_t size_class,
+    std::size_t min_bytes, std::size_t class_count,
+    std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(
+      core::check_builder_pool_class(requested_bytes, size_class, min_bytes,
+                                     class_count),
+      site_id, requested_bytes);
+}
+
+inline void check_escape_decode_witness(std::string_view decoded,
+                                        std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  state.replay_input = decoded;
+  detail::report_if_invalid(core::check_escape_decode(decoded), site_id,
+                            decoded.size());
+  state.replay_input = {};
 }
 
 }  // namespace reflect::sanitize::runtime

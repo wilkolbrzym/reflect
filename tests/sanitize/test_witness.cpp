@@ -1,11 +1,13 @@
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 import reflect.engine;
+import reflect.engine.format;
 import reflect.json.ondemand;
 import reflect.json.patch;
 import reflect.json.parser;
@@ -27,7 +29,11 @@ using reflect::sanitize::core::tape_kind;
 using reflect::sanitize::core::tape_token;
 using reflect::sanitize::runtime::active_runtime;
 using reflect::sanitize::runtime::build_default_options;
+using reflect::sanitize::runtime::check_builder_node_index_witness;
+using reflect::sanitize::runtime::check_builder_pool_class_witness;
+using reflect::sanitize::runtime::check_builder_size_witness;
 using reflect::sanitize::runtime::check_dom_witness;
+using reflect::sanitize::runtime::check_escape_decode_witness;
 using reflect::sanitize::runtime::check_ondemand_depth_walk_witness;
 using reflect::sanitize::runtime::check_ondemand_token_index_witness;
 using reflect::sanitize::runtime::check_ondemand_token_pointer_witness;
@@ -450,5 +456,177 @@ runtime_options witness_collect_options() {
       check(report.find("\"name\":\"simd_mask_count_mismatch\"") !=
                 std::string::npos,
             "SIMD mask code rendered");
+      reset_runtime(build_default_options());
+    }};
+
+// @test sanitize.witness.decode_and_builder_hooks
+[[maybe_unused]] static const registrar test_witness_decode_builder{
+    "sanitize.witness.decode_and_builder_hooks", [] {
+      reset_runtime(witness_collect_options());
+      const std::string_view input =
+          R"({"k\u0041":"v\u00e9","raw":"plain"})";
+      auto parsed = reflect::json::parser::parse(input);
+      check(parsed.has_value(), "escaped and raw strings parse");
+      check_eq((*parsed)["kA"].as_string(),
+               std::string_view{"v\xC3\xA9"});
+      check_eq((*parsed)["raw"].as_string(), std::string_view{"plain"});
+
+      reflect::engine::format::parse_options reject_options;
+      reject_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      auto legacy = reflect::json::parser::parse(input, reject_options);
+      check(legacy.has_value(), "legacy parser decodes escaped and raw strings");
+      check_eq((*legacy)["kA"].as_string(),
+               std::string_view{"v\xC3\xA9"});
+      check_eq((*legacy)["raw"].as_string(), std::string_view{"plain"});
+
+      std::string decoded;
+      reflect::engine::error decode_error;
+      check(reflect::json::scanner::decode_string("a\\u0041", 1, decoded,
+                                                  decode_error, true),
+            "scanner decoded escaped string");
+      check_eq(decoded, std::string{"aA"});
+      decoded.clear();
+      check(reflect::json::scanner::decode_string("plain", 1, decoded,
+                                                  decode_error, true),
+            "scanner decoded raw string");
+      check_eq(decoded, std::string{"plain"});
+
+      reflect::engine::builder builder;
+      builder.reserve(8, 32, 8, 8);
+      const std::uint32_t key = builder.append_text("key");
+      static_cast<void>(builder.make_string("value"));
+      const std::uint32_t number = builder.make_int64(7);
+      builder.push_element(number);
+      const std::uint32_t array = builder.make_array_since(0);
+      builder.push_member_range(key, 3, array);
+      const std::uint32_t object = builder.make_object_since(0);
+      reflect::engine::document doc = builder.finish(object);
+      check_eq(reflect::json::stringify(doc),
+               std::string{"{\"key\":[7]}"});
+
+      const auto& clean = active_runtime();
+      check(!clean.violation_seen,
+            "valid decode and builder inputs stay clean");
+      check_eq(clean.report.entries().size(), std::size_t{0});
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      check(clean.checks_checked >= std::uint64_t{12},
+            "decode and builder hooks ran");
+#else
+      check_eq(clean.checks_checked, std::uint64_t{0});
+#endif
+
+      constexpr std::size_t uint32_max =
+          static_cast<std::size_t>(
+              std::numeric_limits<std::uint32_t>::max());
+      check_builder_node_index_witness(
+          1U, 0U, reflect::sanitize::runtime::site_engine_builder_push);
+      check_builder_node_index_witness(
+          4U, 3U, reflect::sanitize::runtime::site_engine_builder_push);
+      check_builder_size_witness(
+          uint32_max - 1U, 1U,
+          reflect::sanitize::runtime::site_engine_builder_size);
+      check_builder_pool_class_witness(
+          16U, 0U, 16U, 19U,
+          reflect::sanitize::runtime::site_engine_builder_pool_class);
+      check_builder_pool_class_witness(
+          17U, 1U, 16U, 19U,
+          reflect::sanitize::runtime::site_engine_builder_pool_class);
+      check_builder_pool_class_witness(
+          std::size_t{16} << 18, 18U, 16U, 19U,
+          reflect::sanitize::runtime::site_engine_builder_pool_class);
+      check_builder_pool_class_witness(
+          (std::size_t{16} << 18) + 1U, 19U, 16U, 19U,
+          reflect::sanitize::runtime::site_engine_builder_pool_class);
+      check_escape_decode_witness(
+          "caf\xC3\xA9",
+          reflect::sanitize::runtime::site_scanner_decode_string);
+      check_escape_decode_witness(
+          "",
+          reflect::sanitize::runtime::site_parser_decode_string);
+      check(!active_runtime().violation_seen,
+            "valid boundary witnesses stay clean");
+
+      reset_runtime(witness_collect_options());
+      check_builder_node_index_witness(
+          8U, 8U, reflect::sanitize::runtime::site_engine_builder_push);
+      check_builder_node_index_witness(
+          uint32_max + 2U, uint32_max + 1U,
+          reflect::sanitize::runtime::site_engine_builder_push);
+      check_builder_size_witness(
+          uint32_max, 1U,
+          reflect::sanitize::runtime::site_engine_builder_size);
+      check_builder_pool_class_witness(
+          17U, 0U, 16U, 19U,
+          reflect::sanitize::runtime::site_engine_builder_pool_class);
+      check_builder_pool_class_witness(
+          16U, 19U, 16U, 19U,
+          reflect::sanitize::runtime::site_engine_builder_pool_class);
+      const std::string overlong{"\xC0\xAF", 2};
+      const std::string surrogate{"\xED\xA0\x80", 3};
+      const std::string too_large{"\xF4\x90\x80\x80", 4};
+      const std::string truncated{"x\xE2\x82", 3};
+      check_escape_decode_witness(
+          overlong, reflect::sanitize::runtime::site_scanner_decode_string);
+      check_escape_decode_witness(
+          surrogate, reflect::sanitize::runtime::site_parser_decode_string);
+      check_escape_decode_witness(
+          too_large, reflect::sanitize::runtime::site_parser_decode_string);
+      check_escape_decode_witness(
+          truncated, reflect::sanitize::runtime::site_scanner_decode_string);
+
+      const auto& state = active_runtime();
+      check(state.violation_seen, "decode and builder fixtures detected");
+      check_eq(state.report.entries().size(), std::size_t{9});
+      check_eq(state.report.dropped_count(), std::size_t{0});
+      check(state.report.entries()[0].error.code_id ==
+                code::builder_node_index_overflow,
+            "builder node table fixture code");
+      check(state.report.entries()[1].error.code_id ==
+                code::builder_node_index_overflow,
+            "builder node range fixture code");
+      check(state.report.entries()[2].error.code_id ==
+                code::builder_size_truncated,
+            "builder size fixture code");
+      check(state.report.entries()[3].error.code_id ==
+                code::builder_pool_class_invalid,
+            "builder pool capacity fixture code");
+      check(state.report.entries()[4].error.code_id ==
+                code::builder_pool_class_invalid,
+            "builder pool sentinel fixture code");
+      for (std::size_t index = 5U; index < 9U; ++index) {
+        check(state.report.entries()[index].error.code_id ==
+                  code::escape_decode_invalid,
+              "escape decode fixture code");
+      }
+      check_eq(state.report.entries()[0].site_id,
+               reflect::sanitize::runtime::site_engine_builder_push);
+      check_eq(state.report.entries()[2].site_id,
+               reflect::sanitize::runtime::site_engine_builder_size);
+      check_eq(state.report.entries()[3].site_id,
+               reflect::sanitize::runtime::site_engine_builder_pool_class);
+      check_eq(state.report.entries()[5].site_id,
+               reflect::sanitize::runtime::site_scanner_decode_string);
+      check_eq(state.report.entries()[6].site_id,
+               reflect::sanitize::runtime::site_parser_decode_string);
+      check_eq(state.report.entries()[5].file,
+               std::string{"src/formats/json/scanner.cppm"});
+      check_eq(state.report.entries()[6].file,
+               std::string{"src/formats/json/parser.cppm"});
+      check_eq(state.report.entries()[3].file,
+               std::string{"src/engine/engine.cppm"});
+      const std::string report = render_active_report_json(6);
+      check(report.find("\"name\":\"builder_node_index_overflow\"") !=
+                std::string::npos,
+            "builder node code rendered");
+      check(report.find("\"name\":\"builder_size_truncated\"") !=
+                std::string::npos,
+            "builder size code rendered");
+      check(report.find("\"name\":\"builder_pool_class_invalid\"") !=
+                std::string::npos,
+            "builder pool code rendered");
+      check(report.find("\"name\":\"escape_decode_invalid\"") !=
+                std::string::npos,
+            "escape decode code rendered");
       reset_runtime(build_default_options());
     }};
