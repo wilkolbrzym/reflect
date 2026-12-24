@@ -653,6 +653,39 @@ void check_parse_i64_case(std::string_view text, bool expected_ok,
       }
     }};
 
+// @test simd.endian.byte_lane_order
+[[maybe_unused]] static const registrar test_simd_endian_byte_lane_order{
+    "simd.endian.byte_lane_order", [] {
+      constexpr std::array<char, 8> bytes{
+          static_cast<char>(0x01), static_cast<char>(0x02),
+          static_cast<char>(0x03), static_cast<char>(0x04),
+          static_cast<char>(0x05), static_cast<char>(0x06),
+          static_cast<char>(0x07), static_cast<char>(0x08)};
+      check_eq(reflect::simd::detail::load_u64_le(bytes.data()),
+               std::uint64_t{0x0807060504030201ULL});
+      constexpr std::array<char, 2> pair{static_cast<char>(0x34),
+                                         static_cast<char>(0x12)};
+      check_eq(reflect::simd::detail::load_u16_le(pair.data()),
+               std::uint16_t{0x1234U});
+
+      override_scope scope;
+      check(set_isa_override(isa::swar), "set swar");
+      std::string block(64, 'a');
+      block[0] = '"';
+      block[63] = '\\';
+      check_masks(classify_block(block.data()),
+                  reference_prefix(block.data(), 64),
+                  "swar endian classification");
+      std::string text(128, 'a');
+      text[63] = static_cast<char>(0x80);
+      check_eq(scan_plain_run(text, 0), std::size_t{63});
+      std::string whitespace(128, ' ');
+      whitespace[0] = 'x';
+      whitespace[64] = 'x';
+      check_eq(skip_whitespace(whitespace, 0), std::size_t{0});
+      check_eq(skip_whitespace(whitespace, 1), std::size_t{64});
+    }};
+
 std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
 
 // @test simd.scan_plain.runs

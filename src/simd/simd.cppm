@@ -376,6 +376,8 @@ inline std::uint64_t prefix_mask(std::size_t count) noexcept {
 }
 
 inline bool all_digits8(std::uint64_t word, std::uint64_t& value) noexcept {
+  // The word bytes are in little-endian lane order: data[0] is the least
+  // significant byte. Callers load through detail::load_u64_le.
   const std::uint64_t x = word ^ 0x3030303030303030ULL;
   if (((x | (x + 0x7676767676767676ULL)) & 0x8080808080808080ULL) != 0) {
     return false;
@@ -508,9 +510,9 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
   std::size_t index = 0;
   const std::size_t leading = size % 8 == 0 ? 0 : size % 8;
   while (index + 2 <= leading) {
-    std::uint16_t pair = 0;
-    std::memcpy(&pair, data + index, sizeof(pair));
-    const std::uint32_t x = static_cast<std::uint32_t>(pair) ^ 0x3030U;
+    const std::uint32_t x =
+        static_cast<std::uint32_t>(detail::load_u16_le(data + index)) ^
+        0x3030U;
     if (((x | (x + 0x7676U)) & 0x8080U) != 0U) {
       return false;
     }
@@ -526,10 +528,8 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
   }
   const std::size_t remaining = size - index;
   if (remaining == 16) {
-    std::uint64_t high = 0;
-    std::uint64_t low = 0;
-    std::memcpy(&high, data + index, sizeof(high));
-    std::memcpy(&low, data + index + 8, sizeof(low));
+    const std::uint64_t high = detail::load_u64_le(data + index);
+    const std::uint64_t low = detail::load_u64_le(data + index + 8);
     std::uint64_t first = 0;
     std::uint64_t second = 0;
     const bool first_ok = detail::all_digits8(high, first);
@@ -541,8 +541,7 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
     return true;
   }
   if (remaining == 8) {
-    std::uint64_t chunk = 0;
-    std::memcpy(&chunk, data + index, sizeof(chunk));
+    const std::uint64_t chunk = detail::load_u64_le(data + index);
     std::uint64_t parsed = 0;
     if (!detail::all_digits8(chunk, parsed)) {
       return false;

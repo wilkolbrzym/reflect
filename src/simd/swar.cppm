@@ -3,7 +3,6 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <string_view>
 
 export module reflect.simd:swar;
@@ -116,8 +115,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
 
   block_masks masks;
   for (std::size_t offset = 0; offset < 64; offset += 8) {
-    std::uint64_t word = 0;
-    std::memcpy(&word, data + offset, sizeof(word));
+    const std::uint64_t word = load_u64_le(data + offset);
 
     const std::uint64_t whitespace =
         equal_high_bits(word, ws_space) | equal_high_bits(word, ws_tab) |
@@ -159,8 +157,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
   while (size - pos >= 64) {
     std::uint64_t stop = 0;
     for (std::size_t offset = 0; offset < 64; offset += 8) {
-      std::uint64_t word = 0;
-      std::memcpy(&word, data + pos + offset, sizeof(word));
+      const std::uint64_t word = load_u64_le(data + pos + offset);
       const std::uint64_t special =
           swar_detail::equal_high_bits(word, ch_quote) |
           swar_detail::equal_high_bits(word, ch_backslash) |
@@ -199,8 +196,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
   while (size - pos >= 64) {
     std::uint64_t whitespace = 0;
     for (std::size_t offset = 0; offset < 64; offset += 8) {
-      std::uint64_t word = 0;
-      std::memcpy(&word, data + pos + offset, sizeof(word));
+      const std::uint64_t word = load_u64_le(data + pos + offset);
       const std::uint64_t match =
           swar_detail::equal_high_bits(word, ws_space) |
           swar_detail::equal_high_bits(word, ws_tab) |
