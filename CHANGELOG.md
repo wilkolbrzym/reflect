@@ -26,6 +26,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, performance, tests:** Performance: Optimize stream and validation throughput ([#114](https://github.com/wilkolbrzym/reflect/pull/114)).
 - **ci, docs, tests, tooling:** CI: Wire adaptive fuzz and stress budgets into workflows ([#126](https://github.com/wilkolbrzym/reflect/pull/126)).
 - **api, json, performance, tests:** Performance: Optimize arena growth for large documents ([#115](https://github.com/wilkolbrzym/reflect/pull/115)).
+- **json, lexer, tests:** Performance: Optimize lexer scanning throughput ([#116](https://github.com/wilkolbrzym/reflect/pull/116)).
 
 ### Fixed
 
