@@ -115,48 +115,6 @@ struct node {
   std::vector<node> object;
 };
 
-inline node make_bool_node(bool value) {
-  node out;
-  out.kind = engine::kind::boolean;
-  out.boolean = value;
-  return out;
-}
-
-inline node make_int_node(std::int64_t value) {
-  node out;
-  out.kind = engine::kind::integer;
-  out.integer = value;
-  return out;
-}
-
-inline node make_double_node(double value) {
-  node out;
-  out.kind = engine::kind::floating;
-  out.floating = value;
-  return out;
-}
-
-inline node make_string_node(std::string value) {
-  node out;
-  out.kind = engine::kind::string;
-  out.string = std::move(value);
-  return out;
-}
-
-inline node make_array_node(std::vector<node> value) {
-  node out;
-  out.kind = engine::kind::array;
-  out.array = std::move(value);
-  return out;
-}
-
-inline node make_object_node(std::vector<node> value) {
-  node out;
-  out.kind = engine::kind::object;
-  out.object = std::move(value);
-  return out;
-}
-
 inline void set_member_value(node& member, const node& value) {
   std::string preserved_key = std::move(member.key);
   member = value;
@@ -373,14 +331,25 @@ struct emit_frame {
   std::vector<engine::builder::object_entry> members;
 };
 
-inline engine::document to_document(const node& input) {
-  engine::builder out;
+inline void push_emit_frame(small_stack<emit_frame, 8>& stack,
+                            const node* source) {
+  emit_frame frame;
+  frame.source = source;
+  if (source->kind == engine::kind::array) {
+    frame.elements.reserve(source->array.size());
+  } else {
+    frame.members.reserve(source->object.size());
+  }
+  stack.push(std::move(frame));
+}
+
+inline std::uint32_t emit_node(engine::builder& out, const node& input) {
   if (input.kind != engine::kind::array &&
       input.kind != engine::kind::object) {
-    return out.finish(emit_scalar_node(out, input));
+    return emit_scalar_node(out, input);
   }
   small_stack<emit_frame, 8> stack;
-  stack.push(emit_frame{&input, 0, {}, {}});
+  push_emit_frame(stack, &input);
   std::uint32_t root = 0;
   while (!stack.empty()) {
     emit_frame& top = stack.top();
@@ -399,7 +368,7 @@ inline engine::document to_document(const node& input) {
                               : &source->object[index];
       if (child->kind == engine::kind::array ||
           child->kind == engine::kind::object) {
-        stack.push(emit_frame{child, 0, {}, {}});
+        push_emit_frame(stack, child);
       } else {
         const std::uint32_t id = emit_scalar_node(out, *child);
         if (source->kind == engine::kind::array) {
@@ -431,7 +400,12 @@ inline engine::document to_document(const node& input) {
       }
     }
   }
-  return out.finish(root);
+  return root;
+}
+
+inline engine::document to_document(const node& input) {
+  engine::builder out;
+  return out.finish(emit_node(out, input));
 }
 
 inline const node* find_member(const node& object, std::string_view key) {
@@ -935,22 +909,19 @@ inline std::string build_path(const path_arena& paths,
   return out;
 }
 
-inline node make_operation(const char* name, std::string path,
-                           const node* value) {
-  std::vector<node> members;
+inline std::uint32_t emit_operation(engine::builder& out, const char* name,
+                                    const std::string& path,
+                                    const node* value) {
+  std::vector<engine::builder::object_entry> members;
   members.reserve(value == nullptr ? 2 : 3);
-  node op_member = make_string_node(name);
-  op_member.key = "op";
-  members.push_back(std::move(op_member));
-  node path_member = make_string_node(std::move(path));
-  path_member.key = "path";
-  members.push_back(std::move(path_member));
+  members.push_back(engine::builder::object_entry{"op", out.make_string(name)});
+  members.push_back(
+      engine::builder::object_entry{"path", out.make_string(path)});
   if (value != nullptr) {
-    node value_member = *value;
-    value_member.key = "value";
-    members.push_back(std::move(value_member));
+    members.push_back(
+        engine::builder::object_entry{"value", emit_node(out, *value)});
   }
-  return make_object_node(std::move(members));
+  return out.make_object(std::move(members));
 }
 
 enum class diff_task_kind : std::uint8_t {
@@ -968,8 +939,8 @@ struct diff_task {
 };
 
 inline void diff_nodes(const node& left_root, const node& right_root,
-                       const std::string& root_path,
-                       std::vector<node>& operations) {
+                       const std::string& root_path, engine::builder& out,
+                       std::vector<std::uint32_t>& operation_ids) {
   if (equal(left_root, right_root)) {
     return;
   }
@@ -980,18 +951,19 @@ inline void diff_nodes(const node& left_root, const node& right_root,
     const diff_task task = stack.top();
     stack.pop();
     if (task.kind == diff_task_kind::emit_remove) {
-      operations.push_back(make_operation(
-          "remove", build_path(paths, root_path, task.path_id), nullptr));
+      operation_ids.push_back(emit_operation(
+          out, "remove", build_path(paths, root_path, task.path_id), nullptr));
       continue;
     }
     if (task.kind == diff_task_kind::emit_add) {
-      operations.push_back(make_operation(
-          "add", build_path(paths, root_path, task.path_id), task.right));
+      operation_ids.push_back(emit_operation(
+          out, "add", build_path(paths, root_path, task.path_id), task.right));
       continue;
     }
     if (task.kind == diff_task_kind::emit_replace) {
-      operations.push_back(make_operation(
-          "replace", build_path(paths, root_path, task.path_id), task.right));
+      operation_ids.push_back(emit_operation(
+          out, "replace", build_path(paths, root_path, task.path_id),
+          task.right));
       continue;
     }
     const node& left = *task.left;
@@ -1077,8 +1049,8 @@ inline void diff_nodes(const node& left_root, const node& right_root,
       continue;
     }
     if (!leaf_equal(left, right)) {
-      operations.push_back(make_operation(
-          "replace", build_path(paths, root_path, task.path_id), &right));
+      operation_ids.push_back(emit_operation(
+          out, "replace", build_path(paths, root_path, task.path_id), &right));
     }
   }
 }
@@ -1267,10 +1239,10 @@ inline engine::result<engine::document> diff(const engine::document& left,
                                              const engine::document& right) {
   const detail::node left_node = detail::from_value(left.root());
   const detail::node right_node = detail::from_value(right.root());
-  std::vector<detail::node> operations;
-  detail::diff_nodes(left_node, right_node, std::string{}, operations);
-  return detail::to_document(
-      detail::make_array_node(std::move(operations)));
+  engine::builder out;
+  std::vector<std::uint32_t> operation_ids;
+  detail::diff_nodes(left_node, right_node, std::string{}, out, operation_ids);
+  return out.finish(out.make_array(std::move(operation_ids)));
 }
 
 inline engine::result<engine::document> diff_json(
