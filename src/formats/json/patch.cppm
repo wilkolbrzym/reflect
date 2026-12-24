@@ -104,29 +104,6 @@ using parse_options = engine::format::parse_options;
 
 namespace detail {
 
-struct node {
-  engine::kind kind = engine::kind::null_value;
-  bool boolean = false;
-  std::int64_t integer = 0;
-  double floating = 0.0;
-  std::string string;
-  std::string key;
-  std::vector<node> array;
-  std::vector<node> object;
-};
-
-inline void set_member_value(node& member, const node& value) {
-  std::string preserved_key = std::move(member.key);
-  member = value;
-  member.key = std::move(preserved_key);
-}
-
-inline void set_member_value(node& member, node&& value) {
-  std::string preserved_key = std::move(member.key);
-  member = std::move(value);
-  member.key = std::move(preserved_key);
-}
-
 // LIFO stack with inline storage for the common shallow case and a heap
 // overflow for deep documents. Keeps iterative traversals stack-safe without
 // allocating on every small conversion.
@@ -161,6 +138,152 @@ class small_stack {
   std::size_t count_ = 0;
   std::vector<T> overflow_;
 };
+
+struct node_shallow_copy_tag {};
+
+struct node {
+  engine::kind kind = engine::kind::null_value;
+  bool boolean = false;
+  std::int64_t integer = 0;
+  double floating = 0.0;
+  std::string string;
+  std::string key;
+  std::vector<node> array;
+  std::vector<node> object;
+
+  node() = default;
+  node(const node& other);
+  node(const node& other, node_shallow_copy_tag);
+  node(node&&) noexcept;
+  node& operator=(const node& other);
+  node& operator=(node&&) noexcept;
+  ~node() noexcept;
+};
+
+inline node::node(const node& source, node_shallow_copy_tag)
+    : kind(source.kind),
+      boolean(source.boolean),
+      integer(source.integer),
+      floating(source.floating),
+      string(source.string),
+      key(source.key) {}
+
+struct copy_frame {
+  const std::vector<node>* source = nullptr;
+  std::vector<node>* target = nullptr;
+  std::size_t next = 0;
+};
+
+// Copies nested containers with an explicit frame stack so deep value copies
+// never grow the call stack once per nesting level.
+inline void copy_child_vectors(const std::vector<node>& source,
+                               std::vector<node>& target) {
+  if (source.empty()) {
+    return;
+  }
+  target.reserve(source.size());
+  small_stack<copy_frame, 8> stack;
+  stack.push(copy_frame{&source, &target, 0});
+  while (!stack.empty()) {
+    copy_frame& frame = stack.top();
+    if (frame.next >= frame.source->size()) {
+      stack.pop();
+      continue;
+    }
+    const std::size_t index = frame.next++;
+    const node& source_child = (*frame.source)[index];
+    frame.target->emplace_back(source_child, node_shallow_copy_tag{});
+    node& target_child = frame.target->back();
+    if (!source_child.array.empty()) {
+      target_child.array.reserve(source_child.array.size());
+      stack.push(copy_frame{&source_child.array, &target_child.array, 0});
+    }
+    if (!source_child.object.empty()) {
+      target_child.object.reserve(source_child.object.size());
+      stack.push(copy_frame{&source_child.object, &target_child.object, 0});
+    }
+  }
+}
+
+inline node::node(const node& other)
+    : node(other, node_shallow_copy_tag{}) {
+  copy_child_vectors(other.array, array);
+  copy_child_vectors(other.object, object);
+}
+
+inline node::node(node&&) noexcept = default;
+
+inline node& node::operator=(const node& other) {
+  if (this == &other) {
+    return *this;
+  }
+  // Build the copy before moving it into place so allocation failure leaves
+  // the target unchanged.
+  node copy{other};
+  *this = std::move(copy);
+  return *this;
+}
+
+inline node& node::operator=(node&&) noexcept = default;
+
+inline bool children_are_leaves(const node& root) noexcept {
+  for (const node& child : root.array) {
+    if (!child.array.empty() || !child.object.empty()) {
+      return false;
+    }
+  }
+  for (const node& child : root.object) {
+    if (!child.array.empty() || !child.object.empty()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Tears down nested node ownership with an explicit pending-vector stack.
+// Leaf children are left to the member vector destructors, which only recurse
+// one bounded frame because the leaf node destructor returns immediately.
+inline void destroy_nested_nodes(node& root) noexcept {
+  if (root.array.empty() && root.object.empty()) {
+    return;
+  }
+  if (children_are_leaves(root)) {
+    return;
+  }
+  small_stack<std::vector<node>, 8> pending;
+  if (!root.array.empty()) {
+    pending.push(std::move(root.array));
+  }
+  if (!root.object.empty()) {
+    pending.push(std::move(root.object));
+  }
+  while (!pending.empty()) {
+    std::vector<node> children = std::move(pending.top());
+    pending.pop();
+    for (node& child : children) {
+      if (!child.array.empty()) {
+        pending.push(std::move(child.array));
+      }
+      if (!child.object.empty()) {
+        pending.push(std::move(child.object));
+      }
+    }
+  }
+}
+
+inline node::~node() noexcept { destroy_nested_nodes(*this); }
+
+inline void set_member_value(node& member, const node& value) {
+  std::string preserved_key = std::move(member.key);
+  member = value;
+  member.key = std::move(preserved_key);
+}
+
+inline void set_member_value(node& member, node&& value) {
+  std::string preserved_key = std::move(member.key);
+  member = std::move(value);
+  member.key = std::move(preserved_key);
+}
 
 inline bool initialize_node_from_value(node& out, const engine::value& input) {
   out.kind = input.type();

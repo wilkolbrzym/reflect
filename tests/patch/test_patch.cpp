@@ -95,6 +95,106 @@ void expect_apply_failure(std::string_view target, std::string_view patch_text,
   }
 }
 
+void expect_apply_result_failure(const reflect::engine::result<document>& result,
+                                 error_code expected_code,
+                                 std::string_view expected_path,
+                                 std::string_view expected_message,
+                                 std::string_view what) {
+  if (result) {
+    fail(std::string{what} + " unexpectedly succeeded");
+  }
+  const auto& error = result.error();
+  if (error.code != expected_code ||
+      std::string_view{error.path} != expected_path ||
+      std::string_view{error.message} != expected_message ||
+      error.offset != 0 || error.line != 0 || error.column != 0) {
+    fail(std::string{what} + ": wrong error: got code " +
+         std::to_string(static_cast<unsigned int>(error.code)) +
+         " message " + quote(error.message) + " path " + quote(error.path) +
+         ", expected code " +
+         std::to_string(static_cast<unsigned int>(expected_code)) +
+         " message " + quote(expected_message) + " path " +
+         quote(expected_path) + " with zero location");
+  }
+}
+
+std::uint32_t make_deep_array_value(reflect::engine::builder& builder,
+                                    std::size_t depth,
+                                    std::int64_t leaf) {
+  std::uint32_t root = builder.make_int64(leaf);
+  for (std::size_t level = 0; level < depth; ++level) {
+    root = builder.make_array({root});
+  }
+  return root;
+}
+
+std::uint32_t make_deep_object_value(reflect::engine::builder& builder,
+                                     std::size_t depth,
+                                     std::int64_t leaf) {
+  std::uint32_t root = builder.make_int64(leaf);
+  for (std::size_t level = 0; level < depth; ++level) {
+    root = builder.make_object({{"k", root}});
+  }
+  return root;
+}
+
+std::uint32_t make_value_operation(reflect::engine::builder& builder,
+                                   std::string_view op, std::string_view path,
+                                   std::uint32_t value_id) {
+  return builder.make_object({
+      {"op", builder.make_string(op)},
+      {"path", builder.make_string(path)},
+      {"value", value_id}});
+}
+
+std::uint32_t make_from_operation(reflect::engine::builder& builder,
+                                  std::string_view op, std::string_view from,
+                                  std::string_view path) {
+  return builder.make_object({
+      {"op", builder.make_string(op)},
+      {"path", builder.make_string(path)},
+      {"from", builder.make_string(from)}});
+}
+
+std::uint32_t make_remove_operation(reflect::engine::builder& builder,
+                                    std::string_view path) {
+  return builder.make_object({
+      {"op", builder.make_string("remove")},
+      {"path", builder.make_string(path)}});
+}
+
+void expect_deep_array_at(value current, std::size_t depth,
+                          std::int64_t expected, std::string_view what) {
+  for (std::size_t level = 0; level < depth; ++level) {
+    if (!current.is_array() || current.size() != 1) {
+      fail(std::string{what} + ": expected single-element array at level " +
+           std::to_string(level));
+    }
+    current = current[std::size_t{0}];
+  }
+  if (!current.is_int64() || current.as_int64() != expected) {
+    fail(std::string{what} + ": expected integer leaf " +
+         std::to_string(expected));
+  }
+}
+
+void expect_deep_object_at(value current, std::size_t depth,
+                           std::string_view key, std::int64_t expected,
+                           std::string_view what) {
+  for (std::size_t level = 0; level < depth; ++level) {
+    if (!current.is_object() || current.size() != 1 ||
+        current.key_at(0) != key) {
+      fail(std::string{what} + ": expected single-member object at level " +
+           std::to_string(level));
+    }
+    current = current[key];
+  }
+  if (!current.is_int64() || current.as_int64() != expected) {
+    fail(std::string{what} + ": expected integer leaf " +
+         std::to_string(expected));
+  }
+}
+
 void expect_apply_render(std::string_view target, std::string_view patch_text,
                          std::string_view expected,
                          std::string_view what) {
@@ -1617,6 +1717,208 @@ void expect_diff_structure(const document& patch_document,
           check(residual.has_value() && render(*residual) == "[]",
                 "deep branching diff roundtrip");
         }
+      }
+    }};
+
+// @test patch.deep_array_destruction_safety
+[[maybe_unused]] static const registrar test_patch_deep_array_destruction{
+    "patch.deep_array_destruction_safety", [] {
+      constexpr std::size_t depth = 200000;
+      reflect::engine::builder builder;
+      const std::uint32_t root = make_deep_array_value(builder, depth, 1);
+      const document deep_doc = builder.finish(root);
+
+      auto identity = apply_patch(deep_doc, "[]");
+      check(identity.has_value(), "deep array identity patch applies");
+      if (identity) {
+        expect_deep_array_at(identity->root(), depth, 1,
+                             "deep array identity result");
+        auto residual = diff(*identity, deep_doc);
+        check(residual.has_value() && render(*residual) == "[]",
+              "deep array identity diff is empty");
+      }
+      auto no_change = diff(deep_doc, deep_doc);
+      check(no_change.has_value() && render(*no_change) == "[]",
+            "deep array self diff is empty");
+      auto failed = apply_patch(deep_doc, R"([{"op":"remove","path":""}])");
+      check(!failed.has_value(), "deep array root removal rejected");
+      if (!failed) {
+        check(failed.error().code == error_code::invalid_pointer &&
+                  std::string_view{failed.error().message} ==
+                      "cannot remove document root" &&
+                  std::string_view{failed.error().path}.empty() &&
+                  failed.error().offset == 0 && failed.error().line == 0 &&
+                  failed.error().column == 0,
+              "deep array root removal error contract");
+      }
+    }};
+
+// @test patch.deep_object_lifetime_safety
+[[maybe_unused]] static const registrar test_patch_deep_object_lifetime{
+    "patch.deep_object_lifetime_safety", [] {
+      constexpr std::size_t depth = 65536;
+      reflect::engine::builder builder;
+      const std::uint32_t root = make_deep_object_value(builder, depth, 5);
+      const document deep_doc = builder.finish(root);
+
+      auto identity = apply_patch(deep_doc, "[]");
+      check(identity.has_value(), "deep object identity patch applies");
+      if (identity) {
+        expect_deep_object_at(identity->root(), depth, "k", 5,
+                              "deep object identity result");
+        auto residual = diff(*identity, deep_doc);
+        check(residual.has_value() && render(*residual) == "[]",
+              "deep object identity diff is empty");
+      }
+      auto no_change = diff(deep_doc, deep_doc);
+      check(no_change.has_value() && render(*no_change) == "[]",
+            "deep object self diff is empty");
+    }};
+
+// @test patch.deep_node_copy_move_safety
+[[maybe_unused]] static const registrar test_patch_deep_node_copy_move{
+    "patch.deep_node_copy_move_safety", [] {
+      constexpr std::size_t depth = 65536;
+      {
+        reflect::engine::builder patch_builder;
+        const std::uint32_t deep =
+            make_deep_array_value(patch_builder, depth, 2);
+        const std::uint32_t operations = patch_builder.make_array({
+            make_value_operation(patch_builder, "add", "/0", deep),
+            make_value_operation(patch_builder, "replace", "/0", deep),
+            make_value_operation(patch_builder, "add", "/-", deep),
+            make_remove_operation(patch_builder, "/1"),
+            make_from_operation(patch_builder, "move", "/0", "/-")});
+        const document patch_doc = patch_builder.finish(operations);
+        auto result = apply_patch(parse_ok("[7]"), patch_doc);
+        check(result.has_value(), "deep array add/replace/move patch applies");
+        if (result) {
+          const value root = result->root();
+          check(root.is_array() && root.size() == 2,
+                "deep array copy/move result shape");
+          if (root.is_array() && root.size() == 2) {
+            expect_deep_array_at(root[std::size_t{0}], depth, 2,
+                                 "deep array copy/move first element");
+            expect_deep_array_at(root[std::size_t{1}], depth, 2,
+                                 "deep array copy/move second element");
+          }
+        }
+      }
+      {
+        reflect::engine::builder patch_builder;
+        const std::uint32_t deep =
+            make_deep_object_value(patch_builder, depth, 7);
+        const std::uint32_t operations = patch_builder.make_array({
+            make_value_operation(patch_builder, "add", "/a", deep),
+            make_value_operation(patch_builder, "replace", "/a", deep),
+            make_from_operation(patch_builder, "copy", "/a", "/b"),
+            make_from_operation(patch_builder, "move", "/a", "/c"),
+            make_value_operation(patch_builder, "add", "/d", deep),
+            make_value_operation(patch_builder, "add", "/e", deep),
+            make_remove_operation(patch_builder, "/e")});
+        const document patch_doc = patch_builder.finish(operations);
+        auto result =
+            apply_patch(parse_ok(R"({"keep":true})"), patch_doc);
+        check(result.has_value(),
+              "deep object add/copy/move/remove patch applies");
+        if (result) {
+          const value root = result->root();
+          check(root.is_object() && root.size() == 4,
+                "deep object copy/move result shape");
+          if (root.is_object() && root.size() == 4) {
+            check(root["keep"].is_bool() && root["keep"].as_bool(),
+                  "deep object copy/move keeps existing member");
+            check(!root.find("a").has_value(),
+                  "deep object move removes source member");
+            check(!root.find("e").has_value(),
+                  "deep object remove drops deep member");
+            expect_deep_object_at(root["b"], depth, "k", 7,
+                                  "deep object copy result");
+            expect_deep_object_at(root["c"], depth, "k", 7,
+                                  "deep object move result");
+            expect_deep_object_at(root["d"], depth, "k", 7,
+                                  "deep object add result");
+          }
+        }
+      }
+    }};
+
+// @test patch.deep_root_and_error_cleanup_safety
+[[maybe_unused]] static const registrar test_patch_deep_root_errors{
+    "patch.deep_root_and_error_cleanup_safety", [] {
+      constexpr std::size_t depth = 32768;
+      {
+        reflect::engine::builder patch_builder;
+        const std::uint32_t deep =
+            make_deep_array_value(patch_builder, depth, 4);
+        const std::uint32_t operations = patch_builder.make_array({
+            make_value_operation(patch_builder, "replace", "", deep)});
+        const document patch_doc = patch_builder.finish(operations);
+        auto replaced = apply_patch(parse_ok("0"), patch_doc);
+        check(replaced.has_value(), "deep root replace applies");
+        if (replaced) {
+          expect_deep_array_at(replaced->root(), depth, 4,
+                               "deep root replace result");
+        }
+      }
+      {
+        reflect::engine::builder patch_builder;
+        const std::uint32_t deep =
+            make_deep_object_value(patch_builder, depth, 5);
+        const std::uint32_t operations = patch_builder.make_array({
+            make_value_operation(patch_builder, "add", "", deep)});
+        const document patch_doc = patch_builder.finish(operations);
+        auto added = apply_patch(parse_ok("true"), patch_doc);
+        check(added.has_value(), "deep root add applies");
+        if (added) {
+          expect_deep_object_at(added->root(), depth, "k", 5,
+                                "deep root add result");
+        }
+      }
+      {
+        reflect::engine::builder target_builder;
+        const std::uint32_t target_value =
+            make_deep_object_value(target_builder, depth, 6);
+        const document deep_target = target_builder.finish(target_value);
+
+        reflect::engine::builder patch_builder;
+        const std::uint32_t patch_value =
+            make_deep_object_value(patch_builder, depth, 6);
+        const std::uint32_t operations = patch_builder.make_array({
+            make_value_operation(patch_builder, "test", "", patch_value),
+            make_value_operation(patch_builder, "replace", "/missing",
+                                 patch_value)});
+        const document deep_patch = patch_builder.finish(operations);
+
+        auto missing = apply_patch(deep_target, deep_patch);
+        expect_apply_result_failure(missing, error_code::missing_key,
+                                    "/missing", "missing key 'missing'",
+                                    "deep replace missing key");
+        auto mismatch = apply_patch(parse_ok("0"), deep_patch);
+        expect_apply_result_failure(
+            mismatch, error_code::conflict, "",
+            "test failed: values are not equal", "deep test mismatch");
+      }
+      {
+        reflect::engine::builder target_builder;
+        const std::uint32_t deep =
+            make_deep_array_value(target_builder, depth, 8);
+        const std::uint32_t target_root = target_builder.make_object({
+            {"a", deep}, {"b", target_builder.make_int64(0)}});
+        const document deep_target = target_builder.finish(target_root);
+
+        auto copy_failed = apply_patch(
+            deep_target,
+            R"([{"op":"copy","from":"/a","path":"/b/x"}])");
+        expect_apply_result_failure(
+            copy_failed, error_code::type_mismatch, "/b/x",
+            "pointer step into scalar value", "deep copy failure cleanup");
+        auto move_failed = apply_patch(
+            deep_target,
+            R"([{"op":"move","from":"/a","path":"/b/x"}])");
+        expect_apply_result_failure(
+            move_failed, error_code::type_mismatch, "/b/x",
+            "pointer step into scalar value", "deep move failure cleanup");
       }
     }};
 
