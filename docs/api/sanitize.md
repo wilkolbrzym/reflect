@@ -9,10 +9,11 @@ implementation unit, and a deterministic fixed-capacity shadow, allocation,
 provenance, and quarantine slice. Reflect-aware witness hooks compile only
 when `REFLECTSAN_WITNESS=ON`; normal builds do not import or run them. The
 optional `reflectsan` CLI builds only when `REFLECT_BUILD_TOOLS=ON` and
-provides deterministic `inspect` and `manifest` subcommands. The compiler pass,
-automatic hook insertion, and CI/fuzz integration described in
-[../design/reflectsan.md](../design/reflectsan.md) remain proposed; LLVM 23
-plugin development headers are not installed on the current host.
+provides deterministic `inspect`, `manifest`, `compile`, `run`, and `help`
+subcommands. The compiler pass, automatic hook insertion, and CI/fuzz
+integration described in [../design/reflectsan.md](../design/reflectsan.md)
+remain proposed; LLVM 23 plugin development headers are not installed on the
+current host.
 
 ## Modules and exports
 
@@ -27,7 +28,9 @@ engine-kind `check_dom` wrapper and re-exports the core API.
 | `category`, `category_name`, `category_of` | Range-based category (`reflect`, `address`, `temporal`, `arithmetic`, `type`, `config`) |
 | `code`, `code_name` | Stable numeric diagnostic codes and snake_case names across reserved ranges |
 | `diagnostic`, `provenance_entry`, `site_location`, `validation_result` | First-violation description with optional path, provenance, and site metadata |
-| `parser_witness`, `check_parser` | Parser boundary witness: position, source offset overflow, pending member state |
+| `parser_witness`, `check_parser` | Parser boundary witness: position, source offset overflow, depth maximum, pending member state |
+| `check_ondemand_token_pointer`, `check_ondemand_token_index`, `check_ondemand_depth_walk` | On-demand token pointer, token index, and depth walk witnesses |
+| `simd_block_witness`, `check_simd_block` | SIMD block bounds, valid-mask popcount, and observed-mask containment witness |
 | `check_stream_segment`, `check_stream_rebase` | Stream framing bounds and error rebase overflow witnesses |
 | `check_patch_path_token`, `check_patch_frame_next`, `check_patch_node` | Patch path decode UTF-8, traversal frame bounds, and copied node kind witnesses |
 | `check_builder_mark` | Builder element or member mark does not exceed the current table size |
@@ -78,8 +81,15 @@ counts when a container subtree closes. `count` is the direct element count
 for arrays and the member count for objects.
 
 `check_parser` validates parser position against input size, source base plus
-input size against uint32 offset capacity, and that no pending member indexes
-remain at a value boundary.
+input size against uint32 offset capacity, depth against `max_depth`, and that
+no pending member indexes remain at a completed value boundary when
+`require_empty_pending` is set. `check_ondemand_token_pointer` requires the
+token offset to be below the token count; `check_ondemand_token_index` requires
+the token index to be below the token count; `check_ondemand_depth_walk`
+requires a non-empty token array, a token index in range, and depth not above
+the preceding token count. `check_simd_block` requires the block range inside
+the input, `block_length <= 64`, the valid-mask popcount equal to
+`block_length`, and observed mask bits inside the valid mask.
 
 `check_stream_segment` validates ordered stream segment bounds inside the
 input. `check_stream_rebase` validates that a stream error base plus relative
@@ -230,6 +240,16 @@ deterministic and emit no timestamps, hostnames, or absolute paths:
   `reflectsan.report.v1` schema, code/name/category consistency, per-thread
   contiguous sequences, and duplicate-entry suppression, then reprints the
   report with canonical field and `(thread_id, sequence)` entry order.
+- `reflectsan compile [--mode <mode>] [--dry-run] -- <compiler command>`:
+  validates the mode, prepends the witness compile definitions, and executes
+  the command. `--dry-run` prints the exact shell-quoted command line without
+  executing it. The compiler pass is not injected until plugin headers exist.
+- `reflectsan run [--mode <mode>] [--options <key=value>] [--dry-run] -- <binary> [args...]`:
+  validates runtime options with the runtime parser, composes
+  `REFLECTSAN_OPTIONS` from the mode and options, and runs the child; it
+  returns the child exit code, or 128 plus the signal for a terminated child.
+  `--dry-run` prints the environment prefix and shell-quoted command line.
+- `reflectsan help`: prints the usage line and exits zero.
 - `reflectsan manifest` validates the static site table for folded id and key
   collisions and prints the sorted `reflectsan.manifest.v1` site and proof
   table. Each site descriptor contains `site_id`, `site_key`, `file`, `line`,
@@ -245,10 +265,11 @@ direct use by tooling and tests.
 
 With `REFLECTSAN_WITNESS=ON`, hooks call the runtime at deterministic site
 identities for engine builder finish, text views, and element/member marks,
-scanner tape build, parser run completion, serializer document stringify,
-on-demand decoded string insertion, stream segment/rebase checks, and patch
-pointer/frame/node checks. Builder mark hooks report
-`builder_mark_nonmonotonic` at the updated site descriptors without changing
-the builder fallback result. Hook failures report the first witness diagnostic
-without changing library return values; valid inputs keep identical
+scanner tape build and SIMD block classification, parser run completion and
+per-value boundaries, serializer document stringify, on-demand decoded string
+insertion, typed token read, token pointer and depth walk, stream
+segment/rebase checks, and patch pointer/frame/node checks. Builder mark hooks
+report `builder_mark_nonmonotonic` at the updated site descriptors without
+changing the builder fallback result. Hook failures report the first witness
+diagnostic without changing library return values; valid inputs keep identical
 serialization and checksums. Normal builds compile the hooks out.

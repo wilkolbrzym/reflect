@@ -26,10 +26,15 @@ if(REFLECT_BUILD_TESTS)
     NAME sanitize.tool.cli
     COMMAND reflectsan_tool_tests cli
   )
+  add_test(
+    NAME sanitize.tool.compile_run
+    COMMAND reflectsan_tool_tests compile_run
+  )
   set_tests_properties(
     sanitize.tool.manifest
     sanitize.tool.inspect
     sanitize.tool.cli
+    sanitize.tool.compile_run
     PROPERTIES
       LABELS "unit;sanitize"
       TIMEOUT 120

@@ -262,13 +262,13 @@ are proposed to be called from sanitizer builds at the listed boundaries.
 | Engine DOM nodes | non-empty document has node 0 of kind null, `root_index < nodes.size()`, each kind is valid, `flag` is set only for boolean or floating raw-token nodes | `builder::finish`, DOM parse completion | Implemented as `check_dom` |
 | DOM containers | array slice lies in `elements`; every element index is `< nodes.size()`; object slice lies in `members`; every member key range lies in text; every value index is `< nodes.size()` | DOM parse, serializer traversal, patch conversion, reflective conversion | Implemented as `check_dom` |
 | Scanner tape | every token range satisfies `begin <= end <= input.size()`; container delimiters match kind; scalar lexemes are non-empty and match literal/quote shape; `subtree_end` is one past the subtree and lies in `(index, token_count]`; container `count` equals direct element count or member count; object children alternate key string and value; depth does not exceed configured limit | `scanner::structural_index::build`, on-demand document parse | Implemented as `check_tape` |
-| On-demand views | token pointer lies in the document token array; token index used by decoded cache is in range; decoded result is valid UTF-8; `current_depth` walk stays inside the token array | on-demand value construction and decode cache lookup | Partially implemented: decoded UTF-8 hook at decode insertion; token pointer/index and depth walk proposed |
-| Parser offsets | `pos_ <= input.size()`, `source_base_ + offset` does not exceed `UINT32_MAX`, pending marks and member indexes are in range, depth never exceeds `max_depth` | parser value, member, and finish paths | Partially implemented: position, source base overflow, pending-empty hook at run completion; depth and per-value boundaries proposed |
+| On-demand views | token pointer lies in the document token array; token index used by decoded cache is in range; decoded result is valid UTF-8; `current_depth` walk stays inside the token array | on-demand value construction and decode cache lookup | Implemented as `check_utf8`, `check_ondemand_token_pointer`, `check_ondemand_token_index`, and `check_ondemand_depth_walk`; hooks at decode insertion, typed read, and depth walk |
+| Parser offsets | `pos_ <= input.size()`, `source_base_ + offset` does not exceed `UINT32_MAX`, pending marks and member indexes are in range, depth never exceeds `max_depth` | parser value, member, and finish paths | Implemented as `check_parser`; position, source base overflow, depth, and pending-empty checks at value boundary and run completion |
 | UTF-8 and escape decode | output bytes are valid UTF-8 for escaped and raw string paths; accepted escapes reject overlong forms, surrogates, and values above U+10FFFF | scanner decode, on-demand decode, parser decode | UTF-8 validation implemented as `check_utf8`; decode witnesses proposed |
 | Patch traversal | operation paths decode to valid pointers, frame `next <= source.size()`, array indices parse without overflow, copied node conversion indexes stay in range | `apply_patch`, `diff` conversion | Proposed |
 | Stream framing | each document segment is within input capacity, rebased offsets do not overflow, document index paths are consistent | `document_stream` boundaries | Proposed |
 | Builder and arena | LIFO marks monotonic; pushed node indexes fit `uint32_t`; pool allocator size class is in range; reserved sizes and text appends do not truncate `uint32_t` | `engine::builder` push/mark/append | Partially implemented: `builder::finish` DOM and `text_view` range hooks; marks, push overflow, pool class, and append truncation proposed |
-| SIMD scanning | block reads stay within size or guarded tail; mask popcounts match emitted indices; parser guarded AVX2 path reads only within `size - index >= 32` | SIMD kernels, parser fast paths | Proposed with ordinary bounds checks in `full`; checksum identity tested |
+| SIMD scanning | block reads stay within size or guarded tail; mask popcounts match emitted indices; parser guarded AVX2 path reads only within `size - index >= 32` | SIMD kernels, parser fast paths | Implemented as `check_simd_block`: block bounds, valid-mask popcount, and observed-mask containment at scanner block classification |
 
 These invariants are derived from the current implementation, including
 `document::node` (kind, flag, offset/length payload), `document::member`,
@@ -541,7 +541,10 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
 - `category`, `code`, `code_name`, `category_name`, `category_of`, and
   `diagnostic` with optional path and provenance plus owned report copies.
 - `check_text_range`, `check_dom`, `check_tape`, `check_utf8`, `check_parser`,
-  and `check_builder_mark` with fixed first-failure order.
+  `check_ondemand_token_pointer`, `check_ondemand_token_index`,
+  `check_ondemand_depth_walk`, `check_simd_block`, `check_stream_segment`,
+  `check_stream_rebase`, `check_patch_path_token`, `check_patch_frame_next`,
+  `check_patch_node`, and `check_builder_mark` with fixed first-failure order.
 - `report_builder` with contiguous retained sequences, deduplication over
   limit/path/provenance, cap and duplicate accounting, and the complete
   `reflectsan.report.v1` writer including mode, thread_id, site metadata,
@@ -566,14 +569,16 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   the canonical option string so names and contents are directory-independent.
 - Opt-in MACRO `REFLECTSAN_WITNESS` hooks at engine `builder::finish`,
   `builder::text_view`, `builder::make_array_since`, and
-  `builder::make_object_since`, scanner `structural_index::build`, parser `run`
-  completion, serializer document stringify, on-demand decoded string
-  insertion, stream segment/rebase checks, and patch pointer/frame/node
-  checks. Normal builds compile hooks out.
+  `builder::make_object_since`, scanner `structural_index::build` and SIMD
+  block classification, parser `run` completion and per-value boundaries,
+  serializer document stringify, on-demand decoded string insertion, typed
+  token read, token pointer and depth walk, stream segment/rebase checks, and
+  patch pointer/frame/node checks. Normal builds compile hooks out.
 - Sorted static site manifest export (`site_descriptor`, `site_manifest()`,
-  `site_manifest_valid()`) and the opt-in `tools/reflectsan` CLI with
-  deterministic `inspect` schema validation/canonicalization and `manifest`
-  output. The tool builds only with `REFLECT_BUILD_TOOLS=ON`.
+  `site_manifest_valid()`, 20 sites) and the opt-in `tools/reflectsan` CLI with
+  deterministic `inspect` schema validation/canonicalization, `manifest`
+  output, and witness `compile`/`run` wrappers with explicit `--dry-run` and
+  `help`. The tool builds only with `REFLECT_BUILD_TOOLS=ON`.
 
 Tests live in `tests/sanitize/test_sanitize.cpp`,
 `tests/sanitize/test_runtime.cpp`, `tests/sanitize/test_shadow.cpp`, and
@@ -585,10 +590,9 @@ ordering, shadow/lifetime/quarantine/provenance transitions, and hook fixtures
 with unchanged outputs.
 
 Remaining proposed: Clang and GCC compiler passes, automatic hook insertion,
-a separate linked `reflectsan_rt` C ABI target, remaining on-demand
-token/depth, parser boundary, SIMD, and row hooks, `reflectsan` compile/run
-subcommands, CI jobs, fuzzer integration, and benchmark measurements. No
-normal build target depends on ReflectSan instrumentation or changes behavior.
+a separate linked `reflectsan_rt` C ABI target, CI jobs, fuzzer integration,
+and benchmark measurements. No normal build target depends on ReflectSan
+instrumentation or changes behavior.
 
 Host feasibility check: `/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and
 `PassBuilder.h` are not installed; only the Clang 23 compiler and shared
@@ -611,18 +615,25 @@ UBSan in the same target):
 | `REFLECTSAN_QUARANTINE_BYTES` | size, default fixed | Fixed FIFO quarantine capacity |
 | `REFLECTSAN_REPORT_LIMIT` | count, default 256 | Deterministic report entry cap |
 
-`reflectsan` inspect and manifest subcommands are implemented in
-`tools/reflectsan` and build with `REFLECT_BUILD_TOOLS=ON` (default `OFF`).
-`compile` and `run` remain proposed:
+`reflectsan inspect`, `manifest`, `compile`, `run`, and `help` subcommands are
+implemented in `tools/reflectsan` and build with `REFLECT_BUILD_TOOLS=ON`
+(default `OFF`):
 
-- `reflectsan compile --mode <mode> -- <compiler command>`: injects the pass
-  or plugin flags and links the runtime; does not hide flags from build logs.
-- `reflectsan run --mode <mode> -- <binary> [args...]`: sets deterministic
-  environment options, captures and normalizes JSON output, maps exit codes.
+- `reflectsan compile [--mode <mode>] [--dry-run] -- <compiler command>`:
+  injects the witness compile definitions (`REFLECTSAN_ENABLED`,
+  `REFLECTSAN_WITNESS`, `REFLECTSAN_DEFAULT_MODE`) and runs the compiler;
+  `--dry-run` prints the exact shell-quoted command without executing it.
+  Compiler pass/plugin flags remain future work until development headers are
+  available. Flags are never hidden from build logs.
+- `reflectsan run [--mode <mode>] [--options <key=value>] [--dry-run] -- <binary> [args...]`:
+  validates runtime options, sets `REFLECTSAN_OPTIONS` for the child, and
+  returns the child exit code (128 plus signal for a terminated child);
+  `--dry-run` prints the environment prefix and shell-quoted command.
 - `reflectsan inspect <report.json>`: validates schema and re-prints entries
   in canonical order.
 - `reflectsan manifest`: prints the sorted static site and proof table for a
   build.
+- `reflectsan help`: prints the usage line and exits zero.
 
 Compiler constraints:
 
@@ -674,12 +685,13 @@ Proposed hook placement keeps normal builds untouched:
 Hook calls are deterministic library calls with fixed argument order. They
 report through the same runtime and JSON schema; they never alter returned
 values or error objects when the witness holds. Implemented hooks cover
-engine builder finish/text views and element/member marks, scanner tape build,
-parser completion, serializer document stringify, on-demand decoded string
-insertion, stream segment/rebase checks, and patch pointer/frame/node checks.
-Remaining on-demand token/depth, parser boundary, SIMD, and row hooks remain
-proposed. Hook site constants use repository-relative source paths and 1-based
-source lines;
+engine builder finish/text views and element/member marks, scanner tape build
+and SIMD block classification, parser completion and value boundaries,
+serializer document stringify, on-demand decoded string insertion, typed token
+read, token pointer and depth walk, stream segment/rebase checks, and patch
+pointer/frame/node checks. The scanner has no separate row-level helper; the
+64-byte block classifier is the SIMD boundary. Hook site constants use
+repository-relative source paths and 1-based source lines;
 site location lookup attaches file, line, column, and function to report
 entries. In `fast` mode only the highest-value checks are enabled (DOM ranges
 and tape token bounds), and the set is documented and fixed rather than chosen

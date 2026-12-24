@@ -4,6 +4,8 @@ module;
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <expected>
 #include <fstream>
 #include <limits>
@@ -14,6 +16,13 @@ module;
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <cerrno>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 export module reflect.tool.reflectsan;
 
@@ -37,7 +46,10 @@ using inspect_result = std::expected<std::string, inspect_error>;
 inline constexpr std::string_view manifest_schema = "reflectsan.manifest.v1";
 inline constexpr std::string_view report_schema = "reflectsan.report.v1";
 inline constexpr std::string_view usage_text =
-    "usage: reflectsan inspect <report.json> | reflectsan manifest\n";
+    "usage: reflectsan inspect <report.json> | reflectsan manifest | "
+    "reflectsan compile [--mode <mode>] [--dry-run] -- <compiler command> | "
+    "reflectsan run [--mode <mode>] [--options <key=value>] [--dry-run] -- "
+    "<binary> [args...] | reflectsan help\n";
 
 namespace detail {
 
@@ -960,6 +972,333 @@ bool read_file(std::string_view path, std::string& out) {
   return true;
 }
 
+struct subcommand_arguments {
+  bool dry_run = false;
+  std::string mode_text{};
+  std::string options_text{};
+  std::vector<std::string_view> command{};
+};
+
+inline bool parse_subcommand_arguments(
+    std::span<const std::string_view> args, bool allow_options,
+    subcommand_arguments& parsed, std::string& error) {
+  std::size_t index = 1U;
+  bool command_separator = false;
+  while (index < args.size()) {
+    const std::string_view argument = args[index];
+    if (argument == "--") {
+      command_separator = true;
+      ++index;
+      break;
+    }
+    if (argument == "--dry-run") {
+      parsed.dry_run = true;
+      ++index;
+      continue;
+    }
+    if (argument == "--mode" || argument.starts_with("--mode=")) {
+      if (!parsed.mode_text.empty()) {
+        error = "mode specified more than once";
+        return false;
+      }
+      if (argument == "--mode") {
+        if (index + 1U >= args.size()) {
+          error = "mode requires a value";
+          return false;
+        }
+        parsed.mode_text.assign(args[index + 1U]);
+        index += 2U;
+      } else {
+        parsed.mode_text.assign(argument.substr(7U));
+        ++index;
+      }
+      if (!runtime::parse_mode(parsed.mode_text).has_value()) {
+        error = "mode must be fast, full, fuzz, or ci";
+        return false;
+      }
+      continue;
+    }
+    if (allow_options &&
+        (argument == "--options" || argument.starts_with("--options="))) {
+      if (!parsed.options_text.empty()) {
+        error = "options specified more than once";
+        return false;
+      }
+      if (argument == "--options") {
+        if (index + 1U >= args.size()) {
+          error = "options requires a value";
+          return false;
+        }
+        parsed.options_text.assign(args[index + 1U]);
+        index += 2U;
+      } else {
+        parsed.options_text.assign(argument.substr(10U));
+        ++index;
+      }
+      continue;
+    }
+    error = "unknown argument: ";
+    error += argument;
+    return false;
+  }
+  if (!command_separator || index >= args.size()) {
+    error = "missing command after --";
+    return false;
+  }
+  parsed.command.assign(args.begin() + static_cast<std::ptrdiff_t>(index),
+                        args.end());
+  return true;
+}
+
+inline bool is_shell_safe(char character) noexcept {
+  const bool letter = (character >= 'a' && character <= 'z') ||
+                      (character >= 'A' && character <= 'Z');
+  const bool digit = character >= '0' && character <= '9';
+  switch (character) {
+    case '_':
+    case '@':
+    case '%':
+    case '+':
+    case ',':
+    case '-':
+    case '.':
+    case '/':
+    case ':':
+    case '=':
+      return true;
+    default:
+      return letter || digit;
+  }
+}
+
+inline void append_shell_quoted(std::string& out, std::string_view value) {
+  bool safe = !value.empty();
+  for (const char character : value) {
+    if (!is_shell_safe(character)) {
+      safe = false;
+      break;
+    }
+  }
+  if (safe) {
+    out += value;
+    return;
+  }
+  out.push_back('\'');
+  for (const char character : value) {
+    if (character == '\'') {
+      out += "'\\''";
+    } else {
+      out.push_back(character);
+    }
+  }
+  out.push_back('\'');
+}
+
+inline void render_command_line(std::span<const std::string> command,
+                                std::string& out) {
+  for (std::size_t index = 0; index < command.size(); ++index) {
+    if (index != 0U) {
+      out.push_back(' ');
+    }
+    append_shell_quoted(out, command[index]);
+  }
+  out.push_back('\n');
+}
+
+inline std::string build_mode_flag(const std::string& selected_mode) {
+  std::string flag = "-DREFLECTSAN_DEFAULT_MODE=\"";
+  if (selected_mode.empty()) {
+    flag += runtime::mode_name(runtime::build_default_mode());
+  } else {
+    flag += selected_mode;
+  }
+  flag.push_back('"');
+  return flag;
+}
+
+inline std::vector<std::string> build_compile_command(
+    const subcommand_arguments& parsed) {
+  std::vector<std::string> command;
+  command.reserve(parsed.command.size() + 3U);
+  command.emplace_back(parsed.command[0]);
+  command.emplace_back("-DREFLECTSAN_ENABLED=1");
+  command.emplace_back("-DREFLECTSAN_WITNESS=1");
+  command.push_back(build_mode_flag(parsed.mode_text));
+  for (std::size_t index = 1U; index < parsed.command.size(); ++index) {
+    command.emplace_back(parsed.command[index]);
+  }
+  return command;
+}
+
+inline bool compose_run_options(const subcommand_arguments& parsed,
+                                std::string& options, std::string& error) {
+  if (!parsed.mode_text.empty()) {
+    options = "mode=" + parsed.mode_text;
+  }
+  if (!parsed.options_text.empty()) {
+    if (!options.empty()) {
+      options.push_back(',');
+    }
+    options += parsed.options_text;
+  }
+  if (options.empty()) {
+    return true;
+  }
+  const auto resolved = runtime::parse_runtime_options(options);
+  if (!resolved) {
+    error = runtime::config_error_name(resolved.error().code_id);
+    error += ": ";
+    error += resolved.error().key;
+    error += ": ";
+    error += resolved.error().detail;
+    return false;
+  }
+  return true;
+}
+
+// Returns the child exit code, or -1 with error set when the process cannot
+// be started or waited for.
+inline int execute_command(const std::vector<std::string>& command,
+                           const std::string& options, bool set_options,
+                           std::string& error) {
+#if defined(__unix__) || defined(__APPLE__)
+  std::vector<char*> arguments;
+  arguments.reserve(command.size() + 1U);
+  for (const std::string& argument : command) {
+    arguments.push_back(const_cast<char*>(argument.c_str()));
+  }
+  arguments.push_back(nullptr);
+  std::string previous_options;
+  bool had_previous_options = false;
+  if (set_options) {
+    const char* previous = std::getenv("REFLECTSAN_OPTIONS");
+    if (previous != nullptr) {
+      had_previous_options = true;
+      previous_options = previous;
+    }
+    if (setenv("REFLECTSAN_OPTIONS", options.c_str(), 1) != 0) {
+      error = std::strerror(errno);
+      return -1;
+    }
+  }
+  pid_t child = 0;
+  const int spawn_status = posix_spawnp(
+      &child, command[0].c_str(), nullptr, nullptr, arguments.data(),
+      environ);
+  if (set_options) {
+    if (had_previous_options) {
+      static_cast<void>(
+          setenv("REFLECTSAN_OPTIONS", previous_options.c_str(), 1));
+    } else {
+      static_cast<void>(unsetenv("REFLECTSAN_OPTIONS"));
+    }
+  }
+  if (spawn_status != 0) {
+    error = std::strerror(spawn_status);
+    return -1;
+  }
+  int status = 0;
+  for (;;) {
+    const pid_t waited = waitpid(child, &status, 0);
+    if (waited < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      error = std::strerror(errno);
+      return -1;
+    }
+    break;
+  }
+  if (WIFEXITED(status)) {
+    return WEXITSTATUS(status);
+  }
+  if (WIFSIGNALED(status)) {
+    return 128 + WTERMSIG(status);
+  }
+  error = "process terminated without an exit status";
+  return -1;
+#else
+  static_cast<void>(command);
+  static_cast<void>(options);
+  static_cast<void>(set_options);
+  error = "process execution is unavailable on this platform";
+  return -1;
+#endif
+}
+
+inline int run_compile_command(std::span<const std::string_view> args,
+                               std::string& out, std::string& err) {
+  subcommand_arguments parsed;
+  std::string problem;
+  if (!parse_subcommand_arguments(args, false, parsed, problem)) {
+    err += "reflectsan compile: ";
+    err += problem;
+    err.push_back('\n');
+    return 3;
+  }
+  const std::vector<std::string> command = build_compile_command(parsed);
+  if (parsed.dry_run) {
+    render_command_line(command, out);
+    return 0;
+  }
+  std::string execute_error;
+  const int status = execute_command(command, {}, false, execute_error);
+  if (status < 0) {
+    err += "reflectsan compile: cannot execute ";
+    err += command[0];
+    err += ": ";
+    err += execute_error;
+    err.push_back('\n');
+    return 3;
+  }
+  return status;
+}
+
+inline int run_run_command(std::span<const std::string_view> args,
+                           std::string& out, std::string& err) {
+  subcommand_arguments parsed;
+  std::string problem;
+  if (!parse_subcommand_arguments(args, true, parsed, problem)) {
+    err += "reflectsan run: ";
+    err += problem;
+    err.push_back('\n');
+    return 3;
+  }
+  std::string options;
+  if (!compose_run_options(parsed, options, problem)) {
+    err += "reflectsan run: ";
+    err += problem;
+    err.push_back('\n');
+    return 3;
+  }
+  std::vector<std::string> command;
+  command.reserve(parsed.command.size());
+  for (const std::string_view argument : parsed.command) {
+    command.emplace_back(argument);
+  }
+  if (parsed.dry_run) {
+    if (!options.empty()) {
+      out += "REFLECTSAN_OPTIONS=";
+      append_shell_quoted(out, options);
+      out.push_back(' ');
+    }
+    render_command_line(command, out);
+    return 0;
+  }
+  std::string execute_error;
+  const int status =
+      execute_command(command, options, !options.empty(), execute_error);
+  if (status < 0) {
+    err += "reflectsan run: cannot execute ";
+    err += command[0];
+    err += ": ";
+    err += execute_error;
+    err.push_back('\n');
+    return 3;
+  }
+  return status;
+}
+
 }  // namespace detail
 
 // Validates and canonicalizes a reflectsan.report.v1 JSON document.
@@ -979,6 +1318,20 @@ inline int run_cli(std::span<const std::string_view> args,
   if (args.empty()) {
     err += usage_text;
     return 3;
+  }
+  if (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+    if (args.size() != 1U) {
+      err += usage_text;
+      return 3;
+    }
+    out += usage_text;
+    return 0;
+  }
+  if (args[0] == "compile") {
+    return detail::run_compile_command(args, out, err);
+  }
+  if (args[0] == "run") {
+    return detail::run_run_command(args, out, err);
   }
   if (args[0] == "manifest") {
     if (args.size() != 1U) {

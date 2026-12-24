@@ -136,7 +136,7 @@ int run_manifest() {
              "runtime manifest validation") &&
        ok;
   const auto sites = reflect::sanitize::runtime::site_manifest();
-  ok = check(sites.size() == 15U, "manifest site count") && ok;
+  ok = check(sites.size() == 20U, "manifest site count") && ok;
   std::size_t site_id_count = 0;
   std::size_t search = 0;
   while ((search = first.find("\"site_id\":", search)) != std::string::npos) {
@@ -341,7 +341,7 @@ int run_cli_checks() {
        ok;
   out.clear();
   err.clear();
-  const std::vector<std::string_view> unknown{"compile"};
+  const std::vector<std::string_view> unknown{"bogus"};
   status = run_cli(unknown, {}, out, err);
   ok = check(status == 3 && out.empty() && err == usage_text,
              "unknown command is a usage error") &&
@@ -395,11 +395,157 @@ int run_cli_checks() {
   return ok ? 0 : 1;
 }
 
+int run_compile_run_checks() {
+  bool ok = true;
+  std::string out;
+  std::string err;
+  int status = run_cli(std::vector<std::string_view>{"help"}, {}, out, err);
+  ok = check(status == 0 && out == usage_text && err.empty(),
+             "help prints usage") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  status = run_cli(std::vector<std::string_view>{"compile"}, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan compile: missing command after --\n",
+             "compile requires a command") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> compile_bad_flag{
+      "compile", "--bogus", "--", "g++"};
+  status = run_cli(compile_bad_flag, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan compile: unknown argument: --bogus\n",
+             "compile rejects unknown argument") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> compile_bad_mode{
+      "compile", "--mode", "slow", "--dry-run", "--", "g++"};
+  status = run_cli(compile_bad_mode, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err ==
+                     "reflectsan compile: mode must be fast, full, fuzz, "
+                     "or ci\n",
+             "compile rejects invalid mode") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> compile_dry_run{
+      "compile", "--mode", "fast", "--dry-run", "--", "g++", "-c", "a.cpp"};
+  status = run_cli(compile_dry_run, {}, out, err);
+  ok = check(
+           status == 0 && err.empty() &&
+               out ==
+                   "g++ -DREFLECTSAN_ENABLED=1 -DREFLECTSAN_WITNESS=1 "
+                   "'-DREFLECTSAN_DEFAULT_MODE=\"fast\"' -c a.cpp\n",
+           "compile dry run renders command") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> run_dry_run{
+      "run", "--mode", "full", "--options",
+      "report_limit=4,continue_mode=true", "--dry-run", "--", "/bin/echo",
+      "hi"};
+  status = run_cli(run_dry_run, {}, out, err);
+  ok = check(status == 0 && err.empty() &&
+                 out ==
+                     "REFLECTSAN_OPTIONS=mode=full,report_limit=4,"
+                     "continue_mode=true /bin/echo hi\n",
+             "run dry run renders environment and command") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> run_quoted{
+      "run", "--dry-run", "--", "tool", "a b", "it's"};
+  status = run_cli(run_quoted, {}, out, err);
+  ok = check(status == 0 && err.empty() &&
+                 out == "tool 'a b' 'it'\\''s'\n",
+             "run dry run quotes arguments") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> run_bad_options{
+      "run", "--options", "bogus=1", "--dry-run", "--", "/bin/true"};
+  status = run_cli(run_bad_options, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err ==
+                     "reflectsan run: unknown_key: bogus: unknown option "
+                     "key\n",
+             "run rejects invalid options") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> run_missing{
+      "run", "--mode", "full"};
+  status = run_cli(run_missing, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan run: missing command after --\n",
+             "run requires a command") &&
+       ok;
+
+#if defined(__unix__) || defined(__APPLE__)
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> run_execute{
+      "run", "--mode", "full", "--options", "report_limit=4", "--", "/bin/sh",
+      "-c",
+      "test \"$REFLECTSAN_OPTIONS\" = \"mode=full,report_limit=4\" && exit 7"};
+  status = run_cli(run_execute, {}, out, err);
+  ok = check(status == 7 && out.empty() && err.empty(),
+             "run sets options and returns child exit code") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> compile_execute{
+      "compile", "--mode", "full", "--", "/bin/true"};
+  status = run_cli(compile_execute, {}, out, err);
+  ok = check(status == 0 && out.empty() && err.empty(),
+             "compile wrapper executes command") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> run_absent{
+      "run", "--dry-run", "--", "/nonexistent/reflectsan-command"};
+  status = run_cli(run_absent, {}, out, err);
+  ok = check(status == 0 && err.empty(),
+             "run dry run does not execute command") &&
+       ok;
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> run_absent_execute{
+      "run", "--", "/nonexistent/reflectsan-command"};
+  status = run_cli(run_absent_execute, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err.find("reflectsan run: cannot execute "
+                          "/nonexistent/reflectsan-command: ") == 0U,
+             "run reports spawn failure") &&
+       ok;
+#endif
+
+  if (ok) {
+    std::cout << "sanitize.tool.compile_run: ok\n";
+  }
+  return ok ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc != 2) {
-    std::cerr << "usage: reflectsan_tool_tests <manifest|inspect|cli>\n";
+    std::cerr << "usage: reflectsan_tool_tests "
+                 "<manifest|inspect|cli|compile_run>\n";
     return 1;
   }
   const std::string_view selected{argv[1]};
@@ -411,6 +557,9 @@ int main(int argc, char** argv) {
   }
   if (selected == "cli") {
     return run_cli_checks();
+  }
+  if (selected == "compile_run") {
+    return run_compile_run_checks();
   }
   std::cerr << "unknown tool test\n";
   return 1;
