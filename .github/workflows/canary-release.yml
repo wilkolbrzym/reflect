@@ -2,11 +2,11 @@ name: Canary release
 
 on:
   schedule:
-    - cron: "0 0 * * *"
+    - cron: "0 22 * * *"
   workflow_dispatch:
     inputs:
       force_cadence:
-        description: "Release before 24 hours have elapsed. All check gates still apply."
+        description: "Release before the configured cadence interval has elapsed. All check gates still apply."
         required: false
         default: false
         type: boolean

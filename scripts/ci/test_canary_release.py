@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -690,6 +692,312 @@ def main() -> int:
     check_result(result.created and result.tag == "v0.1.0-canary.1", "first release canary.1")
     check_result("releases/tag/v0.1.0-canary.1" in api.created[0]["body"], "first release link")
     check_result("Initial canary feature" in api.created[0]["body"], "first release includes PR")
+
+    # Release policy defaults, loading, and strict validation.
+    default_policy = canary_release.load_release_policy()
+    check_result(default_policy.schema_version == 1, "policy schema version")
+    check_result(default_policy.schedule_utc == "22:00", "policy schedule 22:00 UTC")
+    check_result(default_policy.interval_hours == 24, "policy interval 24 hours")
+    check_result(default_policy.sequence == ("canary",), "policy default sequence")
+
+    def policy_data(**overrides: Any) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "schema_version": 1,
+            "schedule_utc": "06:30",
+            "interval_hours": 12,
+            "sequence": ["canary", "prerelease", "stable"],
+        }
+        data.update(overrides)
+        return data
+
+    custom_policy = canary_release.parse_release_policy(policy_data())
+    check_result(
+        custom_policy.schedule_utc == "06:30"
+        and custom_policy.interval_hours == 12,
+        "policy custom values",
+    )
+    check_result(
+        custom_policy.sequence == ("canary", "prerelease", "stable"),
+        "policy custom sequence",
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        policy_path = Path(directory) / "release-policy.json"
+        policy_path.write_text(
+            json.dumps(policy_data(interval_hours=6)), encoding="utf-8"
+        )
+        loaded_policy = canary_release.load_release_policy(policy_path)
+        check_result(
+            loaded_policy.interval_hours == 6, "policy loads from file"
+        )
+        policy_path.write_text("{not json", encoding="utf-8")
+        expect_error(
+            lambda: canary_release.load_release_policy(policy_path),
+            "invalid release policy JSON",
+            "invalid policy JSON rejected",
+        )
+    for label, data, needle in (
+        ("policy not object", [], "must be a JSON object"),
+        (
+            "policy missing key",
+            {k: v for k, v in policy_data().items() if k != "sequence"},
+            "missing required key",
+        ),
+        ("policy unknown key", policy_data(extra=True), "unknown key"),
+        (
+            "policy schema version",
+            policy_data(schema_version=2),
+            "unsupported schema_version",
+        ),
+        (
+            "policy schema bool",
+            policy_data(schema_version=True),
+            "schema_version must be an integer",
+        ),
+        (
+            "policy schedule hour",
+            policy_data(schedule_utc="24:00"),
+            "schedule_utc",
+        ),
+        (
+            "policy schedule minute",
+            policy_data(schedule_utc="22:60"),
+            "schedule_utc",
+        ),
+        (
+            "policy schedule short",
+            policy_data(schedule_utc="9:00"),
+            "schedule_utc",
+        ),
+        (
+            "policy interval zero",
+            policy_data(interval_hours=0),
+            "interval_hours must be a positive integer",
+        ),
+        (
+            "policy interval negative",
+            policy_data(interval_hours=-12),
+            "interval_hours must be a positive integer",
+        ),
+        (
+            "policy interval bool",
+            policy_data(interval_hours=True),
+            "interval_hours must be a positive integer",
+        ),
+        (
+            "policy interval float",
+            policy_data(interval_hours=1.5),
+            "interval_hours must be a positive integer",
+        ),
+        (
+            "policy sequence empty",
+            policy_data(sequence=[]),
+            "sequence must be a non-empty list",
+        ),
+        (
+            "policy sequence string",
+            policy_data(sequence="canary"),
+            "sequence must be a non-empty list",
+        ),
+        (
+            "policy sequence unknown",
+            policy_data(sequence=["canary", "nightly"]),
+            "must be one of canary, prerelease, stable",
+        ),
+        (
+            "policy sequence duplicate",
+            policy_data(sequence=["canary", "canary"]),
+            "must not contain duplicate kinds",
+        ),
+    ):
+        expect_error(
+            lambda data=data: canary_release.parse_release_policy(data),
+            needle,
+            label,
+        )
+
+    rc_release = {
+        "tag_name": "v0.1.0-rc.1",
+        "name": "Reflect v0.1.0 RC 1",
+        "target_commitish": OLD_SHA,
+        "draft": False,
+        "prerelease": True,
+        "published_at": "2026-12-22T00:00:00Z",
+        "created_at": "2026-12-22T00:00:00Z",
+    }
+    stable_release = {
+        "tag_name": "v0.1.0",
+        "name": "Reflect v0.1.0",
+        "target_commitish": OLD_SHA,
+        "draft": False,
+        "prerelease": False,
+        "published_at": "2026-12-22T00:00:00Z",
+        "created_at": "2026-12-22T00:00:00Z",
+    }
+
+    # Next-kind selection for single and rotating sequences.
+    check_result(
+        canary_release.next_release_kind([], default_policy) == "canary",
+        "empty releases select canary",
+    )
+    check_result(
+        canary_release.next_release_kind(
+            [release("v0.1.0-canary.1", OLD_SHA)], default_policy
+        )
+        == "canary",
+        "canary sequence repeats canary",
+    )
+    check_result(
+        canary_release.next_release_kind([], custom_policy) == "canary",
+        "rotation starts at canary",
+    )
+    check_result(
+        canary_release.next_release_kind(
+            [release("v0.1.0-canary.1", OLD_SHA)], custom_policy
+        )
+        == "prerelease",
+        "rotation canary to prerelease",
+    )
+    check_result(
+        canary_release.next_release_kind(
+            [
+                release("v0.1.0-canary.1", OLD_SHA, "2026-12-20T00:00:00Z"),
+                rc_release,
+            ],
+            custom_policy,
+        )
+        == "stable",
+        "rotation prerelease to stable",
+    )
+    check_result(
+        canary_release.next_release_kind(
+            [
+                rc_release,
+                dict(stable_release, published_at="2026-12-23T00:00:00Z", created_at="2026-12-23T00:00:00Z"),
+            ],
+            custom_policy,
+        )
+        == "canary",
+        "rotation stable cycles to canary",
+    )
+    check_result(
+        canary_release.next_release_kind([rc_release], default_policy)
+        == "canary",
+        "kind outside sequence starts at first entry",
+    )
+    check_result(
+        canary_release.next_release_kind(
+            [
+                {
+                    "tag_name": "v0.1.1-canary.9",
+                    "draft": False,
+                    "published_at": "2026-12-23T00:00:00Z",
+                }
+            ],
+            default_policy,
+        )
+        == "canary",
+        "other project version release starts at first entry",
+    )
+
+    # Interval from configuration gates cadence and messages.
+    policy_6h = canary_release.parse_release_policy(policy_data(interval_hours=6))
+    allowed, reason = canary_release.cadence_decision(
+        [release("v0.1.0-canary.1", OLD_SHA)],
+        datetime(2026, 12, 20, 5, 59, 0, tzinfo=timezone.utc),
+        policy=policy_6h,
+    )
+    check_result(
+        not allowed and "6 hours" in reason, "configured interval blocks early"
+    )
+    allowed, reason = canary_release.cadence_decision(
+        [release("v0.1.0-canary.1", OLD_SHA)],
+        datetime(2026, 12, 20, 6, 0, 0, tzinfo=timezone.utc),
+        policy=policy_6h,
+    )
+    check_result(allowed, "configured interval allows at boundary")
+
+    # Rotating sequence creates prerelease then stable releases.
+    api = configured_api()
+    result = canary_release.run_release(
+        api, REPO, policy=custom_policy, now=NOW, settle_polls=1, log=lambda _msg: None
+    )
+    check_result(
+        result.created and result.tag == "v0.1.0-rc.1",
+        "rotation creates rc.1",
+    )
+    check_result(result.name == "Reflect v0.1.0 RC 1", "rc release name")
+    payload = api.created[0]
+    check_result(payload["prerelease"] is True, "rc release is prerelease")
+    check_result(payload["make_latest"] == "false", "rc release is not latest")
+    check_result(
+        "v0.1.0-canary.1...v0.1.0-rc.1" in payload["body"],
+        "rc compare link",
+    )
+    check_result(
+        "Add streaming parser" in payload["body"], "rc body includes merged PRs"
+    )
+
+    api = configured_api()
+    api.tags.append({"name": "v0.1.0-rc.1"})
+    api.releases.append(rc_release)
+    result = canary_release.run_release(
+        api, REPO, policy=custom_policy, now=NOW, settle_polls=1, log=lambda _msg: None
+    )
+    check_result(
+        result.created and result.tag == "v0.1.0", "rotation creates stable v0.1.0"
+    )
+    check_result(result.name == "Reflect v0.1.0", "stable release name")
+    payload = api.created[0]
+    check_result(payload["prerelease"] is False, "stable release is not prerelease")
+    check_result(payload["make_latest"] == "true", "stable release is latest")
+    check_result("v0.1.0-rc.1...v0.1.0" in payload["body"], "stable compare link")
+    check_result(
+        "Reject trailing commas" in payload["body"],
+        "stable body includes merged PRs",
+    )
+
+    # Stable tag collision fails deterministically before checks or creation.
+    api = configured_api()
+    api.tags.append({"name": "v0.1.0"})
+    api.releases.append(rc_release)
+    expect_error(
+        lambda: canary_release.run_release(
+            api,
+            REPO,
+            policy=custom_policy,
+            now=NOW,
+            settle_polls=1,
+            log=lambda _msg: None,
+        ),
+        "refusing to reuse existing tag v0.1.0",
+        "stable tag collision is explicit",
+    )
+    check_result(not api.created and not api.check_calls, "stable tag collision creates nothing")
+
+    api = configured_api()
+    api.releases.extend(
+        [
+            dict(
+                stable_release,
+                published_at="2026-12-01T00:00:00Z",
+                created_at="2026-12-01T00:00:00Z",
+            ),
+            rc_release,
+        ]
+    )
+    expect_error(
+        lambda: canary_release.run_release(
+            api,
+            REPO,
+            policy=custom_policy,
+            now=NOW,
+            settle_polls=1,
+            log=lambda _msg: None,
+        ),
+        "refusing to reuse existing tag v0.1.0",
+        "existing stable release tag collision is explicit",
+    )
+    check_result(not api.created, "existing stable release creates nothing")
 
     if failures:
         for failure in failures:
