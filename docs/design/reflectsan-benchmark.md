@@ -4,13 +4,15 @@ Status: committed measurement protocol. No ReflectSan speed claim is made
 until this protocol is run and raw logs, output checksums, and normalized
 tables are committed alongside the implementation.
 
-Compiler pass status: the host currently provides Clang 23 without LLVM 23
-development headers (`/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and
-`PassBuilder.h` are absent) and GCC 16 without plugin headers
-(`gcc-plugin.h` and `plugin/include` are absent). ReflectSan `fast` and `full`
-measurements in this protocol therefore refer to witness builds until a
-compiler pass plugin is buildable; no automated instrumentation speed claim
-is made.
+Compiler pass status: LLVM 23 development headers (`llvm-23-dev`,
+`/usr/include/llvm-23`, `/usr/lib/llvm-23/lib/cmake/llvm`, and
+`llvm/Plugins/PassPlugin.h`) are now available on the host and the optional
+Clang 23 pass prototype for scalar integer division and remainder checks
+builds and loads with `-fpass-plugin`. The prototype covers only that check
+slice with fatal handlers and is not yet fused with memory, lifetime, or
+witness instrumentation, and GCC 16 still has no plugin headers. ReflectSan
+`fast` and `full` measurements in this protocol therefore refer to witness
+builds; no automated instrumentation speed claim is made.
 
 ## Purpose and scope
 
@@ -104,6 +106,32 @@ and report the median wall time and median size.
 Publish all results, including slower workloads and `full` regressions.
 Reject unmeasured claims.
 
+## Measurement attempt (2026-12-24, revision 6cdfb94)
+
+No new overhead numbers were recorded for this revision. The planned matrix
+was normal Release versus `REFLECTSAN_ENABLE=ON`, `REFLECTSAN_WITNESS=ON`,
+`REFLECTSAN_MODE=full` Release, both with GCC 16, the repository warning and
+`-fno-builtin-memcpy` flags, `-O3 -DNDEBUG -march=native`, and checksum-checked
+`records` runs of `reflect_bench_parse`, `reflect_bench_ondemand`,
+`reflect_bench_clean`, `reflect_bench_typed`, and `reflect_bench_workloads`.
+Both build directories (`/var/tmp/reflect-build/refsan-core-gcc` and
+`/var/tmp/reflect-build/refsan-witness-gcc`) were queued through the
+repository build helper with `--parallel 2`, but the two shared build slots
+remained occupied by unrelated long-running builds for more than 25 minutes
+and the matrix builds did not start within the run window. No partial run or
+borrowed build directory was used, so the historical tables below remain the
+only committed witness-only measurements and must not be attributed to
+`6cdfb94`. The Clang pass prototype self-test did complete on this host with
+Clang 23.1.8 and LLVM 23 headers; pass-instrumented throughput and compile
+time overhead were not measured because no benchmark drivers were built.
+
+Host record for a future run on this machine: 4 vCPU Intel Xeon CPU @ 2.20GHz
+(2 cores, 2 threads per core), 31 GiB RAM, Linux 6.18.67+ x86_64, GCC 16.0.1
+20260315 (experimental), Clang 23.1.8, CMake 4.4.3, Ninja; build directories
+and flags as listed above. Benchmarks must run serially under
+`/var/tmp/reflect-night-bench.sh` with fixed `REFLECT_ISA=avx2` and identical
+payloads and iterations for both configurations, and outputs must match.
+
 ## Witness-only overhead measurement (2026-12-24, revision d935e13)
 
 Scope: this run measures the current `REFLECTSAN_ENABLE=ON`,
@@ -180,5 +208,8 @@ workloads at 20 iterations and warmup 3. Its results were:
 | `reflect_bench_parse` | `dom_stringify` | 91155.0 | 110951.5 | 1.22x | 65477 |
 
 The earlier host/build record and raw log path remain
-`/tmp/reflect-build/design-reflectsan-bench.log`.
+`/tmp/reflect-build/design-reflectsan-bench.log`. These historical sections
+remain at revision `d935e13` on the Azure host recorded there; they are not
+remeasured at `6cdfb94` because the shared build slots were unavailable in
+this run.
 
