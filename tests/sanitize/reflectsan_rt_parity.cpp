@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -8,6 +9,7 @@
 
 import reflect.sanitize.core;
 import reflect.sanitize.runtime;
+import reflect.sanitize.shadow;
 
 namespace {
 
@@ -221,12 +223,547 @@ void test_options() {
   }
 }
 
+using shadow_runtime_default =
+    reflect::sanitize::shadow::shadow_runtime<>;
+using shadow_record = reflect::sanitize::shadow::allocation_record;
+using shadow_diagnostic = reflect::sanitize::core::diagnostic;
+
+void compare_shadow_record(const char* what, const shadow_record& expected,
+                           const reflectsan_rt_allocation_record& actual) {
+  check(expected.id == actual.id, what);
+  check(expected.base == actual.base, what);
+  check(expected.size == actual.size, what);
+  check(static_cast<int>(expected.region) ==
+            static_cast<int>(actual.region),
+        what);
+  check(static_cast<int>(expected.state) == static_cast<int>(actual.state),
+        what);
+  check(expected.generation == actual.generation, what);
+  check(expected.allocator_tag == actual.allocator_tag, what);
+  check(expected.alloc_site_id == actual.alloc_site_id, what);
+  check(expected.free_site_id == actual.free_site_id, what);
+  check(expected.scope_id == actual.scope_id, what);
+  check(expected.frame_id == actual.frame_id, what);
+  check(expected.arena_id == actual.arena_id, what);
+  check(expected.arena_epoch == actual.arena_epoch, what);
+  check(expected.provenance == actual.provenance, what);
+}
+
+void compare_shadow_diag(const char* what,
+                         const shadow_diagnostic& expected,
+                         const reflectsan_rt_diagnostic& actual) {
+  check(static_cast<unsigned int>(expected.code_id) ==
+            static_cast<unsigned int>(actual.code),
+        what);
+  check(expected.index == actual.index, what);
+  check(expected.offset == actual.offset, what);
+  check(expected.length == actual.length, what);
+  check(expected.limit == actual.limit, what);
+  check(expected.detail == std::string_view{actual.detail}, what);
+}
+
+void compare_shadow_state(const char* what,
+                          const shadow_runtime_default& module,
+                          const reflectsan_rt_shadow_state& abi) {
+  check(module.window_base() == abi.window_base, what);
+  check(module.quarantine_limit_bytes() == abi.quarantine_capacity_bytes,
+        what);
+  check(module.quarantine_bytes() == abi.quarantine_used_bytes, what);
+  check(module.quarantine_count() == abi.quarantine_count, what);
+  check(module.record_count() == abi.record_count, what);
+  check(module.provenance_count() == abi.provenance_count, what);
+  const auto module_records = module.records();
+  check(module_records.size() == abi.record_count, what);
+  for (std::size_t index = 0;
+       index < module_records.size() && index < abi.record_count; ++index) {
+    compare_shadow_record(what, module_records[index], abi.records[index]);
+  }
+  const auto module_nodes = module.provenance_nodes();
+  check(module_nodes.size() == abi.provenance_count, what);
+  for (std::size_t index = 0;
+       index < module_nodes.size() && index < abi.provenance_count; ++index) {
+    check(static_cast<int>(module_nodes[index].kind) ==
+              static_cast<int>(abi.provenance[index].kind),
+          what);
+    check(module_nodes[index].site_id == abi.provenance[index].site_id,
+          what);
+    check(module_nodes[index].parent == abi.provenance[index].parent, what);
+    check(module_nodes[index].depth == abi.provenance[index].depth, what);
+  }
+  check(shadow_runtime_default::shadow_cell_count ==
+            REFLECTSAN_RT_SHADOW_WINDOW_BYTES /
+                REFLECTSAN_RT_SHADOW_ALIGN_GRANULE,
+        what);
+  for (std::size_t index = 0;
+       index < shadow_runtime_default::shadow_cell_count; ++index) {
+    const auto expected = module.shadow_value(
+        module.window_base() + static_cast<std::uintptr_t>(index) * 8U);
+    check(expected.has_value(), what);
+    if (expected.has_value()) {
+      check(*expected == abi.shadow[index], what);
+    }
+  }
+}
+
+struct shadow_parity_env {
+  shadow_runtime_default module;
+  reflectsan_rt_shadow_state abi{};
+
+  explicit shadow_parity_env(std::size_t quarantine_bytes = 16U,
+                             std::uintptr_t window_base = 0x1000U)
+      : module(quarantine_bytes, window_base) {
+    check(reflectsan_rt_shadow_init(&abi, quarantine_bytes, window_base) == 1,
+          "shadow init");
+  }
+
+  void compare(const char* what) {
+    compare_shadow_state(what, module, abi);
+  }
+
+  void compare_value(const char* what, std::uintptr_t address) {
+    const auto expected = module.shadow_value(address);
+    uint8_t actual = 0U;
+    const int ok = reflectsan_rt_shadow_value(&abi, address, &actual);
+    check(expected.has_value() == (ok != 0), what);
+    if (expected.has_value() && ok != 0) {
+      check(*expected == actual, what);
+    }
+  }
+
+  bool append_provenance(const char* what,
+                         reflect::sanitize::shadow::provenance_kind kind,
+                         std::uint32_t site_id, std::int32_t parent,
+                         std::int32_t* out_node) {
+    const auto expected = module.append_provenance(kind, site_id, parent);
+    std::int32_t actual_node = -1;
+    reflectsan_rt_diagnostic diag;
+    const int ok = reflectsan_rt_shadow_append_provenance(
+        &abi,
+        static_cast<reflectsan_rt_provenance_kind>(
+            static_cast<int>(kind)),
+        site_id, parent, &actual_node, &diag);
+    check(expected.has_value() == (ok != 0), what);
+    if (out_node != nullptr) {
+      *out_node = actual_node;
+    }
+    if (expected.has_value() && ok != 0) {
+      check(*expected == actual_node, what);
+    } else if (!expected.has_value() && ok == 0) {
+      compare_shadow_diag(what, expected.error(), diag);
+    }
+    compare(what);
+    return expected.has_value();
+  }
+
+  const shadow_record* allocate(
+      const char* what, std::uintptr_t base, std::size_t size,
+      reflect::sanitize::shadow::region_kind region, std::uint32_t tag,
+      std::uint32_t site, std::int32_t provenance = -1,
+      std::uint32_t scope = 0U, std::uint32_t frame = 0U,
+      std::uint32_t arena = 0U, std::uint64_t epoch = 0U) {
+    const auto expected = module.allocate(base, size, region, tag, site,
+                                          provenance, scope, frame, arena,
+                                          epoch);
+    reflectsan_rt_diagnostic diag;
+    const auto* actual = reflectsan_rt_shadow_allocate(
+        &abi, base, size,
+        static_cast<reflectsan_rt_region_kind>(
+            static_cast<int>(region)),
+        tag, site, provenance, scope, frame, arena, epoch, &diag);
+    check(expected.has_value() == (actual != nullptr), what);
+    if (expected.has_value() && actual != nullptr) {
+      compare_shadow_record(what, *expected.value(), *actual);
+    } else if (!expected.has_value() && actual == nullptr) {
+      compare_shadow_diag(what, expected.error(), diag);
+    }
+    compare(what);
+    return expected.has_value() ? expected.value() : nullptr;
+  }
+
+  const shadow_record* free_block(const char* what, std::uintptr_t base,
+                                  std::uint32_t tag,
+                                  std::uint32_t site) {
+    const auto expected = module.free_block(base, tag, site);
+    reflectsan_rt_diagnostic diag;
+    const auto* actual = reflectsan_rt_shadow_free(
+        &abi, base, tag, site, &diag);
+    check(expected.has_value() == (actual != nullptr), what);
+    if (expected.has_value() && actual != nullptr) {
+      compare_shadow_record(what, *expected.value(), *actual);
+    } else if (!expected.has_value() && actual == nullptr) {
+      compare_shadow_diag(what, expected.error(), diag);
+    }
+    compare(what);
+    return expected.has_value() ? expected.value() : nullptr;
+  }
+
+  std::size_t leave_scope(const char* what, std::uint32_t scope_id) {
+    const auto expected = module.leave_scope(scope_id);
+    std::size_t changed = 999U;
+    reflectsan_rt_diagnostic diag;
+    const int ok = reflectsan_rt_shadow_leave_scope(
+        &abi, scope_id, &changed, &diag);
+    check(expected.has_value() && ok == 1, what);
+    if (expected.has_value()) {
+      check(*expected == changed, what);
+    }
+    compare(what);
+    return expected.has_value() ? *expected : 0U;
+  }
+
+  std::size_t return_frame(const char* what, std::uint32_t frame_id) {
+    const auto expected = module.return_frame(frame_id);
+    std::size_t changed = 999U;
+    reflectsan_rt_diagnostic diag;
+    const int ok = reflectsan_rt_shadow_return_frame(
+        &abi, frame_id, &changed, &diag);
+    check(expected.has_value() && ok == 1, what);
+    if (expected.has_value()) {
+      check(*expected == changed, what);
+    }
+    compare(what);
+    return expected.has_value() ? *expected : 0U;
+  }
+
+  const shadow_record* check_access(
+      const char* what,
+      const reflect::sanitize::shadow::access_query& query) {
+    const auto expected = module.check_access(query);
+    reflectsan_rt_access_query abi_query{};
+    abi_query.address = query.address;
+    abi_query.size = query.size;
+    abi_query.alignment = query.alignment;
+    abi_query.expected_generation = query.expected_generation;
+    abi_query.provenance = query.provenance;
+    abi_query.arena_id = query.arena_id;
+    abi_query.arena_epoch = query.arena_epoch;
+    reflectsan_rt_diagnostic diag;
+    const auto* actual =
+        reflectsan_rt_shadow_check_access(&abi, &abi_query, &diag);
+    check(expected.has_value() == (actual != nullptr), what);
+    if (expected.has_value() && actual != nullptr) {
+      compare_shadow_record(what, *expected.value(), *actual);
+    } else if (!expected.has_value() && actual == nullptr) {
+      compare_shadow_diag(what, expected.error(), diag);
+    }
+    return expected.has_value() ? expected.value() : nullptr;
+  }
+
+  bool check_generation(const char* what, std::uintptr_t base,
+                        std::uint64_t generation) {
+    const auto expected = module.check_generation(base, generation);
+    reflectsan_rt_diagnostic diag;
+    const int ok =
+        reflectsan_rt_shadow_check_generation(&abi, base, generation, &diag);
+    check(expected.has_value() == (ok != 0), what);
+    if (!expected.has_value() && ok == 0) {
+      compare_shadow_diag(what, expected.error(), diag);
+    }
+    return expected.has_value();
+  }
+};
+
+void test_shadow_state() {
+  using namespace reflect::sanitize::shadow;
+  for (int value = 0; value <= 4; ++value) {
+    const auto region = static_cast<region_kind>(value);
+    check(static_cast<int>(region) == value, "region enum value");
+    check(std::string_view{reflectsan_rt_region_name(
+              static_cast<reflectsan_rt_region_kind>(value))} ==
+              region_name(region),
+          "region name parity");
+  }
+  for (int value = 0; value <= 5; ++value) {
+    const auto state = static_cast<allocation_state>(value);
+    check(static_cast<int>(state) == value, "state enum value");
+    check(std::string_view{reflectsan_rt_allocation_state_name(
+              static_cast<reflectsan_rt_allocation_state>(value))} ==
+              allocation_state_name(state),
+          "state name parity");
+    const auto kind = static_cast<provenance_kind>(value);
+    check(static_cast<int>(kind) == value, "provenance enum value");
+    check(std::string_view{reflectsan_rt_provenance_kind_name(
+              static_cast<reflectsan_rt_provenance_kind>(value))} ==
+              provenance_kind_name(kind),
+          "provenance name parity");
+  }
+
+  shadow_parity_env env(16U, 0x1000U);
+  env.compare("initial state");
+  check(env.abi.next_id == 1U, "initial next id");
+
+  std::int32_t root = -1;
+  check(env.append_provenance("root provenance",
+                              provenance_kind::alloc, 100U, -1, &root),
+        "root provenance ok");
+  check(root == 0, "root provenance index");
+  std::int32_t copy = -1;
+  check(env.append_provenance("copy provenance",
+                              provenance_kind::copy, 101U, root, &copy),
+        "copy provenance ok");
+  check(copy == 1, "copy provenance index");
+  std::int32_t other = -1;
+  check(env.append_provenance("other provenance",
+                              provenance_kind::alloc, 200U, -1, &other),
+        "other provenance ok");
+  check(other == 2, "other provenance index");
+  std::int32_t invalid_node = 0;
+  check(!env.append_provenance("invalid provenance parent",
+                               provenance_kind::copy, 1U, 99,
+                               &invalid_node),
+        "invalid parent rejected");
+  check(invalid_node == -1, "invalid parent output");
+  std::int32_t previous = root;
+  for (std::uint32_t depth = 1U; depth < 16U; ++depth) {
+    std::int32_t next = -1;
+    check(env.append_provenance("provenance chain",
+                                provenance_kind::copy, depth, previous,
+                                &next),
+          "provenance chain append");
+    previous = next;
+  }
+  check(!env.append_provenance("provenance depth limit",
+                               provenance_kind::copy, 16U, previous,
+                               &invalid_node),
+        "provenance depth limit rejected");
+
+  const auto* a = env.allocate("allocate a", 0x1000U, 16U, region_kind::heap,
+                               7U, 100U);
+  check(a != nullptr, "allocate a result");
+  const auto* b = env.allocate("allocate b", 0x1010U, 8U, region_kind::heap,
+                               4U, 101U);
+  check(b != nullptr, "allocate b result");
+  const auto* c = env.allocate("allocate c", 0x1020U, 4U, region_kind::heap,
+                               5U, 102U);
+  check(c != nullptr, "allocate c result");
+  const auto* empty = env.allocate("allocate zero-size", 0x1028U, 0U,
+                                   region_kind::heap, 3U, 103U);
+  check(empty != nullptr && empty->size == 0U, "zero-size allocation");
+  check(env.allocate("allocate partial", 0x1040U, 5U, region_kind::heap, 1U,
+                     104U) != nullptr,
+        "partial granule allocation");
+  check(env.allocate("allocate nine", 0x1048U, 9U, region_kind::heap, 1U,
+                     105U) != nullptr,
+        "nine-byte allocation");
+  check(env.allocate("allocate overlap", 0x1008U, 8U, region_kind::heap, 1U,
+                     106U) == nullptr,
+        "overlapping allocation rejected");
+  check(env.allocate("allocate null", 0U, 8U, region_kind::heap, 1U, 107U) ==
+            nullptr,
+        "null allocation rejected");
+  check(env.allocate("allocate unaligned", 0x1001U, 8U, region_kind::heap,
+                     1U, 108U) == nullptr,
+        "unaligned allocation rejected");
+  check(env.allocate("allocate outside", 0x9000U, 8U, region_kind::heap, 1U,
+                     109U) == nullptr,
+        "outside allocation rejected");
+  check(env.allocate("allocate invalid provenance", 0x1058U, 8U,
+                     region_kind::heap, 1U, 110U, 77) == nullptr,
+        "invalid provenance rejected");
+  env.compare_value("shadow live first", 0x1000U);
+  env.compare_value("shadow partial granule", 0x1040U);
+  env.compare_value("shadow nine second granule", 0x1050U);
+  env.compare_value("shadow outside window", 0x2000U);
+
+  access_query query{};
+  query.address = 0x1000U;
+  query.size = 16U;
+  query.alignment = 8U;
+  check(env.check_access("full access", query) != nullptr,
+        "full access valid");
+  query.address = 0x100FU;
+  query.size = 1U;
+  query.alignment = 1U;
+  check(env.check_access("last byte access", query) != nullptr,
+        "last byte valid");
+  query.size = 2U;
+  check(env.check_access("cross allocation access", query) == nullptr,
+        "cross allocation rejected");
+  query.address = 0x1000U;
+  query.size = 1U;
+  query.alignment = 3U;
+  check(env.check_access("non power alignment", query) == nullptr,
+        "non power of two alignment rejected");
+  query.alignment = 16U;
+  query.address = 0x1008U;
+  check(env.check_access("misaligned address", query) == nullptr,
+        "misaligned access rejected");
+  query = access_query{};
+  check(env.check_access("null access", query) == nullptr,
+        "null access rejected");
+  query.address = 0x5000U;
+  query.alignment = 1U;
+  check(env.check_access("unmapped access", query) == nullptr,
+        "unmapped access rejected");
+  query.address = 0x1028U;
+  query.size = 0U;
+  check(env.check_access("zero-size access", query) != nullptr,
+        "zero-size access at zero allocation valid");
+  query.address = 0x1029U;
+  check(env.check_access("zero-size unmapped", query) == nullptr,
+        "zero-size outside allocation rejected");
+
+  const auto* proven = env.allocate("allocate with provenance", 0x1060U, 16U,
+                                    region_kind::heap, 1U, 111U, root);
+  check(proven != nullptr, "provenance allocation");
+  query = access_query{};
+  query.address = 0x1060U;
+  query.size = 8U;
+  query.alignment = 1U;
+  query.provenance = copy;
+  check(env.check_access("derived provenance", query) != nullptr,
+        "derived provenance valid");
+  query.provenance = other;
+  check(env.check_access("provenance mismatch", query) == nullptr,
+        "concrete provenance mismatch rejected");
+  query.provenance = 500;
+  check(env.check_access("provenance out of range", query) == nullptr,
+        "out of range provenance rejected");
+  query.provenance = -1;
+  query.expected_generation = 9U;
+  check(env.check_access("generation mismatch", query) == nullptr,
+        "access generation mismatch rejected");
+
+  const auto* arena = env.allocate("allocate arena", 0x10A0U, 8U,
+                                   region_kind::arena, 2U, 112U, root, 0U,
+                                   0U, 3U, 7U);
+  check(arena != nullptr, "arena allocation");
+  query = access_query{};
+  query.address = 0x10A0U;
+  query.size = 8U;
+  query.alignment = 1U;
+  query.arena_id = 3U;
+  query.arena_epoch = 7U;
+  query.provenance = copy;
+  check(env.check_access("arena valid", query) != nullptr,
+        "arena access valid");
+  query.arena_id = 4U;
+  check(env.check_access("arena identity mismatch", query) == nullptr,
+        "arena identity mismatch rejected");
+  query.arena_id = 3U;
+  query.arena_epoch = 8U;
+  check(env.check_access("arena epoch mismatch", query) == nullptr,
+        "arena epoch mismatch rejected");
+  query.arena_epoch = 7U;
+  query.provenance = other;
+  check(env.check_access("arena provenance mismatch", query) == nullptr,
+        "arena provenance mismatch rejected");
+
+  check(env.free_block("free null", 0U, 7U, 20U) == nullptr,
+        "null free rejected");
+  check(env.free_block("free interior", 0x1004U, 7U, 20U) == nullptr,
+        "interior free rejected");
+  check(env.free_block("free unknown", 0x5000U, 7U, 20U) == nullptr,
+        "unknown free rejected");
+  check(env.free_block("free tag mismatch", 0x1000U, 9U, 20U) == nullptr,
+        "tag mismatch free rejected");
+  check(env.free_block("free a", 0x1000U, 7U, 20U) != nullptr,
+        "free a succeeds");
+  query = access_query{};
+  query.address = 0x1000U;
+  query.size = 1U;
+  query.alignment = 1U;
+  check(env.check_access("quarantine access", query) == nullptr,
+        "quarantine access rejected");
+  check(env.free_block("double free a", 0x1000U, 7U, 21U) == nullptr,
+        "double free rejected");
+  check(env.free_block("free b evicts a", 0x1010U, 4U, 22U) != nullptr,
+        "free b succeeds");
+  check(env.check_access("recycled access", query) == nullptr,
+        "recycled access rejected");
+  check(!env.check_generation("stale generation check", 0x1000U, 1U),
+        "stale generation rejected");
+  check(!env.check_generation("recycled generation check", 0x1000U, 2U),
+        "recycled base never matches generation");
+  check(env.free_block("free c", 0x1020U, 5U, 23U) != nullptr,
+        "free c succeeds");
+  const auto* large = env.allocate("allocate large", 0x1100U, 32U,
+                                   region_kind::heap, 6U, 113U);
+  check(large != nullptr, "large allocation");
+  const auto* freed_large = env.free_block("free large", 0x1100U, 6U, 24U);
+  check(freed_large != nullptr, "large free succeeds");
+  query.address = 0x1100U;
+  check(env.check_access("large recycled access", query) == nullptr,
+        "large recycled access rejected");
+
+  check(env.allocate("allocate stack", 0x1080U, 8U, region_kind::stack, 1U,
+                     114U, -1, 5U, 9U) != nullptr,
+        "stack allocation");
+  check(env.allocate("allocate heap in scope", 0x1088U, 8U, region_kind::heap,
+                     1U, 115U, -1, 5U, 9U) != nullptr,
+        "heap allocation in scope");
+  check(env.free_block("free stack", 0x1080U, 1U, 25U) == nullptr,
+        "stack free rejected");
+  check(env.leave_scope("leave scope", 5U) == 1U, "leave scope count");
+  check(env.leave_scope("leave scope again", 5U) == 0U,
+        "repeated leave scope");
+  query = access_query{};
+  query.address = 0x1080U;
+  query.size = 1U;
+  query.alignment = 1U;
+  check(env.check_access("use after scope", query) == nullptr,
+        "use after scope rejected");
+  query.address = 0x1088U;
+  check(env.check_access("heap after scope", query) != nullptr,
+        "heap unaffected by scope exit");
+  check(env.allocate("allocate return slot", 0x1090U, 8U,
+                     region_kind::return_slot, 1U, 116U, -1, 0U, 11U) !=
+            nullptr,
+        "return slot allocation");
+  check(env.allocate("allocate frame stack", 0x1098U, 8U, region_kind::stack,
+                     1U, 117U, -1, 0U, 11U) != nullptr,
+        "frame stack allocation");
+  check(env.return_frame("return frame", 11U) == 2U, "return frame count");
+  check(env.return_frame("return frame again", 11U) == 0U,
+        "repeated return frame");
+  check(env.return_frame("unknown frame", 99U) == 0U,
+        "unknown frame returns zero");
+  query.address = 0x1090U;
+  check(env.check_access("use after return slot", query) == nullptr,
+        "return slot after frame return rejected");
+  query.address = 0x1098U;
+  check(env.check_access("use after return stack", query) == nullptr,
+        "stack after frame return rejected");
+
+  while (env.append_provenance("fill provenance",
+                               provenance_kind::alloc, 1U, -1, &previous)) {
+  }
+  check(env.module.provenance_count() ==
+            shadow_runtime_default::provenance_capacity,
+        "provenance table filled");
+
+  shadow_parity_env full(0U, 0x1000U);
+  for (std::size_t index = 0;
+       index < shadow_runtime_default::allocation_capacity; ++index) {
+    check(full.allocate("fill allocation table",
+                        0x1000U + static_cast<std::uintptr_t>(index) * 8U,
+                        8U, region_kind::heap, 1U,
+                        static_cast<std::uint32_t>(index)) != nullptr,
+          "allocation table fill");
+  }
+  check(full.allocate("allocation table overflow", 0x1200U, 8U,
+                      region_kind::heap, 1U, 200U) == nullptr,
+        "allocation table overflow rejected");
+  check(full.free_block("free without quarantine", 0x1000U, 1U, 3U) !=
+            nullptr,
+        "freed state allocation");
+  query = access_query{};
+  query.address = 0x1000U;
+  query.size = 1U;
+  query.alignment = 1U;
+  check(full.check_access("use after free", query) == nullptr,
+        "use after free rejected");
+  check(full.check_generation("freed generation check", 0x1000U, 1U),
+        "freed record keeps generation");
+}
+
 }  // namespace
 
 int main() {
   test_metadata();
   test_sites();
   test_options();
+  test_shadow_state();
   if (failures != 0) {
     std::fprintf(stderr, "%d ABI parity check(s) failed\n", failures);
     return 1;
