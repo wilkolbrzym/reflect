@@ -405,6 +405,33 @@ def main() -> int:
         ),
         "manual_max_minutes must be >=",
     )
+
+    def guard_benchmark_helper(root: Path, marker: str) -> None:
+        path = root / "benchmarks" / "bench_against_libs.cpp"
+        text = path.read_text(encoding="utf-8")
+        start = text.index(marker)
+        end = text.index("\n}\n", start) + len("\n}\n")
+        path.write_text(
+            text[:start]
+            + "#ifdef REFLECT_BENCH_EXT_LIBS\n"
+            + text[start:end]
+            + "#endif\n"
+            + text[end:],
+            encoding="utf-8",
+        )
+
+    expect_error(
+        "benchmark semantic hash helper guarded",
+        lambda root: guard_benchmark_helper(
+            root, "std::optional<std::uint64_t> semantic_hash_json("
+        ),
+        "must define semantic_hash_json outside REFLECT_BENCH_EXT_LIBS",
+    )
+    expect_error(
+        "benchmark ndjson helper guarded",
+        lambda root: guard_benchmark_helper(root, "bool for_each_ndjson_line("),
+        "must define for_each_ndjson_line outside REFLECT_BENCH_EXT_LIBS",
+    )
     expect_error(
         "reflectsan job budget wiring",
         lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
