@@ -585,7 +585,7 @@ inline constexpr std::uint32_t site_serializer_stringify =
                     "reflect::json::stringify", "dom", 0);
 
 inline constexpr std::uint32_t site_ondemand_decode_token =
-    witness_site_id("src/formats/json/ondemand.cppm", 3776, 1,
+    witness_site_id("src/formats/json/ondemand.cppm", 3875, 1,
                     "reflect::json::ondemand::document::decode_token",
                     "utf8", 0);
 
@@ -662,7 +662,7 @@ inline constexpr std::array<site_descriptor, 15> site_descriptor_table{{
                          "parser"),
     make_site_descriptor("src/formats/json/serializer.cppm", 1730, 1,
                          "reflect::json::stringify", "dom"),
-    make_site_descriptor("src/formats/json/ondemand.cppm", 3776, 1,
+    make_site_descriptor("src/formats/json/ondemand.cppm", 3875, 1,
                          "reflect::json::ondemand::document::decode_token",
                          "utf8"),
     make_site_descriptor(
