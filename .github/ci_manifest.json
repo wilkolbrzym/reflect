@@ -295,7 +295,39 @@
       "budgets",
       "budget_reasons",
       "job_timeout_minutes"
-    ]
+    ],
+    "workflows": {
+      "fuzz": {
+        "workflow": "fuzz.yml",
+        "kind": "fuzz",
+        "plan_job": "plan",
+        "target_job": "fuzz",
+        "trigger": "pull_request",
+        "plan_mode": "pull_request",
+        "budget_output": "budget_fuzz",
+        "job_timeout_output": "job_timeout_fuzz",
+        "manual_input": "duration_minutes",
+        "manual_default_minutes": 60,
+        "manual_max_minutes": 120,
+        "require_plan_output": {
+          "name": "run_fuzzing",
+          "value": "true"
+        }
+      },
+      "stress": {
+        "workflow": "stress.yml",
+        "kind": "stress",
+        "plan_job": "plan",
+        "target_job": "sanitize-stress",
+        "trigger": "workflow_dispatch",
+        "plan_mode": "full",
+        "budget_output": "budget_stress",
+        "job_timeout_output": "job_timeout_stress",
+        "manual_input": "duration_minutes",
+        "manual_default_minutes": 60,
+        "manual_max_minutes": 120
+      }
+    }
   },
   "full_triggers": [
     "CMakeLists.txt",
@@ -996,6 +1028,11 @@
     },
     {
       "path": "scripts/ci/test_canary_release.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_workflow_budget.py",
       "workflow": "ci.yml",
       "job": "plan"
     },
