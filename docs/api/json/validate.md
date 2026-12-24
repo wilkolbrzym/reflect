@@ -29,17 +29,20 @@ bool is_valid_many(std::string_view input, stream::stream_format format,
                    const engine::format::parse_options& options = {});
 ```
 
-- `validate(input, options)` validates one complete JSON text through
-  `scanner::structural_index::build(input, options)` (the scanner allocates a
-  structural tape). On failure the returned error carries the absolute byte
-  `offset`, 1-based located `line`/`column`, scanner diagnostic `message`, and
-  `code`; `path` is empty. On success returns `result<void>` with no value.
+- `validate(input, options)` validates one complete JSON text through the
+  scanner grammar and validation rules. Inputs within the fast-path limits
+  (at most 64 MiB, no `allow_trailing`, and no duplicate-key rejection) are
+  accepted without building a structural tape; any fast-path rejection falls
+  back to `scanner::structural_index::build(input, options)` so diagnostics are
+  exact. On failure the returned error carries the absolute byte `offset`,
+  1-based located `line`/`column`, scanner diagnostic `message`, and `code`;
+  `path` is empty. On success returns `result<void>` with no value.
 - Because validation is scanner-based, number range is not checked: inputs such
   as `1e999999` are valid JSON grammar and validate successfully. Options are
   forwarded unchanged (depth clamped to `hard_max_depth`, trailing policy,
   UTF-8, duplicate reject).
-- `is_valid` is a boolean wrapper over `validate`. It still allocates the
-  structural tape; prefer `validate()` when the diagnostic is needed.
+- `is_valid` is a boolean wrapper over `validate` and shares its fast path;
+  prefer `validate()` when the diagnostic is needed.
 - `validate_many(input, options)` creates a `stream::parse_many` stream and
   consumes every document, returning the document count. Empty/whitespace input
   returns 0. On the first error it returns the stream diagnostic: absolute in
@@ -106,6 +109,7 @@ engine::result<std::string> shape(std::string_view input);
 ## Ownership and thread safety
 
 All functions use local state and return new values; concurrent calls are
-safe. Validation allocates a structural tape (or per-document on-demand tapes
-for `validate_many`). Malformed input does not throw; allocation failures can
-propagate as `std::bad_alloc`.
+safe. Validation uses tape-free thread-local scratch storage for common
+accepted inputs; fallback validation and per-document on-demand parsing for
+`validate_many` allocate a structural tape. Malformed input does not throw;
+allocation failures can propagate as `std::bad_alloc`.
