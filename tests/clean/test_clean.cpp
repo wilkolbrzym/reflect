@@ -543,6 +543,9 @@ std::string hex64(std::uint64_t value) {
                std::string{"{\"z\":1,\"a\":{\"y\":\"\xc3\xa9\"},\"m\":\"/\"}"});
       check_eq(clean_ok(prune(R"({"b":1.50,"a":1.0})"), "numbers"),
                std::string{R"({"b":1.5,"a":1})"});
+      check_eq(clean_ok(prune(R"({"a":1,"a":2,"b":"\u00e9"})"),
+                        "duplicates"),
+               std::string{"{\"a\":2,\"b\":\"\xc3\xa9\"}"});
     }};
 
 // @test clean.prune.errors
@@ -825,6 +828,24 @@ std::string hex64(std::uint64_t value) {
       check_eq(clean_ok(shape(R"({"a":null,"b":false})"), "null bool"),
                std::string{R"({"type":"object","fields":{"a":{"type":"null"},)"
                            R"("b":{"type":"boolean"}},"required":["a","b"]})"});
+    }};
+
+// @test clean.shape.direct_merge_edges
+[[maybe_unused]] static const registrar test_clean_shape_direct_merge_edges{
+    "clean.shape.direct_merge_edges", [] {
+      check_eq(
+          clean_ok(shape(R"([{"a":1},{"a":2.5,"b":"x"},{"b":true}])"),
+                   "widen"),
+          std::string{R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"number"},"b":{"type":"mixed"}},"required":[]}})"});
+      check_eq(clean_ok(shape(R"([[[1]],[[2.5],[]]])"), "nested"),
+               std::string{R"({"type":"array","items":{"type":"array","items":{"type":"array","items":{"type":"number"}}}})"});
+      check_eq(
+          clean_ok(shape(R"([{"o":{"a":1,"b":[true]},"n":null},)"
+                         R"({"o":{"a":2.5,"c":"x"},"n":3}])"),
+                   "nested object"),
+          std::string{R"({"type":"array","items":{"type":"object","fields":{"n":{"type":"mixed"},"o":{"type":"object","fields":{"a":{"type":"number"},"b":{"type":"array","items":{"type":"boolean"}},"c":{"type":"string"}},"required":["a"]}},"required":["n","o"]}})"});
+      check_eq(clean_ok(shape(R"([{"a":1},1,{"b":2}])"), "mixed"),
+               std::string{R"({"type":"array","items":{"type":"mixed"}})"});
     }};
 
 // @test clean.shape.deterministic
