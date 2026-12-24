@@ -152,6 +152,27 @@ std::string hex64(std::uint64_t value) {
       check_eq(clean_ok(minify("{}"), "empty object"), std::string{"{}"});
     }};
 
+// @test clean.edge.minify.partial_block_carry
+[[maybe_unused]] static const registrar test_clean_edge_minify_carry{
+    "clean.edge.minify.partial_block_carry", [] {
+      reflect::json::clean::detail::minify_state state;
+      state.in_string = true;
+      const std::uint64_t backslash = std::uint64_t{1} << 8U;
+      reflect::json::clean::detail::minify_update_state(state, 9U, 0U,
+                                                        backslash);
+      check(state.in_string, "partial block stays in string");
+      check(state.pending_escape, "partial block trailing escape carries");
+
+      reflect::json::clean::detail::minify_update_state(state, 1U, 1U, 0U);
+      check(state.in_string, "escaped quote does not close string");
+      check(!state.pending_escape, "carry consumed by escaped byte");
+
+      state.in_string = false;
+      state.pending_escape = true;
+      reflect::json::clean::detail::minify_update_state(state, 0U, 0U, 0U);
+      check(state.pending_escape, "empty update preserves escape carry");
+    }};
+
 // @test clean.edge.minify.string_escapes
 [[maybe_unused]] static const registrar test_clean_edge_minify_escapes{
     "clean.edge.minify.string_escapes", [] {
