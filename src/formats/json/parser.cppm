@@ -866,9 +866,41 @@ class parser {
       }
 
       std::uint32_t member_value = 0;
+      bool rolled_back = false;
+      if (!fallback && direct_count > 0) {
+        char value_token = 0;
+        if (skip_whitespace_peek(value_token) &&
+            (value_token == '{' || value_token == '[')) {
+          for (std::size_t rel = 0; rel < direct_count; ++rel) {
+            const std::size_t index = member_start + rel;
+            pending_.push_back(pending_member{
+                builder_.member_key_offset(index),
+                builder_.member_key_length(index),
+                builder_.member_value_index(index)});
+          }
+          builder_.truncate_members(member_start);
+          rolled_back = true;
+        }
+      }
       if (!parse_value(member_value, depth + 1)) {
         pending_.resize(pending_mark);
         return false;
+      }
+      if (rolled_back) {
+        if (builder_.member_count() == member_start) {
+          for (std::size_t rel = 0; rel < direct_count; ++rel) {
+            const pending_member& entry = pending_[pending_mark + rel];
+            builder_.push_member_range(entry.key_offset, entry.key_length,
+                                       entry.value_index);
+          }
+          pending_.resize(pending_mark);
+        } else {
+          fallback = true;
+          if (duplicate_found && !duplicate_in_pending) {
+            duplicate_index = pending_mark + (duplicate_index - member_start);
+            duplicate_in_pending = true;
+          }
+        }
       }
 
       if (!fallback &&
@@ -1734,8 +1766,40 @@ class fast_parser {
       }
       ++pos_;
       std::uint32_t member_value = 0;
+      bool rolled_back = false;
+      if (!fallback && direct_count > 0) {
+        char value_token = 0;
+        if (skip_ws_peek(value_token) &&
+            (value_token == '{' || value_token == '[')) {
+          for (std::size_t rel = 0; rel < direct_count; ++rel) {
+            const std::size_t index = member_start + rel;
+            pending_.push_back(pending_member{
+                builder_.member_key_offset(index),
+                builder_.member_key_length(index),
+                builder_.member_value_index(index)});
+          }
+          builder_.truncate_members(member_start);
+          rolled_back = true;
+        }
+      }
       if (!parse_value(member_value, depth + 1)) {
         return false;
+      }
+      if (rolled_back) {
+        if (builder_.member_count() == member_start) {
+          for (std::size_t rel = 0; rel < direct_count; ++rel) {
+            const pending_member& entry = pending_[pending_mark + rel];
+            builder_.push_member_range(entry.key_offset, entry.key_length,
+                                       entry.value_index);
+          }
+          pending_.resize(pending_mark);
+        } else {
+          fallback = true;
+          if (duplicate_found && !duplicate_in_pending) {
+            duplicate_index = pending_mark + (duplicate_index - member_start);
+            duplicate_in_pending = true;
+          }
+        }
       }
       if (!fallback &&
           builder_.member_count() != member_start + direct_count) {

@@ -880,6 +880,146 @@ void expect_error_depth_parity(
       check_eq(doc.root().key_at(3), std::string_view{"b"});
     }};
 
+// @test parser.object.direct_member_nested_values
+[[maybe_unused]] static const registrar test_parser_object_direct_member_nested_values{
+    "parser.object.direct_member_nested_values", [] {
+      const std::string_view cases[] = {
+          R"({"a":1,"b":{"c":2},"d":3})",
+          R"({"a":1,"b":[{"c":2}],"d":3})",
+          R"({"a":1,"b":{},"c":2})",
+          R"({"a":1,"b":[],"c":2})",
+          R"({"a":1,"b":[[{"c":2}]],"d":[1,2]})",
+          R"({"a\"b":1,"c":{"d":2},"e":3})",
+          R"({"":[{"x":1}],"tail":2})",
+      };
+      const std::uint64_t expected_checksums[] = {
+          fnv1a64(R"({"a":1,"b":{"c":2},"d":3})"),
+          fnv1a64(R"({"a":1,"b":[{"c":2}],"d":3})"),
+          fnv1a64(R"({"a":1,"b":{},"c":2})"),
+          fnv1a64(R"({"a":1,"b":[],"c":2})"),
+          fnv1a64(R"({"a":1,"b":[[{"c":2}]],"d":[1,2]})"),
+          fnv1a64(R"({"a\"b":1,"c":{"d":2},"e":3})"),
+          fnv1a64(R"({"":[{"x":1}],"tail":2})"),
+      };
+      std::size_t index = 0;
+      for (const std::string_view input : cases) {
+        const document doc = parse_ok(input);
+        check_eq(fnv1a64(reflect::json::stringify(doc)),
+                 expected_checksums[index]);
+        reflect::engine::format::parse_options reject_options;
+        reject_options.duplicates =
+            reflect::engine::format::duplicate_keys::reject;
+        auto slow = reflect::json::parse(input, reject_options);
+        check(slow.has_value(), "full parser accepts nested value case");
+        if (slow) {
+          check_eq(reflect::json::stringify(*slow),
+                   reflect::json::stringify(doc));
+        }
+        ++index;
+      }
+    }};
+
+// @test parser.object.direct_member_duplicate_nested
+[[maybe_unused]] static const registrar test_parser_object_direct_member_duplicate_nested{
+    "parser.object.direct_member_duplicate_nested", [] {
+      const std::string input = R"({"a":1,"b":{"c":2},"a":3,"b":4})";
+      const document last = parse_ok(input);
+      check_eq(reflect::json::stringify(last), std::string{R"({"a":3,"b":4})"});
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto first = reflect::json::parse(input, first_options);
+      check(first.has_value(), "first_wins accepts duplicate after nested");
+      if (first) {
+        check_eq(reflect::json::stringify(*first),
+                 std::string{R"({"a":1,"b":{"c":2}})"});
+      }
+      reflect::engine::format::parse_options reject_options;
+      reject_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      auto rejected = reflect::json::parse(input, reject_options);
+      check(!rejected.has_value(), "reject duplicate after nested fails");
+      if (!rejected) {
+        check_eq(rejected.error().offset, std::size_t{19});
+        check_eq(std::string_view{rejected.error().message},
+                 std::string_view{"duplicate object key"});
+      }
+      const document dup_text = parse_ok(R"({"a":{"c":1},"b":2,"a":3})");
+      check_eq(reflect::json::stringify(dup_text),
+               std::string{R"({"a":3,"b":2})"});
+    }};
+
+// @test parser.object.direct_member_nested_errors
+[[maybe_unused]] static const registrar test_parser_object_direct_member_nested_errors{
+    "parser.object.direct_member_nested_errors", [] {
+      const std::string inputs[] = {
+          R"({"a":1,"b":{)",
+          R"({"a":1,"b":{"c":2}",)",
+          R"({"a":1,"b":[1,)}",
+          R"({"a":1,"b":{"c":2},})",
+      };
+      for (const std::string& input : inputs) {
+        auto fast = reflect::json::parse(input);
+        check(!fast.has_value(), "malformed nested object fails");
+        if (fast) {
+          continue;
+        }
+        reflect::engine::format::parse_options slow_options;
+        slow_options.duplicates =
+            reflect::engine::format::duplicate_keys::reject;
+        auto slow = reflect::json::parse(input, slow_options);
+        check(!slow.has_value(), "full parser rejects malformed input");
+        if (!slow) {
+          check_eq(fast.error().offset, slow.error().offset);
+          check_eq(std::string_view{fast.error().message},
+                   std::string_view{slow.error().message});
+          check_eq(fast.error().code, slow.error().code);
+        }
+      }
+    }};
+
+// @test parser.object.direct_member_wide_deep
+[[maybe_unused]] static const registrar test_parser_object_direct_member_wide_deep{
+    "parser.object.direct_member_wide_deep", [] {
+      std::string wide = "{";
+      for (int i = 0; i < 70; ++i) {
+        if (i != 0) {
+          wide.push_back(',');
+        }
+        wide += "\"k";
+        wide += std::to_string(i);
+        wide += "\":";
+        wide += std::to_string(i);
+      }
+      wide += ",\"nested\":{\"leaf\":[1,2,3]},\"tail\":99}";
+      const document wide_doc = parse_ok(wide);
+      check_eq(wide_doc.root().size(), std::size_t{72});
+      check_eq(wide_doc.root().key_at(0), std::string_view{"k0"});
+      check_eq(wide_doc.root().key_at(69), std::string_view{"k69"});
+      check_eq(wide_doc.root()["nested"]["leaf"][2].as_int64(),
+               std::int64_t{3});
+      check_eq(wide_doc.root()["tail"].as_int64(), std::int64_t{99});
+      check_eq(fnv1a64(reflect::json::stringify(wide_doc)), fnv1a64(wide));
+
+      std::string deep;
+      const int levels = 24;
+      for (int i = 0; i < levels; ++i) {
+        deep += "{\"id\":";
+        deep += std::to_string(i);
+        deep += ",\"next\":";
+      }
+      deep += R"({"leaf":true})";
+      deep.append(static_cast<std::size_t>(levels), '}');
+      const document deep_doc = parse_ok(deep);
+      value cursor = deep_doc.root();
+      for (int i = 0; i < levels; ++i) {
+        check_eq(cursor["id"].as_int64(), std::int64_t{i});
+        cursor = cursor["next"];
+      }
+      check_eq(cursor["leaf"].as_bool(), true);
+      check_eq(fnv1a64(reflect::json::stringify(deep_doc)), fnv1a64(deep));
+    }};
+
 // @test parser.object.error.unterminated_open
 [[maybe_unused]] static const registrar test_parser_object_error_unterminated_open{
     "parser.object.error.unterminated_open", [] {

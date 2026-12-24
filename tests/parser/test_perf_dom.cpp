@@ -100,6 +100,30 @@ void expect_parse_error(std::string_view input, std::size_t offset,
       check_eq(doc.root()[0]["alpha"].as_string(), std::string_view{});
     }};
 
+// @test perf_dom.builder.truncate_members
+[[maybe_unused]] static const registrar test_perf_dom_builder_truncate{
+    "perf_dom.builder.truncate_members", [] {
+      builder b;
+      const std::uint32_t text = b.append_text("discarded");
+      const std::uint32_t first = b.make_int64(1);
+      const std::uint32_t second = b.make_int64(2);
+      const std::size_t mark = b.member_mark();
+      b.push_member_range(text, 9, first);
+      b.push_member_range(text, 9, second);
+      check_eq(b.member_count(), mark + 2);
+      b.truncate_members(mark);
+      check_eq(b.member_count(), mark);
+      b.truncate_members(mark + 16);
+      check_eq(b.member_count(), mark);
+      const std::uint32_t kept = b.make_int64(3);
+      b.push_member_range(text, 7, kept);
+      const std::uint32_t object = b.make_object_since(mark);
+      const document doc = b.finish(object);
+      check_eq(doc.root().size(), std::size_t{1});
+      check_eq(doc.root().key_at(0), std::string_view{"discard"});
+      check_eq(doc.root()["discard"].as_int64(), std::int64_t{3});
+    }};
+
 // @test perf_dom.builder.range_entries_and_text_copy
 [[maybe_unused]] static const registrar test_perf_dom_builder_ranges{
     "perf_dom.builder.range_entries_and_text_copy", [] {
