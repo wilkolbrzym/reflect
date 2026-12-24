@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -924,6 +925,69 @@ void expect_same_parse_error(std::string_view input,
              reflect::test::describe(after.error()));
       }
       check_eq(*after, std::string{"keep"});
+    }};
+
+// @test io.read_text_file.max_bytes_boundary
+[[maybe_unused]] static const registrar test_io_read_text_file_max_bytes_boundary{
+    "io.read_text_file.max_bytes_boundary", [] {
+      check_eq(reflect::json::io::max_text_file_bytes,
+               static_cast<std::size_t>(
+                   std::numeric_limits<std::uint32_t>::max()));
+      const temp_dir dir;
+      const fs::path path = dir.file("bounded.json");
+      const std::string content = R"json({"a":1})json";
+      check(write_text_file(path, content).has_value());
+
+      auto exact = read_text_file(path, content.size());
+      if (!exact) {
+        fail("read_text_file failed at exact byte limit: " +
+             reflect::test::describe(exact.error()));
+      }
+      check_eq(*exact, content);
+      auto parsed_exact = parse_file(path, parse_options{}, content.size());
+      check(parsed_exact.has_value());
+      if (!parsed_exact) {
+        fail("parse_file failed at exact byte limit: " +
+             reflect::test::describe(parsed_exact.error()));
+      } else {
+        check_eq(parsed_exact->root()["a"].as_int64(), std::int64_t{1});
+      }
+
+      auto one_short = read_text_file(path, content.size() - 1);
+      expect_io_failure(one_short, "content too large for file");
+      check(one_short.error().message.find(path.string()) !=
+            std::string::npos);
+      auto parsed_short = parse_file(path, parse_options{}, content.size() - 1);
+      expect_io_failure(parsed_short, "content too large for file");
+
+      auto zero_limit = read_text_file(path, 0);
+      expect_io_failure(zero_limit, "content too large for file");
+
+      const fs::path empty_path = dir.file("empty.txt");
+      check(write_text_file(empty_path, std::string_view{}).has_value());
+      auto empty = read_text_file(empty_path, 0);
+      if (!empty) {
+        fail("read_text_file failed for empty file at zero limit: " +
+             reflect::test::describe(empty.error()));
+      }
+      check(empty->empty());
+    }};
+
+// @test io.read_text_file.non_regular_paths
+[[maybe_unused]] static const registrar test_io_read_text_file_non_regular{
+    "io.read_text_file.non_regular_paths", [] {
+      for (const char* device : {"/dev/zero", "/dev/null"}) {
+        if (!fs::exists(device)) {
+          continue;
+        }
+        auto read = read_text_file(device);
+        expect_io_failure(read, "not a regular file");
+        check(read.error().message.find(device) != std::string::npos);
+        auto parsed = parse_file(device);
+        expect_io_failure(parsed, "not a regular file");
+        auto limited = read_text_file(device, 16);
+        expect_io_failure(limited, "not a regular file");
+      }
     }};
 
 }  // namespace
