@@ -1340,3 +1340,224 @@ std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
         clear_isa_override();
       }
     }};
+
+// @test simd.avx2.long_runs
+[[maybe_unused]] static const registrar test_simd_avx2_long_runs{
+    "simd.avx2.long_runs", [] {
+      override_scope scope;
+      const auto reference_plain = [](std::string_view text,
+                                      std::size_t pos) noexcept {
+        while (pos < text.size()) {
+          const unsigned char byte =
+              static_cast<unsigned char>(text[pos]);
+          if (byte < 0x20U || byte >= 0x80U || byte == '"' || byte == '\\') {
+            break;
+          }
+          ++pos;
+        }
+        return pos;
+      };
+      const auto reference_ws = [](std::string_view text,
+                                   std::size_t pos) noexcept {
+        while (pos < text.size()) {
+          const char ch = text[pos];
+          if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+            break;
+          }
+          ++pos;
+        }
+        return pos;
+      };
+      constexpr std::array<std::size_t, 17> lengths{
+          127U, 128U, 129U, 159U, 160U, 161U, 191U, 192U, 193U,
+          255U, 256U, 257U, 383U, 384U, 385U, 1023U, 1024U};
+      const auto boundary_positions = [](std::size_t length) {
+        std::vector<std::size_t> positions;
+        for (std::size_t position : {std::size_t{0}, std::size_t{1},
+                                     std::size_t{31}, std::size_t{32},
+                                     std::size_t{33}, std::size_t{63},
+                                     std::size_t{64}, std::size_t{65},
+                                     std::size_t{95}, std::size_t{96},
+                                     std::size_t{97}, std::size_t{127},
+                                     std::size_t{128}, std::size_t{129},
+                                     length / 2, length - 65, length - 64,
+                                     length - 63, length - 33, length - 32,
+                                     length - 31, length - 1}) {
+          if (position < length) {
+            positions.push_back(position);
+          }
+        }
+        return positions;
+      };
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (std::size_t length : lengths) {
+          std::string plain(length, 'a');
+          for (std::size_t position : boundary_positions(length)) {
+            std::string cut = plain;
+            cut[position] = '"';
+            guarded_buffer buffer(cut, 16, 16);
+            const std::string_view view{buffer.data(), buffer.size()};
+            check_eq(scan_plain_run(view, 0), reference_plain(view, 0));
+            check_eq(scan_plain_run(view, 1), reference_plain(view, 1));
+            check_eq(scan_plain_run(view, position),
+                     reference_plain(view, position));
+            check(buffer.guards_intact(), "plain long guards");
+          }
+          for (unsigned char special :
+               {static_cast<unsigned char>('"'),
+                static_cast<unsigned char>('\\'),
+                static_cast<unsigned char>(0x00),
+                static_cast<unsigned char>(0x1F),
+                static_cast<unsigned char>(0x80),
+                static_cast<unsigned char>('\t')}) {
+            std::string cut = plain;
+            cut[length / 2] = static_cast<char>(special);
+            check_eq(scan_plain_run(cut, 0), reference_plain(cut, 0));
+            cut[length - 1] = static_cast<char>(special);
+            check_eq(scan_plain_run(cut, 0), reference_plain(cut, 0));
+          }
+
+          std::string whitespace(length, ' ');
+          static constexpr std::array<char, 4> cycle{' ', '\t', '\n', '\r'};
+          for (std::size_t index = 0; index < whitespace.size(); ++index) {
+            whitespace[index] = cycle[index % cycle.size()];
+          }
+          guarded_buffer ws_buffer(whitespace, 16, 16);
+          const std::string_view ws_view{ws_buffer.data(), ws_buffer.size()};
+          check_eq(skip_whitespace(ws_view, 0), length);
+          check(ws_buffer.guards_intact(), "ws long guards");
+          for (std::size_t position : boundary_positions(length)) {
+            std::string cut = whitespace;
+            cut[position] = 'x';
+            guarded_buffer cut_buffer(cut, 16, 16);
+            const std::string_view cut_view{cut_buffer.data(),
+                                            cut_buffer.size()};
+            check_eq(skip_whitespace(cut_view, 0),
+                     reference_ws(cut_view, 0));
+            check_eq(skip_whitespace(cut_view, 1),
+                     reference_ws(cut_view, 1));
+            check(cut_buffer.guards_intact(), "ws long stop guards");
+          }
+        }
+      }
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
+    defined(_M_IX86)
+      if (is_isa_supported(isa::avx2)) {
+        for (std::size_t length : lengths) {
+          std::string plain(length, 'a');
+          plain[length / 2] = '\\';
+          std::string whitespace(length, '\t');
+          whitespace[length - 1] = 'y';
+          check_eq(reflect::simd::detail::scan_plain_run_avx2(plain, 0),
+                   reference_plain(plain, 0));
+          check_eq(reflect::simd::detail::skip_whitespace_avx2(whitespace, 0),
+                   reference_ws(whitespace, 0));
+        }
+      }
+#endif
+#if defined(__unix__) || defined(__APPLE__)
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (std::size_t length : {127U, 128U, 129U, 256U, 1024U}) {
+          for (char stop : {'a', 'x'}) {
+            std::string plain(length, 'a');
+            plain[length - 1] = stop;
+            page_guard_buffer guarded_plain(plain);
+            if (!guarded_plain.valid()) {
+              return;
+            }
+            check_eq(scan_plain_run(
+                         std::string_view{guarded_plain.data(), length}, 0),
+                     reference_plain(plain, 0));
+            std::string whitespace(length, ' ');
+            whitespace[length - 1] = stop;
+            page_guard_buffer guarded_ws(whitespace);
+            if (!guarded_ws.valid()) {
+              return;
+            }
+            check_eq(skip_whitespace(
+                         std::string_view{guarded_ws.data(), length}, 0),
+                     reference_ws(whitespace, 0));
+          }
+        }
+      }
+#endif
+    }};
+
+// @test simd.avx2.batch_parity
+[[maybe_unused]] static const registrar test_simd_avx2_batch_parity{
+    "simd.avx2.batch_parity", [] {
+      override_scope scope;
+      for (std::size_t block_count : {1U, 2U, 3U, 4U, 5U, 7U, 8U, 15U,
+                                      16U, 17U, 64U}) {
+        std::string data;
+        data.reserve(block_count * 64);
+        for (std::size_t block = 0; block < block_count; ++block) {
+          if (block % 3 == 0) {
+            data += special_mix_block();
+          } else {
+            data += random_block(block * 0x9E3779B97F4A7C15ULL + 17ULL);
+          }
+        }
+        for (isa candidate : kAllIsas) {
+          if (!is_isa_supported(candidate)) {
+            continue;
+          }
+          check(set_isa_override(candidate), "set supported isa");
+          std::vector<block_masks> output(block_count + 1);
+          for (block_masks& item : output) {
+            item = block_masks{0x5A5A5A5A5A5A5A5AULL, 0, 0, 0, 0, 0, 0};
+          }
+          reflect::simd::classify_blocks(data.data(), block_count,
+                                         output.data());
+          for (std::size_t block = 0; block < block_count; ++block) {
+            check_masks(output[block],
+                        reference_prefix(data.data() + block * 64, 64),
+                        "batch parity");
+            check_masks(classify_block(data.data() + block * 64),
+                        reference_prefix(data.data() + block * 64, 64),
+                        "single parity");
+          }
+          check_eq(output[block_count].whitespace,
+                   std::uint64_t{0x5A5A5A5A5A5A5A5AULL});
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
+    defined(_M_IX86)
+          if (candidate == isa::avx2) {
+            std::vector<block_masks> direct(block_count);
+            reflect::simd::detail::classify_blocks_avx2(
+                data.data(), block_count, direct.data());
+            for (std::size_t block = 0; block < block_count; ++block) {
+              check_masks(direct[block], output[block], "direct batch");
+            }
+          }
+#endif
+        }
+      }
+#if defined(__unix__) || defined(__APPLE__)
+      for (std::size_t block_count : {1U, 2U, 3U, 4U}) {
+        std::string data;
+        for (std::size_t block = 0; block < block_count; ++block) {
+          data += random_block(block * 0x94D049BB133111EBULL + 5ULL);
+        }
+        page_guard_buffer guarded(data);
+        if (!guarded.valid()) {
+          return;
+        }
+        std::vector<block_masks> output(block_count);
+        reflect::simd::classify_blocks(guarded.data(), block_count,
+                                       output.data());
+        for (std::size_t block = 0; block < block_count; ++block) {
+          check_masks(output[block],
+                      reference_prefix(data.data() + block * 64, 64),
+                      "page guarded batch");
+        }
+      }
+#endif
+    }};
