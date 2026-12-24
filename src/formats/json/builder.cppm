@@ -184,8 +184,15 @@ class builder {
   };
 
   struct frame {
+    static constexpr std::size_t no_key =
+        std::numeric_limits<std::size_t>::max();
+    // Small objects are common; scan their keys linearly and only allocate a
+    // hash index once the frame grows past the threshold.
+    static constexpr std::size_t linear_key_limit = 8;
+
     bool object = false;
     bool key_ready = false;
+    bool hash_index = false;
     pending_action action = pending_action::insert;
     std::size_t existing = 0;
     std::string pending_key;
@@ -262,7 +269,6 @@ class builder {
       return;
     }
     top.keys.push_back(std::move(top.pending_key));
-    top.pending_key.clear();
     top.items.push_back(std::move(node));
     top.reset_key();
   }
@@ -363,9 +369,21 @@ inline builder& builder::key(std::string_view name) {
     return *this;
   }
   std::string key_text{name};
-  const auto found_it = top.index.find(key_text);
-  if (found_it != top.index.end()) {
-    const std::size_t found = found_it->second;
+  std::size_t found = frame::no_key;
+  if (top.hash_index) {
+    const auto found_it = top.index.find(key_text);
+    if (found_it != top.index.end()) {
+      found = found_it->second;
+    }
+  } else {
+    for (std::size_t index = 0; index < top.keys.size(); ++index) {
+      if (top.keys[index] == name) {
+        found = index;
+        break;
+      }
+    }
+  }
+  if (found != frame::no_key) {
     switch (options_.duplicates) {
       case engine::format::duplicate_keys::reject:
         latch(engine::error_code::duplicate_key,
@@ -380,9 +398,19 @@ inline builder& builder::key(std::string_view name) {
         top.existing = found;
         break;
     }
+    top.pending_key = std::move(key_text);
+    top.key_ready = true;
+    return *this;
+  }
+  if (!top.hash_index && top.keys.size() >= frame::linear_key_limit) {
+    top.index.reserve(top.keys.size() + 1);
+    for (std::size_t index = 0; index < top.keys.size(); ++index) {
+      top.index.emplace(top.keys[index], index);
+    }
+    top.hash_index = true;
   }
   top.pending_key = std::move(key_text);
-  if (found_it == top.index.end()) {
+  if (top.hash_index) {
     top.index.emplace(top.pending_key, top.keys.size());
   }
   top.key_ready = true;

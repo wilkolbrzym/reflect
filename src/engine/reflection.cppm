@@ -744,6 +744,24 @@ bool for_each_field_while(T& object, Fn&& fn) {
   return for_each_field_step<T>(object, visited, fn);
 }
 
+template <class T, class Fn>
+void for_each_own_field(const T& input, Fn&& fn) {
+  const auto& descriptors = reflect_fields(std::as_const(input));
+  using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
+  if constexpr (!tuple_like_type<descriptors_type>) {
+    static_assert(
+        unsupported<descriptors_type>,
+        "reflect.engine.reflection: reflect_fields(const T&) must return "
+        "std::tuple of reflect::engine::field descriptors");
+  } else {
+    std::apply(
+        [&](const auto&... descriptor) {
+          (fn(descriptor.name, input.*(descriptor.member)), ...);
+        },
+        descriptors);
+  }
+}
+
 inline std::unexpected<error> failure(error_code code, std::string message,
                                       std::string path = {}) {
   return std::unexpected<error>{
@@ -846,16 +864,34 @@ build_stats measure_node(const T& input) {
     stats.nodes = 1;
   } else if constexpr (reflected_object<bare>) {
     stats.nodes = 1;
-    for_each_field(input, [&stats](std::string_view name,
-                                   const auto& item) {
-      using member_type = bare_t<decltype(item)>;
-      static_assert(reflection_supported<member_type>(),
-                    unsupported_field_message<bare, member_type>());
-      build_stats child = measure_node(item);
-      child.text_bytes += name.size();
-      child.members += 1;
-      merge_stats(stats, child);
-    });
+    if constexpr (reflectable<bare> && !has_bases<bare>) {
+      static_assert(
+          inheritance_names_unique<bare>(),
+          "reflect.engine.reflection: duplicate serialized field name across "
+          "inherited and own reflected fields; every field name must be unique "
+          "across the base hierarchy and the derived type");
+      for_each_own_field(input, [&stats](std::string_view name,
+                                         const auto& item) {
+        using member_type = bare_t<decltype(item)>;
+        static_assert(reflection_supported<member_type>(),
+                      unsupported_field_message<bare, member_type>());
+        build_stats child = measure_node(item);
+        child.text_bytes += name.size();
+        child.members += 1;
+        merge_stats(stats, child);
+      });
+    } else {
+      for_each_field(input, [&stats](std::string_view name,
+                                     const auto& item) {
+        using member_type = bare_t<decltype(item)>;
+        static_assert(reflection_supported<member_type>(),
+                      unsupported_field_message<bare, member_type>());
+        build_stats child = measure_node(item);
+        child.text_bytes += name.size();
+        child.members += 1;
+        merge_stats(stats, child);
+      });
+    }
   } else {
     static_assert(unsupported<bare>, unsupported_type_message<bare>());
   }
@@ -973,16 +1009,49 @@ std::uint32_t build_node(builder& out, const T& input) {
       return build_node(out, static_cast<underlying>(input));
     }
   } else if constexpr (reflected_object<bare>) {
-    std::vector<builder::object_entry> entries;
-    for_each_field(input, [&out, &entries](std::string_view name,
-                                           const auto& item) {
-      using member_type = bare_t<decltype(item)>;
-      static_assert(reflection_supported<member_type>(),
-                    unsupported_field_message<bare, member_type>());
-      entries.push_back(builder::object_entry{
-          name, build_node(out, item)});
-    });
-    return out.make_object(std::move(entries));
+    if constexpr (reflectable<bare> && !has_bases<bare>) {
+      static_assert(
+          inheritance_names_unique<bare>(),
+          "reflect.engine.reflection: duplicate serialized field name across "
+          "inherited and own reflected fields; every field name must be unique "
+          "across the base hierarchy and the derived type");
+      const auto& descriptors = reflect_fields(std::as_const(input));
+      using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
+      if constexpr (!tuple_like_type<descriptors_type>) {
+        static_assert(
+            unsupported<descriptors_type>,
+            "reflect.engine.reflection: reflect_fields(const T&) must return "
+            "std::tuple of reflect::engine::field descriptors");
+      } else {
+        constexpr std::size_t field_count =
+            std::tuple_size_v<descriptors_type>;
+        std::array<builder::object_entry, field_count> entries{};
+        for_each_index<field_count>([&](auto constant) {
+          constexpr std::size_t Index = decltype(constant)::value;
+          const auto& descriptor = std::get<Index>(descriptors);
+          using descriptor_type =
+              std::remove_cvref_t<decltype(descriptor)>;
+          using member_type = field_member_t<bare, descriptor_type>;
+          static_assert(reflection_supported<member_type>(),
+                        unsupported_field_message<bare, member_type>());
+          entries[Index] = builder::object_entry{
+              descriptor.name,
+              build_node(out, input.*(descriptor.member))};
+        });
+        return out.make_object_from(entries.data(), field_count);
+      }
+    } else {
+      std::vector<builder::object_entry> entries;
+      for_each_field(input, [&out, &entries](std::string_view name,
+                                             const auto& item) {
+        using member_type = bare_t<decltype(item)>;
+        static_assert(reflection_supported<member_type>(),
+                      unsupported_field_message<bare, member_type>());
+        entries.push_back(builder::object_entry{
+            name, build_node(out, item)});
+      });
+      return out.make_object(std::move(entries));
+    }
   } else {
     static_assert(unsupported<bare>, unsupported_type_message<bare>());
     return out.make_null();

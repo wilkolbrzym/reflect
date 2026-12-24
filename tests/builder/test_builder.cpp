@@ -758,6 +758,58 @@ void expect_builder_error(const builder& input, error_code code,
                std::string{R"json({"a":[7]})json"});
     }};
 
+// @test builder.object.duplicate_keys_linear_threshold
+[[maybe_unused]] static const registrar
+    test_builder_object_duplicate_keys_linear_threshold{
+        "builder.object.duplicate_keys_linear_threshold", [] {
+          builder_options first_options;
+          first_options.duplicates = duplicate_keys::first_wins;
+          builder first(first_options);
+          first.begin_object();
+          for (int index = 0; index < 8; ++index) {
+            first.key("k" + std::to_string(index)).integer(index);
+          }
+          // Duplicate at the threshold keeps the linear key list.
+          first.key("k1").integer(-1);
+          first.key("k8").integer(8);
+          first.key("k7").integer(-2);
+          first.end_object();
+          const document kept = build_ok(first);
+          check_eq(kept.root().size(), std::size_t{9});
+          check_eq(kept.root().key_at(8), std::string_view{"k8"});
+          check_eq(kept.root()["k1"].as_int64(), std::int64_t{1});
+          check_eq(kept.root()["k7"].as_int64(), std::int64_t{7});
+
+          builder_options last_options;
+          last_options.duplicates = duplicate_keys::last_wins;
+          builder last(last_options);
+          last.begin_object();
+          for (int index = 0; index < 8; ++index) {
+            last.key("k" + std::to_string(index)).integer(index);
+          }
+          last.key("k2").integer(22);
+          last.key("k8").integer(88);
+          last.key("k2").integer(222);
+          last.key("k0").integer(0);
+          last.end_object();
+          const document replaced = build_ok(last);
+          check_eq(replaced.root().size(), std::size_t{9});
+          check_eq(replaced.root().key_at(0), std::string_view{"k0"});
+          check_eq(replaced.root().key_at(2), std::string_view{"k2"});
+          check_eq(replaced.root().key_at(8), std::string_view{"k8"});
+          check_eq(replaced.root()["k2"].as_int64(), std::int64_t{222});
+          check_eq(replaced.root()["k3"].as_int64(), std::int64_t{3});
+
+          builder reject;
+          reject.begin_object();
+          for (int index = 0; index < 8; ++index) {
+            reject.key("k" + std::to_string(index)).integer(index);
+          }
+          reject.key("k4").integer(-1);
+          expect_builder_error(reject, error_code::duplicate_key,
+                               "duplicate object key 'k4'");
+        }};
+
 // @test builder.value.scalars
 [[maybe_unused]] static const registrar test_builder_value_scalars{
     "builder.value.scalars", [] {
