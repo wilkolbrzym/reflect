@@ -1,5 +1,6 @@
 module;
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -17,6 +18,7 @@ import reflect.engine;
 import reflect.engine.format;
 import reflect.engine.reflection;
 import reflect.json.ondemand;
+import reflect.simd;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
 import reflect.sanitize.core;
 import reflect.sanitize.runtime;
@@ -79,6 +81,32 @@ struct boundary {
 
 inline constexpr std::size_t no_newline = static_cast<std::size_t>(-1);
 
+constexpr std::uint64_t repeat_byte(unsigned char byte) noexcept {
+  return 0x0101010101010101ULL * byte;
+}
+
+// Loads eight bytes in little-endian lane order so bit 8 * i corresponds to
+// data[i] on every host byte order.
+inline std::uint64_t load_u64(const char* data) noexcept {
+  return reflect::simd::detail::load_u64_le(data);
+}
+
+// Exact high-bit mask for bytes equal to the repeated byte `pattern`. `word`
+// must come from load_u64 so the lowest set bit matches the first byte. Each
+// byte adds independently without carries, so every set bit identifies one
+// matching byte.
+inline std::uint64_t byte_match_mask(std::uint64_t word,
+                                     std::uint64_t pattern) noexcept {
+  constexpr std::uint64_t kLow7 = 0x7F7F7F7F7F7F7F7FULL;
+  constexpr std::uint64_t kHigh = 0x8080808080808080ULL;
+  const std::uint64_t diff = word ^ pattern;
+  return ~(((diff & kLow7) + kLow7) | diff) & kHigh;
+}
+
+inline std::size_t first_byte_offset(std::uint64_t mask) noexcept {
+  return static_cast<std::size_t>(std::countr_zero(mask)) / 8U;
+}
+
 // Find the end of a quoted string; an unterminated string runs to the end of
 // input so the per-document parser reports the exact string diagnostic. In
 // newline-delimited mode the first raw LF byte (including one escaped by a
@@ -88,8 +116,28 @@ inline std::size_t scan_quoted(std::string_view input, std::size_t start,
                                std::size_t& newline_pos) noexcept {
   const char* const data = input.data();
   const std::size_t size = input.size();
+  constexpr std::uint64_t quote_pattern = repeat_byte('"');
+  constexpr std::uint64_t backslash_pattern = repeat_byte('\\');
+  constexpr std::uint64_t newline_pattern = repeat_byte('\n');
   std::size_t i = start + 1;
   while (i < size) {
+    while (i + 8 <= size) {
+      const std::uint64_t word = load_u64(data + i);
+      std::uint64_t matches = byte_match_mask(word, quote_pattern) |
+                              byte_match_mask(word, backslash_pattern);
+      if constexpr (StopAtNewline) {
+        matches |= byte_match_mask(word, newline_pattern);
+      }
+      if (matches == 0) {
+        i += 8;
+        continue;
+      }
+      i += first_byte_offset(matches);
+      break;
+    }
+    if (i >= size) {
+      break;
+    }
     const char c = data[i];
     if (c == '\\') {
       if constexpr (StopAtNewline) {
@@ -300,23 +348,23 @@ inline engine::result<std::optional<boundary>> frame_newline(
   const std::size_t size = input.size();
   std::size_t pos = state.position;
   if (state.next_index > 0) {
-    while (pos < size && (input[pos] == ' ' || input[pos] == '\t' ||
-                          input[pos] == '\r')) {
-      ++pos;
-    }
-    if (pos < size && input[pos] != '\n') {
+    while (pos < size) {
+      const char c = input[pos];
+      if (c == '\n') {
+        break;
+      }
+      if (c == ' ' || c == '\t' || c == '\r') {
+        ++pos;
+        continue;
+      }
       return frame_fail(input, state, pos, engine::error_code::syntax,
                         "expected newline after JSON value");
     }
-  }
-  while (pos < size) {
-    const char c = input[pos];
-    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+    if (pos < size) {
       ++pos;
-      continue;
     }
-    break;
   }
+  pos = skip_whitespace(input, pos);
   if (pos >= size) {
     state.position = pos;
     return std::optional<boundary>{};
@@ -332,6 +380,68 @@ inline engine::result<std::optional<boundary>> frame_newline(
                       "unexpected newline inside newline_delimited document");
   }
   return std::optional<boundary>{range};
+}
+
+enum class line_status : std::uint8_t {
+  value,
+  end,
+  fallback,
+};
+
+// Fast newline-delimited framing for callers that validate or parse the
+// returned slice. A valid newline-delimited document contains no LF byte, so
+// its exact framing boundary is the trimmed content of one line. Returning a
+// candidate slice is equivalent to frame_newline succeeding on valid input;
+// callers fall back to frame_newline whenever the candidate fails to parse,
+// preserving exact framing diagnostics and precedence on malformed input.
+inline line_status try_frame_newline_line(std::string_view input,
+                                          frame_state& state,
+                                          boundary& out) noexcept {
+  const char* const data = input.data();
+  const std::size_t size = input.size();
+  std::size_t cursor = state.position;
+  if (state.next_index > 0) {
+    while (cursor < size) {
+      const char c = data[cursor];
+      if (c == '\n') {
+        ++cursor;
+        break;
+      }
+      if (c == ' ' || c == '\t' || c == '\r') {
+        ++cursor;
+        continue;
+      }
+      return line_status::fallback;
+    }
+  }
+  while (cursor < size) {
+    const std::size_t newline = input.find('\n', cursor);
+    const std::size_t line_end = newline == std::string_view::npos ? size : newline;
+    std::size_t begin = cursor;
+    while (begin < line_end &&
+           (data[begin] == ' ' || data[begin] == '\t' ||
+            data[begin] == '\r')) {
+      ++begin;
+    }
+    std::size_t end = line_end;
+    while (end > begin &&
+           (data[end - 1] == ' ' || data[end - 1] == '\t' ||
+            data[end - 1] == '\r')) {
+      --end;
+    }
+    if (begin < end) {
+      out.begin = begin;
+      out.end = end;
+      return line_status::value;
+    }
+    if (newline == std::string_view::npos) {
+      cursor = size;
+      break;
+    }
+    cursor = newline + 1;
+  }
+  state.position = size;
+  return line_status::end;
 }
 
 inline engine::result<std::optional<boundary>> frame_comma(
@@ -702,6 +812,26 @@ class document_stream {
     }
     if (done_) {
       return std::optional<stream_document>{};
+    }
+    if (options_.format == stream_format::newline_delimited &&
+        !options_.value_options.allow_trailing &&
+        options_.value_options.duplicates !=
+            engine::format::duplicate_keys::reject) {
+      detail::boundary range{};
+      const detail::line_status status =
+          detail::try_frame_newline_line(input_, state_, range);
+      if (status == detail::line_status::end) {
+        done_ = true;
+        return std::optional<stream_document>{};
+      }
+      if (status == detail::line_status::value) {
+        engine::result<stream_document> item =
+            parse_value_at(range.begin, range.end);
+        if (item) {
+          detail::commit_frame(state_, options_.format, range.end);
+          return std::optional<stream_document>{std::move(*item)};
+        }
+      }
     }
     engine::result<std::optional<detail::boundary>> framed =
         detail::frame_next(input_, options_, state_);
