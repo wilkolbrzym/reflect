@@ -11,6 +11,7 @@ module;
 #include <cstdlib>
 #include <cstring>
 #include <expected>
+#include <functional>
 #include <limits>
 #include <new>
 #include <optional>
@@ -206,17 +207,48 @@ using result = std::expected<T, error>;
 
 namespace detail {
 
-// Thread-local free lists for document storage. Repeated parses of similar
-// documents reuse the same blocks instead of returning pages to the system on
-// every document destruction, which avoids repeated page faults.
+// Free lists for document storage. Repeated parses of similar documents reuse
+// the same blocks instead of returning pages to the system on every document
+// destruction, which avoids repeated page faults.
+//
+// Small requests use power-of-two size classes. Requests above the largest
+// class are kept in an exact-size cache of the most recent large allocations:
+// each large document owns at most one node, element, member, and text buffer,
+// so a repeated parse of the same document reuses its buffers without
+// reallocating or page-faulting them again. A large request with no exact
+// cached block releases stale cached blocks before allocating fresh storage, so
+// cached memory stays bounded by one large document and the cache budget.
 inline constexpr std::size_t pool_min_bytes = 16;
 inline constexpr std::size_t pool_class_count = 19;
 inline constexpr std::size_t pool_blocks_per_class = 2;
+inline constexpr std::size_t pool_max_class_bytes =
+    pool_min_bytes << (pool_class_count - 1);
+inline constexpr std::size_t pool_large_slots = 8;
+inline constexpr std::size_t pool_large_budget_bytes = std::size_t{2} << 30;
+
+struct large_pool_block {
+  void* pointer = nullptr;
+  std::size_t bytes = 0;
+};
+
+// Large blocks carry their allocated capacity so a cached block can satisfy a
+// smaller request and still be recorded under its true capacity on return.
+struct alignas(std::max_align_t) large_pool_header {
+  std::size_t capacity = 0;
+};
+
+inline constexpr std::size_t large_pool_header_bytes =
+    sizeof(large_pool_header);
+static_assert(large_pool_header_bytes % alignof(std::max_align_t) == 0,
+              "large pool header must preserve maximum alignment");
 
 struct pool_state {
   std::atomic_flag lock = ATOMIC_FLAG_INIT;
   void* heads[pool_class_count] = {};
   std::uint8_t counts[pool_class_count] = {};
+  large_pool_block large[pool_large_slots];
+  std::size_t large_count = 0;
+  std::size_t large_bytes = 0;
 };
 
 inline pool_state* document_pool() noexcept {
@@ -252,6 +284,74 @@ inline std::size_t pool_class_bytes(std::size_t index) noexcept {
   return pool_min_bytes << index;
 }
 
+// Looks up the smallest cached large block that can hold the request. When no
+// block fits, cached entries are detached and released before the caller
+// allocates fresh storage.
+inline void* pool_take_large(pool_state* state, std::size_t bytes) noexcept {
+  void* found = nullptr;
+  large_pool_block stale[pool_large_slots];
+  std::size_t stale_count = 0;
+  lock_pool(state);
+  std::size_t best = state->large_count;
+  for (std::size_t index = 0; index < state->large_count; ++index) {
+    const std::size_t candidate = state->large[index].bytes;
+    if (candidate >= bytes &&
+        (best == state->large_count ||
+         candidate < state->large[best].bytes)) {
+      best = index;
+    }
+  }
+  if (best < state->large_count) {
+    found = state->large[best].pointer;
+    state->large_bytes -= state->large[best].bytes;
+    state->large[best] = state->large[state->large_count - 1];
+    --state->large_count;
+  } else {
+    stale_count = state->large_count;
+    for (std::size_t index = 0; index < stale_count; ++index) {
+      stale[index] = state->large[index];
+      state->large[index] = {};
+    }
+    state->large_count = 0;
+    state->large_bytes = 0;
+  }
+  unlock_pool(state);
+  for (std::size_t index = 0; index < stale_count; ++index) {
+    std::free(static_cast<char*>(stale[index].pointer) -
+              large_pool_header_bytes);
+  }
+  return found;
+}
+
+// Retains a large block only when a slot and the cache budget permit it.
+// Returns false after unlocking when the caller must free the block.
+inline bool pool_put_large(pool_state* state, void* pointer,
+                           std::size_t bytes) noexcept {
+  lock_pool(state);
+  const bool admit =
+      state->large_count < pool_large_slots &&
+      bytes <= pool_large_budget_bytes &&
+      state->large_bytes <= pool_large_budget_bytes - bytes;
+  if (admit) {
+    state->large[state->large_count++] = large_pool_block{pointer, bytes};
+    state->large_bytes += bytes;
+  }
+  unlock_pool(state);
+  return admit;
+}
+
+// True when a non-empty key points into the builder text arena. Those keys are
+// handled without a text pre-reservation so the arena cannot move before they
+// are copied.
+inline bool key_aliases_text(std::string_view key, const char* begin,
+                             const char* end) noexcept {
+  if (key.empty() || begin == end) {
+    return false;
+  }
+  const std::less<const char*> before;
+  return !before(key.data(), begin) && before(key.data(), end);
+}
+
 template <class T>
 class pooled_allocator {
  public:
@@ -271,9 +371,9 @@ class pooled_allocator {
     if (bytes == 0) {
       return nullptr;
     }
-    const std::size_t size_class = pool_size_class(bytes);
     pool_state* const state = document_pool();
-    if (state != nullptr && size_class < pool_class_count) {
+    if (state != nullptr && bytes <= pool_max_class_bytes) {
+      const std::size_t size_class = pool_size_class(bytes);
       lock_pool(state);
       void* block = state->heads[size_class];
       if (block != nullptr) {
@@ -289,11 +389,22 @@ class pooled_allocator {
       }
       return static_cast<T*>(fresh);
     }
-    void* raw = std::malloc(bytes);
+    if (state != nullptr) {
+      if (void* block = pool_take_large(state, bytes)) {
+        return static_cast<T*>(block);
+      }
+    }
+    if (bytes > std::numeric_limits<std::size_t>::max() -
+                    large_pool_header_bytes) {
+      throw std::bad_alloc{};
+    }
+    void* raw = std::malloc(bytes + large_pool_header_bytes);
     if (raw == nullptr) {
       throw std::bad_alloc{};
     }
-    return static_cast<T*>(raw);
+    static_cast<large_pool_header*>(raw)->capacity = bytes;
+    return static_cast<T*>(static_cast<void*>(
+        static_cast<char*>(raw) + large_pool_header_bytes));
   }
 
   void deallocate(T* pointer, std::size_t count) noexcept {
@@ -301,18 +412,31 @@ class pooled_allocator {
       return;
     }
     const std::size_t bytes = count * sizeof(T);
-    const std::size_t size_class = pool_size_class(bytes);
     pool_state* const state = document_pool();
-    if (state != nullptr && size_class < pool_class_count) {
-      lock_pool(state);
-      if (state->counts[size_class] < pool_blocks_per_class) {
-        *reinterpret_cast<void**>(pointer) = state->heads[size_class];
-        state->heads[size_class] = pointer;
-        ++state->counts[size_class];
+    if (bytes <= pool_max_class_bytes) {
+      if (state != nullptr) {
+        const std::size_t size_class = pool_size_class(bytes);
+        lock_pool(state);
+        if (state->counts[size_class] < pool_blocks_per_class) {
+          *reinterpret_cast<void**>(pointer) = state->heads[size_class];
+          state->heads[size_class] = pointer;
+          ++state->counts[size_class];
+          unlock_pool(state);
+          return;
+        }
         unlock_pool(state);
+      }
+    } else {
+      auto* const header = reinterpret_cast<large_pool_header*>(
+          static_cast<char*>(static_cast<void*>(pointer)) -
+          large_pool_header_bytes);
+      if (state != nullptr &&
+          pool_put_large(state, static_cast<void*>(pointer),
+                         header->capacity)) {
         return;
       }
-      unlock_pool(state);
+      std::free(header);
+      return;
     }
     std::free(pointer);
   }
@@ -1256,6 +1380,7 @@ inline std::uint32_t builder::make_string(std::string_view value) {
 inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
   const auto offset = static_cast<std::uint32_t>(doc_.elements_.size());
   const auto count = elements.size();
+  doc_.elements_.reserve(doc_.elements_.size() + count);
   if (!elements.empty()) {
     doc_.elements_.insert(doc_.elements_.end(), elements.begin(),
                           elements.end());
@@ -1270,6 +1395,21 @@ inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
 
 inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
   const auto offset = static_cast<std::uint32_t>(doc_.members_.size());
+  const char* const text_begin =
+      doc_.text_.empty() ? nullptr : doc_.text_.data();
+  const char* const text_end =
+      text_begin == nullptr ? nullptr : text_begin + doc_.text_.size();
+  std::size_t key_bytes = 0;
+  bool aliased = false;
+  for (const auto& entry : members) {
+    key_bytes += entry.key.size();
+    aliased = aliased ||
+              detail::key_aliases_text(entry.key, text_begin, text_end);
+  }
+  doc_.members_.reserve(doc_.members_.size() + members.size());
+  if (!aliased) {
+    doc_.text_.reserve(doc_.text_.size() + key_bytes);
+  }
   for (const auto& entry : members) {
     const auto key_offset = static_cast<std::uint32_t>(doc_.text_.size());
     if (!entry.key.empty()) {
@@ -1295,6 +1435,7 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
     count = 0;
   }
   const auto offset = static_cast<std::uint32_t>(doc_.elements_.size());
+  doc_.elements_.reserve(doc_.elements_.size() + count);
   if (count != 0) {
     doc_.elements_.insert(doc_.elements_.end(), elements, elements + count);
   }
@@ -1312,6 +1453,21 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
     count = 0;
   }
   const auto offset = static_cast<std::uint32_t>(doc_.members_.size());
+  const char* const text_begin =
+      doc_.text_.empty() ? nullptr : doc_.text_.data();
+  const char* const text_end =
+      text_begin == nullptr ? nullptr : text_begin + doc_.text_.size();
+  std::size_t key_bytes = 0;
+  bool aliased = false;
+  for (std::size_t i = 0; i < count; ++i) {
+    key_bytes += members[i].key.size();
+    aliased = aliased ||
+              detail::key_aliases_text(members[i].key, text_begin, text_end);
+  }
+  doc_.members_.reserve(doc_.members_.size() + count);
+  if (!aliased) {
+    doc_.text_.reserve(doc_.text_.size() + key_bytes);
+  }
   for (std::size_t i = 0; i < count; ++i) {
     const object_entry& entry = members[i];
     const auto key_offset = static_cast<std::uint32_t>(doc_.text_.size());
