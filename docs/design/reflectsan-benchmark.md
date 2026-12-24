@@ -103,3 +103,57 @@ and report the median wall time and median size.
 
 Publish all results, including slower workloads and `full` regressions.
 Reject unmeasured claims.
+
+## Initial witness-only overhead measurement (2026-12-24)
+
+Scope: this run measures current `REFLECTSAN_ENABLE=ON`,
+`REFLECTSAN_WITNESS=ON`, `REFLECTSAN_MODE=full` hook overhead against the
+normal Release build of the same revision. The compiler pass is not buildable
+on this host, so this is not the full protocol comparison against ASan and
+UBSan and makes no speed claim for fused instrumentation.
+
+Host and toolchain: AMD EPYC 7763 (4 vCPU), 16 GB RAM, Linux
+6.8.0-1073-azure x86_64, GCC 16.0.1 20260315 (experimental), CMake 4.4.3,
+Ninja, `Release` with `-O3 -DNDEBUG -march=native` and `-fno-builtin-memcpy`
+for GCC. Source revision: `06748ad` plus the documentation and tool changes on
+`design/reflectsan`. Build directories:
+`/tmp/reflect-build/reflectsan-gcc-core` (normal) and
+`/tmp/reflect-build/reflectsan-gcc-witness` (witness).
+
+Commands (serialized with the repository lock):
+
+```sh
+export REFLECT_ISA=avx2
+/tmp/reflect-build/reflectsan-gcc-core/benchmarks/reflect_bench_ondemand \
+  --json --payload records --mode ondemand_parse --bytes 65536 \
+  --iterations 20 --warmup 3 --rounds 1 --isa avx2
+/tmp/reflect-build/reflectsan-gcc-core/benchmarks/reflect_bench_ondemand \
+  --json --payload records --mode ondemand_traverse --bytes 65536 \
+  --iterations 20 --warmup 3 --rounds 1 --isa avx2
+/tmp/reflect-build/reflectsan-gcc-core/benchmarks/reflect_bench_parse \
+  --json --payload records --mode dom_parse --bytes 65536 \
+  --iterations 20 --warmup 3 --rounds 1 --isa avx2
+/tmp/reflect-build/reflectsan-gcc-core/benchmarks/reflect_bench_parse \
+  --json --payload records --mode dom_stringify --bytes 65536 \
+  --iterations 20 --warmup 3 --rounds 1 --isa avx2
+```
+
+The same four commands were run from the witness build directory. Results
+(payload 65579 bytes, 20 samples, median over iterations; shared host, single
+run, so ratios are indicative and not a CI gate):
+
+| Driver | Workload | Normal median ns/op | Witness median ns/op | Witness / normal | Checksum (both) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `reflect_bench_ondemand` | `ondemand_parse` | 105421.5 | 156797.5 | 1.49x | 11611 |
+| `reflect_bench_ondemand` | `ondemand_traverse` | 189764.0 | 237793.0 | 1.25x | 6368567 |
+| `reflect_bench_parse` | `dom_parse` | 106884.0 | 136183.5 | 1.27x | 6968 |
+| `reflect_bench_parse` | `dom_stringify` | 91155.0 | 110951.5 | 1.22x | 65477 |
+
+All normal and witness checksums matched and reported
+`"checksum_stable":true`; normal and witness outputs are byte-identical for
+these payloads. Raw JSON lines were captured in
+`/tmp/reflect-build/design-reflectsan-bench.log` on the measurement host. The
+witness build enables every implemented Reflect hook, including the parser
+per-value boundary, scanner SIMD block, and on-demand token/depth checks; a
+fused pass is still required before comparing against ASan+UBSan combined.
+

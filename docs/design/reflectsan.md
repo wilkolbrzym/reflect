@@ -721,6 +721,47 @@ Proposed additions, all optional and separate from the rows above:
   class supported by both must be reported by both; Reflect-only fixtures
   must be documented and stable across repeated runs.
 
+Optional job wiring prototype (manual `workflow_dispatch` jobs, not enabled in
+the required PR workflow until the compiler pass and measurement gates are
+complete):
+
+```sh
+# GCC 16 witness build and sanitize tests
+cmake -S . -B build/reflectsan-gcc -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-16 \
+  -DCMAKE_CXX_FLAGS="-fno-builtin-memcpy" \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -march=native" \
+  -DREFLECT_WARNINGS_AS_ERRORS=ON -DREFLECT_BUILD_TESTS=ON \
+  -DREFLECT_BUILD_EXAMPLES=OFF -DREFLECT_BUILD_BENCHMARKS=OFF \
+  -DREFLECT_BUILD_TOOLS=ON -DREFLECTSAN_ENABLE=ON -DREFLECTSAN_WITNESS=ON \
+  -DREFLECTSAN_MODE=full
+cmake --build build/reflectsan-gcc --target reflect_tests reflectsan --parallel 2
+ctest --test-dir build/reflectsan-gcc -L sanitize --output-on-failure
+
+# Clang 23 witness build and sanitize tests (same options, clang++-23, no
+# -fno-builtin-memcpy workaround)
+cmake -S . -B build/reflectsan-clang -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-23 \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -march=native" \
+  -DREFLECT_WARNINGS_AS_ERRORS=ON -DREFLECT_BUILD_TESTS=ON \
+  -DREFLECT_BUILD_EXAMPLES=OFF -DREFLECT_BUILD_BENCHMARKS=OFF \
+  -DREFLECT_BUILD_TOOLS=ON -DREFLECTSAN_ENABLE=ON -DREFLECTSAN_WITNESS=ON \
+  -DREFLECTSAN_MODE=full
+cmake --build build/reflectsan-clang --target reflect_tests reflectsan --parallel 2
+ctest --test-dir build/reflectsan-clang -L sanitize --output-on-failure
+
+# Optional stress loop (bounded manual run)
+ctest --test-dir build/reflectsan-clang -L sanitize \
+  --repeat until-fail:100 --output-on-failure
+```
+
+Fuzz integration prototype: configure a separate Clang 23 build with
+`-DREFLECT_BUILD_FUZZERS=ON -DREFLECTSAN_ENABLE=ON -DREFLECTSAN_WITNESS=ON
+-DREFLECTSAN_MODE=fuzz`, then run single inputs with
+`REFLECTSAN_OPTIONS=mode=fuzz,artifact_dir=<dir>` and upload the deterministic
+`<artifact_dir>/<sha256>/` replay directory on failure. The existing ASan+UBSan
+fuzz workflow stays required and unchanged.
+
 CI never treats ReflectSan success as a substitute for ASan+UBSan success,
 and CI never removes or weakens the existing sanitizer, fuzz, or stress
 jobs.
