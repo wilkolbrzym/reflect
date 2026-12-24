@@ -151,18 +151,48 @@ the branch is recreated from `main`. The workflow needs the repository setting
 "Allow GitHub Actions to create and approve pull requests" and dispatches
 `CI` for the pending branch so the `CI gate` check runs.
 
-The `Canary release` workflow runs daily at 00:00 UTC and creates a Canary
-release only after at least 48 hours have passed since the previous one. It
-resolves `main`, waits for all check runs on that commit (including `CI gate`
-and CodeQL `Analyze (actions)`, `Analyze (c-cpp)`, and `Analyze (python)`) to
-complete successfully, verifies that `main` has not moved, and then creates
-the next `v0.1.0-canary.N` tag as a prerelease with release notes built from
-the same merged pull request metadata. If `main` moves while checks are
-pending, during the post-check verification, or before release creation, the
-run aborts without creating a release. A manual `workflow_dispatch` run keeps
-the same gates and cadence unless `force_cadence` is explicitly set to true;
-use `force_cadence` only for testing. The workflow uses `GITHUB_TOKEN` with
-`contents: write`, `checks: read`, `actions: read`, and `pull-requests: read`.
+The `Canary release` workflow runs daily at 22:00 UTC and creates the next
+release in the configured sequence only after the cadence interval has passed
+since the previous release. Release cadence and kind are configured in
+`.github/release-policy.json`:
+
+```json
+{
+  "schema_version": 1,
+  "schedule_utc": "22:00",
+  "interval_hours": 24,
+  "sequence": ["canary"]
+}
+```
+
+`interval_hours` is a positive integer number of hours between releases.
+`sequence` is a non-empty list of release kinds without duplicates: `canary`,
+`prerelease`, and `stable`. The next kind is selected deterministically from
+the latest published release: if its kind is in the sequence, the following
+entry is used, cycling to the start; otherwise the first entry is used. The
+default sequence `["canary"]` always publishes the next `v0.1.0-canary.N`
+prerelease. A sequence such as `["canary", "prerelease", "stable"]` rotates
+through `v0.1.0-canary.N`, `v0.1.0-rc.N`, and the stable `v0.1.0` release
+without code changes. The project version is read from the `project(VERSION
+...)` declaration in `CMakeLists.txt`; a stable release fails deterministically
+if its tag already exists. `schedule_utc` in HH:MM 24-hour UTC format documents
+the workflow schedule and must match the cron expression in
+`.github/workflows/canary-release.yml`; changing the release time means
+updating both values together, and the conformance check rejects drift.
+Invalid release policy files are rejected with a deterministic error.
+
+The workflow resolves `main`, waits for all check runs on that commit
+(including `CI gate` and CodeQL `Analyze (actions)`, `Analyze (c-cpp)`, and
+`Analyze (python)`) to complete successfully, verifies that `main` has not
+moved, and then creates the next release as a GitHub release with release notes
+built from the same merged pull request metadata. Stable releases are marked
+as latest; canary and prerelease releases are marked as prereleases and not
+latest. If `main` moves while checks are pending, during the post-check
+verification, or before release creation, the run aborts without creating a
+release. A manual `workflow_dispatch` run keeps the same gates and cadence
+unless `force_cadence` is explicitly set to true; use `force_cadence` only for
+testing. The workflow uses `GITHUB_TOKEN` with `contents: write`,
+`checks: read`, `actions: read`, and `pull-requests: read`.
 
 ## Commits
 

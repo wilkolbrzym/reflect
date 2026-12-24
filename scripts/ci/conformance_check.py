@@ -740,6 +740,82 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
                 errors.append(f"ci.yml reflectsan job missing budget wiring: {required}")
 
 
+def load_canary_release():
+    path = Path(__file__).resolve().parent / "canary_release.py"
+    spec = importlib.util.spec_from_file_location("reflect_canary_release", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["reflect_canary_release"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_release_policy(root: Path, errors: list[str]) -> None:
+    """Validate the release policy and its workflow schedule wiring."""
+    policy_path = root / ".github" / "release-policy.json"
+    try:
+        canary_release = load_canary_release()
+        policy = canary_release.load_release_policy(policy_path)
+    except Exception as problem:
+        errors.append(f".github/release-policy.json invalid: {problem}")
+        return
+    try:
+        canary_release.project_version(text=read(root / "CMakeLists.txt"))
+    except Exception as problem:
+        errors.append(f"project version invalid for release policy: {problem}")
+    workflow = read(root / ".github" / "workflows" / "canary-release.yml")
+    if not workflow:
+        errors.append("missing .github/workflows/canary-release.yml")
+        return
+    crons: list[str] = []
+    for match in re.finditer(
+        r"""(?m)^\s*-\s*cron:\s*(?:"([^"]*)"|'([^']*)'|([^#\s]+))""",
+        workflow,
+    ):
+        value = next(
+            group for group in match.groups() if group is not None
+        )
+        crons.append(value)
+    if not crons:
+        errors.append("canary-release.yml missing schedule cron")
+        return
+    if len(crons) != 1:
+        errors.append("canary-release.yml must define exactly one schedule cron")
+        return
+    fields = crons[0].split()
+    if len(fields) != 5:
+        errors.append(
+            f"canary-release.yml cron must have five fields: {crons[0]}"
+        )
+        return
+    minute, hour, day, month, weekday = fields
+    if (
+        not minute.isdigit()
+        or not hour.isdigit()
+        or (day, month, weekday) != ("*", "*", "*")
+    ):
+        errors.append(
+            "canary-release.yml cron must be a daily HH:MM UTC schedule: "
+            f"{crons[0]}"
+        )
+        return
+    minute_value = int(minute)
+    hour_value = int(hour)
+    if not (0 <= minute_value <= 59 and 0 <= hour_value <= 23):
+        errors.append(
+            f"canary-release.yml cron has an invalid time: {crons[0]}"
+        )
+        return
+    cron_time = f"{hour_value:02d}:{minute_value:02d}"
+    if cron_time != policy.schedule_utc:
+        errors.append(
+            "canary-release.yml cron time "
+            f"{cron_time} does not match release policy schedule_utc "
+            f"{policy.schedule_utc}"
+        )
+
+
 def check_ci(root: Path, errors: list[str]) -> None:
     ci = read(root / ".github" / "workflows" / "ci.yml")
     for required in (
@@ -814,6 +890,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_docs(root, errors)
     check_ci_manifest(root, errors)
     check_workflow_budgets(root, errors)
+    check_release_policy(root, errors)
     check_ci(root, errors)
     return errors
 
