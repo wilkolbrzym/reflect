@@ -27,6 +27,7 @@ using reflect::sanitize::provenance_entry;
 using reflect::sanitize::site_location;
 using reflect::sanitize::category_name;
 using reflect::sanitize::category_of;
+using reflect::sanitize::check_builder_mark;
 using reflect::sanitize::report_builder;
 using reflect::sanitize::render_report_json;
 using reflect::sanitize::render_report_json_fixed;
@@ -653,6 +654,24 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
           },
           nullptr, report, "ci", 33);
       check(!rejected, "stream writer propagates callback failure");
+    }};
+
+// @test sanitize.builder.mark_valid_and_invalid
+[[maybe_unused]] static const registrar test_sanitize_builder_mark{
+    "sanitize.builder.mark_valid_and_invalid", [] {
+      expect_ok(check_builder_mark(0, 0), "empty table mark");
+      expect_ok(check_builder_mark(0, 4), "zero mark");
+      expect_ok(check_builder_mark(4, 4), "mark at table end");
+      const auto invalid = check_builder_mark(5, 4);
+      expect_code(invalid, code::builder_mark_nonmonotonic,
+                  "mark past table end");
+      check_eq(invalid.error().offset, std::size_t{5});
+      check_eq(invalid.error().length, std::size_t{4});
+      check_eq(invalid.error().limit, std::size_t{4});
+      check_eq(std::string{code_name(code::builder_mark_nonmonotonic)},
+               std::string{"builder_mark_nonmonotonic"});
+      check(category_of(code::builder_mark_nonmonotonic) == category::reflect,
+            "builder mark reflect category");
     }};
 
 }  // namespace

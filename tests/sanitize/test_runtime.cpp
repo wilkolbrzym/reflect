@@ -373,7 +373,7 @@ const config_error& expect_config_error(const Result& result,
     "sanitize.runtime.site_manifest", [] {
       check(site_manifest_valid(), "static site manifest is valid");
       const auto sites = site_manifest();
-      check_eq(sites.size(), std::size_t{13});
+      check_eq(sites.size(), std::size_t{15});
       for (std::size_t index = 0; index < sites.size(); ++index) {
         const auto& site = sites[index];
         check(!site.file.empty(), "descriptor has a file");
@@ -412,6 +412,27 @@ const config_error& expect_config_error(const Result& result,
                    site.check_class == "patch-node";
           });
       check(found_patch, "manifest contains patch copy node site");
+      const bool found_array_mark = std::any_of(
+          sites.begin(), sites.end(), [](const auto& site) {
+            return site.site_id ==
+                       reflect::sanitize::runtime::
+                           site_engine_builder_make_array_since &&
+                   site.function == "reflect::engine::builder::make_array_since" &&
+                   site.check_class == "builder-mark" &&
+                   site.line == 1440;
+          });
+      check(found_array_mark, "manifest contains builder array mark site");
+      const bool found_object_mark = std::any_of(
+          sites.begin(), sites.end(), [](const auto& site) {
+            return site.site_id ==
+                       reflect::sanitize::runtime::
+                           site_engine_builder_make_object_since &&
+                   site.function ==
+                       "reflect::engine::builder::make_object_since" &&
+                   site.check_class == "builder-mark" &&
+                   site.line == 1482;
+          });
+      check(found_object_mark, "manifest contains builder object mark site");
       const auto location = reflect::sanitize::runtime::site_location_for(
           reflect::sanitize::runtime::site_serializer_stringify);
       check_eq(location.file,

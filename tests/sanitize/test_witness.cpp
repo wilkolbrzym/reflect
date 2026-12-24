@@ -313,3 +313,79 @@ runtime_options witness_collect_options() {
             "patch node code rendered");
       reset_runtime(build_default_options());
     }};
+
+// @test sanitize.witness.builder_mark_hooks
+[[maybe_unused]] static const registrar test_witness_builder_marks{
+    "sanitize.witness.builder_mark_hooks", [] {
+      reset_runtime(witness_collect_options());
+      reflect::engine::builder valid;
+      const std::size_t array_mark = valid.element_mark();
+      const std::uint32_t number = valid.make_int64(3);
+      valid.push_element(number);
+      const std::uint32_t array = valid.make_array_since(array_mark);
+      const std::size_t member_mark = valid.member_mark();
+      const std::uint32_t key_offset = valid.append_text("k");
+      valid.push_member_range(key_offset, 1, array);
+      const std::uint32_t object = valid.make_object_since(member_mark);
+      reflect::engine::document doc = valid.finish(object);
+      check_eq(reflect::json::stringify(doc), std::string{"{\"k\":[3]}"});
+      const auto& clean_state = active_runtime();
+      check(!clean_state.violation_seen,
+            "valid builder marks produce no violation");
+      check_eq(clean_state.report.entries().size(), std::size_t{0});
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      check(clean_state.checks_checked >= std::uint64_t{2},
+            "builder mark hooks ran");
+#endif
+
+      reset_runtime(witness_collect_options());
+      reflect::engine::builder invalid_array;
+      static_cast<void>(invalid_array.make_array_since(5));
+      const auto& array_state = active_runtime();
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      check(array_state.violation_seen, "invalid array mark detected");
+      check_eq(array_state.report.entries().size(), std::size_t{1});
+      check(array_state.report.entries()[0].error.code_id ==
+                code::builder_mark_nonmonotonic,
+            "builder mark fixture code");
+      check_eq(array_state.report.entries()[0].site_id,
+               reflect::sanitize::runtime::
+                   site_engine_builder_make_array_since);
+      check_eq(array_state.report.entries()[0].file,
+               std::string{"src/engine/engine.cppm"});
+      check_eq(array_state.report.entries()[0].line, std::uint32_t{1440});
+      check_eq(array_state.report.entries()[0].column, std::uint32_t{1});
+      check_eq(array_state.report.entries()[0].function,
+               std::string{"reflect::engine::builder::make_array_since"});
+      const std::string array_report = render_active_report_json(4);
+      check(array_report.find("\"name\":\"builder_mark_nonmonotonic\"") !=
+                std::string::npos,
+            "builder mark code rendered");
+#else
+      check(!array_state.violation_seen, "witness build only hook");
+      check_eq(array_state.report.entries().size(), std::size_t{0});
+#endif
+
+      reset_runtime(witness_collect_options());
+      reflect::engine::builder invalid_object;
+      const std::uint32_t object_mark = invalid_object.make_object_since(3);
+      check_eq(object_mark, std::uint32_t{1});
+      const auto& object_state = active_runtime();
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      check(object_state.violation_seen, "invalid object mark detected");
+      check_eq(object_state.report.entries().size(), std::size_t{1});
+      check(object_state.report.entries()[0].error.code_id ==
+                code::builder_mark_nonmonotonic,
+            "builder object mark fixture code");
+      check_eq(object_state.report.entries()[0].site_id,
+               reflect::sanitize::runtime::
+                   site_engine_builder_make_object_since);
+      check_eq(object_state.report.entries()[0].line, std::uint32_t{1482});
+      check_eq(object_state.report.entries()[0].function,
+               std::string{"reflect::engine::builder::make_object_since"});
+#else
+      check(!object_state.violation_seen, "witness build only object hook");
+      check_eq(object_state.report.entries().size(), std::size_t{0});
+#endif
+      reset_runtime(build_default_options());
+    }};

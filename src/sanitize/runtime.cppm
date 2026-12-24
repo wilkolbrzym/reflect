@@ -561,6 +561,16 @@ inline constexpr std::uint32_t site_engine_builder_text_view =
     witness_site_id("src/engine/engine.cppm", 1406, 1,
                     "reflect::engine::builder::text_view", "text", 0);
 
+inline constexpr std::uint32_t site_engine_builder_make_array_since =
+    witness_site_id("src/engine/engine.cppm", 1440, 1,
+                    "reflect::engine::builder::make_array_since",
+                    "builder-mark", 0);
+
+inline constexpr std::uint32_t site_engine_builder_make_object_since =
+    witness_site_id("src/engine/engine.cppm", 1482, 1,
+                    "reflect::engine::builder::make_object_since",
+                    "builder-mark", 0);
+
 inline constexpr std::uint32_t site_scanner_tape_build =
     witness_site_id("src/formats/json/scanner.cppm", 2123, 1,
                     "reflect::json::scanner::structural_index::build", "tape",
@@ -639,7 +649,7 @@ inline constexpr site_descriptor make_site_descriptor(
                          "reflect_witness"};
 }
 
-inline constexpr std::array<site_descriptor, 13> site_descriptor_table{{
+inline constexpr std::array<site_descriptor, 15> site_descriptor_table{{
     make_site_descriptor("src/engine/engine.cppm", 1606, 1,
                          "reflect::engine::builder::finish", "dom"),
     make_site_descriptor("src/engine/engine.cppm", 1406, 1,
@@ -676,6 +686,12 @@ inline constexpr std::array<site_descriptor, 13> site_descriptor_table{{
     make_site_descriptor("src/formats/json/patch.cppm", 248, 1,
                          "reflect::json::patch::detail::from_value",
                          "patch-node"),
+    make_site_descriptor("src/engine/engine.cppm", 1440, 1,
+                         "reflect::engine::builder::make_array_since",
+                         "builder-mark"),
+    make_site_descriptor("src/engine/engine.cppm", 1482, 1,
+                         "reflect::engine::builder::make_object_since",
+                         "builder-mark"),
 }};
 
 }  // namespace detail
@@ -717,6 +733,12 @@ static_assert(detail::site_descriptor_table[11].site_id ==
 static_assert(detail::site_descriptor_table[12].site_id ==
                   site_patch_copy_node,
               "patch copy site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[13].site_id ==
+                  site_engine_builder_make_array_since,
+              "builder array mark site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[14].site_id ==
+                  site_engine_builder_make_object_since,
+              "builder object mark site id drifted from descriptor table");
 
 // Sorted static site and proof table for manifest export. The table is
 // ordered by site_id with site_key as a deterministic tie-break so callers can
@@ -1098,6 +1120,15 @@ inline void report_if_invalid(const core::validation_result& result,
 // counter and reports the first witness violation through the active runtime
 // state. In record-only modes the call returns and library return values are
 // untouched; in fatal modes the process exits or aborts with the JSON report.
+inline void check_builder_mark_witness(std::size_t mark,
+                                       std::size_t current_size,
+                                       std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(core::check_builder_mark(mark, current_size),
+                            site_id, current_size);
+}
+
 inline void check_text_range_witness(std::size_t arena_size,
                                      std::uint32_t offset,
                                      std::uint32_t length,

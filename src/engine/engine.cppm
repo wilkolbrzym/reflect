@@ -1438,6 +1438,11 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_array_since(std::size_t mark) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_builder_mark_witness(
+      mark, doc_.elements_.size(),
+      reflect::sanitize::runtime::site_engine_builder_make_array_since);
+#endif
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.elements_.size() ? doc_.elements_.size() - mark : 0;
@@ -1475,6 +1480,11 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_object_since(std::size_t mark) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_builder_mark_witness(
+      mark, doc_.members_.size(),
+      reflect::sanitize::runtime::site_engine_builder_make_object_since);
+#endif
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.members_.size() ? doc_.members_.size() - mark : 0;

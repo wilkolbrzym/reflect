@@ -15,6 +15,7 @@ export namespace reflect::sanitize {
 using core::category;
 using core::category_name;
 using core::category_of;
+using core::check_builder_mark;
 using core::check_parser;
 using core::check_tape;
 using core::check_text_range;

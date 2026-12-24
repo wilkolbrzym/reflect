@@ -962,6 +962,16 @@ struct frame {
   return {};
 }
 
+[[nodiscard]] inline validation_result check_builder_mark(
+    std::size_t mark, std::size_t current_size) noexcept {
+  if (mark > current_size) {
+    return std::unexpected(diagnostic{
+        code::builder_mark_nonmonotonic, no_value, mark, current_size,
+        current_size, "builder mark exceeds the current table size"});
+  }
+  return {};
+}
+
 struct site_location {
   std::string_view file{};
   std::uint32_t line = 0;
