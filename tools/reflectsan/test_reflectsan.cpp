@@ -198,6 +198,16 @@ int run_inspect() {
   ok = check(sparse.has_value() && *sparse == canonical,
              "whitespace normalizes to canonical bytes") &&
        ok;
+  std::string spaced = canonical;
+  std::size_t colon = 0;
+  while ((colon = spaced.find("\":", colon)) != std::string::npos) {
+    spaced.insert(colon + 2U, " ");
+    colon += 4U;
+  }
+  const auto colon_spaced = inspect_report(spaced);
+  ok = check(colon_spaced.has_value() && *colon_spaced == canonical,
+             "spaces after colons normalize to canonical bytes") &&
+       ok;
 
   report_entry first_entry = make_entry(0, "first");
   report_entry second_entry =
@@ -469,6 +479,18 @@ int run_compile_run_checks() {
   ok = check(status == 0 && err.empty() &&
                  out == "tool 'a b' 'it'\\''s'\n",
              "run dry run quotes arguments") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> run_duplicate_options{
+      "run", "--options=", "--options=mode=full", "--dry-run", "--",
+      "/bin/true"};
+  status = run_cli(run_duplicate_options, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err ==
+                     "reflectsan run: options specified more than once\n",
+             "run rejects duplicate options") &&
        ok;
 
   out.clear();

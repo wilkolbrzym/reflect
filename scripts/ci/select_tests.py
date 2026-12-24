@@ -655,6 +655,7 @@ TEST_LABEL_MAP = {
     "tests/stream/test_validate.cpp": {"validate"},
     "tests/engine/test_format.cpp": {"format"},
     "tests/sanitize/test_sanitize.cpp": {"sanitize"},
+    "tests/sanitize/test_report_limits.cpp": {"sanitize"},
     "tests/sanitize/test_runtime.cpp": {"sanitize"},
     "tests/sanitize/test_shadow.cpp": {"sanitize"},
     "tests/sanitize/test_witness.cpp": {"sanitize"},

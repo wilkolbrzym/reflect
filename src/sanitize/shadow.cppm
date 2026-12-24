@@ -629,8 +629,12 @@ class shadow_runtime {
   static constexpr bool ranges_overlap(const allocation_record& left,
                                        const allocation_record& right)
       noexcept {
+    // A zero-size allocation is a point; it overlaps another record when it
+    // falls inside or on the boundary of that record's occupied range so the
+    // record lookup for zero-size accesses stays unambiguous.
     if (left.size == 0U || right.size == 0U) {
-      return left.base == right.base;
+      return left.base <= right.base + right.size &&
+             right.base <= left.base + left.size;
     }
     return left.base < right.base + right.size &&
            right.base < left.base + left.size;

@@ -424,6 +424,14 @@ std::uintptr_t address(std::uintptr_t offset) { return 0x1000U + offset; }
       expect_record_code(
           runtime.allocate(0x4008, 8, region_kind::heap, 1, 12),
           code::shadow_overlapping_allocation, "overlap with first");
+      expect_record_code(
+          runtime.allocate(0x4008, 0, region_kind::heap, 1, 12),
+          code::shadow_overlapping_allocation,
+          "zero-size point inside an allocation");
+      expect_record_code(
+          runtime.allocate(0x4018, 0, region_kind::heap, 1, 12),
+          code::shadow_overlapping_allocation,
+          "zero-size point at an allocation end");
 
       access_query query{};
       query.address = 0x400F;

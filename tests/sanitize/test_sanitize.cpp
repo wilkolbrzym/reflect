@@ -643,6 +643,11 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
                                                     33);
       check(!counted.complete, "null buffer reports incomplete");
       check_eq(counted.size, required);
+      const auto null_with_capacity =
+          render_report_json_fixed(report, nullptr, 16U, "ci", 33);
+      check(!null_with_capacity.complete,
+            "null buffer with capacity reports incomplete");
+      check_eq(null_with_capacity.size, required);
 
       std::string streamed;
       const bool stream_ok = write_report_json(
@@ -661,7 +666,10 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
           },
           nullptr, report, "ci", 33);
       check(!rejected, "stream writer propagates callback failure");
+      check(!write_report_json(nullptr, nullptr, report, "ci", 33),
+            "stream writer rejects a null callback");
     }};
+
 
 // @test sanitize.builder.mark_valid_and_invalid
 [[maybe_unused]] static const registrar test_sanitize_builder_mark{

@@ -379,7 +379,8 @@ bool shadow_ranges_overlap(
     const reflectsan_rt_allocation_record& left,
     const reflectsan_rt_allocation_record& right) noexcept {
   if (left.size == 0U || right.size == 0U) {
-    return left.base == right.base;
+    return left.base <= right.base + right.size &&
+           right.base <= left.base + left.size;
   }
   return left.base < right.base + right.size &&
          right.base < left.base + left.size;
@@ -608,7 +609,7 @@ reflectsan_rt_category report_category_of(uint16_t code) noexcept {
   return REFLECTSAN_RT_CATEGORY_CONFIG;
 }
 
-const char* report_category_name(reflectsan_rt_category value) noexcept {
+const char* report_category_name(int value) noexcept {
   switch (value) {
     case REFLECTSAN_RT_CATEGORY_ADDRESS:
       return "address";
@@ -706,7 +707,7 @@ struct report_fixed_sink {
   bool overflow = false;
 
   void push_back(char character) noexcept {
-    if (size < capacity) {
+    if (data != nullptr && size < capacity) {
       data[size] = character;
     } else {
       overflow = true;
@@ -719,7 +720,7 @@ struct report_fixed_sink {
       return;
     }
     std::size_t stored = 0;
-    if (size < capacity) {
+    if (data != nullptr && size < capacity) {
       stored = capacity - size;
       if (stored > count) {
         stored = count;
@@ -1291,7 +1292,7 @@ const char* reflectsan_rt_replay_schema(void) {
   return "reflectsan.replay.v1";
 }
 
-const char* reflectsan_rt_mode_name(reflectsan_rt_mode value) {
+const char* reflectsan_rt_mode_name(int value) {
   switch (value) {
     case REFLECTSAN_RT_MODE_FAST:
       return "fast";
@@ -1328,14 +1329,11 @@ int reflectsan_rt_parse_mode(const char* text, reflectsan_rt_mode* out) {
   return 0;
 }
 
-int reflectsan_rt_mode_compatible(reflectsan_rt_mode compiled,
-                                  reflectsan_rt_mode selected) {
-  if (!valid_mode(static_cast<int>(compiled)) ||
-      !valid_mode(static_cast<int>(selected))) {
+int reflectsan_rt_mode_compatible(int compiled, int selected) {
+  if (!valid_mode(compiled) || !valid_mode(selected)) {
     return 0;
   }
-  return mode_compatible(static_cast<int>(compiled),
-                         static_cast<int>(selected));
+  return mode_compatible(compiled, selected);
 }
 
 int reflectsan_rt_compiled_default_mode(void) {
@@ -1350,13 +1348,12 @@ size_t reflectsan_rt_compiled_default_report_limit(void) {
   return compiled_report_limit;
 }
 
-int reflectsan_rt_options_defaults(reflectsan_rt_mode mode,
-                                   reflectsan_rt_options* out) {
-  if (out == nullptr || !valid_mode(static_cast<int>(mode))) {
+int reflectsan_rt_options_defaults(int mode, reflectsan_rt_options* out) {
+  if (out == nullptr || !valid_mode(mode)) {
     return 0;
   }
   std::memset(out, 0, sizeof(*out));
-  out->mode = static_cast<int>(mode);
+  out->mode = mode;
   out->quarantine_bytes =
       mode == REFLECTSAN_RT_MODE_FAST ? 0U : compiled_quarantine_bytes;
   out->report_limit = compiled_report_limit;
@@ -1372,6 +1369,8 @@ int reflectsan_rt_parse_options(const char* text, reflectsan_rt_options* out,
     error->detail[0] = '\0';
   }
   if (text == nullptr || out == nullptr) {
+    set_option_error(error, REFLECTSAN_RT_CONFIG_INVALID_VALUE, "",
+                     "text and out must not be null");
     return 0;
   }
   const std::string_view input{text};
@@ -1625,7 +1624,7 @@ const reflectsan_rt_site_descriptor* reflectsan_rt_site_find(
   return nullptr;
 }
 
-const char* reflectsan_rt_region_name(reflectsan_rt_region_kind value) {
+const char* reflectsan_rt_region_name(int value) {
   switch (value) {
     case REFLECTSAN_RT_REGION_HEAP:
       return "heap";
@@ -1641,8 +1640,7 @@ const char* reflectsan_rt_region_name(reflectsan_rt_region_kind value) {
   return "unknown";
 }
 
-const char* reflectsan_rt_allocation_state_name(
-    reflectsan_rt_allocation_state value) {
+const char* reflectsan_rt_allocation_state_name(int value) {
   switch (value) {
     case REFLECTSAN_RT_ALLOCATION_LIVE:
       return "live";
@@ -1660,8 +1658,7 @@ const char* reflectsan_rt_allocation_state_name(
   return "unknown";
 }
 
-const char* reflectsan_rt_provenance_kind_name(
-    reflectsan_rt_provenance_kind value) {
+const char* reflectsan_rt_provenance_kind_name(int value) {
   switch (value) {
     case REFLECTSAN_RT_PROVENANCE_ALLOC:
       return "alloc";
@@ -1743,9 +1740,8 @@ int reflectsan_rt_shadow_value(const reflectsan_rt_shadow_state* state,
 }
 
 int reflectsan_rt_shadow_append_provenance(
-    reflectsan_rt_shadow_state* state, reflectsan_rt_provenance_kind kind,
-    uint32_t site_id, int32_t parent, int32_t* out_node,
-    reflectsan_rt_diagnostic* error) {
+    reflectsan_rt_shadow_state* state, int kind, uint32_t site_id,
+    int32_t parent, int32_t* out_node, reflectsan_rt_diagnostic* error) {
   clear_shadow_diagnostic(error);
   if (out_node != nullptr) {
     *out_node = -1;
@@ -1800,7 +1796,7 @@ int reflectsan_rt_shadow_append_provenance(
 
 const reflectsan_rt_allocation_record* reflectsan_rt_shadow_allocate(
     reflectsan_rt_shadow_state* state, uintptr_t base, size_t size,
-    reflectsan_rt_region_kind region, uint32_t allocator_tag,
+    int region, uint32_t allocator_tag,
     uint32_t alloc_site_id, int32_t provenance, uint32_t scope_id,
     uint32_t frame_id, uint32_t arena_id, uint64_t arena_epoch,
     reflectsan_rt_diagnostic* error) {
@@ -2272,7 +2268,7 @@ reflectsan_rt_category reflectsan_rt_category_of(uint16_t code) {
   return report_category_of(code);
 }
 
-const char* reflectsan_rt_category_name(reflectsan_rt_category value) {
+const char* reflectsan_rt_category_name(int value) {
   return report_category_name(value);
 }
 
@@ -2508,6 +2504,12 @@ int reflectsan_rt_replay_write_artifact(
       (input == nullptr && input_size != 0U)) {
     set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
                      "invalid argument");
+    return 0;
+  }
+  if (std::memchr(options->artifact_dir, '\0',
+                  sizeof(options->artifact_dir)) == nullptr) {
+    set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
+                     "artifact_dir is not NUL-terminated");
     return 0;
   }
   if (options->artifact_dir[0] == '\0') {
