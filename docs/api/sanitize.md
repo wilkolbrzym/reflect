@@ -38,6 +38,10 @@ engine-kind `check_dom` wrapper and re-exports the core API.
 | `check_stream_segment`, `check_stream_rebase` | Stream framing bounds and error rebase overflow witnesses |
 | `check_patch_path_token`, `check_patch_frame_next`, `check_patch_node` | Patch path decode UTF-8, traversal frame bounds, and copied node kind witnesses |
 | `check_builder_mark` | Builder element or member mark does not exceed the current table size |
+| `check_builder_node_index` | Builder push index lies below the post-push node table and fits `uint32_t` |
+| `check_builder_size` | Builder append start and end offsets fit the `uint32_t` range |
+| `check_builder_pool_class` | Pool allocator size class covers the request and is in range |
+| `check_escape_decode` | Decoded escaped or raw string output is valid UTF-8 |
 | `check_text_range` | Validate a 32-bit text arena slice against an arena size |
 | `check_dom` | Validate flat document node, element, member, and text invariants |
 | `check_tape` | Validate preorder structural tape tokens against the source input |
@@ -63,7 +67,7 @@ symbols and structs have C linkage and fixed-width fields.
 | `reflectsan_rt_abi_version`, `reflectsan_rt_tool_version`, `reflectsan_rt_report_schema`, `reflectsan_rt_replay_schema` | Stable ABI version 1, tool version `0.1.0`, and schema identifiers |
 | `reflectsan_rt_mode_name`, `reflectsan_rt_parse_mode`, `reflectsan_rt_mode_compatible` | Mode names, strict mode parsing, and compiled/runtime compatibility |
 | `reflectsan_rt_compiled_default_mode`, `reflectsan_rt_compiled_default_quarantine_bytes`, `reflectsan_rt_compiled_default_report_limit` | Build-time ReflectSan defaults matching the module runtime |
-| `reflectsan_rt_site_key`, `reflectsan_rt_site_id`, `reflectsan_rt_site_manifest_count`, `reflectsan_rt_site_manifest`, `reflectsan_rt_site_manifest_valid`, `reflectsan_rt_site_find` | Deterministic 64-bit FNV-1a site key, folded 32-bit site id, and sorted 20-site manifest |
+| `reflectsan_rt_site_key`, `reflectsan_rt_site_id`, `reflectsan_rt_site_manifest_count`, `reflectsan_rt_site_manifest`, `reflectsan_rt_site_manifest_valid`, `reflectsan_rt_site_find` | Deterministic 64-bit FNV-1a site key, folded 32-bit site id, and sorted 25-site manifest |
 | `reflectsan_rt_options_defaults`, `reflectsan_rt_parse_options` | Deterministic mode defaults and strict `key=value` parsing with fixed `reflectsan_rt_options` and `reflectsan_rt_option_error` |
 | `reflectsan_rt_region_name`, `reflectsan_rt_allocation_state_name`, `reflectsan_rt_provenance_kind_name` | Deterministic name helpers for shadow enums |
 | `reflectsan_rt_shadow_init`, `reflectsan_rt_shadow_record_count`, `reflectsan_rt_shadow_quarantine_count`, `reflectsan_rt_shadow_quarantine_bytes`, `reflectsan_rt_shadow_provenance_count`, `reflectsan_rt_shadow_record_by_id`, `reflectsan_rt_shadow_value` | Fixed-capacity shadow state initialization, queries, and shadow cell lookup |
@@ -181,6 +185,23 @@ points above U+10FFFF.
 `check_builder_mark` reports `builder_mark_nonmonotonic` when a builder element
 or member mark exceeds the current table size; the builder keeps its existing
 fallback behavior while the witness records the invalid mark.
+
+`check_builder_node_index` validates in this order: non-empty post-push node
+table, index below the table size, and index within the `uint32_t` range,
+reporting `builder_node_index_overflow`. `check_builder_size` rejects an append
+whose own size or end offset (`current_size + add_size`) exceeds `uint32_t`,
+reporting `builder_size_truncated` with the start offset in `offset`, append
+size in `length`, and `UINT32_MAX` in `limit`. `check_builder_pool_class`
+requires a non-empty request, positive minimum block size and class count, a
+class index in `[0, class_count]`, a pooled class that is the smallest class
+covering the request, and the `class_count` sentinel only for requests above
+the largest pooled class, reporting `builder_pool_class_invalid`.
+
+`check_escape_decode` validates decoded escaped or raw string output as UTF-8
+and reports `escape_decode_invalid` with the underlying UTF-8 failure's
+`index`, `offset`, `length`, and `limit` preserved; overlong encodings,
+surrogates, truncated sequences, invalid leads or continuations, and code
+points above U+10FFFF are rejected.
 
 ## Runtime and options
 
@@ -353,12 +374,14 @@ direct use by tooling and tests.
 ## Opt-in witness hooks
 
 With `REFLECTSAN_WITNESS=ON`, hooks call the runtime at deterministic site
-identities for engine builder finish, text views, and element/member marks,
-scanner tape build and SIMD block classification, parser run completion and
-per-value boundaries, serializer document stringify, on-demand decoded string
-insertion, typed token read, token pointer and depth walk, stream
-segment/rebase checks, and patch pointer/frame/node checks. Builder mark hooks
-report `builder_mark_nonmonotonic` at the updated site descriptors without
-changing the builder fallback result. Hook failures report the first witness
-diagnostic without changing library return values; valid inputs keep identical
+identities for engine builder finish, text views, element/member marks, push
+bounds, pool class selection, and reserve/append size checks, scanner tape
+build, SIMD block classification, and string decode outputs, parser run
+completion, per-value boundaries, and escaped/raw string and key decode
+outputs, serializer document stringify, on-demand decoded string insertion,
+typed token read, token pointer and depth walk, stream segment/rebase checks,
+and patch pointer/frame/node checks. Builder mark hooks report
+`builder_mark_nonmonotonic` at the updated site descriptors without changing
+the builder fallback result. Hook failures report the first witness diagnostic
+without changing library return values; valid inputs keep identical
 serialization and checksums. Normal builds compile the hooks out.

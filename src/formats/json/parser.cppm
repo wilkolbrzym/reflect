@@ -33,6 +33,13 @@ import reflect.sanitize.runtime;
 
 namespace reflect::json::parser::detail {
 
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+inline void sanitize_decoded_string(std::string_view decoded) noexcept {
+  reflect::sanitize::runtime::check_escape_decode_witness(
+      decoded, reflect::sanitize::runtime::site_parser_decode_string);
+}
+#endif
+
 inline bool is_digit(char value) noexcept {
   return value >= '0' && value <= '9';
 }
@@ -627,6 +634,12 @@ class parser {
     const std::size_t start = quote_pos + 1;
     std::size_t stop = 0;
     if (scan_string_fast(quote_pos, stop)) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      if (options_.validate_utf8) {
+        sanitize_decoded_string(std::string_view{input_.data() + start,
+                                                 stop - start});
+      }
+#endif
       out = builder_.make_string_range(
           static_cast<std::uint32_t>(source_base_ + start),
           static_cast<std::uint32_t>(stop - start));
@@ -638,6 +651,11 @@ class parser {
     if (!cursor_.scan_string(scratch_, error_)) {
       return false;
     }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    if (options_.validate_utf8) {
+      sanitize_decoded_string(scratch_);
+    }
+#endif
     load_cursor();
     out = builder_.make_string(scratch_);
     return true;
@@ -758,6 +776,12 @@ class parser {
       const std::size_t key_start = pos_ + 1;
       std::size_t key_stop = 0;
       if (scan_string_fast(pos_, key_stop)) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+        if (options_.validate_utf8) {
+          sanitize_decoded_string(std::string_view{
+              input_data + key_start, key_stop - key_start});
+        }
+#endif
         key_from_input = true;
         key_offset = key_start;
         key_length = key_stop - key_start;
@@ -770,6 +794,11 @@ class parser {
           pending_.resize(pending_mark);
           return false;
         }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+        if (options_.validate_utf8) {
+          sanitize_decoded_string(key_arena_);
+        }
+#endif
         load_cursor();
         key_length = key_arena_.size();
         key_ptr = key_arena_.data();
@@ -1304,6 +1333,11 @@ class fast_parser {
           out.append(data + segment_start, index - segment_start);
         }
         pos_ = index + 1U;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+        if (check_utf8) {
+          sanitize_decoded_string(out);
+        }
+#endif
         return true;
       }
       if (byte == 0x5CU) {
@@ -1643,6 +1677,12 @@ class fast_parser {
       std::uint32_t key_offset = 0;
       std::uint32_t key_length = 0;
       if (!key_escaped) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+        if (options_.validate_utf8) {
+          sanitize_decoded_string(std::string_view{
+              data_ + key_quote + 1U, key_stop - key_quote - 1U});
+        }
+#endif
         key_offset =
             static_cast<std::uint32_t>(source_base_ + key_quote + 1U);
         key_length =
@@ -1796,6 +1836,12 @@ class fast_parser {
           return false;
         }
         if (!escaped) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+          if (options_.validate_utf8) {
+            sanitize_decoded_string(std::string_view{
+                data_ + quote_pos + 1U, stop - quote_pos - 1U});
+          }
+#endif
           out = builder_.make_string_range(
               static_cast<std::uint32_t>(source_base_ + quote_pos + 1U),
               static_cast<std::uint32_t>(stop - quote_pos - 1U));

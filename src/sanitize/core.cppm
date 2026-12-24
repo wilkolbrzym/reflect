@@ -1070,6 +1070,110 @@ struct frame {
   return {};
 }
 
+// Builder push witness: the returned node index must lie below the post-push
+// node table size and fit in the uint32 offset representation.
+[[nodiscard]] inline validation_result check_builder_node_index(
+    std::size_t node_count, std::size_t index) noexcept {
+  constexpr std::size_t max_index =
+      static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+  if (node_count == 0U) {
+    return std::unexpected(diagnostic{
+        code::builder_node_index_overflow, no_value, index, no_value, 0,
+        "builder node table is empty after push"});
+  }
+  if (index >= node_count) {
+    return std::unexpected(diagnostic{
+        code::builder_node_index_overflow, index, index, no_value, node_count,
+        "builder node index exceeds the node table"});
+  }
+  if (index > max_index) {
+    return std::unexpected(diagnostic{
+        code::builder_node_index_overflow, index, index, no_value, max_index,
+        "builder node index exceeds uint32 range"});
+  }
+  return {};
+}
+
+// Builder size witness: an append starting at current_size with add_size bytes
+// or entries must have both the start offset and end offset fit in uint32.
+[[nodiscard]] inline validation_result check_builder_size(
+    std::size_t current_size, std::size_t add_size) noexcept {
+  constexpr std::size_t max_size =
+      static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+  if (add_size > max_size) {
+    return std::unexpected(diagnostic{
+        code::builder_size_truncated, no_value, current_size, add_size,
+        max_size, "builder append size exceeds uint32 range"});
+  }
+  if (current_size > max_size - add_size) {
+    return std::unexpected(diagnostic{
+        code::builder_size_truncated, no_value, current_size, add_size,
+        max_size, "builder append end offset exceeds uint32 range"});
+  }
+  return {};
+}
+
+// Builder pool class witness: the selected class index must be in
+// [0, class_count], where class_count is the large-request sentinel. A pooled
+// class must be the smallest power-of-two class covering requested_bytes, and
+// the sentinel requires a request above the largest pooled class.
+[[nodiscard]] inline validation_result check_builder_pool_class(
+    std::size_t requested_bytes, std::size_t size_class,
+    std::size_t min_bytes, std::size_t class_count) noexcept {
+  constexpr unsigned int bits =
+      static_cast<unsigned int>(std::numeric_limits<std::size_t>::digits);
+  if (min_bytes == 0U || class_count == 0U || size_class > class_count ||
+      requested_bytes == 0U || class_count > bits) {
+    return std::unexpected(diagnostic{
+        code::builder_pool_class_invalid, no_value, size_class,
+        requested_bytes, class_count, "builder pool size class is out of range"});
+  }
+  const auto class_bytes = [&](std::size_t index) -> std::size_t {
+    const unsigned int shift = static_cast<unsigned int>(index);
+    if (shift >= bits || min_bytes > (std::numeric_limits<std::size_t>::max()
+                                      >> shift)) {
+      return 0;
+    }
+    return min_bytes << shift;
+  };
+  if (size_class < class_count) {
+    const std::size_t capacity = class_bytes(size_class);
+    if (capacity == 0U || requested_bytes > capacity ||
+        (size_class > 0U && requested_bytes <= class_bytes(size_class - 1U))) {
+      return std::unexpected(diagnostic{
+          code::builder_pool_class_invalid, no_value, size_class,
+          requested_bytes, capacity,
+          "builder pool class does not cover the requested size"});
+    }
+    return {};
+  }
+  const std::size_t largest = class_bytes(class_count - 1U);
+  if (largest == 0U || requested_bytes <= largest) {
+    return std::unexpected(diagnostic{
+        code::builder_pool_class_invalid, no_value, size_class,
+        requested_bytes, largest,
+        "builder pool large sentinel requires a request above pooled classes"});
+  }
+  return {};
+}
+
+// Escape decode witness: a successful decode must produce valid UTF-8. The
+// exact failure classification is preserved in index/offset/length/limit while
+// the code maps to escape_decode_invalid; overlong encodings, surrogates, and
+// values above U+10FFFF are rejected by the underlying UTF-8 validator.
+[[nodiscard]] inline validation_result check_escape_decode(
+    std::string_view decoded) noexcept {
+  const validation_result utf8 = check_utf8(decoded);
+  if (utf8) {
+    return {};
+  }
+  const diagnostic& problem = utf8.error();
+  return std::unexpected(diagnostic{
+      code::escape_decode_invalid, problem.index, problem.offset,
+      problem.length, problem.limit,
+      "decoded string output is not valid UTF-8"});
+}
+
 struct site_location {
   std::string_view file{};
   std::uint32_t line = 0;
