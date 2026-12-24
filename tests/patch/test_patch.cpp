@@ -1443,6 +1443,54 @@ void expect_diff_structure(const document& patch_document,
       }
     }};
 
+// @test patch.wide_object_duplicate_canonicalization
+[[maybe_unused]] static const registrar test_patch_wide_object_duplicates{
+    "patch.wide_object_duplicate_canonicalization", [] {
+      const auto make_wide = [](std::int64_t first_seventh,
+                                bool append_duplicate) {
+        reflect::engine::builder builder;
+        std::vector<std::string> keys;
+        keys.reserve(19);
+        for (int index = 0; index < 19; ++index) {
+          keys.push_back("k" + std::to_string(index));
+        }
+        std::vector<reflect::engine::builder::object_entry> members;
+        members.reserve(20);
+        for (int index = 0; index < 19; ++index) {
+          const std::int64_t value =
+              index == 7 ? first_seventh : static_cast<std::int64_t>(index);
+          members.push_back({keys[static_cast<std::size_t>(index)],
+                             builder.make_int64(value)});
+        }
+        if (append_duplicate) {
+          members.push_back({keys[7], builder.make_int64(99)});
+        }
+        return builder.finish(builder.make_object(members));
+      };
+      const document duplicate = make_wide(7, true);
+      const document canonical = make_wide(99, false);
+      auto difference = diff(duplicate, canonical);
+      check(difference.has_value(), "wide duplicate diff succeeds");
+      if (difference) {
+        expect_equal(render(*difference), std::string{"[]"},
+                     "wide duplicate canonicalizes last value at first position");
+      }
+      auto applied = apply_patch(
+          duplicate,
+          R"([{"op":"test","path":"/k7","value":99},)"
+          R"({"op":"replace","path":"/k7","value":100}])");
+      if (!applied) {
+        fail("wide duplicate patch apply failed: " +
+             describe(applied.error()));
+      }
+      if (applied) {
+        const value root = applied->root();
+        expect_equal(root.size(), std::size_t{19}, "wide duplicate member count");
+        expect_equal(root["k7"].as_int64(), std::int64_t{100},
+                     "wide duplicate replacement value");
+      }
+    }};
+
 // @test patch.deep_path_and_stack_boundaries
 [[maybe_unused]] static const registrar test_patch_deep_boundaries{
     "patch.deep_path_and_stack_boundaries", [] {
