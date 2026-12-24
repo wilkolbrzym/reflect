@@ -40,6 +40,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, docs, tests, tooling:** CI: Calibrate adaptive budgets and verify timeout wiring ([#158](https://github.com/wilkolbrzym/reflect/pull/158)).
 - **ci, docs, tooling:** CI: Make canary cadence and release kind configurable ([#170](https://github.com/wilkolbrzym/reflect/pull/170)).
 - **ci, repo:** Chore: Add todo: later deferred-work label ([#188](https://github.com/wilkolbrzym/reflect/pull/188)).
+- **numbers, simd, tests:** Performance: Streamline integer parsing and dispatch kernels ([#128](https://github.com/wilkolbrzym/reflect/pull/128)).
 
 ### Fixed
 
