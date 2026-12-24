@@ -342,12 +342,12 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
                 "timeout-minutes: 40",
             ),
             encoding="utf-8",
         ),
-        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_sanitize)",
+        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
     )
     expect_error(
         "manifest self-test missing",
@@ -502,13 +502,55 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
                 "timeout-minutes: 90",
             ),
             encoding="utf-8",
         ),
         "ci.yml job sanitize timeout ceiling mismatch: "
-        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+    )
+    expect_error(
+        "reflectsan step timeout ceiling wiring",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml job sanitize timeout ceiling mismatch: "
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+    )
+    expect_error(
+        "reflectsan step budget wiring",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}",
+                "REFLECTSAN_BUDGET_MINUTES: 5",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml sanitize job ReflectSan wiring missing: "
+        "REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}",
+    )
+    expect_error(
+        "reflectsan step test command wiring",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                'ctest --test-dir build/reflectsan -L "^(${labels}|sanitize)$" --output-on-failure',
+                "ctest --test-dir build/reflectsan --output-on-failure",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml sanitize job ReflectSan wiring missing: "
+        'ctest --test-dir build/reflectsan -L "^(${labels}|sanitize)$" --output-on-failure',
     )
     expect_error(
         "ci job step budget wiring",
