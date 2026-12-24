@@ -2227,8 +2227,16 @@ inline bool decode_string(std::string_view raw_body, std::size_t content_offset,
   if (!ok) {
     out.resize(original_size);
     error.code = detail::classify_message(error.message);
+    return false;
   }
-  return ok;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  if (validate_utf8) {
+    reflect::sanitize::runtime::check_escape_decode_witness(
+        std::string_view{out}.substr(original_size),
+        reflect::sanitize::runtime::site_scanner_decode_string);
+  }
+#endif
+  return true;
 }
 
 inline bool decode_string(std::string_view raw_body, std::size_t content_offset,
