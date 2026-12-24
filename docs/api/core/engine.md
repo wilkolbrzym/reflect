@@ -89,9 +89,19 @@ enum class error_code : std::uint16_t {
 
 ```cpp
 inline constexpr std::string_view error_code_name(error_code) noexcept;
+inline constexpr bool is_syntax_error(error_code) noexcept;
 ```
 
-Returns the enumerator name. An unknown numeric value returns `"custom"`.
+`error_code_name` returns the enumerator name. An unknown numeric value
+returns `"custom"`.
+
+`is_syntax_error` returns true for the input-syntax and structure codes
+`syntax`, `unexpected_eof`, `invalid_literal`, `invalid_string`,
+`invalid_escape`, `invalid_utf8`, `invalid_number`, `number_out_of_range`,
+`max_depth`, `trailing_data`, and `duplicate_key`. It returns false for
+`type_mismatch`, `missing_key`, `missing_field`, `unknown_field`,
+`out_of_range`, `invalid_pointer`, `conflict`, `custom`, and unknown numeric
+values. The classification is exact and does not inspect `message` or `path`.
 
 ### `error`
 
@@ -136,18 +146,25 @@ locates at line 1, column 1. Column values saturate at
 ### `format_error`
 
 ```cpp
+inline std::string format_error(const error& value);
 inline std::string format_error(std::string_view input, const error& value);
 ```
 
-Renders a format-neutral diagnostic:
+`format_error(value)` renders the header and location without a source
+snippet:
 
 - When `line != 0`: `line L, column C (byte B): message`.
 - Otherwise: `byte B: message`.
 - Appends ` at <path>` when `path` is nonempty.
-- If the source line containing the byte is nonempty, appends a newline, two
-  spaces, the source line, a newline, two spaces, spaces up to the failing
-  byte, and `^`. Offsets beyond input are clamped for the caret. An empty
-  source line produces no snippet/caret.
+
+`format_error(input, value)` renders the same header, message, and path, then
+appends a source snippet when the source line is nonempty:
+
+- Appends a newline, two spaces, the source line, a newline, two spaces,
+  spaces up to the failing byte, and `^`. Offsets beyond input are clamped for
+  the caret. An empty source line produces no snippet/caret.
+- The header text before the snippet is byte-identical to
+  `format_error(value)`.
 
 Malformed or unlocated errors are handled without validation exceptions;
 memory allocation failures can propagate as `std::bad_alloc`.
@@ -204,6 +221,12 @@ class document {
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
+
+  std::string_view key_at(std::size_t index) const noexcept;
+  std::optional<value> find(std::string_view key) const noexcept;
+  array_view elements() const noexcept;
+  object_view members() const noexcept;
+  object_view items() const noexcept;
 };
 ```
 
@@ -215,6 +238,8 @@ class document {
 - `operator[](key)` looks up a root object member; `operator[](index)` selects
   an array element or an object member by position. Missing keys, wrong kinds,
   and out-of-range indices return a null view.
+- `key_at`, `find`, `elements`, `members`, and `items` forward to the root
+  view and follow the same contracts as the `value` members below.
 - The integral overload excludes `bool` and `char` so `doc[0]` selects the
   positional overload unambiguously. Negative signed values convert to
   `std::size_t` and therefore miss.
@@ -243,6 +268,7 @@ class value {
   bool is_null() const noexcept;
   bool is_bool() const noexcept;
   bool is_int64() const noexcept;
+  bool is_integer() const noexcept; // alias for is_int64()
   bool is_double() const noexcept;
   bool is_number() const noexcept;
   bool is_string() const noexcept;
@@ -272,6 +298,9 @@ class value {
 
   std::string_view key_at(std::size_t index) const noexcept;
   std::optional<value> find(std::string_view key) const noexcept;
+  array_view elements() const noexcept;
+  object_view members() const noexcept;
+  object_view items() const noexcept; // alias for members()
 };
 ```
 
@@ -282,7 +311,8 @@ Type checks and parity helpers:
   key lookup, an out-of-range index, or the root of a default document) return
   false. `failed()` is `!valid()`. A parsed JSON `null` is valid, and a missing
   key on a parsed object resolves to the stored null node, which is valid.
-- `is_null` through `is_object` test the node kind. `is_scalar()` is true for
+- `is_null` through `is_object` test the node kind. `is_integer()` is an
+  alias for `is_int64()` and reports `kind::integer`. `is_scalar()` is true for
   null, boolean, number, and string; false for arrays and objects. Default and
   out-of-range handles are null and therefore scalar.
 - `number_type()` returns `signed_integer` for `kind::integer`,
@@ -314,9 +344,71 @@ Structure:
 - `key_at(index)` returns the object key at a position, or an empty view for
   non-objects/out-of-range indices.
 - `find(key)` returns `std::optional<value>` for object keys, `nullopt`
-  otherwise.
+  otherwise. A present key whose value is JSON null returns an engaged
+  optional holding a valid null view.
 - Key and string views refer into document-owned storage while the document is
   alive.
+
+Iteration views:
+
+```cpp
+struct member_view {
+  std::string_view key;
+  reflect::engine::value value;
+};
+
+class array_view {
+ public:
+  class iterator {
+   public:
+    value operator*() const noexcept;
+    iterator& operator++() noexcept;
+    bool operator==(const iterator&) const noexcept;
+    bool operator!=(const iterator&) const noexcept;
+  };
+  array_view() noexcept = default;
+  iterator begin() const noexcept;
+  iterator end() const noexcept;
+  std::size_t size() const noexcept;
+  bool empty() const noexcept;
+};
+
+class object_view {
+ public:
+  class iterator {
+   public:
+    member_view operator*() const noexcept;
+    iterator& operator++() noexcept;
+    bool operator==(const iterator&) const noexcept;
+    bool operator!=(const iterator&) const noexcept;
+  };
+  object_view() noexcept = default;
+  iterator begin() const noexcept;
+  iterator end() const noexcept;
+  std::size_t size() const noexcept;
+  bool empty() const noexcept;
+};
+```
+
+- `value::elements()` returns an `array_view` over array elements in ascending
+  index order. For arrays, `size()` equals `value::size()`; for non-arrays,
+  strings, and invalid handles, the view is empty (`size() == 0`).
+- `value::members()` returns an `object_view` over object members in stored
+  order; `value::items()` is an alias. For objects, `size()` equals
+  `value::size()`; for non-objects and invalid handles, the view is empty.
+- `member_view` exposes public `key` and `value` members supporting
+  structured bindings (`for (auto [key, val] : root.items())`). Low-level
+  documents that retain duplicate object members visit every stored member in
+  order.
+- Dereferencing yields by value: `array_view::iterator` yields `value`,
+  `object_view::iterator` yields `member_view`. Iterators compare equal when
+  their positions match; `end()` is one past the last element. Views and
+  iterators are copyable, non-owning, and depend on the owning document's
+  lifetime; yielded handles follow the same validity rules as element lookup
+  (parsed documents always yield valid handles, while a low-level builder can
+  store an out-of-range node index).
+- Iteration is read-only and deterministic; it does not allocate and performs
+  no key lookup. Cost per element is O(1).
 
 ## `class builder`
 
@@ -459,6 +551,10 @@ int main() {
   if (value.is_object() && value.contains("count")) {
     const std::int64_t n = value["count"].as_int64();
     (void)n;
+  }
+  for (auto [key, item] : value.items()) {
+    (void)key;
+    (void)item;
   }
 
   auto parsed = json::parse(R"({"items":[1,2,3]})");

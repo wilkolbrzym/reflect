@@ -128,8 +128,11 @@ optional 1-based `line`/`column`, and pointer-like `path`. Path segments use
 `~0` for `~` and `~1` for `/`. Parser, scanner, on-demand, stream, and clean
 errors locate positions with `locate_error` when source input is available;
 errors produced from DOM nodes that do not retain offsets have `offset == 0`,
-`line == 0`, `column == 0`, and a populated `path`. `format_error` renders a
-diagnostic with a caret line.
+`line == 0`, `column == 0`, and a populated `path`. `format_error(input,
+error)` renders a diagnostic with a caret line; `format_error(error)` renders
+the same header without a source snippet. `is_syntax_error(error_code)`
+classifies the input-syntax and structure codes exactly; see
+[core/engine.md](core/engine.md).
 
 ### Policy defaults
 

@@ -107,6 +107,24 @@ inline bool parse_pointer_index(std::string_view segment,
 
 }  // namespace detail
 
+// Escape one JSON Pointer reference token per RFC 6901: `~` becomes `~0` and
+// `/` becomes `~1`, preserving all other bytes unchanged.
+[[nodiscard]] inline std::string escape_pointer_token(std::string_view token) {
+  return detail::escape_pointer_token(token);
+}
+
+// Decode one JSON Pointer reference token per RFC 6901: `~1` becomes `/` and
+// `~0` becomes `~`, decoded left to right. Returns nullopt when the token
+// contains a `~` not followed by `0` or `1`, including a trailing `~`.
+[[nodiscard]] inline std::optional<std::string> unescape_pointer_token(
+    std::string_view token) {
+  std::string out;
+  if (!detail::decode_pointer_segment(token, out)) {
+    return std::nullopt;
+  }
+  return out;
+}
+
 inline engine::result<engine::document> parse(std::string_view input) {
   return parser::parse(input);
 }

@@ -1469,5 +1469,242 @@ auto reflect_fields(const api_slash&) {
                reflect::json::clean::fingerprint(canonical)->value);
     }};
 
-}  // namespace
+// @test api.engine.iteration_views
+[[maybe_unused]] static const registrar test_api_iteration_views{
+    "api.engine.iteration_views", [] {
+      const document array_doc = parse_dom("[1,null,false,\"x\"]");
+      auto elements = array_doc.elements();
+      check_eq(elements.size(), std::size_t{4});
+      check(!elements.empty(), "array view nonempty");
+      std::int64_t sum = 0;
+      std::size_t count = 0;
+      for (value item : array_doc.root().elements()) {
+        ++count;
+        check(item.valid(), "array element valid");
+        if (count == 1) {
+          check_eq(item.as_int64(), std::int64_t{1});
+        } else if (count == 2) {
+          check(item.is_null(), "second element null");
+        } else if (count == 3) {
+          check(item.is_bool(), "third element bool");
+          check_eq(item.as_bool(), false);
+        } else {
+          check_eq(item.as_string(), std::string_view{"x"});
+        }
+        sum += item.as_int64();
+      }
+      check_eq(count, std::size_t{4});
+      check_eq(sum, std::int64_t{1});
 
+      const document object_doc =
+          parse_dom(R"({"a":1,"b":null,"c":[2,3],"a/b":4})");
+      auto members = object_doc.members();
+      check_eq(members.size(), std::size_t{4});
+      check(!members.empty(), "object view nonempty");
+      std::string keys;
+      for (auto [key, item] : object_doc.root().items()) {
+        keys.append(key);
+        keys.push_back('|');
+        if (key == "c") {
+          check_eq(item.elements().size(), std::size_t{2});
+          check_eq(item[1].as_int64(), std::int64_t{3});
+        }
+      }
+      check_eq(keys, std::string{"a|b|c|a/b|"});
+      check_eq(object_doc.items().size(), std::size_t{4});
+      check_eq(object_doc.key_at(0), std::string_view{"a"});
+      check_eq(object_doc.key_at(3), std::string_view{"a/b"});
+      check_eq(object_doc.key_at(4), std::string_view{});
+      check(object_doc.find("b").has_value(), "document find present");
+      check_eq(object_doc.find("b")->type(), kind::null_value);
+      check(!object_doc.find("z").has_value(), "document find missing");
+
+      const document scalar_doc = parse_dom(R"("abc")");
+      check(scalar_doc.elements().empty(), "string has no elements");
+      check(scalar_doc.members().empty(), "string has no members");
+      check_eq(scalar_doc.elements().size(), std::size_t{0});
+      check_eq(scalar_doc.members().size(), std::size_t{0});
+      check(scalar_doc.root().items().empty(), "items alias empty");
+
+      const document empty_array = parse_dom("[]");
+      check(empty_array.elements().empty(), "empty array view");
+      check(empty_array.elements().begin() == empty_array.elements().end(),
+            "empty array begin equals end");
+      const document empty_object = parse_dom("{}");
+      check(empty_object.members().empty(), "empty object view");
+
+      const value invalid;
+      check(invalid.elements().empty(), "invalid elements empty");
+      check(invalid.members().empty(), "invalid members empty");
+      check(invalid.items().empty(), "invalid items empty");
+
+      // Low-level documents retain duplicate object members in stored order.
+      reflect::engine::builder builder;
+      const auto first = builder.make_int64(1);
+      const auto second = builder.make_int64(2);
+      const auto missing = builder.make_null();
+      const auto root = builder.make_object(
+          {{"k", first}, {"k", second}, {"z", missing}});
+      document duplicates = builder.finish(root);
+      std::string duplicate_keys;
+      std::vector<std::int64_t> duplicate_values;
+      for (auto [key, item] : duplicates.items()) {
+        duplicate_keys.append(key);
+        duplicate_keys.push_back('|');
+        duplicate_values.push_back(item.as_int64());
+      }
+      check_eq(duplicate_keys, std::string{"k|k|z|"});
+      check_eq(duplicate_values.size(), std::size_t{3});
+      check_eq(duplicate_values[0], std::int64_t{1});
+      check_eq(duplicate_values[1], std::int64_t{2});
+      check_eq(duplicate_values[2], std::int64_t{0});
+      check(duplicates.contains("k"), "duplicate key present");
+      check_eq(duplicates["k"].as_int64(), std::int64_t{1});
+    }};
+
+// @test api.engine.is_integer_alias
+[[maybe_unused]] static const registrar test_api_is_integer_alias{
+    "api.engine.is_integer_alias", [] {
+      const document doc = parse_dom(R"({"i":7,"f":2.5,"b":true,"n":null})");
+      for (std::size_t index = 0; index < doc.size(); ++index) {
+        const value item = doc[index];
+        check_eq(item.is_integer(), item.is_int64());
+      }
+      check(doc["i"].is_integer(), "integer reports is_integer");
+      check(!doc["f"].is_integer(), "floating is not integer");
+      check(!doc["b"].is_integer(), "boolean is not integer");
+      check(!doc["n"].is_integer(), "null is not integer");
+      const value invalid;
+      check(!invalid.is_integer(), "invalid is not integer");
+    }};
+
+// @test api.error.is_syntax_error
+[[maybe_unused]] static const registrar test_api_is_syntax_error{
+    "api.error.is_syntax_error", [] {
+      const auto syntax_codes = std::vector<error_code>{
+          error_code::syntax,
+          error_code::unexpected_eof,
+          error_code::invalid_literal,
+          error_code::invalid_string,
+          error_code::invalid_escape,
+          error_code::invalid_utf8,
+          error_code::invalid_number,
+          error_code::number_out_of_range,
+          error_code::max_depth,
+          error_code::trailing_data,
+          error_code::duplicate_key,
+      };
+      for (error_code code : syntax_codes) {
+        check(reflect::engine::is_syntax_error(code),
+              std::string{"expected syntax error code "} +
+                  std::string{error_code_name(code)});
+      }
+      const auto other_codes = std::vector<error_code>{
+          error_code::type_mismatch,
+          error_code::missing_key,
+          error_code::missing_field,
+          error_code::unknown_field,
+          error_code::out_of_range,
+          error_code::invalid_pointer,
+          error_code::conflict,
+          error_code::custom,
+      };
+      for (error_code code : other_codes) {
+        check(!reflect::engine::is_syntax_error(code),
+              std::string{"expected non-syntax error code "} +
+                  std::string{error_code_name(code)});
+      }
+      check(!reflect::engine::is_syntax_error(static_cast<error_code>(999)),
+            "unknown code is not syntax");
+    }};
+
+// @test api.error.format_without_input
+[[maybe_unused]] static const registrar test_api_format_without_input{
+    "api.error.format_without_input", [] {
+      reflect::engine::error located{
+          5, "bad token", error_code::syntax, 2, 3, "/a~1b"};
+      check_eq(reflect::engine::format_error(located),
+               std::string{"line 2, column 3 (byte 5): bad token at /a~1b"});
+      const std::string input = "{\n  \"x\": @\n}";
+      const std::string full =
+          reflect::engine::format_error(input, located);
+      check(full.starts_with(reflect::engine::format_error(located)),
+            "snippet diagnostic keeps header");
+      check(full.find("\n    \"x\": @\n") != std::string::npos,
+            "snippet includes source line");
+
+      reflect::engine::error unlocated{
+          0, "missing field", error_code::missing_field, 0, 0, "/x"};
+      check_eq(reflect::engine::format_error(unlocated),
+               std::string{"byte 0: missing field at /x"});
+      check_eq(reflect::engine::format_error(std::string_view{}, unlocated),
+               std::string{"byte 0: missing field at /x"});
+
+      reflect::engine::error bare{7, "plain"};
+      check_eq(reflect::engine::format_error(bare),
+               std::string{"byte 7: plain"});
+      reflect::engine::error located_bare{
+          4, "eof", error_code::unexpected_eof, 1, 5};
+      check_eq(reflect::engine::format_error(located_bare),
+               std::string{"line 1, column 5 (byte 4): eof"});
+    }};
+
+// @test api.json.pointer_token_helpers
+[[maybe_unused]] static const registrar test_api_pointer_token_helpers{
+    "api.json.pointer_token_helpers", [] {
+      check_eq(reflect::json::escape_pointer_token(""),
+               std::string{});
+      check_eq(reflect::json::escape_pointer_token("plain"),
+               std::string{"plain"});
+      check_eq(reflect::json::escape_pointer_token("a/b"),
+               std::string{"a~1b"});
+      check_eq(reflect::json::escape_pointer_token("m~n"),
+               std::string{"m~0n"});
+      check_eq(reflect::json::escape_pointer_token("~01"),
+               std::string{"~001"});
+      check_eq(reflect::json::escape_pointer_token("~/"),
+               std::string{"~0~1"});
+
+      check_eq(reflect::json::unescape_pointer_token("").value(),
+               std::string{});
+      check_eq(reflect::json::unescape_pointer_token("a~1b").value(),
+               std::string{"a/b"});
+      check_eq(reflect::json::unescape_pointer_token("m~0n").value(),
+               std::string{"m~n"});
+      check_eq(reflect::json::unescape_pointer_token("~01").value(),
+               std::string{"~1"});
+      check_eq(reflect::json::unescape_pointer_token("~0~1").value(),
+               std::string{"~/"});
+      check(!reflect::json::unescape_pointer_token("~").has_value(),
+            "trailing tilde invalid");
+      check(!reflect::json::unescape_pointer_token("~2").has_value(),
+            "unknown escape invalid");
+      check(!reflect::json::unescape_pointer_token("a~1b~").has_value(),
+            "trailing tilde after escape invalid");
+
+      const std::vector<std::string> tokens{
+          "", "plain", "a/b", "m~n", "~01", "~1", "~", "/", "a~/b"};
+      for (const std::string& token : tokens) {
+        const std::string escaped =
+            reflect::json::escape_pointer_token(token);
+        const auto decoded =
+            reflect::json::unescape_pointer_token(escaped);
+        check(decoded.has_value(), "escaped token decodes");
+        if (decoded) {
+          check_eq(*decoded, token);
+        }
+      }
+
+      const document doc = parse_dom(R"({"a/b":{"m~n":[10,20]}})");
+      const std::string pointer =
+          "/" + reflect::json::escape_pointer_token("a/b") + "/" +
+          reflect::json::escape_pointer_token("m~n") + "/1";
+      check_eq(pointer, std::string{"/a~1b/m~0n/1"});
+      auto found = reflect::json::find_path(doc, pointer);
+      check(found.has_value(), "escaped pointer resolves");
+      if (found) {
+        check_eq(found->as_int64(), std::int64_t{20});
+      }
+    }};
+
+}  // namespace
