@@ -388,6 +388,7 @@ TEST_LABEL_MAP = {
     "tests/engine/test_format.cpp": {"format"},
     "tests/sanitize/test_sanitize.cpp": {"sanitize"},
     "tests/sanitize/test_runtime.cpp": {"sanitize"},
+    "tests/sanitize/test_shadow.cpp": {"sanitize"},
     "tests/sanitize/test_witness.cpp": {"sanitize"},
     "tests/parser/test_lexer.cpp": {"lexer"},
     "tests/parser/test_parser.cpp": {"parser"},

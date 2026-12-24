@@ -67,6 +67,7 @@ set(REFLECT_MODULE_SOURCES
   src/engine/format.cppm
   src/sanitize/core.cppm
   src/sanitize/runtime.cppm
+  src/sanitize/shadow.cppm
   src/sanitize/sanitize.cppm
   src/formats/json/scanner.cppm
   src/formats/json/clean.cppm

@@ -108,6 +108,20 @@ enum class code : std::uint16_t {
   simd_mask_count_mismatch,
   arena_epoch_mismatch,
   escape_decode_invalid,
+  shadow_null_access = 2000,
+  shadow_misaligned_access,
+  shadow_out_of_bounds,
+  shadow_unmapped_access,
+  shadow_provenance_mismatch,
+  shadow_overlapping_allocation,
+  shadow_use_after_free = 3000,
+  shadow_double_free,
+  shadow_invalid_free,
+  shadow_mismatched_free,
+  shadow_use_after_scope,
+  shadow_use_after_return,
+  shadow_quarantine_access,
+  shadow_stale_generation,
   config_unknown_option = 6000,
   config_duplicate_conflicting_option,
   config_invalid_value,
@@ -117,6 +131,10 @@ enum class code : std::uint16_t {
   config_mode_mismatch,
   config_abi_mismatch,
   runtime_internal_failure,
+  runtime_allocation_table_overflow,
+  runtime_quarantine_overflow,
+  runtime_provenance_overflow,
+  runtime_shadow_window_overflow,
 };
 
 inline constexpr std::string_view code_name(code value) noexcept {
@@ -221,6 +239,34 @@ inline constexpr std::string_view code_name(code value) noexcept {
       return "arena_epoch_mismatch";
     case code::escape_decode_invalid:
       return "escape_decode_invalid";
+    case code::shadow_null_access:
+      return "shadow_null_access";
+    case code::shadow_misaligned_access:
+      return "shadow_misaligned_access";
+    case code::shadow_out_of_bounds:
+      return "shadow_out_of_bounds";
+    case code::shadow_unmapped_access:
+      return "shadow_unmapped_access";
+    case code::shadow_provenance_mismatch:
+      return "shadow_provenance_mismatch";
+    case code::shadow_overlapping_allocation:
+      return "shadow_overlapping_allocation";
+    case code::shadow_use_after_free:
+      return "shadow_use_after_free";
+    case code::shadow_double_free:
+      return "shadow_double_free";
+    case code::shadow_invalid_free:
+      return "shadow_invalid_free";
+    case code::shadow_mismatched_free:
+      return "shadow_mismatched_free";
+    case code::shadow_use_after_scope:
+      return "shadow_use_after_scope";
+    case code::shadow_use_after_return:
+      return "shadow_use_after_return";
+    case code::shadow_quarantine_access:
+      return "shadow_quarantine_access";
+    case code::shadow_stale_generation:
+      return "shadow_stale_generation";
     case code::config_unknown_option:
       return "config_unknown_option";
     case code::config_duplicate_conflicting_option:
@@ -239,6 +285,14 @@ inline constexpr std::string_view code_name(code value) noexcept {
       return "config_abi_mismatch";
     case code::runtime_internal_failure:
       return "runtime_internal_failure";
+    case code::runtime_allocation_table_overflow:
+      return "runtime_allocation_table_overflow";
+    case code::runtime_quarantine_overflow:
+      return "runtime_quarantine_overflow";
+    case code::runtime_provenance_overflow:
+      return "runtime_provenance_overflow";
+    case code::runtime_shadow_window_overflow:
+      return "runtime_shadow_window_overflow";
   }
   return "unknown";
 }
