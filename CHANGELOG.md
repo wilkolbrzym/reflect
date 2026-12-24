@@ -21,6 +21,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, performance, tests:** Performance: Streamline lazy on-demand scan pipeline ([#105](https://github.com/wilkolbrzym/reflect/pull/105)).
 - **ci, docs, tests, tooling:** CI: Add fail-closed CI gate, manifest, and adaptive test budgets ([#108](https://github.com/wilkolbrzym/reflect/pull/108)).
 - **simd, tests:** Performance: Optimize AVX2 scanning kernels ([#110](https://github.com/wilkolbrzym/reflect/pull/110)).
+- **performance, serializer, tests:** Performance: Scan escaped strings and keys with SIMD ([#111](https://github.com/wilkolbrzym/reflect/pull/111)).
 
 ### Fixed
 
