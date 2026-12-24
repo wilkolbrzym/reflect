@@ -147,7 +147,12 @@ def _validate_required_row(rows: dict, row: str, context: str) -> None:
         raise ManifestError(f"{context} missing required row: {row}")
 
 
-def validate_budget_config(budgets: object, scope_order: list[str]) -> dict:
+def validate_budget_config(
+    budgets: object,
+    scope_order: list[str],
+    *,
+    require_workflow_contracts: bool = True,
+) -> dict:
     config = _require_mapping(budgets, "budgets")
     kinds = _require_str_list(config.get("kinds"), "budgets.kinds")
     if len(set(kinds)) != len(kinds):
@@ -279,6 +284,8 @@ def validate_budget_config(budgets: object, scope_order: list[str]) -> dict:
         if scope not in scope_order:
             raise ManifestError(f"scope_order missing budget scope: {scope}")
 
+    if "workflows" not in config and not require_workflow_contracts:
+        return config
     workflows = _require_mapping(config.get("workflows"), "budgets.workflows")
     if not workflows:
         raise ManifestError("budgets.workflows must not be empty")
@@ -373,14 +380,18 @@ def validate_budget_config(budgets: object, scope_order: list[str]) -> dict:
     return config
 
 
-def validate_manifest(data: object) -> dict:
+def validate_manifest(data: object, *, require_workflow_contracts: bool = True) -> dict:
     manifest = _require_mapping(data, "manifest")
     if manifest.get("schema_version") != 1:
         raise ManifestError("manifest schema_version must be 1")
     scope_order = _require_str_list(manifest.get("scope_order"), "scope_order")
     if len(set(scope_order)) != len(scope_order):
         raise ManifestError("scope_order entries must be unique")
-    validate_budget_config(manifest.get("budgets"), scope_order)
+    validate_budget_config(
+        manifest.get("budgets"),
+        scope_order,
+        require_workflow_contracts=require_workflow_contracts,
+    )
 
     gate = _require_mapping(manifest.get("gate"), "gate")
     _require_str(gate.get("required_context"), "gate.required_context")
@@ -1625,7 +1636,15 @@ def load_trusted_manifest(
             data = json.loads(base_text)
         except json.JSONDecodeError as problem:
             raise ManifestError(f"invalid trusted base manifest JSON: {problem}") from problem
-        return validate_manifest(data), {"source": "base", "ref": base_sha, "bootstrap": False}
+        # Trusted base revisions may predate optional manifest extensions such
+        # as budgets.workflows. Missing workflow contracts are tolerated for the
+        # trusted base only; malformed contracts and local manifests remain
+        # fail-closed.
+        return validate_manifest(data, require_workflow_contracts=False), {
+            "source": "base",
+            "ref": base_sha,
+            "bootstrap": False,
+        }
     if local_manifest_text is None:
         path = MANIFEST_PATH if local_manifest_path is None else Path(local_manifest_path)
         try:

@@ -43,7 +43,10 @@ def _load_ci_gate():
 
 def load_manifest(path: Path | str | None = None) -> dict:
     ci_gate = _load_ci_gate()
-    return ci_gate.load_manifest(MANIFEST_PATH if path is None else Path(path))
+    try:
+        return ci_gate.load_manifest(MANIFEST_PATH if path is None else Path(path))
+    except ci_gate.ManifestError as problem:
+        raise BudgetContractError(f"invalid workflow budget manifest: {problem}") from problem
 
 
 def parse_plan_outputs(text: str) -> dict[str, str]:

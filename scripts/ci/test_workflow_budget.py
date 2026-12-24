@@ -349,6 +349,16 @@ def main() -> int:
         check(proc.returncode == 2, "fuzz CLI rejects inactive plan")
         check("run_fuzzing=" in proc.stderr, f"fuzz CLI inactive stderr: {proc.stderr}")
 
+        legacy_manifest = copy.deepcopy(manifest)
+        legacy_manifest["budgets"].pop("workflows")
+        legacy_path = temp_dir / "legacy-manifest.json"
+        legacy_path.write_text(json.dumps(legacy_manifest), encoding="utf-8")
+        expect_error(
+            "legacy manifest rejected",
+            "invalid workflow budget manifest",
+            lambda: workflow_budget.load_manifest(legacy_path),
+        )
+
         missing_path = temp_dir / "missing.outputs"
         proc = subprocess.run(
             [

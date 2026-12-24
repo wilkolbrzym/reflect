@@ -317,6 +317,16 @@ def main() -> int:
     bad["labels"]["area_suites"]["Area: Parser"] = ["parser"]
     drift_cases.append(("label case drift", bad, "label must be normalized"))
     bad = copy.deepcopy(base_manifest)
+    bad["budgets"].pop("workflows")
+    drift_cases.append(
+        ("missing workflow contracts", bad, "budgets.workflows must be an object")
+    )
+    bad = copy.deepcopy(base_manifest)
+    bad["budgets"]["workflows"]["stress"]["manual_max_minutes"] = 30
+    drift_cases.append(
+        ("workflow manual max drift", bad, "manual_max_minutes must be >=")
+    )
+    bad = copy.deepcopy(base_manifest)
     bad["budgets"]["floors"]["normal"] = 70
     drift_cases.append(("budget floor ceiling drift", bad, "floor exceeds ceiling"))
     bad = copy.deepcopy(base_manifest)
@@ -1191,6 +1201,52 @@ def main() -> int:
     )
     check(result["ok"] is True, f"run_gate bootstrap manifest: {result.get('reasons')}")
     check(result.get("manifest", {}).get("bootstrap") is True, "run_gate bootstrap flag")
+
+    legacy_manifest = copy.deepcopy(base_manifest)
+    legacy_manifest["budgets"].pop("workflows")
+    legacy_client = FakeClient(active_manifest=legacy_manifest)
+    result = run_gate(
+        legacy_client,
+        executed_labels="",
+        executed_run_build="false",
+        local_manifest_text=json.dumps(legacy_manifest),
+    )
+    check(
+        result["ok"] is True,
+        f"run_gate legacy trusted base manifest: {result.get('reasons')}",
+    )
+    check(
+        result.get("manifest", {}).get("source") == "base",
+        "run_gate legacy base manifest source",
+    )
+
+    legacy_bootstrap_client = FakeClient(base_manifest=None)
+    result = run_gate(
+        legacy_bootstrap_client,
+        executed_labels="",
+        executed_run_build="false",
+        local_manifest_text=json.dumps(legacy_manifest),
+    )
+    expect_reason(
+        "run_gate legacy local manifest",
+        result,
+        "manifest-invalid:budgets.workflows must be an object",
+    )
+
+    bad_workflows_manifest = copy.deepcopy(base_manifest)
+    bad_workflows_manifest["budgets"]["workflows"]["stress"]["manual_max_minutes"] = 30
+    bad_workflows_client = FakeClient(active_manifest=bad_workflows_manifest)
+    result = run_gate(
+        bad_workflows_client,
+        executed_labels="",
+        executed_run_build="false",
+        local_manifest_text=json.dumps(base_manifest),
+    )
+    expect_reason(
+        "run_gate malformed base workflow contract",
+        result,
+        "manifest-invalid:budgets.workflows[stress].manual_max_minutes must be >=",
+    )
 
     push_client = FakeClient(
         compare_files=["docs/usage.md"],
