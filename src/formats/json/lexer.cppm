@@ -221,11 +221,45 @@ inline std::size_t scan_digit_run(std::string_view text,
 }
 
 // Parses exactly four hexadecimal digits at index. On failure sets bad_offset
-// to the first missing or non-hex position and returns false.
+// to the first missing or non-hex position and returns false. A complete
+// four-digit window is decoded without a loop; the per-digit hex table still
+// decides the exact first invalid offset.
 inline bool parse_hex4(std::string_view text, std::size_t& index,
                        std::uint32_t& value, std::size_t& bad_offset) noexcept {
   const std::size_t size = text.size();
   const char* const data = text.data();
+  if (index <= size && size - index >= 4U) {
+    const std::uint8_t first =
+        hex_table[static_cast<unsigned char>(data[index])];
+    const std::uint8_t second =
+        hex_table[static_cast<unsigned char>(data[index + 1U])];
+    const std::uint8_t third =
+        hex_table[static_cast<unsigned char>(data[index + 2U])];
+    const std::uint8_t fourth =
+        hex_table[static_cast<unsigned char>(data[index + 3U])];
+    if (((first | second | third | fourth) & 0xF0U) == 0U) {
+      value = (static_cast<std::uint32_t>(first) << 12U) |
+              (static_cast<std::uint32_t>(second) << 8U) |
+              (static_cast<std::uint32_t>(third) << 4U) |
+              static_cast<std::uint32_t>(fourth);
+      index += 4U;
+      return true;
+    }
+    if (first == 0xFFU) {
+      bad_offset = index;
+      return false;
+    }
+    if (second == 0xFFU) {
+      bad_offset = index + 1U;
+      return false;
+    }
+    if (third == 0xFFU) {
+      bad_offset = index + 2U;
+      return false;
+    }
+    bad_offset = index + 3U;
+    return false;
+  }
   std::uint32_t decoded = 0;
   for (int digit_index = 0; digit_index < 4; ++digit_index) {
     if (index >= size) {
@@ -248,22 +282,27 @@ inline bool parse_hex4(std::string_view text, std::size_t& index,
 inline void append_utf8(std::string& out, std::uint32_t code_point) {
   if (code_point <= 0x7FU) {
     out.push_back(static_cast<char>(code_point));
-  } else if (code_point <= 0x7FFU) {
-    out.push_back(static_cast<char>(0xC0U | (code_point >> 6)));
-    out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
-  } else if (code_point <= 0xFFFFU) {
-    out.push_back(static_cast<char>(0xE0U | (code_point >> 12)));
-    out.push_back(
-        static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU)));
-    out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
-  } else {
-    out.push_back(static_cast<char>(0xF0U | (code_point >> 18)));
-    out.push_back(
-        static_cast<char>(0x80U | ((code_point >> 12) & 0x3FU)));
-    out.push_back(
-        static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU)));
-    out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
+    return;
   }
+  char encoded[4];
+  std::size_t length = 0;
+  if (code_point <= 0x7FFU) {
+    encoded[0] = static_cast<char>(0xC0U | (code_point >> 6));
+    encoded[1] = static_cast<char>(0x80U | (code_point & 0x3FU));
+    length = 2;
+  } else if (code_point <= 0xFFFFU) {
+    encoded[0] = static_cast<char>(0xE0U | (code_point >> 12));
+    encoded[1] = static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU));
+    encoded[2] = static_cast<char>(0x80U | (code_point & 0x3FU));
+    length = 3;
+  } else {
+    encoded[0] = static_cast<char>(0xF0U | (code_point >> 18));
+    encoded[1] = static_cast<char>(0x80U | ((code_point >> 12) & 0x3FU));
+    encoded[2] = static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU));
+    encoded[3] = static_cast<char>(0x80U | (code_point & 0x3FU));
+    length = 4;
+  }
+  out.append(encoded, length);
 }
 
 }  // namespace reflect::json::lexer::detail
