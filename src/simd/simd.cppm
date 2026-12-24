@@ -44,15 +44,17 @@ namespace detail {
 using classify_fn = block_masks (*)(const char*) noexcept;
 
 inline constexpr std::uint32_t kCodeMask = 0xFFU;
-inline constexpr std::uint32_t kResolvedShift = 8U;
+inline constexpr std::uint32_t kForcedShift = 8U;
 inline constexpr std::uint32_t kAvx2Code =
     static_cast<std::uint32_t>(isa::avx2) + 1U;
 
-// Low byte: explicit override code (0 none). Next byte: resolved ISA code.
-// Both fields are updated in one atomic store so override updates and lazy
-// default resolution never overwrite each other. Code 0 means the default is
-// not resolved yet; dispatch tables map code 0 to the slow resolver so the
-// hot path only needs the resolved code load and one AVX2 comparison.
+// Low byte: resolved ISA code (0 when not resolved yet). Next byte: explicit
+// override code (0 none). Both fields are updated in one atomic store so
+// override updates and lazy default resolution never overwrite each other.
+// Code 0 means the default is not resolved yet; dispatch tables map code 0 to
+// the slow resolver. Putting the resolved code in the low byte lets the hot
+// path read it with one mask instead of a shift and mask; override checks
+// shift the cold byte instead.
 struct dispatch_state {
   std::atomic<std::uint32_t> bits{0U};
 };
@@ -225,15 +227,16 @@ inline isa default_isa() noexcept {
   auto& state = dispatch().bits;
   std::uint32_t expected = state.load(std::memory_order_relaxed);
   for (;;) {
-    const std::uint32_t forced = expected & kCodeMask;
+    const std::uint32_t forced =
+        (expected >> kForcedShift) & kCodeMask;
     if (forced != 0U) {
       return decode_isa(forced);
     }
-    const std::uint32_t resolved = (expected >> kResolvedShift) & kCodeMask;
+    const std::uint32_t resolved = expected & kCodeMask;
     if (resolved != 0U) {
       return decode_isa(resolved);
     }
-    const std::uint32_t desired = selected_code << kResolvedShift;
+    const std::uint32_t desired = selected_code;
     if (state.compare_exchange_weak(expected, desired,
                                     std::memory_order_release,
                                     std::memory_order_relaxed)) {
@@ -275,9 +278,7 @@ inline block_masks classify_block_slow(const char* data) noexcept {
 }
 
 inline std::uint32_t resolved_isa_code() noexcept {
-  const std::uint32_t bits =
-      dispatch().bits.load(std::memory_order_relaxed);
-  return (bits >> kResolvedShift) & kCodeMask;
+  return dispatch().bits.load(std::memory_order_relaxed) & kCodeMask;
 }
 
 inline std::size_t scan_plain_run_scalar(std::string_view text,
@@ -393,12 +394,12 @@ inline bool all_digits8(std::uint64_t word, std::uint64_t& value) noexcept {
 inline isa active_isa() noexcept {
   const std::uint32_t bits =
       detail::dispatch().bits.load(std::memory_order_relaxed);
-  const std::uint32_t forced = bits & detail::kCodeMask;
+  const std::uint32_t forced =
+      (bits >> detail::kForcedShift) & detail::kCodeMask;
   if (forced != 0U) {
     return detail::decode_isa(forced);
   }
-  const std::uint32_t resolved =
-      (bits >> detail::kResolvedShift) & detail::kCodeMask;
+  const std::uint32_t resolved = bits & detail::kCodeMask;
   if (resolved == 0U) {
     return detail::resolve_isa_slow();
   }
@@ -411,7 +412,7 @@ inline bool set_isa_override(isa requested) noexcept {
   }
   const std::uint32_t code = detail::encode_isa(requested);
   detail::dispatch().bits.store(
-      code | (code << detail::kResolvedShift), std::memory_order_release);
+      code | (code << detail::kForcedShift), std::memory_order_release);
   return true;
 }
 
@@ -422,8 +423,7 @@ inline void clear_isa_override() noexcept {
 inline block_masks classify_block(const char* data) noexcept {
   const std::uint32_t bits =
       detail::dispatch().bits.load(std::memory_order_relaxed);
-  const std::uint32_t code =
-      (bits >> detail::kResolvedShift) & detail::kCodeMask;
+  const std::uint32_t code = bits & detail::kCodeMask;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
   if (code == detail::kAvx2Code) {
     return detail::classify_block_avx2(data);
@@ -501,6 +501,23 @@ inline std::size_t skip_whitespace(std::string_view text,
 
 inline bool parse_u64_digits(const char* data, std::size_t size,
                              std::uint64_t& out) noexcept {
+  // Four-digit integers are common enough that a single 4-byte SWAR check
+  // and reduction avoids the generic pair/scalar branch chain. The high-bit
+  // check is exact for every byte value: a byte either carries the bad bit or
+  // its 0x76 addition does, and invalid bytes cannot suppress another byte's
+  // check bit.
+  if (size == 4) {
+    std::uint32_t word = 0;
+    std::memcpy(&word, data, sizeof(word));
+    const std::uint32_t x = word ^ 0x30303030U;
+    if (((x | (x + 0x76767676U)) & 0x80808080U) != 0U) {
+      return false;
+    }
+    const std::uint32_t pairs = (x * 10U + (x >> 8)) & 0x00FF00FFU;
+    out = static_cast<std::uint64_t>(
+        (pairs * 100U + (pairs >> 16)) & 0xFFFFU);
+    return true;
+  }
   if (size == 0 || size > 19) {
     return false;
   }

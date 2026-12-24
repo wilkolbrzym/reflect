@@ -1561,3 +1561,149 @@ std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
       }
 #endif
     }};
+
+// @test simd.avx2.unrolled_boundaries
+[[maybe_unused]] static const registrar test_simd_avx2_unrolled_boundaries{
+    "simd.avx2.unrolled_boundaries", [] {
+      override_scope scope;
+      const auto reference_plain = [](std::string_view text,
+                                      std::size_t pos) noexcept {
+        while (pos < text.size()) {
+          const unsigned char byte =
+              static_cast<unsigned char>(text[pos]);
+          if (byte < 0x20U || byte >= 0x80U || byte == '"' || byte == '\\') {
+            break;
+          }
+          ++pos;
+        }
+        return pos;
+      };
+      const auto reference_ws = [](std::string_view text,
+                                   std::size_t pos) noexcept {
+        while (pos < text.size()) {
+          const char ch = text[pos];
+          if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+            break;
+          }
+          ++pos;
+        }
+        return pos;
+      };
+      constexpr std::array<std::size_t, 15> lengths{
+          255U,  256U,  257U,  383U,  384U,  385U,  511U,  512U,
+          513U,  767U,  768U,  769U,  1023U, 1024U, 1025U};
+      constexpr std::array<std::size_t, 21> lane_positions{
+          0U,   1U,   31U,  32U,  63U,  64U,  95U,  96U,   127U, 128U, 129U,
+          159U, 160U, 191U, 192U, 223U, 224U, 255U, 256U, 257U, 511U};
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        static constexpr std::array<char, 4> specials{
+            '"', '\\', static_cast<char>(0x1f),
+            static_cast<char>(0x80)};
+        for (std::size_t length : lengths) {
+          const std::string plain_base(length, 'a');
+          check_eq(scan_plain_run(plain_base, 0), length);
+          static constexpr std::array<char, 4> ws_cycle{' ', '\t', '\n',
+                                                       '\r'};
+          std::string ws_base(length, ' ');
+          for (std::size_t i = 0; i < length; ++i) {
+            ws_base[i] = ws_cycle[i % ws_cycle.size()];
+          }
+          check_eq(skip_whitespace(ws_base, 0), length);
+          std::vector<std::size_t> positions;
+          for (std::size_t position : lane_positions) {
+            if (position < length) {
+              positions.push_back(position);
+            }
+          }
+          positions.push_back(length / 2);
+          positions.push_back(length - 1);
+          for (std::size_t position : positions) {
+            for (char special : specials) {
+              std::string text = plain_base;
+              text[position] = special;
+              const std::string_view view = text;
+              check_eq(scan_plain_run(view, 0),
+                       reference_plain(view, 0));
+              check_eq(scan_plain_run(view, 1),
+                       reference_plain(view, 1));
+              check_eq(scan_plain_run(view, position),
+                       reference_plain(view, position));
+            }
+            std::string ws = ws_base;
+            ws[position] = 'x';
+            const std::string_view ws_view = ws;
+            check_eq(skip_whitespace(ws_view, 0),
+                     reference_ws(ws_view, 0));
+            check_eq(skip_whitespace(ws_view, 1),
+                     reference_ws(ws_view, 1));
+            check_eq(skip_whitespace(ws_view, position),
+                     reference_ws(ws_view, position));
+          }
+        }
+        for (std::size_t length : {255U, 256U, 257U, 384U, 512U, 768U}) {
+          std::string plain(length, 'a');
+          plain[length - 1] = '"';
+          guarded_buffer plain_guard(plain, 16, 16);
+          std::string ws(length, ' ');
+          ws[length - 1] = 'x';
+          guarded_buffer ws_guard(ws, 16, 16);
+          const std::string_view plain_view{plain_guard.data(),
+                                            plain_guard.size()};
+          const std::string_view ws_view{ws_guard.data(), ws_guard.size()};
+          check_eq(scan_plain_run(plain_view, 0),
+                   reference_plain(plain_view, 0));
+          check_eq(skip_whitespace(ws_view, 0), reference_ws(ws_view, 0));
+          check(plain_guard.guards_intact(), "unrolled plain guards");
+          check(ws_guard.guards_intact(), "unrolled whitespace guards");
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
+    defined(_M_IX86)
+          if (candidate == isa::avx2) {
+            check_eq(reflect::simd::detail::scan_plain_run_avx2(plain_view, 0),
+                     reference_plain(plain_view, 0));
+            check_eq(reflect::simd::detail::skip_whitespace_avx2(ws_view, 0),
+                     reference_ws(ws_view, 0));
+          }
+#endif
+        }
+      }
+    }};
+
+// @test simd.parse_u64.four_digits
+[[maybe_unused]] static const registrar test_simd_parse_u64_four_digits{
+    "simd.parse_u64.four_digits", [] {
+      for (unsigned int value = 0; value < 10000U; ++value) {
+        char text[4] = {
+            static_cast<char>('0' + (value / 1000U) % 10U),
+            static_cast<char>('0' + (value / 100U) % 10U),
+            static_cast<char>('0' + (value / 10U) % 10U),
+            static_cast<char>('0' + value % 10U)};
+        check_parse_u64_case(std::string_view{text, 4}, true, value);
+      }
+      check_parse_i64_case("1234", true, 1234);
+      check_parse_i64_case("-1234", true, -1234);
+      check_parse_i64_case("0000", true, 0);
+      check_parse_i64_case("-9999", true, -9999);
+      constexpr std::array<char, 11> bad_chars{
+          '/', ':', 'a', 'Z', ' ', '+',
+          '-', '.', '\0', static_cast<char>(0x80), static_cast<char>(0xff)};
+      for (std::size_t position = 0; position < 4; ++position) {
+        for (char bad : bad_chars) {
+          char text[4] = {'1', '2', '3', '4'};
+          text[position] = bad;
+          check_parse_u64_case(std::string_view{text, 4}, false, 0);
+        }
+      }
+#if defined(__unix__) || defined(__APPLE__)
+      page_guard_buffer guarded(std::string_view{"1234", 4});
+      if (guarded.valid()) {
+        std::uint64_t value = 0;
+        check(parse_u64_digits(guarded.data(), 4, value),
+              "page-guarded four digit parse");
+        check_eq(value, std::uint64_t{1234});
+      }
+#endif
+    }};
