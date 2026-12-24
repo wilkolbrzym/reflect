@@ -3062,5 +3062,166 @@ std::vector<std::string> differential_corpus() {
         }
       }
     }};
+// @test scanner.number_validation_boundaries
+[[maybe_unused]] static const registrar test_scanner_number_validation_boundaries{
+    "scanner.number_validation_boundaries", [] {
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const parse_options variants[] = {parse_options{}, lenient};
+
+      // Integer, negative, and decimal tokens around the 16-byte vector
+      // threshold, including lengths that leave fewer than 16 bytes in the
+      // input at the end of the document.
+      for (std::size_t length = 1; length <= 40; ++length) {
+        std::string integer(1, '1');
+        integer.append(length - 1, '2');
+        expect_same_as_legacy(integer, parse_options{});
+        for (const parse_options& options : variants) {
+          const auto parsed = build(integer, options);
+          check(parsed.has_value(),
+                "integer boundary parses: length " + std::to_string(length));
+          if (parsed) {
+            check_eq(static_cast<int>(parsed->at(0).kind),
+                     static_cast<int>(token_kind::number));
+            check_eq(parsed->at(0).begin, std::uint32_t{0});
+            check_eq(parsed->at(0).end, static_cast<std::uint32_t>(length));
+          }
+          const std::string negative = "-" + integer;
+          const std::string decimal = integer + ".25e+3";
+          expect_same_as_legacy(negative, options);
+          expect_same_as_legacy(decimal, options);
+          expect_same_as_legacy(integer + " \t\r\n", options);
+          expect_same_as_legacy("[" + integer + "]", options);
+        }
+        expect_same_as_legacy("0" + std::string(length, '1'),
+                              parse_options{});
+        expect_same_as_legacy(integer + ".", parse_options{});
+        expect_same_as_legacy(integer + "e", parse_options{});
+        expect_same_as_legacy(integer + "e+", parse_options{});
+        expect_same_as_legacy("--" + integer, parse_options{});
+      }
+
+      const char* valid_numbers[] = {
+          "0", "-0", "1", "-1", "12.5", "-12.5e-3", "1e+2", "-1E-10",
+          "123456789012345", "1234567890123456", "12345678901234567"};
+      for (const char* raw : valid_numbers) {
+        const std::string number(raw);
+        for (const parse_options& options : variants) {
+          expect_same_as_legacy(number, options);
+          expect_same_as_legacy(number + " ", options);
+          expect_same_as_legacy("[" + number + "]", options);
+          auto parsed = build(number, options);
+          check(parsed.has_value(),
+                "valid number parses: " + quote(number));
+          if (parsed) {
+            check_eq(static_cast<int>(parsed->at(0).kind),
+                     static_cast<int>(token_kind::number));
+            check_eq(parsed->at(0).end,
+                     static_cast<std::uint32_t>(number.size()));
+          }
+        }
+      }
+
+      const char* invalid_numbers[] = {
+          "01",
+          "-01",
+          "1.",
+          "1e",
+          "1e+",
+          "--1",
+          "+1",
+          ".5",
+          "123456789012345a",
+          "123456789012345.",
+          "123456789012345e+",
+          "00000000000000001"};
+      for (const char* raw : invalid_numbers) {
+        for (const parse_options& options : variants) {
+          expect_same_as_legacy(raw, options);
+          expect_same_as_legacy(std::string{"["} + raw + "]", options);
+        }
+      }
+    }};
+
+// @test scanner.event_writer_mask_and_length_boundaries
+[[maybe_unused]] static const registrar
+    test_scanner_event_writer_mask_and_length_boundaries{
+        "scanner.event_writer_mask_and_length_boundaries", [] {
+          // Direct event-writer masks: empty, sparse, highest bit, mixed
+          // lanes, and all bits. Tail must advance by the exact popcount.
+          const std::uint64_t masks[] = {
+              std::uint64_t{0},
+              std::uint64_t{1},
+              std::uint64_t{1} << 63,
+              (std::uint64_t{1} << 63) | std::uint64_t{1},
+              0x8000000000000000ULL | 0x0000000000000080ULL,
+              0x5555555555555555ULL,
+              0xAAAAAAAAAAAAAAAAULL,
+              0xFFFFFFFFFFFFFFFFULL};
+          for (const std::uint64_t mask : masks) {
+            std::vector<std::uint32_t> slots(128, 0xDEADBEEFU);
+            std::uint32_t* tail = slots.data();
+            reflect::json::scanner::detail::write_event_bits(tail, 1000U,
+                                                             mask);
+            std::size_t expected = 0;
+            for (unsigned int bit = 0; bit < 64; ++bit) {
+              if (((mask >> bit) & 1ULL) != 0ULL) {
+                ++expected;
+              }
+            }
+            check_eq(static_cast<std::size_t>(tail - slots.data()), expected);
+            std::size_t cursor = 0;
+            for (unsigned int bit = 0; bit < 64; ++bit) {
+              if (((mask >> bit) & 1ULL) == 0ULL) {
+                continue;
+              }
+              if (cursor < expected) {
+                check_eq(slots[cursor], 1000U + bit);
+              }
+              ++cursor;
+            }
+            check_eq(cursor, expected);
+          }
+
+          // Dense events with short tokens and escaped strings crossing block
+          // boundaries must keep exact tape spans and legacy parity.
+          std::string dense = "[";
+          for (int i = 0; i < 160; ++i) {
+            if (i != 0) {
+              dense.push_back(',');
+            }
+            switch (i % 5) {
+              case 0:
+                dense += "\"\"";
+                break;
+              case 1:
+                dense += "0";
+                break;
+              case 2:
+                dense += "true";
+                break;
+              case 3:
+                dense += "null";
+                break;
+              default:
+                dense += "\"a\\n\\u0041\xC3\xA9\"";
+                break;
+            }
+          }
+          dense.push_back(']');
+          expect_same_as_legacy(dense, parse_options{});
+          verify_tape(dense, parse_ok(dense));
+
+          // Multiple scalars at varying offsets exercise scalar spans across
+          // block tails and the final short tail.
+          for (std::size_t pad = 0; pad <= 70; pad += 7) {
+            std::string input = "[";
+            input.append(pad, ' ');
+            input += "1234567890123456,-12.5e-3,true,false,null,\"x\"]";
+            expect_same_as_legacy(input, parse_options{});
+            verify_tape(input, parse_ok(input));
+          }
+        }};
+
 }  // namespace
 
