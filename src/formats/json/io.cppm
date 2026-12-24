@@ -1,10 +1,13 @@
 module;
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -23,6 +26,13 @@ using parse_options = engine::format::parse_options;
 using write_options = reflect::json::write_options;
 using owning_document = engine::document;
 
+// Maximum byte count accepted by read_text_file and parse_file by default.
+// Engine documents and scanner/parser offsets use 32-bit byte offsets, so
+// inputs above this bound cannot be represented regardless of available
+// memory. Callers may pass a smaller limit to read_text_file/parse_file.
+inline constexpr std::size_t max_text_file_bytes =
+    std::numeric_limits<std::uint32_t>::max();
+
 namespace detail {
 
 inline engine::error io_error(std::string message) {
@@ -32,11 +42,14 @@ inline engine::error io_error(std::string message) {
 
 }  // namespace detail
 
-// Read an entire file as binary bytes. No newline translation or trimming is
-// performed. Missing files, directories, and read failures return
-// engine::error_code::custom with a descriptive message.
+// Read an entire regular file as binary bytes. No newline translation or
+// trimming is performed. Missing files, directories, non-regular files
+// (devices, pipes, sockets), files larger than max_bytes, and read or
+// allocation failures return engine::error_code::custom with a descriptive
+// message; the result-based API never propagates allocation exceptions.
 inline engine::result<std::string> read_text_file(
-    const std::filesystem::path& path) {
+    const std::filesystem::path& path,
+    std::size_t max_bytes = max_text_file_bytes) {
   const std::string name = path.string();
   if (path.empty()) {
     return std::unexpected<engine::error>{
@@ -66,32 +79,64 @@ inline engine::result<std::string> read_text_file(
     return std::unexpected<engine::error>{
         detail::io_error("path is a directory: '" + name + "'")};
   }
+  if (status.type() != std::filesystem::file_type::regular) {
+    return std::unexpected<engine::error>{
+        detail::io_error("not a regular file: '" + name + "'")};
+  }
+  std::error_code size_error;
+  const std::uintmax_t size = std::filesystem::file_size(path, size_error);
+  if (size_error == std::errc::no_such_file_or_directory) {
+    return std::unexpected<engine::error>{
+        detail::io_error("file does not exist: '" + name + "'")};
+  }
+  if (size_error) {
+    return std::unexpected<engine::error>{detail::io_error(
+        "cannot access file '" + name + "': " + size_error.message())};
+  }
+  if (size > static_cast<std::uintmax_t>(max_bytes)) {
+    return std::unexpected<engine::error>{
+        detail::io_error("content too large for file '" + name + "'")};
+  }
   std::ifstream input(path, std::ios::binary);
   if (!input.is_open()) {
     return std::unexpected<engine::error>{
         detail::io_error("cannot open file '" + name + "' for reading")};
   }
-  std::string content;
-  char buffer[8192];
-  while (input) {
-    input.read(buffer, static_cast<std::streamsize>(sizeof(buffer)));
-    const std::streamsize count = input.gcount();
-    if (count > 0) {
-      content.append(buffer, static_cast<std::size_t>(count));
+  try {
+    std::string content;
+    content.reserve(static_cast<std::size_t>(size));
+    char buffer[8192];
+    while (input) {
+      input.read(buffer, static_cast<std::streamsize>(sizeof(buffer)));
+      const std::streamsize count = input.gcount();
+      if (count > 0) {
+        const std::size_t chunk = static_cast<std::size_t>(count);
+        if (chunk > max_bytes - content.size()) {
+          return std::unexpected<engine::error>{
+              detail::io_error("content too large for file '" + name + "'")};
+        }
+        content.append(buffer, chunk);
+      }
+      if (input.bad()) {
+        return std::unexpected<engine::error>{
+            detail::io_error("failed while reading file '" + name + "'")};
+      }
+      if (input.eof()) {
+        break;
+      }
     }
-    if (input.bad()) {
+    if (!input.eof() && input.fail()) {
       return std::unexpected<engine::error>{
           detail::io_error("failed while reading file '" + name + "'")};
     }
-    if (input.eof()) {
-      break;
-    }
-  }
-  if (!input.eof() && input.fail()) {
+    return content;
+  } catch (const std::bad_alloc&) {
+    return std::unexpected<engine::error>{detail::io_error(
+        "failed to allocate memory while reading file '" + name + "'")};
+  } catch (const std::length_error&) {
     return std::unexpected<engine::error>{
-        detail::io_error("failed while reading file '" + name + "'")};
+        detail::io_error("content too large for file '" + name + "'")};
   }
-  return content;
 }
 
 // Write bytes exactly as provided, truncating any existing file. The file is
@@ -139,8 +184,9 @@ inline engine::result<void> write_text_file(const std::filesystem::path& path,
 // engine::error_code::custom; JSON syntax and option failures are reported
 // exactly as reflect::json::parser::parse reports them.
 inline engine::result<owning_document> parse_file(
-    const std::filesystem::path& path, const parse_options& options = {}) {
-  engine::result<std::string> content = read_text_file(path);
+    const std::filesystem::path& path, const parse_options& options = {},
+    std::size_t max_bytes = max_text_file_bytes) {
+  engine::result<std::string> content = read_text_file(path, max_bytes);
   if (!content) {
     return std::unexpected<engine::error>{std::move(content.error())};
   }

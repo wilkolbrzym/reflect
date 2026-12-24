@@ -2074,4 +2074,131 @@ constexpr auto reflect_fields(const reflection_order_types_t&) {
       }
     }};
 
+static_assert(reflect::engine::reflection_max_depth ==
+                  reflect::engine::format::hard_max_depth,
+              "reflection depth bound must match format hard_max_depth");
+
+struct reflection_recursive_node_t {
+  std::vector<reflection_recursive_node_t> children;
+};
+
+constexpr auto reflect_fields(const reflection_recursive_node_t&) {
+  return std::tuple{
+      field{"children", &reflection_recursive_node_t::children},
+  };
+}
+
+document make_reflection_chain_document(std::size_t levels) {
+  reflect::engine::builder raw;
+  std::uint32_t root = raw.make_object({{"children", raw.make_array({})}});
+  for (std::size_t level = 0; level < levels; ++level) {
+    const std::uint32_t array = raw.make_array({root});
+    root = raw.make_object({{"children", array}});
+  }
+  return raw.finish(root);
+}
+
+std::string reflection_chain_expected_path() {
+  std::string path;
+  const std::size_t pairs = reflect::engine::reflection_max_depth / 2;
+  path.reserve(pairs * 11);
+  for (std::size_t index = 0; index < pairs; ++index) {
+    path += "/children/0";
+  }
+  return path;
+}
+
+void check_reflection_depth_error(const reflect::engine::error& problem) {
+  check_eq(problem.code, reflect::engine::error_code::max_depth);
+  check_eq(problem.offset, std::size_t{0});
+  check_eq(problem.line, std::uint32_t{0});
+  check_eq(problem.column, std::uint32_t{0});
+  const std::string_view message{problem.message};
+  check(message.ends_with("maximum nesting depth exceeded"),
+        "depth error keeps deterministic message suffix");
+  check_eq(problem.path, reflection_chain_expected_path());
+}
+
+// @test reflection.depth_bound.document_traversal
+[[maybe_unused]] static const registrar test_reflection_depth_bound_document{
+    "reflection.depth_bound.document_traversal", [] {
+      const document boundary_doc =
+          make_reflection_chain_document(
+              reflect::engine::reflection_max_depth / 2 - 1);
+      auto boundary =
+          reflect::engine::from_document<reflection_recursive_node_t>(
+              boundary_doc);
+      check(boundary.has_value(),
+            "document at the exact reflection depth bound converts");
+      if (boundary) {
+        std::size_t levels = 0;
+        const reflection_recursive_node_t* cursor = &*boundary;
+        while (!cursor->children.empty()) {
+          cursor = &cursor->children.front();
+          ++levels;
+        }
+        check_eq(levels,
+                 reflect::engine::reflection_max_depth / 2 - 1);
+      }
+
+      const document deep_doc = make_reflection_chain_document(200000);
+      auto deep_documented =
+          reflect::engine::from_document<reflection_recursive_node_t>(
+              deep_doc);
+      check(!deep_documented.has_value(),
+            "deep document returns a deterministic depth error");
+      if (!deep_documented) {
+        check_reflection_depth_error(deep_documented.error());
+      }
+      auto deep_value =
+          reflect::engine::from_value<reflection_recursive_node_t>(
+              deep_doc.root());
+      check(!deep_value.has_value(),
+            "deep value returns a deterministic depth error");
+      if (!deep_value) {
+        check_reflection_depth_error(deep_value.error());
+      }
+    }};
+
+// @test reflection.depth_bound.value_serialization
+[[maybe_unused]] static const registrar test_reflection_depth_bound_serialization{
+    "reflection.depth_bound.value_serialization", [] {
+      reflection_recursive_node_t value;
+      reflection_recursive_node_t* cursor = &value;
+      const std::size_t max_levels =
+          reflect::engine::reflection_max_depth / 2 - 1;
+      for (std::size_t level = 0; level < max_levels; ++level) {
+        cursor->children.emplace_back();
+        cursor = &cursor->children.back();
+      }
+      const document built = reflect::engine::to_document(value);
+      auto roundtrip =
+          reflect::engine::from_document<reflection_recursive_node_t>(built);
+      check(roundtrip.has_value(),
+            "value at the exact reflection depth bound round-trips");
+
+      cursor->children.emplace_back();
+      bool document_threw = false;
+      try {
+        static_cast<void>(reflect::engine::to_document(value));
+      } catch (const std::length_error& problem) {
+        document_threw =
+            std::string_view{problem.what()} ==
+            "maximum nesting depth exceeded";
+      }
+      check(document_threw,
+            "deep to_document throws deterministic length_error");
+
+      bool stringify_threw = false;
+      try {
+        static_cast<void>(reflect::json::stringify(value));
+      } catch (const std::length_error& problem) {
+        stringify_threw =
+            std::string_view{problem.what()} ==
+            "maximum nesting depth exceeded";
+      }
+      check(stringify_threw,
+            "deep stringify throws deterministic length_error");
+    }};
+
 }  // namespace
