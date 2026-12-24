@@ -27,6 +27,9 @@ bool is_valid_many(std::string_view input,
                    const stream::stream_options& options = {});
 bool is_valid_many(std::string_view input, stream::stream_format format,
                    const engine::format::parse_options& options = {});
+
+engine::result<void> validate_utf8(std::string_view input);
+bool is_valid_utf8(std::string_view input);
 ```
 
 - `validate(input, options)` validates one complete JSON text through the
@@ -53,6 +56,16 @@ bool is_valid_many(std::string_view input, stream::stream_format format,
 - The `(input, format, options)` overloads construct `stream_options` from the
   format and per-document `parse_options`.
 - `is_valid_many` is the boolean wrapper over `validate_many`.
+- `validate_utf8(input)` validates raw bytes as strict RFC 3629 UTF-8 using the
+  SIMD/SWAR kernel in `reflect.simd`. On failure the error carries the lead
+  byte of the first ill-formed sequence as `offset`, located 1-based
+  `line`/`column`, code `invalid_utf8`, and message `invalid UTF-8 sequence`.
+  `is_valid_utf8` is its boolean wrapper. This is a standalone raw-byte check,
+  independent of JSON syntax.
+- `validate` and `is_valid` validate raw UTF-8 bytes in stage 1 when
+  `validate_utf8` is enabled; escaped strings still run strict escape and
+  surrogate validation. Any fast-path rejection falls back to the scanner so
+  diagnostics and error precedence remain unchanged.
 
 ## Clean convenience aliases and wrappers
 

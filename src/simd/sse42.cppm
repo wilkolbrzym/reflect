@@ -15,6 +15,21 @@ export import :common;
 #define REFLECT_SIMD_TARGET_SSE42
 #endif
 
+namespace reflect::simd::detail {
+
+template <int N>
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_SSE42 static inline __m128i
+utf8_prev_sse42(__m128i current, __m128i previous) noexcept {
+  return _mm_alignr_epi8(current, previous, 16 - N);
+}
+
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_SSE42 static inline __m128i
+utf8_lookup_sse42(__m128i table, __m128i index) noexcept {
+  return _mm_shuffle_epi8(table, index);
+}
+
+}  // namespace reflect::simd::detail
+
 export namespace reflect::simd::detail {
 
 // SSE4.2 classifier: four 16-byte lanes using the shared nibble lookup
@@ -80,6 +95,104 @@ classify_block_sse42(const char* data) noexcept {
     masks.digits |= static_cast<std::uint64_t>(digits_raw) << shift;
   }
   return masks;
+}
+
+// Validates `block_count` 64-byte blocks with the Keiser-Lemire lookup DFA
+// (16-byte SSE4.2 lanes). State carries the previous vector and incomplete
+// suffix markers across calls.
+[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE42 bool utf8_check_blocks_sse42(
+    const char* data, std::size_t block_count, utf8_state& state) noexcept {
+  if (state.failed || block_count == 0) {
+    return !state.failed;
+  }
+  __m128i prev_input = _mm_load_si128(
+      reinterpret_cast<const __m128i*>(state.prev_input));
+  __m128i prev_incomplete = _mm_load_si128(
+      reinterpret_cast<const __m128i*>(state.prev_incomplete));
+  const __m128i zero = _mm_setzero_si128();
+  __m128i error = zero;
+  const __m128i nibble_mask = _mm_set1_epi8(0x0F);
+  const __m128i high_bits = _mm_set1_epi8(static_cast<char>(0x80));
+  const __m128i minus_e0 =
+      _mm_set1_epi8(static_cast<char>(0xE0 - 0x80));
+  const __m128i minus_f0 =
+      _mm_set1_epi8(static_cast<char>(0xF0 - 0x80));
+  const __m128i prev_high_table = _mm_load_si128(
+      reinterpret_cast<const __m128i*>(kUtf8PrevHigh));
+  const __m128i prev_low_table = _mm_load_si128(
+      reinterpret_cast<const __m128i*>(kUtf8PrevLow));
+  const __m128i curr_high_table = _mm_load_si128(
+      reinterpret_cast<const __m128i*>(kUtf8CurrHigh));
+  const __m128i incomplete_max = _mm_load_si128(
+      reinterpret_cast<const __m128i*>(kUtf8IncompleteLimits.data() + 48));
+
+  const std::size_t chunks = block_count * 4U;
+  for (std::size_t chunk = 0; chunk < chunks; ++chunk) {
+    const __m128i input = _mm_loadu_si128(
+        reinterpret_cast<const __m128i*>(data + chunk * 16U));
+    if ((_mm_movemask_epi8(input) & 0xFFFF) == 0) {
+      error = _mm_or_si128(error, prev_incomplete);
+      prev_input = input;
+      prev_incomplete = zero;
+      continue;
+    }
+    const __m128i prev1 = utf8_prev_sse42<1>(input, prev_input);
+    const __m128i prev_high =
+        _mm_and_si128(_mm_srli_epi16(prev1, 4), nibble_mask);
+    const __m128i prev_low = _mm_and_si128(prev1, nibble_mask);
+    const __m128i input_high =
+        _mm_and_si128(_mm_srli_epi16(input, 4), nibble_mask);
+    const __m128i special = _mm_and_si128(
+        _mm_and_si128(utf8_lookup_sse42(prev_high_table, prev_high),
+                      utf8_lookup_sse42(prev_low_table, prev_low)),
+        utf8_lookup_sse42(curr_high_table, input_high));
+    const __m128i prev2 = utf8_prev_sse42<2>(input, prev_input);
+    const __m128i prev3 = utf8_prev_sse42<3>(input, prev_input);
+    const __m128i must23 = _mm_or_si128(_mm_subs_epu8(prev2, minus_e0),
+                                        _mm_subs_epu8(prev3, minus_f0));
+    const __m128i lengths =
+        _mm_xor_si128(_mm_and_si128(must23, high_bits), special);
+    error = _mm_or_si128(error, lengths);
+    prev_input = input;
+    prev_incomplete = _mm_subs_epu8(input, incomplete_max);
+  }
+  _mm_store_si128(reinterpret_cast<__m128i*>(state.prev_input), prev_input);
+  _mm_store_si128(reinterpret_cast<__m128i*>(state.prev_incomplete),
+                  prev_incomplete);
+  if (_mm_movemask_epi8(_mm_cmpeq_epi8(error, zero)) != 0xFFFF) {
+    state.failed = true;
+    return false;
+  }
+  return true;
+}
+
+// Closes any open continuation obligation when an all-ASCII block follows.
+[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE42 bool utf8_check_ascii_sse42(
+    utf8_state& state) noexcept {
+  if (state.failed) {
+    return false;
+  }
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i incomplete = _mm_load_si128(
+      reinterpret_cast<const __m128i*>(state.prev_incomplete));
+  if (_mm_movemask_epi8(_mm_cmpeq_epi8(incomplete, zero)) != 0xFFFF) {
+    state.failed = true;
+    return false;
+  }
+  _mm_store_si128(reinterpret_cast<__m128i*>(state.prev_input), zero);
+  _mm_store_si128(reinterpret_cast<__m128i*>(state.prev_incomplete), zero);
+  return true;
+}
+
+[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE42 bool utf8_finish_sse42(
+    const utf8_state& state) noexcept {
+  if (state.failed) {
+    return false;
+  }
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i incomplete = _mm_load_si128(
+      reinterpret_cast<const __m128i*>(state.prev_incomplete));
+  return _mm_movemask_epi8(_mm_cmpeq_epi8(incomplete, zero)) == 0xFFFF;
 }
 
 }  // namespace reflect::simd::detail
