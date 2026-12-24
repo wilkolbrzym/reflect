@@ -41,6 +41,7 @@ class value;
 class array_view;
 class object_view;
 class raw_json_string;
+class object_lookup;
 
 // Exact classification of a numeric token for the new typed integer APIs.
 // Legacy kind()/is_int64()/is_double() keep their historical behavior, where
@@ -2462,6 +2463,8 @@ class document {
   engine::result<raw_json_string> get_raw_json_string() const;
   engine::result<array_view> get_array() const noexcept;
   engine::result<object_view> get_object() const noexcept;
+  // Stateful lookup cursor over the root value; see object_lookup.
+  object_lookup lookup() const noexcept;
   // Order-insensitive root-object lookups; aliases of root().find().
   std::optional<value> find_field(std::string_view key) const noexcept;
   std::optional<value> find_field_unordered(std::string_view key) const
@@ -2832,6 +2835,9 @@ class value {
       const char (&key)[N]) const noexcept {
     return find_field(key);
   }
+  // Stateful ordered/unordered key lookup cursor over this object value.
+  // See object_lookup for progression, rewind, duplicate, and error rules.
+  object_lookup lookup() const noexcept;
   // Values are immutable stateless handles; reset() is a documented no-op
   // provided for interface parity with streaming parsers.
   void reset() noexcept {}
@@ -3066,6 +3072,85 @@ class object_view {
   std::uint32_t count_ = 0;
 };
 
+// Stateful lookup cursor over one validated on-demand object value.
+//
+// The cursor starts at the first member. find_field() scans forward only and
+// never revisits consumed members; find_field_unordered() scans the remaining
+// suffix first and rewinds only when the suffix has no match. Both compare
+// decoded key bytes, return the first matching member in scan order, and
+// advance the cursor past every examined member. Misses leave the cursor at
+// the end; rewind()/reset() restore the first member. Copies have independent
+// cursor state and share the immutable document.
+class object_lookup {
+ public:
+  object_lookup() noexcept = default;
+  explicit object_lookup(const value& object) noexcept;
+
+  bool valid() const noexcept { return object_valid_; }
+  bool is_object() const noexcept { return object_valid_; }
+  std::size_t size() const noexcept { return count_; }
+  std::size_t count_elements() const noexcept { return count_; }
+  bool empty() const noexcept { return count_ == 0; }
+  // Member index of the next unread member; equals size() at end.
+  std::size_t position() const noexcept { return position_; }
+  bool at_end() const noexcept { return position_ >= count_; }
+
+  // Rewind to the first member.
+  void rewind() noexcept {
+    cursor_ = first_;
+    position_ = 0;
+  }
+  void reset() noexcept { rewind(); }
+
+  // Ordered lookup: scan from the current cursor to the end; a key located
+  // before the cursor is reported missing. Advances past the match or to end.
+  engine::result<value> find_field(std::string_view key) noexcept {
+    return find_field_impl<0>(key.data(), key.size(), false);
+  }
+  // Unordered lookup: scan the remaining suffix, and rewind to scan the
+  // consumed prefix only when the suffix has no match.
+  engine::result<value> find_field_unordered(std::string_view key) noexcept {
+    return find_field_impl<0>(key.data(), key.size(), true);
+  }
+  template <std::size_t N>
+  engine::result<value> find_field(const char (&key)[N]) noexcept {
+    if constexpr (N == 1) {
+      return find_field_impl<0>(key, 0, false);
+    } else {
+      return find_field_impl<N - 1>(key, N - 1, false);
+    }
+  }
+  template <std::size_t N>
+  engine::result<value> find_field_unordered(const char (&key)[N]) noexcept {
+    if constexpr (N == 1) {
+      return find_field_impl<0>(key, 0, true);
+    } else {
+      return find_field_impl<N - 1>(key, N - 1, true);
+    }
+  }
+
+ private:
+  template <std::size_t FixedSize>
+  bool key_matches(const scanner::token& key_token, const char* key_data,
+                   std::size_t key_size) const noexcept;
+  void advance() noexcept;
+  template <std::size_t FixedSize>
+  engine::result<value> find_field_impl(const char* key_data,
+                                        std::size_t key_size,
+                                        bool unordered) noexcept;
+
+  const document* doc_ = nullptr;
+  const scanner::token* object_ = nullptr;
+  const scanner::token* base_ = nullptr;
+  const scanner::token* first_ = nullptr;
+  const scanner::token* cursor_ = nullptr;
+  const scanner::token* end_ = nullptr;
+  const char* input_data_ = nullptr;
+  std::uint32_t count_ = 0;
+  std::uint32_t position_ = 0;
+  bool object_valid_ = false;
+};
+
 class owning_document {
  public:
   owning_document() = default;
@@ -3121,6 +3206,7 @@ class owning_document {
       std::string_view key) const noexcept {
     return document_.root().find_field(key);
   }
+  object_lookup lookup() const noexcept;
   engine::kind type() const noexcept { return document_.type(); }
   std::string_view raw() const noexcept { return document_.raw(); }
   std::string_view raw_json() const noexcept { return document_.raw(); }
@@ -3989,6 +4075,181 @@ inline object_view::iterator& object_view::iterator::operator++() noexcept {
     }
   }
   return *this;
+}
+
+
+// ---------------------------------------------------------------------------
+// object_lookup definitions
+
+inline object_lookup::object_lookup(const value& object) noexcept {
+  doc_ = detail::value_access::doc_of(object);
+  if (doc_ == nullptr) {
+    return;
+  }
+  const scanner::token* const base = detail::value_access::token_data(*doc_);
+  const std::uint32_t total = detail::value_access::token_size_of(*doc_);
+  if (base == nullptr || !object.valid()) {
+    return;
+  }
+  const std::uint32_t index = detail::value_access::index_of(object);
+  if (index >= total) {
+    return;
+  }
+  object_ = base + index;
+  if (object_->kind != scanner::token_kind::object) {
+    return;
+  }
+  const std::uint32_t end_index = object_->subtree_end;
+  if (end_index > total || index + 1U > end_index) {
+    return;
+  }
+  base_ = base;
+  input_data_ = detail::value_access::input_data(*doc_);
+  first_ = base + index + 1U;
+  end_ = base + end_index;
+  cursor_ = first_;
+  count_ = object_->count;
+  position_ = 0;
+  object_valid_ = true;
+}
+
+template <std::size_t FixedSize>
+inline bool object_lookup::key_matches(const scanner::token& key_token,
+                                       const char* key_data,
+                                       std::size_t key_size) const noexcept {
+  if (key_token.kind == scanner::token_kind::string) {
+    if (key_token.end < key_token.begin + 2U) {
+      return false;
+    }
+    const std::size_t length =
+        static_cast<std::size_t>(key_token.end - key_token.begin - 2U);
+    const char* const stored = input_data_ + key_token.begin + 1U;
+    if constexpr (FixedSize != 0) {
+      return length == FixedSize &&
+             detail::bytes_equal_fixed<FixedSize>(stored, key_data);
+    } else {
+      if (length != key_size) {
+        return false;
+      }
+      if (key_size == 0) {
+        return true;
+      }
+      return stored[0] == key_data[0] &&
+             detail::bytes_equal(stored, key_data, key_size);
+    }
+  }
+  if (key_token.kind == scanner::token_kind::string_escaped) {
+    const std::string_view decoded =
+        detail::value_access::content_of(*doc_, key_token);
+    if constexpr (FixedSize != 0) {
+      return decoded.size() == FixedSize &&
+             detail::bytes_equal_fixed<FixedSize>(decoded.data(), key_data);
+    } else {
+      if (decoded.size() != key_size) {
+        return false;
+      }
+      if (key_size == 0) {
+        return true;
+      }
+      return decoded.front() == key_data[0] &&
+             detail::bytes_equal(decoded.data(), key_data, key_size);
+    }
+  }
+  return false;
+}
+
+[[gnu::always_inline]] inline void object_lookup::advance() noexcept {
+  if (cursor_ == nullptr || cursor_ >= end_ || cursor_ + 1 >= end_) {
+    cursor_ = end_;
+    position_ = count_;
+    return;
+  }
+  const scanner::token& value_token = cursor_[1];
+  const scanner::token* next = nullptr;
+  if (detail::token_is_container(value_token)) {
+    const std::uint32_t next_index = value_token.subtree_end;
+    const std::uint32_t current_index =
+        static_cast<std::uint32_t>(cursor_ - base_);
+    const std::uint32_t end_index =
+        static_cast<std::uint32_t>(end_ - base_);
+    if (next_index <= current_index || next_index > end_index) {
+      next = end_;
+    } else {
+      next = base_ + next_index;
+    }
+  } else {
+    next = cursor_ + 2;
+    if (next > end_) {
+      next = end_;
+    }
+  }
+  cursor_ = next;
+  if (cursor_ >= end_) {
+    cursor_ = end_;
+    position_ = count_;
+  } else if (position_ < count_) {
+    ++position_;
+  }
+}
+
+template <std::size_t FixedSize>
+inline engine::result<value> object_lookup::find_field_impl(
+    const char* key_data, std::size_t key_size, bool unordered) noexcept {
+  if (!object_valid_) {
+    return detail::fail_on(value(doc_, object_),
+                           engine::error_code::type_mismatch,
+                           "expected object");
+  }
+  const scanner::token* const resume = cursor_;
+  while (cursor_ < end_) {
+    if (cursor_ + 1 >= end_) {
+      cursor_ = end_;
+      position_ = count_;
+      break;
+    }
+    const scanner::token* const matched = cursor_;
+    if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
+      advance();
+      return value(doc_, matched + 1);
+    }
+    advance();
+  }
+  if (unordered) {
+    if (resume > first_) {
+      cursor_ = first_;
+      position_ = 0;
+      while (cursor_ < resume && cursor_ + 1 < end_) {
+        const scanner::token* const matched = cursor_;
+        if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
+          advance();
+          return value(doc_, matched + 1);
+        }
+        advance();
+      }
+    }
+    cursor_ = end_;
+    position_ = count_;
+  }
+  std::string message = "missing key '";
+  if (key_size != 0 && key_data != nullptr) {
+    message.append(key_data, key_size);
+  }
+  message.push_back('\'');
+  return detail::fail_on(value(doc_, object_),
+                         engine::error_code::missing_key,
+                         std::move(message));
+}
+
+inline object_lookup value::lookup() const noexcept {
+  return object_lookup(*this);
+}
+
+inline object_lookup document::lookup() const noexcept {
+  return root().lookup();
+}
+
+inline object_lookup owning_document::lookup() const noexcept {
+  return document_.root().lookup();
 }
 
 template <class T>
