@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -35,6 +36,8 @@ using reflect::sanitize::runtime::resolve_from_environment;
 using reflect::sanitize::runtime::runtime_options;
 using reflect::sanitize::runtime::runtime_state;
 using reflect::sanitize::runtime::violation_action;
+using reflect::sanitize::runtime::site_manifest;
+using reflect::sanitize::runtime::site_manifest_valid;
 using reflect::sanitize::runtime::fold_site_key;
 using reflect::sanitize::runtime::witness_site_key;
 using reflect::sanitize::runtime::witness_site_id;
@@ -361,6 +364,57 @@ const config_error& expect_config_error(const Result& result,
                witness_site_id("src/formats/json/scanner.cppm", 2123, 1,
                                "reflect::json::scanner::structural_index::build",
                                "tape", 0));
+    }};
+
+// @test sanitize.runtime.site_manifest
+[[maybe_unused]] static const registrar test_runtime_site_manifest{
+    "sanitize.runtime.site_manifest", [] {
+      check(site_manifest_valid(), "static site manifest is valid");
+      const auto sites = site_manifest();
+      check_eq(sites.size(), std::size_t{13});
+      for (std::size_t index = 0; index < sites.size(); ++index) {
+        const auto& site = sites[index];
+        check(!site.file.empty(), "descriptor has a file");
+        check_eq(site.column, std::uint32_t{1});
+        check(!site.check_class.empty(), "descriptor has a check class");
+        check_eq(site.proof_status, std::string_view{"checked"});
+        check(site.proof_rule.empty(), "witness sites have no proof rule");
+        check_eq(site.witness_class, std::string_view{"reflect_witness"});
+        check_eq(site.site_id,
+                 witness_site_id(site.file, site.line, site.column,
+                                 site.function, site.check_class));
+        check_eq(site.site_key,
+                 witness_site_key(site.file, site.line, site.column,
+                                  site.function, site.check_class));
+        if (index > 0U) {
+          check(sites[index - 1U].site_id < site.site_id,
+                "manifest ids are strictly sorted");
+          check(sites[index - 1U].site_key != site.site_key,
+                "manifest keys are unique");
+        }
+      }
+      const bool found_builder = std::any_of(
+          sites.begin(), sites.end(), [](const auto& site) {
+            return site.site_id ==
+                       reflect::sanitize::runtime::site_engine_builder_finish &&
+                   site.file == "src/engine/engine.cppm" &&
+                   site.function == "reflect::engine::builder::finish" &&
+                   site.check_class == "dom" &&
+                   site.witness_class == "reflect_witness";
+          });
+      check(found_builder, "manifest contains builder finish site");
+      const bool found_patch = std::any_of(
+          sites.begin(), sites.end(), [](const auto& site) {
+            return site.site_id ==
+                       reflect::sanitize::runtime::site_patch_copy_node &&
+                   site.check_class == "patch-node";
+          });
+      check(found_patch, "manifest contains patch copy node site");
+      const auto location = reflect::sanitize::runtime::site_location_for(
+          reflect::sanitize::runtime::site_serializer_stringify);
+      check_eq(location.file,
+               std::string_view{"src/formats/json/serializer.cppm"});
+      check_eq(location.line, std::uint32_t{1730});
     }};
 
 // @test sanitize.runtime.report_collection_and_exit_policy

@@ -1,5 +1,7 @@
 module;
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -614,68 +616,159 @@ inline constexpr std::uint32_t site_patch_copy_node =
                     "reflect::json::patch::detail::from_value",
                     "patch-node", 0);
 
+struct site_descriptor {
+  std::uint32_t site_id = 0;
+  std::uint64_t site_key = 0;
+  std::string_view file{};
+  std::uint32_t line = 0;
+  std::uint32_t column = 0;
+  std::string_view function{};
+  std::string_view check_class{};
+  std::string_view proof_status{};
+  std::string_view proof_rule{};
+  std::string_view witness_class{};
+};
+
+namespace detail {
+
+inline constexpr site_descriptor make_site_descriptor(
+    std::string_view file, std::uint32_t line, std::uint32_t column,
+    std::string_view function, std::string_view check_class) noexcept {
+  const std::uint64_t key =
+      witness_site_key(file, line, column, function, check_class, 0);
+  return site_descriptor{fold_site_key(key), key, file, line, column,
+                         function, check_class, "checked", "",
+                         "reflect_witness"};
+}
+
+inline constexpr std::array<site_descriptor, 13> site_descriptor_table{{
+    make_site_descriptor("src/engine/engine.cppm", 1606, 1,
+                         "reflect::engine::builder::finish", "dom"),
+    make_site_descriptor("src/engine/engine.cppm", 1406, 1,
+                         "reflect::engine::builder::text_view", "text"),
+    make_site_descriptor("src/formats/json/scanner.cppm", 2123, 1,
+                         "reflect::json::scanner::structural_index::build",
+                         "tape"),
+    make_site_descriptor("src/formats/json/parser.cppm", 175, 1,
+                         "reflect::json::parser::detail::parser::run",
+                         "parser"),
+    make_site_descriptor("src/formats/json/serializer.cppm", 1730, 1,
+                         "reflect::json::stringify", "dom"),
+    make_site_descriptor("src/formats/json/ondemand.cppm", 3776, 1,
+                         "reflect::json::ondemand::document::decode_token",
+                         "utf8"),
+    make_site_descriptor(
+        "src/formats/json/stream.cppm", 485, 1,
+        "reflect::json::stream::document_stream::parse_value_at", "stream"),
+    make_site_descriptor("src/formats/json/stream.cppm", 268, 1,
+                         "reflect::json::stream::stream_document::rebase",
+                         "stream"),
+    make_site_descriptor("src/formats/json/stream.cppm", 189, 1,
+                         "reflect::json::stream::detail::rebase_error",
+                         "stream"),
+    make_site_descriptor("src/formats/json/patch.cppm", 605, 1,
+                         "reflect::json::patch::detail::parse_pointer",
+                         "patch"),
+    make_site_descriptor("src/formats/json/patch.cppm", 273, 1,
+                         "reflect::json::patch::detail::from_value",
+                         "patch-frame"),
+    make_site_descriptor("src/formats/json/patch.cppm", 361, 1,
+                         "reflect::json::patch::detail::to_document",
+                         "patch-frame"),
+    make_site_descriptor("src/formats/json/patch.cppm", 248, 1,
+                         "reflect::json::patch::detail::from_value",
+                         "patch-node"),
+}};
+
+}  // namespace detail
+
+static_assert(detail::site_descriptor_table[0].site_id ==
+                  site_engine_builder_finish,
+              "builder finish site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[1].site_id ==
+                  site_engine_builder_text_view,
+              "builder text view site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[2].site_id ==
+                  site_scanner_tape_build,
+              "scanner tape build site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[3].site_id == site_parser_run,
+              "parser run site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[4].site_id ==
+                  site_serializer_stringify,
+              "serializer stringify site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[5].site_id ==
+                  site_ondemand_decode_token,
+              "on-demand decode site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[6].site_id ==
+                  site_stream_segment_bounds,
+              "stream segment site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[7].site_id == site_stream_rebase,
+              "stream rebase site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[8].site_id ==
+                  site_stream_rebase_error,
+              "stream rebase error site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[9].site_id ==
+                  site_patch_path_token,
+              "patch path site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[10].site_id ==
+                  site_patch_frame_next,
+              "patch frame site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[11].site_id ==
+                  site_patch_emit_next,
+              "patch emit site id drifted from descriptor table");
+static_assert(detail::site_descriptor_table[12].site_id ==
+                  site_patch_copy_node,
+              "patch copy site id drifted from descriptor table");
+
+// Sorted static site and proof table for manifest export. The table is
+// ordered by site_id with site_key as a deterministic tie-break so callers can
+// detect and reject unresolved 32-bit collisions.
+inline std::span<const site_descriptor> site_manifest() noexcept {
+  static constexpr auto ordered = []() constexpr {
+    std::array<site_descriptor, detail::site_descriptor_table.size()> items =
+        detail::site_descriptor_table;
+    std::sort(items.begin(), items.end(),
+              [](const site_descriptor& left, const site_descriptor& right) {
+                if (left.site_id != right.site_id) {
+                  return left.site_id < right.site_id;
+                }
+                return left.site_key < right.site_key;
+              });
+    return items;
+  }();
+  return ordered;
+}
+
+// Verifies the static manifest contract: every descriptor recomputes from its
+// tuple and no two descriptors share a folded 32-bit site id or 64-bit key.
+inline bool site_manifest_valid() noexcept {
+  const std::span<const site_descriptor> sites = site_manifest();
+  for (std::size_t index = 0; index < sites.size(); ++index) {
+    const site_descriptor& site = sites[index];
+    if (site.site_id != witness_site_id(site.file, site.line, site.column,
+                                        site.function, site.check_class) ||
+        site.site_key != witness_site_key(site.file, site.line, site.column,
+                                          site.function, site.check_class)) {
+      return false;
+    }
+    if (index > 0U) {
+      const site_descriptor& previous = sites[index - 1U];
+      if (site.site_id <= previous.site_id ||
+          site.site_key == previous.site_key) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 inline core::site_location site_location_for(
     std::uint32_t site_id) noexcept {
-  if (site_id == site_engine_builder_finish) {
-    return core::site_location{"src/engine/engine.cppm", 1606, 1,
-                               "reflect::engine::builder::finish"};
-  }
-  if (site_id == site_engine_builder_text_view) {
-    return core::site_location{"src/engine/engine.cppm", 1406, 1,
-                               "reflect::engine::builder::text_view"};
-  }
-  if (site_id == site_scanner_tape_build) {
-    return core::site_location{
-        "src/formats/json/scanner.cppm", 2123, 1,
-        "reflect::json::scanner::structural_index::build"};
-  }
-  if (site_id == site_parser_run) {
-    return core::site_location{"src/formats/json/parser.cppm", 175, 1,
-                               "reflect::json::parser::detail::parser::run"};
-  }
-  if (site_id == site_serializer_stringify) {
-    return core::site_location{"src/formats/json/serializer.cppm", 1730, 1,
-                               "reflect::json::stringify"};
-  }
-  if (site_id == site_ondemand_decode_token) {
-    return core::site_location{
-        "src/formats/json/ondemand.cppm", 3776, 1,
-        "reflect::json::ondemand::document::decode_token"};
-  }
-  if (site_id == site_stream_segment_bounds) {
-    return core::site_location{
-        "src/formats/json/stream.cppm", 485, 1,
-        "reflect::json::stream::document_stream::parse_value_at"};
-  }
-  if (site_id == site_stream_rebase) {
-    return core::site_location{
-        "src/formats/json/stream.cppm", 268, 1,
-        "reflect::json::stream::stream_document::rebase"};
-  }
-  if (site_id == site_stream_rebase_error) {
-    return core::site_location{
-        "src/formats/json/stream.cppm", 189, 1,
-        "reflect::json::stream::detail::rebase_error"};
-  }
-  if (site_id == site_patch_path_token) {
-    return core::site_location{
-        "src/formats/json/patch.cppm", 605, 1,
-        "reflect::json::patch::detail::parse_pointer"};
-  }
-  if (site_id == site_patch_frame_next) {
-    return core::site_location{
-        "src/formats/json/patch.cppm", 273, 1,
-        "reflect::json::patch::detail::from_value"};
-  }
-  if (site_id == site_patch_emit_next) {
-    return core::site_location{
-        "src/formats/json/patch.cppm", 361, 1,
-        "reflect::json::patch::detail::to_document"};
-  }
-  if (site_id == site_patch_copy_node) {
-    return core::site_location{
-        "src/formats/json/patch.cppm", 248, 1,
-        "reflect::json::patch::detail::from_value"};
+  for (const site_descriptor& site : site_manifest()) {
+    if (site.site_id == site_id) {
+      return core::site_location{site.file, site.line, site.column,
+                                 site.function};
+    }
   }
   return {};
 }
