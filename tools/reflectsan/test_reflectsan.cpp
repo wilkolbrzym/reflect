@@ -136,7 +136,7 @@ int run_manifest() {
              "runtime manifest validation") &&
        ok;
   const auto sites = reflect::sanitize::runtime::site_manifest();
-  ok = check(sites.size() == 13U, "manifest site count") && ok;
+  ok = check(sites.size() == 15U, "manifest site count") && ok;
   std::size_t site_id_count = 0;
   std::size_t search = 0;
   while ((search = first.find("\"site_id\":", search)) != std::string::npos) {

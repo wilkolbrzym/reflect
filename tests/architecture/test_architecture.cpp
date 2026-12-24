@@ -88,9 +88,16 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
         const fs::path& path = it->path();
         const std::string extension = path.extension().string();
         if (extension == ".h" || extension == ".hpp" || extension == ".hxx" ||
-            extension == ".hh" || extension == ".cpp") {
+            extension == ".hh") {
           fail("project source uses a non-module file: " +
                path.string());
+        }
+        if (extension == ".cpp") {
+          const std::string text = read_file(path);
+          if (text.find("module reflect.") == std::string::npos) {
+            fail("project source uses a non-module file: " +
+                 path.string());
+          }
         }
       }
       const auto modules =
