@@ -1026,41 +1026,119 @@ struct shape_node {
   std::set<std::string, byte_less> required;
 };
 
-inline shape_node merge_shapes(shape_node left, shape_node right);
+inline shape_kind shape_kind_of(const engine::value& input) noexcept {
+  switch (input.type()) {
+    case engine::kind::null_value:
+      return shape_kind::null_value;
+    case engine::kind::boolean:
+      return shape_kind::boolean;
+    case engine::kind::integer:
+      return shape_kind::integer;
+    case engine::kind::floating:
+      return shape_kind::number;
+    case engine::kind::string:
+      return shape_kind::string;
+    case engine::kind::array:
+      return shape_kind::array;
+    case engine::kind::object:
+      return shape_kind::object;
+  }
+  return shape_kind::mixed;
+}
+
+inline shape_node infer_shape(const engine::value& input);
+
+// Merges the shape of input into target directly, matching the join of
+// infer_shape(input) with target without constructing an intermediate tree.
+inline void merge_shape_into(shape_node& target, const engine::value& input) {
+  const shape_kind incoming = shape_kind_of(input);
+  if (target.kind != incoming) {
+    const bool widen =
+        (target.kind == shape_kind::integer &&
+         incoming == shape_kind::number) ||
+        (target.kind == shape_kind::number &&
+         incoming == shape_kind::integer);
+    target.kind = widen ? shape_kind::number : shape_kind::mixed;
+    target.items.reset();
+    target.fields.clear();
+    target.required.clear();
+    return;
+  }
+  if (target.kind == shape_kind::array) {
+    if (input.size() == 0) {
+      return;
+    }
+    if (target.items == nullptr) {
+      target.items = std::make_unique<shape_node>(infer_shape(input));
+      return;
+    }
+    for (std::size_t i = 0; i < input.size(); ++i) {
+      merge_shape_into(*target.items, input[i]);
+    }
+    return;
+  }
+  if (target.kind == shape_kind::object) {
+    std::vector<std::string_view> right_keys;
+    const bool track_required = !target.required.empty();
+    if (track_required) {
+      right_keys.reserve(input.size());
+    }
+    for (std::size_t i = 0; i < input.size(); ++i) {
+      const std::string_view key = input.key_at(i);
+      if (track_required) {
+        right_keys.push_back(key);
+      }
+      auto it = target.fields.find(key);
+      if (it == target.fields.end()) {
+        target.fields.emplace(std::string{key}, infer_shape(input[i]));
+      } else {
+        merge_shape_into(it->second, input[i]);
+      }
+    }
+    if (!track_required) {
+      return;
+    }
+    std::sort(right_keys.begin(), right_keys.end(),
+              [](std::string_view left, std::string_view right) {
+                return byte_less::compare(left, right) < 0;
+              });
+    auto it = target.required.begin();
+    std::size_t position = 0;
+    while (it != target.required.end()) {
+      while (position < right_keys.size() &&
+             byte_less::compare(right_keys[position], *it) < 0) {
+        ++position;
+      }
+      if (position == right_keys.size() ||
+          byte_less::compare(*it, right_keys[position]) != 0) {
+        it = target.required.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+}
 
 inline shape_node infer_shape(const engine::value& input) {
   shape_node node;
+  node.kind = shape_kind_of(input);
   switch (input.type()) {
     case engine::kind::null_value:
-      node.kind = shape_kind::null_value;
-      return node;
     case engine::kind::boolean:
-      node.kind = shape_kind::boolean;
-      return node;
     case engine::kind::integer:
-      node.kind = shape_kind::integer;
-      return node;
     case engine::kind::floating:
-      node.kind = shape_kind::number;
-      return node;
     case engine::kind::string:
-      node.kind = shape_kind::string;
       return node;
     case engine::kind::array: {
-      node.kind = shape_kind::array;
-      for (std::size_t i = 0; i < input.size(); ++i) {
-        shape_node child = infer_shape(input[i]);
-        if (node.items == nullptr) {
-          node.items = std::make_unique<shape_node>(std::move(child));
-        } else {
-          node.items = std::make_unique<shape_node>(merge_shapes(
-              std::move(*node.items), std::move(child)));
+      if (input.size() != 0) {
+        node.items = std::make_unique<shape_node>(infer_shape(input[0]));
+        for (std::size_t i = 1; i < input.size(); ++i) {
+          merge_shape_into(*node.items, input[i]);
         }
       }
       return node;
     }
     case engine::kind::object: {
-      node.kind = shape_kind::object;
       for (std::size_t i = 0; i < input.size(); ++i) {
         const std::string_view key = input.key_at(i);
         node.fields.emplace(std::string{key}, infer_shape(input[i]));
@@ -1071,50 +1149,6 @@ inline shape_node infer_shape(const engine::value& input) {
   }
   node.kind = shape_kind::mixed;
   return node;
-}
-
-inline shape_node merge_shapes(shape_node left, shape_node right) {
-  if (left.kind != right.kind) {
-    if ((left.kind == shape_kind::integer &&
-         right.kind == shape_kind::number) ||
-        (left.kind == shape_kind::number &&
-         right.kind == shape_kind::integer)) {
-      shape_node result;
-      result.kind = shape_kind::number;
-      return result;
-    }
-    shape_node result;
-    result.kind = shape_kind::mixed;
-    return result;
-  }
-  if (left.kind == shape_kind::array) {
-    if (left.items == nullptr) {
-      left.items = std::move(right.items);
-    } else if (right.items != nullptr) {
-      left.items = std::make_unique<shape_node>(merge_shapes(
-          std::move(*left.items), std::move(*right.items)));
-    }
-    return left;
-  }
-  if (left.kind == shape_kind::object) {
-    for (auto& [key, field] : right.fields) {
-      auto it = left.fields.find(key);
-      if (it == left.fields.end()) {
-        left.fields.emplace(key, std::move(field));
-      } else {
-        it->second = merge_shapes(std::move(it->second), std::move(field));
-      }
-    }
-    for (auto it = left.required.begin(); it != left.required.end();) {
-      if (right.required.find(*it) == right.required.end()) {
-        it = left.required.erase(it);
-      } else {
-        ++it;
-      }
-    }
-    return left;
-  }
-  return left;
 }
 
 inline void append_shape(std::string& out, const shape_node& node) {
