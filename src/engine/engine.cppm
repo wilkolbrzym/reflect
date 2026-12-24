@@ -346,16 +346,33 @@ inline bool pool_put_large(pool_state* state, void* pointer,
   return admit;
 }
 
-// True when a non-empty key points into the builder text arena. Those keys are
-// handled without a text pre-reservation so the arena cannot move before they
-// are copied.
-inline bool key_aliases_text(std::string_view key, const char* begin,
-                             const char* end) noexcept {
-  if (key.empty() || begin == end) {
+// True when a non-empty view points into the builder text arena. Appending
+// such a view directly could read a moved buffer once the arena grows, so
+// aliased bytes are staged before the arena is mutated.
+inline bool aliases_text(std::string_view value, const char* begin,
+                         const char* end) noexcept {
+  if (value.empty() || begin == end) {
     return false;
   }
   const std::less<const char*> before;
-  return !before(key.data(), begin) && before(key.data(), end);
+  return !before(value.data(), begin) && before(value.data(), end);
+}
+
+template <class Allocator>
+inline void append_arena_text(std::vector<char, Allocator>& arena,
+                              std::string_view value) {
+  if (value.empty()) {
+    return;
+  }
+  const char* const begin = arena.empty() ? nullptr : arena.data();
+  const char* const end =
+      begin == nullptr ? nullptr : begin + arena.size();
+  if (aliases_text(value, begin, end)) {
+    const std::string staged{value};
+    arena.insert(arena.end(), staged.data(), staged.data() + staged.size());
+    return;
+  }
+  arena.insert(arena.end(), value.data(), value.data() + value.size());
 }
 
 // Grows a vector geometrically so repeated small appends stay amortized O(1),
@@ -1438,9 +1455,7 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 
 inline std::uint32_t builder::make_string(std::string_view value) {
   const auto offset = static_cast<std::uint32_t>(doc_.text_.size());
-  if (!value.empty()) {
-    doc_.text_.insert(doc_.text_.end(), value.data(), value.data() + value.size());
-  }
+  detail::append_arena_text(doc_.text_, value);
 
   document::node node{};
   node.type = kind::string;
@@ -1476,21 +1491,27 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
   for (const auto& entry : members) {
     key_bytes += entry.key.size();
     aliased = aliased ||
-              detail::key_aliases_text(entry.key, text_begin, text_end);
+              detail::aliases_text(entry.key, text_begin, text_end);
+  }
+  std::vector<std::string> staged_keys;
+  if (aliased) {
+    staged_keys.reserve(members.size());
+    for (const auto& entry : members) {
+      staged_keys.emplace_back(entry.key);
+    }
   }
   detail::reserve_for_append(doc_.members_, members.size());
-  if (!aliased) {
-    detail::reserve_for_append(doc_.text_, key_bytes);
-  }
-  for (const auto& entry : members) {
+  detail::reserve_for_append(doc_.text_, key_bytes);
+  for (std::size_t index = 0; index < members.size(); ++index) {
+    const std::string_view key =
+        aliased ? std::string_view{staged_keys[index]}
+                : members[index].key;
     const auto key_offset = static_cast<std::uint32_t>(doc_.text_.size());
-    if (!entry.key.empty()) {
-      doc_.text_.insert(doc_.text_.end(), entry.key.data(), entry.key.data() + entry.key.size());
-    }
+    detail::append_arena_text(doc_.text_, key);
     document::member member;
     member.key_offset = key_offset;
-    member.key_length = static_cast<std::uint32_t>(entry.key.size());
-    member.value_index = entry.value;
+    member.key_length = static_cast<std::uint32_t>(key.size());
+    member.value_index = members[index].value;
     doc_.members_.push_back(member);
   }
 
@@ -1534,22 +1555,26 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
   for (std::size_t i = 0; i < count; ++i) {
     key_bytes += members[i].key.size();
     aliased = aliased ||
-              detail::key_aliases_text(members[i].key, text_begin, text_end);
+              detail::aliases_text(members[i].key, text_begin, text_end);
+  }
+  std::vector<std::string> staged_keys;
+  if (aliased) {
+    staged_keys.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      staged_keys.emplace_back(members[i].key);
+    }
   }
   detail::reserve_for_append(doc_.members_, count);
-  if (!aliased) {
-    detail::reserve_for_append(doc_.text_, key_bytes);
-  }
+  detail::reserve_for_append(doc_.text_, key_bytes);
   for (std::size_t i = 0; i < count; ++i) {
-    const object_entry& entry = members[i];
+    const std::string_view key =
+        aliased ? std::string_view{staged_keys[i]} : members[i].key;
     const auto key_offset = static_cast<std::uint32_t>(doc_.text_.size());
-    if (!entry.key.empty()) {
-      doc_.text_.insert(doc_.text_.end(), entry.key.data(), entry.key.data() + entry.key.size());
-    }
+    detail::append_arena_text(doc_.text_, key);
     document::member member;
     member.key_offset = key_offset;
-    member.key_length = static_cast<std::uint32_t>(entry.key.size());
-    member.value_index = entry.value;
+    member.key_length = static_cast<std::uint32_t>(key.size());
+    member.value_index = members[i].value;
     doc_.members_.push_back(member);
   }
 
@@ -1562,9 +1587,7 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
 
 inline std::uint32_t builder::bind_source(std::string_view source) {
   const auto base = static_cast<std::uint32_t>(doc_.text_.size());
-  if (!source.empty()) {
-    doc_.text_.insert(doc_.text_.end(), source.data(), source.data() + source.size());
-  }
+  detail::append_arena_text(doc_.text_, source);
   return base;
 }
 
@@ -1579,9 +1602,7 @@ inline std::uint32_t builder::bind_source(std::string_view source) {
 
 inline std::uint32_t builder::append_text(std::string_view text) {
   const auto offset = static_cast<std::uint32_t>(doc_.text_.size());
-  if (!text.empty()) {
-    doc_.text_.insert(doc_.text_.end(), text.data(), text.data() + text.size());
-  }
+  detail::append_arena_text(doc_.text_, text);
   return offset;
 }
 
@@ -1633,9 +1654,7 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 
 inline void builder::push_member(std::string_view key, std::uint32_t value) {
   const auto key_offset = static_cast<std::uint32_t>(doc_.text_.size());
-  if (!key.empty()) {
-    doc_.text_.insert(doc_.text_.end(), key.data(), key.data() + key.size());
-  }
+  detail::append_arena_text(doc_.text_, key);
   document::member entry;
   entry.key_offset = key_offset;
   entry.key_length = static_cast<std::uint32_t>(key.size());
