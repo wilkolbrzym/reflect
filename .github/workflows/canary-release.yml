@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       force_cadence:
-        description: "Release before 48 hours have elapsed. All check gates still apply."
+        description: "Release before 24 hours have elapsed. All check gates still apply."
         required: false
         default: false
         type: boolean

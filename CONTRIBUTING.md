@@ -152,7 +152,7 @@ the branch is recreated from `main`. The workflow needs the repository setting
 `CI` for the pending branch so the `CI gate` check runs.
 
 The `Canary release` workflow runs daily at 00:00 UTC and creates a Canary
-release only after at least 48 hours have passed since the previous one. It
+release only after at least 24 hours have passed since the previous one. It
 resolves `main`, waits for all check runs on that commit (including `CI gate`
 and CodeQL `Analyze (actions)`, `Analyze (c-cpp)`, and `Analyze (python)`) to
 complete successfully, verifies that `main` has not moved, and then creates

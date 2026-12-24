@@ -280,9 +280,9 @@ def main() -> int:
     # Cadence skip and run.
     allowed, reason = canary_release.cadence_decision(
         [release("v0.1.0-canary.1", OLD_SHA)],
-        datetime(2026, 12, 21, 23, 59, 59, tzinfo=timezone.utc),
+        datetime(2026, 12, 20, 23, 59, 59, tzinfo=timezone.utc),
     )
-    check_result(not allowed and "48 hours" in reason, "cadence skips before 48 hours")
+    check_result(not allowed and "24 hours" in reason, "cadence skips before 24 hours")
     allowed, reason = canary_release.cadence_decision(
         [{"tag_name": "v0.1.0-canary.1", "target_commitish": OLD_SHA}],
         NOW,
@@ -300,24 +300,24 @@ def main() -> int:
     result = canary_release.run_release(
         api,
         REPO,
-        now=datetime(2026, 12, 21, 23, 0, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 12, 20, 23, 0, 0, tzinfo=timezone.utc),
         settle_polls=1,
         log=lambda _msg: None,
     )
-    check_result(not result.created and "48 hours" in result.reason, "run skips cadence")
+    check_result(not result.created and "24 hours" in result.reason, "run skips cadence")
     check_result(not api.check_calls, "cadence skip avoids checks")
     check_result(not api.created, "cadence skip avoids release")
 
     allowed, _ = canary_release.cadence_decision(
         [release("v0.1.0-canary.1", OLD_SHA)],
-        datetime(2026, 12, 22, 0, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 12, 21, 0, 0, 0, tzinfo=timezone.utc),
     )
-    check_result(allowed, "cadence allows exactly 48 hours")
+    check_result(allowed, "cadence allows exactly 24 hours")
     api = configured_api()
     result = canary_release.run_release(
         api,
         REPO,
-        now=datetime(2026, 12, 22, 0, 0, 0, tzinfo=timezone.utc),
+        now=datetime(2026, 12, 21, 0, 0, 0, tzinfo=timezone.utc),
         settle_polls=1,
         log=lambda _msg: None,
     )

@@ -33,7 +33,7 @@ REQUIRED_CHECKS = (
     "Analyze (c-cpp)",
     "Analyze (python)",
 )
-MIN_CANARY_INTERVAL = timedelta(hours=48)
+MIN_CANARY_INTERVAL = timedelta(hours=24)
 
 
 class ReleaseError(RuntimeError):
@@ -261,7 +261,7 @@ def cadence_decision(
         return (
             False,
             f"last canary v0.1.0-canary.{number} was {hours:.1f} hours ago; "
-            "at least 48 hours are required",
+            "at least 24 hours are required",
         )
     hours = elapsed.total_seconds() / 3600.0
     return (
@@ -677,7 +677,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--force-cadence",
         action="store_true",
-        help="skip the 48 hour cadence check; check gates still apply",
+        help="skip the 24 hour cadence check; check gates still apply",
     )
     args = parser.parse_args(argv)
     repository = args.repository or str(os.environ.get("GITHUB_REPOSITORY", ""))
