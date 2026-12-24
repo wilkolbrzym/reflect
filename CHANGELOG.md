@@ -7,6 +7,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 ### Added
 
 - **api, build, ci, docs, json, parser, serializer, tests, tooling:** Design ReflectSan and add opt-in runtime, hooks, and tooling ([#84](https://github.com/wilkolbrzym/reflect/pull/84)).
+- **api, docs, json, parser, tests, tooling:** Add decode and builder witness hooks ([#180](https://github.com/wilkolbrzym/reflect/pull/180)).
 
 ### Changed
 
