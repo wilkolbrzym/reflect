@@ -73,36 +73,63 @@ struct boundary {
   std::size_t end = 0;
 };
 
+inline constexpr std::size_t no_newline = static_cast<std::size_t>(-1);
+
 // Find the end of a quoted string; an unterminated string runs to the end of
-// input so the per-document parser reports the exact string diagnostic.
-inline std::size_t scan_quoted(std::string_view input,
-                               std::size_t start) noexcept {
+// input so the per-document parser reports the exact string diagnostic. In
+// newline-delimited mode the first raw LF byte (including one escaped by a
+// backslash) stops the scan and is reported through `newline_pos`.
+template <bool StopAtNewline>
+inline std::size_t scan_quoted(std::string_view input, std::size_t start,
+                               std::size_t& newline_pos) noexcept {
+  const char* const data = input.data();
+  const std::size_t size = input.size();
   std::size_t i = start + 1;
-  while (i < input.size()) {
-    const char c = input[i];
+  while (i < size) {
+    const char c = data[i];
     if (c == '\\') {
+      if constexpr (StopAtNewline) {
+        if (i + 1 < size && data[i + 1] == '\n') {
+          newline_pos = i + 1;
+          return size;
+        }
+      }
       i += 2;
       continue;
     }
     if (c == '"') {
       return i + 1;
     }
+    if constexpr (StopAtNewline) {
+      if (c == '\n') {
+        newline_pos = i;
+        return size;
+      }
+    }
     ++i;
   }
-  return input.size();
+  return size;
 }
 
 // Track container depth outside strings. Mismatched brackets stop the scan at
 // depth zero and are diagnosed by the per-document parser, which sees the
 // offending byte inside the slice.
-inline std::size_t scan_container(std::string_view input,
-                                  std::size_t start) noexcept {
+template <bool StopAtNewline>
+inline std::size_t scan_container(std::string_view input, std::size_t start,
+                                  std::size_t& newline_pos) noexcept {
+  const char* const data = input.data();
+  const std::size_t size = input.size();
   std::size_t depth = 0;
   std::size_t i = start;
-  while (i < input.size()) {
-    const char c = input[i];
+  while (i < size) {
+    const char c = data[i];
     if (c == '"') {
-      i = scan_quoted(input, i);
+      i = scan_quoted<StopAtNewline>(input, i, newline_pos);
+      if constexpr (StopAtNewline) {
+        if (newline_pos != no_newline) {
+          return size;
+        }
+      }
       continue;
     }
     if (c == '{' || c == '[') {
@@ -118,32 +145,41 @@ inline std::size_t scan_container(std::string_view input,
       }
       continue;
     }
+    if constexpr (StopAtNewline) {
+      if (c == '\n') {
+        newline_pos = i;
+        return size;
+      }
+    }
     ++i;
   }
-  return input.size();
+  return size;
 }
 
-inline bool scan_value(std::string_view input, std::size_t pos,
-                       boundary& out) noexcept {
-  if (pos >= input.size()) {
+template <bool StopAtNewline>
+inline bool scan_value_impl(std::string_view input, std::size_t pos,
+                            boundary& out,
+                            std::size_t& newline_pos) noexcept {
+  const std::size_t size = input.size();
+  if (pos >= size) {
     return false;
   }
   const char first = input[pos];
   if (first == '"') {
     out.begin = pos;
-    out.end = scan_quoted(input, pos);
+    out.end = scan_quoted<StopAtNewline>(input, pos, newline_pos);
     return true;
   }
   if (first == '{' || first == '[') {
     out.begin = pos;
-    out.end = scan_container(input, pos);
+    out.end = scan_container<StopAtNewline>(input, pos, newline_pos);
     return true;
   }
   if (is_scalar_delimiter(first)) {
     return false;
   }
   std::size_t i = pos;
-  while (i < input.size() && !is_scalar_delimiter(input[i])) {
+  while (i < size && !is_scalar_delimiter(input[i])) {
     ++i;
   }
   if (i == pos) {
@@ -152,6 +188,19 @@ inline bool scan_value(std::string_view input, std::size_t pos,
   out.begin = pos;
   out.end = i;
   return true;
+}
+
+inline bool scan_value(std::string_view input, std::size_t pos,
+                       boundary& out) noexcept {
+  std::size_t ignored = no_newline;
+  return scan_value_impl<false>(input, pos, out, ignored);
+}
+
+inline bool scan_value_newline(std::string_view input, std::size_t pos,
+                               boundary& out,
+                               std::size_t& newline_pos) noexcept {
+  newline_pos = no_newline;
+  return scan_value_impl<true>(input, pos, out, newline_pos);
 }
 
 inline engine::error located_error(std::string_view source, std::size_t offset,
@@ -186,6 +235,238 @@ inline void rebase_error(engine::error& problem, std::size_t base,
   problem.column = 0;
   problem.path = path_with_index(index, problem.path);
   engine::locate_error(full_source, problem);
+}
+
+// Shared framing cursor. Both document_stream and stream validation advance
+// the same cursor so framing boundaries and diagnostics stay identical.
+struct frame_state {
+  std::size_t position = 0;
+  std::size_t next_index = 0;
+  bool started = false;
+  bool array_need_comma = false;
+};
+
+inline engine::result<std::optional<boundary>> frame_fail(
+    std::string_view input, const frame_state& state, std::size_t offset,
+    engine::error_code code, std::string message) {
+  engine::error problem =
+      located_error(input, offset, code, std::move(message));
+  problem.path = path_with_index(state.next_index, {});
+  return std::unexpected<engine::error>{std::move(problem)};
+}
+
+inline void commit_frame(frame_state& state, stream_format format,
+                         std::size_t end) noexcept {
+  state.position = end;
+  if (format == stream_format::comma_delimited_array) {
+    state.array_need_comma = true;
+  }
+  ++state.next_index;
+}
+
+inline engine::result<std::optional<boundary>> frame_whitespace(
+    std::string_view input, frame_state& state) {
+  const std::size_t size = input.size();
+  std::size_t pos = state.position;
+  if (state.next_index > 0 && pos < size &&
+      !is_whitespace(input[pos])) {
+    return frame_fail(input, state, pos, engine::error_code::syntax,
+                      "expected whitespace between JSON values");
+  }
+  pos = skip_whitespace(input, pos);
+  if (pos >= size) {
+    state.position = pos;
+    return std::optional<boundary>{};
+  }
+  boundary range{};
+  if (!scan_value(input, pos, range)) {
+    return frame_fail(input, state, pos, engine::error_code::syntax,
+                      "expected JSON value");
+  }
+  return std::optional<boundary>{range};
+}
+
+inline engine::result<std::optional<boundary>> frame_newline(
+    std::string_view input, frame_state& state) {
+  const std::size_t size = input.size();
+  std::size_t pos = state.position;
+  if (state.next_index > 0) {
+    while (pos < size && (input[pos] == ' ' || input[pos] == '\t' ||
+                          input[pos] == '\r')) {
+      ++pos;
+    }
+    if (pos < size && input[pos] != '\n') {
+      return frame_fail(input, state, pos, engine::error_code::syntax,
+                        "expected newline after JSON value");
+    }
+  }
+  while (pos < size) {
+    const char c = input[pos];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      ++pos;
+      continue;
+    }
+    break;
+  }
+  if (pos >= size) {
+    state.position = pos;
+    return std::optional<boundary>{};
+  }
+  boundary range{};
+  std::size_t newline_pos = no_newline;
+  if (!scan_value_newline(input, pos, range, newline_pos)) {
+    return frame_fail(input, state, pos, engine::error_code::syntax,
+                      "expected JSON value");
+  }
+  if (newline_pos != no_newline) {
+    return frame_fail(input, state, newline_pos, engine::error_code::syntax,
+                      "unexpected newline inside newline_delimited document");
+  }
+  return std::optional<boundary>{range};
+}
+
+inline engine::result<std::optional<boundary>> frame_comma(
+    std::string_view input, frame_state& state) {
+  const std::size_t size = input.size();
+  std::size_t pos = skip_whitespace(input, state.position);
+  if (pos >= size) {
+    state.position = pos;
+    return std::optional<boundary>{};
+  }
+  if (state.next_index > 0) {
+    if (input[pos] != ',') {
+      return frame_fail(input, state, pos, engine::error_code::syntax,
+                        "expected ',' between JSON values");
+    }
+    ++pos;
+    pos = skip_whitespace(input, pos);
+    if (pos >= size) {
+      return frame_fail(input, state, size, engine::error_code::unexpected_eof,
+                        "unexpected end of input after ','");
+    }
+  }
+  boundary range{};
+  if (!scan_value(input, pos, range)) {
+    return frame_fail(input, state, pos, engine::error_code::syntax,
+                      "expected JSON value");
+  }
+  return std::optional<boundary>{range};
+}
+
+inline engine::result<std::optional<boundary>> frame_sequence(
+    std::string_view input, frame_state& state) {
+  const std::size_t size = input.size();
+  std::size_t pos = skip_whitespace(input, state.position);
+  if (pos >= size) {
+    state.position = pos;
+    return std::optional<boundary>{};
+  }
+  if (input[pos] != record_separator) {
+    return frame_fail(input, state, pos, engine::error_code::syntax,
+                      "expected record separator (0x1E) before JSON text");
+  }
+  ++pos;
+  pos = skip_whitespace(input, pos);
+  if (pos >= size) {
+    return frame_fail(input, state, size, engine::error_code::unexpected_eof,
+                      "unexpected end of input after record separator");
+  }
+  boundary range{};
+  if (!scan_value(input, pos, range)) {
+    return frame_fail(input, state, pos, engine::error_code::syntax,
+                      "expected JSON value after record separator");
+  }
+  return std::optional<boundary>{range};
+}
+
+inline engine::result<std::optional<boundary>> frame_array(
+    std::string_view input, frame_state& state) {
+  const std::size_t size = input.size();
+  if (!state.started) {
+    const std::size_t start = skip_whitespace(input, 0);
+    if (start >= size) {
+      return frame_fail(input, state, size, engine::error_code::unexpected_eof,
+                        "unexpected end of input, expected '['");
+    }
+    if (input[start] != '[') {
+      return frame_fail(
+          input, state, start, engine::error_code::syntax,
+          "expected '[' at start of comma_delimited_array stream");
+    }
+    state.started = true;
+    state.position = start + 1;
+  }
+  std::size_t pos = skip_whitespace(input, state.position);
+  if (pos >= size) {
+    return frame_fail(
+        input, state, size, engine::error_code::unexpected_eof,
+        "unexpected end of input in comma_delimited_array stream");
+  }
+  if (state.array_need_comma) {
+    if (input[pos] == ']') {
+      ++pos;
+      const std::size_t trailing = skip_whitespace(input, pos);
+      if (trailing < size) {
+        return frame_fail(input, state, trailing,
+                          engine::error_code::trailing_data,
+                          "trailing data after comma_delimited_array");
+      }
+      state.position = trailing;
+      return std::optional<boundary>{};
+    }
+    if (input[pos] != ',') {
+      return frame_fail(
+          input, state, pos, engine::error_code::syntax,
+          "expected ',' or ']' in comma_delimited_array stream");
+    }
+    ++pos;
+    pos = skip_whitespace(input, pos);
+    if (pos >= size) {
+      return frame_fail(input, state, size, engine::error_code::unexpected_eof,
+                        "unexpected end of input after ','");
+    }
+    if (input[pos] == ']') {
+      return frame_fail(
+          input, state, pos, engine::error_code::syntax,
+          "trailing comma in comma_delimited_array stream");
+    }
+  } else if (input[pos] == ']') {
+    ++pos;
+    const std::size_t trailing = skip_whitespace(input, pos);
+    if (trailing < size) {
+      return frame_fail(input, state, trailing,
+                        engine::error_code::trailing_data,
+                        "trailing data after comma_delimited_array");
+    }
+    state.position = trailing;
+    return std::optional<boundary>{};
+  }
+  boundary range{};
+  if (!scan_value(input, pos, range)) {
+    return frame_fail(
+        input, state, pos, engine::error_code::syntax,
+        "expected JSON value in comma_delimited_array stream");
+  }
+  return std::optional<boundary>{range};
+}
+
+inline engine::result<std::optional<boundary>> frame_next(
+    std::string_view input, const stream_options& options,
+    frame_state& state) {
+  switch (options.format) {
+    case stream_format::whitespace_delimited:
+      return frame_whitespace(input, state);
+    case stream_format::newline_delimited:
+      return frame_newline(input, state);
+    case stream_format::comma_delimited:
+      return frame_comma(input, state);
+    case stream_format::comma_delimited_array:
+      return frame_array(input, state);
+    case stream_format::json_sequence:
+      return frame_sequence(input, state);
+  }
+  return frame_fail(input, state, 0, engine::error_code::custom,
+                    "unknown stream format");
 }
 
 }  // namespace detail
@@ -385,10 +666,7 @@ class document_stream {
     if (this != &other) {
       input_ = other.input_;
       options_ = other.options_;
-      position_ = other.position_;
-      next_index_ = other.next_index_;
-      started_ = other.started_;
-      array_need_comma_ = other.array_need_comma_;
+      state_ = other.state_;
       done_ = other.done_;
       error_ = std::move(other.error_);
       current_ = std::move(other.current_);
@@ -411,20 +689,23 @@ class document_stream {
     if (done_) {
       return std::optional<stream_document>{};
     }
-    switch (options_.format) {
-      case stream_format::whitespace_delimited:
-        return next_whitespace();
-      case stream_format::newline_delimited:
-        return next_newline();
-      case stream_format::comma_delimited:
-        return next_comma();
-      case stream_format::comma_delimited_array:
-        return next_array();
-      case stream_format::json_sequence:
-        return next_sequence();
+    engine::result<std::optional<detail::boundary>> framed =
+        detail::frame_next(input_, options_, state_);
+    if (!framed) {
+      return fail_with(std::move(framed.error()));
     }
-    return fail(std::size_t{0}, engine::error_code::custom,
-                "unknown stream format");
+    if (!*framed) {
+      done_ = true;
+      return std::optional<stream_document>{};
+    }
+    const detail::boundary range = **framed;
+    engine::result<stream_document> item =
+        parse_value_at(range.begin, range.end);
+    if (!item) {
+      return fail_with(std::move(item.error()));
+    }
+    detail::commit_frame(state_, options_.format, range.end);
+    return std::optional<stream_document>{std::move(*item)};
   }
 
   bool at_end() const noexcept { return done_; }
@@ -434,7 +715,7 @@ class document_stream {
   }
   const stream_options& options() const noexcept { return options_; }
   std::string_view input() const noexcept { return input_; }
-  std::size_t position() const noexcept { return position_; }
+  std::size_t position() const noexcept { return state_.position; }
 
   // Update the borrowed view after migrating backing storage. The owning
   // stream stores its input in move-stable heap storage and never needs this
@@ -449,16 +730,6 @@ class document_stream {
  private:
   friend class owning_document_stream;
 
-  next_type fail(std::size_t offset, engine::error_code code,
-                 std::string message) {
-    engine::error problem =
-        detail::located_error(input_, offset, code, std::move(message));
-    problem.path = detail::path_with_index(next_index_, {});
-    error_.emplace(std::move(problem));
-    done_ = true;
-    return std::unexpected<engine::error>{*error_};
-  }
-
   next_type fail_with(engine::error problem) {
     error_.emplace(std::move(problem));
     done_ = true;
@@ -472,222 +743,16 @@ class document_stream {
         ondemand::document::parse(slice, options_.value_options);
     if (!parsed) {
       engine::error problem = std::move(parsed.error());
-      detail::rebase_error(problem, begin, next_index_, input_);
+      detail::rebase_error(problem, begin, state_.next_index, input_);
       return std::unexpected<engine::error>{std::move(problem)};
     }
-    stream_document item{std::move(*parsed), next_index_, begin, input_};
-    ++next_index_;
-    return item;
-  }
-
-  next_type finish_with(engine::result<stream_document> item,
-                        std::size_t end) {
-    if (!item) {
-      return fail_with(std::move(item.error()));
-    }
-    position_ = end;
-    return std::optional<stream_document>{std::move(*item)};
-  }
-
-  next_type next_whitespace() {
-    const std::size_t size = input_.size();
-    std::size_t pos = position_;
-    if (next_index_ > 0 && pos < size &&
-        !detail::is_whitespace(input_[pos])) {
-      return fail(pos, engine::error_code::syntax,
-                  "expected whitespace between JSON values");
-    }
-    pos = detail::skip_whitespace(input_, pos);
-    if (pos >= size) {
-      position_ = pos;
-      done_ = true;
-      return std::optional<stream_document>{};
-    }
-    detail::boundary range{};
-    if (!detail::scan_value(input_, pos, range)) {
-      return fail(pos, engine::error_code::syntax, "expected JSON value");
-    }
-    engine::result<stream_document> item =
-        parse_value_at(range.begin, range.end);
-    return finish_with(std::move(item), range.end);
-  }
-
-  next_type next_newline() {
-    const std::size_t size = input_.size();
-    std::size_t pos = position_;
-    if (next_index_ > 0) {
-      while (pos < size && (input_[pos] == ' ' || input_[pos] == '\t' ||
-                            input_[pos] == '\r')) {
-        ++pos;
-      }
-      if (pos < size && input_[pos] != '\n') {
-        return fail(pos, engine::error_code::syntax,
-                    "expected newline after JSON value");
-      }
-    }
-    while (pos < size) {
-      const char c = input_[pos];
-      if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-        ++pos;
-        continue;
-      }
-      break;
-    }
-    if (pos >= size) {
-      position_ = pos;
-      done_ = true;
-      return std::optional<stream_document>{};
-    }
-    detail::boundary range{};
-    if (!detail::scan_value(input_, pos, range)) {
-      return fail(pos, engine::error_code::syntax, "expected JSON value");
-    }
-    for (std::size_t i = range.begin; i < range.end; ++i) {
-      if (input_[i] == '\n') {
-        return fail(i, engine::error_code::syntax,
-                    "unexpected newline inside newline_delimited document");
-      }
-    }
-    engine::result<stream_document> item =
-        parse_value_at(range.begin, range.end);
-    return finish_with(std::move(item), range.end);
-  }
-
-  next_type next_comma() {
-    const std::size_t size = input_.size();
-    std::size_t pos = detail::skip_whitespace(input_, position_);
-    if (pos >= size) {
-      position_ = pos;
-      done_ = true;
-      return std::optional<stream_document>{};
-    }
-    if (next_index_ > 0) {
-      if (input_[pos] != ',') {
-        return fail(pos, engine::error_code::syntax,
-                    "expected ',' between JSON values");
-      }
-      ++pos;
-      pos = detail::skip_whitespace(input_, pos);
-      if (pos >= size) {
-        return fail(size, engine::error_code::unexpected_eof,
-                    "unexpected end of input after ','");
-      }
-    }
-    detail::boundary range{};
-    if (!detail::scan_value(input_, pos, range)) {
-      return fail(pos, engine::error_code::syntax, "expected JSON value");
-    }
-    engine::result<stream_document> item =
-        parse_value_at(range.begin, range.end);
-    return finish_with(std::move(item), range.end);
-  }
-
-  next_type next_sequence() {
-    const std::size_t size = input_.size();
-    std::size_t pos = detail::skip_whitespace(input_, position_);
-    if (pos >= size) {
-      position_ = pos;
-      done_ = true;
-      return std::optional<stream_document>{};
-    }
-    if (input_[pos] != detail::record_separator) {
-      return fail(pos, engine::error_code::syntax,
-                  "expected record separator (0x1E) before JSON text");
-    }
-    ++pos;
-    pos = detail::skip_whitespace(input_, pos);
-    if (pos >= size) {
-      return fail(size, engine::error_code::unexpected_eof,
-                  "unexpected end of input after record separator");
-    }
-    detail::boundary range{};
-    if (!detail::scan_value(input_, pos, range)) {
-      return fail(pos, engine::error_code::syntax,
-                  "expected JSON value after record separator");
-    }
-    engine::result<stream_document> item =
-        parse_value_at(range.begin, range.end);
-    return finish_with(std::move(item), range.end);
-  }
-
-  next_type next_array() {
-    const std::size_t size = input_.size();
-    if (!started_) {
-      const std::size_t start = detail::skip_whitespace(input_, 0);
-      if (start >= size) {
-        return fail(size, engine::error_code::unexpected_eof,
-                    "unexpected end of input, expected '['");
-      }
-      if (input_[start] != '[') {
-        return fail(start, engine::error_code::syntax,
-                    "expected '[' at start of comma_delimited_array stream");
-      }
-      started_ = true;
-      position_ = start + 1;
-    }
-    std::size_t pos = detail::skip_whitespace(input_, position_);
-    if (pos >= size) {
-      return fail(size, engine::error_code::unexpected_eof,
-                  "unexpected end of input in comma_delimited_array stream");
-    }
-    if (array_need_comma_) {
-      if (input_[pos] == ']') {
-        ++pos;
-        const std::size_t trailing = detail::skip_whitespace(input_, pos);
-        if (trailing < size) {
-          return fail(trailing, engine::error_code::trailing_data,
-                      "trailing data after comma_delimited_array");
-        }
-        position_ = trailing;
-        done_ = true;
-        return std::optional<stream_document>{};
-      }
-      if (input_[pos] != ',') {
-        return fail(pos, engine::error_code::syntax,
-                    "expected ',' or ']' in comma_delimited_array stream");
-      }
-      ++pos;
-      pos = detail::skip_whitespace(input_, pos);
-      if (pos >= size) {
-        return fail(size, engine::error_code::unexpected_eof,
-                    "unexpected end of input after ','");
-      }
-      if (input_[pos] == ']') {
-        return fail(pos, engine::error_code::syntax,
-                    "trailing comma in comma_delimited_array stream");
-      }
-    } else if (input_[pos] == ']') {
-      ++pos;
-      const std::size_t trailing = detail::skip_whitespace(input_, pos);
-      if (trailing < size) {
-        return fail(trailing, engine::error_code::trailing_data,
-                    "trailing data after comma_delimited_array");
-      }
-      position_ = trailing;
-      done_ = true;
-      return std::optional<stream_document>{};
-    }
-    detail::boundary range{};
-    if (!detail::scan_value(input_, pos, range)) {
-      return fail(pos, engine::error_code::syntax,
-                  "expected JSON value in comma_delimited_array stream");
-    }
-    engine::result<stream_document> item =
-        parse_value_at(range.begin, range.end);
-    if (!item) {
-      return fail_with(std::move(item.error()));
-    }
-    position_ = range.end;
-    array_need_comma_ = true;
-    return std::optional<stream_document>{std::move(*item)};
+    return stream_document{std::move(*parsed), state_.next_index, begin,
+                           input_};
   }
 
   std::string_view input_;
   stream_options options_;
-  std::size_t position_ = 0;
-  std::size_t next_index_ = 0;
-  bool started_ = false;
-  bool array_need_comma_ = false;
+  detail::frame_state state_;
   bool done_ = false;
   std::optional<engine::error> error_;
   std::optional<stream_document> current_;
