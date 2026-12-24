@@ -237,6 +237,8 @@ class value {
  public:
   value() noexcept = default;
 
+  bool valid() const noexcept;
+  bool failed() const noexcept;
   kind type() const noexcept;
   bool is_null() const noexcept;
   bool is_bool() const noexcept;
@@ -275,6 +277,11 @@ class value {
 
 Type checks and parity helpers:
 
+- `valid()` is true for a handle that refers to a stored document node;
+  default-constructed handles and lookups that produce no node (a non-object
+  key lookup, an out-of-range index, or the root of a default document) return
+  false. `failed()` is `!valid()`. A parsed JSON `null` is valid, and a missing
+  key on a parsed object resolves to the stored null node, which is valid.
 - `is_null` through `is_object` test the node kind. `is_scalar()` is true for
   null, boolean, number, and string; false for arrays and objects. Default and
   out-of-range handles are null and therefore scalar.

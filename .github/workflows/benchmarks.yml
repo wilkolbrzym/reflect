@@ -190,7 +190,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends g++-16
 
       - name: Cache Intel SDE
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /tmp/sde
           key: sde-10.17.0-2026-12-02-linux

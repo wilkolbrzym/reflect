@@ -35,6 +35,7 @@ DEFAULT_BENCHES=(
   reflect_bench_ondemand
   reflect_bench_simd
   reflect_bench_typed
+  reflect_bench_patch
 )
 
 EXPLICIT_NAMES=0
@@ -137,6 +138,8 @@ for bench in "${BENCH_NAMES[@]}"; do
   BENCH_PAYLOADS=()
   if [[ "$bench" == "reflect_bench_simd" || "$bench" == "reflect_bench_typed" ]]; then
     BENCH_PAYLOADS=("records")
+  elif [[ "$bench" == "reflect_bench_patch" ]]; then
+    BENCH_PAYLOADS=("all")
   else
     read -r -a BENCH_PAYLOADS <<< "$PAYLOADS"
   fi
