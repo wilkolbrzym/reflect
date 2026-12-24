@@ -232,7 +232,9 @@ and checks concept rejection for missing or malformed hooks.
 The portable SWAR partition is always available. x86 partitions cover SSE2,
 SSE4.2, AVX2, and AVX-512BW; aarch64 provides a NEON partition. Runtime
 dispatch automatically selects the best supported implementation from SWAR,
-SSE2, SSE4.2, AVX2, or NEON; unsupported ISA names are rejected. AVX-512 is
+SSE2, SSE4.2, AVX2, or NEON; unsupported ISA names are rejected. SSE2 is
+baseline on x86-64 and is checked at runtime on 32-bit x86, where dispatch
+falls back to SWAR when SSE2 is absent. AVX-512 is
 developer-mode only: it is never auto-dispatched, and selecting it requires
 CPU support for AVX-512F and AVX-512BW, the `REFLECT_ENABLE_AVX512=1`
 environment gate, and an explicit override such as `REFLECT_ISA=avx512` or

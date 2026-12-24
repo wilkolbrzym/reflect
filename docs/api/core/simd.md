@@ -68,16 +68,22 @@ void clear_isa_override() noexcept;
 - `parse_isa_name`: accepts `swar`, `sse2`, `sse42`/`sse4.2`, `avx2`,
   `avx512`/`avx512bw`, and `neon` (case-sensitive). On success writes `out` and
   returns true; on failure leaves `out` unchanged and returns false.
-- `best_isa`: best supported ISA on the current CPU. On x86 it returns `avx2`
-  when supported, else `sse42` when supported, else `sse2`. On AArch64 it
-  returns `neon`; other targets return `swar`. `best_isa` never returns
-  `avx512`.
+- `best_isa`: best supported ISA on the current CPU. On x86-64 it returns
+  `avx2` when supported, else `sse42` when supported, else `sse2`. On 32-bit
+  x86, where SSE2 is not part of the baseline ABI, `sse2` is returned only
+  when the runtime CPU feature check reports SSE2 support; otherwise `swar` is
+  returned. On AArch64 it returns `neon`; other targets return `swar`.
+  `best_isa` never returns `avx512`.
 - `is_isa_supported`:
   - `swar` is always supported.
-  - On x86: `sse2` is the baseline and supported; `sse42` and `avx2` are
+  - On x86-64: `sse2` is the baseline and supported; `sse42` and `avx2` are
     checked against CPU features; `avx512` requires CPU support for AVX-512F
     and AVX-512BW **and** the developer gate `REFLECT_ENABLE_AVX512` set to
     exactly `"1"`; `neon` is false.
+  - On 32-bit x86: `sse2` is checked against CPU features at runtime and is
+    false when the CPU lacks SSE2; `sse42`, `avx2`, `avx512`, and `neon`
+    behave as on x86-64. When SSE2 is absent, `set_isa_override(isa::sse2)`
+    returns false and dispatch stays on `swar`.
   - On AArch64: only `neon` returns true (plus `swar` handled above).
   - Other targets: only `swar`.
 - `active_isa`: explicit process override if set, else the resolved default

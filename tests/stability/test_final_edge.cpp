@@ -3415,8 +3415,13 @@ std::string error_key(const error& value) {
       check(reflect::simd::is_isa_supported(isa::swar),
             "swar always supported");
       if constexpr (reflect::simd::is_x86) {
+#if defined(__x86_64__) || defined(_M_X64)
         check(reflect::simd::is_isa_supported(isa::sse2),
-              "x86 sse2 supported");
+              "x86-64 sse2 supported");
+#else
+        check_eq(reflect::simd::is_isa_supported(isa::sse2),
+                 reflect::simd::best_isa() != isa::swar);
+#endif
         check(!reflect::simd::is_isa_supported(isa::neon),
               "x86 neon unsupported");
       }

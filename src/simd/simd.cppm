@@ -77,6 +77,19 @@ inline void init_cpu() noexcept {
 #endif
 }
 
+inline bool cpu_supports_sse2() noexcept {
+#if defined(__x86_64__) || defined(_M_X64)
+  // SSE2 is part of the x86-64 baseline ISA.
+  return true;
+#elif defined(__clang__) || defined(__GNUC__)
+  // SSE2 is optional on 32-bit x86, so query the CPU at runtime.
+  return __builtin_cpu_supports("sse2") != 0;
+#else
+  // Without a runtime CPU feature query, do not assume optional SSE2.
+  return false;
+#endif
+}
+
 inline bool cpu_supports_sse42() noexcept {
 #if defined(__clang__) || defined(__GNUC__)
   return __builtin_cpu_supports("sse4.2") != 0;
@@ -164,7 +177,10 @@ inline isa best_isa() noexcept {
   if (detail::cpu_supports_sse42()) {
     return isa::sse42;
   }
-  return isa::sse2;
+  if (detail::cpu_supports_sse2()) {
+    return isa::sse2;
+  }
+  return isa::swar;
 #elif defined(__aarch64__) || defined(_M_ARM64)
   return isa::neon;
 #else
@@ -180,7 +196,7 @@ inline bool is_isa_supported(isa candidate) noexcept {
   detail::init_cpu();
   switch (candidate) {
     case isa::sse2:
-      return true;
+      return detail::cpu_supports_sse2();
     case isa::sse42:
       return detail::cpu_supports_sse42();
     case isa::avx2:

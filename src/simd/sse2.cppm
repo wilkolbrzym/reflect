@@ -11,10 +11,17 @@ export module reflect.simd:sse2;
 
 export import :common;
 
+#if defined(__clang__)
+#define REFLECT_SIMD_TARGET_SSE2 __attribute__((target("sse2")))
+#else
+#define REFLECT_SIMD_TARGET_SSE2
+#endif
+
 export namespace reflect::simd::detail {
 
 // SSE2 baseline classifier: four 16-byte lanes per 64-byte block.
-[[gnu::noinline]] block_masks classify_block_sse2(const char* data) noexcept {
+[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE2 block_masks
+classify_block_sse2(const char* data) noexcept {
   const __m128i zero = _mm_setzero_si128();
   const __m128i sp_space = _mm_set1_epi8(' ');
   const __m128i sp_tab = _mm_set1_epi8('\t');
@@ -77,8 +84,9 @@ export namespace reflect::simd::detail {
 
 // Scans for the first byte outside the plain ASCII range 0x20..0x7F, except
 // quote and backslash, using four 16-byte lanes per block.
-[[gnu::noinline]] std::size_t scan_plain_run_sse2(std::string_view text,
-                                                  std::size_t pos) noexcept {
+[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE2 std::size_t
+scan_plain_run_sse2(std::string_view text,
+                    std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
     return size;
@@ -120,8 +128,9 @@ export namespace reflect::simd::detail {
 }
 
 // Skips the four whitespace bytes using four 16-byte lanes per block.
-[[gnu::noinline]] std::size_t skip_whitespace_sse2(std::string_view text,
-                                                   std::size_t pos) noexcept {
+[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE2 std::size_t
+skip_whitespace_sse2(std::string_view text,
+                     std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
     return size;
@@ -163,3 +172,7 @@ export namespace reflect::simd::detail {
 }
 
 }  // namespace reflect::simd::detail
+
+#if defined(__clang__)
+#undef REFLECT_SIMD_TARGET_SSE2
+#endif

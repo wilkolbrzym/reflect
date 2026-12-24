@@ -68,9 +68,11 @@ classifies consecutive 64-byte blocks with one dispatch resolution.
 optional `-` with range checking.
 
 Compiler notes: on GCC x86 ISA partitions are compiled with per-source flags
-(`-msse4.2`, `-mavx2`, `-mavx512f -mavx512bw`); on Clang they use function
-target attributes. NEON is compiled when targeting AArch64. The AVX-512 path
-requires AVX-512F + AVX-512BW; the SSE2 path is the x86-64 baseline.
+(`-msse2`, `-msse4.2`, `-mavx2`, `-mavx512f -mavx512bw`); on Clang they use
+function target attributes. NEON is compiled when targeting AArch64. The
+AVX-512 path requires AVX-512F + AVX-512BW. SSE2 is part of the x86-64
+baseline; on 32-bit x86 it is selected only after a runtime CPU feature check,
+with SWAR as the fallback when SSE2 is unavailable.
 
 See `examples/simd/simd.cpp` and
 [../api-reference.md](../api-reference.md#reflectsimd---originalexperimental).

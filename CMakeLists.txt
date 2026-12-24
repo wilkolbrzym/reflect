@@ -96,6 +96,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|X86)$")
   )
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set_source_files_properties(
+      src/simd/sse2.cppm
+      PROPERTIES COMPILE_OPTIONS "-msse2"
+    )
+    set_source_files_properties(
       src/simd/sse42.cppm
       PROPERTIES COMPILE_OPTIONS "-msse4.2"
     )
