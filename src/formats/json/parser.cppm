@@ -726,6 +726,7 @@ class parser {
     }
     bool fallback = false;
     std::size_t direct_count = 0;
+    std::uint64_t seen_key_lengths = 0;
 
     while (true) {
       char next = 0;
@@ -772,29 +773,37 @@ class parser {
           return fail(key_quote, engine::error_code::duplicate_key,
                       "duplicate object key");
         }
-      } else if (!fallback) {
-        const std::size_t current_end = builder_.member_count();
-        for (std::size_t i = member_start; i < current_end; ++i) {
-          if (builder_.member_key_equals(i, key_ptr, key_length)) {
-            duplicate_index = i;
-            duplicate_found = true;
-            break;
-          }
-        }
       } else {
-        for (std::size_t i = pending_mark; i < pending_.size(); ++i) {
-          const pending_member& entry = pending_[i];
-          if (entry.key_length != key_length) {
-            continue;
+        bool check_duplicate = true;
+        if (key_length < 64U) {
+          const std::uint64_t length_bit = std::uint64_t{1} << key_length;
+          check_duplicate = (seen_key_lengths & length_bit) != 0U;
+          seen_key_lengths |= length_bit;
+        }
+        if (check_duplicate && !fallback) {
+          const std::size_t current_end = builder_.member_count();
+          for (std::size_t i = member_start; i < current_end; ++i) {
+            if (builder_.member_key_equals(i, key_ptr, key_length)) {
+              duplicate_index = i;
+              duplicate_found = true;
+              break;
+            }
           }
-          const std::string_view existing =
-              builder_.text_view(entry.key_offset, entry.key_length);
-          if (key_length == 0 ||
-              std::memcmp(existing.data(), key_ptr, key_length) == 0) {
-            duplicate_index = i;
-            duplicate_found = true;
-            duplicate_in_pending = true;
-            break;
+        } else if (check_duplicate) {
+          for (std::size_t i = pending_mark; i < pending_.size(); ++i) {
+            const pending_member& entry = pending_[i];
+            if (entry.key_length != key_length) {
+              continue;
+            }
+            const std::string_view existing =
+                builder_.text_view(entry.key_offset, entry.key_length);
+            if (key_length == 0 ||
+                std::memcmp(existing.data(), key_ptr, key_length) == 0) {
+              duplicate_index = i;
+              duplicate_found = true;
+              duplicate_in_pending = true;
+              break;
+            }
           }
         }
       }
@@ -1464,6 +1473,26 @@ class fast_parser {
     }
     std::uint64_t magnitude = 0;
     std::size_t digits = 0;
+    if constexpr (std::endian::native == std::endian::little) {
+      constexpr std::uint64_t high_nibbles = 0xF0F0F0F0F0F0F0F0ULL;
+      constexpr std::uint64_t ascii_high_nibbles = 0x3030303030303030ULL;
+      while (p + 8 <= end && digits <= 11U && is_digit(p[7])) {
+        std::uint64_t chunk = 0;
+        std::memcpy(&chunk, p, sizeof(chunk));
+        if ((chunk & high_nibbles) != ascii_high_nibbles ||
+            ((chunk + 0x0606060606060606ULL) & high_nibbles) !=
+                ascii_high_nibbles) {
+          break;
+        }
+        chunk -= ascii_high_nibbles;
+        chunk = (chunk * 10U + (chunk >> 8U)) & 0x00FF00FF00FF00FFULL;
+        chunk = (chunk * 100U + (chunk >> 16U)) & 0x0000FFFF0000FFFFULL;
+        chunk = (chunk * 10000U + (chunk >> 32U)) & 0x00000000FFFFFFFFULL;
+        magnitude = magnitude * 100000000ULL + chunk;
+        digits += 8U;
+        p += 8U;
+      }
+    }
     while (p < end && is_digit(*p)) {
       if (digits >= 19U) {
         return false;
@@ -1578,6 +1607,7 @@ class fast_parser {
     const std::size_t pending_mark = pending_.size();
     bool fallback = false;
     std::size_t direct_count = 0;
+    std::uint64_t seen_key_lengths = 0;
     while (true) {
       char next = 0;
       if (!skip_ws_peek(next) || next != '"') {
@@ -1607,7 +1637,13 @@ class fast_parser {
       std::size_t duplicate_index = 0;
       bool duplicate_found = false;
       bool duplicate_in_pending = false;
-      if (!fallback) {
+      bool check_duplicate = true;
+      if (key_length < 64U) {
+        const std::uint64_t length_bit = std::uint64_t{1} << key_length;
+        check_duplicate = (seen_key_lengths & length_bit) != 0U;
+        seen_key_lengths |= length_bit;
+      }
+      if (check_duplicate && !fallback) {
         const std::size_t current_end = builder_.member_count();
         const std::size_t found = builder_.find_member_duplicate(
             member_start, current_end, key_offset, key_length);
@@ -1615,7 +1651,7 @@ class fast_parser {
           duplicate_index = found;
           duplicate_found = true;
         }
-      } else {
+      } else if (check_duplicate) {
         for (std::size_t i = pending_mark; i < pending_.size(); ++i) {
           const pending_member& entry = pending_[i];
           if (entry.key_length != key_length) {
