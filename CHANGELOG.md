@@ -48,6 +48,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **simd, tests:** Harden SIMD portability and kernel bounds ([#150](https://github.com/wilkolbrzym/reflect/pull/150)).
 - **json, tests:** Avoid recursive node destruction and copying ([#163](https://github.com/wilkolbrzym/reflect/pull/163)).
 - **json, tests:** Bound typed extraction error fallback ([#164](https://github.com/wilkolbrzym/reflect/pull/164)).
+- **build, ci, docs, tests, tooling:** Harden runtime, C ABI, and CLI edge cases ([#161](https://github.com/wilkolbrzym/reflect/pull/161)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
