@@ -2515,7 +2515,9 @@ void expect_failure_at(
         check(!second.has_value(), "nul container rejected");
         check(stream.failed(), "nul container failure latched");
         check_eq(stream.error()->offset, std::size_t{3});
-        check_eq(stream.error()->code, error_code::invalid_number);
+        check_eq(stream.error()->code, error_code::syntax);
+        check_eq(std::string_view{stream.error()->message},
+                 std::string_view{"invalid control character"});
         check_eq(std::string_view{stream.error()->path},
                  std::string_view{"/1"});
         auto validated =
@@ -2539,7 +2541,9 @@ void expect_failure_at(
         check(!next.has_value(), "nul scalar rejected");
         check(stream.error() != nullptr, "nul scalar error present");
         check_eq(stream.error()->offset, std::size_t{1});
-        check_eq(stream.error()->code, error_code::invalid_number);
+        check_eq(stream.error()->code, error_code::syntax);
+        check_eq(std::string_view{stream.error()->message},
+                 std::string_view{"invalid control character"});
         auto validated = reflect::json::validate_many(input);
         check(!validated.has_value(), "nul scalar validate_many fails");
         if (!validated) {
@@ -2574,9 +2578,9 @@ void expect_failure_at(
         check(it == stream.end(), "rebind malformed at end");
         check(stream.failed(), "rebind malformed latched");
         check(stream.error() != nullptr, "rebind error present");
-        check_eq(stream.error()->offset, std::size_t{18});
+        check_eq(stream.error()->offset, std::size_t{21});
         check_eq(stream.error()->line, std::uint32_t{1});
-        check_eq(stream.error()->column, std::uint32_t{19});
+        check_eq(stream.error()->column, std::uint32_t{22});
         check_eq(std::string_view{stream.error()->path},
                  std::string_view{"/2"});
       }
