@@ -48,7 +48,9 @@ fields. Parser, scanner, lexer, on-demand, clean, and reflection paths
 populate codes; parser, scanner, on-demand, and clean errors locate line and
 column against the input, while DOM reflection and DOM checked getters
 populate paths with offset 0 and line/column 0 because DOM nodes do not retain
-source offsets.
+source offsets. Reflection traversal reports `max_depth` with message
+`maximum nesting depth exceeded` beyond `reflect::engine::reflection_max_depth`
+(4096), with offset 0, line/column 0, and a populated path.
 
 The legacy `error{offset, message}` constructor still works; it leaves `code`
 as `syntax` and `path` empty. Malformed input never throws. Checked accessors
@@ -70,8 +72,11 @@ mismatch.
   prefixed with the document index (`/<index>...`); framing errors use
   `/<next-document-index>`.
 - File I/O helpers use `error_code::custom` with a descriptive message for
-  filesystem failures; JSON parse errors from `parse_file` remain parser
-  errors unchanged.
+  filesystem failures, non-regular read targets (`not a regular file:
+  '<path>'`), read-size violations (`content too large for file '<path>'`,
+  default limit `reflect::json::io::max_text_file_bytes` = 4294967295 with an
+  optional `max_bytes` argument), and read allocation failures; JSON parse
+  errors from `parse_file` remain parser errors unchanged.
 
 Diagnostics from parser, scanner, on-demand, and clean paths include
 1-based line and column. `locate_error` only fills location when `line == 0`,
@@ -99,9 +104,15 @@ stack. The recursive DOM parser (used by `parser::parse` and by
 reflection/on-demand typed fallbacks that materialize a DOM) additionally caps
 container nesting at 1024 for stack safety and reports `max_depth` beyond that;
 the scanner-backed on-demand `document::parse`/`parse`, scanner, stream,
-builder, and direct typed reader paths enforce the 4096 clamp. The `clean`
-functions (`minify`, `pretty`, `canonical`, `prune`, `merge`, `fingerprint`,
-`shape`) take no `parse_options` and use the default limit of 512 nesting.
+builder, and direct typed reader paths enforce the 4096 clamp. Reflection
+conversion has a separate hard bound, `reflect::engine::reflection_max_depth`
+(4096, equal to `hard_max_depth`): `from_document`/`from_value` return
+`max_depth` with message `maximum nesting depth exceeded` beyond it, while
+`to_document`/`stringify` throw `std::length_error` with that message. This
+bound applies to DOM/value conversion regardless of how the document was
+built. The `clean` functions (`minify`, `pretty`, `canonical`, `prune`,
+`merge`, `fingerprint`, `shape`) take no `parse_options` and use the default
+limit of 512 nesting.
 `parse_options` defaults to `duplicates = last_wins`; the fluent
 `json::builder` has a separate `builder_options` whose default is `reject`.
 
@@ -147,16 +158,22 @@ value.
 ## Exceptions, threads, and limits
 
 - Normal APIs do not throw for malformed input; errors are returned in
-  `std::expected`. One documented exception: serializing an enum value that is
-  not listed in its `reflect_enum` table through `engine::to_document` /
-  `reflect::json::stringify` throws `std::invalid_argument`; the fluent
+  `std::expected`. Documented reflection exceptions: serializing an enum value
+  that is not listed in its `reflect_enum` table through `engine::to_document`
+  / `reflect::json::stringify` throws `std::invalid_argument`; a reflected
+  value whose container nesting exceeds `engine::reflection_max_depth` (4096)
+  throws `std::length_error` with message `maximum nesting depth exceeded`
+  through `engine::to_document` / `reflect::json::stringify`. The fluent
   `json::builder::value` catches conversion exceptions and latches an error
   value instead.
 - Benchmark comparison code may use third-party exceptions internally; that is
   outside the Reflect library.
 - Default parser depth limit is 512 (`parse_options::max_depth`), clamped to
   `engine::format::hard_max_depth` (4096). Scanner input size is capped by
-  32-bit byte offsets. Duplicate-key policy defaults to last-value-wins with
+  32-bit byte offsets. `reflect::json::io::read_text_file` and `parse_file`
+  read regular files only, default to `max_text_file_bytes` (`uint32_t` max),
+  accept an optional `max_bytes` limit, and convert read allocation failures
+  to `custom` errors. Duplicate-key policy defaults to last-value-wins with
   first position and is configurable with `parse_options::duplicates`. Trailing
   data is rejected unless `allow_trailing = true`. Raw string bytes are UTF-8
   validated unless `validate_utf8 = false` (escape validation always remains

@@ -135,6 +135,8 @@ Duplicate field name behavior:
 ## Conversion API
 
 ```cpp
+inline constexpr std::size_t reflection_max_depth = 4096;
+
 template <class T>
 document to_document(const T& input);
 
@@ -150,13 +152,27 @@ result<T> from_value(const value& input);
 - `from_document` converts the root value; `from_value` converts a value view.
   Both return `result<T>` with reflection errors (offset 0, line 0, column 0,
   populated path).
-- `to_document` can throw `std::invalid_argument` with message
+- Depth limit: reflected container nesting is bounded by
+  `reflection_max_depth` (4096), matching `engine::format::hard_max_depth`.
+  The root starts at depth 0; optional and enum wrappers do not add depth, and
+  each vector, fixed sequence, map/unordered_map, or reflected object
+  (including inherited objects) increments depth for its elements/fields. Up
+  to 4096 nested containers are accepted; entering a container at depth 4096
+  or deeper fails.
+  - `from_document`/`from_value` return `error_code::max_depth` with message
+    `maximum nesting depth exceeded`. Enclosing field/index wrappers still add
+    their usual `field '<name>': ` message prefix and path segments.
+  - `to_document` throws `std::length_error` with `what()` message
+    `maximum nesting depth exceeded`.
+- `to_document` can also throw `std::invalid_argument` with message
   `enum value is not listed in reflect_enum` when an enum with a
   `reflect_enum` table has an unlisted value; allocation failures can also
   propagate. All malformed-value errors on conversion are returned as values.
-- `json::builder::value<T>` and `json::stringify<T>` catch/serialize
-  conversion exceptions according to their own contracts (see
-  [builder](../json/builder.md) and [serializer](../json/serializer.md)).
+- `json::builder::value<T>` catches conversion exceptions according to its
+  own contract (see [builder](../json/builder.md)).
+  `json::stringify<T>`/`stringify_to<T>` propagate conversion exceptions,
+  including the depth `std::length_error`, when they use the `to_document`
+  fallback path (see [serializer](../json/serializer.md)).
 
 ## Supported value types
 
@@ -207,10 +223,14 @@ result<T> from_value(const value& input);
 ## Error contract
 
 - Codes: `type_mismatch`, `missing_field`, `out_of_range`,
-  `number_out_of_range`, `custom`, and `duplicate_key` for runtime duplicate
-  inherited/reflected field names.
+  `number_out_of_range`, `max_depth`, `custom`, and `duplicate_key` for
+  runtime duplicate inherited/reflected field names.
 - Messages preserve `missing field 'x'`, `field 'x': ...`, `expected ...`,
-  `integer out of range`, and `number out of range`.
+  `integer out of range`, `number out of range`, and
+  `maximum nesting depth exceeded` (a depth failure reached through an
+  enclosing field is prefixed with `field '<name>': `).
+- Depth failures have `offset == 0`, `line == 0`, `column == 0`, and a
+  populated `path` when reached through fields/indices.
 - `path` is assembled from field names, map/object keys, and vector/array
   indices with `~0`/`~1` escaping for object keys.
 - Conversion errors have `offset == 0`, `line == 0`, `column == 0` because the

@@ -45,19 +45,29 @@ int main() {
 }
 ```
 
-- `read_text_file(path)` / `write_text_file(path, content)` read and write
-  exact bytes in binary mode with no newline translation or trimming.
-  `write_text_file` truncates an existing file.
-- `parse_file(path, parse_options = {})` reads, parses, and returns an owning
-  `engine::document`; parser errors are preserved unchanged.
+- `read_text_file(path, max_bytes = max_text_file_bytes)` reads regular files
+  only as exact binary bytes in binary mode with no newline translation or
+  trimming. Directories and special files fail with `error_code::custom`
+  (`path is a directory: '<path>'` / `not a regular file: '<path>'`).
+  `max_text_file_bytes` is `std::numeric_limits<std::uint32_t>::max()`
+  (4294967295), matching 32-bit engine/parser offsets. Files larger than
+  `max_bytes` fail with `content too large for file '<path>'`; exactly
+  `max_bytes` is accepted and `0` permits only empty files. Read allocation
+  failures are returned as `custom` errors, never exceptions.
+- `write_text_file(path, content)` writes exact bytes in binary mode with no
+  newline translation or trimming and truncates an existing file.
+- `parse_file(path, parse_options = {}, max_bytes = max_text_file_bytes)`
+  reads with the same regular-file and size contract (forwarding `max_bytes`),
+  parses, and returns an owning `engine::document`; parser errors are
+  preserved unchanged.
 - `write_file(path, doc_or_value, write_options = {})` serializes a document
   or value with `write_options` and writes the exact bytes.
-- Filesystem failures return `engine::error_code::custom` with a descriptive
-  message and zero location.
+- Filesystem and read-limit failures return `engine::error_code::custom` with
+  a descriptive message and zero location.
 
 The module exports `reflect::json::io::parse_options` (alias of
 `engine::format::parse_options`), `write_options` (alias of
-`reflect::json::write_options`), and `owning_document` (alias of
-`engine::document`).
+`reflect::json::write_options`), `owning_document` (alias of
+`engine::document`), and `max_text_file_bytes`.
 
 See `examples/io/io.cpp`.

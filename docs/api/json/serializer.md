@@ -113,9 +113,14 @@ For `stringify(const T&)` and `stringify_to(out, const T&)`:
   value throws `std::invalid_argument` with message
   `enum value is not listed in reflect_enum` in both the direct typed path and
   the DOM conversion path.
+- A reflected value whose container nesting exceeds
+  `engine::reflection_max_depth` (4096) throws `std::length_error` with
+  message `maximum nesting depth exceeded` when serialization uses the
+  `to_document` conversion path. The same exception propagates from
+  `stringify_to`.
 - `stringify_to` validates enum tables before clearing `out` on the direct
   path and builds the document before clearing `out` on the DOM path, so `out`
-  is not partially overwritten when an enum exception is thrown.
+  is not partially overwritten when an enum or depth exception is thrown.
 - Allocation failures can propagate as `std::bad_alloc`.
 
 ## Ownership and threading
