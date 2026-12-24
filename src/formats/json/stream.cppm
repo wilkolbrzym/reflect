@@ -17,6 +17,10 @@ import reflect.engine;
 import reflect.engine.format;
 import reflect.engine.reflection;
 import reflect.json.ondemand;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+import reflect.sanitize.core;
+import reflect.sanitize.runtime;
+#endif
 
 export namespace reflect::json::stream {
 
@@ -230,6 +234,11 @@ inline std::string path_with_index(std::size_t index,
 
 inline void rebase_error(engine::error& problem, std::size_t base,
                          std::size_t index, std::string_view full_source) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  reflect::sanitize::runtime::check_stream_rebase_witness(
+      full_source.size(), base, problem.offset,
+      reflect::sanitize::runtime::site_stream_rebase_error);
+#endif
   problem.offset += base;
   problem.line = 0;
   problem.column = 0;
@@ -536,6 +545,11 @@ class stream_document {
       return value;
     }
     engine::error problem = std::move(value.error());
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    reflect::sanitize::runtime::check_stream_rebase_witness(
+        full_source_.size(), offset_, problem.offset,
+        reflect::sanitize::runtime::site_stream_rebase);
+#endif
     problem.offset += offset_;
     problem.line = 0;
     problem.column = 0;
@@ -738,6 +752,11 @@ class document_stream {
 
   engine::result<stream_document> parse_value_at(std::size_t begin,
                                                  std::size_t end) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    reflect::sanitize::runtime::check_stream_segment_witness(
+        input_.size(), begin, end,
+        reflect::sanitize::runtime::site_stream_segment_bounds);
+#endif
     const std::string_view slice = input_.substr(begin, end - begin);
     engine::result<ondemand::document> parsed =
         ondemand::document::parse(slice, options_.value_options);

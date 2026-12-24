@@ -6,6 +6,7 @@ module;
 #include <cstring>
 #include <expected>
 #include <limits>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -34,6 +35,10 @@ export module reflect.json.scanner;
 import reflect.engine;
 import reflect.engine.format;
 import reflect.simd;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+import reflect.sanitize.core;
+import reflect.sanitize.runtime;
+#endif
 
 #if defined(REFLECT_SCANNER_AVX2_WRITER)
 #if defined(__clang__)
@@ -1766,6 +1771,13 @@ class stage1_indexer {
     if constexpr (Full) {
       valid = ~std::uint64_t{0};
     }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    reflect::sanitize::runtime::check_simd_block_witness(
+        reflect::sanitize::core::simd_block_witness{
+            size_, pos, static_cast<std::size_t>(popcount64(valid)), valid,
+            masks.structural},
+        reflect::sanitize::runtime::site_scanner_simd_block);
+#endif
     const std::uint64_t ws = masks.whitespace;
     const std::uint64_t structural = masks.structural;
     const std::uint64_t quote = masks.quote;
@@ -2249,6 +2261,30 @@ inline engine::result<structural_index> structural_index::build(
   }
   engine::format::parse_options effective = options;
   effective.max_depth = engine::format::effective_max_depth(options);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  static_assert(static_cast<std::uint8_t>(token_kind::object) ==
+                    static_cast<std::uint8_t>(
+                        reflect::sanitize::core::tape_kind::object),
+                "scanner and sanitize tape kinds must agree");
+  const auto verify_tape_witness =
+      [&input, &options, &effective](const std::vector<token>& tokens) {
+        if (options.allow_trailing) {
+          return;
+        }
+        std::vector<reflect::sanitize::core::tape_token> witness;
+        witness.reserve(tokens.size());
+        for (const token& entry : tokens) {
+          witness.push_back(reflect::sanitize::core::tape_token{
+              entry.begin, entry.end, entry.subtree_end, entry.count,
+              static_cast<reflect::sanitize::core::tape_kind>(
+                  static_cast<std::uint8_t>(entry.kind))});
+        }
+        reflect::sanitize::runtime::check_tape_witness(
+            std::span<const reflect::sanitize::core::tape_token>{witness},
+            input, effective.max_depth,
+            reflect::sanitize::runtime::site_scanner_tape_build);
+      };
+#endif
   std::vector<token> tape;
   if (input.size() <= detail::kMaxFastInput &&
       !options.allow_trailing &&
@@ -2256,6 +2292,9 @@ inline engine::result<structural_index> structural_index::build(
     if (detail::run_fast_scan(input, effective, tape)) {
       structural_index result;
       result.tokens_ = std::move(tape);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      verify_tape_witness(result.tokens_);
+#endif
       return result;
     }
     tape.clear();
@@ -2282,6 +2321,9 @@ inline engine::result<structural_index> structural_index::build(
     }
     structural_index result;
     result.tokens_ = std::move(fallback_tape);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    verify_tape_witness(result.tokens_);
+#endif
     return result;
   }
   tape.reserve(raw.size() / 2 + 32);
@@ -2297,6 +2339,9 @@ inline engine::result<structural_index> structural_index::build(
   }
   structural_index result;
   result.tokens_ = std::move(tape);
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  verify_tape_witness(result.tokens_);
+#endif
   return result;
 }
 

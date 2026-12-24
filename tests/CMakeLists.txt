@@ -22,6 +22,10 @@ target_sources(
     architecture/test_architecture.cpp
     conformance/test_conformance.cpp
     engine/test_format.cpp
+    sanitize/test_sanitize.cpp
+    sanitize/test_runtime.cpp
+    sanitize/test_shadow.cpp
+    sanitize/test_witness.cpp
     simd/test_simd.cpp
     simd/test_simd_avx512.cpp
     scanner/test_scanner.cpp
@@ -98,3 +102,38 @@ foreach(test_name IN LISTS reflect_test_names)
 endforeach()
 
 message(STATUS "Registered ${reflect_test_count} focused Reflect tests with CTest")
+
+if(TARGET reflectsan_rt)
+  add_executable(
+    reflectsan_rt_c_tests
+    sanitize/reflectsan_rt_c_test.c
+  )
+  set_target_properties(
+    reflectsan_rt_c_tests
+    PROPERTIES
+      C_STANDARD 11
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+      LINKER_LANGUAGE CXX
+  )
+  target_link_libraries(reflectsan_rt_c_tests PRIVATE reflectsan_rt)
+  add_test(NAME sanitize.rt.c_abi COMMAND reflectsan_rt_c_tests)
+
+  add_executable(
+    reflectsan_rt_parity_tests
+    sanitize/reflectsan_rt_parity.cpp
+  )
+  target_link_libraries(
+    reflectsan_rt_parity_tests
+    PRIVATE reflect::reflect reflectsan_rt
+  )
+  add_test(NAME sanitize.rt.abi_parity COMMAND reflectsan_rt_parity_tests)
+
+  set_tests_properties(
+    sanitize.rt.c_abi
+    sanitize.rt.abi_parity
+    PROPERTIES
+      LABELS "unit;sanitize"
+      TIMEOUT 120
+  )
+endif()

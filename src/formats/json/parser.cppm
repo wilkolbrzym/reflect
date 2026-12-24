@@ -26,6 +26,10 @@ import reflect.engine;
 import reflect.engine.format;
 import reflect.json.lexer;
 import reflect.simd;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+import reflect.sanitize.core;
+import reflect.sanitize.runtime;
+#endif
 
 namespace reflect::json::parser::detail {
 
@@ -217,6 +221,12 @@ class parser {
       static_cast<void>(fail(pos_, "unexpected trailing data"));
       return error_result();
     }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    reflect::sanitize::runtime::check_parser_witness(
+        reflect::sanitize::core::parser_witness{
+            input_.size(), pos_, source_base_, pending_.size(), input_},
+        reflect::sanitize::runtime::site_parser_run);
+#endif
     return builder_.finish(root);
   }
 
@@ -898,6 +908,13 @@ class parser {
   }
 
   bool parse_value(std::uint32_t& out, std::size_t depth) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    reflect::sanitize::runtime::check_parser_witness(
+        reflect::sanitize::core::parser_witness{
+            input_.size(), pos_, source_base_, 0, input_, depth,
+            options_.max_depth, false},
+        reflect::sanitize::runtime::site_parser_value_boundary);
+#endif
     char current = 0;
     if (!skip_whitespace_peek(current)) {
       return fail(pos_, "unexpected end of input");
