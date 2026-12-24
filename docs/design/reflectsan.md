@@ -1,14 +1,15 @@
 # ReflectSan design: fused, deterministic sanitizer for Reflect
 
 Status: design proposal for issue #68 with implemented core, runtime, and
-shadow layers plus opt-in witness hooks. This document separates the
+shadow layers, the standalone `reflectsan_rt` C ABI library slice, the opt-in
+`reflectsan` CLI, and opt-in witness hooks. This document separates the
 implemented `reflect.sanitize.core`, `reflect.sanitize.runtime`,
 `reflect.sanitize.shadow`, complete `reflectsan.report.v1` writer with
-allocation-free fatal output, deterministic shadow/quarantine slice, and
-opt-in Reflect witness hooks from the compiler pass, automatic hook
-insertion, CLI compile/run subcommands, and CI integration that remain
-proposed. Unless a section is explicitly marked "Implemented", the artifacts
-described here do not exist yet.
+allocation-free fatal output, deterministic shadow/quarantine slice, standalone
+C ABI runtime library slice, CLI subcommands, and opt-in Reflect witness hooks
+from the compiler pass, automatic hook insertion, and full CI integration that
+remain proposed. Unless a section is explicitly marked "Implemented", the
+artifacts described here do not exist yet.
 
 ## 1. Summary
 

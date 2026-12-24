@@ -65,6 +65,11 @@ directly.
 | `reflect.json.stream` | [json/stream.md](api/json/stream.md) |
 | `reflect.json.validate` | [json/validate.md](api/json/validate.md) |
 
+The opt-in standalone ReflectSan C ABI static library target `reflectsan_rt`
+is documented in [api/sanitize.md](api/sanitize.md) under "C ABI runtime
+library"; it has no C++ module name and is built only when
+`REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS` is enabled.
+
 ## Corrections from the previous single-page reference
 
 The domain pages are authoritative. The following previously stated details
