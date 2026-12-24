@@ -109,19 +109,20 @@ emitted before its CI job exists so later wiring needs no planner change.
 | Scope and selection | Normal | ASan | UBSan | ReflectSan | Fuzz PR per target | Stress |
 | --- | --- | --- | --- | --- | --- | --- |
 | docs-only | 0 | 0 | 0 | 0 | 0 | 0 |
-| benchmark-only | 15 | 15 | 15 | 20 | 2 | 20 |
-| tests, examples, or non-core targeted | 20 | 20 | 20 | 25 | 2 | 30 |
-| core targeted | 30 | 30 | 30 | 40 | 5 | 45 |
-| full selection for core or build | 40 | 40 | 40 | 50 | 5 | 60 |
-| CI or tooling full | 30 | 25 | 25 | 35 | 3 | 30 |
-| `priority: high` or `priority: critical` bonus | +10 | +10 | +10 | +10 | +3 | +30 |
+| benchmark-only | 5 | 5 | 5 | 20 | 2 | 20 |
+| tests, examples, or non-core targeted | 5 | 10 | 10 | 25 | 2 | 30 |
+| core targeted | 10 | 15 | 15 | 40 | 5 | 45 |
+| full selection for core or build | 15 | 15 | 15 | 50 | 5 | 60 |
+| CI or tooling full | 10 | 10 | 10 | 35 | 3 | 30 |
+| `priority: high` or `priority: critical` bonus | +5 | +5 | +5 | +10 | +3 | +30 |
 
-Floors are 10 minutes for normal and sanitizer budgets, 15 for ReflectSan and
-stress, and 2 for fuzz PR runs. Ceilings are 60 for normal and sanitizer, 70
-for ReflectSan, 120 for stress, and 15 for fuzz. Clamping applies only to
+Floors are 5 minutes for normal and sanitizer budgets, 15 for ReflectSan and
+stress, and 2 for fuzz PR runs. Ceilings are 20 for normal and sanitizer, 70
+for ReflectSan, 120 for stress, and 10 for fuzz. Clamping applies only to
 active budgets; docs-only zero budgets stay zero. Priority bonuses also apply
 only to active budgets, so a docs-only change with `priority: critical` still
-schedules no build.
+schedules no build. Measurements and the rules used to calibrate these values
+are recorded under [Budget calibration](#budget-calibration).
 
 Precedence is deterministic:
 
@@ -170,8 +171,59 @@ input defaults to 60 with a 120-minute maximum, and the job timeout ceiling is
 always the selected budget plus the manifest setup allowance. Stress accepts
 exit code 124 only when the loop reaches its own budget deadline; early timeout
 signals and test failures are red. ReflectSan budget wiring remains pending
-until a ReflectSan CI job exists. `scripts/ci/test_workflow_budget.py` covers
+until a ReflectSan CI job exists (tracked in #153). `scripts/ci/test_workflow_budget.py` covers
 the parser, validation, dispatch overrides, manifest drift, and CLI paths.
+
+#### Budget calibration
+
+The budget tables were calibrated on 2026-12-24 from measured repository
+baseline timings. Measurements combine successful GitHub Actions CI runs on
+Ubuntu 24.04 runners (4 vCPU) with one clean local GCC 16 Debug build and full
+CTest run on the same tree:
+
+| Measurement | Baseline |
+| --- | --- |
+| Full suite, 1294 focused tests, GCC 16 Debug (CI run 51522427733, commit 758b346) | 16.8 s |
+| Full suite, 1294 focused tests, Clang 23 Debug (same run) | 24.5 s |
+| Full suite, 1294 focused tests, GCC 16 Release (same run) | 8.9 s |
+| Full suite, 1294 focused tests, Clang 23 Release (same run) | 9.9 s |
+| Full suite, 1294 focused tests, GCC 16 ARM64 Debug (same run) | 26.9 s |
+| Full suite, 1294 focused tests, Clang 23 ASan+UBSan (same run) | 106.6 s |
+| Full suite, 1294 focused tests, GCC 16 ASan+UBSan (same run) | 300.0 s |
+| Full suite, 1343 focused tests, GCC 16 Debug (local clean configure/build/ctest; build 179 s, CTest 85.7 s) | 85.7 s |
+| Recent main CI targeted test steps (8 push runs) | 6-32 s normal, 72-300 s sanitizer |
+| Recent main CI build and install overhead per job | 1.5-5.2 min |
+| Label-triggered Fuzz run, 4 targets at 2 min each (run 51579196934) | 121-122 s per target; build 26-46 s |
+| Manual Sanitizer stress runs, 60 min budget (runs 51369046365, 51343336701, 51323265322) | 61-65 min job time, success at deadline |
+
+Calibration rules:
+
+- Normal budgets: the slowest measured full-suite run is 85.7 s locally with
+  1343 tests and 26.9 s on CI. The 5-minute floor is at least 3.5x the slowest
+  full-suite measurement and bounds every targeted selection; targeted and
+  benchmark-only rows use the floor, core-targeted uses 10 minutes,
+  full-core-build uses 15 minutes, CI/tooling full uses 10 minutes, and the
+  high/critical priority bonus adds 5 minutes within the 20-minute ceiling
+  (about 14x the local baseline).
+- Sanitizer budgets: the slowest measured full-suite run is 300.0 s (GCC 16
+  ASan+UBSan, 5.0 minutes). Targeted and CI/tooling full rows use 10 minutes
+  (2x), core-targeted and full rows use 15 minutes (3x), benchmark-only uses
+  the 5-minute floor (one measured full-suite pass), the priority bonus adds
+  5 minutes, and the 20-minute ceiling caps boosted plans at 4x.
+- Fuzz PR budgets: a 2-minute target run measured 121-122 s wall time with a
+  26-46 s build. The floor is 2 minutes, matching that run; targeted rows use 2
+  minutes, CI/tooling full uses 3 minutes, core/full rows use 5 minutes, the
+  high/critical bonus adds 3 minutes, and the 10-minute ceiling bounds PR plans.
+  Manual dispatches keep the 60-minute default and 120-minute maximum.
+- Stress budgets: measured 60-minute dispatch runs completed successfully at
+  their deadline in 61-65 minute jobs. Rows are 20/30/45/60 minutes
+  (4x/6x/9x/12x the measured 5-minute full sanitizer pass), the floor is 15
+  minutes (3x a pass), the ceiling is 120 minutes matching the manual maximum,
+  the priority bonus adds 30 minutes within the ceiling, and manual dispatches
+  keep the 60-minute default and 120-minute maximum.
+- ReflectSan floor, ceiling, rows, and priority bonus remain at their initial
+  conservative values because no ReflectSan CI job or measured timings exist
+  yet; recalibration is tracked in #153.
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. The `Auto-label pull requests`

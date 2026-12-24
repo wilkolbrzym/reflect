@@ -333,7 +333,7 @@ def main() -> int:
     bad["budgets"]["rows"]["targeted"].pop("fuzz")
     drift_cases.append(("budget row kind drift", bad, "missing kinds: fuzz"))
     bad = copy.deepcopy(base_manifest)
-    bad["budgets"]["rows"]["targeted"]["normal"] = 5
+    bad["budgets"]["rows"]["targeted"]["normal"] = 4
     drift_cases.append(("budget row bounds drift", bad, "outside bounds"))
     bad = copy.deepcopy(base_manifest)
     bad["budgets"]["priority_bonus"].pop("stress")
@@ -486,9 +486,9 @@ def main() -> int:
     check(
         targeted_budget["budgets"]
         == {
-            "normal": 30,
-            "asan": 30,
-            "ubsan": 30,
+            "normal": 10,
+            "asan": 15,
+            "ubsan": 15,
             "reflectsan": 40,
             "fuzz": 5,
             "stress": 45,
@@ -498,9 +498,9 @@ def main() -> int:
     check(
         targeted_budget["job_timeout_minutes"]
         == {
-            "test": 50,
-            "arm64": 50,
-            "sanitize": 50,
+            "test": 30,
+            "arm64": 30,
+            "sanitize": 35,
             "reflectsan": 60,
             "fuzz": 25,
             "stress": 65,
@@ -513,8 +513,8 @@ def main() -> int:
         BUILD_LABELS + ["priority: high"],
     )
     high_budget = budget_for_plan(base_manifest, high_plan)
-    check(high_budget["budgets"]["normal"] == 40, "priority high adds original bonus")
-    check(high_budget["job_timeout_minutes"]["test"] == 60, "priority high timeout")
+    check(high_budget["budgets"]["normal"] == 15, "priority high adds original bonus")
+    check(high_budget["job_timeout_minutes"]["test"] == 35, "priority high timeout")
     docs_high_plan = plan_for(
         base_manifest, ["docs/usage.md"], DOC_LABELS + ["priority: high"]
     )
@@ -592,7 +592,7 @@ def main() -> int:
         ),
         (
             "budget bounds",
-            {"budgets": json.dumps({**targeted_budget["budgets"], "normal": 5})},
+            {"budgets": json.dumps({**targeted_budget["budgets"], "normal": 4})},
             "outside bounds",
         ),
         (
