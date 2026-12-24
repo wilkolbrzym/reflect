@@ -665,6 +665,10 @@ class value {
  public:
   value() noexcept = default;
 
+  // True for handles that refer to a stored document node; false for
+  // default-constructed handles and lookups that produce no node.
+  bool valid() const noexcept;
+  bool failed() const noexcept { return !valid(); }
   kind type() const noexcept;
   bool is_null() const noexcept;
   bool is_bool() const noexcept;
@@ -984,6 +988,10 @@ inline const document::member* value::find_member(std::string_view key) const no
     }
   }
   return nullptr;
+}
+
+inline bool value::valid() const noexcept {
+  return node_ != nullptr;
 }
 
 [[gnu::always_inline]] inline kind value::type() const noexcept {
