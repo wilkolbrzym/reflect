@@ -1208,6 +1208,46 @@ inline void minify_copy(minify_state& state, const char* src,
   state.written += length;
 }
 
+// Marks bytes preceded by an odd run of backslashes and carries escape state
+// into the next block.
+inline std::uint64_t minify_escaped_chars(std::uint64_t backslash,
+                                          std::uint64_t& carry) noexcept {
+  if (backslash == 0) {
+    const std::uint64_t escaped = carry;
+    carry = 0;
+    return escaped;
+  }
+  constexpr std::uint64_t kOddBits = 0xAAAAAAAAAAAAAAAAULL;
+  const std::uint64_t potential_escape = backslash & ~carry;
+  const std::uint64_t maybe_escaped = potential_escape << 1;
+  const std::uint64_t maybe_escaped_and_odd = maybe_escaped | kOddBits;
+  const std::uint64_t even_series_codes_and_odd =
+      maybe_escaped_and_odd - potential_escape;
+  const std::uint64_t escape_and_terminal_code =
+      even_series_codes_and_odd ^ kOddBits;
+  const std::uint64_t escaped =
+      escape_and_terminal_code ^ (backslash | carry);
+  const std::uint64_t escape = escape_and_terminal_code & backslash;
+  carry = escape >> 63;
+  return escaped;
+}
+
+// Update string and escape state across a block whose bytes are copied
+// verbatim (no whitespace). Unescaped quotes toggle string state in parallel.
+inline void minify_update_state(minify_state& state, std::size_t length,
+                                std::uint64_t quote,
+                                std::uint64_t backslash) noexcept {
+  const std::uint64_t all = low_bits_mask(length);
+  std::uint64_t carry = state.pending_escape ? std::uint64_t{1} : 0;
+  const std::uint64_t escaped =
+      minify_escaped_chars(backslash & all, carry);
+  state.pending_escape = (carry & 1U) != 0;
+  const std::uint64_t unescaped_quotes = quote & all & ~escaped;
+  if ((static_cast<unsigned>(std::popcount(unescaped_quotes)) & 1U) != 0) {
+    state.in_string = !state.in_string;
+  }
+}
+
 // Compact one classified block (up to 64 bytes) of an already-validated JSON
 // document. Outside strings only JSON whitespace is dropped; inside strings
 // every byte is copied verbatim and backslash-escaped bytes are consumed as
@@ -1219,6 +1259,16 @@ inline void minify_block(minify_state& state, const char* data,
   const std::uint64_t quote = masks.quote & all;
   const std::uint64_t backslash = masks.backslash & all;
   const std::uint64_t whitespace = masks.whitespace & all;
+  if (whitespace == 0) {
+    minify_copy(state, data, length);
+    minify_update_state(state, length, quote, backslash);
+    return;
+  }
+  if (state.in_string && (quote | backslash) == 0) {
+    state.pending_escape = false;
+    minify_copy(state, data, length);
+    return;
+  }
   std::size_t index = 0;
   if (state.pending_escape) {
     state.dst[state.written++] = data[0];
@@ -1298,17 +1348,27 @@ inline std::string minify_validated(std::string_view input) {
   detail::minify_state state;
   state.dst = out.data();
   std::size_t position = 0;
+  constexpr std::size_t kBatchBlocks = 8;
+  constexpr std::size_t kBatchBytes = kBatchBlocks * 64;
+  simd::block_masks batch[kBatchBlocks];
+  const char* const data = input.data();
+  while (position + kBatchBytes <= input.size()) {
+    simd::classify_blocks(data + position, kBatchBlocks, batch);
+    for (std::size_t block = 0; block < kBatchBlocks; ++block) {
+      detail::minify_block(state, data + position + block * 64, 64,
+                           batch[block]);
+    }
+    position += kBatchBytes;
+  }
   while (position + 64 <= input.size()) {
-    detail::minify_block(
-        state, input.data() + position, 64,
-        simd::classify_block(input.data() + position));
+    detail::minify_block(state, data + position, 64,
+                         simd::classify_block(data + position));
     position += 64;
   }
   if (position < input.size()) {
     const std::size_t tail = input.size() - position;
-    detail::minify_block(
-        state, input.data() + position, tail,
-        simd::classify_tail(input.data() + position, tail));
+    detail::minify_block(state, data + position, tail,
+                         simd::classify_tail(data + position, tail));
   }
   out.resize(state.written);
   return out;

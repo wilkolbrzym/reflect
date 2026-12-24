@@ -102,6 +102,30 @@ std::string hex64(std::uint64_t value) {
                std::string{"\"\xc3\xa9\""});
     }};
 
+// @test clean.minify.block_boundaries
+[[maybe_unused]] static const registrar test_clean_minify_block_boundaries{
+    "clean.minify.block_boundaries", [] {
+      for (std::size_t pad = 0; pad <= 130; ++pad) {
+        std::string input{"["};
+        input.append(pad, ' ');
+        input += '"';
+        input.append(pad, 'x');
+        input += "\\\"";
+        input += "\\\\";
+        input += "\\t";
+        input.append(96, 'y');
+        input += "\",";
+        input.append(pad + 1, '\n');
+        input += "42\t]";
+        std::string expected{"[\""};
+        expected.append(pad, 'x');
+        expected += "\\\"\\\\\\t";
+        expected.append(96, 'y');
+        expected += "\",42]";
+        check_eq(clean_ok(minify(input), "minify"), expected);
+      }
+    }};
+
 // @test clean.minify.preserves_lexemes
 [[maybe_unused]] static const registrar test_clean_minify_preserves_lexemes{
     "clean.minify.preserves_lexemes", [] {
