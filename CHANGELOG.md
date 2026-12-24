@@ -33,6 +33,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, lexer, tests:** Performance: Optimize lexer scanning throughput ([#116](https://github.com/wilkolbrzym/reflect/pull/116)).
 - **json, performance, tests:** Performance: Optimize merge, pretty, and prune fallback paths ([#133](https://github.com/wilkolbrzym/reflect/pull/133)).
 - **json, performance, reflection, tests:** Performance: Reduce typed conversion and builder allocation overhead ([#119](https://github.com/wilkolbrzym/reflect/pull/119)).
+- **api, json, performance, tests:** Performance: Streamline JSON Patch conversion and diff hot paths ([#125](https://github.com/wilkolbrzym/reflect/pull/125)).
 
 ### Fixed
 
