@@ -2020,9 +2020,11 @@ class fast_stage2 {
     const std::uint32_t validation_mask =
         validate_utf8_ ? (kEscapedFlag | kNonAsciiFlag) : kEscapedFlag;
     // Every token consumes one event, so the event count is a safe capacity
-    // upper bound and lets the loop store tokens directly through out_.
-    tape_.resize(static_cast<std::size_t>(event_limit) + 16);
-    out_ = tape_.data();
+    // upper bound. Reserve once and append without zero-initializing unused
+    // tail slots; the previous resize path memset the full capacity before
+    // overwriting every written entry.
+    tape_.clear();
+    tape_.reserve(static_cast<std::size_t>(event_limit) + 16U);
     written_ = 0;
     static thread_local fast_frame frames[engine::format::hard_max_depth + 2];
     fast_frame* const frame_stack = frames;
@@ -2038,13 +2040,13 @@ class fast_stage2 {
       const char c = data[pos];
       if (c == '"') {
         if (close_cursor >= close_count) {
-          return finish(false);
+          return false;
         }
         const std::uint32_t close_pos = closes[close_cursor++];
         ++i;
         const std::uint32_t action = kStringAction.values[state];
         if (action == kActionInvalid) {
-          return finish(false);
+          return false;
         }
         state = action & 0xFFU;
         if ((action & kActionCount) != 0) {
@@ -2054,7 +2056,7 @@ class fast_stage2 {
         if ((entry & validation_mask) != 0) {
           if (!validate_string_span(data, pos, close_pos + 1,
                                     validate_utf8_)) {
-            return finish(false);
+            return false;
           }
         }
         const token_kind kind =
@@ -2070,14 +2072,14 @@ class fast_stage2 {
         continue;
       }
       if (action == kActionInvalid) {
-        return finish(false);
+        return false;
       }
       if (action < 0x300U) {
         const std::uint32_t next = action & 0x0FU;
         const bool object = action >= 0x200U;
         ++count;
         if (depth + 1 > max_depth_) {
-          return finish(false);
+          return false;
         }
         fast_frame& parent = frame_stack[depth];
         parent.tape_index = container_index;
@@ -2094,7 +2096,7 @@ class fast_stage2 {
         continue;
       }
       if (action < 0x400U) {
-        token& container = out_[container_index];
+        token& container = tape_[container_index];
         container.end = pos + 1;
         container.subtree_end = written_;
         container.count = count;
@@ -2116,7 +2118,7 @@ class fast_stage2 {
       if (!classify_scalar_fast(
               data + pos, static_cast<std::size_t>(end - pos),
               size - pos, kind)) {
-        return finish(false);
+        return false;
       }
       state = action & 0x0FU;
       ++count;
@@ -2124,21 +2126,17 @@ class fast_stage2 {
       ++i;
     }
     if (depth != 0 || state != kRootDone) {
-      return finish(false);
+      return false;
     }
-    return finish(true);
+    return true;
   }
 
  private:
-  bool finish(bool ok) {
-    tape_.resize(written_);
-    return ok;
-  }
-
   [[gnu::always_inline]] inline void push(std::uint32_t begin,
                                           std::uint32_t end,
                                           token_kind kind) {
-    out_[written_++] = token{begin, end, 0, 0, kind};
+    tape_.push_back(token{begin, end, 0, 0, kind});
+    ++written_;
   }
 
   [[gnu::noinline]] static bool validate_string_span(const char* data,
@@ -2160,7 +2158,6 @@ class fast_stage2 {
   bool validate_utf8_;
   std::size_t max_depth_;
   std::vector<token>& tape_;
-  token* out_ = nullptr;
   std::uint32_t written_ = 0;
 };
 
@@ -2190,7 +2187,6 @@ inline bool run_fast_scan(std::string_view input,
     return false;
   }
   const std::size_t event_count = stage1.count();
-  tape.reserve(event_count + 16);
   fast_stage2 stage2{input, options, stage1.events(), event_count,
                      stage1.closes(), stage1.close_count(), tape};
   const bool ok = stage2.run();
