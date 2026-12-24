@@ -203,11 +203,12 @@ Components, all proposed unless marked implemented:
   option parsing, site key/id helpers, the sorted 20-site manifest, and the
   deterministic shadow, allocation state, provenance, and quarantine state
   with fixed-capacity C structs and diagnostic outputs are exported with C
-  linkage without module imports or a `reflect` link dependency. The
-  allocation-free fatal report state/rendering, replay artifacts, and hook
-  entry points are still implemented in-process in the modules and remain to
-  be migrated behind the C ABI. The library is compiled without ReflectSan
-  instrumentation and without AVX2-only requirements.
+  linkage without module imports or a `reflect` link dependency. The C ABI
+  also exposes fixed-capacity report state/renderers and replay metadata and
+  artifact writing; the witness hook entry points are still implemented
+  in-process in the modules and remain to be migrated behind the C ABI. The
+  library is compiled without ReflectSan instrumentation and without AVX2-only
+  requirements.
 - Reflect-aware hooks, partially implemented behind `REFLECTSAN_WITNESS=ON`:
   engine builder finish/text views and element/member marks, scanner tape
   build and SIMD block classification, parser completion and value
@@ -579,7 +580,7 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   and `command.txt` under `<artifact_dir>/<sha256>/`; `fuzz` fatal handling
   writes the artifact before aborting. The artifact directory is excluded from
   the canonical option string so names and contents are directory-independent.
-- Opt-in MACRO `REFLECTSAN_WITNESS` hooks at engine `builder::finish`,
+- Opt-in `REFLECTSAN_WITNESS` hooks at engine `builder::finish`,
   `builder::text_view`, `builder::make_array_since`, and
   `builder::make_object_since`, scanner `structural_index::build` and SIMD
   block classification, parser `run` completion and per-value boundaries,
@@ -621,8 +622,9 @@ fixed/stream writer byte identity, metadata/provenance copies,
 dedup/cap/sequence behavior, option parsing, mode compatibility, policy
 precedence, site identities, manifest ordering, shadow/lifetime/quarantine/
 provenance transitions, standalone C ABI use without the module, ABI/module
-identity parity including shadow state and diagnostics, and hook fixtures with
-unchanged outputs.
+identity parity including shadow state, report state/rendering, replay
+metadata and artifacts, and diagnostics, and hook fixtures with unchanged
+outputs.
 
 Remaining proposed: Clang and GCC compiler passes, automatic hook insertion,
 C ABI migration of witness hook entry points, CI jobs, fuzzer integration, and
