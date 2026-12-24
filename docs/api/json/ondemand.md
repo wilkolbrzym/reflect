@@ -520,7 +520,7 @@ by `get<T>(key)` / `get_path<T>`.
 | `get_int32/16/8` | narrow overflow | `out_of_range` | `integer out of range` |
 | `get_double` | non-number | `type_mismatch` | `expected number` |
 | `get_double` | non-finite/overflow | `number_out_of_range` | `number out of range` |
-| `get_uint64` | non-number, negative, fraction, exponent | `type_mismatch` | `expected unsigned integer` |
+| `get_uint64` | non-number, nonzero negative, fraction, exponent | `type_mismatch` | `expected unsigned integer` |
 | `get_uint64` | outside `uint64_t` | `out_of_range` | `integer out of range` |
 | `get_uint32/16/8` | narrow overflow | `out_of_range` | `integer out of range` |
 | `get_raw_json_string` | non-string | `type_mismatch` | `expected string` |
@@ -542,10 +542,13 @@ by `get<T>(key)` / `get_path<T>`.
 - `get_path<T>(pointer)` resolves the pointer and converts; conversion error
   path is `pointer + nested_path`. Pointer lookup errors use `invalid_pointer`,
   `missing_key`, `out_of_range`, or `type_mismatch` with `path = pointer`.
-  Pointer syntax is validated before traversal (escapes, leading `/`, array
-  indices without leading zeros), matching the DOM pointer helpers. Errors are
-  located against the document source at the relevant value token (or root for
-  pointer/root errors); `at()`/`at_pointer()` return invalid handles instead.
+  An invalid root handle fails before pointer syntax and the empty-pointer root
+  shortcut with `missing_key`, message `invalid root value`, matching DOM
+  checked pointer lookup. Pointer syntax is validated before traversal
+  (escapes, leading `/`, array indices without leading zeros), matching the DOM
+  pointer helpers. Errors are located against the document source at the
+  relevant value token (or root for pointer/root errors); `at()`/`at_pointer()`
+  return invalid handles instead.
 
 ## Typed conversion
 
@@ -572,10 +575,13 @@ same value categories as engine reflection:
   for `get<T>`, map conversion, and `parse<T>`: `first_wins` keeps the first
   matching value, `last_wins` uses the last matching value (skipping invalid
   earlier duplicates for typed map conversion), and `reject` fails parsing.
-- Integral typed conversion accepts `-0` as zero for unsigned targets (a
-  lexical zero), unlike checked `get_uint64()` which rejects any leading `-`.
-  Out-of-range unsigned negatives fail with `out_of_range`,
-  `integer out of range`.
+- Integral typed conversion and checked unsigned getters (`get_uint64`,
+  `get_uint32/16/8`) accept the lexical token `-0` as zero for unsigned
+  targets. Any other negative integer fails: checked getters report
+  `type_mismatch` with message `expected unsigned integer`, while typed
+  conversion reports `out_of_range` with `integer out of range`. `-0.0` and
+  other fraction/exponent lexemes are not integer tokens and are rejected for
+  unsigned extraction.
 - Floating typed conversion rejects non-finite results and non-finite narrowing
   with `number_out_of_range`, `number out of range`; on-demand underflow to
   zero is accepted as signed zero.
