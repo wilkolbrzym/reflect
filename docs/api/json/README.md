@@ -92,7 +92,9 @@ forward to them.
   clamped to `hard_max_depth = 4096`. The recursive DOM parser additionally
   caps container nesting at `1024`; scanner/on-demand/stream/builder paths
   accept up to the clamped `4096` limit. Depth `0` permits a scalar root only;
-  `N` permits `N` levels of container nesting.
+  `N` permits `N` levels of container nesting. Reflection conversion and
+  serialization bound container nesting at `engine::reflection_max_depth`
+  (4096).
 - UTF-8 validation applies to raw bytes in strings. `\u` escapes, surrogate
   pairs, and other escape syntax are always validated strictly even when
   `validate_utf8` is false.
@@ -117,6 +119,10 @@ forward to them.
 - Input larger than `std::uint32_t` offsets is rejected with
   `error_code::custom` and message `"input too large"` by scanner/DOM/on-demand
   parse paths backed by 32-bit tape/document offsets.
+- File reads through `reflect.json.io` accept regular files only, default to
+  `max_text_file_bytes` (`std::numeric_limits<std::uint32_t>::max()`), and
+  accept an optional `max_bytes` limit; read allocation failures are returned
+  as `custom` errors. See [io.md](io.md).
 - Errors carry `code`, byte `offset`, and 1-based `line`/`column` when located;
   pointer/conversion paths use `/`-separated segments with `~0`/`~1` escaping.
 

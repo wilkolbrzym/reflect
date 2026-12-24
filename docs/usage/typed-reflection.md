@@ -139,6 +139,20 @@ its source input. `reflect::json::to_document<T>`, `from_document<T>`, and
 `from_value<T>` are convenience wrappers over the engine reflection functions
 `reflect::engine::to_document`, `from_document`, and `from_value`.
 
+## Depth limit
+
+Reflected conversion and serialization bound container nesting at
+`reflect::engine::reflection_max_depth` (4096), matching
+`engine::format::hard_max_depth`. The root starts at depth 0; each nested
+vector, fixed sequence, map, or reflected object level counts as one
+container, so up to 4096 nested containers are accepted. `from_document<T>` and
+`from_value<T>` return `error_code::max_depth` with message
+`maximum nesting depth exceeded` (nested field/index prefixes and paths are
+preserved). `to_document` and `stringify` throw `std::length_error` with
+message `maximum nesting depth exceeded` beyond the bound. This limit applies
+to DOM/value conversion regardless of how the document was created, including
+documents built directly through `engine::builder`.
+
 ## Inherited and diamond members
 
 Status note: reflection inheritance/diamond support is experimental and

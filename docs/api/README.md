@@ -114,10 +114,14 @@ the `reflect.json` umbrella.
 Almost every fallible API returns `reflect::engine::result<T>` (an alias for
 `std::expected<T, reflect::engine::error>`). Malformed input and conversion
 failures are values, never exceptions. Allocation failures can still
-propagate as `std::bad_alloc`. One documented value-conversion exception is
-serializing an enum value absent from its `reflect_enum` table through
-`engine::to_document` or the fallback serialization paths; see
-[reflection](core/reflection.md) and [serializer](json/serializer.md).
+propagate as `std::bad_alloc`, except read allocation failures in
+`reflect.json.io`, which are returned as `custom` errors. Documented
+reflection conversion exceptions are serializing an enum value absent from its
+`reflect_enum` table (`std::invalid_argument`) and serializing a value nested
+beyond `engine::reflection_max_depth` (4096) (`std::length_error` with
+`maximum nesting depth exceeded`) through `engine::to_document` or the
+fallback serialization paths; see [reflection](core/reflection.md) and
+[serializer](json/serializer.md).
 
 `error` carries a byte `offset`, human-readable `message`, `error_code code`,
 optional 1-based `line`/`column`, and pointer-like `path`. Path segments use
@@ -143,14 +147,21 @@ diagnostic with a caret line.
 | `prune_options` | all removals `true` | `remove_nulls`, `remove_empty_arrays`, `remove_empty_objects`. |
 | `merge_options` | `policy=prefer_right`, `concat_arrays=false` | Conflicts return `conflict` on `reject`. |
 | `stream_options` | `whitespace_delimited`, default `value_options` | Framing mode and per-document parse options. |
+| `engine::reflection_max_depth` | `4096` | Reflection conversion/serialization container bound; matches `hard_max_depth`. |
+| `io::max_text_file_bytes` | `uint32_t` max (`4294967295`) | Default byte limit for `read_text_file`/`parse_file`; optional `max_bytes` can lower it. |
 
 Depth limits: a value of `0` disallows containers at the root; a value of `N`
 allows `N` levels of container nesting. The recursive DOM parser additionally
 caps container nesting at `1024` regardless of a larger `max_depth`. The
 scanner, on-demand reader, stream reader, and builder accept up to the clamped
-`effective_max_depth` (at most `4096`). The `clean` toolkit takes no
-`parse_options`: its parser/scanner use the default `512` nesting limit and
-strict UTF-8 handling.
+`effective_max_depth` (at most `4096`). Reflection traversal bounds container
+nesting at `engine::reflection_max_depth` (4096), independent of
+`parse_options::max_depth`. The `clean` toolkit takes no `parse_options`: its
+parser/scanner use the default `512` nesting limit and strict UTF-8 handling.
+
+File reads through `reflect.json.io` accept regular files only and default to
+`io::max_text_file_bytes` (`uint32_t` max), with an optional `max_bytes` limit;
+see [io](json/io.md).
 
 Trailing data, duplicate keys, and UTF-8 policy are applied consistently by
 the scanner, DOM parser, on-demand parse, stream value parsing, and builder.
