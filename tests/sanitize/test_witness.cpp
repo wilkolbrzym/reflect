@@ -403,6 +403,39 @@ runtime_options witness_collect_options() {
       check(!object_state.violation_seen, "witness build only object hook");
       check_eq(object_state.report.entries().size(), std::size_t{0});
 #endif
+
+      reset_runtime(witness_collect_options());
+      reflect::engine::builder reused;
+      const std::size_t first_mark = reused.element_mark();
+      const std::uint32_t element = reused.make_int64(9);
+      reused.push_element(element);
+      const std::uint32_t first_array = reused.make_array_since(first_mark);
+      const std::uint32_t second_array = reused.make_array_since(first_mark);
+      reflect::engine::document reused_doc =
+          reused.finish(reused.make_array({first_array, second_array}));
+      check_eq(reflect::json::stringify(reused_doc), std::string{"[[9],[9]]"});
+      const auto& reuse_state = active_runtime();
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      check(reuse_state.violation_seen,
+            "reused lower builder mark detected across calls");
+      check_eq(reuse_state.report.entries().size(), std::size_t{1});
+      check(reuse_state.report.entries()[0].error.code_id ==
+                code::builder_mark_nonmonotonic,
+            "builder mark history fixture code");
+      check_eq(reuse_state.report.entries()[0].error.offset, std::size_t{0});
+      check_eq(reuse_state.report.entries()[0].error.length, std::size_t{1});
+      check_eq(reuse_state.report.entries()[0].error.limit, std::size_t{1});
+      check_eq(reuse_state.report.entries()[0].error.detail,
+               std::string_view{
+                   "builder mark precedes previously closed range"});
+      check_eq(reuse_state.report.entries()[0].site_id,
+               reflect::sanitize::runtime::
+                   site_engine_builder_make_array_since);
+#else
+      check(!reuse_state.violation_seen,
+            "normal build keeps builder fallback without witness");
+      check_eq(reuse_state.report.entries().size(), std::size_t{0});
+#endif
       reset_runtime(build_default_options());
     }};
 

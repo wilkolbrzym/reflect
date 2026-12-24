@@ -204,9 +204,10 @@ Components, all proposed unless marked implemented:
   deterministic shadow, allocation state, provenance, and quarantine state
   with fixed-capacity C structs and diagnostic outputs are exported with C
   linkage without module imports or a `reflect` link dependency. The C ABI
-  also exposes fixed-capacity report state/renderers and replay metadata and
-  artifact writing; the witness hook entry points are still implemented
-  in-process in the modules and remain to be migrated behind the C ABI. The
+  also exposes fixed-capacity report state/renderers, replay metadata and
+  artifact writing, pure deterministic witness validators, and single-thread
+  witness hook state/entry points for text range, parser, on-demand, SIMD
+  block, stream, patch, builder, UTF-8, and escape decode witnesses. The
   library is compiled without ReflectSan instrumentation and without AVX2-only
   requirements.
 - Reflect-aware hooks, partially implemented behind `REFLECTSAN_WITNESS=ON`:
@@ -215,11 +216,12 @@ Components, all proposed unless marked implemented:
   block classification, and string decode outputs, parser completion, value
   boundaries, serializer document stringify, on-demand decoded string
   insertion, typed token read, token pointer and depth walk, stream
-  segment/rebase checks, and patch pointer/frame/node checks. Automatic hook
-  insertion, C ABI migration of the hook entry points, and the compiler pass
-  remain proposed; the scanner has no separate row-level helper because the
-  64-byte block classifier is the SIMD boundary. Witness calls never change
-  return values or checksums when validation succeeds.
+  segment/rebase checks, and patch pointer/frame/node checks. Builder mark
+  hooks also track the last closed range end per table and validate cross-call
+  LIFO monotonicity. Automatic hook insertion and the compiler pass remain
+  proposed; the scanner has no separate row-level helper because the 64-byte
+  block classifier is the SIMD boundary. Witness calls never change return
+  values or checksums when validation succeeds.
 
 Build separation rule: a sanitizer configuration is a separate build tree
 with consistent compile options for every module interface unit, module
@@ -281,7 +283,7 @@ called from sanitizer builds at the listed boundaries when
 | UTF-8 and escape decode | output bytes are valid UTF-8 for escaped and raw string paths; accepted escapes reject overlong forms, surrogates, and values above U+10FFFF | scanner decode, on-demand decode, parser decode | Implemented as `check_utf8` and `check_escape_decode`; hooks at on-demand decode insertion, scanner `decode_string` output, and parser escaped/raw string and key paths (both full and fast parser implementations) |
 | Patch traversal | operation paths decode to valid pointers, frame `next <= source.size()`, array indices parse without overflow, copied node conversion indexes stay in range | `apply_patch`, `diff` conversion | Implemented as `check_patch_path_token`, `check_patch_frame_next`, and `check_patch_node`; hooks at pointer decode, frame traversal, and copy conversion |
 | Stream framing | each document segment is within input capacity, rebased offsets do not overflow, document index paths are consistent | `document_stream` boundaries | Implemented as `check_stream_segment` and `check_stream_rebase`; hooks at segment bounds, document rebase, and error rebase |
-| Builder and arena | LIFO marks monotonic; pushed node indexes fit `uint32_t`; pool allocator size class is in range; reserved sizes and text appends do not truncate `uint32_t` | `engine::builder` push/mark/append | Implemented as `check_builder_mark`, `check_builder_node_index`, `check_builder_size`, and `check_builder_pool_class`; hooks at `finish` DOM, `text_view` range, marks, `push`, pool allocation, `reserve`, and size/appending builder methods; cross-call LIFO mark history remains proposed |
+| Builder and arena | LIFO marks monotonic across calls; pushed node indexes fit `uint32_t`; pool allocator size class is in range; reserved sizes and text appends do not truncate `uint32_t` | `engine::builder` push/mark/append | Implemented as `check_builder_mark`, `check_builder_mark_history`, `check_builder_node_index`, `check_builder_size`, and `check_builder_pool_class`; hooks at `finish` DOM, `text_view` range, marks with per-table cross-call history, `push`, pool allocation, `reserve`, and size/appending builder methods |
 | SIMD scanning | block reads stay within size or guarded tail; mask popcounts match emitted indices; parser guarded AVX2 path reads only within `size - index >= 32` | SIMD kernels, parser fast paths | Implemented as `check_simd_block`: block bounds, valid-mask popcount, and observed-mask containment at scanner block classification |
 
 These invariants are derived from the current implementation, including
@@ -558,9 +560,10 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   `check_ondemand_token_pointer`, `check_ondemand_token_index`,
   `check_ondemand_depth_walk`, `check_simd_block`, `check_stream_segment`,
   `check_stream_rebase`, `check_patch_path_token`, `check_patch_frame_next`,
-  `check_patch_node`, `check_builder_mark`, `check_builder_node_index`,
-  `check_builder_size`, `check_builder_pool_class`, and `check_escape_decode`
-  with fixed first-failure order.
+  `check_patch_node`, `check_builder_mark`, `check_builder_mark_history`,
+  `check_builder_node_index`, `check_builder_size`,
+  `check_builder_pool_class`, and `check_escape_decode` with fixed
+  first-failure order.
 - `report_builder` with contiguous retained sequences, deduplication over
   limit/path/provenance, cap and duplicate accounting, and the complete
   `reflectsan.report.v1` writer including mode, thread_id, site metadata,
@@ -591,8 +594,9 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   output, parser `run` completion, per-value boundaries, and escaped/raw string
   and key decode outputs, serializer document stringify, on-demand decoded
   string insertion, typed token read, token pointer and depth walk, stream
-  segment/rebase checks, and patch pointer/frame/node checks. Normal builds
-  compile hooks out.
+  segment/rebase checks, and patch pointer/frame/node checks, plus the
+  standalone C ABI witness validator and hook entry points for those checks.
+  Normal builds compile hooks out.
 - Sorted static site manifest export (`site_descriptor`, `site_manifest()`,
   `site_manifest_valid()`, 25 sites) and the opt-in `tools/reflectsan` CLI with
   deterministic `inspect` schema validation/canonicalization, `manifest`
@@ -609,14 +613,18 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   fixed-capacity report state with dedup/cap/sequence accounting and
   `reflectsan.report.v1` fixed/streaming renderers, plus canonical replay
   options, replay command text, length-prefixed SHA-256, `reflectsan.replay.v1`
-  metadata fixed/streaming renderers, and deterministic replay artifact
-  writing via fixed artifact and error structs. The target builds only with
+  metadata fixed/streaming renderers, deterministic replay artifact writing
+  via fixed artifact and error structs, pure witness validators returning
+  fixed diagnostics, and single-thread witness hook state/entry points that
+  resolve site locations and record diagnostics through the fixed report
+  state. The target builds only with
   `REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS`, uses C++17 without modules, and
   does not link `reflect`. A C11 test links only `reflectsan_rt`; parity tests
   compare site identities, manifest rows, compiled defaults, mode
   compatibility, parsed options, configuration errors, shadow state
   transitions, diagnostics, shadow cells, report state/rendering, replay
-  metadata/hashes, and replay artifact bytes with `reflect.sanitize.runtime`,
+  metadata/hashes, replay artifact bytes, witness validator diagnostics, and
+  witness hook state/report bytes with `reflect.sanitize.runtime`,
   `reflect.sanitize.core`, and `reflect.sanitize.shadow`.
 
 Tests live in `tests/sanitize/test_sanitize.cpp`,
@@ -633,9 +641,9 @@ metadata and artifacts, and diagnostics, and hook fixtures with unchanged
 outputs.
 
 Remaining proposed: Clang and GCC compiler passes, automatic hook insertion,
-C ABI migration of witness hook entry points, CI jobs, fuzzer integration, and
-the full benchmark matrix against ASan, UBSan, and ASan+UBSan. No
-normal build target depends on ReflectSan instrumentation or changes behavior.
+DOM/tape C ABI witness spans, CI jobs, fuzzer integration, and the full
+benchmark matrix against ASan, UBSan, and ASan+UBSan. No normal build target
+depends on ReflectSan instrumentation or changes behavior.
 
 Host feasibility check: `/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and
 `PassBuilder.h` are not installed; only the Clang 23 compiler and shared
@@ -726,12 +734,14 @@ Implemented hook placement keeps normal builds untouched:
 - Parser: check `pos_`, `source_base_ + offset`, pending member indexes, and
   depth around value/member completion.
 - Stream, patch, builder: check framing offsets, frame `next` bounds, copy
-  conversion indexes, and LIFO mark monotonicity at operation boundaries.
+  conversion indexes, and cross-call LIFO mark monotonicity at operation
+  boundaries.
 
 Hook calls are deterministic library calls with fixed argument order. They
 report through the same runtime and JSON schema; they never alter returned
 values or error objects when the witness holds. Implemented hooks cover
-engine builder finish/text views and element/member marks, scanner tape build
+engine builder finish/text views and element/member marks with per-table
+cross-call LIFO mark history, scanner tape build
 and SIMD block classification, parser completion and value boundaries,
 serializer document stringify, on-demand decoded string insertion, typed token
 read, token pointer and depth walk, stream segment/rebase checks, and patch

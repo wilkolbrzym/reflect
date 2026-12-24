@@ -1117,6 +1117,9 @@ class builder {
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   void sanitize_size(std::size_t current_size,
                      std::size_t add_size) const noexcept;
+  void sanitize_mark(std::size_t mark, std::size_t current_size,
+                     bool array) noexcept;
+  std::size_t witness_elements_floor_ = 0, witness_members_floor_ = 0;
 #endif
 
   document doc_;
@@ -1694,9 +1697,7 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_array_since(std::size_t mark) {
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
-  reflect::sanitize::runtime::check_builder_mark_witness(
-      mark, doc_.elements_.size(),
-      reflect::sanitize::runtime::site_engine_builder_make_array_since);
+  sanitize_mark(mark, doc_.elements_.size(), true);
 #endif
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
@@ -1741,9 +1742,7 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_object_since(std::size_t mark) {
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
-  reflect::sanitize::runtime::check_builder_mark_witness(
-      mark, doc_.members_.size(),
-      reflect::sanitize::runtime::site_engine_builder_make_object_since);
+  sanitize_mark(mark, doc_.members_.size(), false);
 #endif
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
@@ -1894,5 +1893,22 @@ inline document builder::finish(std::uint32_t root_index) {
 #endif
   return std::move(doc_);
 }
+
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+inline void builder::sanitize_mark(std::size_t mark, std::size_t current_size,
+                                   bool array) noexcept {
+  std::size_t& floor =
+      array ? witness_elements_floor_ : witness_members_floor_;
+  const std::uint32_t site_id =
+      array ? reflect::sanitize::runtime::site_engine_builder_make_array_since
+            : reflect::sanitize::runtime::
+                  site_engine_builder_make_object_since;
+  reflect::sanitize::runtime::check_builder_mark_history_witness(
+      mark, current_size, floor, site_id);
+  if (mark <= current_size && mark >= floor) {
+    floor = current_size;
+  }
+}
+#endif
 
 }  // namespace reflect::engine

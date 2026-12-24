@@ -38,6 +38,7 @@ engine-kind `check_dom` wrapper and re-exports the core API.
 | `check_stream_segment`, `check_stream_rebase` | Stream framing bounds and error rebase overflow witnesses |
 | `check_patch_path_token`, `check_patch_frame_next`, `check_patch_node` | Patch path decode UTF-8, traversal frame bounds, and copied node kind witnesses |
 | `check_builder_mark` | Builder element or member mark does not exceed the current table size |
+| `check_builder_mark_history` | Cross-call LIFO mark history: mark fits the table, history floor fits the table, and mark does not precede the last closed range |
 | `check_builder_node_index` | Builder push index lies below the post-push node table and fits `uint32_t` |
 | `check_builder_size` | Builder append start and end offsets fit the `uint32_t` range |
 | `check_builder_pool_class` | Pool allocator size class covers the request and is in range |
@@ -76,6 +77,8 @@ symbols and structs have C linkage and fixed-width fields.
 | `reflectsan_rt_report_init`, `reflectsan_rt_report_add`, `reflectsan_rt_report_entry_count`, `reflectsan_rt_report_dropped_count`, `reflectsan_rt_report_limit`, `reflectsan_rt_report_entry_at` | Caller-owned fixed-capacity report state with dedup, cap, contiguous sequence assignment, and dropped accounting |
 | `reflectsan_rt_report_render_fixed`, `reflectsan_rt_report_write_json` | Deterministic `reflectsan.report.v1` fixed-buffer and streaming renderers |
 | `reflectsan_rt_replay_canonical_options`, `reflectsan_rt_replay_command`, `reflectsan_rt_replay_sha256`, `reflectsan_rt_replay_render_meta_fixed`, `reflectsan_rt_replay_write_meta_json`, `reflectsan_rt_replay_write_artifact` | Canonical replay options, command line, SHA-256, `reflectsan.replay.v1` metadata renderers, and deterministic replay artifact writer |
+| `reflectsan_rt_witness_check_text_range`, `reflectsan_rt_witness_check_parser`, `reflectsan_rt_witness_check_ondemand_token_pointer`, `reflectsan_rt_witness_check_ondemand_token_index`, `reflectsan_rt_witness_check_ondemand_depth_walk`, `reflectsan_rt_witness_check_simd_block`, `reflectsan_rt_witness_check_stream_segment`, `reflectsan_rt_witness_check_stream_rebase`, `reflectsan_rt_witness_check_patch_path_token`, `reflectsan_rt_witness_check_patch_frame_next`, `reflectsan_rt_witness_check_patch_node`, `reflectsan_rt_witness_check_builder_mark`, `reflectsan_rt_witness_check_builder_mark_history`, `reflectsan_rt_witness_check_builder_node_index`, `reflectsan_rt_witness_check_builder_size`, `reflectsan_rt_witness_check_builder_pool_class`, `reflectsan_rt_witness_check_escape_decode`, `reflectsan_rt_witness_check_utf8` | Pure deterministic witness validators returning 1 on success or 0 with a fixed `reflectsan_rt_diagnostic` matching the module code, fields, and static detail |
+| `reflectsan_rt_witness_init`, `reflectsan_rt_witness_text_range`, `reflectsan_rt_witness_parser`, `reflectsan_rt_witness_ondemand_token_pointer`, `reflectsan_rt_witness_ondemand_token_index`, `reflectsan_rt_witness_ondemand_depth_walk`, `reflectsan_rt_witness_simd_block`, `reflectsan_rt_witness_stream_segment`, `reflectsan_rt_witness_stream_rebase`, `reflectsan_rt_witness_patch_path_token`, `reflectsan_rt_witness_patch_frame_next`, `reflectsan_rt_witness_patch_node`, `reflectsan_rt_witness_builder_mark`, `reflectsan_rt_witness_builder_mark_history`, `reflectsan_rt_witness_builder_node_index`, `reflectsan_rt_witness_builder_size`, `reflectsan_rt_witness_builder_pool_class`, `reflectsan_rt_witness_escape_decode`, `reflectsan_rt_witness_utf8` | Caller-owned single-thread witness hook state with `checks_checked`, `violations_seen`, `violation_seen`, and fixed report state; hooks record diagnostics with resolved site locations |
 
 `reflectsan_rt_options` carries mode, quarantine bytes, report limit, five
 boolean flags, and a fixed 256-byte `artifact_dir`. Enum-valued C ABI inputs
@@ -118,10 +121,22 @@ only against `reflectsan_rt` to prove independent use without the module, and
 tuples, manifest rows, compiled defaults, mode compatibility, parsed options,
 configuration errors, shadow state transitions, diagnostics, shadow cells,
 report state and renderers, replay options, command text, SHA-256, metadata,
-and artifact file bytes against `reflect.sanitize.runtime`,
-`reflect.sanitize.core`, and `reflect.sanitize.shadow`. Witness hook entry
-points remain in the modules and are planned for migration behind the same
-ABI.
+artifact file bytes, pure witness diagnostics, and witness hook state/report
+bytes against `reflect.sanitize.runtime`, `reflect.sanitize.core`, and
+`reflect.sanitize.shadow`. DOM and tape span witnesses remain in-process because
+their fixed-capacity C ABI representations are not yet defined.
+
+`reflectsan_rt_witness_state` pairs the fixed report state with a monotonic
+`checks_checked` counter, `violations_seen`, `violation_seen`, and thread id 0.
+`reflectsan_rt_witness_init` clears the state and applies the fixed
+`reflectsan_rt_report_init` limit rules. Each hook clears its local diagnostic,
+increments `checks_checked`, returns 1 on success, and on failure sets the
+violation counters, resolves the site location from the manifest, and records
+the diagnostic through `reflectsan_rt_report_add`. Hooks return 0 without
+recording when the state or a parser/SIMD block witness pointer is null; text
+pointers that are null are treated as empty text. Pure validators clear their
+diagnostic output on entry, return 1 when the witness holds, and return 0 with
+the exact module diagnostic code, fields, and detail otherwise.
 
 ## Diagnostic fields and code ranges
 
@@ -185,6 +200,11 @@ points above U+10FFFF.
 `check_builder_mark` reports `builder_mark_nonmonotonic` when a builder element
 or member mark exceeds the current table size; the builder keeps its existing
 fallback behavior while the witness records the invalid mark.
+`check_builder_mark_history` validates in this order: mark within the current
+table, previous closed range end within the current table, and mark not before
+the previous closed range end. It reports `builder_mark_nonmonotonic` with the
+offending mark/value in `offset` and `length` and the current table size in
+`limit`, keeping LIFO mark usage monotonic across builder calls.
 
 `check_builder_node_index` validates in this order: non-empty post-push node
 table, index below the table size, and index within the `uint32_t` range,
@@ -380,8 +400,11 @@ build, SIMD block classification, and string decode outputs, parser run
 completion, per-value boundaries, and escaped/raw string and key decode
 outputs, serializer document stringify, on-demand decoded string insertion,
 typed token read, token pointer and depth walk, stream segment/rebase checks,
-and patch pointer/frame/node checks. Builder mark hooks report
+and patch pointer/frame/node checks. Builder mark hooks validate cross-call
+LIFO monotonicity through per-table closed-range history and report
 `builder_mark_nonmonotonic` at the updated site descriptors without changing
 the builder fallback result. Hook failures report the first witness diagnostic
 without changing library return values; valid inputs keep identical
-serialization and checksums. Normal builds compile the hooks out.
+serialization and checksums. Normal builds compile the hooks out. The same
+scalar, parser, SIMD block, stream, patch, builder, UTF-8, and escape decode
+witness validators and hook entry points are exported by `reflectsan_rt`.

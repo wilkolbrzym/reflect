@@ -16,6 +16,7 @@ using core::category;
 using core::category_name;
 using core::category_of;
 using core::check_builder_mark;
+using core::check_builder_mark_history;
 using core::check_ondemand_depth_walk;
 using core::check_ondemand_token_index;
 using core::check_ondemand_token_pointer;

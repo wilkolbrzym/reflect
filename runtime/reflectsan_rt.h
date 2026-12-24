@@ -302,6 +302,43 @@ typedef int (*reflectsan_rt_report_write_function)(void* context,
                                                     const char* data,
                                                     size_t size);
 
+/*
+ * Parser and SIMD block witness inputs matching reflect.sanitize.core.
+ * require_empty_pending is interpreted as false when zero and true otherwise.
+ */
+typedef struct reflectsan_rt_parser_witness {
+  size_t input_size;
+  size_t position;
+  uint64_t source_base;
+  size_t pending_count;
+  size_t depth;
+  size_t max_depth;
+  uint8_t require_empty_pending;
+} reflectsan_rt_parser_witness;
+
+typedef struct reflectsan_rt_simd_block_witness {
+  size_t input_size;
+  size_t block_offset;
+  size_t block_length;
+  uint64_t valid_mask;
+  uint64_t observed_mask;
+} reflectsan_rt_simd_block_witness;
+
+/*
+ * Caller-owned witness hook state matching the in-process runtime hook
+ * entry points for a single thread. Initialize with
+ * reflectsan_rt_witness_init before use. Each hook increments checks_checked
+ * and, on violation, records the diagnostic through report with the resolved
+ * site location, setting violation_seen and incrementing violations_seen.
+ */
+typedef struct reflectsan_rt_witness_state {
+  reflectsan_rt_report_state report;
+  uint32_t thread_id;
+  uint64_t checks_checked;
+  uint64_t violations_seen;
+  uint8_t violation_seen;
+} reflectsan_rt_witness_state;
+
 typedef enum reflectsan_rt_replay_error_code {
   REFLECTSAN_RT_REPLAY_OK = 0,
   REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT = 1,
@@ -423,6 +460,129 @@ int reflectsan_rt_report_write_json(
     const reflectsan_rt_report_state* state, const char* mode,
     size_t input_size, reflectsan_rt_report_write_function write,
     void* context);
+
+/*
+ * Pure deterministic witness validators mirroring reflect.sanitize.core.
+ * Each clears diagnostic on entry (when non-null), returns 1 when the witness
+ * holds, and returns 0 after filling diagnostic with the same numeric code,
+ * fields, and static detail as the module validator. Null text pointers are
+ * treated as empty text. builder_mark_history additionally checks that mark
+ * is not below previous_end and that previous_end fits current_size.
+ */
+int reflectsan_rt_witness_check_text_range(
+    size_t arena_size, uint32_t offset, uint32_t length,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_parser(
+    const reflectsan_rt_parser_witness* witness,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_ondemand_token_pointer(
+    size_t token_count, size_t token_offset,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_ondemand_token_index(
+    size_t token_count, size_t token_index,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_ondemand_depth_walk(
+    size_t token_count, size_t self_index, size_t depth,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_simd_block(
+    const reflectsan_rt_simd_block_witness* witness,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_stream_segment(
+    size_t input_size, size_t begin, size_t end,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_stream_rebase(
+    size_t source_size, size_t base, size_t length,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_patch_path_token(
+    const char* token, size_t length, reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_patch_frame_next(
+    size_t source_size, size_t next, reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_patch_node(
+    uint8_t kind_value, reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_builder_mark(
+    size_t mark, size_t current_size,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_builder_mark_history(
+    size_t mark, size_t current_size, size_t previous_end,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_builder_node_index(
+    size_t node_count, size_t index, reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_builder_size(
+    size_t current_size, size_t add_size,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_builder_pool_class(
+    size_t requested_bytes, size_t size_class, size_t min_bytes,
+    size_t class_count, reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_escape_decode(
+    const char* decoded, size_t length,
+    reflectsan_rt_diagnostic* diagnostic);
+int reflectsan_rt_witness_check_utf8(
+    const char* text, size_t length, reflectsan_rt_diagnostic* diagnostic);
+
+/*
+ * Witness hook entry points mirroring the in-process runtime check_*_witness
+ * functions for one-thread collection. init clears state and applies the
+ * report limit using the reflectsan_rt_report_init rules. Hooks return 1 when
+ * the witness holds, 0 when the witness fails or state is null, and 0 without
+ * recording when a parser or SIMD block witness pointer is null.
+ */
+int reflectsan_rt_witness_init(reflectsan_rt_witness_state* state,
+                               size_t report_limit);
+int reflectsan_rt_witness_text_range(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t arena_size, uint32_t offset, uint32_t length);
+int reflectsan_rt_witness_parser(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const reflectsan_rt_parser_witness* witness);
+int reflectsan_rt_witness_ondemand_token_pointer(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t token_count, size_t token_offset);
+int reflectsan_rt_witness_ondemand_token_index(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t token_count, size_t token_index);
+int reflectsan_rt_witness_ondemand_depth_walk(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t token_count, size_t self_index, size_t depth);
+int reflectsan_rt_witness_simd_block(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const reflectsan_rt_simd_block_witness* witness);
+int reflectsan_rt_witness_stream_segment(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t input_size, size_t begin, size_t end);
+int reflectsan_rt_witness_stream_rebase(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t source_size, size_t base, size_t length);
+int reflectsan_rt_witness_patch_path_token(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const char* token, size_t length);
+int reflectsan_rt_witness_patch_frame_next(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t source_size, size_t next);
+int reflectsan_rt_witness_patch_node(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    uint8_t kind_value);
+int reflectsan_rt_witness_builder_mark(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t mark, size_t current_size);
+int reflectsan_rt_witness_builder_mark_history(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t mark, size_t current_size, size_t previous_end);
+int reflectsan_rt_witness_builder_node_index(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t node_count, size_t index);
+int reflectsan_rt_witness_builder_size(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t current_size, size_t add_size);
+int reflectsan_rt_witness_builder_pool_class(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t requested_bytes, size_t size_class, size_t min_bytes,
+    size_t class_count);
+int reflectsan_rt_witness_escape_decode(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const char* decoded, size_t length);
+int reflectsan_rt_witness_utf8(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const char* text, size_t length);
 
 /*
  * Deterministic replay helpers mirroring the module replay contracts.

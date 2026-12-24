@@ -1292,6 +1292,627 @@ int replay_write_file_chunk(void* context, const char* data,
   return stream->good() ? 1 : 0;
 }
 
+constexpr uint16_t witness_text_offset_out_of_range = 1000U;
+constexpr uint16_t witness_text_range_out_of_bounds = 1001U;
+constexpr uint16_t witness_utf8_truncated = 1021U;
+constexpr uint16_t witness_utf8_invalid_lead = 1022U;
+constexpr uint16_t witness_utf8_invalid_continuation = 1023U;
+constexpr uint16_t witness_utf8_overlong = 1024U;
+constexpr uint16_t witness_utf8_surrogate = 1025U;
+constexpr uint16_t witness_utf8_codepoint_out_of_range = 1026U;
+constexpr uint16_t witness_parser_pos_out_of_bounds = 1027U;
+constexpr uint16_t witness_parser_source_base_overflow = 1028U;
+constexpr uint16_t witness_parser_pending_index_invalid = 1029U;
+constexpr uint16_t witness_parser_depth_exceeded = 1030U;
+constexpr uint16_t witness_ondemand_token_pointer_invalid = 1031U;
+constexpr uint16_t witness_ondemand_token_index_invalid = 1032U;
+constexpr uint16_t witness_ondemand_depth_walk_invalid = 1034U;
+constexpr uint16_t witness_patch_path_decode_invalid = 1035U;
+constexpr uint16_t witness_patch_frame_next_out_of_range = 1036U;
+constexpr uint16_t witness_patch_copy_node_invalid = 1038U;
+constexpr uint16_t witness_stream_segment_bounds_invalid = 1039U;
+constexpr uint16_t witness_stream_rebase_overflow = 1040U;
+constexpr uint16_t witness_builder_mark_nonmonotonic = 1042U;
+constexpr uint16_t witness_builder_node_index_overflow = 1043U;
+constexpr uint16_t witness_builder_pool_class_invalid = 1044U;
+constexpr uint16_t witness_builder_size_truncated = 1045U;
+constexpr uint16_t witness_simd_block_bounds_invalid = 1046U;
+constexpr uint16_t witness_simd_mask_count_mismatch = 1047U;
+constexpr uint16_t witness_escape_decode_invalid = 1049U;
+
+void clear_witness_diagnostic(reflectsan_rt_diagnostic* diagnostic) noexcept {
+  clear_shadow_diagnostic(diagnostic);
+}
+
+void set_witness_diagnostic(reflectsan_rt_diagnostic* diagnostic,
+                            uint16_t code_value, std::size_t index,
+                            std::size_t offset, std::size_t length,
+                            std::size_t limit,
+                            std::string_view detail) noexcept {
+  set_shadow_diagnostic(diagnostic, code_value, index, offset, length, limit,
+                        detail);
+}
+
+std::size_t witness_popcount(uint64_t value) noexcept {
+  std::size_t count = 0U;
+  while (value != 0U) {
+    value &= value - 1U;
+    ++count;
+  }
+  return count;
+}
+
+struct witness_utf8_problem {
+  uint16_t code = 0U;
+  std::size_t index = shadow_no_value;
+  std::size_t offset = shadow_no_value;
+  std::size_t length = shadow_no_value;
+  std::size_t limit = shadow_no_value;
+  const char* detail = "";
+};
+
+bool witness_validate_utf8(std::string_view text,
+                           witness_utf8_problem* problem) noexcept {
+  const std::size_t size = text.size();
+  const auto byte_at = [&](std::size_t position) noexcept -> unsigned char {
+    return static_cast<unsigned char>(text[position]);
+  };
+  const auto is_continuation = [](unsigned char byte) noexcept {
+    return byte >= 0x80U && byte <= 0xBFU;
+  };
+  const auto fail = [&](uint16_t code_value, std::size_t index,
+                        std::size_t sequence_start,
+                        const char* detail) noexcept {
+    if (problem != nullptr) {
+      problem->code = code_value;
+      problem->index = index;
+      problem->offset = sequence_start;
+      problem->length = shadow_no_value;
+      problem->limit = size;
+      problem->detail = detail;
+    }
+    return false;
+  };
+  std::size_t position = 0U;
+  while (position < size) {
+    const unsigned char lead = byte_at(position);
+    if (lead < 0x80U) {
+      ++position;
+      continue;
+    }
+    if (lead >= 0x80U && lead <= 0xBFU) {
+      return fail(witness_utf8_invalid_lead, position, position,
+                  "unexpected continuation byte");
+    }
+    if (lead == 0xC0U || lead == 0xC1U) {
+      return fail(witness_utf8_overlong, position, position,
+                  "overlong two-byte lead");
+    }
+    if (lead >= 0xF5U) {
+      return fail(witness_utf8_codepoint_out_of_range, position, position,
+                  "lead byte encodes a code point above U+10FFFF");
+    }
+    if (lead >= 0xC2U && lead <= 0xDFU) {
+      if (size - position < 2U) {
+        return fail(witness_utf8_truncated, position, position,
+                    "truncated two-byte sequence");
+      }
+      if (!is_continuation(byte_at(position + 1U))) {
+        return fail(witness_utf8_invalid_continuation, position + 1U,
+                    position, "invalid two-byte continuation");
+      }
+      position += 2U;
+      continue;
+    }
+    if (lead >= 0xE0U && lead <= 0xEFU) {
+      if (size - position < 3U) {
+        return fail(witness_utf8_truncated, position, position,
+                    "truncated three-byte sequence");
+      }
+      const unsigned char second = byte_at(position + 1U);
+      if (!is_continuation(second)) {
+        return fail(witness_utf8_invalid_continuation, position + 1U,
+                    position, "invalid three-byte continuation");
+      }
+      if (lead == 0xE0U && second < 0xA0U) {
+        return fail(witness_utf8_overlong, position, position,
+                    "overlong three-byte sequence");
+      }
+      if (lead == 0xEDU && second > 0x9FU) {
+        return fail(witness_utf8_surrogate, position, position,
+                    "surrogate code point");
+      }
+      if (!is_continuation(byte_at(position + 2U))) {
+        return fail(witness_utf8_invalid_continuation, position + 2U,
+                    position, "invalid three-byte continuation");
+      }
+      position += 3U;
+      continue;
+    }
+    if (lead >= 0xF0U && lead <= 0xF4U) {
+      if (size - position < 4U) {
+        return fail(witness_utf8_truncated, position, position,
+                    "truncated four-byte sequence");
+      }
+      const unsigned char second = byte_at(position + 1U);
+      if (!is_continuation(second)) {
+        return fail(witness_utf8_invalid_continuation, position + 1U,
+                    position, "invalid four-byte continuation");
+      }
+      if (lead == 0xF0U && second < 0x90U) {
+        return fail(witness_utf8_overlong, position, position,
+                    "overlong four-byte sequence");
+      }
+      if (lead == 0xF4U && second > 0x8FU) {
+        return fail(witness_utf8_codepoint_out_of_range, position, position,
+                    "four-byte sequence exceeds U+10FFFF");
+      }
+      if (!is_continuation(byte_at(position + 2U))) {
+        return fail(witness_utf8_invalid_continuation, position + 2U,
+                    position, "invalid four-byte continuation");
+      }
+      if (!is_continuation(byte_at(position + 3U))) {
+        return fail(witness_utf8_invalid_continuation, position + 3U,
+                    position, "invalid four-byte continuation");
+      }
+      position += 4U;
+      continue;
+    }
+    return fail(witness_utf8_invalid_lead, position, position,
+                "invalid UTF-8 lead byte");
+  }
+  if (problem != nullptr) {
+    problem->code = 0U;
+    problem->index = shadow_no_value;
+    problem->offset = shadow_no_value;
+    problem->length = shadow_no_value;
+    problem->limit = size;
+    problem->detail = "";
+  }
+  return true;
+}
+
+std::string_view witness_text_view(const char* text, std::size_t length) {
+  if (text == nullptr) {
+    return {};
+  }
+  return std::string_view{text, length};
+}
+
+bool witness_validate_text_range(std::size_t arena_size, uint32_t offset,
+                                 uint32_t length,
+                                 reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  const std::size_t start = static_cast<std::size_t>(offset);
+  const std::size_t extent = static_cast<std::size_t>(length);
+  if (start > arena_size) {
+    set_witness_diagnostic(diagnostic, witness_text_offset_out_of_range,
+                           shadow_no_value, start, extent, arena_size,
+                           "text offset exceeds arena size");
+    return false;
+  }
+  if (extent > arena_size - start) {
+    set_witness_diagnostic(diagnostic, witness_text_range_out_of_bounds,
+                           shadow_no_value, start, extent, arena_size,
+                           "text range exceeds arena size");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_parser(const reflectsan_rt_parser_witness* witness,
+                             reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (witness == nullptr) {
+    return false;
+  }
+  if (witness->position > witness->input_size) {
+    set_witness_diagnostic(diagnostic, witness_parser_pos_out_of_bounds,
+                           shadow_no_value, witness->position, shadow_no_value,
+                           witness->input_size,
+                           "parser position exceeds input size");
+    return false;
+  }
+  constexpr uint64_t max_source =
+      static_cast<uint64_t>(std::numeric_limits<uint32_t>::max());
+  if (witness->source_base > max_source ||
+      static_cast<uint64_t>(witness->input_size) >
+          max_source - witness->source_base) {
+    set_witness_diagnostic(
+        diagnostic, witness_parser_source_base_overflow, shadow_no_value,
+        static_cast<std::size_t>(witness->source_base), witness->input_size,
+        static_cast<std::size_t>(max_source),
+        "parser source base plus input size exceeds uint32 offsets");
+    return false;
+  }
+  if (witness->depth > witness->max_depth) {
+    set_witness_diagnostic(diagnostic, witness_parser_depth_exceeded,
+                           shadow_no_value, witness->depth, shadow_no_value,
+                           witness->max_depth,
+                           "parser depth exceeds configured maximum");
+    return false;
+  }
+  if (witness->require_empty_pending != 0U &&
+      witness->pending_count != 0U) {
+    set_witness_diagnostic(diagnostic, witness_parser_pending_index_invalid,
+                           witness->pending_count, shadow_no_value,
+                           shadow_no_value, 0U,
+                           "parser retains pending member indexes");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_ondemand_token_pointer(
+    std::size_t token_count, std::size_t token_offset,
+    reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (token_offset >= token_count) {
+    set_witness_diagnostic(
+        diagnostic, witness_ondemand_token_pointer_invalid,
+        shadow_no_value, token_offset, shadow_no_value, token_count,
+        "on-demand token pointer lies outside the token array");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_ondemand_token_index(
+    std::size_t token_count, std::size_t token_index,
+    reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (token_index >= token_count) {
+    set_witness_diagnostic(
+        diagnostic, witness_ondemand_token_index_invalid, shadow_no_value,
+        token_index, shadow_no_value, token_count,
+        "on-demand token index exceeds the token array");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_ondemand_depth_walk(
+    std::size_t token_count, std::size_t self_index, std::size_t depth,
+    reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (token_count == 0U || self_index >= token_count) {
+    set_witness_diagnostic(
+        diagnostic, witness_ondemand_depth_walk_invalid, shadow_no_value,
+        self_index, depth, token_count,
+        "on-demand depth walk token index exceeds the token array");
+    return false;
+  }
+  if (depth > self_index) {
+    set_witness_diagnostic(
+        diagnostic, witness_ondemand_depth_walk_invalid, shadow_no_value,
+        self_index, depth, token_count,
+        "on-demand depth exceeds preceding token count");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_simd_block(
+    const reflectsan_rt_simd_block_witness* witness,
+    reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (witness == nullptr) {
+    return false;
+  }
+  if (witness->block_offset > witness->input_size ||
+      witness->block_length > witness->input_size - witness->block_offset) {
+    set_witness_diagnostic(diagnostic, witness_simd_block_bounds_invalid,
+                           shadow_no_value, witness->block_offset,
+                           witness->block_length, witness->input_size,
+                           "SIMD block exceeds input size");
+    return false;
+  }
+  if (witness->block_length > 64U) {
+    set_witness_diagnostic(diagnostic, witness_simd_block_bounds_invalid,
+                           shadow_no_value, witness->block_offset,
+                           witness->block_length, 64U,
+                           "SIMD block exceeds 64-byte classifier width");
+    return false;
+  }
+  const std::size_t valid_count =
+      witness_popcount(witness->valid_mask);
+  if (valid_count != witness->block_length) {
+    set_witness_diagnostic(diagnostic, witness_simd_mask_count_mismatch,
+                           shadow_no_value, valid_count,
+                           witness->block_length, 64U,
+                           "SIMD valid mask popcount differs from block length");
+    return false;
+  }
+  const uint64_t outside = witness->observed_mask & ~witness->valid_mask;
+  if (outside != 0U) {
+    set_witness_diagnostic(diagnostic, witness_simd_mask_count_mismatch,
+                           shadow_no_value, witness->block_offset,
+                           witness_popcount(outside), witness->block_length,
+                           "SIMD observed mask sets bits outside the valid "
+                           "region");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_stream_segment(std::size_t input_size,
+                                     std::size_t begin, std::size_t end,
+                                     reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (begin > end) {
+    set_witness_diagnostic(diagnostic, witness_stream_segment_bounds_invalid,
+                           shadow_no_value, begin, shadow_no_value, end,
+                           "stream segment end precedes begin");
+    return false;
+  }
+  if (end > input_size) {
+    set_witness_diagnostic(diagnostic, witness_stream_segment_bounds_invalid,
+                           shadow_no_value, end, shadow_no_value, input_size,
+                           "stream segment exceeds input size");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_stream_rebase(std::size_t source_size,
+                                    std::size_t base, std::size_t length,
+                                    reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (base > source_size) {
+    set_witness_diagnostic(diagnostic, witness_stream_rebase_overflow,
+                           shadow_no_value, base, length, source_size,
+                           "stream rebase base exceeds source size");
+    return false;
+  }
+  if (length > source_size - base) {
+    set_witness_diagnostic(diagnostic, witness_stream_rebase_overflow,
+                           shadow_no_value, base, length, source_size,
+                           "stream rebase range exceeds source size");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_patch_path_token(const char* token, std::size_t length,
+                                       reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  const std::string_view text = witness_text_view(token, length);
+  witness_utf8_problem problem;
+  if (witness_validate_utf8(text, &problem)) {
+    return true;
+  }
+  set_witness_diagnostic(diagnostic, witness_patch_path_decode_invalid,
+                         problem.index, problem.offset, problem.length,
+                         text.size(),
+                         "decoded patch path token is not valid UTF-8");
+  return false;
+}
+
+bool witness_validate_patch_frame_next(std::size_t source_size,
+                                       std::size_t next,
+                                       reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (next > source_size) {
+    set_witness_diagnostic(diagnostic, witness_patch_frame_next_out_of_range,
+                           shadow_no_value, next, shadow_no_value, source_size,
+                           "patch frame next index exceeds source size");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_patch_node(uint8_t kind_value,
+                                 reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  constexpr uint8_t max_kind = 6U;
+  if (kind_value > max_kind) {
+    set_witness_diagnostic(diagnostic, witness_patch_copy_node_invalid,
+                           shadow_no_value, kind_value, shadow_no_value,
+                           max_kind,
+                           "copied node kind is outside the engine kind range");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_builder_mark(std::size_t mark,
+                                   std::size_t current_size,
+                                   reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (mark > current_size) {
+    set_witness_diagnostic(diagnostic, witness_builder_mark_nonmonotonic,
+                           shadow_no_value, mark, current_size, current_size,
+                           "builder mark exceeds the current table size");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_builder_mark_history(
+    std::size_t mark, std::size_t current_size, std::size_t previous_end,
+    reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  if (mark > current_size) {
+    set_witness_diagnostic(diagnostic, witness_builder_mark_nonmonotonic,
+                           shadow_no_value, mark, current_size, current_size,
+                           "builder mark exceeds the current table size");
+    return false;
+  }
+  if (previous_end > current_size) {
+    set_witness_diagnostic(
+        diagnostic, witness_builder_mark_nonmonotonic, shadow_no_value,
+        previous_end, mark, current_size,
+        "builder mark history exceeds the current table size");
+    return false;
+  }
+  if (mark < previous_end) {
+    set_witness_diagnostic(
+        diagnostic, witness_builder_mark_nonmonotonic, shadow_no_value, mark,
+        previous_end, current_size,
+        "builder mark precedes previously closed range");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_builder_node_index(std::size_t node_count,
+                                         std::size_t index,
+                                         reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  const std::size_t max_index =
+      static_cast<std::size_t>(std::numeric_limits<uint32_t>::max());
+  if (node_count == 0U) {
+    set_witness_diagnostic(diagnostic, witness_builder_node_index_overflow,
+                           shadow_no_value, index, shadow_no_value, 0U,
+                           "builder node table is empty after push");
+    return false;
+  }
+  if (index >= node_count) {
+    set_witness_diagnostic(diagnostic, witness_builder_node_index_overflow,
+                           index, index, shadow_no_value, node_count,
+                           "builder node index exceeds the node table");
+    return false;
+  }
+  if (index > max_index) {
+    set_witness_diagnostic(diagnostic, witness_builder_node_index_overflow,
+                           index, index, shadow_no_value, max_index,
+                           "builder node index exceeds uint32 range");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_builder_size(std::size_t current_size,
+                                   std::size_t add_size,
+                                   reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  const std::size_t max_size =
+      static_cast<std::size_t>(std::numeric_limits<uint32_t>::max());
+  if (add_size > max_size) {
+    set_witness_diagnostic(diagnostic, witness_builder_size_truncated,
+                           shadow_no_value, current_size, add_size, max_size,
+                           "builder append size exceeds uint32 range");
+    return false;
+  }
+  if (current_size > max_size - add_size) {
+    set_witness_diagnostic(diagnostic, witness_builder_size_truncated,
+                           shadow_no_value, current_size, add_size, max_size,
+                           "builder append end offset exceeds uint32 range");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_builder_pool_class(std::size_t requested_bytes,
+                                         std::size_t size_class,
+                                         std::size_t min_bytes,
+                                         std::size_t class_count,
+                                         reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  const std::size_t bits = static_cast<std::size_t>(
+      std::numeric_limits<std::size_t>::digits);
+  if (min_bytes == 0U || class_count == 0U || size_class > class_count ||
+      requested_bytes == 0U || class_count > bits) {
+    set_witness_diagnostic(diagnostic, witness_builder_pool_class_invalid,
+                           shadow_no_value, size_class, requested_bytes,
+                           class_count,
+                           "builder pool size class is out of range");
+    return false;
+  }
+  const auto class_bytes = [&](std::size_t index) -> std::size_t {
+    const std::size_t shift = index;
+    if (shift >= bits ||
+        min_bytes > (std::numeric_limits<std::size_t>::max() >> shift)) {
+      return 0U;
+    }
+    return min_bytes << shift;
+  };
+  if (size_class < class_count) {
+    const std::size_t capacity = class_bytes(size_class);
+    if (capacity == 0U || requested_bytes > capacity ||
+        (size_class > 0U &&
+         requested_bytes <= class_bytes(size_class - 1U))) {
+      set_witness_diagnostic(diagnostic, witness_builder_pool_class_invalid,
+                             shadow_no_value, size_class, requested_bytes,
+                             capacity,
+                             "builder pool class does not cover the requested "
+                             "size");
+      return false;
+    }
+    return true;
+  }
+  const std::size_t largest = class_bytes(class_count - 1U);
+  if (largest == 0U || requested_bytes <= largest) {
+    set_witness_diagnostic(
+        diagnostic, witness_builder_pool_class_invalid, shadow_no_value,
+        size_class, requested_bytes, largest,
+        "builder pool large sentinel requires a request above pooled classes");
+    return false;
+  }
+  return true;
+}
+
+bool witness_validate_escape_decode(const char* decoded, std::size_t length,
+                                    reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  const std::string_view text = witness_text_view(decoded, length);
+  witness_utf8_problem problem;
+  if (witness_validate_utf8(text, &problem)) {
+    return true;
+  }
+  set_witness_diagnostic(diagnostic, witness_escape_decode_invalid,
+                         problem.index, problem.offset, problem.length,
+                         problem.limit,
+                         "decoded string output is not valid UTF-8");
+  return false;
+}
+
+bool witness_validate_utf8_text(const char* text, std::size_t length,
+                                reflectsan_rt_diagnostic* diagnostic) {
+  clear_witness_diagnostic(diagnostic);
+  witness_utf8_problem problem;
+  if (witness_validate_utf8(witness_text_view(text, length), &problem)) {
+    return true;
+  }
+  set_witness_diagnostic(diagnostic, problem.code, problem.index,
+                         problem.offset, problem.length, problem.limit,
+                         problem.detail);
+  return false;
+}
+
+int witness_hook_apply(reflectsan_rt_witness_state* state, uint32_t site_id,
+                       bool valid, const reflectsan_rt_diagnostic& diagnostic) {
+  if (state == nullptr) {
+    return 0;
+  }
+  ++state->checks_checked;
+  if (valid) {
+    return 1;
+  }
+  state->violation_seen = 1U;
+  ++state->violations_seen;
+  reflectsan_rt_report_error error{};
+  error.code = diagnostic.code;
+  error.index = diagnostic.index;
+  error.offset = diagnostic.offset;
+  error.length = diagnostic.length;
+  error.limit = diagnostic.limit;
+  error.detail = diagnostic.detail;
+  const reflectsan_rt_site_descriptor* site = reflectsan_rt_site_find(site_id);
+  reflectsan_rt_report_location location{};
+  const reflectsan_rt_report_location* location_ptr = nullptr;
+  if (site != nullptr) {
+    location.file = site->file;
+    location.line = site->line;
+    location.column = site->column;
+    location.function = site->function;
+    location_ptr = &location;
+  }
+  static_cast<void>(reflectsan_rt_report_add(
+      &state->report, site_id, state->thread_id, &error, location_ptr));
+  return 0;
+}
+
 }  // namespace
 
 extern "C" {
@@ -2420,6 +3041,356 @@ int reflectsan_rt_report_write_json(
   sink.context = context;
   report_append_json(sink, *state, std::string_view{mode}, input_size);
   return sink.finish() ? 1 : 0;
+}
+
+int reflectsan_rt_witness_check_text_range(
+    size_t arena_size, uint32_t offset, uint32_t length,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_text_range(arena_size, offset, length, diagnostic)
+             ? 1
+             : 0;
+}
+
+int reflectsan_rt_witness_check_parser(
+    const reflectsan_rt_parser_witness* witness,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_parser(witness, diagnostic) ? 1 : 0;
+}
+
+int reflectsan_rt_witness_check_ondemand_token_pointer(
+    size_t token_count, size_t token_offset,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_ondemand_token_pointer(token_count, token_offset,
+                                                 diagnostic)
+             ? 1
+             : 0;
+}
+
+int reflectsan_rt_witness_check_ondemand_token_index(
+    size_t token_count, size_t token_index,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_ondemand_token_index(token_count, token_index,
+                                               diagnostic)
+             ? 1
+             : 0;
+}
+
+int reflectsan_rt_witness_check_ondemand_depth_walk(
+    size_t token_count, size_t self_index, size_t depth,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_ondemand_depth_walk(token_count, self_index, depth,
+                                              diagnostic)
+             ? 1
+             : 0;
+}
+
+int reflectsan_rt_witness_check_simd_block(
+    const reflectsan_rt_simd_block_witness* witness,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_simd_block(witness, diagnostic) ? 1 : 0;
+}
+
+int reflectsan_rt_witness_check_stream_segment(
+    size_t input_size, size_t begin, size_t end,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_stream_segment(input_size, begin, end, diagnostic)
+             ? 1
+             : 0;
+}
+
+int reflectsan_rt_witness_check_stream_rebase(
+    size_t source_size, size_t base, size_t length,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_stream_rebase(source_size, base, length, diagnostic)
+             ? 1
+             : 0;
+}
+
+int reflectsan_rt_witness_check_patch_path_token(
+    const char* token, size_t length, reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_patch_path_token(token, length, diagnostic) ? 1 : 0;
+}
+
+int reflectsan_rt_witness_check_patch_frame_next(
+    size_t source_size, size_t next, reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_patch_frame_next(source_size, next, diagnostic) ? 1
+                                                                         : 0;
+}
+
+int reflectsan_rt_witness_check_patch_node(
+    uint8_t kind_value, reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_patch_node(kind_value, diagnostic) ? 1 : 0;
+}
+
+int reflectsan_rt_witness_check_builder_mark(
+    size_t mark, size_t current_size, reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_builder_mark(mark, current_size, diagnostic) ? 1 : 0;
+}
+
+int reflectsan_rt_witness_check_builder_mark_history(
+    size_t mark, size_t current_size, size_t previous_end,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_builder_mark_history(mark, current_size,
+                                               previous_end, diagnostic)
+             ? 1
+             : 0;
+}
+
+int reflectsan_rt_witness_check_builder_node_index(
+    size_t node_count, size_t index, reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_builder_node_index(node_count, index, diagnostic)
+             ? 1
+             : 0;
+}
+
+int reflectsan_rt_witness_check_builder_size(
+    size_t current_size, size_t add_size,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_builder_size(current_size, add_size, diagnostic) ? 1
+                                                                           : 0;
+}
+
+int reflectsan_rt_witness_check_builder_pool_class(
+    size_t requested_bytes, size_t size_class, size_t min_bytes,
+    size_t class_count, reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_builder_pool_class(requested_bytes, size_class,
+                                             min_bytes, class_count,
+                                             diagnostic)
+             ? 1
+             : 0;
+}
+
+int reflectsan_rt_witness_check_escape_decode(
+    const char* decoded, size_t length,
+    reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_escape_decode(decoded, length, diagnostic) ? 1 : 0;
+}
+
+int reflectsan_rt_witness_check_utf8(
+    const char* text, size_t length, reflectsan_rt_diagnostic* diagnostic) {
+  return witness_validate_utf8_text(text, length, diagnostic) ? 1 : 0;
+}
+
+int reflectsan_rt_witness_init(reflectsan_rt_witness_state* state,
+                               size_t report_limit) {
+  if (state == nullptr) {
+    return 0;
+  }
+  std::memset(state, 0, sizeof(*state));
+  return reflectsan_rt_report_init(&state->report, report_limit);
+}
+
+int reflectsan_rt_witness_text_range(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t arena_size, uint32_t offset, uint32_t length) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid =
+      witness_validate_text_range(arena_size, offset, length, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_parser(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const reflectsan_rt_parser_witness* witness) {
+  if (state == nullptr || witness == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid = witness_validate_parser(witness, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_ondemand_token_pointer(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t token_count, size_t token_offset) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid = witness_validate_ondemand_token_pointer(
+      token_count, token_offset, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_ondemand_token_index(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t token_count, size_t token_index) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid = witness_validate_ondemand_token_index(
+      token_count, token_index, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_ondemand_depth_walk(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t token_count, size_t self_index, size_t depth) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid = witness_validate_ondemand_depth_walk(
+      token_count, self_index, depth, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_simd_block(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const reflectsan_rt_simd_block_witness* witness) {
+  if (state == nullptr || witness == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid = witness_validate_simd_block(witness, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_stream_segment(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t input_size, size_t begin, size_t end) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid =
+      witness_validate_stream_segment(input_size, begin, end, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_stream_rebase(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t source_size, size_t base, size_t length) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid =
+      witness_validate_stream_rebase(source_size, base, length, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_patch_path_token(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const char* token, size_t length) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid =
+      witness_validate_patch_path_token(token, length, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_patch_frame_next(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t source_size, size_t next) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid =
+      witness_validate_patch_frame_next(source_size, next, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_patch_node(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    uint8_t kind_value) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid = witness_validate_patch_node(kind_value, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_builder_mark(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t mark, size_t current_size) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid =
+      witness_validate_builder_mark(mark, current_size, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_builder_mark_history(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t mark, size_t current_size, size_t previous_end) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid = witness_validate_builder_mark_history(
+      mark, current_size, previous_end, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_builder_node_index(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t node_count, size_t index) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid =
+      witness_validate_builder_node_index(node_count, index, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_builder_size(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t current_size, size_t add_size) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid =
+      witness_validate_builder_size(current_size, add_size, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_builder_pool_class(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    size_t requested_bytes, size_t size_class, size_t min_bytes,
+    size_t class_count) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid = witness_validate_builder_pool_class(
+      requested_bytes, size_class, min_bytes, class_count, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_escape_decode(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const char* decoded, size_t length) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid =
+      witness_validate_escape_decode(decoded, length, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
+}
+
+int reflectsan_rt_witness_utf8(
+    reflectsan_rt_witness_state* state, uint32_t site_id,
+    const char* text, size_t length) {
+  if (state == nullptr) {
+    return 0;
+  }
+  reflectsan_rt_diagnostic diagnostic;
+  const bool valid = witness_validate_utf8_text(text, length, &diagnostic);
+  return witness_hook_apply(state, site_id, valid, diagnostic);
 }
 
 size_t reflectsan_rt_replay_canonical_options(

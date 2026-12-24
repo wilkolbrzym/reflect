@@ -2,9 +2,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1403,6 +1405,226 @@ void test_replay_artifact_writer() {
   std::filesystem::remove_all(root, cleanup_error);
 }
 
+void compare_witness_state(const reflectsan_rt_witness_state& abi,
+                           const char* label) {
+  using namespace reflect::sanitize::runtime;
+  const auto& module = active_runtime();
+  check(abi.checks_checked == module.checks_checked, label);
+  check(abi.violations_seen == module.violations_seen, label);
+  check((abi.violation_seen != 0U) == module.violation_seen, label);
+  check(abi.report.entry_count == module.report.entries().size(), label);
+  check(abi.report.dropped_count == module.report.dropped_count(), label);
+  const std::string expected = core::render_report_json(
+      module.report, mode_name(module.options.selected_mode), core::no_value);
+  char buffer[8192];
+  int complete = 0;
+  const size_t length = reflectsan_rt_report_render_fixed(
+      &abi.report, buffer, sizeof(buffer), "full", REFLECTSAN_RT_NO_VALUE,
+      &complete);
+  check(complete == 1, label);
+  check(length < sizeof(buffer), label);
+  check(std::string_view{buffer, length} == expected, label);
+}
+
+void compare_diagnostic(const reflect::sanitize::core::validation_result& module,
+                        int abi_valid, const reflectsan_rt_diagnostic& abi,
+                        const char* label) {
+  check(module.has_value() == (abi_valid != 0), label);
+  if (module.has_value() || abi_valid != 0) {
+    return;
+  }
+  const auto& error = module.error();
+  check(static_cast<uint16_t>(error.code_id) == abi.code, label);
+  check(error.index == abi.index, label);
+  check(error.offset == abi.offset, label);
+  check(error.length == abi.length, label);
+  check(error.limit == abi.limit, label);
+  check(error.detail == std::string_view{abi.detail}, label);
+}
+
+void test_witness_parity() {
+  using namespace reflect::sanitize::core;
+  using namespace reflect::sanitize::runtime;
+
+  runtime_options options = build_default_options();
+  options.selected_mode = mode::full;
+  options.continue_mode = true;
+  options.exit_on_error = false;
+  options.report_limit = 32U;
+  reset_runtime(options);
+
+  reflectsan_rt_witness_state abi;
+  check(reflectsan_rt_witness_init(&abi, 32U) == 1, "witness abi init");
+  check(reflectsan_rt_witness_init(NULL, 32U) == 0, "witness abi null init");
+
+  check_text_range_witness(16U, 2U, 3U, site_engine_builder_text_view);
+  check(reflectsan_rt_witness_text_range(&abi, site_engine_builder_text_view,
+                                         16U, 2U, 3U) == 1,
+        "abi text range valid");
+  compare_witness_state(abi, "witness parity after valid text range");
+
+  check_builder_mark_history_witness(0U, 1U, 1U,
+                                     site_engine_builder_make_array_since);
+  check(reflectsan_rt_witness_builder_mark_history(
+            &abi, site_engine_builder_make_array_since, 0U, 1U, 1U) == 0,
+        "abi mark history violation");
+  compare_witness_state(abi, "witness parity after mark history violation");
+
+  check_builder_mark_history_witness(0U, 1U, 1U,
+                                     site_engine_builder_make_array_since);
+  check(reflectsan_rt_witness_builder_mark_history(
+            &abi, site_engine_builder_make_array_since, 0U, 1U, 1U) == 0,
+        "abi mark history duplicate");
+  compare_witness_state(abi, "witness parity after duplicate mark history");
+
+  const std::string_view decoded = "caf\xC3\xA9";
+  check_escape_decode_witness(decoded, site_scanner_decode_string);
+  check(reflectsan_rt_witness_escape_decode(
+            &abi, site_scanner_decode_string, decoded.data(),
+            decoded.size()) == 1,
+        "abi escape decode valid");
+
+  check_parser_witness(parser_witness{4U, 5U, 0U, 0U},
+                       site_parser_run);
+  const reflectsan_rt_parser_witness abi_parser = {4U, 5U, 0U, 0U, 0U, 0U,
+                                                   1U};
+  check(reflectsan_rt_witness_parser(&abi, site_parser_run, &abi_parser) == 0,
+        "abi parser violation");
+
+  check_simd_block_witness(simd_block_witness{10U, 6U, 4U, 0xFU, 0x10U},
+                           site_scanner_simd_block);
+  const reflectsan_rt_simd_block_witness abi_simd = {10U, 6U, 4U, 0xFU,
+                                                     0x10U};
+  check(reflectsan_rt_witness_simd_block(&abi, site_scanner_simd_block,
+                                         &abi_simd) == 0,
+        "abi simd violation");
+
+  const std::string_view invalid_utf8{"\xC0\xAF", 2U};
+  check_patch_path_witness(invalid_utf8, site_patch_path_token);
+  check(reflectsan_rt_witness_patch_path_token(
+            &abi, site_patch_path_token, invalid_utf8.data(),
+            invalid_utf8.size()) == 0,
+        "abi patch path violation");
+
+  constexpr std::size_t uint32_max =
+      static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+  check_builder_pool_class_witness(17U, 0U, 16U, 19U,
+                                   site_engine_builder_pool_class);
+  check(reflectsan_rt_witness_builder_pool_class(
+            &abi, site_engine_builder_pool_class, 17U, 0U, 16U, 19U) == 0,
+        "abi pool class violation");
+
+  check_builder_size_witness(uint32_max, 1U, site_engine_builder_size);
+  check(reflectsan_rt_witness_builder_size(
+            &abi, site_engine_builder_size, uint32_max, 1U) == 0,
+        "abi builder size violation");
+
+  check_builder_node_index_witness(8U, 8U, site_engine_builder_push);
+  check(reflectsan_rt_witness_builder_node_index(
+            &abi, site_engine_builder_push, 8U, 8U) == 0,
+        "abi builder node index violation");
+
+  check_ondemand_token_pointer_witness(3U, 3U,
+                                       site_ondemand_token_pointer);
+  check(reflectsan_rt_witness_ondemand_token_pointer(
+            &abi, site_ondemand_token_pointer, 3U, 3U) == 0,
+        "abi ondemand pointer violation");
+  check_ondemand_token_index_witness(3U, 3U, site_ondemand_token_index);
+  check(reflectsan_rt_witness_ondemand_token_index(
+            &abi, site_ondemand_token_index, 3U, 3U) == 0,
+        "abi ondemand index violation");
+  check_ondemand_depth_walk_witness(3U, 2U, 3U, site_ondemand_depth_walk);
+  check(reflectsan_rt_witness_ondemand_depth_walk(
+            &abi, site_ondemand_depth_walk, 3U, 2U, 3U) == 0,
+        "abi ondemand depth violation");
+
+  check_stream_segment_witness(10U, 8U, 12U, site_stream_segment_bounds);
+  check(reflectsan_rt_witness_stream_segment(
+            &abi, site_stream_segment_bounds, 10U, 8U, 12U) == 0,
+        "abi stream segment violation");
+  check_stream_rebase_witness(10U, 8U, 5U, site_stream_rebase);
+  check(reflectsan_rt_witness_stream_rebase(
+            &abi, site_stream_rebase, 10U, 8U, 5U) == 0,
+        "abi stream rebase violation");
+  check_patch_frame_next_witness(4U, 5U, site_patch_frame_next);
+  check(reflectsan_rt_witness_patch_frame_next(
+            &abi, site_patch_frame_next, 4U, 5U) == 0,
+        "abi patch frame violation");
+  check_patch_node_witness(9U, site_patch_copy_node);
+  check(reflectsan_rt_witness_patch_node(&abi, site_patch_copy_node, 9U) == 0,
+        "abi patch node violation");
+  check_utf8_witness("\xED\xA0\x80", site_ondemand_decode_token);
+  check(reflectsan_rt_witness_utf8(&abi, site_ondemand_decode_token,
+                                   "\xED\xA0\x80", 3U) == 0,
+        "abi utf8 violation");
+  check_escape_decode_witness("\xC0\xAF", site_scanner_decode_string);
+  check(reflectsan_rt_witness_escape_decode(&abi, site_scanner_decode_string,
+                                            "\xC0\xAF", 2U) == 0,
+        "abi escape decode violation");
+  compare_witness_state(abi, "witness parity after all violations");
+
+  check(reflectsan_rt_witness_parser(&abi, site_parser_run, NULL) == 0,
+        "abi null parser witness rejected");
+  check(reflectsan_rt_witness_simd_block(&abi, site_scanner_simd_block,
+                                         NULL) == 0,
+        "abi null simd witness rejected");
+  check(reflectsan_rt_witness_stream_segment(&abi,
+                                             site_stream_segment_bounds,
+                                             10U, 8U, 12U) == 0,
+        "abi duplicate stream segment");
+  compare_witness_state(abi, "witness parity after rejects");
+
+  reflectsan_rt_diagnostic diagnostic;
+  compare_diagnostic(check_builder_mark_history(1U, 5U, 3U),
+                     reflectsan_rt_witness_check_builder_mark_history(
+                         1U, 5U, 3U, &diagnostic),
+                     diagnostic, "mark history diagnostic parity");
+  compare_diagnostic(check_builder_mark_history(4U, 4U, 4U),
+                     reflectsan_rt_witness_check_builder_mark_history(
+                         4U, 4U, 4U, &diagnostic),
+                     diagnostic, "mark history valid parity");
+  compare_diagnostic(check_escape_decode("\xC0\xAF"),
+                     reflectsan_rt_witness_check_escape_decode(
+                         "\xC0\xAF", 2U, &diagnostic),
+                     diagnostic, "escape decode diagnostic parity");
+  compare_diagnostic(check_utf8("\xED\xA0\x80"),
+                     reflectsan_rt_witness_check_utf8("\xED\xA0\x80", 3U,
+                                                      &diagnostic),
+                     diagnostic, "utf8 diagnostic parity");
+  compare_diagnostic(check_builder_pool_class(17U, 0U, 16U, 19U),
+                     reflectsan_rt_witness_check_builder_pool_class(
+                         17U, 0U, 16U, 19U, &diagnostic),
+                     diagnostic, "pool class diagnostic parity");
+  compare_diagnostic(check_builder_size(uint32_max, 1U),
+                     reflectsan_rt_witness_check_builder_size(
+                         uint32_max, 1U, &diagnostic),
+                     diagnostic, "builder size diagnostic parity");
+  compare_diagnostic(check_builder_node_index(8U, 8U),
+                     reflectsan_rt_witness_check_builder_node_index(
+                         8U, 8U, &diagnostic),
+                     diagnostic, "builder node diagnostic parity");
+  compare_diagnostic(check_parser(parser_witness{4U, 5U, 0U, 0U}),
+                     reflectsan_rt_witness_check_parser(&abi_parser,
+                                                        &diagnostic),
+                     diagnostic, "parser diagnostic parity");
+  compare_diagnostic(check_ondemand_depth_walk(3U, 2U, 3U),
+                     reflectsan_rt_witness_check_ondemand_depth_walk(
+                         3U, 2U, 3U, &diagnostic),
+                     diagnostic, "ondemand depth diagnostic parity");
+  compare_diagnostic(check_simd_block(simd_block_witness{10U, 6U, 4U, 0xFU,
+                                                         0x10U}),
+                     reflectsan_rt_witness_check_simd_block(&abi_simd,
+                                                            &diagnostic),
+                     diagnostic, "simd diagnostic parity");
+  compare_diagnostic(check_patch_path_token(invalid_utf8),
+                     reflectsan_rt_witness_check_patch_path_token(
+                         invalid_utf8.data(), invalid_utf8.size(),
+                         &diagnostic),
+                     diagnostic, "patch path diagnostic parity");
+
+  reset_runtime(build_default_options());
+}
+
 }  // namespace
 
 int main() {
@@ -1413,6 +1635,7 @@ int main() {
   test_report_state();
   test_replay_metadata_and_hash();
   test_replay_artifact_writer();
+  test_witness_parity();
   if (failures != 0) {
     std::fprintf(stderr, "%d ABI parity check(s) failed\n", failures);
     return 1;

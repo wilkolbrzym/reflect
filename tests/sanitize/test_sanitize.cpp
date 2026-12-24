@@ -28,6 +28,7 @@ using reflect::sanitize::site_location;
 using reflect::sanitize::category_name;
 using reflect::sanitize::category_of;
 using reflect::sanitize::check_builder_mark;
+using reflect::sanitize::check_builder_mark_history;
 using reflect::sanitize::check_ondemand_depth_walk;
 using reflect::sanitize::check_ondemand_token_index;
 using reflect::sanitize::check_ondemand_token_pointer;
@@ -687,6 +688,38 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
                std::string{"builder_mark_nonmonotonic"});
       check(category_of(code::builder_mark_nonmonotonic) == category::reflect,
             "builder mark reflect category");
+    }};
+
+// @test sanitize.builder.mark_history_valid_and_invalid
+[[maybe_unused]] static const registrar test_sanitize_builder_mark_history{
+    "sanitize.builder.mark_history_valid_and_invalid", [] {
+      expect_ok(check_builder_mark_history(0, 0, 0), "empty history");
+      expect_ok(check_builder_mark_history(4, 4, 4), "closed range boundary");
+      expect_ok(check_builder_mark_history(4, 6, 4), "append after close");
+      expect_ok(check_builder_mark_history(5, 5, 5), "monotonic advance");
+
+      const auto past = check_builder_mark_history(5, 4, 0);
+      expect_code(past, code::builder_mark_nonmonotonic,
+                  "history mark past table end");
+      check_eq(past.error().offset, std::size_t{5});
+      check_eq(past.error().length, std::size_t{4});
+      check_eq(past.error().limit, std::size_t{4});
+
+      const auto corrupt = check_builder_mark_history(1, 2, 5);
+      expect_code(corrupt, code::builder_mark_nonmonotonic,
+                  "history floor past table end");
+      check_eq(corrupt.error().offset, std::size_t{5});
+      check_eq(corrupt.error().length, std::size_t{1});
+      check_eq(corrupt.error().limit, std::size_t{2});
+
+      const auto regressed = check_builder_mark_history(1, 5, 3);
+      expect_code(regressed, code::builder_mark_nonmonotonic,
+                  "history mark precedes closed range");
+      check_eq(regressed.error().offset, std::size_t{1});
+      check_eq(regressed.error().length, std::size_t{3});
+      check_eq(regressed.error().limit, std::size_t{5});
+      check_eq(regressed.error().detail,
+               std::string_view{"builder mark precedes previously closed range"});
     }};
 
 // @test sanitize.boundary.ondemand_parser_simd
