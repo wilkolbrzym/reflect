@@ -4,6 +4,10 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 
 ## Unreleased
 
+### Added
+
+- **api, build, ci, docs, json, parser, serializer, tests, tooling:** Design ReflectSan and add opt-in runtime, hooks, and tooling ([#84](https://github.com/wilkolbrzym/reflect/pull/84)).
+
 ### Changed
 
 - **serializer, simd, tests:** Performance: Use AVX2 plain-run scan in string escaping ([#81](https://github.com/wilkolbrzym/reflect/pull/81)).
