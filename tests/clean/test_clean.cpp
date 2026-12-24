@@ -124,6 +124,16 @@ std::string hex64(std::uint64_t value) {
         expected += "\",42]";
         check_eq(clean_ok(minify(input), "minify"), expected);
       }
+      for (std::size_t pad = 0; pad <= 130; ++pad) {
+        std::string input{"[\""};
+        input.append(pad, 'a');
+        input += "\\\"";
+        input += "\\\\";
+        input += "\\t";
+        input.append(96, 'b');
+        input += "\"]";
+        check_eq(clean_ok(minify(input), "minify"), input);
+      }
     }};
 
 // @test clean.minify.preserves_lexemes
