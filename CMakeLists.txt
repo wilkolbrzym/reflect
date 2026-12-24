@@ -108,6 +108,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|X86)$")
       PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw"
     )
   endif()
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND
+     CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    set_source_files_properties(
+      src/simd/sse2.cppm
+      PROPERTIES COMPILE_OPTIONS "-msse2"
+    )
+  endif()
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64|armv8.*)$")
   list(APPEND REFLECT_MODULE_SOURCES src/simd/neon.cppm)
 endif()
