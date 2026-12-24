@@ -13,6 +13,19 @@ extern "C" {
 #define REFLECTSAN_RT_ARTIFACT_DIR_CAPACITY 256U
 #define REFLECTSAN_RT_ERROR_KEY_CAPACITY 64U
 #define REFLECTSAN_RT_ERROR_DETAIL_CAPACITY 192U
+#define REFLECTSAN_RT_SHADOW_ALLOCATION_CAPACITY 64U
+#define REFLECTSAN_RT_SHADOW_QUARANTINE_CAPACITY 64U
+#define REFLECTSAN_RT_SHADOW_PROVENANCE_CAPACITY 128U
+#define REFLECTSAN_RT_SHADOW_WINDOW_BYTES 32768U
+#define REFLECTSAN_RT_SHADOW_ALIGN_GRANULE 8U
+#define REFLECTSAN_RT_SHADOW_MAX_PROVENANCE_DEPTH 16U
+#define REFLECTSAN_RT_SHADOW_DIAGNOSTIC_DETAIL_CAPACITY 96U
+#define REFLECTSAN_RT_NO_VALUE SIZE_MAX
+
+#define REFLECTSAN_RT_SHADOW_REDZONE 0xF1U
+#define REFLECTSAN_RT_SHADOW_SCOPE_LEFT 0xF2U
+#define REFLECTSAN_RT_SHADOW_FRAME_RETURNED 0xF3U
+#define REFLECTSAN_RT_SHADOW_QUARANTINED 0xF4U
 
 typedef enum reflectsan_rt_mode {
   REFLECTSAN_RT_MODE_FAST = 0,
@@ -62,6 +75,132 @@ typedef struct reflectsan_rt_site_descriptor {
   const char* proof_rule;
   const char* witness_class;
 } reflectsan_rt_site_descriptor;
+
+typedef enum reflectsan_rt_region_kind {
+  REFLECTSAN_RT_REGION_HEAP = 0,
+  REFLECTSAN_RT_REGION_STACK = 1,
+  REFLECTSAN_RT_REGION_GLOBAL = 2,
+  REFLECTSAN_RT_REGION_ARENA = 3,
+  REFLECTSAN_RT_REGION_RETURN_SLOT = 4
+} reflectsan_rt_region_kind;
+
+typedef enum reflectsan_rt_allocation_state {
+  REFLECTSAN_RT_ALLOCATION_LIVE = 0,
+  REFLECTSAN_RT_ALLOCATION_FREED = 1,
+  REFLECTSAN_RT_ALLOCATION_QUARANTINED = 2,
+  REFLECTSAN_RT_ALLOCATION_RECYCLED = 3,
+  REFLECTSAN_RT_ALLOCATION_SCOPE_LEFT = 4,
+  REFLECTSAN_RT_ALLOCATION_FRAME_RETURNED = 5
+} reflectsan_rt_allocation_state;
+
+typedef enum reflectsan_rt_provenance_kind {
+  REFLECTSAN_RT_PROVENANCE_ALLOC = 0,
+  REFLECTSAN_RT_PROVENANCE_FREE = 1,
+  REFLECTSAN_RT_PROVENANCE_SCOPE = 2,
+  REFLECTSAN_RT_PROVENANCE_ARENA = 3,
+  REFLECTSAN_RT_PROVENANCE_EPOCH = 4,
+  REFLECTSAN_RT_PROVENANCE_COPY = 5
+} reflectsan_rt_provenance_kind;
+
+/* Stable numeric shadow/arena/runtime diagnostic codes. */
+typedef enum reflectsan_rt_code {
+  REFLECTSAN_RT_CODE_ARENA_EPOCH_MISMATCH = 1048,
+  REFLECTSAN_RT_CODE_SHADOW_NULL_ACCESS = 2000,
+  REFLECTSAN_RT_CODE_SHADOW_MISALIGNED_ACCESS = 2001,
+  REFLECTSAN_RT_CODE_SHADOW_OUT_OF_BOUNDS = 2002,
+  REFLECTSAN_RT_CODE_SHADOW_UNMAPPED_ACCESS = 2003,
+  REFLECTSAN_RT_CODE_SHADOW_PROVENANCE_MISMATCH = 2004,
+  REFLECTSAN_RT_CODE_SHADOW_OVERLAPPING_ALLOCATION = 2005,
+  REFLECTSAN_RT_CODE_SHADOW_USE_AFTER_FREE = 3000,
+  REFLECTSAN_RT_CODE_SHADOW_DOUBLE_FREE = 3001,
+  REFLECTSAN_RT_CODE_SHADOW_INVALID_FREE = 3002,
+  REFLECTSAN_RT_CODE_SHADOW_MISMATCHED_FREE = 3003,
+  REFLECTSAN_RT_CODE_SHADOW_USE_AFTER_SCOPE = 3004,
+  REFLECTSAN_RT_CODE_SHADOW_USE_AFTER_RETURN = 3005,
+  REFLECTSAN_RT_CODE_SHADOW_QUARANTINE_ACCESS = 3006,
+  REFLECTSAN_RT_CODE_SHADOW_STALE_GENERATION = 3007,
+  REFLECTSAN_RT_CODE_RUNTIME_ALLOCATION_TABLE_OVERFLOW = 6009,
+  REFLECTSAN_RT_CODE_RUNTIME_QUARANTINE_OVERFLOW = 6010,
+  REFLECTSAN_RT_CODE_RUNTIME_PROVENANCE_OVERFLOW = 6011,
+  REFLECTSAN_RT_CODE_RUNTIME_SHADOW_WINDOW_OVERFLOW = 6012
+} reflectsan_rt_code;
+
+typedef struct reflectsan_rt_diagnostic {
+  uint16_t code;
+  size_t index;
+  size_t offset;
+  size_t length;
+  size_t limit;
+  char detail[REFLECTSAN_RT_SHADOW_DIAGNOSTIC_DETAIL_CAPACITY];
+} reflectsan_rt_diagnostic;
+
+typedef struct reflectsan_rt_allocation_record {
+  uint64_t id;
+  uintptr_t base;
+  size_t size;
+  uint8_t region;
+  uint8_t state;
+  uint64_t generation;
+  uint32_t allocator_tag;
+  uint32_t alloc_site_id;
+  uint32_t free_site_id;
+  uint32_t scope_id;
+  uint32_t frame_id;
+  uint32_t arena_id;
+  uint64_t arena_epoch;
+  int32_t provenance;
+} reflectsan_rt_allocation_record;
+
+typedef struct reflectsan_rt_provenance_node {
+  uint8_t kind;
+  uint32_t site_id;
+  int32_t parent;
+  uint32_t depth;
+} reflectsan_rt_provenance_node;
+
+typedef struct reflectsan_rt_quarantine_entry {
+  uint64_t id;
+  uintptr_t base;
+  size_t size;
+  uint64_t generation;
+  uint32_t free_site_id;
+} reflectsan_rt_quarantine_entry;
+
+typedef struct reflectsan_rt_access_query {
+  uintptr_t address;
+  size_t size;
+  size_t alignment;
+  uint64_t expected_generation;
+  int32_t provenance;
+  uint32_t arena_id;
+  uint64_t arena_epoch;
+} reflectsan_rt_access_query;
+
+/*
+ * Caller-owned fixed-capacity shadow state. Mirrors the default
+ * reflect.sanitize.shadow::shadow_runtime capacities and never dereferences
+ * memory. Initialize with reflectsan_rt_shadow_init before use.
+ */
+typedef struct reflectsan_rt_shadow_state {
+  uintptr_t window_base;
+  size_t quarantine_capacity_bytes;
+  size_t quarantine_used_bytes;
+  size_t quarantine_count;
+  size_t quarantine_head;
+  size_t quarantine_tail;
+  size_t record_count;
+  size_t provenance_count;
+  uint64_t next_id;
+  reflectsan_rt_allocation_record
+      records[REFLECTSAN_RT_SHADOW_ALLOCATION_CAPACITY];
+  reflectsan_rt_quarantine_entry
+      quarantine[REFLECTSAN_RT_SHADOW_QUARANTINE_CAPACITY];
+  reflectsan_rt_provenance_node
+      provenance[REFLECTSAN_RT_SHADOW_PROVENANCE_CAPACITY];
+  uint8_t
+      shadow[REFLECTSAN_RT_SHADOW_WINDOW_BYTES /
+             REFLECTSAN_RT_SHADOW_ALIGN_GRANULE];
+} reflectsan_rt_shadow_state;
 
 /* Runtime ABI and schema identifiers. */
 uint32_t reflectsan_rt_abi_version(void);
@@ -114,6 +253,63 @@ size_t reflectsan_rt_site_manifest_count(void);
 const reflectsan_rt_site_descriptor* reflectsan_rt_site_manifest(void);
 int reflectsan_rt_site_manifest_valid(void);
 const reflectsan_rt_site_descriptor* reflectsan_rt_site_find(uint32_t site_id);
+
+/* Deterministic shadow name helpers. Invalid values return "unknown". */
+const char* reflectsan_rt_region_name(reflectsan_rt_region_kind value);
+const char* reflectsan_rt_allocation_state_name(
+    reflectsan_rt_allocation_state value);
+const char* reflectsan_rt_provenance_kind_name(
+    reflectsan_rt_provenance_kind value);
+
+/*
+ * Deterministic shadow, allocation state, provenance, and quarantine API
+ * mirroring reflect.sanitize.shadow::shadow_runtime default capacities.
+ * Diagnostic outputs are cleared on entry; on failure the diagnostic is filled
+ * and the result is NULL or 0. Returned record pointers reference state
+ * storage and remain valid until the next mutation. Detail strings are static
+ * and truncated deterministically to the fixed diagnostic capacity.
+ */
+int reflectsan_rt_shadow_init(reflectsan_rt_shadow_state* state,
+                              size_t quarantine_bytes,
+                              uintptr_t window_base);
+size_t reflectsan_rt_shadow_record_count(
+    const reflectsan_rt_shadow_state* state);
+size_t reflectsan_rt_shadow_quarantine_count(
+    const reflectsan_rt_shadow_state* state);
+size_t reflectsan_rt_shadow_quarantine_bytes(
+    const reflectsan_rt_shadow_state* state);
+size_t reflectsan_rt_shadow_provenance_count(
+    const reflectsan_rt_shadow_state* state);
+const reflectsan_rt_allocation_record* reflectsan_rt_shadow_record_by_id(
+    const reflectsan_rt_shadow_state* state, uint64_t id);
+int reflectsan_rt_shadow_value(const reflectsan_rt_shadow_state* state,
+                               uintptr_t address, uint8_t* out_value);
+int reflectsan_rt_shadow_append_provenance(
+    reflectsan_rt_shadow_state* state, reflectsan_rt_provenance_kind kind,
+    uint32_t site_id, int32_t parent, int32_t* out_node,
+    reflectsan_rt_diagnostic* error);
+const reflectsan_rt_allocation_record* reflectsan_rt_shadow_allocate(
+    reflectsan_rt_shadow_state* state, uintptr_t base, size_t size,
+    reflectsan_rt_region_kind region, uint32_t allocator_tag,
+    uint32_t alloc_site_id, int32_t provenance, uint32_t scope_id,
+    uint32_t frame_id, uint32_t arena_id, uint64_t arena_epoch,
+    reflectsan_rt_diagnostic* error);
+const reflectsan_rt_allocation_record* reflectsan_rt_shadow_free(
+    reflectsan_rt_shadow_state* state, uintptr_t base, uint32_t allocator_tag,
+    uint32_t free_site_id, reflectsan_rt_diagnostic* error);
+int reflectsan_rt_shadow_leave_scope(reflectsan_rt_shadow_state* state,
+                                     uint32_t scope_id, size_t* out_changed,
+                                     reflectsan_rt_diagnostic* error);
+int reflectsan_rt_shadow_return_frame(reflectsan_rt_shadow_state* state,
+                                      uint32_t frame_id,
+                                      size_t* out_changed,
+                                      reflectsan_rt_diagnostic* error);
+const reflectsan_rt_allocation_record* reflectsan_rt_shadow_check_access(
+    const reflectsan_rt_shadow_state* state,
+    const reflectsan_rt_access_query* query, reflectsan_rt_diagnostic* error);
+int reflectsan_rt_shadow_check_generation(
+    const reflectsan_rt_shadow_state* state, uintptr_t base,
+    uint64_t expected_generation, reflectsan_rt_diagnostic* error);
 
 #ifdef __cplusplus
 }

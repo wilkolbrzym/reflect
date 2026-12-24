@@ -321,6 +321,168 @@ constexpr std::size_t site_descriptor_count =
 static_assert(site_descriptor_count == REFLECTSAN_RT_SITE_MANIFEST_COUNT,
               "site manifest count drifted");
 
+constexpr std::size_t shadow_no_value = REFLECTSAN_RT_NO_VALUE;
+constexpr std::size_t shadow_allocation_capacity =
+    REFLECTSAN_RT_SHADOW_ALLOCATION_CAPACITY;
+constexpr std::size_t shadow_quarantine_capacity =
+    REFLECTSAN_RT_SHADOW_QUARANTINE_CAPACITY;
+constexpr std::size_t shadow_provenance_capacity =
+    REFLECTSAN_RT_SHADOW_PROVENANCE_CAPACITY;
+constexpr std::size_t shadow_window_bytes =
+    REFLECTSAN_RT_SHADOW_WINDOW_BYTES;
+constexpr std::size_t shadow_align_granule =
+    REFLECTSAN_RT_SHADOW_ALIGN_GRANULE;
+constexpr std::size_t shadow_cell_count =
+    shadow_window_bytes / shadow_align_granule;
+constexpr std::uint32_t shadow_max_provenance_depth =
+    REFLECTSAN_RT_SHADOW_MAX_PROVENANCE_DEPTH;
+constexpr std::uint8_t shadow_redzone =
+    static_cast<std::uint8_t>(REFLECTSAN_RT_SHADOW_REDZONE);
+constexpr std::uint8_t shadow_scope_left =
+    static_cast<std::uint8_t>(REFLECTSAN_RT_SHADOW_SCOPE_LEFT);
+constexpr std::uint8_t shadow_frame_returned =
+    static_cast<std::uint8_t>(REFLECTSAN_RT_SHADOW_FRAME_RETURNED);
+constexpr std::uint8_t shadow_quarantined =
+    static_cast<std::uint8_t>(REFLECTSAN_RT_SHADOW_QUARANTINED);
+
+void clear_shadow_diagnostic(reflectsan_rt_diagnostic* error) noexcept {
+  if (error == nullptr) {
+    return;
+  }
+  error->code = 0U;
+  error->index = shadow_no_value;
+  error->offset = shadow_no_value;
+  error->length = shadow_no_value;
+  error->limit = shadow_no_value;
+  error->detail[0] = '\0';
+}
+
+void set_shadow_diagnostic(reflectsan_rt_diagnostic* error, uint16_t code,
+                           std::size_t index, std::size_t offset,
+                           std::size_t length, std::size_t limit,
+                           std::string_view detail) noexcept {
+  if (error == nullptr) {
+    return;
+  }
+  error->code = code;
+  error->index = index;
+  error->offset = offset;
+  error->length = length;
+  error->limit = limit;
+  copy_truncated(error->detail, sizeof(error->detail), detail);
+}
+
+bool shadow_ranges_overlap(
+    const reflectsan_rt_allocation_record& left,
+    const reflectsan_rt_allocation_record& right) noexcept {
+  if (left.size == 0U || right.size == 0U) {
+    return left.base == right.base;
+  }
+  return left.base < right.base + right.size &&
+         right.base < left.base + left.size;
+}
+
+bool shadow_is_power_of_two(std::size_t value) noexcept {
+  return value != 0U && (value & (value - 1U)) == 0U;
+}
+
+void shadow_mark_live(reflectsan_rt_shadow_state* state,
+                      const reflectsan_rt_allocation_record& record) noexcept {
+  if (record.size == 0U || record.base < state->window_base) {
+    return;
+  }
+  const std::size_t offset =
+      static_cast<std::size_t>(record.base - state->window_base);
+  if (offset >= shadow_window_bytes ||
+      record.size > shadow_window_bytes - offset) {
+    return;
+  }
+  const std::size_t end_offset = offset + record.size;
+  const std::size_t first = offset / shadow_align_granule;
+  const std::size_t last = (end_offset - 1U) / shadow_align_granule;
+  for (std::size_t index = first;
+       index <= last && index < shadow_cell_count; ++index) {
+    const std::size_t granule_start = index * shadow_align_granule;
+    const std::size_t granule_end = granule_start + shadow_align_granule;
+    const std::size_t begin =
+        granule_start > offset ? granule_start : offset;
+    const std::size_t finish =
+        end_offset < granule_end ? end_offset : granule_end;
+    if (finish > begin) {
+      state->shadow[index] =
+          finish - begin >= shadow_align_granule
+              ? 0U
+              : static_cast<std::uint8_t>(finish - begin);
+    }
+  }
+}
+
+void shadow_poison(reflectsan_rt_shadow_state* state,
+                   const reflectsan_rt_allocation_record& record,
+                   std::uint8_t value) noexcept {
+  if (record.size == 0U || record.base < state->window_base) {
+    return;
+  }
+  const std::size_t offset =
+      static_cast<std::size_t>(record.base - state->window_base);
+  if (offset >= shadow_window_bytes ||
+      record.size > shadow_window_bytes - offset) {
+    return;
+  }
+  const std::size_t end_offset = offset + record.size;
+  const std::size_t first = offset / shadow_align_granule;
+  const std::size_t last = (end_offset - 1U) / shadow_align_granule;
+  for (std::size_t index = first;
+       index <= last && index < shadow_cell_count; ++index) {
+    state->shadow[index] = value;
+  }
+}
+
+bool shadow_provenance_derived_from(
+    const reflectsan_rt_shadow_state* state, std::int32_t node,
+    std::int32_t ancestor) noexcept {
+  if (node < 0 || ancestor < 0) {
+    return true;
+  }
+  if (node == ancestor) {
+    return true;
+  }
+  std::int32_t current = node;
+  for (std::uint32_t step = 0; step < shadow_max_provenance_depth; ++step) {
+    if (current < 0 ||
+        static_cast<std::size_t>(current) >= state->provenance_count) {
+      return false;
+    }
+    current = state->provenance[static_cast<std::size_t>(current)].parent;
+    if (current == ancestor) {
+      return true;
+    }
+    if (current < 0) {
+      return false;
+    }
+  }
+  return false;
+}
+
+void shadow_evict_oldest(reflectsan_rt_shadow_state* state) noexcept {
+  const reflectsan_rt_quarantine_entry entry =
+      state->quarantine[state->quarantine_head];
+  state->quarantine_head =
+      (state->quarantine_head + 1U) % shadow_quarantine_capacity;
+  --state->quarantine_count;
+  state->quarantine_used_bytes -= entry.size;
+  for (std::size_t index = 0; index < state->record_count; ++index) {
+    reflectsan_rt_allocation_record& record = state->records[index];
+    if (record.id == entry.id) {
+      record.state =
+          static_cast<std::uint8_t>(REFLECTSAN_RT_ALLOCATION_RECYCLED);
+      ++record.generation;
+      shadow_poison(state, record, shadow_redzone);
+      break;
+    }
+  }
+}
+
 }  // namespace
 
 extern "C" {
@@ -673,6 +835,648 @@ const reflectsan_rt_site_descriptor* reflectsan_rt_site_find(
     }
   }
   return nullptr;
+}
+
+const char* reflectsan_rt_region_name(reflectsan_rt_region_kind value) {
+  switch (value) {
+    case REFLECTSAN_RT_REGION_HEAP:
+      return "heap";
+    case REFLECTSAN_RT_REGION_STACK:
+      return "stack";
+    case REFLECTSAN_RT_REGION_GLOBAL:
+      return "global";
+    case REFLECTSAN_RT_REGION_ARENA:
+      return "arena";
+    case REFLECTSAN_RT_REGION_RETURN_SLOT:
+      return "return_slot";
+  }
+  return "unknown";
+}
+
+const char* reflectsan_rt_allocation_state_name(
+    reflectsan_rt_allocation_state value) {
+  switch (value) {
+    case REFLECTSAN_RT_ALLOCATION_LIVE:
+      return "live";
+    case REFLECTSAN_RT_ALLOCATION_FREED:
+      return "freed";
+    case REFLECTSAN_RT_ALLOCATION_QUARANTINED:
+      return "quarantined";
+    case REFLECTSAN_RT_ALLOCATION_RECYCLED:
+      return "recycled";
+    case REFLECTSAN_RT_ALLOCATION_SCOPE_LEFT:
+      return "scope_left";
+    case REFLECTSAN_RT_ALLOCATION_FRAME_RETURNED:
+      return "frame_returned";
+  }
+  return "unknown";
+}
+
+const char* reflectsan_rt_provenance_kind_name(
+    reflectsan_rt_provenance_kind value) {
+  switch (value) {
+    case REFLECTSAN_RT_PROVENANCE_ALLOC:
+      return "alloc";
+    case REFLECTSAN_RT_PROVENANCE_FREE:
+      return "free";
+    case REFLECTSAN_RT_PROVENANCE_SCOPE:
+      return "scope";
+    case REFLECTSAN_RT_PROVENANCE_ARENA:
+      return "arena";
+    case REFLECTSAN_RT_PROVENANCE_EPOCH:
+      return "epoch";
+    case REFLECTSAN_RT_PROVENANCE_COPY:
+      return "copy";
+  }
+  return "unknown";
+}
+
+int reflectsan_rt_shadow_init(reflectsan_rt_shadow_state* state,
+                              size_t quarantine_bytes,
+                              uintptr_t window_base) {
+  if (state == nullptr) {
+    return 0;
+  }
+  std::memset(state, 0, sizeof(*state));
+  state->window_base = window_base;
+  state->quarantine_capacity_bytes = quarantine_bytes;
+  state->next_id = 1U;
+  std::memset(state->shadow, REFLECTSAN_RT_SHADOW_REDZONE,
+              sizeof(state->shadow));
+  return 1;
+}
+
+size_t reflectsan_rt_shadow_record_count(
+    const reflectsan_rt_shadow_state* state) {
+  return state == nullptr ? 0U : state->record_count;
+}
+
+size_t reflectsan_rt_shadow_quarantine_count(
+    const reflectsan_rt_shadow_state* state) {
+  return state == nullptr ? 0U : state->quarantine_count;
+}
+
+size_t reflectsan_rt_shadow_quarantine_bytes(
+    const reflectsan_rt_shadow_state* state) {
+  return state == nullptr ? 0U : state->quarantine_used_bytes;
+}
+
+size_t reflectsan_rt_shadow_provenance_count(
+    const reflectsan_rt_shadow_state* state) {
+  return state == nullptr ? 0U : state->provenance_count;
+}
+
+const reflectsan_rt_allocation_record* reflectsan_rt_shadow_record_by_id(
+    const reflectsan_rt_shadow_state* state, uint64_t id) {
+  if (state == nullptr) {
+    return nullptr;
+  }
+  for (std::size_t index = 0; index < state->record_count; ++index) {
+    if (state->records[index].id == id) {
+      return &state->records[index];
+    }
+  }
+  return nullptr;
+}
+
+int reflectsan_rt_shadow_value(const reflectsan_rt_shadow_state* state,
+                               uintptr_t address, uint8_t* out_value) {
+  if (state == nullptr || out_value == nullptr) {
+    return 0;
+  }
+  if (address < state->window_base ||
+      (address - state->window_base) >= shadow_window_bytes) {
+    return 0;
+  }
+  const std::size_t index = static_cast<std::size_t>(
+      (address - state->window_base) / shadow_align_granule);
+  *out_value = state->shadow[index];
+  return 1;
+}
+
+int reflectsan_rt_shadow_append_provenance(
+    reflectsan_rt_shadow_state* state, reflectsan_rt_provenance_kind kind,
+    uint32_t site_id, int32_t parent, int32_t* out_node,
+    reflectsan_rt_diagnostic* error) {
+  clear_shadow_diagnostic(error);
+  if (out_node != nullptr) {
+    *out_node = -1;
+  }
+  if (state == nullptr || out_node == nullptr) {
+    return 0;
+  }
+  if (state->provenance_count >= shadow_provenance_capacity) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(
+            REFLECTSAN_RT_CODE_RUNTIME_PROVENANCE_OVERFLOW),
+        state->provenance_count, shadow_no_value, shadow_no_value,
+        shadow_provenance_capacity,
+        "provenance table capacity is exhausted");
+    return 0;
+  }
+  std::uint32_t depth = 0U;
+  if (parent != -1) {
+    if (parent < 0 ||
+        static_cast<std::size_t>(parent) >= state->provenance_count) {
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(
+              REFLECTSAN_RT_CODE_SHADOW_PROVENANCE_MISMATCH),
+          state->provenance_count, shadow_no_value, shadow_no_value,
+          state->provenance_count,
+          "provenance parent is outside the table");
+      return 0;
+    }
+    depth =
+        state->provenance[static_cast<std::size_t>(parent)].depth + 1U;
+    if (depth >= shadow_max_provenance_depth) {
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(
+              REFLECTSAN_RT_CODE_SHADOW_PROVENANCE_MISMATCH),
+          state->provenance_count, static_cast<std::size_t>(parent),
+          shadow_no_value, shadow_max_provenance_depth,
+          "provenance chain exceeds the depth limit");
+      return 0;
+    }
+  }
+  const int32_t result = static_cast<int32_t>(state->provenance_count);
+  state->provenance[state->provenance_count] =
+      reflectsan_rt_provenance_node{static_cast<uint8_t>(kind), site_id,
+                                    parent, depth};
+  ++state->provenance_count;
+  *out_node = result;
+  return 1;
+}
+
+const reflectsan_rt_allocation_record* reflectsan_rt_shadow_allocate(
+    reflectsan_rt_shadow_state* state, uintptr_t base, size_t size,
+    reflectsan_rt_region_kind region, uint32_t allocator_tag,
+    uint32_t alloc_site_id, int32_t provenance, uint32_t scope_id,
+    uint32_t frame_id, uint32_t arena_id, uint64_t arena_epoch,
+    reflectsan_rt_diagnostic* error) {
+  clear_shadow_diagnostic(error);
+  if (state == nullptr) {
+    return nullptr;
+  }
+  if (base == 0U) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_NULL_ACCESS),
+        shadow_no_value, 0U, size, shadow_no_value,
+        "allocation base must not be null");
+    return nullptr;
+  }
+  if ((base % shadow_align_granule) != 0U ||
+      base > std::numeric_limits<std::uintptr_t>::max() - size) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(
+            REFLECTSAN_RT_CODE_SHADOW_MISALIGNED_ACCESS),
+        shadow_no_value, base, size, shadow_no_value,
+        "allocation base is not aligned or the range overflows");
+    return nullptr;
+  }
+  if (base < state->window_base ||
+      (base - state->window_base) > shadow_window_bytes ||
+      size > shadow_window_bytes -
+                 static_cast<std::size_t>(base - state->window_base)) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(
+            REFLECTSAN_RT_CODE_RUNTIME_SHADOW_WINDOW_OVERFLOW),
+        shadow_no_value, base, size, shadow_window_bytes,
+        "allocation is outside the shadow window");
+    return nullptr;
+  }
+  if (provenance != -1 &&
+      (provenance < 0 ||
+       static_cast<std::size_t>(provenance) >= state->provenance_count)) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(
+            REFLECTSAN_RT_CODE_SHADOW_PROVENANCE_MISMATCH),
+        shadow_no_value, base, size, state->provenance_count,
+        "allocation provenance is outside the table");
+    return nullptr;
+  }
+  reflectsan_rt_allocation_record probe{};
+  probe.base = base;
+  probe.size = size;
+  probe.region = static_cast<uint8_t>(region);
+  probe.state = static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_LIVE);
+  probe.generation = 1U;
+  probe.allocator_tag = allocator_tag;
+  probe.alloc_site_id = alloc_site_id;
+  probe.scope_id = scope_id;
+  probe.frame_id = frame_id;
+  probe.arena_id = arena_id;
+  probe.arena_epoch = arena_epoch;
+  probe.provenance = provenance;
+  std::size_t reusable_slot = shadow_allocation_capacity;
+  if (state->record_count >= shadow_allocation_capacity) {
+    for (std::size_t index = 0; index < state->record_count; ++index) {
+      if (state->records[index].state ==
+          static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_RECYCLED)) {
+        reusable_slot = index;
+        break;
+      }
+    }
+    if (reusable_slot == shadow_allocation_capacity) {
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(
+              REFLECTSAN_RT_CODE_RUNTIME_ALLOCATION_TABLE_OVERFLOW),
+          state->record_count, base, size, shadow_allocation_capacity,
+          "allocation table capacity is exhausted");
+      return nullptr;
+    }
+  }
+  for (std::size_t index = 0; index < state->record_count; ++index) {
+    if (index == reusable_slot) {
+      continue;
+    }
+    const reflectsan_rt_allocation_record& existing = state->records[index];
+    if (shadow_ranges_overlap(probe, existing)) {
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(
+              REFLECTSAN_RT_CODE_SHADOW_OVERLAPPING_ALLOCATION),
+          index, base, size, existing.size,
+          "allocation overlaps an occupied record");
+      return nullptr;
+    }
+  }
+  std::size_t slot = state->record_count;
+  std::uint64_t generation = 1U;
+  if (reusable_slot != shadow_allocation_capacity) {
+    slot = reusable_slot;
+    generation = state->records[slot].generation + 1U;
+  } else {
+    ++state->record_count;
+  }
+  const std::uint64_t id = state->next_id;
+  ++state->next_id;
+  reflectsan_rt_allocation_record record = probe;
+  record.id = id;
+  record.generation = generation;
+  state->records[slot] = record;
+  shadow_mark_live(state, state->records[slot]);
+  return &state->records[slot];
+}
+
+const reflectsan_rt_allocation_record* reflectsan_rt_shadow_free(
+    reflectsan_rt_shadow_state* state, uintptr_t base, uint32_t allocator_tag,
+    uint32_t free_site_id, reflectsan_rt_diagnostic* error) {
+  clear_shadow_diagnostic(error);
+  if (state == nullptr) {
+    return nullptr;
+  }
+  if (base == 0U) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_NULL_ACCESS),
+        shadow_no_value, 0U, shadow_no_value, shadow_no_value,
+        "free base must not be null");
+    return nullptr;
+  }
+  reflectsan_rt_allocation_record* found = nullptr;
+  std::size_t found_index = 0;
+  for (std::size_t index = 0; index < state->record_count; ++index) {
+    if (state->records[index].base == base) {
+      found = &state->records[index];
+      found_index = index;
+      break;
+    }
+  }
+  if (found == nullptr ||
+      found->state ==
+          static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_RECYCLED)) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_INVALID_FREE),
+        shadow_no_value, base, shadow_no_value, shadow_no_value,
+        "free base does not name an active allocation");
+    return nullptr;
+  }
+  if (found->region !=
+          static_cast<uint8_t>(REFLECTSAN_RT_REGION_HEAP) &&
+      found->region !=
+          static_cast<uint8_t>(REFLECTSAN_RT_REGION_ARENA)) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_INVALID_FREE),
+        found_index, base, shadow_no_value, shadow_no_value,
+        "only heap and arena allocations can be freed");
+    return nullptr;
+  }
+  if (found->allocator_tag != allocator_tag) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_MISMATCHED_FREE),
+        found_index, base, shadow_no_value, found->allocator_tag,
+        "free allocator tag does not match the allocation");
+    return nullptr;
+  }
+  if (found->state !=
+      static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_LIVE)) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_DOUBLE_FREE),
+        found_index, base, found->size,
+        static_cast<std::size_t>(found->state),
+        "allocation is not live when freed");
+    return nullptr;
+  }
+  found->free_site_id = free_site_id;
+  shadow_poison(state, *found, shadow_redzone);
+  if (state->quarantine_capacity_bytes == 0U) {
+    found->state = static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_FREED);
+    return found;
+  }
+  if (found->size > state->quarantine_capacity_bytes) {
+    found->state =
+        static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_RECYCLED);
+    ++found->generation;
+    return found;
+  }
+  while (state->quarantine_count == shadow_quarantine_capacity ||
+         state->quarantine_used_bytes >
+             state->quarantine_capacity_bytes - found->size) {
+    if (state->quarantine_count == 0U) {
+      break;
+    }
+    shadow_evict_oldest(state);
+  }
+  state->quarantine[state->quarantine_tail] =
+      reflectsan_rt_quarantine_entry{found->id, found->base, found->size,
+                                     found->generation, free_site_id};
+  state->quarantine_tail =
+      (state->quarantine_tail + 1U) % shadow_quarantine_capacity;
+  ++state->quarantine_count;
+  state->quarantine_used_bytes += found->size;
+  found->state = static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_QUARANTINED);
+  shadow_poison(state, *found, shadow_quarantined);
+  return found;
+}
+
+int reflectsan_rt_shadow_leave_scope(reflectsan_rt_shadow_state* state,
+                                     uint32_t scope_id, size_t* out_changed,
+                                     reflectsan_rt_diagnostic* error) {
+  clear_shadow_diagnostic(error);
+  if (out_changed != nullptr) {
+    *out_changed = 0U;
+  }
+  if (state == nullptr) {
+    return 0;
+  }
+  std::size_t changed = 0U;
+  for (std::size_t index = 0; index < state->record_count; ++index) {
+    reflectsan_rt_allocation_record& record = state->records[index];
+    if (record.state ==
+            static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_LIVE) &&
+        record.region ==
+            static_cast<uint8_t>(REFLECTSAN_RT_REGION_STACK) &&
+        record.scope_id == scope_id) {
+      record.state =
+          static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_SCOPE_LEFT);
+      shadow_poison(state, record, shadow_scope_left);
+      ++changed;
+    }
+  }
+  if (out_changed != nullptr) {
+    *out_changed = changed;
+  }
+  return 1;
+}
+
+int reflectsan_rt_shadow_return_frame(reflectsan_rt_shadow_state* state,
+                                      uint32_t frame_id,
+                                      size_t* out_changed,
+                                      reflectsan_rt_diagnostic* error) {
+  clear_shadow_diagnostic(error);
+  if (out_changed != nullptr) {
+    *out_changed = 0U;
+  }
+  if (state == nullptr) {
+    return 0;
+  }
+  std::size_t changed = 0U;
+  for (std::size_t index = 0; index < state->record_count; ++index) {
+    reflectsan_rt_allocation_record& record = state->records[index];
+    if (record.state ==
+            static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_LIVE) &&
+        record.frame_id == frame_id &&
+        (record.region ==
+             static_cast<uint8_t>(REFLECTSAN_RT_REGION_STACK) ||
+         record.region ==
+             static_cast<uint8_t>(REFLECTSAN_RT_REGION_RETURN_SLOT))) {
+      record.state =
+          static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_FRAME_RETURNED);
+      shadow_poison(state, record, shadow_frame_returned);
+      ++changed;
+    }
+  }
+  if (out_changed != nullptr) {
+    *out_changed = changed;
+  }
+  return 1;
+}
+
+const reflectsan_rt_allocation_record* reflectsan_rt_shadow_check_access(
+    const reflectsan_rt_shadow_state* state,
+    const reflectsan_rt_access_query* query,
+    reflectsan_rt_diagnostic* error) {
+  clear_shadow_diagnostic(error);
+  if (state == nullptr || query == nullptr) {
+    return nullptr;
+  }
+  if (query->address == 0U) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_NULL_ACCESS),
+        shadow_no_value, 0U, query->size, shadow_no_value,
+        "access address is null");
+    return nullptr;
+  }
+  if (!shadow_is_power_of_two(query->alignment) ||
+      (query->address &
+       (static_cast<uintptr_t>(query->alignment) - 1U)) != 0U) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(
+            REFLECTSAN_RT_CODE_SHADOW_MISALIGNED_ACCESS),
+        shadow_no_value, query->address, query->size, query->alignment,
+        "access address does not satisfy the requested alignment");
+    return nullptr;
+  }
+  const reflectsan_rt_allocation_record* record = nullptr;
+  std::size_t record_index = 0;
+  for (std::size_t index = 0; index < state->record_count; ++index) {
+    const reflectsan_rt_allocation_record& candidate = state->records[index];
+    if (query->address >= candidate.base &&
+        query->address < candidate.base + candidate.size) {
+      record = &candidate;
+      record_index = index;
+      break;
+    }
+  }
+  if (record == nullptr && query->size == 0U) {
+    for (std::size_t index = 0; index < state->record_count; ++index) {
+      const reflectsan_rt_allocation_record& candidate = state->records[index];
+      if (query->address == candidate.base + candidate.size) {
+        record = &candidate;
+        record_index = index;
+        break;
+      }
+    }
+  }
+  if (record == nullptr) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(
+            REFLECTSAN_RT_CODE_SHADOW_UNMAPPED_ACCESS),
+        shadow_no_value, query->address, query->size, shadow_no_value,
+        "access address is not covered by a tracked record");
+    return nullptr;
+  }
+  const std::size_t offset =
+      static_cast<std::size_t>(query->address - record->base);
+  if (query->size > record->size ||
+      offset > record->size - query->size) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_OUT_OF_BOUNDS),
+        shadow_no_value, query->address, query->size, record->size,
+        "access range exceeds the allocation");
+    return nullptr;
+  }
+  switch (record->state) {
+    case static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_LIVE):
+      break;
+    case static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_FREED):
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_USE_AFTER_FREE),
+          record_index, query->address, query->size, record->size,
+          "access after free without quarantine");
+      return nullptr;
+    case static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_QUARANTINED):
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(
+              REFLECTSAN_RT_CODE_SHADOW_QUARANTINE_ACCESS),
+          record_index, query->address, query->size, record->size,
+          "access to a quarantined allocation");
+      return nullptr;
+    case static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_RECYCLED):
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(
+              REFLECTSAN_RT_CODE_SHADOW_STALE_GENERATION),
+          record_index, query->address, query->size,
+          static_cast<std::size_t>(record->generation),
+          "access to a recycled allocation");
+      return nullptr;
+    case static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_SCOPE_LEFT):
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_USE_AFTER_SCOPE),
+          record_index, query->address, query->size, record->size,
+          "access after stack scope exit");
+      return nullptr;
+    case static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_FRAME_RETURNED):
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_USE_AFTER_RETURN),
+          record_index, query->address, query->size, record->size,
+          "access after stack frame return");
+      return nullptr;
+    default:
+      break;
+  }
+  if (query->expected_generation != 0U &&
+      query->expected_generation != record->generation) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_STALE_GENERATION),
+        record_index, query->address, query->size,
+        static_cast<std::size_t>(record->generation),
+        "access generation does not match the allocation");
+    return nullptr;
+  }
+  if (query->provenance != -1 && record->provenance != -1) {
+    if (query->provenance < 0 ||
+        static_cast<std::size_t>(query->provenance) >=
+            state->provenance_count ||
+        !shadow_provenance_derived_from(state, query->provenance,
+                                        record->provenance)) {
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(
+              REFLECTSAN_RT_CODE_SHADOW_PROVENANCE_MISMATCH),
+          record_index, query->address, query->size,
+          static_cast<std::size_t>(record->provenance),
+          "pointer provenance does not derive from the allocation");
+      return nullptr;
+    }
+  }
+  if (record->region == static_cast<uint8_t>(REFLECTSAN_RT_REGION_ARENA)) {
+    if (query->arena_id != 0U && query->arena_id != record->arena_id) {
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(
+              REFLECTSAN_RT_CODE_SHADOW_PROVENANCE_MISMATCH),
+          record_index, query->address, query->size, record->arena_id,
+          "access arena identity does not match the allocation");
+      return nullptr;
+    }
+    if (query->arena_epoch != 0U &&
+        query->arena_epoch != record->arena_epoch) {
+      set_shadow_diagnostic(
+          error,
+          static_cast<uint16_t>(REFLECTSAN_RT_CODE_ARENA_EPOCH_MISMATCH),
+          record_index, query->address, query->size,
+          static_cast<std::size_t>(record->arena_epoch),
+          "access arena epoch does not match the allocation");
+      return nullptr;
+    }
+  }
+  return record;
+}
+
+int reflectsan_rt_shadow_check_generation(
+    const reflectsan_rt_shadow_state* state, uintptr_t base,
+    uint64_t expected_generation, reflectsan_rt_diagnostic* error) {
+  clear_shadow_diagnostic(error);
+  if (state == nullptr) {
+    return 0;
+  }
+  for (std::size_t index = 0; index < state->record_count; ++index) {
+    const reflectsan_rt_allocation_record& record = state->records[index];
+    if (record.base == base) {
+      if (record.state ==
+              static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_RECYCLED) ||
+          record.generation != expected_generation) {
+        set_shadow_diagnostic(
+            error,
+            static_cast<uint16_t>(
+                REFLECTSAN_RT_CODE_SHADOW_STALE_GENERATION),
+            index, base, shadow_no_value,
+            static_cast<std::size_t>(record.generation),
+            "pointer generation is stale for this base");
+        return 0;
+      }
+      return 1;
+    }
+  }
+  set_shadow_diagnostic(
+      error,
+      static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_STALE_GENERATION),
+      shadow_no_value, base, shadow_no_value, shadow_no_value,
+      "pointer base has no allocation record");
+  return 0;
 }
 
 }  // extern "C"
