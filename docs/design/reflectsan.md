@@ -595,13 +595,19 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   capacity structs, FNV-1a site key/id helpers, the sorted 20-site manifest
   with validation and lookup, and a caller-owned fixed-capacity shadow state
   with allocation, free/quarantine, scope/frame exit, access, generation, and
-  provenance operations plus fixed diagnostic outputs. The target builds only
-  with `REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS`, uses C++17 without modules,
-  and does not link `reflect`. A C11 test links only `reflectsan_rt`; parity
-  tests compare site identities, manifest rows, compiled defaults, mode
+  provenance operations plus fixed diagnostic outputs. It also exposes
+  fixed-capacity report state with dedup/cap/sequence accounting and
+  `reflectsan.report.v1` fixed/streaming renderers, plus canonical replay
+  options, replay command text, length-prefixed SHA-256, `reflectsan.replay.v1`
+  metadata fixed/streaming renderers, and deterministic replay artifact
+  writing via fixed artifact and error structs. The target builds only with
+  `REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS`, uses C++17 without modules, and
+  does not link `reflect`. A C11 test links only `reflectsan_rt`; parity tests
+  compare site identities, manifest rows, compiled defaults, mode
   compatibility, parsed options, configuration errors, shadow state
-  transitions, diagnostics, and shadow cells with `reflect.sanitize.runtime`
-  and `reflect.sanitize.shadow`.
+  transitions, diagnostics, shadow cells, report state/rendering, replay
+  metadata/hashes, and replay artifact bytes with `reflect.sanitize.runtime`,
+  `reflect.sanitize.core`, and `reflect.sanitize.shadow`.
 
 Tests live in `tests/sanitize/test_sanitize.cpp`,
 `tests/sanitize/test_runtime.cpp`, `tests/sanitize/test_shadow.cpp`,
@@ -616,8 +622,8 @@ identity parity including shadow state and diagnostics, and hook fixtures with
 unchanged outputs.
 
 Remaining proposed: Clang and GCC compiler passes, automatic hook insertion,
-C ABI migration of report state/rendering, replay artifacts, and hook entry
-points, CI jobs, fuzzer integration, and full benchmark measurements. No
+C ABI migration of witness hook entry points, CI jobs, fuzzer integration, and
+full benchmark measurements. No
 normal build target depends on ReflectSan instrumentation or changes behavior.
 
 Host feasibility check: `/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and

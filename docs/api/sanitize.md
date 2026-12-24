@@ -68,6 +68,10 @@ symbols and structs have C linkage and fixed-width fields.
 | `reflectsan_rt_region_name`, `reflectsan_rt_allocation_state_name`, `reflectsan_rt_provenance_kind_name` | Deterministic name helpers for shadow enums |
 | `reflectsan_rt_shadow_init`, `reflectsan_rt_shadow_record_count`, `reflectsan_rt_shadow_quarantine_count`, `reflectsan_rt_shadow_quarantine_bytes`, `reflectsan_rt_shadow_provenance_count`, `reflectsan_rt_shadow_record_by_id`, `reflectsan_rt_shadow_value` | Fixed-capacity shadow state initialization, queries, and shadow cell lookup |
 | `reflectsan_rt_shadow_append_provenance`, `reflectsan_rt_shadow_allocate`, `reflectsan_rt_shadow_free`, `reflectsan_rt_shadow_leave_scope`, `reflectsan_rt_shadow_return_frame`, `reflectsan_rt_shadow_check_access`, `reflectsan_rt_shadow_check_generation` | Deterministic allocation, free/quarantine, scope/frame, access, generation, and provenance operations with fixed `reflectsan_rt_diagnostic` output |
+| `reflectsan_rt_category_of`, `reflectsan_rt_category_name`, `reflectsan_rt_code_name` | Frozen numeric range category mapping and deterministic code/category names |
+| `reflectsan_rt_report_init`, `reflectsan_rt_report_add`, `reflectsan_rt_report_entry_count`, `reflectsan_rt_report_dropped_count`, `reflectsan_rt_report_limit`, `reflectsan_rt_report_entry_at` | Caller-owned fixed-capacity report state with dedup, cap, contiguous sequence assignment, and dropped accounting |
+| `reflectsan_rt_report_render_fixed`, `reflectsan_rt_report_write_json` | Deterministic `reflectsan.report.v1` fixed-buffer and streaming renderers |
+| `reflectsan_rt_replay_canonical_options`, `reflectsan_rt_replay_command`, `reflectsan_rt_replay_sha256`, `reflectsan_rt_replay_render_meta_fixed`, `reflectsan_rt_replay_write_meta_json`, `reflectsan_rt_replay_write_artifact` | Canonical replay options, command line, SHA-256, `reflectsan.replay.v1` metadata renderers, and deterministic replay artifact writer |
 
 `reflectsan_rt_options` carries mode, quarantine bytes, report limit, five
 boolean flags, and a fixed 256-byte `artifact_dir`. `reflectsan_rt_parse_options`
@@ -88,14 +92,29 @@ bounds, and return record pointers that stay valid until the next mutation.
 `reflectsan_rt_code` provides the stable numeric shadow/arena/runtime code
 constants used by those diagnostics.
 
+`reflectsan_rt_report_state` is a caller-owned fixed-capacity report builder
+matching the module report capacities and dedup rules. Rendering functions
+match the module field order, escaping, optional null fields, and trailing
+newline; the fixed renderer returns the exact byte length, writes up to the
+supplied capacity, leaves bytes past the written prefix untouched, and reports
+completeness. The replay helpers mirror the module canonical options,
+command line, length-prefixed SHA-256, and metadata JSON. Their fixed
+renderers use the same buffer contract, and `reflectsan_rt_replay_sha256`
+writes 64 lowercase hex digits plus a NUL terminator. Replay artifact writing
+uses fixed `reflectsan_rt_replay_artifact` and `reflectsan_rt_replay_error`
+outputs and writes the same four files under `<artifact_dir>/<sha256>/` as the
+module writer; error details are deterministic and exclude absolute paths.
+
 Tests are `tests/sanitize/reflectsan_rt_c_test.c`, a C11 executable linked
 only against `reflectsan_rt` to prove independent use without the module, and
 `tests/sanitize/reflectsan_rt_parity.cpp`, which compares ABI metadata, site
 tuples, manifest rows, compiled defaults, mode compatibility, parsed options,
-configuration errors, shadow state transitions, diagnostics, and shadow cells
-against `reflect.sanitize.runtime` and `reflect.sanitize.shadow`. Report state
-and rendering, replay artifacts, and witness hooks remain in the modules and
-are planned for migration behind the same ABI.
+configuration errors, shadow state transitions, diagnostics, shadow cells,
+report state and renderers, replay options, command text, SHA-256, metadata,
+and artifact file bytes against `reflect.sanitize.runtime`,
+`reflect.sanitize.core`, and `reflect.sanitize.shadow`. Witness hook entry
+points remain in the modules and are planned for migration behind the same
+ABI.
 
 ## Diagnostic fields and code ranges
 
@@ -282,6 +301,15 @@ regardless of where artifacts are written. `write_replay_artifact` writes
 input size, SHA-256, the first error entry or `null`, and a deterministic
 replay command. No timestamps, hostnames, or absolute paths are included. A
 fatal violation in `fuzz` mode writes the artifact before aborting.
+
+The same deterministic replay contracts are exposed by `reflectsan_rt`:
+`reflectsan_rt_replay_canonical_options`, `reflectsan_rt_replay_command`,
+`reflectsan_rt_replay_sha256`, `reflectsan_rt_replay_render_meta_fixed`,
+`reflectsan_rt_replay_write_meta_json`, and
+`reflectsan_rt_replay_write_artifact`. The C ABI writer accepts fixed
+`reflectsan_rt_options` and `reflectsan_rt_report_state` inputs, clears its
+fixed artifact and error outputs on entry, and maps invalid arguments, an
+empty `artifact_dir`, and filesystem failures to stable replay error codes.
 
 ## CLI tool
 
