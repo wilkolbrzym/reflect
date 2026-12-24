@@ -249,33 +249,13 @@ class builder {
     return true;
   }
 
-  // Tracks staged arena requirements so build() can reserve once. Fluent
-  // values are counted exactly; embedded subtrees count their root and
-  // immediate arity only, so their reserve is a lower bound and arena growth
-  // remains safe.
-  void account_node(const staged_node& node) noexcept {
-    ++staged_nodes_;
-    if (node.type == engine::kind::string) {
-      staged_text_ += node.text.size();
-    } else if (node.type == engine::kind::array) {
-      staged_elements_ += node.elements.size();
-    } else if (node.type == engine::kind::object) {
-      staged_members_ += node.members.size();
-      for (const std::string& key : node.keys) {
-        staged_text_ += key.size();
-      }
-    }
-  }
-
   void attach_ready(staged_node node) {
     if (stack_.empty()) {
-      account_node(node);
       root_ = std::move(node);
       return;
     }
     frame& top = stack_.back();
     if (!top.object) {
-      account_node(node);
       top.items.push_back(std::move(node));
       return;
     }
@@ -284,12 +264,10 @@ class builder {
       return;
     }
     if (top.action == pending_action::replace) {
-      account_node(node);
       top.items[top.existing] = std::move(node);
       top.reset_key();
       return;
     }
-    account_node(node);
     top.keys.push_back(std::move(top.pending_key));
     top.items.push_back(std::move(node));
     top.reset_key();
@@ -312,10 +290,6 @@ class builder {
   builder_options options_{};
   std::vector<frame> stack_;
   std::optional<staged_node> root_;
-  std::size_t staged_nodes_ = 0;
-  std::size_t staged_text_ = 0;
-  std::size_t staged_elements_ = 0;
-  std::size_t staged_members_ = 0;
   engine::error error_{};
   bool failed_ = false;
 
@@ -1056,8 +1030,6 @@ inline engine::result<engine::document> builder::build() {
         "cannot build: document has no root value")};
   }
   engine::builder out;
-  out.reserve(staged_nodes_ + 1, staged_text_, staged_elements_,
-              staged_members_);
   const std::uint32_t root_index = compile_node(out, *root_);
   engine::document doc = out.finish(root_index);
   clear();
@@ -1075,10 +1047,6 @@ inline engine::result<std::string> builder::str(const write_options& options) {
 inline void builder::clear() noexcept {
   stack_.clear();
   root_.reset();
-  staged_nodes_ = 0;
-  staged_text_ = 0;
-  staged_elements_ = 0;
-  staged_members_ = 0;
   error_ = engine::error{};
   failed_ = false;
 }
