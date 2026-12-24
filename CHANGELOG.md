@@ -12,6 +12,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, performance, tests:** Performance: Dispatch long string scans to SIMD ([#94](https://github.com/wilkolbrzym/reflect/pull/94)).
 - **docs, repo:** Docs: Treat automated review comments as advisory ([#99](https://github.com/wilkolbrzym/reflect/pull/99)).
 - **ci, docs, repo:** Docs: Open pull requests when starting work on issues ([#101](https://github.com/wilkolbrzym/reflect/pull/101)).
+- **json, parser, performance, simd:** Performance: Accelerate string and number validation ([#80](https://github.com/wilkolbrzym/reflect/pull/80)).
 
 ### Fixed
 
