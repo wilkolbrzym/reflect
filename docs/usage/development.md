@@ -97,6 +97,66 @@ the highest (`critical`, `high`, `medium`, `low`, `backlog`), conflicting
 `merge:*` labels report `conflict`, and `do not merge` sets `hold_merge` and
 `merge_when_green=false` without skipping CI. Unknown labels are ignored with a plan note.
 
+### Adaptive test and sanitizer budgets
+
+`select_tests.py` derives deterministic budgets in minutes for normal build
+tests, ASan, UBSan, planned ReflectSan, fuzz PR runs, and stress loops.
+Budgets are caps, not test-selection cuts: a job timeout fails the step and
+makes `CI gate` red; it never skips required tests or converts failure to
+success. A zero budget means no build or test job runs. ReflectSan budgets are
+emitted before its CI job exists so later wiring needs no planner change.
+
+| Scope and selection | Normal | ASan | UBSan | ReflectSan | Fuzz PR per target | Stress |
+| --- | --- | --- | --- | --- | --- | --- |
+| docs-only | 0 | 0 | 0 | 0 | 0 | 0 |
+| benchmark-only | 15 | 15 | 15 | 20 | 2 | 20 |
+| tests, examples, or non-core targeted | 20 | 20 | 20 | 25 | 2 | 30 |
+| core targeted | 30 | 30 | 30 | 40 | 5 | 45 |
+| full selection for core or build | 40 | 40 | 40 | 50 | 5 | 60 |
+| CI or tooling full | 30 | 25 | 25 | 35 | 3 | 30 |
+| `priority: high` or `priority: critical` bonus | +10 | +10 | +10 | +10 | +3 | +30 |
+
+Floors are 10 minutes for normal and sanitizer budgets, 15 for ReflectSan and
+stress, and 2 for fuzz PR runs. Ceilings are 60 for normal and sanitizer, 70
+for ReflectSan, 120 for stress, and 15 for fuzz. Clamping applies only to
+active budgets; docs-only zero budgets stay zero. Priority bonuses also apply
+only to active budgets, so a docs-only change with `priority: critical` still
+schedules no build.
+
+Precedence is deterministic:
+
+1. Path scope uses this order, with the highest matching scope selected:
+   `docs-only`, `ci`, `tooling`, `build`, `benchmark-only`, `tests`,
+   `examples`, `non-core`, `core`. Unknown `src/` paths are `core`; unknown
+   paths elsewhere are `non-core`. Empty or `__all__` diffs are `core` full.
+2. Full selection from any path trigger or label uses the full selection row;
+   `ci` and `tooling` full selections use the CI/tooling row.
+3. Otherwise a build uses the core, benchmark-only, or targeted row;
+   docs-only changes with label-driven suites use the targeted row.
+4. `priority: high` or `priority: critical` adds the bonus after the row is
+   chosen. Conflicting priority labels select the highest priority and add a
+   `label_notes` entry. Medium, low, and backlog priorities add nothing.
+5. Every active budget is clamped to its floor and ceiling.
+
+`area:*` and `type:*` labels affect budgets only through selection (added
+suites or full suite). `needs tests` selects full; `needs fuzzing` activates
+the fuzz budget (2 minutes on docs-only or other non-build plans) and is
+otherwise reflected by the scope row. `compiler:*` and `platform:*` labels are
+matrix hints and explicitly do not change test budgets; they are reported in
+`budget_reasons`. Unknown labels are ignored with a `label_notes` entry.
+
+`select_tests.py` emits `scope`, `selection`, `budget_row`, `budgets` JSON,
+flat `budget_*` keys, `budget_reasons`, `job_timeout_minutes` JSON, and flat
+`job_timeout_*` keys. Job timeout ceilings are the selected test budget plus
+20 minutes for setup, install, configure, and build. The `plan` job writes the
+chosen budgets and reasons to the step summary; the test, sanitize, and arm64
+jobs use the emitted timeouts, including a step-level `timeout` that annotates
+and fails a budget breach. `needs fuzzing` pull requests still run the Fuzz
+workflow for 2 minutes per target; the emitted `budget_fuzz` and
+`budget_stress` values are available for follow-up workflow wiring. Manual
+Fuzz keeps the 60-minute default per target and manual stress keeps the
+60-minute default with a 120-minute maximum.
+
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. The `Auto-label pull requests`
 workflow runs in the base branch context and never executes pull request code.
@@ -112,15 +172,15 @@ and module/architecture rules.
 CI workflows:
 
 - `.github/workflows/ci.yml`: label-aware plan, label guidance, style and
-  architecture checks, GCC 16 and Clang 23 builds, selected or full test suite,
-  and the required `CI gate` job. The gate runs
-  `scripts/ci/ci_gate.py`, which reads the trusted base-branch
+  architecture checks, GCC 16 and Clang 23 builds, selected or full test suite
+  with adaptive budgets and timeout ceilings, and the required `CI gate` job.
+  The gate runs `scripts/ci/ci_gate.py`, which reads the trusted base-branch
   `.github/ci_manifest.json`, recomputes the required plan from live labels and
-  changed files, verifies the exact pull request head and completed job
-  results, and enforces mandatory type/area labels and merge policy labels.
-  Skipped, cancelled, timed-out, neutral, missing, stale, or superseded
-  expectations fail the gate. `scripts/ci/test_ci_gate.py` covers the gate and
-  manifest rules.
+  changed files, verifies the exact pull request head, completed job results,
+  and emitted budget/timeout metadata, and enforces mandatory type/area labels
+  and merge policy labels. Skipped, cancelled, timed-out, neutral, missing,
+  stale, or superseded expectations fail the gate.
+  `scripts/ci/test_ci_gate.py` covers the gate and manifest rules.
 - `.github/workflows/auto-label.yml`: deterministic path-based catalog labels
   in the base branch context without checking out pull request code.
 - `.github/workflows/benchmarks.yml`: native x86 ISA matrix, AVX-512 under

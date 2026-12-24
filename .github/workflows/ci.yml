@@ -35,6 +35,24 @@ jobs:
       hold_merge: ${{ steps.select.outputs.hold_merge }}
       merge_when_green: ${{ steps.select.outputs.merge_when_green }}
       label_notes: ${{ steps.select.outputs.label_notes }}
+      scope: ${{ steps.select.outputs.scope }}
+      selection: ${{ steps.select.outputs.selection }}
+      budget_row: ${{ steps.select.outputs.budget_row }}
+      budgets: ${{ steps.select.outputs.budgets }}
+      budget_reasons: ${{ steps.select.outputs.budget_reasons }}
+      budget_normal: ${{ steps.select.outputs.budget_normal }}
+      budget_asan: ${{ steps.select.outputs.budget_asan }}
+      budget_ubsan: ${{ steps.select.outputs.budget_ubsan }}
+      budget_reflectsan: ${{ steps.select.outputs.budget_reflectsan }}
+      budget_fuzz: ${{ steps.select.outputs.budget_fuzz }}
+      budget_stress: ${{ steps.select.outputs.budget_stress }}
+      job_timeout_minutes: ${{ steps.select.outputs.job_timeout_minutes }}
+      job_timeout_test: ${{ steps.select.outputs.job_timeout_test }}
+      job_timeout_sanitize: ${{ steps.select.outputs.job_timeout_sanitize }}
+      job_timeout_arm64: ${{ steps.select.outputs.job_timeout_arm64 }}
+      job_timeout_reflectsan: ${{ steps.select.outputs.job_timeout_reflectsan }}
+      job_timeout_fuzz: ${{ steps.select.outputs.job_timeout_fuzz }}
+      job_timeout_stress: ${{ steps.select.outputs.job_timeout_stress }}
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -89,6 +107,24 @@ jobs:
         run: |
           python3 scripts/ci/select_tests.py changed-files.txt --labels-file pr-labels.json >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
+
+      - name: Report selection and budgets
+        shell: bash
+        env:
+          PLAN_SUMMARY: ${{ steps.select.outputs.summary }}
+          PLAN_SCOPE: ${{ steps.select.outputs.scope }}
+          PLAN_SELECTION: ${{ steps.select.outputs.selection }}
+          PLAN_BUDGET_ROW: ${{ steps.select.outputs.budget_row }}
+          PLAN_BUDGETS: ${{ steps.select.outputs.budgets }}
+          PLAN_BUDGET_REASONS: ${{ steps.select.outputs.budget_reasons }}
+          PLAN_JOB_TIMEOUTS: ${{ steps.select.outputs.job_timeout_minutes }}
+        run: |
+          echo "### Test selection plan" >> "$GITHUB_STEP_SUMMARY"
+          echo "Summary: ${PLAN_SUMMARY}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Scope: ${PLAN_SCOPE} (selection: ${PLAN_SELECTION}, budget row: ${PLAN_BUDGET_ROW})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budgets (minutes): \`${PLAN_BUDGETS}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budget reasons: ${PLAN_BUDGET_REASONS}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Job timeout ceilings (minutes): \`${PLAN_JOB_TIMEOUTS}\`" >> "$GITHUB_STEP_SUMMARY"
 
   labels:
     name: Label guidance
@@ -178,6 +214,7 @@ jobs:
     needs: [plan, style]
     if: needs.plan.outputs.run_build == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_test) }}
     strategy:
       fail-fast: false
       matrix:
@@ -251,14 +288,33 @@ jobs:
 
       - name: Run selected tests
         shell: bash
+        env:
+          PLAN_LABELS: ${{ needs.plan.outputs.labels }}
+          BUDGET_MINUTES: ${{ needs.plan.outputs.budget_normal }}
         run: |
-          labels="${{ needs.plan.outputs.labels }}"
+          labels="${PLAN_LABELS}"
+          budget_minutes="${BUDGET_MINUTES:-0}"
           echo "Selected labels: ${labels}"
-          if [[ "${labels}" == "__all__" ]]; then
-            ctest --test-dir "build/${{ matrix.preset }}" --output-on-failure
-          else
-            ctest --test-dir "build/${{ matrix.preset }}" -L "^(${labels})$" --output-on-failure
+          echo "Test budget: ${budget_minutes} minutes"
+          if [[ "${budget_minutes}" -le 0 ]]; then
+            echo "ERROR: missing positive test budget for a build job." >&2
+            exit 1
           fi
+          budget_seconds=$((budget_minutes * 60))
+          set +e
+          if [[ "${labels}" == "__all__" ]]; then
+            timeout --signal=TERM --kill-after=10 "${budget_seconds}" \
+              ctest --test-dir "build/${{ matrix.preset }}" --output-on-failure
+          else
+            timeout --signal=TERM --kill-after=10 "${budget_seconds}" \
+              ctest --test-dir "build/${{ matrix.preset }}" -L "^(${labels})$" --output-on-failure
+          fi
+          status=$?
+          set -e
+          if [[ "${status}" -eq 124 || "${status}" -eq 137 ]]; then
+            echo "::error::test budget of ${budget_minutes} minutes was exceeded"
+          fi
+          exit "${status}"
 
       - name: Summary
         shell: bash
@@ -266,13 +322,15 @@ jobs:
           echo "### ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
           echo "${{ needs.plan.outputs.summary }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Labels: \`${{ needs.plan.outputs.labels }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Budgets: \`${{ needs.plan.outputs.budgets }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Budget reasons: ${{ needs.plan.outputs.budget_reasons }}" >> "$GITHUB_STEP_SUMMARY"
 
   sanitize:
     name: ${{ matrix.name }}
     needs: [plan, style]
     if: needs.plan.outputs.run_build == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}
     strategy:
       fail-fast: false
       matrix:
@@ -347,14 +405,37 @@ jobs:
 
       - name: Run selected tests under sanitizers
         shell: bash
+        env:
+          PLAN_LABELS: ${{ needs.plan.outputs.labels }}
+          ASAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_asan }}
+          UBSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_ubsan }}
         run: |
-          labels="${{ needs.plan.outputs.labels }}"
-          echo "Selected labels: ${labels}"
-          if [[ "${labels}" == "__all__" ]]; then
-            ctest --test-dir build/asan-ubsan --output-on-failure
-          else
-            ctest --test-dir build/asan-ubsan -L "^(${labels})$" --output-on-failure
+          labels="${PLAN_LABELS}"
+          budget_minutes="${ASAN_BUDGET_MINUTES:-0}"
+          if [[ "${UBSAN_BUDGET_MINUTES:-0}" -gt "${budget_minutes}" ]]; then
+            budget_minutes="${UBSAN_BUDGET_MINUTES}"
           fi
+          echo "Selected labels: ${labels}"
+          echo "Sanitizer budget: ${budget_minutes} minutes (ASan ${ASAN_BUDGET_MINUTES}, UBSan ${UBSAN_BUDGET_MINUTES})"
+          if [[ "${budget_minutes}" -le 0 ]]; then
+            echo "ERROR: missing positive sanitizer budget for a build job." >&2
+            exit 1
+          fi
+          budget_seconds=$((budget_minutes * 60))
+          set +e
+          if [[ "${labels}" == "__all__" ]]; then
+            timeout --signal=TERM --kill-after=10 "${budget_seconds}" \
+              ctest --test-dir build/asan-ubsan --output-on-failure
+          else
+            timeout --signal=TERM --kill-after=10 "${budget_seconds}" \
+              ctest --test-dir build/asan-ubsan -L "^(${labels})$" --output-on-failure
+          fi
+          status=$?
+          set -e
+          if [[ "${status}" -eq 124 || "${status}" -eq 137 ]]; then
+            echo "::error::sanitizer test budget of ${budget_minutes} minutes was exceeded"
+          fi
+          exit "${status}"
 
       - name: Summary
         shell: bash
@@ -362,13 +443,15 @@ jobs:
           echo "### ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
           echo "${{ needs.plan.outputs.summary }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Labels: \`${{ needs.plan.outputs.labels }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Budgets: \`${{ needs.plan.outputs.budgets }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Budget reasons: ${{ needs.plan.outputs.budget_reasons }}" >> "$GITHUB_STEP_SUMMARY"
 
   arm64:
     name: ARM64 NEON (GCC 16)
     needs: [plan, style]
     if: needs.plan.outputs.run_build == 'true'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_arm64) }}
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -413,14 +496,33 @@ jobs:
 
       - name: Run selected tests
         shell: bash
+        env:
+          PLAN_LABELS: ${{ needs.plan.outputs.labels }}
+          BUDGET_MINUTES: ${{ needs.plan.outputs.budget_normal }}
         run: |
-          labels="${{ needs.plan.outputs.labels }}"
+          labels="${PLAN_LABELS}"
+          budget_minutes="${BUDGET_MINUTES:-0}"
           echo "Selected labels: ${labels}"
-          if [[ "${labels}" == "__all__" ]]; then
-            ctest --test-dir build/arm64 --output-on-failure
-          else
-            ctest --test-dir build/arm64 -L "^(${labels})$" --output-on-failure
+          echo "ARM64 test budget: ${budget_minutes} minutes"
+          if [[ "${budget_minutes}" -le 0 ]]; then
+            echo "ERROR: missing positive test budget for a build job." >&2
+            exit 1
           fi
+          budget_seconds=$((budget_minutes * 60))
+          set +e
+          if [[ "${labels}" == "__all__" ]]; then
+            timeout --signal=TERM --kill-after=10 "${budget_seconds}" \
+              ctest --test-dir build/arm64 --output-on-failure
+          else
+            timeout --signal=TERM --kill-after=10 "${budget_seconds}" \
+              ctest --test-dir build/arm64 -L "^(${labels})$" --output-on-failure
+          fi
+          status=$?
+          set -e
+          if [[ "${status}" -eq 124 || "${status}" -eq 137 ]]; then
+            echo "::error::ARM64 test budget of ${budget_minutes} minutes was exceeded"
+          fi
+          exit "${status}"
 
       - name: Summary
         shell: bash
@@ -428,6 +530,8 @@ jobs:
           echo "### ARM64 NEON (GCC 16)" >> "$GITHUB_STEP_SUMMARY"
           echo "${{ needs.plan.outputs.summary }}" >> "$GITHUB_STEP_SUMMARY"
           echo "Labels: \`${{ needs.plan.outputs.labels }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Budgets: \`${{ needs.plan.outputs.budgets }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Budget reasons: ${{ needs.plan.outputs.budget_reasons }}" >> "$GITHUB_STEP_SUMMARY"
 
   required:
     name: CI gate
