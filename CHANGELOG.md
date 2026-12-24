@@ -45,6 +45,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, parser, tests:** Stabilize parser, scanner, and lexer fast paths ([#142](https://github.com/wilkolbrzym/reflect/pull/142)).
 - **json, reflection, tests:** Stabilize reflection, builder, and IO paths ([#151](https://github.com/wilkolbrzym/reflect/pull/151)).
 - **simd, tests:** Harden SIMD portability and kernel bounds ([#150](https://github.com/wilkolbrzym/reflect/pull/150)).
+- **json, tests:** Avoid recursive node destruction and copying ([#163](https://github.com/wilkolbrzym/reflect/pull/163)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
