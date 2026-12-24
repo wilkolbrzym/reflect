@@ -1,10 +1,12 @@
 name: Sanitizer stress
 
+# Dispatch-only workflow. The plan job runs the full-suite selector contract
+# and validates budget_stress/job_timeout_stress before the stress loop starts.
 on:
   workflow_dispatch:
     inputs:
       duration_minutes:
-        description: "Minutes to run the full sanitizer test loop"
+        description: "Minutes to run the full sanitizer test loop (default 60, maximum 120)"
         required: false
         default: "60"
 
@@ -16,17 +18,58 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: Plan stress budget
+    runs-on: ubuntu-24.04
+    outputs:
+      budget_stress: ${{ steps.validate.outputs.budget_stress }}
+      job_timeout_stress: ${{ steps.validate.outputs.job_timeout_stress }}
+      budget_source: ${{ steps.validate.outputs.budget_source }}
+      budget_reasons: ${{ steps.validate.outputs.budget_reasons }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Prepare full-suite plan input
+        shell: bash
+        run: |
+          echo "__all__" > changed-files.txt
+          echo "[]" > pr-labels.json
+          cat changed-files.txt
+          cat pr-labels.json
+
+      - name: Select stress budget
+        id: select
+        shell: bash
+        run: |
+          python3 scripts/ci/select_tests.py changed-files.txt --labels-file pr-labels.json > plan.outputs
+          cat plan.outputs
+
+      - name: Validate stress budget
+        id: validate
+        shell: bash
+        env:
+          DURATION_MINUTES: ${{ inputs.duration_minutes }}
+        run: |
+          python3 scripts/ci/workflow_budget.py \
+            --workflow stress \
+            --mode dispatch \
+            --plan-outputs plan.outputs \
+            --manual-minutes "${DURATION_MINUTES:-}" \
+            >> "$GITHUB_OUTPUT"
+
   sanitize-stress:
     name: ${{ matrix.name }}
+    needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_stress || 80) }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Clang 23 ASan+UBSan 60m
+          - name: Clang 23 ASan+UBSan
             compiler: clang
-          - name: GCC 16 ASan+UBSan 60m
+          - name: GCC 16 ASan+UBSan
             compiler: gcc
     env:
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:halt_on_error=1
@@ -88,22 +131,55 @@ jobs:
 
       - name: Run sanitizer stress
         shell: bash
+        env:
+          BUDGET_MINUTES: ${{ needs.plan.outputs.budget_stress }}
+          BUDGET_SOURCE: ${{ needs.plan.outputs.budget_source }}
+          BUDGET_REASONS: ${{ needs.plan.outputs.budget_reasons }}
         run: |
-          duration_minutes="${{ inputs.duration_minutes || '60' }}"
-          duration_seconds=$((duration_minutes * 60))
+          budget_minutes="${BUDGET_MINUTES:-}"
+          if [[ ! "${budget_minutes}" =~ ^[0-9]+$ ]] || (( budget_minutes <= 0 )); then
+            echo "::error::missing or malformed stress budget: '${budget_minutes}'" >&2
+            exit 1
+          fi
+          budget_seconds=$((budget_minutes * 60))
           workers="$(nproc)"
-          echo "Running ${{ matrix.name }} for ${duration_minutes} min on ${workers} cores"
+          echo "Running ${{ matrix.name }} for ${budget_minutes} min on ${workers} cores"
+          echo "Stress budget: ${budget_minutes} min (source: ${BUDGET_SOURCE})"
+          echo "Budget reasons: ${BUDGET_REASONS}"
+          start_seconds="${SECONDS}"
           set +e
-          timeout --signal=INT --kill-after=15 "${duration_seconds}" \
+          timeout --signal=TERM --kill-after=10 "${budget_seconds}" \
             ctest --test-dir build/stress --parallel "${workers}" \
               --schedule-random --repeat until-fail:100000 \
               --output-on-failure > stress.log 2>&1
           status=$?
           set -e
+          elapsed_seconds=$((SECONDS - start_seconds))
           tail -100 stress.log || true
-          if [[ "${status}" -ne 0 && "${status}" -ne 124 ]]; then
+          if [[ "${status}" -eq 124 ]]; then
+            if (( elapsed_seconds < budget_seconds )); then
+              echo "::error::stress loop timed out before its ${budget_minutes}-minute budget deadline"
+              exit "${status}"
+            fi
+            echo "Stress loop reached its ${budget_minutes}-minute budget; treating the deadline timeout as expected shutdown."
+            exit 0
+          fi
+          if [[ "${status}" -ne 0 ]]; then
+            echo "::error::stress loop failed with status ${status}"
             exit "${status}"
           fi
+
+      - name: Summary
+        if: always()
+        shell: bash
+        env:
+          BUDGET_MINUTES: ${{ needs.plan.outputs.budget_stress }}
+          BUDGET_SOURCE: ${{ needs.plan.outputs.budget_source }}
+          BUDGET_REASONS: ${{ needs.plan.outputs.budget_reasons }}
+        run: |
+          echo "### ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budget: ${BUDGET_MINUTES} minutes (source: ${BUDGET_SOURCE})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budget reasons: ${BUDGET_REASONS}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload stress log
         if: failure()

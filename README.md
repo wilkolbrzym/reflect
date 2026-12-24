@@ -556,8 +556,11 @@ CI is smart about what it runs:
   CI plan
 - CodeQL scans actions, C/C++, and Python on pushes to `main`, weekly on Sunday,
   and on pull requests labeled `codeql`
-- pull requests labeled `needs fuzzing` run the Fuzz workflow for 2 minutes per
-  target; manual dispatches keep the 60-minute default
+- pull requests labeled `needs fuzzing` run the Fuzz workflow with the
+  manifest-derived, validated adaptive budget; manual dispatches keep the
+  60-minute default with a 120-minute maximum, and the dispatch-only Sanitizer
+  stress workflow validates its `budget_stress` plan with a 60-minute default
+  and 120-minute maximum
 - Dependabot checks GitHub Actions and the CI CMake requirement daily;
   vulnerability alerts, security updates, secret scanning, push protection, and
   private vulnerability reporting are enabled
