@@ -1,5 +1,6 @@
 module;
 
+#include <atomic>
 #include <bit>
 #include <charconv>
 #include <array>
@@ -2493,6 +2494,20 @@ class document {
     std::uint32_t container_token = no_cache_token;
     std::vector<std::uint32_t> child_tokens;
   };
+  // Per-cache spin locks guard the mutable lazy caches reached from const
+  // accessors. Lock order is lookup_cache_lock_ -> decode_cache_lock_;
+  // decode and positional paths never acquire a second lock, so cache
+  // rebuilds that decode escaped keys cannot deadlock or recurse.
+  struct cache_guard {
+    explicit cache_guard(std::atomic_flag& target) noexcept : flag(target) {
+      while (flag.test_and_set(std::memory_order_acquire)) {
+      }
+    }
+    ~cache_guard() noexcept { flag.clear(std::memory_order_release); }
+    cache_guard(const cache_guard&) = delete;
+    cache_guard& operator=(const cache_guard&) = delete;
+    std::atomic_flag& flag;
+  };
 
   bool lookup_cache_matches(std::uint32_t key_token_index,
                             const char* key_data,
@@ -2531,7 +2546,13 @@ class document {
   // Small deterministic caches used by lookups and positional access. They
   // only hold token indices and key hashes, so document moves and input
   // rebinding never invalidate them. Exact byte comparisons and the
-  // duplicate policy remain authoritative on every probe.
+  // duplicate policy remain authoritative on every probe. Cache mutation is
+  // synchronized per cache so concurrent const readers may share a document;
+  // the locks are initialized clear by the destination on moves, which
+  // require exclusive access.
+  mutable std::atomic_flag decode_cache_lock_ = ATOMIC_FLAG_INIT;
+  mutable std::atomic_flag lookup_cache_lock_ = ATOMIC_FLAG_INIT;
+  mutable std::atomic_flag position_cache_lock_ = ATOMIC_FLAG_INIT;
   mutable std::array<lookup_cache_slot, cache_slots> lookup_cache_;
   mutable std::uint32_t lookup_cache_next_ = 0;
   mutable std::array<position_cache_slot, cache_slots> position_cache_;
@@ -3886,6 +3907,7 @@ engine::result<T> value::to() const {
 
 inline std::string_view document::decode_token(
     const scanner::token& item) const noexcept {
+  const cache_guard guard{decode_cache_lock_};
   const std::size_t mask =
       decoded_table_.empty() ? 0 : decoded_table_.size() - 1;
   if (!decoded_table_.empty()) {
@@ -4092,6 +4114,7 @@ inline bool document::lookup_cached(const scanner::token& object,
   if (object.count < lookup_cache_min_members) {
     return false;
   }
+  const cache_guard guard{lookup_cache_lock_};
   lookup_cache_slot* slot = nullptr;
   for (auto& candidate : lookup_cache_) {
     if (candidate.object_token == object_index) {
@@ -4196,6 +4219,7 @@ inline bool document::locate_child_cached(const scanner::token& container,
       end > token_total) {
     return false;
   }
+  const cache_guard guard{position_cache_lock_};
   position_cache_slot* slot = nullptr;
   for (auto& candidate : position_cache_) {
     if (candidate.container_token == container_index) {

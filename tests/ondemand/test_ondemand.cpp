@@ -1,4 +1,5 @@
 #include <array>
+#include <atomic>
 #include <bit>
 #include <charconv>
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -4254,6 +4256,210 @@ std::string od_repeat_inner_message(int depth, std::string_view leaf) {
         const auto& leaf = od_deep_pair_leaf(*first_ok);
         check_eq(leaf.first, 7);
         check_eq(leaf.second, 1);
+      }
+    }};
+
+// @test ondemand.cache.concurrent_const_reads
+[[maybe_unused]] static const registrar
+    test_ondemand_cache_concurrent_const_reads{
+    "ondemand.cache.concurrent_const_reads", [] {
+      constexpr std::size_t worker_count = 4U;
+      constexpr std::size_t round_count = 6U;
+      constexpr std::size_t wide_count = 6U;
+      constexpr std::size_t array_count = 6U;
+      constexpr std::size_t field_count = 12U;
+      constexpr std::size_t array_length = 16U;
+
+      std::string input =
+          "{\"id\":7,\"esc\\u0061ped\":77,"
+          "\"text\":\"line\\nnext\\u0041\",\"dup\":1";
+      for (std::size_t object = 0; object < wide_count; ++object) {
+        input += ",\"o" + std::to_string(object) + "\":{";
+        input += "\"id\":" + std::to_string(object * 100U + 1U);
+        input += ",\"name\":\"obj-" + std::to_string(object) + "\"";
+        input += ",\"esc\\u0061ped\":" +
+                 std::to_string(object * 100U + 2U);
+        input += ",\"text\":\"line\\n" + std::to_string(object) +
+                 "\\u0041\"";
+        for (std::size_t field = 0; field < field_count; ++field) {
+          input += ",\"k" + std::to_string(field) + "\":" +
+                   std::to_string(object * 1000U + field);
+        }
+        input += ",\"dup\":" + std::to_string(object * 100U + 3U);
+        input += ",\"dup\":" + std::to_string(object * 100U + 4U);
+        input.push_back('}');
+      }
+      for (std::size_t array = 0; array < array_count; ++array) {
+        input += ",\"a" + std::to_string(array) + "\":[";
+        for (std::size_t index = 0; index < array_length; ++index) {
+          if (index != 0U) {
+            input.push_back(',');
+          }
+          input += std::to_string(array * 100U + index);
+        }
+        input.push_back(']');
+      }
+      input += ",\"dup\":2}";
+
+      for (std::size_t round = 0; round < round_count; ++round) {
+        const bool first_wins = (round % 2U) != 0U;
+        reflect::engine::format::parse_options options;
+        options.duplicates =
+            first_wins
+                ? reflect::engine::format::duplicate_keys::first_wins
+                : reflect::engine::format::duplicate_keys::last_wins;
+        auto parsed = reflect::json::ondemand::parse(input, options);
+        check(parsed.has_value(), "concurrent cache parse");
+        if (!parsed) {
+          return;
+        }
+        const document& doc = *parsed;
+        const std::int64_t root_dup = first_wins ? 1 : 2;
+        std::atomic<std::size_t> ready{0};
+        std::atomic<bool> start{false};
+        std::atomic<std::size_t> failures{0};
+        auto expect = [&failures](bool condition) {
+          if (!condition) {
+            failures.fetch_add(1U, std::memory_order_relaxed);
+          }
+        };
+        std::vector<std::thread> workers;
+        workers.reserve(worker_count);
+        for (std::size_t worker = 0; worker < worker_count; ++worker) {
+          workers.emplace_back([&, worker] {
+            ready.fetch_add(1U, std::memory_order_release);
+            while (!start.load(std::memory_order_acquire)) {
+              std::this_thread::yield();
+            }
+            const value root = doc.root();
+            const auto root_id = doc.find_field("id");
+            expect(root_id.has_value() && root_id->as_int64() == 7);
+            const auto root_text =
+                doc.find_field_unordered("text");
+            expect(root_text.has_value());
+            if (root_text) {
+              expect(root_text->as_string() ==
+                     std::string_view{"line\nnextA"});
+            }
+            expect(doc[std::string_view{"escaped"}].as_int64() == 77);
+            expect(root["id"].as_int64() == 7);
+            expect(root[std::string_view{"dup"}].as_int64() ==
+                   root_dup);
+            expect(root.key_at(1) == std::string_view{"escaped"});
+            expect(root.key_at(16) == std::string_view{"dup"});
+            expect(!root["missing"].valid());
+            expect(!root.find_field("missing").has_value());
+            expect(!root.find_field_unordered("missing").has_value());
+            const auto typed_id = doc.get<std::int64_t>("id");
+            expect(typed_id.has_value() && *typed_id == 7);
+
+            for (std::size_t step = 0; step < wide_count; ++step) {
+              const std::size_t object =
+                  (step + worker) % wide_count;
+              const std::string key = "o" + std::to_string(object);
+              const value obj = root[std::string_view{key}];
+              expect(obj.valid());
+              if (!obj.valid()) {
+                continue;
+              }
+              expect(obj["id"].as_int64() ==
+                     static_cast<std::int64_t>(object * 100U + 1U));
+              expect(obj["name"].as_string() ==
+                     std::string_view{"obj-" +
+                                      std::to_string(object)});
+              expect(obj["escaped"].as_int64() ==
+                     static_cast<std::int64_t>(object * 100U + 2U));
+              expect(obj["text"].as_string() ==
+                     std::string_view{"line\n" +
+                                      std::to_string(object) + "A"});
+              expect(obj["dup"].as_int64() ==
+                     static_cast<std::int64_t>(
+                         object * 100U + (first_wins ? 3U : 4U)));
+              const std::size_t field =
+                  (worker + step) % field_count;
+              const std::string field_key =
+                  "k" + std::to_string(field);
+              const auto found = obj.find_field(field_key);
+              expect(found.has_value());
+              if (found) {
+                expect(found->as_int64() ==
+                       static_cast<std::int64_t>(
+                           object * 1000U + field));
+              }
+              const auto unordered =
+                  obj.find_field_unordered("name");
+              expect(unordered.has_value());
+              if (unordered) {
+                expect(unordered->as_string() ==
+                       std::string_view{"obj-" +
+                                        std::to_string(object)});
+              }
+              expect(obj.key_at(2) == std::string_view{"escaped"});
+              expect(obj.key_at(4U + field) ==
+                     std::string_view{field_key});
+              expect(obj.key_at(16) == std::string_view{"dup"});
+              expect(obj.key_at(17) == std::string_view{"dup"});
+              expect(obj.key_at(18).empty());
+              const auto typed_obj = obj.get<std::int64_t>("id");
+              expect(typed_obj.has_value() &&
+                     *typed_obj ==
+                         static_cast<std::int64_t>(
+                             object * 100U + 1U));
+              const value missing = obj["absent"];
+              expect(!missing.valid());
+            }
+
+            for (std::size_t step = 0; step < array_count; ++step) {
+              const std::size_t array =
+                  (step + worker) % array_count;
+              const std::string key = "a" + std::to_string(array);
+              const value arr = root[std::string_view{key}];
+              expect(arr.valid());
+              if (!arr.valid()) {
+                continue;
+              }
+              expect(arr.size() == array_length);
+              for (std::size_t index = 0; index < array_length;
+                   ++index) {
+                const std::int64_t expected =
+                    static_cast<std::int64_t>(
+                        array * 100U + index);
+                expect(arr[index].as_int64() == expected);
+                expect(arr[std::size_t{index}].as_int64() ==
+                       expected);
+                const auto typed = arr[index].to<std::int64_t>();
+                expect(typed.has_value() && *typed == expected);
+                const std::int64_t reversed =
+                    static_cast<std::int64_t>(
+                        array * 100U +
+                        (array_length - 1U - index));
+                expect(arr[array_length - 1U - index].as_int64() ==
+                       reversed);
+              }
+              expect(!arr[array_length].valid());
+              expect(root.at("/" + key + "/" +
+                             std::to_string(array_length))
+                         .failed());
+              const auto pointer_value =
+                  root.at("/" + key + "/3");
+              expect(pointer_value.valid());
+              if (pointer_value.valid()) {
+                expect(pointer_value.as_int64() ==
+                       static_cast<std::int64_t>(
+                           array * 100U + 3U));
+              }
+            }
+          });
+        }
+        while (ready.load(std::memory_order_acquire) < worker_count) {
+          std::this_thread::yield();
+        }
+        start.store(true, std::memory_order_release);
+        for (std::thread& worker : workers) {
+          worker.join();
+        }
+        check_eq(failures.load(std::memory_order_relaxed),
+                 std::size_t{0});
       }
     }};
 
