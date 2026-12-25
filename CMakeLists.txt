@@ -127,7 +127,12 @@ target_sources(
     FILES ${REFLECT_MODULE_SOURCES}
 )
 
-target_sources(reflect PRIVATE src/sanitize/runtime_impl.cpp)
+target_sources(
+  reflect
+  PRIVATE
+    src/sanitize/runtime_impl.cpp
+    src/formats/json/float_format_tables.cpp
+)
 
 target_compile_features(reflect PUBLIC cxx_std_26)
 
