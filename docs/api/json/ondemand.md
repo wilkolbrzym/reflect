@@ -131,6 +131,7 @@ class document {
   engine::result<array_view> get_array() const noexcept;
   engine::result<object_view> get_object() const noexcept;
 
+  object_lookup lookup() const noexcept;
   std::optional<value> find_field(std::string_view key) const noexcept;
   std::optional<value> find_field_unordered(
       std::string_view key) const noexcept;
@@ -191,6 +192,9 @@ Document semantics:
   lookup caches may be populated lazily; population is synchronized, so
   concurrent read-only access is safe.
   Object iteration still visits duplicate members in source order.
+- `lookup()` returns a stateful `object_lookup` cursor over the root object
+  (invalid when the root is not an object); it is a convenience alias for
+  `root().lookup()`.
 - `duplicate_policy()` returns the policy stored from parse options.
 - `index()` exposes the immutable scanner tape; `token_count()` is its size.
 
@@ -281,6 +285,7 @@ class value {
   template <std::size_t N>
   std::optional<value> find_field_unordered(
       const char (&key)[N]) const noexcept;
+  object_lookup lookup() const noexcept;
   void reset() noexcept; // documented no-op; handles are immutable
 
   array_view elements() const noexcept;
@@ -348,6 +353,11 @@ Value semantics:
   results and offsets match sequential traversal. Lazily populated lookup and
   positional caches are synchronized for concurrent read-only access. Missing
   keys, wrong kinds, and out-of-range indices return invalid handles.
+- `lookup()` returns a stateful ordered/unordered `object_lookup` cursor over
+  the object; see `class object_lookup`. The cursor methods are distinct from
+  the stateless aliases above: they return checked results, never rescan
+  consumed members in ordered mode, and expose source-order streaming
+  duplicate semantics.
 - Character-array subscripts treat `N-1` bytes as the key; `N == 1` is the
   empty key. Integral subscripts exclude `bool`/`char`; negative signed values
   convert to `size_t` and miss.
@@ -431,6 +441,92 @@ class object_view {
 - Views are copyable, non-owning, and refer to a live document. Iterating a
   document with duplicate members visits them in source order.
 
+## `class object_lookup`
+
+Stateful lookup cursor over one validated on-demand object.
+
+```cpp
+class object_lookup {
+ public:
+  object_lookup() noexcept = default;
+  explicit object_lookup(const value& object) noexcept;
+
+  bool valid() const noexcept;
+  bool is_object() const noexcept;
+  std::size_t size() const noexcept;
+  std::size_t count_elements() const noexcept;
+  bool empty() const noexcept;
+  std::size_t position() const noexcept;
+  bool at_end() const noexcept;
+
+  void rewind() noexcept;
+  void reset() noexcept;
+
+  engine::result<value> find_field(std::string_view key) noexcept;
+  engine::result<value> find_field_unordered(
+      std::string_view key) noexcept;
+  template <std::size_t N>
+  engine::result<value> find_field(const char (&key)[N]) noexcept;
+  template <std::size_t N>
+  engine::result<value> find_field_unordered(
+      const char (&key)[N]) noexcept;
+};
+```
+
+Semantics:
+
+- Constructed from a `value` object (or via `value::lookup()`,
+  `document::lookup()`, `owning_document::lookup()`). Copies are independent
+  cursors over the same immutable document; moving the owning document
+  invalidates existing cursor handles as it does other borrowed handles.
+- The cursor starts before member index `0`; `size()` is the object member
+  count (`0` for a non-object or invalid handle), `position()` is the member
+  index of the next unread member in `[0, size()]`, and `at_end()` is
+  `position() == size()`. `rewind()` (alias `reset()`) resets `position()` to
+  `0` without scanning.
+- `find_field(key)` is the ordered lookup path. It scans forward from the
+  current cursor only, skipping every examined member (and complete nested
+  value subtrees) without ever revisiting them, and returns the first member
+  whose decoded key bytes equal `key`. On a hit, the cursor moves past the
+  matched member. On a miss, or when the key occurred before the cursor, the
+  cursor moves to the end and the call returns `missing_key`. Ordered lookups
+  therefore cost time proportional to the unscanned suffix, not the full
+  object.
+- `find_field_unordered(key)` scans the remaining suffix first, using the
+  same first-match rule. Only when the suffix has no match does it rewind to
+  member `0` and scan the consumed prefix up to the saved cursor, advancing
+  past the match when found (the cursor may therefore move backwards on a
+  prefix hit). If neither scan matches, the cursor stays at the end and the
+  call returns `missing_key`. A suffix hit never rescans earlier members.
+- Key matching compares decoded bytes exactly. Unescaped keys are compared
+  directly against the input slice (SWAR/fixed-width comparisons for literal
+  keys); escaped keys (`\uXXXX`, `\n`, `\/`, etc.) are decoded first, so a
+  lookup for `"a/b"` matches a member written `"a\/b"` while a lookup for the
+  literal text `"a\\/b"` does not. UTF-8 key bytes and embedded NUL bytes
+  participate in exact byte comparison. Character-array overloads treat
+  `key[N]` as `N - 1` bytes and support the empty key (`N == 1`).
+- Duplicate members are streamed in source order: ordered lookups return the
+  next matching member at or after the cursor, so repeated lookups observe
+  successive duplicates, and unordered lookups return the first match in
+  scan order (remaining suffix before rewound prefix). The document's
+  `first_wins`/`last_wins` duplicate policy continues to govern the stateless
+  `find`/`find_field`/`operator[]` paths; `reject` still fails at parse time.
+  Every cursor result also matches a sequential scan of the same member range.
+- Empty-key lookups match members whose decoded key is empty. Lookup never
+  allocates for matching except decoding escaped keys into the document's
+  stable decoded cache; miss errors allocate only the diagnostic message.
+- Deterministic errors use the object token as the location (offset 0 and no
+  document source for an invalid handle):
+
+| Failure | `code` | `message` |
+| --- | --- | --- |
+| Non-object, invalid, or default-constructed lookup | `type_mismatch` | `expected object` |
+| Key absent from the scanned range, or already consumed in ordered mode | `missing_key` | `missing key '<key>'` |
+
+  Errors include located 1-based line/column from the owning document and an
+  empty `path`. Error returns leave the cursor unchanged for non-object
+  handles; misses on a valid object leave the cursor at the end.
+
 ## `class owning_document`
 
 Move-only document that owns its input string.
@@ -462,6 +558,7 @@ class owning_document {
   std::optional<value> find_field(std::string_view key) const noexcept;
   std::optional<value> find_field_unordered(
       std::string_view key) const noexcept;
+  object_lookup lookup() const noexcept;
   engine::kind type() const noexcept;
   std::string_view raw() const noexcept;
   std::string_view raw_json() const noexcept;
