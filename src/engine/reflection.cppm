@@ -476,6 +476,121 @@ template <class T, class = void>
 struct contains_string_view
     : std::bool_constant<type_contains_string_view<T>()> {};
 
+// True when building a value of this type can append to the builder element
+// store, either directly (vector/array/pair/tuple) or through a nested field.
+// Used to choose direct element appends when child builds leave the element
+// store untouched, preserving contiguous container ranges without staging.
+template <class T, class SeenList = base_type_list<>>
+constexpr bool type_may_append_elements();
+
+template <class Descriptor, class SeenList, class = void>
+struct descriptor_may_append_elements : std::false_type {};
+
+template <class Pointer, class SeenList>
+struct descriptor_may_append_elements<
+    field<Pointer>, SeenList,
+    std::void_t<typename member_pointer_value<Pointer>::type>>
+    : std::bool_constant<type_may_append_elements<
+          bare_t<typename member_pointer_value<Pointer>::type>,
+          SeenList>()> {};
+
+template <class Tuple, class SeenList, std::size_t... Index>
+constexpr bool tuple_may_append_elements(std::index_sequence<Index...>) {
+  return (descriptor_may_append_elements<
+              std::tuple_element_t<Index, Tuple>, SeenList>::value ||
+          ...);
+}
+
+template <class Descriptor, class SeenList>
+constexpr bool base_descriptor_may_append_elements() {
+  if constexpr (base_descriptor_type<Descriptor>) {
+    using base_type = bare_t<base_type_t<Descriptor>>;
+    return type_may_append_elements<base_type, SeenList>();
+  } else {
+    return false;
+  }
+}
+
+template <class Bases, class SeenList, std::size_t... Index>
+constexpr bool base_tuple_may_append_elements(std::index_sequence<Index...>) {
+  return (base_descriptor_may_append_elements<
+              std::tuple_element_t<Index, Bases>, SeenList>() ||
+          ...);
+}
+
+template <class T, class SeenList>
+constexpr bool type_may_append_elements() {
+  using bare = bare_t<T>;
+  if constexpr (std::is_same_v<bare, bool> ||
+                std::is_integral_v<bare> ||
+                std::is_floating_point_v<bare> ||
+                std::is_same_v<bare, std::string> ||
+                std::is_same_v<bare, std::string_view> ||
+                std::is_enum_v<bare>) {
+    return false;
+  } else if constexpr (base_type_list_contains<bare, SeenList>::value) {
+    // A recursive type is treated conservatively: another path may reach a
+    // container field, so callers must stage elements around this build.
+    return true;
+  } else if constexpr (is_optional_v<bare>) {
+    return type_may_append_elements<
+        typename optional_traits<bare>::value_type, SeenList>();
+  } else if constexpr (is_vector_v<bare> || is_fixed_sequence_v<bare>) {
+    return true;
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    if constexpr (!is_string_key_v<key_type>) {
+      return false;
+    } else {
+      return type_may_append_elements<
+          typename map_traits<bare>::mapped_type, SeenList>();
+    }
+  } else if constexpr (reflected_object<bare>) {
+    using next_seen = typename base_type_list_prepend<bare, SeenList>::type;
+    bool result = false;
+    if constexpr (reflectable<bare>) {
+      using descriptors_type = std::remove_cvref_t<
+          decltype(reflect_fields(std::declval<const bare&>()))>;
+      if constexpr (tuple_like_type<descriptors_type>) {
+        result = result ||
+                 tuple_may_append_elements<descriptors_type, next_seen>(
+                     std::make_index_sequence<
+                         std::tuple_size_v<descriptors_type>>{});
+      }
+    }
+    if constexpr (has_bases<bare>) {
+      using bases_type = std::remove_cvref_t<
+          decltype(reflect_bases(std::declval<const bare&>()))>;
+      if constexpr (tuple_like_type<bases_type>) {
+        result = result ||
+                 base_tuple_may_append_elements<bases_type, next_seen>(
+                     std::make_index_sequence<
+                         std::tuple_size_v<bases_type>>{});
+      }
+    }
+    return result;
+  } else {
+    return false;
+  }
+}
+
+template <class T>
+inline constexpr bool build_may_append_elements_v =
+    type_may_append_elements<bare_t<T>>();
+
+template <class T, std::size_t... Index>
+constexpr bool fixed_sequence_may_append_elements(
+    std::index_sequence<Index...>) {
+  return (build_may_append_elements_v<
+              std::tuple_element_t<Index, T>> ||
+          ...);
+}
+
+template <class T>
+inline constexpr bool fixed_sequence_may_append_elements_v =
+    fixed_sequence_may_append_elements<T>(
+        std::make_index_sequence<std::tuple_size_v<T>>{});
+
 template <class T>
 struct reflection_type_tag {
   inline static constexpr char value = 0;
@@ -939,6 +1054,19 @@ std::uint32_t build_node(builder& out, const T& input,
   } else if constexpr (is_vector_v<bare>) {
     check_reflection_depth(depth);
     using element_type = typename vector_traits<bare>::value_type;
+    if constexpr (!build_may_append_elements_v<element_type>) {
+      const std::size_t mark = out.element_mark();
+      if constexpr (std::is_same_v<element_type, bool>) {
+        for (const bool item : input) {
+          out.push_element(out.make_bool(item));
+        }
+      } else {
+        for (const auto& item : input) {
+          out.push_element(build_node(out, item, depth + 1));
+        }
+      }
+      return out.make_array_since(mark);
+    }
     std::vector<std::uint32_t> elements;
     elements.reserve(input.size());
     if constexpr (std::is_same_v<element_type, bool>) {
@@ -953,6 +1081,14 @@ std::uint32_t build_node(builder& out, const T& input,
     return out.make_array(std::move(elements));
   } else if constexpr (is_fixed_sequence_v<bare>) {
     check_reflection_depth(depth);
+    if constexpr (!fixed_sequence_may_append_elements_v<bare>) {
+      const std::size_t mark = out.element_mark();
+      for_each_index<std::tuple_size_v<bare>>([&](auto constant) {
+        constexpr std::size_t Index = decltype(constant)::value;
+        out.push_element(build_node(out, std::get<Index>(input), depth + 1));
+      });
+      return out.make_array_since(mark);
+    }
     std::vector<std::uint32_t> elements;
     elements.reserve(std::tuple_size_v<bare>);
     for_each_index<std::tuple_size_v<bare>>([&](auto constant) {
@@ -968,8 +1104,8 @@ std::uint32_t build_node(builder& out, const T& input,
       return out.make_null();
     } else {
       check_reflection_depth(depth);
-      std::vector<builder::object_entry> entries;
-      entries.reserve(input.size());
+      std::vector<std::uint32_t> values;
+      values.reserve(input.size());
       if constexpr (map_traits<bare>::is_unordered) {
         // Unordered map iteration order is implementation-defined; sort by
         // key bytes so serialization is deterministic across builds.
@@ -984,18 +1120,24 @@ std::uint32_t build_node(builder& out, const T& input,
                            map_key_view(right->first);
                   });
         for (const auto* entry : ordered) {
-          entries.push_back(builder::object_entry{
-              map_key_view(entry->first),
-              build_node(out, entry->second, depth + 1)});
+          values.push_back(build_node(out, entry->second, depth + 1));
         }
-      } else {
-        for (const auto& entry : input) {
-          entries.push_back(builder::object_entry{
-              map_key_view(entry.first),
-              build_node(out, entry.second, depth + 1)});
+        const std::size_t mark = out.member_mark();
+        for (std::size_t index = 0; index < ordered.size(); ++index) {
+          out.push_member(map_key_view(ordered[index]->first),
+                          values[index]);
         }
+        return out.make_object_since(mark);
       }
-      return out.make_object(std::move(entries));
+      for (const auto& entry : input) {
+        values.push_back(build_node(out, entry.second, depth + 1));
+      }
+      const std::size_t mark = out.member_mark();
+      std::size_t index = 0;
+      for (const auto& entry : input) {
+        out.push_member(map_key_view(entry.first), values[index++]);
+      }
+      return out.make_object_since(mark);
     }
   } else if constexpr (std::is_enum_v<bare>) {
     using underlying = std::underlying_type_t<bare>;
@@ -1039,7 +1181,7 @@ std::uint32_t build_node(builder& out, const T& input,
       } else {
         constexpr std::size_t field_count =
             std::tuple_size_v<descriptors_type>;
-        std::array<builder::object_entry, field_count> entries{};
+        std::array<std::uint32_t, field_count> values{};
         for_each_index<field_count>([&](auto constant) {
           constexpr std::size_t Index = decltype(constant)::value;
           const auto& descriptor = std::get<Index>(descriptors);
@@ -1048,11 +1190,16 @@ std::uint32_t build_node(builder& out, const T& input,
           using member_type = field_member_t<bare, descriptor_type>;
           static_assert(reflection_supported<member_type>(),
                         unsupported_field_message<bare, member_type>());
-          entries[Index] = builder::object_entry{
-              descriptor.name,
-              build_node(out, input.*(descriptor.member), depth + 1)};
+          values[Index] = build_node(out, input.*(descriptor.member),
+                                     depth + 1);
         });
-        return out.make_object_from(entries.data(), field_count);
+        const std::size_t mark = out.member_mark();
+        for_each_index<field_count>([&](auto constant) {
+          constexpr std::size_t Index = decltype(constant)::value;
+          out.push_member(std::get<Index>(descriptors).name,
+                          values[Index]);
+        });
+        return out.make_object_since(mark);
       }
     } else {
       std::vector<builder::object_entry> entries;
@@ -1249,11 +1396,13 @@ result<T> read_object_fields_in_order(const value& input, T& out,
   std::array<std::size_t, field_count> member_indices;
   member_indices.fill(no_member);
   const std::size_t count = input.size();
+  const value_access::container view = value_access::object_children(input);
   if (count > 0) {
     const auto names = collect_field_names(descriptors);
     const bool names_match = field_names_match_metadata(meta, names);
     for (std::size_t member_index = 0; member_index < count; ++member_index) {
-      const std::string_view key = input.key_at(member_index);
+      const std::string_view key =
+          value_access::object_key(view, member_index);
       const std::uint8_t field_index =
           lookup_field(meta, names, names_match, key);
       if (field_index == field_metadata::no_field) {
@@ -1288,7 +1437,8 @@ result<T> read_object_fields_in_order(const value& input, T& out,
       }
       return;
     }
-    const value member = input[member_index];
+    const value member =
+        value_access::object_child(view, member_index);
     result<member_type> parsed = read_node<member_type>(member, depth + 1);
     if (!parsed) {
       error nested = std::move(parsed.error());
@@ -1562,9 +1712,12 @@ result<T> read_node(const value& input, std::size_t depth) {
       }
       T out{};
       const std::size_t count = input.size();
+      const value_access::container view =
+          value_access::object_children(input);
       for (std::size_t index = 0; index < count; ++index) {
-        const std::string_view key_text = input.key_at(index);
-        const value member = input[index];
+        const std::string_view key_text =
+            value_access::object_key(view, index);
+        const value member = value_access::object_child(view, index);
         result<mapped_type> parsed =
             read_node<mapped_type>(member, depth + 1);
         if (!parsed) {
