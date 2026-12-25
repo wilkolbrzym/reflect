@@ -151,10 +151,10 @@ the branch is recreated from `main`. The workflow needs the repository setting
 "Allow GitHub Actions to create and approve pull requests" and dispatches
 `CI` for the pending branch so the `CI gate` check runs.
 
-The `Canary release` workflow runs daily at 22:00 UTC and creates the next
-release in the configured sequence only after the cadence interval has passed
-since the previous release. Release cadence and kind are configured in
-`.github/release-policy.json`:
+The `Canary release` workflow runs on an hourly tick at the minute configured by
+`schedule_utc` and creates the next release in the configured sequence only
+when the scheduled window and cadence interval are both due. Release cadence
+and kind are configured in `.github/release-policy.json`:
 
 ```json
 {
@@ -175,24 +175,36 @@ prerelease. A sequence such as `["canary", "prerelease", "stable"]` rotates
 through `v0.1.0-canary.N`, `v0.1.0-rc.N`, and the stable `v0.1.0` release
 without code changes. The project version is read from the `project(VERSION
 ...)` declaration in `CMakeLists.txt`; a stable release fails deterministically
-if its tag already exists. `schedule_utc` in HH:MM 24-hour UTC format documents
-the workflow schedule and must match the cron expression in
-`.github/workflows/canary-release.yml`; changing the release time means
-updating both values together, and the conformance check rejects drift.
-Invalid release policy files are rejected with a deterministic error.
+if its tag already exists.
+
+`schedule_utc` in HH:MM 24-hour UTC format defines the daily release window. The
+workflow cron is an hourly tick at the minute from `schedule_utc`, so `22:00`
+uses `"0 * * * *"` and `22:30` uses `"30 * * * *"`. The conformance check
+requires the cron to be exactly one hourly tick (`M * * * *`) whose minute
+matches `schedule_utc`; changing the release time means updating both values
+together and the conformance check rejects drift. On each tick the script
+proceeds only when the most recent scheduled window is strictly after the
+previous release publication and at least `interval_hours` have elapsed since
+that publication. A delayed or missed tick therefore catches up on the next
+hourly tick instead of skipping the release day. Invalid release policy files
+are rejected with a deterministic error.
 
 The workflow resolves `main`, waits for all check runs on that commit
 (including `CI gate` and CodeQL `Analyze (actions)`, `Analyze (c-cpp)`, and
-`Analyze (python)`) to complete successfully, verifies that `main` has not
-moved, and then creates the next release as a GitHub release with release notes
-built from the same merged pull request metadata. Stable releases are marked
-as latest; canary and prerelease releases are marked as prereleases and not
-latest. If `main` moves while checks are pending, during the post-check
-verification, or before release creation, the run aborts without creating a
-release. A manual `workflow_dispatch` run keeps the same gates and cadence
-unless `force_cadence` is explicitly set to true; use `force_cadence` only for
-testing. The workflow uses `GITHUB_TOKEN` with `contents: write`,
-`checks: read`, `actions: read`, and `pull-requests: read`.
+`Analyze (python)`) to complete successfully, and creates the next release as a
+GitHub release with release notes built from the same merged pull request
+metadata. Stable releases are marked as latest; canary and prerelease releases
+are marked as prereleases and not latest. If `main` moves while checks are
+pending, during the settle polls, while release notes are collected, or before
+release creation, the script re-resolves the latest `main`, restarts the
+bounded check wait on the new SHA within the overall wait timeout, and verifies
+all required checks again before releasing. Releases are idempotent per SHA and
+release kind, so a retried run never duplicates an already published release.
+A manual `workflow_dispatch` run keeps the same gates and cadence unless
+`force_cadence` is explicitly set to true; `force_cadence` skips the scheduled
+window and interval checks but still requires every check gate. Use
+`force_cadence` only for testing. The workflow uses `GITHUB_TOKEN` with
+`contents: write`, `checks: read`, `actions: read`, and `pull-requests: read`.
 
 ## Commits
 
