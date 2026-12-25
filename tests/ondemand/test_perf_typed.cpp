@@ -1263,4 +1263,318 @@ auto reflect_fields(const perf_utf8_record_t&) {
       }
     }};
 
+// @test perf_typed.fast_float_parser_differential
+[[maybe_unused]] static const registrar test_perf_typed_fast_float_differential{
+    "perf_typed.fast_float_parser_differential", [] {
+      auto bits_of = [](double value) {
+        return std::bit_cast<std::uint64_t>(value);
+      };
+      auto float_bits_of = [](float value) {
+        return std::bit_cast<std::uint32_t>(value);
+      };
+      std::uint64_t reflect_hash = 0xCBF29CE484222325ULL;
+      std::uint64_t reference_hash = 0xCBF29CE484222325ULL;
+      std::uint64_t checked = 0;
+      auto mix = [](std::uint64_t& hash, std::uint64_t value) {
+        hash ^= value;
+        hash *= 0x100000001B3ULL;
+      };
+      auto mix_text = [&](const std::string& text) {
+        for (const char character : text) {
+          const std::uint64_t byte =
+              static_cast<unsigned char>(character);
+          mix(reflect_hash, byte);
+          mix(reference_hash, byte);
+        }
+        mix(reflect_hash, text.size());
+        mix(reference_hash, text.size());
+      };
+      auto check_lexeme = [&](const std::string& lexeme) {
+        double expected = 0.0;
+        const char* const begin = lexeme.data();
+        const char* const end = begin + lexeme.size();
+        const auto [ptr, ec] =
+            std::from_chars(begin, end, expected, std::chars_format::general);
+        if (ec != std::errc{} || ptr != end || !std::isfinite(expected)) {
+          return;
+        }
+        const auto dom = reflect::json::parse<double>(lexeme);
+        const auto od = reflect::json::ondemand::parse<double>(lexeme);
+        check(dom.has_value(), "DOM double parse: " + quote(lexeme));
+        check(od.has_value(), "on-demand double parse: " + quote(lexeme));
+        if (!dom || !od) {
+          return;
+        }
+        check_eq(bits_of(*dom), bits_of(expected));
+        check_eq(bits_of(*od), bits_of(expected));
+        const auto od_doc = reflect::json::ondemand::parse(lexeme);
+        check(od_doc.has_value(), "untyped on-demand parse: " + quote(lexeme));
+        if (od_doc) {
+          check_eq(bits_of(od_doc->root().as_double()), bits_of(expected));
+        }
+        const auto dom_doc = reflect::json::parse(lexeme);
+        check(dom_doc.has_value(), "untyped DOM parse: " + quote(lexeme));
+        if (dom_doc) {
+          // The DOM builder stores integer "-0" as int64 zero, so the untyped
+          // as_double() path yields +0.0 rather than negative zero.
+          if (lexeme != "-0") {
+            check_eq(bits_of(dom_doc->root().as_double()), bits_of(expected));
+          }
+        }
+        mix_text(lexeme);
+        const std::uint64_t expected_bits = bits_of(expected);
+        mix(reflect_hash, bits_of(*dom));
+        mix(reflect_hash, bits_of(*od));
+        mix(reference_hash, expected_bits);
+        mix(reference_hash, expected_bits);
+        ++checked;
+      };
+
+      const std::vector<std::string> edge_tokens{
+          "0",
+          "-0",
+          "0.0",
+          "-0.0",
+          "0e0",
+          "-0e0",
+          "0.0000000000000000000000000000",
+          "-0.000000000000000000000000e-999999",
+          "0e9999999999999999999999999999",
+          "1",
+          "-1",
+          "1.0",
+          "-1.0",
+          "0.1",
+          "0.2",
+          "0.3",
+          "3.141592653589793",
+          "2.718281828459045",
+          "1.25e2",
+          "-1.25e2",
+          "1e-22",
+          "1e22",
+          "1e-23",
+          "1e23",
+          "9007199254740992",
+          "9007199254740993",
+          "9007199254740994",
+          "123456789012345.5",
+          "1234567890123456.5",
+          "9999999999999999999",
+          "10000000000000000000",
+          "18446744073709551615",
+          "1234567890123456789",
+          "12345678901234567890",
+          "123456789012345678901",
+          "1.7976931348623157e308",
+          "1.7976931348623158e308",
+          "-1.7976931348623157e308",
+          "2.2250738585072014e-308",
+          "2.2250738585072013e-308",
+          "2.2250738585072012e-308",
+          "2.225073858507201e-308",
+          "2.2250738585072009e-308",
+          "5e-324",
+          "1e-323",
+          "1.5e-323",
+          "4.9406564584124654e-324",
+          "2.4703282292062327e-324",
+          "2.4703282292062328e-324",
+          "1e-308",
+          "9.999999999999999e-309",
+          "1e308",
+          "9.999999999999999e307",
+          "1e-300",
+          "1e-320",
+          "0.00000000000000000001",
+          "0.000000000000000000001",
+          "0.0000000000000000000000000000000000000000001",
+          "123456789012345678901234567890",
+          "-123456789012345678901234567890",
+          "1.2345678901234567890123456789012345",
+          "0.123456789012345678901234567890123456789",
+          "1.2300000000000000000000000000000000000000",
+          "9007199254740993.000000000000000000000000",
+          "1e0000000000000000000000000000000000000005",
+          "-1E-0000000000000000000000000000000000000005",
+          "9.999999999999999999999999999999999e307",
+          "1.000000000000000000000000000000001e-300",
+      };
+      for (const std::string& lexeme : edge_tokens) {
+        check_lexeme(lexeme);
+      }
+      check_lexeme("0." + std::string(500, '0') + "1");
+      check_lexeme("0." + std::string(500, '0') +
+                   "123456789012345678901234567890");
+      check_lexeme("1." + std::string(1000, '0'));
+      check_lexeme("12345678901234567890." + std::string(1000, '0'));
+
+      std::uint64_t state = 0xD1B54A32D192ED03ULL;
+      auto next = [&state]() {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return state;
+      };
+      for (int iteration = 0; iteration < 4000; ++iteration) {
+        const double value = std::bit_cast<double>(next());
+        if (!std::isfinite(value)) {
+          continue;
+        }
+        char buffer[64];
+        const auto converted = std::to_chars(buffer, buffer + sizeof(buffer),
+                                             value, std::chars_format::general);
+        if (converted.ec != std::errc{}) {
+          continue;
+        }
+        const std::string lexeme(buffer, converted.ptr);
+        check_lexeme(lexeme);
+        const auto dom = reflect::json::parse<double>(lexeme);
+        check(dom.has_value(), "to_chars DOM parse: " + quote(lexeme));
+        if (dom) {
+          check_eq(bits_of(*dom), bits_of(value));
+        }
+      }
+      for (int iteration = 0; iteration < 10000; ++iteration) {
+        const int significant = static_cast<int>(next() % 19U) + 1;
+        const int integer_digits =
+            static_cast<int>(next() % static_cast<std::uint64_t>(significant)) + 1;
+        std::string lexeme;
+        if ((next() & 1U) != 0U) {
+          lexeme.push_back('-');
+        }
+        for (int digit_index = 0; digit_index < significant; ++digit_index) {
+          if (digit_index == integer_digits) {
+            lexeme.push_back('.');
+          }
+          if (digit_index == 0) {
+            lexeme.push_back(
+                static_cast<char>('1' + static_cast<int>(next() % 9U)));
+          } else {
+            lexeme.push_back(
+                static_cast<char>('0' + static_cast<int>(next() % 10U)));
+          }
+        }
+        if ((next() & 3U) != 0U) {
+          lexeme.push_back((next() & 1U) != 0U ? 'e' : 'E');
+          const int power = static_cast<int>(next() % 701U) - 350;
+          if (power < 0) {
+            lexeme.push_back('-');
+          } else if ((next() & 1U) != 0U) {
+            lexeme.push_back('+');
+          }
+          const int magnitude = power < 0 ? -power : power;
+          if ((next() % 4U) == 0U) {
+            lexeme += std::string(next() % 3U + 1U, '0');
+          }
+          lexeme += std::to_string(magnitude);
+        }
+        check_lexeme(lexeme);
+      }
+      for (int iteration = 0; iteration < 1500; ++iteration) {
+        const int count = 20 + static_cast<int>(next() % 60U);
+        std::string digits;
+        digits.reserve(static_cast<std::size_t>(count));
+        digits.push_back(
+            static_cast<char>('1' + static_cast<int>(next() % 9U)));
+        for (int index = 1; index < count; ++index) {
+          digits.push_back(
+              static_cast<char>('0' + static_cast<int>(next() % 10U)));
+        }
+        const int order = static_cast<int>(next() % 628U) - 320;
+        std::string lexeme = digits.substr(0, 1) + "." +
+                             digits.substr(1) + "e" +
+                             std::to_string(order);
+        check_lexeme(lexeme);
+      }
+      for (int iteration = 0; iteration < 500; ++iteration) {
+        const int zeros = static_cast<int>(next() % 340U);
+        const int digits = static_cast<int>(next() % 19U) + 1;
+        std::string lexeme = "0." + std::string(static_cast<std::size_t>(zeros),
+                                                '0');
+        lexeme.push_back(
+            static_cast<char>('1' + static_cast<int>(next() % 9U)));
+        for (int index = 1; index < digits; ++index) {
+          lexeme.push_back(
+              static_cast<char>('0' + static_cast<int>(next() % 10U)));
+        }
+        check_lexeme(lexeme);
+      }
+      check(checked > 10000, "differential corpus size");
+      check_eq(reflect_hash, reference_hash);
+
+      for (int iteration = 0; iteration < 4000; ++iteration) {
+        const std::uint32_t raw =
+            static_cast<std::uint32_t>(next()) & 0x7FFFFFFFU;
+        const float value = std::bit_cast<float>(raw);
+        if (!std::isfinite(value)) {
+          continue;
+        }
+        char buffer[32];
+        const auto converted = std::to_chars(buffer, buffer + sizeof(buffer),
+                                             value, std::chars_format::general);
+        if (converted.ec != std::errc{}) {
+          continue;
+        }
+        const std::string lexeme(buffer, converted.ptr);
+        float expected = 0.0F;
+        const auto [ptr, ec] = std::from_chars(
+            lexeme.data(), lexeme.data() + lexeme.size(), expected,
+            std::chars_format::general);
+        if (ec != std::errc{} ||
+            ptr != lexeme.data() + lexeme.size() ||
+            !std::isfinite(expected)) {
+          continue;
+        }
+        const auto dom = reflect::json::parse<float>(lexeme);
+        const auto od = reflect::json::ondemand::parse<float>(lexeme);
+        check(dom.has_value(), "DOM float parse: " + quote(lexeme));
+        check(od.has_value(), "on-demand float parse: " + quote(lexeme));
+        if (dom) {
+          check_eq(float_bits_of(*dom), float_bits_of(expected));
+        }
+        if (od) {
+          check_eq(float_bits_of(*od), float_bits_of(expected));
+        }
+      }
+
+      const std::vector<std::string> rejected{
+          "",
+          "-",
+          "+1",
+          "01",
+          "00",
+          "0.",
+          ".5",
+          "1.",
+          "1e",
+          "1e+",
+          "1e-",
+          "1e2e3",
+          "1.2.3",
+          "--1",
+          "1x",
+          "1 2",
+          "1e400",
+          "-1e400",
+          "1e-400",
+          "1.7976931348623159e308",
+          "-1.7976931348623159e308",
+          "2.47e-324",
+          "1e100000000000000000000000000",
+          "NaN",
+          "inf",
+      };
+      for (const std::string& token : rejected) {
+        const auto typed = reflect::json::parse<double>(token);
+        const auto document = reflect::json::parse(token);
+        check(!typed.has_value(), "invalid double rejected: " + quote(token));
+        check(!document.has_value(),
+              "invalid document rejected: " + quote(token));
+        if (!typed && !document) {
+          check_eq(typed.error().code, document.error().code);
+          check_eq(typed.error().offset, document.error().offset);
+          check_eq(typed.error().message, document.error().message);
+        }
+      }
+    }};
+
 }  // namespace
