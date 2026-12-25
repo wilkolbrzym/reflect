@@ -951,9 +951,8 @@ struct fast_decimal_parse_result {
   if (p == end) {
     return result;
   }
-  // The SWAR digit probe only pays off on longer tokens: short decimal forms
-  // typically contain fewer than eight digits per run and would pay for a
-  // failed probe at each run boundary.
+  // SWAR digit chunks need an eight-byte window in the token; short tokens
+  // use the scalar loop. The window is also checked before every probe.
   const bool use_swar = static_cast<std::size_t>(end - begin) >= 16U;
   bool negative = false;
   if (*p == '-') {
@@ -975,31 +974,44 @@ struct fast_decimal_parse_result {
       return result;
     }
   } else {
+    // Consume the leading digit before probing SWAR. The common shortest
+    // scientific form has a single integer digit followed by '.', so an
+    // eight-byte probe at the first digit would always fail.
+    mantissa = static_cast<std::uint64_t>(*p - '0');
+    significant = 1U;
+    any_nonzero = true;
+    ++p;
     while (p < end) {
+      const char current = *p;
+      if (current < '0' || current > '9') {
+        break;
+      }
       if (use_swar && significant <= 11U &&
           static_cast<std::size_t>(end - p) >= 8U) {
         std::uint64_t chunk = 0;
         if (decimal_all_digits8(decimal_load_u64_le(p), chunk)) {
           mantissa = mantissa * 100000000ULL + chunk;
           significant += 8U;
-          any_nonzero = true;
           p += 8;
           continue;
         }
       }
-      while (p < end) {
-        const char current = *p;
-        if (current < '0' || current > '9') {
+      const char* const loop_start = p;
+      const std::uint32_t room = 19U - significant;
+      const std::size_t available = static_cast<std::size_t>(end - p);
+      const std::size_t take = room < available ? room : available;
+      const char* const limit = p + take;
+      while (p < limit) {
+        const unsigned digit = static_cast<unsigned>(*p - '0');
+        if (digit > 9U) {
           break;
         }
-        if (significant == 19U) {
-          return result;
-        }
-        mantissa =
-            mantissa * 10U + static_cast<std::uint64_t>(current - '0');
-        ++significant;
-        any_nonzero = true;
+        mantissa = mantissa * 10U + static_cast<std::uint64_t>(digit);
         ++p;
+      }
+      significant += static_cast<std::uint32_t>(p - loop_start);
+      if (p == limit && p < end && *p >= '0' && *p <= '9') {
+        return result;
       }
       break;
     }
@@ -1008,40 +1020,59 @@ struct fast_decimal_parse_result {
   if (p < end && *p == '.') {
     ++p;
     const char* const fraction_begin = p;
-    while (p < end) {
-      if (use_swar && any_nonzero && significant <= 11U &&
-          static_cast<std::size_t>(end - p) >= 8U) {
-        std::uint64_t chunk = 0;
-        if (decimal_all_digits8(decimal_load_u64_le(p), chunk)) {
-          mantissa = mantissa * 100000000ULL + chunk;
-          significant += 8U;
-          fraction_digits += 8;
-          p += 8;
-          continue;
-        }
+    if (!any_nonzero) {
+      // Leading fractional zeros are not significant, but every one of them
+      // still scales the exponent.
+      while (p < end && *p == '0') {
+        ++p;
       }
+      if (p < end && *p >= '1' && *p <= '9') {
+        mantissa = static_cast<std::uint64_t>(*p - '0');
+        significant = 1U;
+        any_nonzero = true;
+        ++p;
+      }
+    }
+    if (any_nonzero) {
       while (p < end) {
         const char current = *p;
         if (current < '0' || current > '9') {
           break;
         }
-        if (significant == 19U) {
+        if (use_swar && significant <= 11U &&
+            static_cast<std::size_t>(end - p) >= 8U) {
+          std::uint64_t chunk = 0;
+          if (decimal_all_digits8(decimal_load_u64_le(p), chunk)) {
+            mantissa = mantissa * 100000000ULL + chunk;
+            significant += 8U;
+            p += 8;
+            continue;
+          }
+        }
+        const char* const loop_start = p;
+        const std::uint32_t room = 19U - significant;
+        const std::size_t available = static_cast<std::size_t>(end - p);
+        const std::size_t take = room < available ? room : available;
+        const char* const limit = p + take;
+        while (p < limit) {
+          const unsigned digit = static_cast<unsigned>(*p - '0');
+          if (digit > 9U) {
+            break;
+          }
+          mantissa = mantissa * 10U + static_cast<std::uint64_t>(digit);
+          ++p;
+        }
+        significant += static_cast<std::uint32_t>(p - loop_start);
+        if (p == limit && p < end && *p >= '0' && *p <= '9') {
           return result;
         }
-        ++p;
-        ++fraction_digits;
-        const unsigned digit = static_cast<unsigned>(current - '0');
-        if (any_nonzero || digit != 0U) {
-          mantissa = mantissa * 10U + static_cast<std::uint64_t>(digit);
-          ++significant;
-          any_nonzero = true;
-        }
+        break;
       }
-      break;
     }
     if (p == fraction_begin) {
       return result;
     }
+    fraction_digits = static_cast<std::int64_t>(p - fraction_begin);
   }
   std::int64_t exponent = 0;
   bool exponent_saturated = false;

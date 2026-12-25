@@ -8,6 +8,7 @@ module;
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 export module reflect.json.reflect;
@@ -105,6 +106,20 @@ inline bool parse_pointer_index(std::string_view segment,
       engine::error{0, std::move(message), code, 0, 0, std::move(path)}};
 }
 
+template <class T>
+[[gnu::noinline]] engine::result<T> parse_typed_slow(
+    std::string_view input, const parse_options& options) {
+  T direct{};
+  if (reflect::json::ondemand::detail::direct_parse(input, options, direct)) {
+    return direct;
+  }
+  engine::result<engine::document> parsed = parser::parse(input, options);
+  if (!parsed) {
+    return std::unexpected<engine::error>{std::move(parsed.error())};
+  }
+  return engine::from_document<T>(*parsed);
+}
+
 }  // namespace detail
 
 inline engine::result<engine::document> parse(std::string_view input) {
@@ -123,15 +138,17 @@ engine::result<T> parse(std::string_view input, const parse_options& options) {
       "reflect::json::parse<T> cannot return string_view members: the parsed "
       "document is temporary; use from_document<T>/get with a live document "
       "or store strings as std::string");
-  T direct{};
-  if (reflect::json::ondemand::detail::direct_parse(input, options, direct)) {
-    return direct;
+  if constexpr (std::is_floating_point_v<T>) {
+    double parsed_value = 0.0;
+    if (engine::detail::parse_fast_decimal_token(input, parsed_value) &&
+        std::isfinite(parsed_value)) {
+      const T narrowed = static_cast<T>(parsed_value);
+      if (std::isfinite(static_cast<double>(narrowed))) {
+        return narrowed;
+      }
+    }
   }
-  engine::result<engine::document> parsed = parser::parse(input, options);
-  if (!parsed) {
-    return std::unexpected<engine::error>{std::move(parsed.error())};
-  }
-  return engine::from_document<T>(*parsed);
+  return detail::parse_typed_slow<T>(input, options);
 }
 
 template <class T>
