@@ -7,6 +7,7 @@ module;
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <new>
 #include <expected>
 #include <optional>
 #include <span>
@@ -85,6 +86,20 @@ class view;
 
 namespace detail {
 
+class spin_guard {
+ public:
+  explicit spin_guard(std::atomic_flag& target) noexcept : flag_(target) {
+    while (flag_.test_and_set(std::memory_order_acquire)) {
+    }
+  }
+  ~spin_guard() noexcept { flag_.clear(std::memory_order_release); }
+  spin_guard(const spin_guard&) = delete;
+  spin_guard& operator=(const spin_guard&) = delete;
+
+ private:
+  std::atomic_flag& flag_;
+};
+
 inline std::vector<event> expand_tape(
     const scanner::structural_index& index) {
   const std::vector<scanner::token>& tokens = index.tokens();
@@ -160,6 +175,138 @@ inline std::vector<event> expand_tape(
 
 }  // namespace detail
 
+class cursor {
+ public:
+  cursor() noexcept = default;
+  explicit cursor(const lazy_document& document) noexcept;
+  cursor(const cursor&) = default;
+  cursor& operator=(const cursor&) = default;
+  cursor(cursor&&) noexcept = default;
+  cursor& operator=(cursor&&) noexcept = default;
+
+  // Emit the next event, or report completion/error. After `error` every call
+  // returns `error` and `error()` stays valid until the cursor is destroyed.
+  cursor_status next(event& out);
+
+  const engine::error& error() const noexcept { return error_; }
+  bool has_error() const noexcept { return has_error_; }
+  // Number of events emitted so far.
+  std::size_t emitted() const noexcept { return emitted_; }
+  // True once the cursor serves events from a canonical full-scan tape
+  // (either because the document was created eagerly or because an
+  // incremental check fell back). On an error after a local failure this is
+  // false because no fallback events exist; see fell_back().
+  bool canonical_tape() const noexcept {
+    return tape_source_ != tape_source::none;
+  }
+  // True if an incremental fast-path check failed and the cursor invoked the
+  // canonical full scanner, regardless of whether that scan succeeded.
+  bool fell_back() const noexcept { return fell_back_; }
+
+ private:
+  enum class tape_source : std::uint8_t { none, document, local };
+
+  struct frame {
+    std::uint32_t begin = 0;
+    std::uint32_t depth = 0;
+    std::uint32_t parent_count = 0;
+    std::uint32_t parent_state = 0;
+    scanner::token_kind kind = scanner::token_kind::null_value;
+  };
+
+  static constexpr std::size_t kInlineFrames = 8;
+
+  const std::vector<event>* tape_events() const noexcept;
+
+  void push_frame(const frame& value) {
+    if (frame_count_ < kInlineFrames) {
+      inline_frames_[frame_count_] = value;
+    } else {
+      overflow_frames_.push_back(value);
+    }
+    ++frame_count_;
+  }
+  frame pop_frame() {
+    --frame_count_;
+    if (frame_count_ < kInlineFrames) {
+      return inline_frames_[frame_count_];
+    }
+    const frame value = overflow_frames_.back();
+    overflow_frames_.pop_back();
+    return value;
+  }
+  bool enter_canonical_fallback();
+  cursor_status emit(event& out);
+
+  const lazy_document* doc_ = nullptr;
+  const char* data_ = nullptr;
+  std::size_t size_ = 0;
+  std::size_t max_depth_ = 0;
+  bool validate_utf8_ = true;
+  const std::uint32_t* events_ = nullptr;
+  const std::uint32_t* closes_ = nullptr;
+  std::uint32_t event_limit_ = 0;
+  std::uint32_t close_limit_ = 0;
+  std::uint32_t i_ = 0;
+  std::uint32_t close_cursor_ = 0;
+  std::uint32_t state_ = 0;
+  std::uint32_t count_ = 0;
+  std::size_t depth_ = 0;
+  std::array<frame, kInlineFrames> inline_frames_{};
+  std::vector<frame> overflow_frames_;
+  std::size_t frame_count_ = 0;
+  tape_source tape_source_ = tape_source::none;
+  std::size_t fallback_index_ = 0;
+  std::vector<event> local_fallback_;
+  std::size_t emitted_ = 0;
+  engine::error error_;
+  bool has_error_ = false;
+  bool fell_back_ = false;
+};
+
+
+namespace detail {
+
+struct child_entry {
+  event key{};
+  event value{};
+  std::uint32_t after_index = 0xFFFFFFFFU;
+};
+
+struct child_cache_slot {
+  static constexpr std::uint32_t no_begin = 0xFFFFFFFFU;
+
+  std::uint32_t container_begin = no_begin;
+  bool is_object = false;
+  bool complete = false;
+  bool failed = false;
+  std::uint32_t close_count = 0;
+  std::size_t validated = 0;
+  cursor scan;
+  engine::error error;
+  std::vector<child_entry> entries;
+  std::vector<cursor> container_afters;
+
+  void clear_for_reuse() noexcept {
+    container_begin = no_begin;
+    is_object = false;
+    complete = false;
+    failed = false;
+    close_count = 0;
+    validated = 0;
+    error = engine::error{};
+    entries.clear();
+    container_afters.clear();
+  }
+
+  void reset() noexcept {
+    clear_for_reuse();
+    scan = cursor{};
+  }
+};
+
+}  // namespace detail
+
 class lazy_document {
  public:
   lazy_document() = default;
@@ -174,9 +321,12 @@ class lazy_document {
         events_(std::move(other.events_)),
         closes_(std::move(other.closes_)),
         eager_events_(std::move(other.eager_events_)),
-        decoded_cache_(std::move(other.decoded_cache_)) {}
+        decoded_cache_(std::move(other.decoded_cache_)) {
+    other.invalidate_view_cache();
+  }
   lazy_document& operator=(lazy_document&& other) noexcept {
     if (this != &other) {
+      invalidate_view_cache();
       input_ = other.input_;
       options_ = other.options_;
       max_depth_ = other.max_depth_;
@@ -186,6 +336,7 @@ class lazy_document {
       closes_ = std::move(other.closes_);
       eager_events_ = std::move(other.eager_events_);
       decoded_cache_ = std::move(other.decoded_cache_);
+      other.invalidate_view_cache();
     }
     return *this;
   }
@@ -250,7 +401,49 @@ class lazy_document {
   // on-demand document so concurrent const readers are safe.
   std::string_view decoded_string(const event& item) const noexcept;
 
+  void invalidate_view_cache() const noexcept {
+    detail::spin_guard guard{view_cache_lock_};
+    reset_view_cache_unlocked();
+  }
+
+  void reset_view_cache_unlocked() const noexcept {
+    for (detail::child_cache_slot& slot : view_cache_) {
+      slot.reset();
+    }
+    view_cache_next_ = 0;
+  }
+
+  // Acquire the bounded per-document child index slot for one container.
+  // Must be called with view_cache_lock_ held. `reserved` is skipped during
+  // eviction so a caller can keep one parent slot alive while populating a
+  // child container slot.
+  detail::child_cache_slot* child_slot_for(
+      std::uint32_t begin, bool is_object, const cursor& after,
+      const detail::child_cache_slot* reserved = nullptr) const {
+    for (detail::child_cache_slot& candidate : view_cache_) {
+      if (candidate.container_begin == begin) {
+        return &candidate;
+      }
+    }
+    for (std::size_t attempt = 0; attempt < kViewCacheSlots; ++attempt) {
+      detail::child_cache_slot* slot =
+          &view_cache_[view_cache_next_ % kViewCacheSlots];
+      view_cache_next_ = (view_cache_next_ + 1U) % kViewCacheSlots;
+      if (slot == reserved) {
+        continue;
+      }
+      slot->clear_for_reuse();
+      slot->container_begin = begin;
+      slot->is_object = is_object;
+      slot->scan = after;
+      return slot;
+    }
+    return nullptr;
+  }
+
   enum class mode : std::uint8_t { lazy_stage1, canonical_tape };
+
+  static constexpr std::size_t kViewCacheSlots = 4;
 
   std::string_view input_;
   engine::format::parse_options options_;
@@ -262,103 +455,9 @@ class lazy_document {
   std::vector<event> eager_events_;
   mutable std::atomic_flag decode_lock_ = ATOMIC_FLAG_INIT;
   mutable std::deque<decoded_entry> decoded_cache_;
-};
-
-class cursor {
- public:
-  cursor() noexcept = default;
-  explicit cursor(const lazy_document& document) noexcept;
-  cursor(const cursor&) = default;
-  cursor& operator=(const cursor&) = default;
-  cursor(cursor&&) noexcept = default;
-  cursor& operator=(cursor&&) noexcept = default;
-
-  // Emit the next event, or report completion/error. After `error` every call
-  // returns `error` and `error()` stays valid until the cursor is destroyed.
-  cursor_status next(event& out);
-
-  const engine::error& error() const noexcept { return error_; }
-  bool has_error() const noexcept { return has_error_; }
-  // Number of events emitted so far.
-  std::size_t emitted() const noexcept { return emitted_; }
-  // True once the cursor serves events from a canonical full-scan tape
-  // (either because the document was created eagerly or because an
-  // incremental check fell back). On an error after a local failure this is
-  // false because no fallback events exist; see fell_back().
-  bool canonical_tape() const noexcept {
-    return tape_source_ != tape_source::none;
-  }
-  // True if an incremental fast-path check failed and the cursor invoked the
-  // canonical full scanner, regardless of whether that scan succeeded.
-  bool fell_back() const noexcept { return fell_back_; }
-
- private:
-  enum class tape_source : std::uint8_t { none, document, local };
-
-  struct frame {
-    std::uint32_t begin = 0;
-    std::uint32_t depth = 0;
-    std::uint32_t parent_count = 0;
-    std::uint32_t parent_state = 0;
-    scanner::token_kind kind = scanner::token_kind::null_value;
-  };
-
-  static constexpr std::size_t kInlineFrames = 32;
-
-  const std::vector<event>* tape_events() const noexcept {
-    if (tape_source_ == tape_source::document) {
-      return &doc_->eager_events_;
-    }
-    if (tape_source_ == tape_source::local) {
-      return &local_fallback_;
-    }
-    return nullptr;
-  }
-
-  void push_frame(const frame& value) {
-    if (frame_count_ < kInlineFrames) {
-      inline_frames_[frame_count_] = value;
-    } else {
-      overflow_frames_.push_back(value);
-    }
-    ++frame_count_;
-  }
-  frame pop_frame() {
-    --frame_count_;
-    if (frame_count_ < kInlineFrames) {
-      return inline_frames_[frame_count_];
-    }
-    const frame value = overflow_frames_.back();
-    overflow_frames_.pop_back();
-    return value;
-  }
-  bool enter_canonical_fallback();
-  cursor_status emit(event& out);
-
-  const lazy_document* doc_ = nullptr;
-  const char* data_ = nullptr;
-  std::size_t size_ = 0;
-  std::size_t max_depth_ = 0;
-  bool validate_utf8_ = true;
-  const std::uint32_t* events_ = nullptr;
-  const std::uint32_t* closes_ = nullptr;
-  std::uint32_t event_limit_ = 0;
-  std::uint32_t close_limit_ = 0;
-  std::uint32_t i_ = 0;
-  std::uint32_t close_cursor_ = 0;
-  std::uint32_t state_ = 0;
-  std::uint32_t count_ = 0;
-  std::size_t depth_ = 0;
-  std::array<frame, kInlineFrames> inline_frames_{};
-  std::vector<frame> overflow_frames_;
-  std::size_t frame_count_ = 0;
-  tape_source tape_source_ = tape_source::none;
-  std::size_t fallback_index_ = 0;
-  std::vector<event> local_fallback_;
-  std::size_t emitted_ = 0;
-  engine::error error_;
-  bool has_error_ = false;
-  bool fell_back_ = false;
+  mutable std::atomic_flag view_cache_lock_ = ATOMIC_FLAG_INIT;
+  mutable std::array<detail::child_cache_slot, kViewCacheSlots> view_cache_;
+  mutable std::uint32_t view_cache_next_ = 0;
 };
 
 inline engine::result<lazy_document> lazy_document::scan(
@@ -410,6 +509,16 @@ inline engine::result<void> lazy_document::validate() const {
       return std::unexpected<engine::error>{walker.error()};
     }
   }
+}
+
+inline const std::vector<event>* cursor::tape_events() const noexcept {
+  if (tape_source_ == tape_source::document) {
+    return &doc_->eager_events_;
+  }
+  if (tape_source_ == tape_source::local) {
+    return &local_fallback_;
+  }
+  return nullptr;
 }
 
 inline cursor::cursor(const lazy_document& document) noexcept
@@ -649,27 +758,13 @@ inline bool event_is_container(const event& item) noexcept {
           item.kind == scanner::token_kind::object);
 }
 
-class decode_guard {
- public:
-  explicit decode_guard(std::atomic_flag& target) noexcept : flag_(target) {
-    while (flag_.test_and_set(std::memory_order_acquire)) {
-    }
-  }
-  ~decode_guard() noexcept { flag_.clear(std::memory_order_release); }
-  decode_guard(const decode_guard&) = delete;
-  decode_guard& operator=(const decode_guard&) = delete;
-
- private:
-  std::atomic_flag& flag_;
-};
-
 }  // namespace detail
 
 // Lightweight on-demand view over one validated-or-lazy value event. A view
 // borrows its lazy_document; operations validate only the prefix they reach
-// and propagate exact canonical scanner errors. Root and container views cache
-// an independent cursor snapshot so nested lookups and iteration do not rescan
-// earlier siblings.
+// and propagate exact canonical scanner errors. Container views keep an
+// independent cursor snapshot and share a bounded per-document child index so
+// repeated lookups and iteration do not rescan earlier siblings.
 class view {
  public:
   view() noexcept = default;
@@ -727,11 +822,11 @@ class view {
   engine::result<double> get_double() const;
   engine::result<bool> get_bool() const;
 
-  // Stateless order-insensitive field lookup honoring the document duplicate
-  // policy (first_wins returns the first match; last_wins scans the complete
-  // object and returns the last). A missing key or non-object value yields
-  // nullopt; malformed input reached during the scan yields the canonical
-  // scanner error.
+  // Order-insensitive field lookup honoring the document duplicate policy
+  // (first_wins returns the first match; last_wins scans the complete object
+  // and returns the last). A missing key or non-object value yields nullopt;
+  // malformed input reached during the scan yields the canonical scanner
+  // error. Repeated lookups reuse the document child index.
   engine::result<std::optional<view>> find_field(
       std::string_view key) const noexcept;
   engine::result<std::optional<view>> find_field_unordered(
@@ -749,9 +844,9 @@ class view {
     return find_field(key);
   }
 
-  // Stateless array element lookup by zero-based index. Out-of-range or
-  // non-array values yield nullopt; malformed input reached before the target
-  // yields the canonical scanner error.
+  // Array element lookup by zero-based index. Out-of-range or non-array
+  // values yield nullopt; malformed input reached before the target yields
+  // the canonical scanner error. Repeated lookups reuse the child index.
   engine::result<std::optional<view>> at_index(
       std::size_t index) const noexcept;
 
@@ -772,22 +867,63 @@ class view {
  private:
   friend class lazy_document;
 
+  enum class extend_status : std::uint8_t { child, end, error };
+
   static view make_child(const lazy_document& doc, const event& item,
                          const cursor& after) noexcept {
     view out;
     out.doc_ = &doc;
     out.event_ = item;
     if (detail::event_is_container(item)) {
-      out.after_ = after;
-      out.has_after_ = true;
+      out.after_.emplace(after);
     }
     return out;
   }
 
+  static bool slot_match(const lazy_document& doc,
+                         const detail::child_entry& entry,
+                         std::string_view key) noexcept;
+  static bool slot_error_from_cursor(detail::child_cache_slot& slot);
+  static bool slot_error_end(const lazy_document& doc,
+                             detail::child_cache_slot& slot);
+  static bool slot_skip_pending(const lazy_document& doc,
+                                detail::child_cache_slot& slot);
+  static extend_status slot_extend(const lazy_document& doc,
+                                   detail::child_cache_slot& slot);
+  static extend_status slot_append(const lazy_document& doc,
+                                   detail::child_cache_slot& slot,
+                                   const event& key, const event& value);
+  static view slot_child(const lazy_document& doc,
+                         const detail::child_cache_slot& slot,
+                         const detail::child_entry& entry);
+
+  bool has_cache_slot() const noexcept;
+  bool populate_child_cache(const event& value_event, cursor& walker) const
+      noexcept;
+
+  engine::result<std::optional<view>> find_field_cached(
+      std::string_view key) const;
+  engine::result<std::optional<view>> find_field_uncached(
+      std::string_view key) const noexcept;
+  engine::result<std::optional<view>> at_index_cached(std::size_t index) const;
+  engine::result<std::optional<view>> at_index_uncached(
+      std::size_t index) const noexcept;
+  engine::result<std::size_t> count_elements_cached() const;
+  engine::result<std::size_t> count_elements_uncached() const noexcept;
+  template <class F>
+  engine::result<void> for_each_member_cached(F&& fn) const;
+  template <class F>
+  engine::result<void> for_each_member_streaming(std::size_t skip,
+                                                 F&& fn) const noexcept;
+  template <class F>
+  engine::result<void> for_each_element_cached(F&& fn) const;
+  template <class F>
+  engine::result<void> for_each_element_streaming(std::size_t skip,
+                                                  F&& fn) const noexcept;
+
   const lazy_document* doc_ = nullptr;
   event event_{};
-  cursor after_{};
-  bool has_after_ = false;
+  std::optional<cursor> after_;
 };
 
 inline engine::result<view> lazy_document::root() const noexcept {
@@ -810,8 +946,7 @@ inline engine::result<view> lazy_document::root() const noexcept {
   out.doc_ = this;
   out.event_ = item;
   if (detail::event_is_container(item)) {
-    out.after_ = walker;
-    out.has_after_ = true;
+    out.after_.emplace(walker);
   }
   return out;
 }
@@ -822,7 +957,7 @@ inline std::string_view lazy_document::decoded_string(
     return std::string_view{input_.data() + item.begin + 1,
                             static_cast<std::size_t>(item.end - item.begin - 2)};
   }
-  const detail::decode_guard locked{decode_lock_};
+  const detail::spin_guard locked{decode_lock_};
   for (const decoded_entry& entry : decoded_cache_) {
     if (entry.begin == item.begin) {
       return entry.text;
@@ -1152,12 +1287,260 @@ inline cursor_status skip_value(cursor& walker, const event& item) noexcept {
 
 }  // namespace detail
 
+inline bool view::slot_match(const lazy_document& doc,
+                             const detail::child_entry& entry,
+                             std::string_view key) noexcept {
+  if (!entry.key.is_key) {
+    return false;
+  }
+  const std::string_view candidate = doc.decoded_string(entry.key);
+  return candidate.size() == key.size() &&
+         (key.empty() ||
+          reflect::json::ondemand::detail::bytes_equal(
+              candidate.data(), key.data(), key.size()));
+}
+
+inline bool view::slot_error_from_cursor(detail::child_cache_slot& slot) {
+  engine::error err = slot.scan.error();
+  slot.error = std::move(err);
+  slot.failed = true;
+  return false;
+}
+
+inline bool view::slot_error_end(const lazy_document& doc,
+                                 detail::child_cache_slot& slot) {
+  std::unexpected<engine::error> failure = detail::view_fail_on(
+      &doc, slot.container_begin, engine::error_code::custom,
+      "lazy view cursor ended before container close");
+  slot.error = std::move(failure.error());
+  slot.failed = true;
+  return false;
+}
+
+inline bool view::slot_skip_pending(const lazy_document&,
+                                    detail::child_cache_slot& slot) {
+  if (slot.failed) {
+    return false;
+  }
+  if (slot.validated >= slot.entries.size()) {
+    return true;
+  }
+  const detail::child_entry& last = slot.entries.back();
+  const cursor_status skipped = detail::skip_value(slot.scan, last.value);
+  if (skipped == cursor_status::error) {
+    return slot_error_from_cursor(slot);
+  }
+  slot.validated = slot.entries.size();
+  return true;
+}
+
+inline view::extend_status view::slot_append(const lazy_document&,
+                                             detail::child_cache_slot& slot,
+                                             const event& key,
+                                             const event& value) {
+  detail::child_entry entry{};
+  entry.key = key;
+  entry.value = value;
+  if (detail::event_is_container(value)) {
+    slot.container_afters.push_back(slot.scan);
+    entry.after_index =
+        static_cast<std::uint32_t>(slot.container_afters.size() - 1U);
+  }
+  slot.entries.push_back(entry);
+  if (!detail::event_is_container(value)) {
+    slot.validated = slot.entries.size();
+  }
+  return extend_status::child;
+}
+
+inline view::extend_status view::slot_extend(
+    const lazy_document& doc, detail::child_cache_slot& slot) {
+  if (slot.complete) {
+    return extend_status::end;
+  }
+  if (slot.failed) {
+    return extend_status::error;
+  }
+  if (!slot_skip_pending(doc, slot)) {
+    return extend_status::error;
+  }
+  if (slot.is_object) {
+    event key_event{};
+    cursor_status status = slot.scan.next(key_event);
+    if (status == cursor_status::error) {
+      slot_error_from_cursor(slot);
+      return extend_status::error;
+    }
+    if (status == cursor_status::end) {
+      slot_error_end(doc, slot);
+      return extend_status::error;
+    }
+    if (key_event.container_end) {
+      slot.complete = true;
+      slot.close_count = key_event.count;
+      return extend_status::end;
+    }
+    event value_event{};
+    status = slot.scan.next(value_event);
+    if (status == cursor_status::error) {
+      slot_error_from_cursor(slot);
+      return extend_status::error;
+    }
+    if (status == cursor_status::end) {
+      slot_error_end(doc, slot);
+      return extend_status::error;
+    }
+    return slot_append(doc, slot, key_event, value_event);
+  }
+  event value_event{};
+  cursor_status status = slot.scan.next(value_event);
+  if (status == cursor_status::error) {
+    slot_error_from_cursor(slot);
+    return extend_status::error;
+  }
+  if (status == cursor_status::end) {
+    slot_error_end(doc, slot);
+    return extend_status::error;
+  }
+  if (value_event.container_end) {
+    slot.complete = true;
+    slot.close_count = value_event.count;
+    return extend_status::end;
+  }
+  event no_key{};
+  return slot_append(doc, slot, no_key, value_event);
+}
+
+inline view view::slot_child(const lazy_document& doc,
+                             const detail::child_cache_slot& slot,
+                             const detail::child_entry& entry) {
+  view out;
+  out.doc_ = &doc;
+  out.event_ = entry.value;
+  if (detail::event_is_container(entry.value) &&
+      entry.after_index < slot.container_afters.size()) {
+    out.after_.emplace(slot.container_afters[entry.after_index]);
+  }
+  return out;
+}
+
+inline bool view::has_cache_slot() const noexcept {
+  if (doc_ == nullptr) {
+    return false;
+  }
+  const detail::spin_guard guard{doc_->view_cache_lock_};
+  for (const detail::child_cache_slot& slot : doc_->view_cache_) {
+    if (slot.container_begin == event_.begin) {
+      return true;
+    }
+  }
+  return false;
+}
+
+inline bool view::populate_child_cache(const event& value_event,
+                                       cursor& walker) const noexcept {
+  if (doc_ == nullptr || !detail::event_is_container(value_event)) {
+    return false;
+  }
+  try {
+    const detail::spin_guard guard{doc_->view_cache_lock_};
+    detail::child_cache_slot* slot = doc_->child_slot_for(
+        value_event.begin,
+        value_event.kind == scanner::token_kind::object, walker);
+    if (slot == nullptr) {
+      return false;
+    }
+    while (!slot->complete) {
+      if (slot->failed) {
+        return false;
+      }
+      if (slot_extend(*doc_, *slot) == extend_status::error) {
+        return false;
+      }
+    }
+    cursor advanced = slot->scan;
+    walker = std::move(advanced);
+    return true;
+  } catch (const std::bad_alloc&) {
+    doc_->invalidate_view_cache();
+    return false;
+  }
+}
+
 inline engine::result<std::optional<view>> view::find_field(
     std::string_view key) const noexcept {
-  if (!valid() || event_.kind != scanner::token_kind::object || !has_after_) {
+  try {
+    return find_field_cached(key);
+  } catch (const std::bad_alloc&) {
+    if (doc_ != nullptr) {
+      doc_->invalidate_view_cache();
+    }
+    return find_field_uncached(key);
+  }
+}
+
+inline engine::result<std::optional<view>> view::find_field_cached(
+    std::string_view key) const {
+  if (!valid() || event_.kind != scanner::token_kind::object ||
+      !after_.has_value()) {
     return std::optional<view>{};
   }
-  cursor walker = after_;
+  const detail::spin_guard guard{doc_->view_cache_lock_};
+  detail::child_cache_slot* slot =
+      doc_->child_slot_for(event_.begin, true, *after_);
+  if (slot == nullptr) {
+    return std::unexpected<engine::error>{
+        detail::view_fail_on(doc_, offset(), engine::error_code::custom,
+                             "lazy view missing cursor state")
+            .error()};
+  }
+  const bool first_wins =
+      doc_->options().duplicates == engine::format::duplicate_keys::first_wins;
+  if (first_wins) {
+    std::size_t index = 0;
+    for (;;) {
+      while (index < slot->entries.size()) {
+        const detail::child_entry& entry = slot->entries[index];
+        if (slot_match(*doc_, entry, key)) {
+          return slot_child(*doc_, *slot, entry);
+        }
+        ++index;
+      }
+      if (slot->complete) {
+        return std::optional<view>{};
+      }
+      if (slot->failed) {
+        return std::unexpected<engine::error>{slot->error};
+      }
+      if (slot_extend(*doc_, *slot) == extend_status::error) {
+        return std::unexpected<engine::error>{slot->error};
+      }
+    }
+  }
+  while (!slot->complete) {
+    if (slot->failed) {
+      return std::unexpected<engine::error>{slot->error};
+    }
+    if (slot_extend(*doc_, *slot) == extend_status::error) {
+      return std::unexpected<engine::error>{slot->error};
+    }
+  }
+  for (std::size_t index = slot->entries.size(); index > 0; --index) {
+    const detail::child_entry& entry = slot->entries[index - 1];
+    if (slot_match(*doc_, entry, key)) {
+      return slot_child(*doc_, *slot, entry);
+    }
+  }
+  return std::optional<view>{};
+}
+
+inline engine::result<std::optional<view>> view::find_field_uncached(
+    std::string_view key) const noexcept {
+  if (!valid() || event_.kind != scanner::token_kind::object ||
+      !after_.has_value()) {
+    return std::optional<view>{};
+  }
+  cursor walker = *after_;
   const bool first_wins =
       doc_->options().duplicates == engine::format::duplicate_keys::first_wins;
   std::optional<view> matched;
@@ -1213,10 +1596,59 @@ inline engine::result<std::optional<view>> view::find_field(
 
 inline engine::result<std::optional<view>> view::at_index(
     std::size_t index) const noexcept {
-  if (!valid() || event_.kind != scanner::token_kind::array || !has_after_) {
+  try {
+    return at_index_cached(index);
+  } catch (const std::bad_alloc&) {
+    if (doc_ != nullptr) {
+      doc_->invalidate_view_cache();
+    }
+    return at_index_uncached(index);
+  }
+}
+
+inline engine::result<std::optional<view>> view::at_index_cached(
+    std::size_t index) const {
+  if (!valid() || event_.kind != scanner::token_kind::array ||
+      !after_.has_value()) {
     return std::optional<view>{};
   }
-  cursor walker = after_;
+  const detail::spin_guard guard{doc_->view_cache_lock_};
+  detail::child_cache_slot* slot =
+      doc_->child_slot_for(event_.begin, false, *after_);
+  if (slot == nullptr) {
+    return std::unexpected<engine::error>{
+        detail::view_fail_on(doc_, offset(), engine::error_code::custom,
+                             "lazy view missing cursor state")
+            .error()};
+  }
+  if (index < slot->entries.size()) {
+    return std::optional<view>{
+        slot_child(*doc_, *slot, slot->entries[index])};
+  }
+  for (;;) {
+    if (slot->failed) {
+      return std::unexpected<engine::error>{slot->error};
+    }
+    if (slot->complete) {
+      return std::optional<view>{};
+    }
+    if (slot_extend(*doc_, *slot) == extend_status::error) {
+      return std::unexpected<engine::error>{slot->error};
+    }
+    if (index < slot->entries.size()) {
+      return std::optional<view>{
+          slot_child(*doc_, *slot, slot->entries[index])};
+    }
+  }
+}
+
+inline engine::result<std::optional<view>> view::at_index_uncached(
+    std::size_t index) const noexcept {
+  if (!valid() || event_.kind != scanner::token_kind::array ||
+      !after_.has_value()) {
+    return std::optional<view>{};
+  }
+  cursor walker = *after_;
   std::size_t current = 0;
   for (;;) {
     event value_event{};
@@ -1245,14 +1677,52 @@ inline engine::result<std::optional<view>> view::at_index(
 }
 
 inline engine::result<std::size_t> view::count_elements() const noexcept {
+  try {
+    return count_elements_cached();
+  } catch (const std::bad_alloc&) {
+    if (doc_ != nullptr) {
+      doc_->invalidate_view_cache();
+    }
+    return count_elements_uncached();
+  }
+}
+
+inline engine::result<std::size_t> view::count_elements_cached() const {
   if (!valid() || !detail::event_is_container(event_)) {
     return std::size_t{0};
   }
-  if (!has_after_) {
+  if (!after_.has_value()) {
     return detail::view_fail_on(doc_, offset(), engine::error_code::custom,
                                 "lazy view missing cursor state");
   }
-  cursor walker = after_;
+  const detail::spin_guard guard{doc_->view_cache_lock_};
+  detail::child_cache_slot* slot = doc_->child_slot_for(
+      event_.begin, event_.kind == scanner::token_kind::object, *after_);
+  if (slot == nullptr) {
+    return detail::view_fail_on(doc_, offset(), engine::error_code::custom,
+                                "lazy view missing cursor state");
+  }
+  while (!slot->complete) {
+    if (slot->failed) {
+      return std::unexpected<engine::error>{slot->error};
+    }
+    if (slot_extend(*doc_, *slot) == extend_status::error) {
+      return std::unexpected<engine::error>{slot->error};
+    }
+  }
+  return static_cast<std::size_t>(slot->close_count);
+}
+
+inline engine::result<std::size_t> view::count_elements_uncached() const
+    noexcept {
+  if (!valid() || !detail::event_is_container(event_)) {
+    return std::size_t{0};
+  }
+  if (!after_.has_value()) {
+    return detail::view_fail_on(doc_, offset(), engine::error_code::custom,
+                                "lazy view missing cursor state");
+  }
+  cursor walker = *after_;
   std::size_t depth = 1;
   while (depth != 0) {
     event inner{};
@@ -1282,12 +1752,115 @@ engine::result<void> view::for_each_member(F&& fn) const noexcept {
   if (!valid() || event_.kind != scanner::token_kind::object) {
     return engine::result<void>{};
   }
-  if (!has_after_) {
+  if (!after_.has_value()) {
     return std::unexpected<engine::error>{detail::view_fail_on(
         doc_, offset(), engine::error_code::custom,
         "lazy view missing cursor state").error()};
   }
-  cursor walker = after_;
+  if (has_cache_slot()) {
+    try {
+      return for_each_member_cached(fn);
+    } catch (const std::bad_alloc&) {
+      doc_->invalidate_view_cache();
+      return for_each_member_streaming(0, fn);
+    }
+  }
+  return for_each_member_streaming(0, fn);
+}
+
+template <class F>
+engine::result<void> view::for_each_member_cached(F&& fn) const {
+  std::size_t index = 0;
+  for (;;) {
+    detail::child_entry entry{};
+    view child;
+    try {
+      {
+        const detail::spin_guard guard{doc_->view_cache_lock_};
+        detail::child_cache_slot* slot =
+            doc_->child_slot_for(event_.begin, true, *after_);
+        if (slot == nullptr) {
+          return std::unexpected<engine::error>{detail::view_fail_on(
+              doc_, offset(), engine::error_code::custom,
+              "lazy view missing cursor state").error()};
+        }
+        for (;;) {
+          if (index >= slot->entries.size()) {
+            if (slot->complete) {
+              return engine::result<void>{};
+            }
+            if (slot->failed) {
+              return std::unexpected<engine::error>{slot->error};
+            }
+            if (slot_extend(*doc_, *slot) == extend_status::error) {
+              return std::unexpected<engine::error>{slot->error};
+            }
+            continue;
+          }
+          if (index < slot->validated) {
+            break;
+          }
+          if (slot->failed) {
+            return std::unexpected<engine::error>{slot->error};
+          }
+          if (!slot_skip_pending(*doc_, *slot)) {
+            return std::unexpected<engine::error>{slot->error};
+          }
+        }
+        entry = slot->entries[index];
+        child = slot_child(*doc_, *slot, entry);
+      }
+    } catch (const std::bad_alloc&) {
+      doc_->invalidate_view_cache();
+      return for_each_member_streaming(index, fn);
+    }
+    const std::string_view key_text = doc_->decoded_string(entry.key);
+    fn(key_text, child);
+    ++index;
+  }
+}
+
+template <class F>
+engine::result<void> view::for_each_member_streaming(std::size_t skip,
+                                                     F&& fn) const noexcept {
+  if (!valid() || event_.kind != scanner::token_kind::object) {
+    return engine::result<void>{};
+  }
+  if (!after_.has_value()) {
+    return std::unexpected<engine::error>{detail::view_fail_on(
+        doc_, offset(), engine::error_code::custom,
+        "lazy view missing cursor state").error()};
+  }
+  cursor walker = *after_;
+  for (std::size_t skipped = 0; skipped < skip; ++skipped) {
+    event key_event{};
+    cursor_status status = walker.next(key_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return std::unexpected<engine::error>{detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close").error()};
+    }
+    if (key_event.container_end) {
+      return engine::result<void>{};
+    }
+    event value_event{};
+    status = walker.next(value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return std::unexpected<engine::error>{detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close").error()};
+    }
+    status = detail::skip_value(walker, value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+  }
   for (;;) {
     event key_event{};
     cursor_status status = walker.next(key_event);
@@ -1314,9 +1887,15 @@ engine::result<void> view::for_each_member(F&& fn) const noexcept {
     }
     const std::string_view key_text = doc_->decoded_string(key_event);
     view child = view::make_child(*doc_, value_event, walker);
-    status = detail::skip_value(walker, value_event);
-    if (status == cursor_status::error) {
-      return std::unexpected<engine::error>{walker.error()};
+    bool advanced = false;
+    if (detail::event_is_container(value_event)) {
+      advanced = populate_child_cache(value_event, walker);
+    }
+    if (!advanced) {
+      status = detail::skip_value(walker, value_event);
+      if (status == cursor_status::error) {
+        return std::unexpected<engine::error>{walker.error()};
+      }
     }
     fn(key_text, child);
   }
@@ -1327,12 +1906,104 @@ engine::result<void> view::for_each_element(F&& fn) const noexcept {
   if (!valid() || event_.kind != scanner::token_kind::array) {
     return engine::result<void>{};
   }
-  if (!has_after_) {
+  if (!after_.has_value()) {
     return std::unexpected<engine::error>{detail::view_fail_on(
         doc_, offset(), engine::error_code::custom,
         "lazy view missing cursor state").error()};
   }
-  cursor walker = after_;
+  if (has_cache_slot()) {
+    try {
+      return for_each_element_cached(fn);
+    } catch (const std::bad_alloc&) {
+      doc_->invalidate_view_cache();
+      return for_each_element_streaming(0, fn);
+    }
+  }
+  return for_each_element_streaming(0, fn);
+}
+
+template <class F>
+engine::result<void> view::for_each_element_cached(F&& fn) const {
+  std::size_t index = 0;
+  for (;;) {
+    detail::child_entry entry{};
+    view child;
+    try {
+      {
+        const detail::spin_guard guard{doc_->view_cache_lock_};
+        detail::child_cache_slot* slot =
+            doc_->child_slot_for(event_.begin, false, *after_);
+        if (slot == nullptr) {
+          return std::unexpected<engine::error>{detail::view_fail_on(
+              doc_, offset(), engine::error_code::custom,
+              "lazy view missing cursor state").error()};
+        }
+        for (;;) {
+          if (index >= slot->entries.size()) {
+            if (slot->complete) {
+              return engine::result<void>{};
+            }
+            if (slot->failed) {
+              return std::unexpected<engine::error>{slot->error};
+            }
+            if (slot_extend(*doc_, *slot) == extend_status::error) {
+              return std::unexpected<engine::error>{slot->error};
+            }
+            continue;
+          }
+          if (index < slot->validated) {
+            break;
+          }
+          if (slot->failed) {
+            return std::unexpected<engine::error>{slot->error};
+          }
+          if (!slot_skip_pending(*doc_, *slot)) {
+            return std::unexpected<engine::error>{slot->error};
+          }
+        }
+        entry = slot->entries[index];
+        child = slot_child(*doc_, *slot, entry);
+      }
+    } catch (const std::bad_alloc&) {
+      doc_->invalidate_view_cache();
+      return for_each_element_streaming(index, fn);
+    }
+    fn(child);
+    ++index;
+  }
+}
+
+template <class F>
+engine::result<void> view::for_each_element_streaming(std::size_t skip,
+                                                      F&& fn) const noexcept {
+  if (!valid() || event_.kind != scanner::token_kind::array) {
+    return engine::result<void>{};
+  }
+  if (!after_.has_value()) {
+    return std::unexpected<engine::error>{detail::view_fail_on(
+        doc_, offset(), engine::error_code::custom,
+        "lazy view missing cursor state").error()};
+  }
+  cursor walker = *after_;
+  for (std::size_t skipped = 0; skipped < skip; ++skipped) {
+    event value_event{};
+    cursor_status status = walker.next(value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return std::unexpected<engine::error>{detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close").error()};
+    }
+    if (value_event.container_end) {
+      return engine::result<void>{};
+    }
+    status = detail::skip_value(walker, value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+  }
   for (;;) {
     event value_event{};
     cursor_status status = walker.next(value_event);
@@ -1348,9 +2019,15 @@ engine::result<void> view::for_each_element(F&& fn) const noexcept {
       return engine::result<void>{};
     }
     view child = view::make_child(*doc_, value_event, walker);
-    status = detail::skip_value(walker, value_event);
-    if (status == cursor_status::error) {
-      return std::unexpected<engine::error>{walker.error()};
+    bool advanced = false;
+    if (detail::event_is_container(value_event)) {
+      advanced = populate_child_cache(value_event, walker);
+    }
+    if (!advanced) {
+      status = detail::skip_value(walker, value_event);
+      if (status == cursor_status::error) {
+        return std::unexpected<engine::error>{walker.error()};
+      }
     }
     fn(child);
   }

@@ -218,35 +218,50 @@ engine::result<view> lazy_document::root() const noexcept;
 
 - `root()` consumes the root event; malformed root input returns the canonical
   scanner error. The returned view must not outlive the document.
-- `find_field` / `find_field_unordered` are stateless order-insensitive
-  aliases like the on-demand equivalents. They compare decoded key bytes
-  (unescaped keys compare zero-copy; escaped keys decode through the document
-  cache) and honor `duplicates`: `first_wins` returns the first match without
-  validating the remaining suffix, while `last_wins` scans the complete object
-  and returns the last match. Missing keys and non-object values return
-  `nullopt`; malformed input reached during the scan returns the canonical
-  scanner error. Each call starts from the view's cursor snapshot, so repeated
-  `last_wins` lookups over one wide object rescan it from the start; use
-  `for_each_member` when visiting every member.
-- `at_index` scans an array up to the requested zero-based element. Missing
-  indices and non-array values return `nullopt`; malformed input reached before
-  the target returns the canonical scanner error.
+- `find_field` / `find_field_unordered` are order-insensitive aliases like the
+  on-demand equivalents. They compare decoded key bytes (unescaped keys
+  compare zero-copy; escaped keys decode through the document cache) and honor
+  `duplicates`: `first_wins` returns the first match without validating the
+  remaining suffix, while `last_wins` scans the complete object and returns the
+  last match. Missing keys and non-object values return `nullopt`; malformed
+  input reached during the scan returns the canonical scanner error.
+- Container views share a bounded per-document child index (four slots, keyed
+  by the container opening offset). It records each direct child's key/value
+  event offsets and, for container children, an independent cursor snapshot.
+  The first lookup or iteration validates and indexes the children it needs;
+  later lookups, `at_index`, `count_elements`, and iteration reuse those
+  entries instead of rescanning earlier siblings. `first_wins` indexes
+  incrementally and still stops at the first match, while `last_wins` completes
+  the container before returning the last match. Folded errors are replayed
+  verbatim for later operations on the same container; cached prefix entries
+  remain available to `first_wins` lookups and `at_index` targets that precede
+  the failing position.
+- `at_index` scans an array up to the requested zero-based element, reusing
+  the shared child index for repeated or ordered indexing. Missing indices and
+  non-array values return `nullopt`; malformed input reached before the target
+  returns the canonical scanner error.
 - `for_each_member` calls `fn(std::string_view key, view value)` in source
   order; `for_each_element` calls `fn(view value)`. Unescaped keys and scalar
   strings are zero-copy views into the caller input; escaped strings are
-  decoded once into a document cache with stable addresses. Iteration stops at
-  the first malformed item and returns the canonical scanner error. Non-object
-  / non-array views iterate zero items and succeed.
-- `count_elements()` drains and validates the complete container subtree and
-  returns its arity (`0` for scalars). It returns the canonical scanner error
-  on malformed input.
+  decoded once into a document cache with stable addresses. Fresh iteration
+  streams through an independent cursor and fills the child index of visited
+  container children before invoking their callbacks, so later lookups on
+  those children reuse the validated entries. If an existing index is present
+  for the container, iteration replays it directly. Iteration stops at the
+  first malformed item and returns the canonical scanner error. Non-object /
+  non-array views iterate zero items and succeed.
+- `count_elements()` drains and validates the complete container subtree,
+  filling its child index, and returns its arity (`0` for scalars). It returns
+  the canonical scanner error on malformed input.
 - `raw()` returns the full token lexeme for scalars and strings; container
   views do not retain a closing offset, so `raw()` is empty for arrays and
   objects. `raw_string()` returns the bytes between quotes with escapes
   intact.
-- Concurrent const access is safe: each view owns its cursor snapshot and
-  escaped-string decoding is synchronized per document. Views are copyable
-  value handles like on-demand `value` handles.
+- Concurrent const access is safe: each view owns its cursor snapshot, the
+  child index is synchronized per document, and escaped-string decoding is
+  synchronized per document. Views are copyable value handles like on-demand
+  `value` handles; concurrent readers share index entries but never mutate
+  another view's cursor snapshot.
 
 Example:
 

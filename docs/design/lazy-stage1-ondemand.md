@@ -143,34 +143,41 @@ The `lazy::view` integration adds paired benchmark modes to
 `lazy_iterate` / `ondemand_iterate`, and `lazy_view_traverse` /
 `ondemand_traverse`. Each mode now compares the two checksums up front and
 aborts on any mismatch; all reported modes produced identical checksums across
-all reps. Medians below are thread-CPU nanoseconds per operation over 5
-alternating paired reps pinned to CPU 1 (GCC 16 Release, 256 KiB standard
+all reps. Medians and p95 below are thread-CPU nanoseconds per operation over
+5 alternating paired reps pinned to CPU 1 (GCC 16 Release, 256 KiB standard
 payloads, 25 timed iterations per rep):
 
-| Payload | Mode | Baseline `1e50c2e` | New | New/base |
+| Payload | Mode | `ondemand` median / p95 | `lazy::view` median / p95 | Speedup |
 | --- | --- | ---: | ---: | ---: |
-| `records` | `eager_scan` | 583834 | 560308 | 0.96 |
-| `wide_objects` | `lazy_open` | 212201 | 187469 | 0.88 |
-| `wide_objects` | `lazy_prefix` | 221814 | 183992 | 0.83 |
-| `records` | `ondemand_parse` | 565769 | 535103 | 0.95 |
-| `records` | `ondemand_traverse` | 990480 | 982428 | 0.99 |
+| `wide_objects` | lookup (`status`, `updated_at`) | 687274 / 809567 | 285302 / 348677 | 2.41x |
+| `wide_objects` | iterate first object fields | 696821 / 850246 | 294844 / 362863 | 2.36x |
+| `records` | full traverse all records | 1727991 / 1840865 | 5051173 / 5160479 | 0.34x |
 
-Untouched modes stayed within noise of the baseline. Within the new build on
-identical checksums:
+Checksums were identical across all reps and between paired modes:
+`32820243` for `records` traverse, `1766002410` for `wide_objects` lookup, and
+`1326` for `wide_objects` iterate.
 
-| Payload | Mode | `ondemand` | `lazy::view` | Speedup |
-| --- | --- | ---: | ---: | ---: |
-| `wide_objects` | lookup (`status`, `updated_at`) | 429723 | 190893 | 2.25x |
-| `wide_objects` | iterate first object fields | 430724 | 202149 | 2.13x |
-| `records` | full traverse all records | 974377 | 7035605 | 0.14x |
+Container views now share a bounded four-slot per-document child index that
+caches direct child event offsets and container cursor snapshots. Repeated
+lookups, `at_index`, `count_elements`, and iteration reuse the indexed entries;
+`first_wins` indexes incrementally and still returns before the remaining
+suffix, while `last_wins` completes the container. Fresh iteration streams
+through an independent cursor and fills each visited container child's index
+before its callback, so the first `find_field` on that child reuses the
+validated entries. This reduced the full-traversal slowdown from 7.22x in the
+previous build to 2.92x (a 2.47x reduction in the relative slowdown) and
+improved lookup/iteration speedups from 2.25x/2.13x to 2.41x/2.36x while
+preserving all prefix and error semantics. The remaining full-traversal gap is
+dominated by per-view cursor snapshot copies and per-record lookup entry
+overhead; the next step is compacting or eliminating those snapshots and
+batching bound lookups before full lazy traversal can match the eager tape.
 
-Selective field lookup and first-object iteration avoid full-document
-validation and tape construction, so they beat eager on-demand parsing on the
-same payload. Full traversal with four stateless `last_wins` field lookups per
-record is slower: each lookup starts from the record's cursor snapshot and
-scans the complete record to honor duplicate policy, revalidating its fields
-four times per record. A stateful ordered lookup cursor (or per-view child
-index) is required before full lazy traversal can beat the eager tape.
+Untouched modes were also measured on the same 5-rep run. Compared with the
+documented prior medians, `eager_scan` scaled 1.56x, `ondemand_parse` 1.61x,
+`ondemand_traverse` 1.76x, `ondemand_lookup` 1.60x, and `ondemand_iterate`
+1.62x, while `lazy_open` scaled 1.46x and `lazy_prefix` 1.48x; the host was
+noticeably slower and noisier than the earlier run, but no untouched mode
+regressed relative to that environment factor.
 
 ## Remaining work
 
@@ -184,6 +191,13 @@ index) is required before full lazy traversal can beat the eager tape.
   through `lazy_scan`.
 - Add lazy duplicate-key rejection semantics if `duplicates == reject` should
   support early exit; otherwise keep it on the eager fallback gate.
+- Reduce the remaining `lazy::view` full-traversal gap (2.92x slower than
+  `ondemand_traverse`) by compacting or removing per-view cursor snapshot
+  copies on the iteration path and batching ordered lookups over one indexed
+  container. Verification: rerun the paired `records`
+  `lazy_view_traverse`/`ondemand_traverse` benchmark with identical checksums
+  and confirm the ratio approaches parity without changing prefix/error
+  semantics.
 - Differential/fuzz coverage across the full conformance corpus and all ISAs,
   plus sanitizer runs.
 - Measure against simdjson's lazy on-demand APIs on the same payloads.

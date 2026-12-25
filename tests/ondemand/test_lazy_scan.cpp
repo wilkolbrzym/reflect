@@ -1876,3 +1876,293 @@ static void check_equal_msg(const A& actual, const B& expected,
           }
           check_equal_msg(shared_failures.load(), 0, "shared concurrent failures");
         }};
+
+// @test lazy_scan.view_child_index_reuse
+[[maybe_unused]] static const registrar test_lazy_scan_view_child_index_reuse{
+    "lazy_scan.view_child_index_reuse", [] {
+      using reflect::json::lazy::view;
+      const std::string nul_key("\0key", 4);
+      const std::string input =
+          "{\"a\":1,\"b\":{\"x\":2,\"y\":[3,4]},\"a\":5,"
+          "\"\\u0000key\":\"nul\\u0001\",\"esc\\u0041ped\":6}";
+      for (const duplicate_keys policy :
+           {duplicate_keys::last_wins, duplicate_keys::first_wins}) {
+        parse_options options;
+        options.duplicates = policy;
+        auto lazy = lazy_document::scan(input, options);
+        if (!lazy) {
+          fail("lazy scan failed for child index input");
+        }
+        auto eager = reflect::json::ondemand::parse(input, options);
+        if (!eager) {
+          fail("ondemand parse failed for child index input");
+        }
+        auto root = lazy->root();
+        if (!root) {
+          fail("lazy root failed for child index input");
+        }
+        const auto expected_a = eager->root().find_field("a");
+        // Repeated interleaved lookups and container metadata.
+        for (int round = 0; round < 4; ++round) {
+          auto a = root->find_field("a");
+          if (!a || !a->has_value()) {
+            fail("repeated field lookup failed");
+          }
+          check_equal_msg((*a)->as_int64(), expected_a->as_int64(),
+                          "duplicate policy lookup mismatch");
+          auto nul = root->find_field(nul_key);
+          if (!nul || !nul->has_value() ||
+              (*nul)->as_string().size() != 4 ||
+              (*nul)->as_string()[3] != '\x01') {
+            fail("NUL/control key lookup mismatch");
+          }
+          auto escaped = root->find_field_unordered("escAped");
+          if (!escaped || !escaped->has_value() ||
+              (*escaped)->as_int64() != 6) {
+            fail("escaped key repeated lookup mismatch");
+          }
+          auto count = root->count_elements();
+          if (!count || *count != 5) {
+            fail("repeated count mismatch");
+          }
+          auto missing = root->find_field("missing");
+          if (!missing || missing->has_value()) {
+            fail("missing repeated lookup mismatch");
+          }
+        }
+        auto b = root->find_field("b");
+        if (!b || !b->has_value()) {
+          fail("nested container lookup failed");
+        }
+        for (int round = 0; round < 3; ++round) {
+          auto x = (*b)->find_field("x");
+          if (!x || !x->has_value() || (*x)->as_int64() != 2) {
+            fail("nested repeated lookup mismatch");
+          }
+          auto y = (*b)->find_field("y");
+          if (!y || !y->has_value()) {
+            fail("nested array lookup failed");
+          }
+          for (std::size_t i = 0; i < 2; ++i) {
+            auto item = (*y)->at_index(i);
+            if (!item || !item->has_value() ||
+                (*item)->as_int64() != static_cast<std::int64_t>(i + 3)) {
+              fail("nested repeated at_index mismatch");
+            }
+          }
+          auto count = (*b)->count_elements();
+          if (!count || *count != 2) {
+            fail("nested repeated count mismatch");
+          }
+        }
+        // Copying a view shares the child index without mutating cursor
+        // snapshots held by other copies.
+        auto snapshot = *root;
+        std::vector<std::string> keys_a;
+        std::vector<std::string> keys_b;
+        auto walk_a = snapshot.for_each_member(
+            [&](std::string_view key, view item) {
+              keys_a.emplace_back(key);
+              (void)item;
+            });
+        auto walk_b = root->for_each_member(
+            [&](std::string_view key, view item) {
+              keys_b.emplace_back(key);
+              (void)item;
+            });
+        if (!walk_a || !walk_b || keys_a != keys_b) {
+          fail("repeated cache iteration mismatch");
+        }
+        std::vector<std::string> eager_keys;
+        for (const auto member : eager->root().members()) {
+          eager_keys.emplace_back(member.key);
+        }
+        check_equal_msg(keys_a.size(), eager_keys.size(),
+                        "cached member count mismatch");
+        for (std::size_t i = 0; i < keys_a.size(); ++i) {
+          check_equal_msg(keys_a[i], eager_keys[i],
+                          "cached member key mismatch");
+        }
+        // A fresh view reached through streaming iteration populates child
+        // caches without changing outer iteration results.
+        auto stream_root = lazy->root();
+        std::size_t callbacks = 0;
+        auto streamed = stream_root->for_each_member(
+            [&](std::string_view key, view item) {
+              ++callbacks;
+              if (key == "b") {
+                auto x = item.find_field("x");
+                if (!x || !x->has_value() || (*x)->as_int64() != 2) {
+                  fail("streamed nested lookup mismatch");
+                }
+              }
+            });
+        if (!streamed || callbacks != eager->root().size()) {
+          fail("streamed member iteration mismatch");
+        }
+        auto original = root->find_field("a");
+        if (!original || !original->has_value() ||
+            (*original)->as_int64() != expected_a->as_int64()) {
+          fail("snapshot lookup changed after cache operations");
+        }
+        check(lazy->validate().has_value(), "validate after cache use");
+      }
+
+      // Array child index reuse and snapshot independence.
+      const std::string array_input =
+          "[{\"k\":1},{\"k\":2},{\"k\":3},{\"k\":4},{\"k\":5}]";
+      auto lazy_array = lazy_document::scan(array_input);
+      auto array_root = lazy_array->root();
+      const std::size_t order[] = {4, 0, 2, 4, 1, 3, 0};
+      for (const std::size_t target : order) {
+        auto item = array_root->at_index(target);
+        if (!item || !item->has_value()) {
+          fail("array random at_index failed");
+        }
+        auto k = (*item)->find_field("k");
+        if (!k || !k->has_value() ||
+            (*k)->as_int64() != static_cast<std::int64_t>(target + 1)) {
+          fail("array random element mismatch");
+        }
+      }
+      auto array_count = array_root->count_elements();
+      if (!array_count || *array_count != 5) {
+        fail("array count mismatch");
+      }
+      auto array_copy = *array_root;
+      auto out_of_range = array_root->at_index(99);
+      if (!out_of_range || out_of_range->has_value()) {
+        fail("array out-of-range lookup mismatch");
+      }
+      std::size_t elements = 0;
+      auto iterated = array_copy.for_each_element(
+          [&](view item) {
+            auto k = item.find_field("k");
+            if (!k || !k->has_value() ||
+                (*k)->as_int64() != static_cast<std::int64_t>(++elements)) {
+              fail("array cached iteration mismatch");
+            }
+          });
+      if (!iterated || elements != 5) {
+        fail("array cached iteration count mismatch");
+      }
+    }};
+
+// @test lazy_scan.view_child_index_errors
+[[maybe_unused]] static const registrar test_lazy_scan_view_child_index_errors{
+    "lazy_scan.view_child_index_errors", [] {
+      using reflect::json::lazy::view;
+      const std::string late_error = "{\"a\":{\"x\":1},\"b\":}";
+      auto canonical = reflect::json::scanner::build(late_error);
+      check(!canonical.has_value(), "canonical must reject late error");
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      auto first_doc = lazy_document::scan(late_error, first);
+      auto first_root = first_doc->root();
+      auto a = first_root->find_field("a");
+      if (!a || !a->has_value()) {
+        fail("first-wins prefix lookup failed");
+      }
+      auto x = (*a)->find_field("x");
+      if (!x || !x->has_value() || (*x)->as_int64() != 1) {
+        fail("first-wins nested prefix lookup failed");
+      }
+      auto b = first_root->find_field("b");
+      if (b) {
+        fail("first-wins late lookup must error");
+      }
+      expect_same_error(b.error(), canonical.error(), late_error);
+      // A later error must not poison an earlier cached match.
+      auto a_again = first_root->find_field("a");
+      if (!a_again || !a_again->has_value()) {
+        fail("cached prefix match must survive later error");
+      }
+      std::size_t callbacks = 0;
+      auto iterated = first_root->for_each_member(
+          [&](std::string_view key, view) {
+            ++callbacks;
+            if (key != "a") {
+              fail("iteration callback invoked for malformed member");
+            }
+          });
+      if (iterated) {
+        fail("iteration must surface malformed member");
+      }
+      expect_same_error(iterated.error(), canonical.error(), late_error);
+      check_equal_msg(callbacks, std::size_t{1},
+                      "iteration callback count before error");
+
+      parse_options last;
+      last.duplicates = duplicate_keys::last_wins;
+      auto last_doc = lazy_document::scan(late_error, last);
+      auto last_root = last_doc->root();
+      auto poisoned = last_root->find_field("a");
+      if (poisoned) {
+        fail("last-wins lookup must surface later error");
+      }
+      expect_same_error(poisoned.error(), canonical.error(), late_error);
+      auto poisoned_again = last_root->find_field("a");
+      if (poisoned_again) {
+        fail("repeated last-wins lookup must keep error");
+      }
+      expect_same_error(poisoned_again.error(), canonical.error(), late_error);
+      auto count = last_root->count_elements();
+      if (count) {
+        fail("last-wins count must surface later error");
+      }
+      expect_same_error(count.error(), canonical.error(), late_error);
+
+      // Array lazy prefix: target before malformed suffix remains available.
+      const std::string array_error = "[1,2,]";
+      auto array_canonical = reflect::json::scanner::build(array_error);
+      check(!array_canonical.has_value(), "canonical must reject array error");
+      auto array_doc = lazy_document::scan(array_error);
+      auto array_root = array_doc->root();
+      auto zero = array_root->at_index(0);
+      if (!zero || !zero->has_value() || (*zero)->as_int64() != 1) {
+        fail("array prefix at_index failed");
+      }
+      auto two = array_root->at_index(2);
+      if (two) {
+        fail("array malformed suffix must error");
+      }
+      expect_same_error(two.error(), array_canonical.error(), array_error);
+      auto zero_again = array_root->at_index(0);
+      if (!zero_again || !zero_again->has_value() ||
+          (*zero_again)->as_int64() != 1) {
+        fail("array cached prefix must survive later error");
+      }
+      std::size_t array_callbacks = 0;
+      auto array_iterated = array_root->for_each_element(
+          [&](view) { ++array_callbacks; });
+      if (array_iterated) {
+        fail("array iteration must surface malformed suffix");
+      }
+      check_equal_msg(array_callbacks, std::size_t{2},
+                      "array iteration callback count before error");
+      expect_same_error(array_iterated.error(), array_canonical.error(),
+                        array_error);
+
+      // Repeated cache access with strict UTF-8 and depth options returns
+      // the same canonical diagnostics.
+      const std::string utf8_bad =
+          bytes({'{', '"', 'k', '"', ':', '"', 0xFF, '"', '}'});
+      auto strict_canonical = reflect::json::scanner::build(utf8_bad);
+      check(!strict_canonical.has_value(), "strict canonical must reject");
+      auto strict_doc = lazy_document::scan(utf8_bad);
+      auto strict_root = strict_doc->root();
+      for (int round = 0; round < 2; ++round) {
+        auto first_count = strict_root->count_elements();
+        if (first_count) {
+          fail("strict repeated count must error");
+        }
+        expect_same_error(first_count.error(), strict_canonical.error(),
+                          utf8_bad);
+        auto first_lookup = strict_root->find_field("k");
+        if (first_lookup) {
+          fail("strict repeated lookup must error");
+        }
+        expect_same_error(first_lookup.error(), strict_canonical.error(),
+                          utf8_bad);
+      }
+    }};
