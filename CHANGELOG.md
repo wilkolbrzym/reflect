@@ -57,6 +57,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, lexer, tests:** Performance: Streamline lexer scanning hot paths ([#239](https://github.com/wilkolbrzym/reflect/pull/239)).
 - **json, reflection, tests:** Performance: Streamline reflected conversion hot paths ([#241](https://github.com/wilkolbrzym/reflect/pull/241)).
 - **api, json, numbers, parser, performance, tests:** Performance: Add fast decimal double parser with Eisel-Lemire scaling ([#222](https://github.com/wilkolbrzym/reflect/pull/222)).
+- **build, ci, docs, json, parser, simd, tests, tooling:** Tests: Exercise compiled AVX2 scanner and parser fast paths ([#183](https://github.com/wilkolbrzym/reflect/pull/183)).
 
 ### Fixed
 
