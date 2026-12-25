@@ -46,6 +46,7 @@ REQUIRED_CHECKS = (
     "Analyze (c-cpp)",
     "Analyze (python)",
 )
+RELEASE_JOB_CHECK_NAME = "Create Canary release"
 
 
 class ReleaseError(RuntimeError):
@@ -711,6 +712,10 @@ def evaluate_check_runs(
     for run in runs:
         name = str(run.get("name") or "")
         if not name:
+            continue
+        if name == RELEASE_JOB_CHECK_NAME:
+            # The release job's own check run is associated with the resolved
+            # main commit and never completes while this process is polling.
             continue
         present.add(name)
         status = str(run.get("status") or "")
