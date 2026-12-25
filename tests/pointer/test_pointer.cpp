@@ -1039,4 +1039,66 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
       }
     }};
 
+// @test api.pointer.shared_walker_parity
+[[maybe_unused]] static const registrar test_pointer_shared_walker_parity{
+    "api.pointer.shared_walker_parity", [] {
+      const document doc = parse_ok(
+          R"json({"a/b":{"c~d":[0,1],"":2},)json"
+          R"json("long~key/with~tildes":4})json");
+      expect_int(resolve(doc, "/a~1b/c~0d/1").value_or(value{}), 1,
+                 "mixed escaped object and array traversal");
+      expect_int(resolve(doc, "/a~1b/").value_or(value{}), 2,
+                 "escaped object empty trailing token");
+      const std::string long_key = "long~key/with~tildes";
+      const std::string long_pointer = "/long~0key~1with~0tildes";
+      expect_int(resolve(doc, long_pointer).value_or(value{}), 4,
+                 "long escaped key traversal");
+      expect_tokens(parse_pointer_ok(long_pointer), {long_key},
+                    "long escaped key parse");
+      check(format(token_sequence{long_key}) == long_pointer,
+            "long escaped key format roundtrip");
+      check(find(doc, long_pointer).has_value(),
+            "long escaped key find");
+      check(contains(doc, long_pointer),
+            "long escaped key contains");
+
+      expect_pointer_error(resolve(doc, "/a~1b/c~0d/01"),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer",
+                           "/a~1b/c~0d/01",
+                           "escaped path invalid array index");
+      expect_pointer_error(resolve(doc, "/a~1b/c~0d/-"),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer",
+                           "/a~1b/c~0d/-",
+                           "escaped path dash index");
+      expect_pointer_error(resolve(doc, "/a~1b/c~0d/0/x"),
+                           error_code::type_mismatch,
+                           "pointer step into scalar value",
+                           "/a~1b/c~0d/0/x",
+                           "escaped path scalar traversal");
+      expect_pointer_error(resolve(doc, "/missing/a~0b~1c~0d"),
+                           error_code::missing_key,
+                           "missing key 'missing'",
+                           "/missing/a~0b~1c~0d",
+                           "escaped path missing key");
+      expect_pointer_error(resolve(doc, "/a~1b/x~2"),
+                           error_code::invalid_pointer,
+                           "invalid pointer escape", "/a~1b/x~2",
+                           "escaped path invalid escape");
+      const token_sequence long_tokens{long_key};
+      expect_pointer_error(
+          set(doc, token_sequence{"a/b", "c~d", "01"},
+              doc.root()["a/b"]["c~d"][0]),
+          error_code::invalid_pointer,
+          "invalid array index in pointer", "/a~1b/c~0d/01",
+          "token path invalid array index");
+      expect_pointer_error(
+          set(doc, token_sequence{"a/b", "c~d", "1"}, value{}),
+          error_code::type_mismatch, "invalid replacement value",
+          "/a~1b/c~0d/1", "token path formatted error path");
+      check(set(doc, long_tokens, doc.root()["a/b"]["c~d"][0]).has_value(),
+            "token path set with long escaped token");
+    }};
+
 }  // namespace

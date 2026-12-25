@@ -3209,55 +3209,12 @@ inline std::optional<value> value::find(std::string_view key) const noexcept {
 
 namespace detail {
 
-// Shared RFC 6901 walk over an on-demand tape using reflect.json.pointer's
-// decoded token sequence. The failure callback decides whether diagnostics
-// stay at zero location (pointer parity) or are located against the input.
-template <class Fail>
-inline engine::result<value> walk_pointer(const value& root,
-                                          std::string_view pointer,
-                                          Fail&& fail) {
-  if (!root.valid()) {
-    return fail(root, engine::error_code::missing_key,
-                std::string{"invalid root value"});
-  }
-  engine::result<reflect::json::pointer::token_sequence> parsed =
-      reflect::json::pointer::parse(pointer);
-  if (!parsed) {
-    return fail(root, parsed.error().code,
-                std::move(parsed.error().message));
-  }
-  value current = root;
-  for (const std::string& token : *parsed) {
-    if (current.is_object()) {
-      std::optional<value> found = current.find(token);
-      if (!found.has_value()) {
-        return fail(current, engine::error_code::missing_key,
-                    "missing key '" + token + "'");
-      }
-      current = *found;
-    } else if (current.is_array()) {
-      std::size_t element_index = 0;
-      if (!reflect::json::pointer::detail::parse_array_index(
-              token, element_index)) {
-        return fail(current, engine::error_code::invalid_pointer,
-                    "invalid array index in pointer");
-      }
-      if (element_index >= current.size()) {
-        return fail(current, engine::error_code::out_of_range,
-                    "array index out of range");
-      }
-      current = current[element_index];
-    } else {
-      return fail(current, engine::error_code::type_mismatch,
-                  "pointer step into scalar value");
-    }
-  }
-  return current;
-}
-
+// Shared RFC 6901 walk over an on-demand tape. Diagnostics stay at zero
+// location for pointer parity; the existing located helpers pass a callback
+// that attaches source offsets.
 inline engine::result<value> resolve_pointer_raw(const value& root,
                                                  std::string_view pointer) {
-  return walk_pointer(
+  return reflect::json::pointer::detail::walk_pointer_tokens(
       root, pointer,
       [&](const value&, engine::error_code code, std::string message) {
         return reflect::json::pointer::detail::pointer_error(
@@ -3269,7 +3226,7 @@ inline engine::result<value> resolve_pointer_raw(const value& root,
 
 inline engine::result<value> detail::resolve_pointer(
     const value& root, std::string_view pointer) {
-  return detail::walk_pointer(
+  return reflect::json::pointer::detail::walk_pointer_tokens(
       root, pointer,
       [&](const value& at, engine::error_code code, std::string message) {
         engine::error out{at.offset(), std::move(message), code, 0, 0,
