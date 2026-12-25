@@ -1535,3 +1535,124 @@ void expect_validate_many_error(
       }
       same_error(depth_err.error(), depth_ref.error(), "shallow tiny depth");
     }};
+
+// @test validate.tiny.reject_duplicates
+[[maybe_unused]] static const registrar test_validate_tiny_reject_duplicates{
+    "validate.tiny.reject_duplicates", [] {
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      parse_options legacy_reject = reject;
+      legacy_reject.allow_trailing = true;
+      const auto same_error = [](const error& got, const error& expected,
+                                 std::string_view what) {
+        if (got.offset != expected.offset || got.code != expected.code ||
+            got.line != expected.line || got.column != expected.column ||
+            std::string_view{got.message} != expected.message ||
+            std::string_view{got.path} != expected.path) {
+          fail(std::string{what} + " reject error mismatch: got " +
+               reflect::test::describe(got) + " expected " +
+               reflect::test::describe(expected));
+        }
+      };
+      const auto same_tokens = [](const reflect::json::scanner::structural_index& left,
+                                  const reflect::json::scanner::structural_index& right,
+                                  std::string_view what) {
+        if (left.size() != right.size()) {
+          fail(std::string{what} + " token count mismatch: " +
+               std::to_string(left.size()) + " vs " +
+               std::to_string(right.size()));
+        }
+        for (std::size_t i = 0; i < left.size(); ++i) {
+          const auto& a = left.at(i);
+          const auto& b = right.at(i);
+          if (a.begin != b.begin || a.end != b.end ||
+              a.subtree_end != b.subtree_end || a.count != b.count ||
+              a.kind != b.kind) {
+            fail(std::string{what} + " token " + std::to_string(i) +
+                 " mismatch");
+          }
+        }
+      };
+      const auto check_reject = [&](std::string_view input,
+                                    const parse_options& options,
+                                    const parse_options& reference,
+                                    std::string_view what) {
+        const auto ref = reflect::json::scanner::build(input, reference);
+        const auto built = reflect::json::scanner::build(input, options);
+        const auto val = validate(input, options);
+        if (bool(built) != bool(ref)) {
+          fail(std::string{what} + ": reject build disagreement");
+        }
+        if (bool(val) != bool(ref)) {
+          fail(std::string{what} + ": reject validate disagreement");
+        }
+        if (!ref) {
+          same_error(val.error(), ref.error(), what);
+          same_error(built.error(), ref.error(), what);
+          return;
+        }
+        same_tokens(*built, *ref, what);
+      };
+
+      const std::string_view cases[] = {
+          "{\"a\":1,\"a\":2}",
+          "{\"a\":1,\"\\u0061\":2}",
+          "{\"\":1,\"\":2}",
+          "{\"a\":1,\"b\":2}",
+          "[{\"a\":1},{\"a\":2}]",
+          "{\"x\":{\"a\":1},\"y\":{\"a\":2}}",
+          "{\"a\":{\"k\":1,\"k\":2},\"b\":3}",
+          "{\"a\":1,\"a\":2} x",
+          "{\"a\":1,\"a\":2,",
+          "{\"a\":1,\"a\":2,}",
+          "{\"a\":1,\"a\":2,]}",
+          "{\"a\":1,\"a\":2,\"b\":\"\\x\"}",
+          "{\"a\":1,\"a\":2,\"b\":\"\n\"}",
+          "{\"a\":1,\"b\":{\"k\":1,\"k\":2}}",
+          " { \"n\":{\"a\":1,\"a\":2} } ",
+      };
+      for (const std::string_view input : cases) {
+        check_reject(input, reject, legacy_reject, "tiny reject case");
+      }
+
+      const auto dup = validate("{\"a\":1,\"a\":2}", reject);
+      if (dup) {
+        fail("explicit tiny duplicate reject must fail");
+      }
+      expect_validate_error(dup, 7, error_code::duplicate_key, 1, 8,
+                            "duplicate object key",
+                            "explicit tiny duplicate reject error");
+
+      parse_options shallow = reject;
+      shallow.max_depth = 1;
+      parse_options shallow_ref = shallow;
+      shallow_ref.allow_trailing = true;
+      check_reject("{\"a\":{\"k\":1,\"k\":2}}", shallow, shallow_ref,
+                   "tiny reject depth precedence");
+      parse_options deep = reject;
+      deep.max_depth = 2;
+      parse_options deep_ref = deep;
+      deep_ref.allow_trailing = true;
+      check_reject("{\"a\":{\"k\":1,\"k\":2}}", deep, deep_ref,
+                   "tiny reject nested depth");
+
+      std::string key = "\"";
+      key.push_back(static_cast<char>(0xFF));
+      key.push_back('"');
+      const std::string lenient_input =
+          "{" + key + ":1," + key + ":2}";
+      parse_options lenient = reject;
+      lenient.validate_utf8 = false;
+      parse_options lenient_ref = lenient;
+      lenient_ref.allow_trailing = true;
+      check_reject(lenient_input, lenient, lenient_ref,
+                   "tiny lenient utf8 duplicate reject");
+
+      parse_options escaped = reject;
+      parse_options escaped_ref = escaped;
+      escaped_ref.allow_trailing = true;
+      const std::string escaped_input =
+          "{\"a\":1,\"\\u0061\":2}";
+      check_reject(escaped_input, escaped, escaped_ref,
+                   "tiny escaped duplicate reject");
+    }};

@@ -3,8 +3,10 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <new>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 module reflect.json.scanner;
@@ -13,14 +15,224 @@ namespace reflect::json::scanner::detail {
 
 namespace {
 
+// Per-object duplicate-key tracking for the tiny reject policy. Decoded keys
+// live in a fixed arena and are popped when the owning object closes so nested
+// objects only compare against keys in their own scope. Capacity exhaustion or
+// any decoding mismatch returns false so the caller falls back to the legacy
+// tokenizer/tape builder.
+struct tiny_duplicate_state {
+  struct entry {
+    std::uint16_t begin;
+    std::uint16_t end;
+  };
+  static constexpr std::size_t kCapacity = 64;
+
+  static int hex_digit(char c) noexcept {
+    if (c >= '0' && c <= '9') {
+      return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+      return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+      return c - 'A' + 10;
+    }
+    return -1;
+  }
+
+  static bool append_utf8(char* out, std::size_t limit, std::size_t& used,
+                          std::uint32_t codepoint) noexcept {
+    if (codepoint <= 0x7FU) {
+      if (used + 1 > limit) {
+        return false;
+      }
+      out[used++] = static_cast<char>(codepoint);
+      return true;
+    }
+    if (codepoint <= 0x7FFU) {
+      if (used + 2 > limit) {
+        return false;
+      }
+      out[used++] = static_cast<char>(0xC0U | (codepoint >> 6));
+      out[used++] = static_cast<char>(0x80U | (codepoint & 0x3FU));
+      return true;
+    }
+    if (codepoint <= 0xFFFFU) {
+      if (used + 3 > limit) {
+        return false;
+      }
+      out[used++] = static_cast<char>(0xE0U | (codepoint >> 12));
+      out[used++] =
+          static_cast<char>(0x80U | ((codepoint >> 6) & 0x3FU));
+      out[used++] = static_cast<char>(0x80U | (codepoint & 0x3FU));
+      return true;
+    }
+    if (used + 4 > limit) {
+      return false;
+    }
+    out[used++] = static_cast<char>(0xF0U | (codepoint >> 18));
+    out[used++] = static_cast<char>(0x80U | ((codepoint >> 12) & 0x3FU));
+    out[used++] = static_cast<char>(0x80U | ((codepoint >> 6) & 0x3FU));
+    out[used++] = static_cast<char>(0x80U | (codepoint & 0x3FU));
+    return true;
+  }
+
+  static bool decode_key(const char* data, std::size_t begin,
+                         std::size_t end, char* out, std::size_t limit,
+                         std::size_t& decoded_size) noexcept {
+    std::size_t out_size = 0;
+    std::size_t i = begin + 1;
+    const std::size_t stop = end - 1;
+    while (i < stop) {
+      if (data[i] != '\\') {
+        if (out_size >= limit) {
+          return false;
+        }
+        out[out_size++] = data[i++];
+        continue;
+      }
+      ++i;
+      if (i >= stop) {
+        return false;
+      }
+      const char escaped = data[i++];
+      char simple = 0;
+      switch (escaped) {
+        case '"':
+          simple = '"';
+          break;
+        case '\\':
+          simple = '\\';
+          break;
+        case '/':
+          simple = '/';
+          break;
+        case 'b':
+          simple = '\b';
+          break;
+        case 'f':
+          simple = '\f';
+          break;
+        case 'n':
+          simple = '\n';
+          break;
+        case 'r':
+          simple = '\r';
+          break;
+        case 't':
+          simple = '\t';
+          break;
+        case 'u': {
+          if (i + 4 > stop) {
+            return false;
+          }
+          std::uint32_t value = 0;
+          for (int k = 0; k < 4; ++k) {
+            const int digit = hex_digit(data[i + static_cast<std::size_t>(k)]);
+            if (digit < 0) {
+              return false;
+            }
+            value = (value << 4) | static_cast<std::uint32_t>(digit);
+          }
+          i += 4;
+          if (value >= 0xD800U && value <= 0xDBFFU) {
+            if (i + 6 > stop || data[i] != '\\' || data[i + 1] != 'u') {
+              return false;
+            }
+            i += 2;
+            std::uint32_t low = 0;
+            for (int k = 0; k < 4; ++k) {
+              const int digit =
+                  hex_digit(data[i + static_cast<std::size_t>(k)]);
+              if (digit < 0) {
+                return false;
+              }
+              low = (low << 4) | static_cast<std::uint32_t>(digit);
+            }
+            i += 4;
+            if (low < 0xDC00U || low > 0xDFFFU) {
+              return false;
+            }
+            value = 0x10000U + ((value - 0xD800U) << 10) +
+                    (low - 0xDC00U);
+          } else if (value >= 0xDC00U && value <= 0xDFFFU) {
+            return false;
+          }
+          if (!append_utf8(out, limit, out_size, value)) {
+            return false;
+          }
+          continue;
+        }
+        default:
+          return false;
+      }
+      if (out_size >= limit) {
+        return false;
+      }
+      out[out_size++] = simple;
+    }
+    decoded_size = out_size;
+    return true;
+  }
+
+  bool record(const char* data, std::size_t begin, std::size_t end,
+              std::size_t scope_begin) noexcept {
+    std::size_t decoded = 0;
+    if (!decode_key(data, begin, end, arena + arena_used,
+                    kTinyInputLimit - arena_used, decoded)) {
+      return false;
+    }
+    for (std::size_t i = scope_begin; i < entry_count; ++i) {
+      const entry& seen = entries[i];
+      const std::size_t seen_size =
+          static_cast<std::size_t>(seen.end - seen.begin);
+      if (seen_size == decoded &&
+          std::memcmp(arena + seen.begin, arena + arena_used, decoded) ==
+              0) {
+        if (first_duplicate == kTinyNoDuplicate) {
+          first_duplicate = begin;
+        }
+        return true;
+      }
+    }
+    if (entry_count >= kCapacity) {
+      return false;
+    }
+    entries[entry_count++] = entry{
+        static_cast<std::uint16_t>(arena_used),
+        static_cast<std::uint16_t>(arena_used + decoded)};
+    arena_used += decoded;
+    return true;
+  }
+
+  void restore(std::size_t scope_begin, std::size_t arena_begin) noexcept {
+    entry_count = scope_begin;
+    arena_used = arena_begin;
+  }
+
+  char arena[kTinyInputLimit];
+  entry entries[kCapacity];
+  std::size_t entry_count = 0;
+  std::size_t arena_used = 0;
+  std::size_t first_duplicate = kTinyNoDuplicate;
+};
+
+struct tiny_duplicate_empty {};
+
+template <bool CheckDuplicates>
+using tiny_duplicate_base =
+    std::conditional_t<CheckDuplicates, tiny_duplicate_state,
+                       tiny_duplicate_empty>;
+
 // Direct parser for tiny documents. It accepts exactly the same strict JSON
 // grammar, depth, string/UTF-8, and scalar checks as the stage-1/stage-2 fast
 // path, writing the same preorder tape when requested, but without building
-// event arrays. Any unsupported or malformed input returns false so the
-// caller falls back to the exact legacy tokenizer/tape builder for
-// diagnostics.
-template <bool StoreTokens>
-class tiny_parser {
+// event arrays. With CheckDuplicates enabled it also records the first
+// duplicate object key in each object scope under the reject policy. Any
+// unsupported or malformed input returns false so the caller falls back to the
+// exact legacy tokenizer/tape builder for diagnostics.
+template <bool StoreTokens, bool CheckDuplicates = false>
+class tiny_parser : private tiny_duplicate_base<CheckDuplicates> {
  public:
   tiny_parser(std::string_view input,
               const engine::format::parse_options& options,
@@ -41,6 +253,15 @@ class tiny_parser {
   }
 
   std::size_t token_count() const noexcept { return written_; }
+
+  std::size_t duplicate_offset() const noexcept {
+    if constexpr (CheckDuplicates) {
+      const auto& duplicates =
+          static_cast<const tiny_duplicate_state&>(*this);
+      return duplicates.first_duplicate;
+    }
+    return kTinyNoDuplicate;
+  }
 
  private:
   static bool is_delimiter(char c) noexcept {
@@ -84,6 +305,28 @@ class tiny_parser {
                           static_cast<std::uint32_t>(written_),
                           static_cast<std::uint32_t>(count), kind};
     }
+  }
+
+  bool record_key(std::size_t begin, std::size_t end,
+                  std::size_t scope_begin) noexcept {
+    if constexpr (CheckDuplicates) {
+      auto& duplicates = static_cast<tiny_duplicate_state&>(*this);
+      return duplicates.record(data_, begin, end, scope_begin);
+    }
+    static_cast<void>(begin);
+    static_cast<void>(end);
+    static_cast<void>(scope_begin);
+    return true;
+  }
+
+  void restore_keys(std::size_t scope_begin,
+                    std::size_t arena_begin) noexcept {
+    if constexpr (CheckDuplicates) {
+      auto& duplicates = static_cast<tiny_duplicate_state&>(*this);
+      duplicates.restore(scope_begin, arena_begin);
+    }
+    static_cast<void>(scope_begin);
+    static_cast<void>(arena_begin);
   }
 
   bool parse_string_lexeme(std::size_t& pos, std::size_t& begin,
@@ -225,6 +468,14 @@ class tiny_parser {
     if (depth + 1 > max_depth_) {
       return false;
     }
+    std::size_t duplicate_scope = 0;
+    std::size_t duplicate_arena = 0;
+    if constexpr (CheckDuplicates) {
+      const auto& duplicates =
+          static_cast<const tiny_duplicate_state&>(*this);
+      duplicate_scope = duplicates.entry_count;
+      duplicate_arena = duplicates.arena_used;
+    }
     const std::size_t begin = pos;
     const std::size_t token_index = written_;
     if (!push(begin, begin, 0, 0, token_kind::object)) {
@@ -237,6 +488,7 @@ class tiny_parser {
     if (pos < size_ && data_[pos] == '}') {
       ++pos;
       set_container(token_index, begin, pos, count, token_kind::object);
+      restore_keys(duplicate_scope, duplicate_arena);
       return true;
     }
     for (;;) {
@@ -248,6 +500,9 @@ class tiny_parser {
       std::size_t key_end = 0;
       token_kind key_kind = token_kind::string;
       if (!parse_string_lexeme(pos, key_begin, key_end, key_kind)) {
+        return false;
+      }
+      if (!record_key(key_begin, key_end, duplicate_scope)) {
         return false;
       }
       if (!push(key_begin, key_end, 0, 0, key_kind)) {
@@ -278,6 +533,7 @@ class tiny_parser {
       if (data_[pos] == '}') {
         ++pos;
         set_container(token_index, begin, pos, count, token_kind::object);
+        restore_keys(duplicate_scope, duplicate_arena);
         return true;
       }
       return false;
@@ -309,15 +565,22 @@ class tiny_parser {
   std::size_t written_ = 0;
 };
 
-}  // namespace
-
-bool build_tiny_tokens(std::string_view input,
-                       const engine::format::parse_options& options,
-                       std::vector<token>& out) noexcept {
+template <bool CheckDuplicates>
+bool build_tiny_impl(std::string_view input,
+                     const engine::format::parse_options& options,
+                     std::vector<token>& out,
+                     std::size_t& duplicate_offset) noexcept {
   token tiny_tokens[kTinyInputLimit];
-  tiny_parser<true> parser{input, options, tiny_tokens};
+  tiny_parser<true, CheckDuplicates> parser{input, options, tiny_tokens};
+  duplicate_offset = kTinyNoDuplicate;
   if (!parser.run()) {
     return false;
+  }
+  if constexpr (CheckDuplicates) {
+    duplicate_offset = parser.duplicate_offset();
+    if (duplicate_offset != kTinyNoDuplicate) {
+      return true;
+    }
   }
   const std::size_t token_count = parser.token_count();
   if (token_count > kTinyInputLimit) {
@@ -329,6 +592,18 @@ bool build_tiny_tokens(std::string_view input,
     return false;
   }
   return true;
+}
+
+}  // namespace
+
+bool build_tiny_tokens(std::string_view input,
+                       const engine::format::parse_options& options,
+                       std::vector<token>& out,
+                       std::size_t& duplicate_offset) noexcept {
+  if (options.duplicates == engine::format::duplicate_keys::reject) {
+    return build_tiny_impl<true>(input, options, out, duplicate_offset);
+  }
+  return build_tiny_impl<false>(input, options, out, duplicate_offset);
 }
 
 bool validate_tiny(std::string_view input,

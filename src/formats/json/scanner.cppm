@@ -1545,10 +1545,17 @@ inline bool classify_scalar_fast(const char* data, std::size_t size,
 // returns false so the caller falls back to the exact legacy
 // tokenizer/tape builder for diagnostics.
 inline constexpr std::size_t kTinyInputLimit = 128;
+inline constexpr std::size_t kTinyNoDuplicate =
+    std::numeric_limits<std::size_t>::max();
 
+// On success, returns true with `out` holding the tiny tape when no duplicate
+// rejection error applies, or with `duplicate_offset` set to the opening quote
+// offset of the first duplicate object key under duplicate_keys::reject.
+// Returns false to request the legacy tokenizer/tape builder fallback.
 bool build_tiny_tokens(std::string_view input,
                        const engine::format::parse_options& options,
-                       std::vector<token>& out) noexcept;
+                       std::vector<token>& out,
+                       std::size_t& duplicate_offset) noexcept;
 
 bool validate_tiny(std::string_view input,
                    const engine::format::parse_options& options) noexcept;
@@ -2185,9 +2192,9 @@ class fast_stage2 {
   std::uint32_t written_ = 0;
 };
 
-inline bool run_fast_scan(std::string_view input,
-                          const engine::format::parse_options& options,
-                          std::vector<token>& tape) {
+[[gnu::noinline]] inline bool run_fast_scan(
+    std::string_view input, const engine::format::parse_options& options,
+    std::vector<token>& tape) {
   static thread_local std::vector<std::uint32_t> event_storage;
   static thread_local std::vector<std::uint32_t> close_storage;
   const std::size_t event_hint = input.size() / 2 + 256;
@@ -2306,20 +2313,26 @@ inline engine::result<structural_index> structural_index::build(
       };
 #endif
   std::vector<token> tape;
-  const bool fast_eligible =
-      input.size() <= detail::kMaxFastInput && !options.allow_trailing &&
-      options.duplicates != engine::format::duplicate_keys::reject;
-  if (fast_eligible && input.size() <= detail::kTinyInputLimit) {
-    std::vector<token> tiny_tokens;
-    if (detail::build_tiny_tokens(input, effective, tiny_tokens)) {
+  if (!options.allow_trailing && input.size() <= detail::kTinyInputLimit) {
+    std::size_t duplicate_offset = detail::kTinyNoDuplicate;
+    if (detail::build_tiny_tokens(input, effective, tape,
+                                  duplicate_offset)) {
+      if (duplicate_offset != detail::kTinyNoDuplicate) {
+        engine::error duplicate{duplicate_offset, "duplicate object key"};
+        duplicate.code = detail::classify_message(duplicate.message);
+        engine::locate_error(input, duplicate);
+        return std::unexpected<engine::error>{std::move(duplicate)};
+      }
       structural_index result;
-      result.tokens_ = std::move(tiny_tokens);
+      result.tokens_ = std::move(tape);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
       verify_tape_witness(result.tokens_);
 #endif
       return result;
     }
-  } else if (fast_eligible) {
+  } else if (input.size() <= detail::kMaxFastInput &&
+             !options.allow_trailing &&
+             options.duplicates != engine::format::duplicate_keys::reject) {
     if (detail::run_fast_scan(input, effective, tape)) {
       structural_index result;
       result.tokens_ = std::move(tape);
