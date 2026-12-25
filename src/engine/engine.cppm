@@ -744,6 +744,10 @@ class document {
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
+  result<bool> get_bool() const;
+  result<std::int64_t> get_int64() const;
+  result<double> get_double() const;
+  result<std::string_view> get_string() const;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   // Out-of-line hook bridge: builds the flat DOM witness and submits it to
   // the active ReflectSan runtime with the supplied static site id.
@@ -869,6 +873,19 @@ class value {
   std::int64_t as_int64() const noexcept;
   double as_double() const noexcept;
   std::string_view as_string() const noexcept;
+
+  // Checked scalar accessors. Kind mismatches report type_mismatch with an
+  // empty path and messages "expected boolean", "expected integer",
+  // "expected number", or "expected string"; default and failed handles are
+  // null and therefore report type_mismatch. get_int64 requires kind::integer;
+  // get_double accepts integer or floating storage and reports
+  // number_out_of_range ("number out of range") for non-finite low-level
+  // values. All errors have offset, line, and column 0. get_string returns a
+  // view valid while the owning document is alive.
+  result<bool> get_bool() const;
+  result<std::int64_t> get_int64() const;
+  result<double> get_double() const;
+  result<std::string_view> get_string() const;
 
   std::size_t size() const noexcept;
   bool empty() const noexcept;
@@ -1031,6 +1048,16 @@ struct value_access {
                                  node->data.range.length);
   }
 };
+
+}  // namespace detail
+
+namespace detail {
+
+[[nodiscard]] inline std::unexpected<error> checked_access_failure(
+    error_code code, std::string_view message) {
+  return std::unexpected<error>{
+      error{0, std::string{message}, code, 0, 0, {}}};
+}
 
 }  // namespace detail
 
@@ -1292,6 +1319,43 @@ inline bool value::is_negative() const noexcept {
   return string_view_for(node->data.range.offset, node->data.range.length);
 }
 
+inline result<bool> value::get_bool() const {
+  if (!is_bool()) {
+    return detail::checked_access_failure(error_code::type_mismatch,
+                                          "expected boolean");
+  }
+  return as_bool();
+}
+
+inline result<std::int64_t> value::get_int64() const {
+  if (!is_int64()) {
+    return detail::checked_access_failure(error_code::type_mismatch,
+                                          "expected integer");
+  }
+  return as_int64();
+}
+
+inline result<double> value::get_double() const {
+  if (!is_number()) {
+    return detail::checked_access_failure(error_code::type_mismatch,
+                                          "expected number");
+  }
+  const double parsed = as_double();
+  if (!std::isfinite(parsed)) {
+    return detail::checked_access_failure(error_code::number_out_of_range,
+                                          "number out of range");
+  }
+  return parsed;
+}
+
+inline result<std::string_view> value::get_string() const {
+  if (!is_string()) {
+    return detail::checked_access_failure(error_code::type_mismatch,
+                                          "expected string");
+  }
+  return as_string();
+}
+
 [[gnu::always_inline]] inline std::size_t value::size() const noexcept {
   const auto* node = raw();
   if (node == nullptr) {
@@ -1414,6 +1478,22 @@ template <std::integral I>
            !std::same_as<std::remove_cv_t<I>, char>)
 value document::operator[](I index) const noexcept {
   return (*this)[static_cast<std::size_t>(index)];
+}
+
+inline result<bool> document::get_bool() const {
+  return root().get_bool();
+}
+
+inline result<std::int64_t> document::get_int64() const {
+  return root().get_int64();
+}
+
+inline result<double> document::get_double() const {
+  return root().get_double();
+}
+
+inline result<std::string_view> document::get_string() const {
+  return root().get_string();
 }
 
 inline builder::builder() {
