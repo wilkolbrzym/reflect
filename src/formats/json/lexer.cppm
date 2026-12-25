@@ -230,8 +230,8 @@ inline std::uint64_t non_digit_word_mask(std::uint64_t word) noexcept {
 // Scans a run of ASCII digits starting at index. The first 32 bytes and the
 // final tail use word-at-a-time SWAR; long runs use the digit mask from the
 // active SIMD classifier.
-inline std::size_t scan_digit_run(std::string_view text,
-                                  std::size_t index) noexcept {
+[[gnu::noinline]] std::size_t scan_digit_run(std::string_view text,
+                                              std::size_t index) noexcept {
   const std::size_t size = text.size();
   if (index >= size) {
     return size;
@@ -282,6 +282,22 @@ inline std::size_t scan_digit_run(std::string_view text,
     ++index;
   }
   return index;
+}
+
+// Handles the common short digit run with one speculative word load so the
+// out-of-line long-run scanner is only entered for runs of 8+ digits.
+inline std::size_t scan_digit_run_fast(std::string_view text,
+                                       std::size_t index) noexcept {
+  const std::size_t size = text.size();
+  if (index < size && size - index >= 8U) {
+    const std::uint64_t mask = non_digit_word_mask(
+        reflect::simd::detail::load_u64_le(text.data() + index));
+    if (mask != 0) {
+      return index + (static_cast<std::size_t>(std::countr_zero(mask)) >> 3U);
+    }
+    return scan_digit_run(text, index + 8U);
+  }
+  return scan_digit_run(text, index);
 }
 
 // Parses exactly four hexadecimal digits at index. On failure sets bad_offset
@@ -619,7 +635,7 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
       return detail::fail_token(input, err, index, "leading zero in number");
     }
   } else if (detail::is_digit(first)) {
-    index = detail::scan_digit_run(input, index + 1);
+    index = detail::scan_digit_run_fast(input, index + 1);
   } else {
     return detail::fail_token(input, err, index, "invalid number");
   }
@@ -627,7 +643,7 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
   if (index < size && data[index] == '.') {
     ++index;
     const std::size_t fraction_start = index;
-    index = detail::scan_digit_run(input, index);
+    index = detail::scan_digit_run_fast(input, index);
     if (index == fraction_start) {
       return detail::fail_token(input, err, index,
                                 "expected digit in fraction");
@@ -640,7 +656,7 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
       ++index;
     }
     const std::size_t exponent_start = index;
-    index = detail::scan_digit_run(input, index);
+    index = detail::scan_digit_run_fast(input, index);
     if (index == exponent_start) {
       return detail::fail_token(input, err, index,
                                 "expected digit in exponent");
