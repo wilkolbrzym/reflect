@@ -615,12 +615,17 @@ inline bool parse_index(std::string_view token, std::size_t& out) noexcept {
 // engine::builder (the final document storage) plus a compact per-node table
 // of kinds, scalar payloads, and container ranges. Operations mutate or
 // rebuild only the containers on the affected path, so applying a patch does
-// not convert the whole target document into a second node tree.
+// not convert the whole target document into a second node tree. Arrays that
+// are edited are copied once into a mutable slot range and finalized into the
+// builder as a single replacement node, avoiding a full element range copy on
+// every add/remove/replace.
 struct direct_node {
   engine::kind kind = engine::kind::null_value;
   bool boolean = false;
+  bool mutable_array = false;
   std::uint32_t offset = 0;
   std::uint32_t length = 0;
+  std::uint32_t capacity = 0;
   std::int64_t integer = 0;
   double floating = 0.0;
 };
@@ -635,7 +640,9 @@ using direct_path_chain = small_list<direct_path_step, 16>;
 struct direct_document {
   engine::builder builder;
   std::vector<direct_node> nodes;
+  std::vector<std::uint32_t> array_slots;
   std::uint32_t root = 0;
+  bool has_mutable_arrays = false;
 
   direct_document() { nodes.emplace_back(); }
 
@@ -731,6 +738,133 @@ struct direct_document {
     return id;
   }
 };
+
+inline std::uint32_t direct_array_slot_at(const direct_document& doc,
+                                          bool mutable_array,
+                                          std::uint32_t offset,
+                                          std::size_t index) noexcept {
+  const std::size_t slot = static_cast<std::size_t>(offset) + index;
+  if (mutable_array) {
+    return slot < doc.array_slots.size() ? doc.array_slots[slot] : 0;
+  }
+  return doc.builder.element_at(slot);
+}
+
+inline std::uint32_t direct_array_element(const direct_document& doc,
+                                          const direct_node& array,
+                                          std::size_t index) noexcept {
+  return direct_array_slot_at(doc, array.mutable_array, array.offset, index);
+}
+
+// Moves an array element range out of the append-only builder store into a
+// mutable slot range. Each edited array pays this copy once; subsequent edits
+// update the slot range in place.
+inline void direct_array_make_mutable(direct_document& doc,
+                                      std::uint32_t array_id) {
+  direct_node meta = doc.node(array_id);
+  if (meta.mutable_array) {
+    return;
+  }
+  const std::size_t count = static_cast<std::size_t>(meta.length);
+  const std::size_t source = static_cast<std::size_t>(meta.offset);
+  const std::size_t base = doc.array_slots.size();
+  doc.array_slots.resize(base + count);
+  for (std::size_t index = 0; index < count; ++index) {
+    doc.array_slots[base + index] =
+        doc.builder.element_at(source + index);
+  }
+  meta.mutable_array = true;
+  meta.offset = static_cast<std::uint32_t>(base);
+  meta.length = static_cast<std::uint32_t>(count);
+  meta.capacity = static_cast<std::uint32_t>(count);
+  doc.record(array_id, meta);
+  doc.has_mutable_arrays = true;
+}
+
+inline void direct_array_reserve(direct_document& doc, std::uint32_t array_id,
+                                 std::size_t required) {
+  direct_node meta = doc.node(array_id);
+  if (meta.mutable_array &&
+      required <= static_cast<std::size_t>(meta.capacity)) {
+    return;
+  }
+  const std::size_t count = static_cast<std::size_t>(meta.length);
+  std::size_t capacity = 0;
+  if (meta.mutable_array) {
+    capacity = static_cast<std::size_t>(meta.capacity) * 2;
+  } else {
+    capacity = count == 0 ? 4 : count * 2;
+  }
+  if (capacity < required) {
+    capacity = required;
+  }
+  if (capacity < 4) {
+    capacity = 4;
+  }
+  const std::size_t base = doc.array_slots.size();
+  doc.array_slots.resize(base + capacity);
+  if (meta.mutable_array) {
+    const std::size_t old_base = static_cast<std::size_t>(meta.offset);
+    for (std::size_t index = 0; index < count; ++index) {
+      doc.array_slots[base + index] = doc.array_slots[old_base + index];
+    }
+  } else {
+    const std::size_t source = static_cast<std::size_t>(meta.offset);
+    for (std::size_t index = 0; index < count; ++index) {
+      doc.array_slots[base + index] =
+          doc.builder.element_at(source + index);
+    }
+    meta.mutable_array = true;
+    doc.has_mutable_arrays = true;
+  }
+  meta.offset = static_cast<std::uint32_t>(base);
+  meta.capacity = static_cast<std::uint32_t>(capacity);
+  doc.record(array_id, meta);
+}
+
+inline void direct_array_set(direct_document& doc, std::uint32_t array_id,
+                             std::size_t index, std::uint32_t value_id) {
+  direct_array_make_mutable(doc, array_id);
+  const direct_node meta = doc.node(array_id);
+  doc.array_slots[static_cast<std::size_t>(meta.offset) + index] = value_id;
+}
+
+inline void direct_array_insert(direct_document& doc, std::uint32_t array_id,
+                                std::size_t index, std::uint32_t value_id) {
+  direct_node meta = doc.node(array_id);
+  const std::size_t count = static_cast<std::size_t>(meta.length);
+  if (index > count) {
+    index = count;
+  }
+  if (!meta.mutable_array ||
+      count + 1 > static_cast<std::size_t>(meta.capacity)) {
+    direct_array_reserve(doc, array_id, count + 1);
+    meta = doc.node(array_id);
+  }
+  const std::size_t base = static_cast<std::size_t>(meta.offset);
+  for (std::size_t slot = count; slot > index; --slot) {
+    doc.array_slots[base + slot] = doc.array_slots[base + slot - 1];
+  }
+  doc.array_slots[base + index] = value_id;
+  meta.length = static_cast<std::uint32_t>(count + 1);
+  doc.record(array_id, meta);
+}
+
+inline std::uint32_t direct_array_remove(direct_document& doc,
+                                         std::uint32_t array_id,
+                                         std::size_t index) {
+  direct_array_make_mutable(doc, array_id);
+  direct_node meta = doc.node(array_id);
+  const std::size_t count = static_cast<std::size_t>(meta.length);
+  const std::size_t base = static_cast<std::size_t>(meta.offset);
+  const std::uint32_t removed = doc.array_slots[base + index];
+  for (std::size_t slot = index + 1; slot < count; ++slot) {
+    doc.array_slots[base + slot - 1] = doc.array_slots[base + slot];
+  }
+  meta.length = static_cast<std::uint32_t>(count - 1);
+  doc.record(array_id, meta);
+  return removed;
+}
 
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
 inline void direct_check_node_kind(engine::kind kind) noexcept {
@@ -934,8 +1068,7 @@ inline std::uint32_t direct_clone_node(direct_document& doc,
         key_length = doc.builder.member_key_length(member_index);
         child_id = doc.builder.member_value_index(member_index);
       } else {
-        child_id = doc.builder.element_at(
-            static_cast<std::size_t>(top.source.offset) + index);
+        child_id = direct_array_element(doc, top.source, index);
       }
       const direct_node child_meta = doc.node(child_id);
       if (child_meta.kind == engine::kind::array ||
@@ -1039,6 +1172,7 @@ inline bool direct_leaf_equal(const direct_document& doc,
 
 struct direct_equal_frame {
   bool object = false;
+  bool left_mutable_array = false;
   engine::value right;
   std::uint32_t left_base = 0;
   std::uint32_t left_count = 0;
@@ -1078,6 +1212,7 @@ inline bool direct_equal_value(const direct_document& doc,
       frame.right = right;
       frame.left_base = left.offset;
       frame.left_count = left.length;
+      frame.left_mutable_array = left.mutable_array;
       frames.push(std::move(frame));
     } else if (!direct_leaf_equal(doc, left, right)) {
       return false;
@@ -1104,8 +1239,8 @@ inline bool direct_equal_value(const direct_document& doc,
         child_left = doc.builder.member_value_index(member_index);
         child_right = other->value;
       } else {
-        child_left = doc.builder.element_at(
-            static_cast<std::size_t>(top.left_base) + index);
+        child_left = direct_array_slot_at(
+            doc, top.left_mutable_array, top.left_base, index);
         child_right = top.right[index];
       }
       left_id = child_left;
@@ -1161,8 +1296,7 @@ inline engine::result<std::uint32_t> direct_resolve(
         return failure(engine::error_code::out_of_range,
                        "array index out of range", path.text);
       }
-      current = doc.builder.element_at(
-          static_cast<std::size_t>(node.offset) + index);
+      current = direct_array_element(doc, node, index);
     } else {
       return failure(engine::error_code::type_mismatch,
                      "pointer step into scalar value", path.text);
@@ -1201,8 +1335,7 @@ inline std::optional<engine::error> direct_resolve_parent(
         return parse_failure(engine::error_code::out_of_range,
                              "array index out of range", path.text);
       }
-      current = doc.builder.element_at(
-          static_cast<std::size_t>(node.offset) + index);
+      current = direct_array_element(doc, node, index);
       chain.push(direct_path_step{
           current, static_cast<std::uint32_t>(index)});
     } else {
@@ -1263,81 +1396,24 @@ inline std::uint32_t direct_rebuild_object_with_member(
   return doc.finish_object(mark);
 }
 
-inline std::uint32_t direct_rebuild_array_replace(
-    direct_document& doc, std::uint32_t array_id,
-    std::size_t replace_index, std::uint32_t value_id) {
-  const direct_node source = doc.node(array_id);
-  const std::size_t mark = doc.builder.element_mark();
-  const std::size_t count =
-      static_cast<std::size_t>(source.length);
-  for (std::size_t index = 0; index < count; ++index) {
-    if (index == replace_index) {
-      doc.builder.push_element(value_id);
-    } else {
-      doc.builder.push_element(doc.builder.element_at(
-          static_cast<std::size_t>(source.offset) + index));
-    }
-  }
-  return doc.finish_array(mark);
-}
-
-inline std::uint32_t direct_rebuild_array_insert(
-    direct_document& doc, std::uint32_t array_id,
-    std::size_t insert_index, std::uint32_t value_id) {
-  const direct_node source = doc.node(array_id);
-  const std::size_t mark = doc.builder.element_mark();
-  const std::size_t count =
-      static_cast<std::size_t>(source.length);
-  for (std::size_t index = 0; index < insert_index &&
-                              index < count;
-       ++index) {
-    doc.builder.push_element(doc.builder.element_at(
-        static_cast<std::size_t>(source.offset) + index));
-  }
-  doc.builder.push_element(value_id);
-  for (std::size_t index = insert_index; index < count; ++index) {
-    doc.builder.push_element(doc.builder.element_at(
-        static_cast<std::size_t>(source.offset) + index));
-  }
-  return doc.finish_array(mark);
-}
-
-inline std::uint32_t direct_rebuild_array_remove(
-    direct_document& doc, std::uint32_t array_id,
-    std::size_t remove_index) {
-  const direct_node source = doc.node(array_id);
-  const std::size_t mark = doc.builder.element_mark();
-  const std::size_t count =
-      static_cast<std::size_t>(source.length);
-  for (std::size_t index = 0; index < count; ++index) {
-    if (index == remove_index) {
-      continue;
-    }
-    doc.builder.push_element(doc.builder.element_at(
-        static_cast<std::size_t>(source.offset) + index));
-  }
-  return doc.finish_array(mark);
-}
-
 inline void direct_replace_in_ancestors(
     direct_document& doc, const direct_path_chain& chain,
     std::uint32_t new_node_id) {
-  std::uint32_t replacement = new_node_id;
-  for (std::size_t level = chain.size(); level > 1; --level) {
-    const direct_path_step parent_step = chain[level - 2];
-    const direct_path_step child_step = chain[level - 1];
-    const direct_node parent = doc.node(parent_step.node_id);
-    if (parent.kind == engine::kind::object) {
-      doc.builder.set_member_value_index(
-          static_cast<std::size_t>(parent.offset) +
-              child_step.child_index,
-          replacement);
-      return;
-    }
-    replacement = direct_rebuild_array_replace(
-        doc, parent_step.node_id, child_step.child_index, replacement);
+  if (chain.size() <= 1) {
+    doc.root = new_node_id;
+    return;
   }
-  doc.root = replacement;
+  const direct_path_step parent_step = chain[chain.size() - 2];
+  const direct_path_step child_step = chain[chain.size() - 1];
+  const direct_node parent = doc.node(parent_step.node_id);
+  if (parent.kind == engine::kind::object) {
+    doc.builder.set_member_value_index(
+        static_cast<std::size_t>(parent.offset) + child_step.child_index,
+        new_node_id);
+  } else if (parent.kind == engine::kind::array) {
+    direct_array_set(doc, parent_step.node_id, child_step.child_index,
+                     new_node_id);
+  }
 }
 
 inline std::optional<engine::error> direct_add_at(
@@ -1370,10 +1446,9 @@ inline std::optional<engine::error> direct_add_at(
   }
   if (parent.kind == engine::kind::array) {
     if (token == "-") {
-      const std::uint32_t new_id = direct_rebuild_array_insert(
-          doc, parent_id,
-          static_cast<std::size_t>(parent.length), value_id);
-      direct_replace_in_ancestors(doc, chain, new_id);
+      direct_array_insert(doc, parent_id,
+                          static_cast<std::size_t>(parent.length),
+                          value_id);
       return std::nullopt;
     }
     std::size_t index = 0;
@@ -1386,9 +1461,7 @@ inline std::optional<engine::error> direct_add_at(
       return parse_failure(engine::error_code::out_of_range,
                            "array index out of range", path.text);
     }
-    const std::uint32_t new_id = direct_rebuild_array_insert(
-        doc, parent_id, index, value_id);
-    direct_replace_in_ancestors(doc, chain, new_id);
+    direct_array_insert(doc, parent_id, index, value_id);
     return std::nullopt;
   }
   return parse_failure(engine::error_code::type_mismatch,
@@ -1430,9 +1503,7 @@ inline std::optional<engine::error> direct_replace_at(
       return parse_failure(engine::error_code::out_of_range,
                            "array index out of range", path.text);
     }
-    const std::uint32_t new_id = direct_rebuild_array_replace(
-        doc, parent_id, index, value_id);
-    direct_replace_in_ancestors(doc, chain, new_id);
+    direct_array_set(doc, parent_id, index, value_id);
     return std::nullopt;
   }
   return parse_failure(engine::error_code::type_mismatch,
@@ -1475,15 +1546,92 @@ inline engine::result<std::uint32_t> direct_remove_at(
       return failure(engine::error_code::out_of_range,
                      "array index out of range", path.text);
     }
-    const std::uint32_t removed = doc.builder.element_at(
-        static_cast<std::size_t>(parent.offset) + index);
-    const std::uint32_t new_id =
-        direct_rebuild_array_remove(doc, parent_id, index);
-    direct_replace_in_ancestors(doc, chain, new_id);
-    return removed;
+    return direct_array_remove(doc, parent_id, index);
   }
   return failure(engine::error_code::type_mismatch,
                  "pointer step into scalar value", path.text);
+}
+
+inline void direct_finalize(direct_document& doc) {
+  if (!doc.has_mutable_arrays) {
+    return;
+  }
+  const std::size_t node_count = doc.nodes.size();
+  std::vector<std::uint32_t> remap(node_count, 0);
+  struct finalize_frame {
+    std::uint32_t node_id = 0;
+    std::uint32_t next = 0;
+  };
+  std::vector<finalize_frame> stack;
+  stack.push_back(finalize_frame{doc.root, 0});
+  while (!stack.empty()) {
+    const std::uint32_t node_id = stack.back().node_id;
+    const direct_node node = doc.node(node_id);
+    const bool object = node.kind == engine::kind::object;
+    const bool array = node.kind == engine::kind::array;
+    if (!object && !array) {
+      stack.pop_back();
+      continue;
+    }
+    const std::size_t count = static_cast<std::size_t>(node.length);
+    if (static_cast<std::size_t>(stack.back().next) < count) {
+      const std::size_t index =
+          static_cast<std::size_t>(stack.back().next++);
+      const std::uint32_t child_id =
+          object ? doc.builder.member_value_index(
+                       static_cast<std::size_t>(node.offset) + index)
+                 : direct_array_element(doc, node, index);
+      const direct_node child = doc.node(child_id);
+      if (child.kind == engine::kind::array ||
+          child.kind == engine::kind::object) {
+        stack.push_back(finalize_frame{child_id, 0});
+      }
+      continue;
+    }
+    stack.pop_back();
+    if (object) {
+      const std::size_t base = static_cast<std::size_t>(node.offset);
+      for (std::size_t index = 0; index < count; ++index) {
+        const std::uint32_t child_id =
+            doc.builder.member_value_index(base + index);
+        const std::uint32_t mapped =
+            child_id < remap.size() ? remap[child_id] : 0;
+        if (mapped != 0) {
+          doc.builder.set_member_value_index(base + index, mapped);
+        }
+      }
+      continue;
+    }
+    bool changed = node.mutable_array;
+    if (!changed) {
+      for (std::size_t index = 0; index < count; ++index) {
+        const std::uint32_t child_id =
+            direct_array_element(doc, node, index);
+        if (child_id < remap.size() && remap[child_id] != 0) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) {
+      continue;
+    }
+    const std::size_t mark = doc.builder.element_mark();
+    for (std::size_t index = 0; index < count; ++index) {
+      const std::uint32_t child_id =
+          direct_array_element(doc, node, index);
+      const std::uint32_t mapped =
+          child_id < remap.size() ? remap[child_id] : 0;
+      doc.builder.push_element(mapped != 0 ? mapped : child_id);
+    }
+    const std::uint32_t new_id = doc.finish_array(mark);
+    if (node_id < remap.size()) {
+      remap[node_id] = new_id;
+    }
+  }
+  if (doc.root < remap.size() && remap[doc.root] != 0) {
+    doc.root = remap[doc.root];
+  }
 }
 
 inline std::string escape_token(std::string_view token) {
@@ -2008,6 +2156,7 @@ inline engine::result<engine::document> apply_patch(
       }
     }
   }
+  detail::direct_finalize(result);
   return result.builder.finish(result.root);
 }
 
