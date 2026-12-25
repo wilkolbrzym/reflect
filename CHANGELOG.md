@@ -54,6 +54,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, performance, serializer, simd, tests:** Performance: Optimize string escape scanning and writing ([#225](https://github.com/wilkolbrzym/reflect/pull/225)).
 - **json, tests:** Performance: Streamline JSON Patch conversion and diff hot paths ([#238](https://github.com/wilkolbrzym/reflect/pull/238)).
 - **json, lexer, tests:** Performance: Streamline lexer scanning hot paths ([#239](https://github.com/wilkolbrzym/reflect/pull/239)).
+- **json, reflection, tests:** Performance: Streamline reflected conversion hot paths ([#241](https://github.com/wilkolbrzym/reflect/pull/241)).
 
 ### Fixed
 
