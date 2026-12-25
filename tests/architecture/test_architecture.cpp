@@ -130,6 +130,7 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
           source_root / "src/formats/json/builder.cppm",
           source_root / "src/formats/json/io.cppm",
           source_root / "src/formats/json/patch.cppm",
+          source_root / "src/formats/json/pointer.cppm",
           source_root / "src/formats/json/json.cppm",
           source_root / "src/simd/common.cppm",
           source_root / "src/simd/swar.cppm",
@@ -227,6 +228,31 @@ std::size_t code_lines(const std::vector<fs::path>& paths) {
       check(text.find("export import reflect.json.patch;") !=
                 std::string::npos,
             "json exports patch module");
+      check(text.find("export import reflect.json.pointer;") !=
+                std::string::npos,
+            "json exports pointer module");
+    }};
+
+// @test architecture.json.pointer_boundaries
+[[maybe_unused]] static const registrar test_architecture_json_pointer_boundaries{
+    "architecture.json.pointer_boundaries", [] {
+      const std::string pointer =
+          read_file(source_root / "src/formats/json/pointer.cppm");
+      check(pointer.find("export module reflect.json.pointer;") !=
+                std::string::npos,
+            "pointer module name");
+      check(pointer.find("import reflect.engine;") != std::string::npos,
+            "pointer imports engine");
+      check(pointer.find("import reflect.json") == std::string::npos,
+            "pointer imports no JSON frontend module");
+      check(pointer.find("import reflect.json.parser") == std::string::npos,
+            "pointer does not import parser");
+      check(pointer.find("import reflect.json.serializer") ==
+                std::string::npos,
+            "pointer does not import serializer");
+      check(pointer.find("export namespace reflect::json::pointer") !=
+                std::string::npos,
+            "pointer exports its namespace");
     }};
 
 // @test architecture.json.patch_boundaries
