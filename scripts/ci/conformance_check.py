@@ -917,6 +917,51 @@ def check_ci(root: Path, errors: list[str]) -> None:
         errors.append("auto-label.yml must not check out pull request head code")
 
 
+def check_avx2_fastpaths(root: Path, errors: list[str]) -> None:
+    cmake = read(root / "CMakeLists.txt")
+    if re.search(r"option\(\s*REFLECT_ENABLE_AVX2_MODULES\b", cmake) is None:
+        errors.append("CMakeLists.txt missing REFLECT_ENABLE_AVX2_MODULES option")
+    block_match = re.search(
+        r"if\(REFLECT_ENABLE_AVX2_MODULES\)\s*\n(.*?)\n\s*endif\(\)",
+        cmake,
+        re.DOTALL,
+    )
+    if block_match is None:
+        errors.append(
+            "CMakeLists.txt must apply -mavx2 to the reflect target when "
+            "REFLECT_ENABLE_AVX2_MODULES is enabled"
+        )
+    elif "target_compile_options(reflect PUBLIC -mavx2)" not in block_match.group(1):
+        errors.append(
+            "CMakeLists.txt REFLECT_ENABLE_AVX2_MODULES block missing "
+            "target_compile_options(reflect PUBLIC -mavx2)"
+        )
+
+    ci = read(root / ".github" / "workflows" / "ci.yml")
+    for required, message in (
+        (
+            "-DREFLECT_ENABLE_AVX2_MODULES=ON",
+            "ci.yml missing AVX2 module fast-path build flag: "
+            "-DREFLECT_ENABLE_AVX2_MODULES=ON",
+        ),
+        (
+            "Build and test AVX2 fast paths",
+            "ci.yml missing AVX2 fast-path build step: "
+            "Build and test AVX2 fast paths",
+        ),
+        (
+            "if: matrix.preset == 'gcc-debug'",
+            "ci.yml AVX2 fast-path step must run in the GCC Debug job",
+        ),
+        (
+            'ctest --test-dir build/gcc-avx2 -L "^(scanner|parser)$" --output-on-failure',
+            "ci.yml AVX2 fast-path step must run scanner and parser test suites",
+        ),
+    ):
+        if required not in ci:
+            errors.append(message)
+
+
 def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
@@ -929,6 +974,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_ci_manifest(root, errors)
     check_workflow_budgets(root, errors)
     check_release_policy(root, errors)
+    check_avx2_fastpaths(root, errors)
     check_ci(root, errors)
     return errors
 

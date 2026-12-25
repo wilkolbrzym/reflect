@@ -651,6 +651,74 @@ def main() -> int:
         ),
         "ci.yml reflectsan job missing budget wiring: needs.plan.outputs.budget_reflectsan",
     )
+    expect_error(
+        "avx2 module option missing",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace("REFLECT_ENABLE_AVX2_MODULES", "REFLECT_DISABLED_AVX2_MODULES"),
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt missing REFLECT_ENABLE_AVX2_MODULES option",
+    )
+    expect_error(
+        "avx2 module flag missing",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "target_compile_options(reflect PUBLIC -mavx2)",
+                "target_compile_options(reflect PUBLIC -msse4.2)",
+            ),
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt REFLECT_ENABLE_AVX2_MODULES block missing "
+        "target_compile_options(reflect PUBLIC -mavx2)",
+    )
+    expect_error(
+        "avx2 ci build flag missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("-DREFLECT_ENABLE_AVX2_MODULES=ON", "-DREFLECT_ENABLE_AVX2_MODULES=OFF"),
+            encoding="utf-8",
+        ),
+        "ci.yml missing AVX2 module fast-path build flag: -DREFLECT_ENABLE_AVX2_MODULES=ON",
+    )
+    expect_error(
+        "avx2 ci step missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("Build and test AVX2 fast paths", "Build scanner and parser"),
+            encoding="utf-8",
+        ),
+        "ci.yml missing AVX2 fast-path build step: "
+        "Build and test AVX2 fast paths",
+    )
+    expect_error(
+        "avx2 ci step condition missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("if: matrix.preset == 'gcc-debug'", "if: matrix.preset == 'clang-debug'"),
+            encoding="utf-8",
+        ),
+        "ci.yml AVX2 fast-path step must run in the GCC Debug job",
+    )
+    expect_error(
+        "avx2 ci test suites missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                'ctest --test-dir build/gcc-avx2 -L "^(scanner|parser)$" --output-on-failure',
+                "ctest --test-dir build/gcc-avx2 --output-on-failure",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml AVX2 fast-path step must run scanner and parser test suites",
+    )
 
     if failures:
         for failure in failures:

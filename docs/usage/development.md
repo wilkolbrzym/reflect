@@ -76,6 +76,15 @@ domain label (`basic`, `ondemand`, `typed`, `clean`, `stream`, `validate`,
 tests and examples; example tests are built and run by presets and by any
 configuration with `REFLECT_BUILD_EXAMPLES=ON`.
 
+The default build keeps the scanner `__AVX2__` fast-path blocks disabled so
+x86 binaries remain portable. Configure with
+`-DREFLECT_ENABLE_AVX2_MODULES=ON` on an AVX2 x86 host to compile the reflect
+target (including `src/formats/json/scanner.cppm` and
+`src/formats/json/parser.cppm`) and its dependents with `-mavx2`; the
+`GCC 16` Debug CI job builds a second configuration with this option and runs
+the `scanner` and `parser` CTest suites to exercise the AVX2 event writer and
+number validator.
+
 `scripts/ci/select_tests.py` maps changed paths to labels for smart CI.
 Changes under `examples/` require a build and select the `examples` label
 (plus the always-on `style` and `architecture` labels); changes under
