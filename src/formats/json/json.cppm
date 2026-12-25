@@ -5,6 +5,7 @@ export module reflect.json;
 export import reflect.json.scanner;
 export import reflect.json.clean;
 export import reflect.json.ondemand;
+export import reflect.json.lazy_scan;
 export import reflect.json.stream;
 export import reflect.json.validate;
 export import reflect.json.parser;

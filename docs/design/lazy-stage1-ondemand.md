@@ -1,8 +1,7 @@
 # Lazy stage-1 on-demand scan: feasibility and prototype
 
-Status: experimental prototype on branch `experiment/ondemand-lazy-stage1`
-(`reflect.json.lazy_scan`). The default on-demand and scanner APIs keep their
-existing eager-validation contract.
+Status: experimental prototype (`reflect.json.lazy_scan`). The default
+on-demand and scanner APIs keep their existing eager-validation contract.
 
 ## Problem
 
@@ -16,8 +15,8 @@ which exposes tokens incrementally and avoids touching unread tokens.
 
 ## What the prototype does
 
-`reflect.json.lazy_scan` is a separate opt-in module, not exported by
-`reflect.json`:
+`reflect.json.lazy_scan` is a separate opt-in module and is exported by
+`reflect.json` for experimental use:
 
 - `lazy_document::scan(input, options)` runs only
   `scanner::detail::stage1_indexer` when the same gates as the scanner fast

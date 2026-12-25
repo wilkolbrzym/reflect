@@ -13,6 +13,7 @@ The JSON frontend lives under `src/formats/json/` and is built on
 | `reflect.json.reflect` | [reflect.md](reflect.md) | Typed parse, DOM access, parity helpers |
 | `reflect.json.clean` | [clean.md](clean.md) | Deterministic cleanup/inspection |
 | `reflect.json.ondemand` | [ondemand.md](ondemand.md) | Lazy tape-backed views |
+| `reflect.json.lazy_scan` | [lazy_scan.md](lazy_scan.md) | Experimental stage-1 lazy scan |
 | `reflect.json.stream` | [stream.md](stream.md) | Multi-document streams |
 | `reflect.json.validate` | [validate.md](validate.md) | Validation and clean wrappers |
 | `reflect.json.builder` | [builder.md](builder.md) | Fluent construction |
@@ -28,6 +29,7 @@ The JSON frontend lives under `src/formats/json/` and is built on
 export import reflect.json.scanner;
 export import reflect.json.clean;
 export import reflect.json.ondemand;
+export import reflect.json.lazy_scan;
 export import reflect.json.stream;
 export import reflect.json.validate;
 export import reflect.json.parser;
