@@ -446,6 +446,96 @@ inline bool decode_token_string(std::string_view input,
                                 out, error);
 }
 
+struct member_entry {
+  std::size_t key_index = 0;
+  std::size_t value_index = 0;
+  std::size_t decoded_offset = 0;
+  std::size_t decoded_size = 0;
+  std::string_view raw_key;
+  std::uint32_t original = 0;
+  bool escaped = false;
+};
+
+// Reusable per-writer member storage. Nested objects append after their
+// parent's entries and release back to their checkpoint after emission, so a
+// single allocation serves the whole document. Escaped keys decode into one
+// side arena indexed by offset instead of embedding a string per member.
+class member_scratch {
+ public:
+  struct checkpoint {
+    std::size_t entries = 0;
+    std::size_t decoded_size = 0;
+  };
+
+  checkpoint mark() const noexcept {
+    return checkpoint{entries_.size(), decoded_.size()};
+  }
+
+  void release(checkpoint saved) noexcept {
+    entries_.resize(saved.entries);
+    decoded_.resize(saved.decoded_size);
+  }
+
+  std::size_t size() const noexcept { return entries_.size(); }
+
+  member_entry& at(std::size_t index) noexcept { return entries_[index]; }
+
+  const member_entry& at(std::size_t index) const noexcept {
+    return entries_[index];
+  }
+
+  void append(member_entry entry) { entries_.push_back(entry); }
+
+  std::string_view key_of(const member_entry& entry) const noexcept {
+    if (!entry.escaped) {
+      return entry.raw_key;
+    }
+    if (entry.decoded_size == 0) {
+      return {};
+    }
+    return std::string_view{decoded_.data() + entry.decoded_offset,
+                            entry.decoded_size};
+  }
+
+  void store_decoded(member_entry& entry, std::string_view text) {
+    entry.decoded_offset = decoded_.size();
+    entry.decoded_size = text.size();
+    decoded_.append(text);
+  }
+
+  void sort_range(std::size_t begin, std::size_t end) {
+    std::sort(
+        entries_.begin() + static_cast<std::ptrdiff_t>(begin),
+        entries_.begin() + static_cast<std::ptrdiff_t>(end),
+        [this](const member_entry& left, const member_entry& right) {
+          const int order = byte_less::compare(key_of(left), key_of(right));
+          if (order != 0) {
+            return order < 0;
+          }
+          return left.original < right.original;
+        });
+  }
+
+ private:
+  std::vector<member_entry> entries_;
+  std::string decoded_;
+};
+
+class member_scope {
+ public:
+  explicit member_scope(member_scratch& scratch) noexcept
+      : scratch_(scratch), saved_(scratch.mark()) {}
+  member_scope(const member_scope&) = delete;
+  member_scope& operator=(const member_scope&) = delete;
+  ~member_scope() { scratch_.release(saved_); }
+
+  std::size_t begin() const noexcept { return saved_.entries; }
+
+ private:
+  member_scratch& scratch_;
+  member_scratch::checkpoint saved_;
+};
+
 class canonical_writer {
  public:
   canonical_writer(std::string_view input,
@@ -536,16 +626,8 @@ class canonical_writer {
         return true;
       }
       case scanner::token_kind::object: {
-        struct member_entry {
-          std::size_t key_index = 0;
-          std::size_t value_index = 0;
-          std::string decoded;
-          std::string_view raw_key;
-          std::uint32_t original = 0;
-          bool escaped = false;
-        };
-        std::vector<member_entry> chosen;
-        chosen.reserve(item.count);
+        member_scope scope{members_};
+        const std::size_t base = scope.begin();
         std::size_t cursor = token_index + 1;
         for (std::uint32_t i = 0; i < item.count; ++i) {
           const scanner::token& key_token = index_.at(cursor);
@@ -559,46 +641,34 @@ class canonical_writer {
               static_cast<std::size_t>(key_token.end - key_token.begin - 2));
           if (key_token.kind == scanner::token_kind::string_escaped) {
             entry.escaped = true;
-            std::string scratch;
-            if (!decode_token_string(input_, key_token, scratch, error)) {
+            if (!decode_token_string(input_, key_token, scratch_, error)) {
               return false;
             }
-            entry.decoded = std::move(scratch);
+            members_.store_decoded(entry, scratch_);
           }
-          chosen.push_back(std::move(entry));
+          members_.append(entry);
           const scanner::token& value_token = index_.at(value_index);
           cursor = value_token.is_container() ? value_token.subtree_end
                                               : value_index + 1;
         }
-        const auto key_of = [](const member_entry& entry) noexcept {
-          return entry.escaped ? std::string_view{entry.decoded}
-                               : entry.raw_key;
-        };
-        std::sort(chosen.begin(), chosen.end(),
-                  [&key_of](const member_entry& left,
-                            const member_entry& right) {
-                    const int order =
-                        byte_less::compare(key_of(left), key_of(right));
-                    if (order != 0) {
-                      return order < 0;
-                    }
-                    return left.original < right.original;
-                  });
+        members_.sort_range(base, base + item.count);
         out_.push_back('{');
         bool first = true;
         std::size_t position = 0;
-        while (position < chosen.size()) {
+        while (position < item.count) {
           std::size_t group_end = position + 1;
-          while (group_end < chosen.size() &&
-                 byte_less::compare(key_of(chosen[position]),
-                                    key_of(chosen[group_end])) == 0) {
+          while (group_end < item.count &&
+                 byte_less::compare(
+                     members_.key_of(members_.at(base + position)),
+                     members_.key_of(members_.at(base + group_end))) == 0) {
             ++group_end;
           }
-          const member_entry& selected =
+          const std::size_t selected_index =
               options_.duplicates ==
                       engine::format::duplicate_keys::first_wins
-                  ? chosen[position]
-                  : chosen[group_end - 1];
+                  ? position
+                  : group_end - 1;
+          const member_entry selected = members_.at(base + selected_index);
           if (!first) {
             out_.push_back(',');
           }
@@ -609,7 +679,7 @@ class canonical_writer {
                 input_.data() + key_token.begin,
                 static_cast<std::size_t>(key_token.end - key_token.begin));
           } else {
-            append_canonical_string(out_, key_of(selected),
+            append_canonical_string(out_, members_.key_of(selected),
                                     options_.ascii_only);
           }
           out_.push_back(':');
@@ -631,6 +701,7 @@ class canonical_writer {
   canonical_options options_;
   std::string out_;
   std::string scratch_;
+  member_scratch members_;
 };
 
 inline bool values_equal(const engine::value& left,
@@ -1326,55 +1397,42 @@ class pretty_writer {
           out_.put('}');
           return;
         }
-        struct member_ref {
-          std::size_t key_index = 0;
-          std::size_t value_index = 0;
-          std::string decoded;
-          std::string_view raw_key;
-          bool escaped = false;
-        };
-        std::vector<member_ref> members;
-        members.reserve(item.count);
+        member_scope scope{members_};
+        const std::size_t base = scope.begin();
         std::size_t cursor = token_index + 1;
         for (std::uint32_t i = 0; i < item.count; ++i) {
           const scanner::token& key_token = index_.at(cursor);
           const std::size_t value_index = cursor + 1;
-          member_ref entry;
+          member_entry entry;
           entry.key_index = cursor;
           entry.value_index = value_index;
+          entry.original = i;
           entry.raw_key = input_.substr(
               key_token.begin + 1,
               static_cast<std::size_t>(key_token.end - key_token.begin - 2));
           if (key_token.kind == scanner::token_kind::string_escaped) {
             entry.escaped = true;
             engine::error ignored;
-            std::string scratch;
-            static_cast<void>(decode_token_string(input_, key_token, scratch,
-                                                  ignored));
-            entry.decoded = std::move(scratch);
+            static_cast<void>(
+                decode_token_string(input_, key_token, scratch_, ignored));
+            members_.store_decoded(entry, scratch_);
           }
-          members.push_back(std::move(entry));
+          members_.append(entry);
           const scanner::token& value_token = index_.at(value_index);
           cursor = value_token.is_container() ? value_token.subtree_end
                                               : value_index + 1;
         }
-        const auto key_of = [](const member_ref& entry) noexcept {
-          return entry.escaped ? std::string_view{entry.decoded}
-                               : entry.raw_key;
-        };
-        std::stable_sort(
-            members.begin(), members.end(),
-            [&key_of](const member_ref& left, const member_ref& right) {
-              return byte_less::compare(key_of(left), key_of(right)) < 0;
-            });
-        for (std::size_t i = 0; i < members.size(); ++i) {
+        members_.sort_range(base, base + item.count);
+        for (std::size_t i = 0; i < item.count; ++i) {
           if (i != 0U) {
             out_.put(',');
           }
           newline_indent(depth + 1);
-          append_raw(index_.at(members[i].key_index));
+          const std::size_t key_index = members_.at(base + i).key_index;
+          const std::size_t value_index = members_.at(base + i).value_index;
+          append_raw(index_.at(key_index));
           out_.write(": ", 2U);
-          emit(members[i].value_index, depth + 1);
+          emit(value_index, depth + 1);
         }
         newline_indent(depth);
         out_.put('}');
@@ -1388,6 +1446,8 @@ class pretty_writer {
   pretty_options options_;
   std::string target_;
   compact_buffer out_;
+  std::string scratch_;
+  member_scratch members_;
 };
 
 class merge_writer {
