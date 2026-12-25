@@ -364,7 +364,43 @@ Value semantics:
 - `elements()` returns an `array_view`; `members()`/`items()` return an
   `object_view`. Default/invalid input yields an empty view.
 - `at(pointer)`/`at_pointer(pointer)` perform pointer lookup; errors return an
-  invalid handle. `get_path<T>` returns diagnostics.
+  invalid handle. `get_path<T>` returns diagnostics located against the input.
+
+## JSON Pointer queries
+
+```cpp
+engine::result<value> resolve(const value& root, std::string_view pointer);
+engine::result<value> resolve(const document& doc, std::string_view pointer);
+engine::result<value> resolve(const owning_document& doc,
+                              std::string_view pointer);
+
+std::optional<value> find(const value& root, std::string_view pointer);
+std::optional<value> find(const document& doc, std::string_view pointer);
+std::optional<value> find(const owning_document& doc,
+                          std::string_view pointer);
+
+bool contains(const value& root, std::string_view pointer);
+bool contains(const document& doc, std::string_view pointer);
+bool contains(const owning_document& doc, std::string_view pointer);
+```
+
+- `resolve` traverses the structural tape without materializing a DOM. It
+  reuses `reflect.json.pointer::parse` for RFC 6901 token splitting, escape
+  decoding, and pre-validation, so syntax order and array index grammar match
+  the DOM pointer helpers.
+- Error diagnostics match `reflect.json.pointer::resolve` exactly: the same
+  `invalid_pointer`, `missing_key`, `out_of_range`, and `type_mismatch` codes
+  and messages, the raw pointer bytes in `path` (including embedded NUL), and
+  `offset = line = column = 0`. Invalid root handles report `missing_key`
+  with message `invalid root value` before pointer syntax is checked.
+- `find` returns the resolved `value` handle or `std::nullopt`; a JSON `null`
+  target is a valid engaged handle. `contains` is true exactly when `resolve`
+  succeeds.
+- Object keys are matched using the document's duplicate-key policy; array
+  tokens must be `0` or a nonzero digit followed by digits. Scalar roots are
+  reachable only with `""`; any nonempty pointer reports
+  `pointer step into scalar value` after syntax validation.
+- Existing `at`/`at_pointer`/`get_path` keep their located diagnostics.
 
 ## `class raw_json_string`
 
