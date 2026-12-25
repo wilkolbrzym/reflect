@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Create the next configured Reflect release from verified main.
 
-The workflow reads ``.github/release-policy.json`` for the cadence interval
-and release kind sequence, waits for every check run on the resolved ``main``
-commit to finish successfully (including CI gate and all CodeQL languages),
-confirms that ``main`` did not move, builds release notes from merged pull
-request metadata, and creates the next release for the selected kind.
+The workflow runs on an hourly tick and reads ``.github/release-policy.json``
+for the scheduled release window, cadence interval, and release kind sequence.
+The script proceeds only when ``schedule_utc`` has been reached since the
+previous release publication and ``interval_hours`` have elapsed, so a delayed
+or missed tick catches up at the next tick. It waits for every check run on the
+resolved ``main`` commit to finish successfully (including CI gate and all
+CodeQL languages), restarts the bounded wait whenever ``main`` moves, builds
+release notes from merged pull request metadata, and creates the next release
+for the selected kind on the final verified SHA.
 """
 
 from __future__ import annotations
@@ -59,6 +63,17 @@ class GitHubError(RuntimeError):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
+
+
+class MainMovedError(ReleaseError):
+    """Raised when main moves during check verification."""
+
+    def __init__(self, previous: str, current: str, context: str) -> None:
+        super().__init__(
+            f"main moved from {previous} to {current} {context}"
+        )
+        self.previous = previous
+        self.current = current
 
 
 @dataclass(frozen=True)
@@ -604,6 +619,34 @@ def latest_tag_for_sequence(
     return max(candidates)[1]
 
 
+def scheduled_window(now: datetime, schedule_utc: str) -> datetime:
+    """Return the latest scheduled release window at or before ``now``."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now = now.astimezone(timezone.utc)
+    hour_text, minute_text = schedule_utc.split(":")
+    candidate = now.replace(
+        hour=int(hour_text), minute=int(minute_text), second=0, microsecond=0
+    )
+    if candidate > now:
+        candidate -= timedelta(days=1)
+    return candidate
+
+
+def next_scheduled_window(now: datetime, schedule_utc: str) -> datetime:
+    """Return the first scheduled release window strictly after ``now``."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now = now.astimezone(timezone.utc)
+    hour_text, minute_text = schedule_utc.split(":")
+    candidate = now.replace(
+        hour=int(hour_text), minute=int(minute_text), second=0, microsecond=0
+    )
+    if candidate <= now:
+        candidate += timedelta(days=1)
+    return candidate
+
+
 def cadence_decision(
     releases: list[dict[str, Any]],
     now: datetime,
@@ -614,6 +657,9 @@ def cadence_decision(
 ) -> tuple[bool, str]:
     policy = policy or load_release_policy()
     expected_version = version or project_version()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now = now.astimezone(timezone.utc)
     latest = latest_sequence_release(releases, policy.sequence, expected_version)
     single_canary = policy.sequence == ("canary",)
     noun = "canary release" if single_canary else "release"
@@ -635,9 +681,19 @@ def cadence_decision(
             f"last {label} {tag} was {hours:.1f} hours ago; "
             f"at least {policy.interval_hours} hours are required",
         )
+    window = scheduled_window(now, policy.schedule_utc)
+    if published >= window:
+        following = next_scheduled_window(now, policy.schedule_utc)
+        return (
+            False,
+            f"no scheduled window at {policy.schedule_utc} UTC has been reached "
+            f"since last {label} {tag} was published at "
+            f"{published.isoformat()}; next window is {following.isoformat()} UTC",
+        )
     return (
         True,
-        f"last {label} {tag} was {hours:.1f} hours ago",
+        f"last {label} {tag} was {hours:.1f} hours ago; "
+        f"scheduled window {window.isoformat()} UTC reached",
     )
 
 
@@ -772,9 +828,8 @@ def wait_for_checks(
             return
         current = main_sha_getter()
         if current != expected_main_sha:
-            raise ReleaseError(
-                f"main moved from {expected_main_sha} to {current} while waiting "
-                "for checks; aborting without creating a release"
+            raise MainMovedError(
+                expected_main_sha, current, "while waiting for checks"
             )
 
     while True:
@@ -906,119 +961,159 @@ def run_release(
         f"release run for {repository}: every {policy.interval_hours}h, "
         f"sequence {'/'.join(policy.sequence)}, schedule {policy.schedule_utc} UTC"
     )
-    releases = api.list_releases()
-    tags = api.list_tags()
     main_sha = api.get_main_sha()
     log(f"resolved main at {main_sha}")
+    start = clock_fn()
+    deadline = start + max(0, wait_timeout_seconds)
+    releases: list[dict[str, Any]] = []
+    tags: list[dict[str, Any]] = []
+    kind = ""
 
-    kind = next_release_kind(releases, policy, version)
-    if kind == "stable":
-        stable_tag_value = release_tag_for("stable", 0, version)
-        if stable_tag_value in existing_release_names(releases, tags):
-            raise ReleaseError(
-                f"refusing to reuse existing tag {stable_tag_value}"
+    def refresh_state() -> "ReleaseResult | None":
+        nonlocal releases, tags, kind
+        releases = api.list_releases()
+        tags = api.list_tags()
+        kind = next_release_kind(releases, policy, version)
+        if kind == "stable":
+            stable_tag_value = release_tag_for("stable", 0, version)
+            if stable_tag_value in existing_release_names(releases, tags):
+                raise ReleaseError(
+                    f"refusing to reuse existing tag {stable_tag_value}"
+                )
+        released_tag = already_released(
+            api, releases, main_sha, kind=kind, version=version
+        )
+        if released_tag:
+            reason = f"main {main_sha} is already released as {released_tag}"
+            log(f"skip: {reason}")
+            return ReleaseResult(
+                created=False, reason=reason, sha=main_sha, tag=released_tag
             )
-    released_tag = already_released(
-        api, releases, main_sha, kind=kind, version=version
-    )
-    if released_tag:
-        reason = f"main {main_sha} is already released as {released_tag}"
-        log(f"skip: {reason}")
-        return ReleaseResult(created=False, reason=reason, sha=main_sha, tag=released_tag)
-
-    allowed, cadence_reason = cadence_decision(
-        releases, now, force_cadence, policy=policy, version=version
-    )
-    if not allowed:
-        log(f"skip: {cadence_reason}")
-        return ReleaseResult(created=False, reason=cadence_reason, sha=main_sha)
-    log(cadence_reason)
-
-    log(f"waiting for all check runs on {main_sha}")
-    wait_for_checks(
-        api,
-        main_sha,
-        REQUIRED_CHECKS,
-        timeout_seconds=wait_timeout_seconds,
-        poll_seconds=poll_seconds,
-        clock_fn=clock_fn,
-        sleep_fn=sleep_fn,
-        settle_polls=settle_polls,
-        log=log,
-        expected_main_sha=main_sha,
-        main_sha_getter=api.get_main_sha,
-    )
-
-    current_main = api.get_main_sha()
-    if current_main != main_sha:
-        raise ReleaseError(
-            f"main moved from {main_sha} to {current_main} while waiting for checks; "
-            "aborting without creating a release"
+        allowed, cadence_reason = cadence_decision(
+            releases, now, force_cadence, policy=policy, version=version
         )
+        if not allowed:
+            log(f"skip: {cadence_reason}")
+            return ReleaseResult(
+                created=False, reason=cadence_reason, sha=main_sha
+            )
+        log(cadence_reason)
+        return None
 
-    # Refresh release and tag state immediately before creation so a racing tag
-    # cannot collide with the selected number.
-    releases = api.list_releases()
-    tags = api.list_tags()
-    kind = next_release_kind(releases, policy, version)
-    released_tag = already_released(
-        api, releases, main_sha, kind=kind, version=version
-    )
-    if released_tag:
-        reason = f"main {main_sha} became released as {released_tag} while waiting"
-        log(f"skip: {reason}")
-        return ReleaseResult(created=False, reason=reason, sha=main_sha, tag=released_tag)
+    skipped = refresh_state()
+    if skipped is not None:
+        return skipped
 
-    plan = plan_release(kind, releases, tags, version)
-    latest = latest_sequence_release(releases, policy.sequence, version)
-    previous_tag: str | None = None
-    since: datetime | None = None
-    if latest is not None:
-        _, latest_release = latest
-        previous_tag = str(latest_release.get("tag_name") or "") or None
-        since = release_timestamp(latest_release)
-    else:
-        previous_tag = latest_tag_for_sequence(tags, policy.sequence, version)
+    while True:
+        remaining = deadline - clock_fn()
+        log(f"waiting for all check runs on {main_sha}")
+        try:
+            wait_for_checks(
+                api,
+                main_sha,
+                REQUIRED_CHECKS,
+                timeout_seconds=max(0, remaining),
+                poll_seconds=poll_seconds,
+                clock_fn=clock_fn,
+                sleep_fn=sleep_fn,
+                settle_polls=settle_polls,
+                log=log,
+                expected_main_sha=main_sha,
+                main_sha_getter=api.get_main_sha,
+            )
+        except MainMovedError as exc:
+            if clock_fn() >= deadline:
+                raise ReleaseError(f"timed out waiting for checks: {exc}") from exc
+            log(f"{exc}; restarting check wait on {exc.current}")
+            main_sha = exc.current
+            skipped = refresh_state()
+            if skipped is not None:
+                return skipped
+            continue
 
-    pulls = collect_merged_prs(api, since, log=log)
-    metadata = gather_pr_metadata(api, pulls, repository)
-    body = update_changelog.build_release_body(
-        metadata, previous_tag, plan.tag, repository, verified_sha=main_sha
-    )
-    name = plan.name
+        # Refresh release and tag state immediately before creation so a racing tag
+        # cannot collide with the selected number.
+        skipped = refresh_state()
+        if skipped is not None:
+            return skipped
 
-    # Final verification after the metadata reads: never tag a SHA that is no
-    # longer the tip of main.
-    current_main = api.get_main_sha()
-    if current_main != main_sha:
-        raise ReleaseError(
-            f"main moved from {main_sha} to {current_main} before creating "
-            "the release; aborting without creating a release"
+        plan = plan_release(kind, releases, tags, version)
+        latest = latest_sequence_release(releases, policy.sequence, version)
+        previous_tag: str | None = None
+        since: datetime | None = None
+        if latest is not None:
+            _, latest_release = latest
+            previous_tag = str(latest_release.get("tag_name") or "") or None
+            since = release_timestamp(latest_release)
+        else:
+            previous_tag = latest_tag_for_sequence(tags, policy.sequence, version)
+
+        pulls = collect_merged_prs(api, since, log=log)
+        metadata = gather_pr_metadata(api, pulls, repository)
+        body = update_changelog.build_release_body(
+            metadata, previous_tag, plan.tag, repository, verified_sha=main_sha
         )
-    payload = {
-        "tag_name": plan.tag,
-        "target_commitish": main_sha,
-        "name": name,
-        "body": body,
-        "draft": False,
-        "prerelease": plan.prerelease,
-        "make_latest": plan.make_latest,
-    }
-    log(f"creating {plan.tag} ({name}) on {main_sha}")
-    try:
-        release = api.create_release(payload)
-    except GitHubError as exc:
-        raise ReleaseError(f"failed to create release {plan.tag}: {exc}") from exc
-    log(f"created {plan.tag}: {release.get('html_url', '')}")
-    return ReleaseResult(
-        created=True,
-        reason="created",
-        tag=plan.tag,
-        name=name,
-        sha=main_sha,
-        body=body,
-        release=release,
-    )
+        name = plan.name
+
+        # Final verification after the metadata reads: never tag a SHA that is no
+        # longer the tip of main; restart the bounded wait on the new tip.
+        current_main = api.get_main_sha()
+        if current_main != main_sha:
+            moved = MainMovedError(
+                main_sha, current_main, "before creating the release"
+            )
+            if clock_fn() >= deadline:
+                raise ReleaseError(f"timed out waiting for checks: {moved}") from moved
+            log(f"{moved}; restarting check wait on {current_main}")
+            main_sha = current_main
+            skipped = refresh_state()
+            if skipped is not None:
+                return skipped
+            continue
+
+        payload = {
+            "tag_name": plan.tag,
+            "target_commitish": main_sha,
+            "name": name,
+            "body": body,
+            "draft": False,
+            "prerelease": plan.prerelease,
+            "make_latest": plan.make_latest,
+        }
+        log(f"creating {plan.tag} ({name}) on {main_sha}")
+        try:
+            release = api.create_release(payload)
+        except GitHubError as exc:
+            if exc.status == 422:
+                refreshed = api.list_releases()
+                raced_tag = already_released(
+                    api, refreshed, main_sha, kind=kind, version=version
+                )
+                if raced_tag:
+                    reason = (
+                        f"main {main_sha} became released as {raced_tag} "
+                        "while creating the release"
+                    )
+                    log(f"skip: {reason}")
+                    return ReleaseResult(
+                        created=False,
+                        reason=reason,
+                        sha=main_sha,
+                        tag=raced_tag,
+                    )
+            raise ReleaseError(
+                f"failed to create release {plan.tag}: {exc}"
+            ) from exc
+        log(f"created {plan.tag}: {release.get('html_url', '')}")
+        return ReleaseResult(
+            created=True,
+            reason="created",
+            tag=plan.tag,
+            name=name,
+            sha=main_sha,
+            body=body,
+            release=release,
+        )
 
 
 @dataclass(frozen=True)
@@ -1043,7 +1138,10 @@ def main(argv: list[str] | None = None) -> int:
         "--wait-timeout-seconds",
         type=int,
         default=5400,
-        help="maximum seconds to wait for check runs (default: 5400)",
+        help=(
+            "maximum total seconds to wait for green checks across main "
+            "restarts (default: 5400)"
+        ),
     )
     parser.add_argument(
         "--poll-seconds",
@@ -1055,12 +1153,18 @@ def main(argv: list[str] | None = None) -> int:
         "--settle-polls",
         type=int,
         default=2,
-        help="consecutive green polls required before releasing (default: 2)",
+        help=(
+            "consecutive green polls required on a stable main before "
+            "releasing (default: 2)"
+        ),
     )
     parser.add_argument(
         "--force-cadence",
         action="store_true",
-        help="skip the configured cadence interval check; check gates still apply",
+        help=(
+            "skip the scheduled window and interval cadence checks; check "
+            "gates still apply"
+        ),
     )
     parser.add_argument(
         "--policy",

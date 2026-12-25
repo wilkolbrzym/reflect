@@ -53,6 +53,14 @@ def main() -> int:
                 f"{label}: expected substring {expected!r}, got {errors!r}",
             )
 
+    def expect_ok(label: str, mutate) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            copy_repository(root)
+            mutate(root)
+            errors = conformance_check.collect_errors(root)
+            check(not errors, f"{label}: expected no errors, got {errors!r}")
+
     errors = conformance_check.collect_errors(ROOT)
     check(not errors, f"repository conformance check must pass: {errors!r}")
 
@@ -61,10 +69,37 @@ def main() -> int:
         lambda root: (root / ".github" / "workflows" / "canary-release.yml").write_text(
             (root / ".github" / "workflows" / "canary-release.yml")
             .read_text(encoding="utf-8")
-            .replace('cron: "0 22 * * *"', 'cron: "0 0 * * *"'),
+            .replace('cron: "0 * * * *"', 'cron: "15 * * * *"'),
             encoding="utf-8",
         ),
-        "does not match release policy schedule_utc",
+        "does not match release policy schedule_utc minute",
+    )
+    expect_error(
+        "release policy cron not hourly",
+        lambda root: (root / ".github" / "workflows" / "canary-release.yml").write_text(
+            (root / ".github" / "workflows" / "canary-release.yml")
+            .read_text(encoding="utf-8")
+            .replace('cron: "0 * * * *"', 'cron: "0 22 * * *"'),
+            encoding="utf-8",
+        ),
+        "hourly tick at the schedule minute",
+    )
+    expect_ok(
+        "release policy non-zero schedule minute",
+        lambda root: (
+            (root / ".github" / "release-policy.json").write_text(
+                (root / ".github" / "release-policy.json")
+                .read_text(encoding="utf-8")
+                .replace('"schedule_utc": "22:00"', '"schedule_utc": "22:30"'),
+                encoding="utf-8",
+            ),
+            (root / ".github" / "workflows" / "canary-release.yml").write_text(
+                (root / ".github" / "workflows" / "canary-release.yml")
+                .read_text(encoding="utf-8")
+                .replace('cron: "0 * * * *"', 'cron: "30 * * * *"'),
+                encoding="utf-8",
+            ),
+        ),
     )
     expect_error(
         "release policy interval invalid",
