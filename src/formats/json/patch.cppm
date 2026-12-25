@@ -455,6 +455,13 @@ class small_list {
     ++count_;
   }
 
+  T& operator[](std::size_t index) noexcept {
+    return overflow_.empty() ? inline_[index] : overflow_[index];
+  }
+  const T& operator[](std::size_t index) const noexcept {
+    return overflow_.empty() ? inline_[index] : overflow_[index];
+  }
+
   const T* data() const noexcept {
     return overflow_.empty() ? inline_.data() : overflow_.data();
   }
@@ -465,6 +472,88 @@ class small_list {
   std::vector<T> overflow_;
   std::size_t count_ = 0;
 };
+
+struct canonical_member {
+  std::string_view key;
+  engine::value value;
+};
+
+// Canonical view of an engine object: unique keys in first-occurrence order,
+// each paired with the value of the key's last occurrence. Matches the
+// canonicalization performed when converting documents to patch nodes.
+class canonical_object_view {
+ public:
+  static constexpr std::size_t inline_capacity = 16;
+
+  canonical_object_view() = default;
+  explicit canonical_object_view(engine::value object) { build(object); }
+
+  void build(engine::value object) {
+    const std::size_t count = object.size();
+    const bool use_index = count > kIndexedObjectThreshold;
+    if (use_index) {
+      index_.emplace();
+      index_->reserve(count);
+    }
+    for (std::size_t position = 0; position < count; ++position) {
+      const std::string_view key = object.key_at(position);
+      const engine::value value = object[position];
+      if (use_index) {
+        const auto inserted =
+            index_->try_emplace(key, members_.size());
+        if (inserted.second) {
+          members_.push(canonical_member{key, value});
+        } else {
+          members_[inserted.first->second].value = value;
+        }
+        continue;
+      }
+      bool found = false;
+      for (std::size_t existing = 0; existing < members_.size();
+           ++existing) {
+        if (members_[existing].key == key) {
+          members_[existing].value = value;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        members_.push(canonical_member{key, value});
+      }
+    }
+  }
+
+  std::size_t size() const noexcept { return members_.size(); }
+
+  const canonical_member& operator[](std::size_t index) const noexcept {
+    return members_[index];
+  }
+
+  const canonical_member* find(std::string_view key) const {
+    if (index_) {
+      const auto found = index_->find(key);
+      if (found == index_->end()) {
+        return nullptr;
+      }
+      return &members_[found->second];
+    }
+    for (std::size_t position = 0; position < members_.size(); ++position) {
+      if (members_[position].key == key) {
+        return &members_[position];
+      }
+    }
+    return nullptr;
+  }
+
+ private:
+  small_list<canonical_member, inline_capacity> members_;
+  std::optional<std::unordered_map<std::string_view, std::size_t>> index_;
+};
+
+inline bool is_container_value(engine::value input) noexcept {
+  const engine::kind kind = input.type();
+  return kind == engine::kind::array || kind == engine::kind::object;
+}
 
 struct emit_frame {
   const node* source = nullptr;
@@ -544,6 +633,111 @@ inline std::uint32_t emit_node(engine::builder& out, const node& input) {
 inline engine::document to_document(const node& input) {
   engine::builder out;
   return out.finish(emit_node(out, input));
+}
+
+inline std::uint32_t emit_value_scalar(engine::builder& out,
+                                       engine::value input) {
+  switch (input.type()) {
+    case engine::kind::null_value:
+      return out.make_null();
+    case engine::kind::boolean:
+      return out.make_bool(input.as_bool());
+    case engine::kind::integer:
+      return out.make_int64(input.as_int64());
+    case engine::kind::floating:
+      return out.make_double(input.as_double());
+    case engine::kind::string:
+      return out.make_string(input.as_string());
+    case engine::kind::array:
+    case engine::kind::object:
+      return out.make_null();
+  }
+  return out.make_null();
+}
+
+struct value_emit_frame {
+  engine::value source;
+  std::string_view key;
+  std::size_t next = 0;
+  small_list<std::uint32_t, 4> elements;
+  small_list<engine::builder::object_entry, 8> members;
+  canonical_object_view object;
+};
+
+inline void push_value_emit_frame(small_stack<value_emit_frame, 8>& stack,
+                                  engine::value source,
+                                  std::string_view key) {
+  value_emit_frame frame;
+  frame.source = source;
+  frame.key = key;
+  if (source.type() == engine::kind::array) {
+    frame.elements.reserve(source.size());
+  } else {
+    frame.object.build(source);
+    frame.members.reserve(frame.object.size());
+  }
+  stack.push(std::move(frame));
+}
+
+inline std::uint32_t emit_value(engine::builder& out, engine::value input) {
+  if (!is_container_value(input)) {
+    return emit_value_scalar(out, input);
+  }
+  small_stack<value_emit_frame, 8> stack;
+  push_value_emit_frame(stack, input, {});
+  std::uint32_t root = 0;
+  while (!stack.empty()) {
+    value_emit_frame& top = stack.top();
+    const engine::kind source_kind = top.source.type();
+    const std::size_t count = source_kind == engine::kind::array
+                                  ? top.source.size()
+                                  : top.object.size();
+    if (top.next < count) {
+      const std::size_t index = top.next++;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      reflect::sanitize::runtime::check_patch_frame_next_witness(
+          count, top.next, reflect::sanitize::runtime::site_patch_emit_next);
+#endif
+      engine::value child;
+      std::string_view key;
+      if (source_kind == engine::kind::array) {
+        child = top.source[index];
+      } else {
+        const canonical_member& member = top.object[index];
+        key = member.key;
+        child = member.value;
+      }
+      if (is_container_value(child)) {
+        push_value_emit_frame(stack, child, key);
+      } else {
+        const std::uint32_t id = emit_value_scalar(out, child);
+        if (source_kind == engine::kind::array) {
+          top.elements.push(id);
+        } else {
+          top.members.push(engine::builder::object_entry{key, id});
+        }
+      }
+      continue;
+    }
+    const std::uint32_t id =
+        source_kind == engine::kind::array
+            ? out.make_array_from(top.elements.data(), top.elements.size())
+            : out.make_object_from(top.members.data(), top.members.size());
+    const std::string_view completed_key = top.key;
+    stack.pop();
+    if (stack.empty()) {
+      root = id;
+    } else {
+      value_emit_frame& parent = stack.top();
+      if (parent.source.type() == engine::kind::array) {
+        parent.elements.push(id);
+      } else {
+        parent.members.push(
+            engine::builder::object_entry{completed_key, id});
+      }
+    }
+  }
+  return root;
 }
 
 inline const node* find_member(const node& object, std::string_view key) {
@@ -659,6 +853,122 @@ inline bool equal(const node& left_root, const node& right_root) {
         const std::size_t index = frame.next++;
         left = &frame.left->children[index];
         right = &frame.right->children[index];
+      }
+      descended = true;
+      break;
+    }
+    if (!descended) {
+      return true;
+    }
+  }
+}
+
+inline bool value_leaf_equal(engine::value left,
+                             engine::value right) noexcept {
+  const engine::kind left_kind = left.type();
+  const engine::kind right_kind = right.type();
+  const bool left_number = left_kind == engine::kind::integer ||
+                           left_kind == engine::kind::floating;
+  const bool right_number = right_kind == engine::kind::integer ||
+                            right_kind == engine::kind::floating;
+  if (left_number && right_number) {
+    if (left_kind == engine::kind::integer &&
+        right_kind == engine::kind::integer) {
+      return left.as_int64() == right.as_int64();
+    }
+    if (left_kind == engine::kind::floating &&
+        right_kind == engine::kind::floating) {
+      return left.as_double() == right.as_double();
+    }
+    if (left_kind == engine::kind::integer) {
+      return int_equals_double(left.as_int64(), right.as_double());
+    }
+    return int_equals_double(right.as_int64(), left.as_double());
+  }
+  if (left_kind != right_kind) {
+    return false;
+  }
+  switch (left_kind) {
+    case engine::kind::null_value:
+      return true;
+    case engine::kind::boolean:
+      return left.as_bool() == right.as_bool();
+    case engine::kind::string:
+      return left.as_string() == right.as_string();
+    case engine::kind::array:
+    case engine::kind::object:
+      return false;
+    case engine::kind::integer:
+    case engine::kind::floating:
+      return false;
+  }
+  return false;
+}
+
+struct value_equal_frame {
+  engine::value left;
+  engine::value right;
+  std::size_t next = 0;
+  bool object = false;
+  canonical_object_view left_object;
+  canonical_object_view right_object;
+};
+
+inline bool equal_values(engine::value left_root, engine::value right_root) {
+  small_stack<value_equal_frame, 16> frames;
+  engine::value left = left_root;
+  engine::value right = right_root;
+  for (;;) {
+    const engine::kind left_kind = left.type();
+    const engine::kind right_kind = right.type();
+    if (left_kind == engine::kind::object &&
+        right_kind == engine::kind::object) {
+      value_equal_frame frame;
+      frame.left = left;
+      frame.right = right;
+      frame.object = true;
+      frame.left_object.build(left);
+      frame.right_object.build(right);
+      if (frame.left_object.size() != frame.right_object.size()) {
+        return false;
+      }
+      frames.push(std::move(frame));
+    } else if (left_kind == engine::kind::array &&
+               right_kind == engine::kind::array) {
+      if (left.size() != right.size()) {
+        return false;
+      }
+      value_equal_frame frame;
+      frame.left = left;
+      frame.right = right;
+      frames.push(std::move(frame));
+    } else if (!value_leaf_equal(left, right)) {
+      return false;
+    }
+
+    bool descended = false;
+    while (!frames.empty()) {
+      value_equal_frame& frame = frames.top();
+      if (frame.object) {
+        if (frame.next >= frame.left_object.size()) {
+          frames.pop();
+          continue;
+        }
+        const canonical_member& entry = frame.left_object[frame.next++];
+        const canonical_member* other = frame.right_object.find(entry.key);
+        if (other == nullptr) {
+          return false;
+        }
+        left = entry.value;
+        right = other->value;
+      } else {
+        if (frame.next >= frame.left.size()) {
+          frames.pop();
+          continue;
+        }
+        const std::size_t index = frame.next++;
+        left = frame.left[index];
+        right = frame.right[index];
       }
       descended = true;
       break;
@@ -1071,8 +1381,18 @@ class diff_emitter {
     replace_name_ = append("replace");
   }
 
+  std::uint32_t emit(diff_operation_name name, std::string_view path) {
+    return emit(name, path, nullptr);
+  }
+
   std::uint32_t emit(diff_operation_name name, std::string_view path,
-                     const node* value) {
+                     engine::value value) {
+    return emit(name, path, &value);
+  }
+
+ private:
+  std::uint32_t emit(diff_operation_name name, std::string_view path,
+                     const engine::value* value) {
     const text_range op_name = name_range(name);
     std::array<engine::builder::range_entry, 3> members{};
     members[0] = engine::builder::range_entry{
@@ -1083,13 +1403,12 @@ class diff_emitter {
     std::size_t count = 2;
     if (value != nullptr) {
       members[2] = engine::builder::range_entry{
-          value_key_.offset, value_key_.length, emit_node(out_, *value)};
+          value_key_.offset, value_key_.length, emit_value(out_, *value)};
       count = 3;
     }
     return out_.make_object_from_ranges(members.data(), count);
   }
 
- private:
   text_range append(std::string_view text) {
     return text_range{out_.append_text(text),
                       static_cast<std::uint32_t>(text.size())};
@@ -1125,29 +1444,29 @@ enum class diff_task_kind : std::uint8_t {
 
 struct diff_task {
   diff_task_kind kind = diff_task_kind::compare;
-  const node* left = nullptr;
-  const node* right = nullptr;
+  engine::value left;
+  engine::value right;
   std::size_t path_id = 0;
 };
 
-inline void diff_nodes(const node& left_root, const node& right_root,
-                       std::string_view root_path, engine::builder& out,
-                       std::vector<std::uint32_t>& operation_ids) {
-  if (equal(left_root, right_root)) {
+inline void diff_values(engine::value left_root, engine::value right_root,
+                        std::string_view root_path, engine::builder& out,
+                        std::vector<std::uint32_t>& operation_ids) {
+  if (equal_values(left_root, right_root)) {
     return;
   }
   path_arena paths;
   std::string path_buffer;
   diff_emitter emitter{out};
   small_stack<diff_task, 8> stack;
-  stack.push(diff_task{diff_task_kind::compare, &left_root, &right_root, 0});
+  stack.push(diff_task{diff_task_kind::compare, left_root, right_root, 0});
   while (!stack.empty()) {
     const diff_task task = stack.top();
     stack.pop();
     if (task.kind == diff_task_kind::emit_remove) {
       build_path(paths, root_path, task.path_id, path_buffer);
       operation_ids.push_back(emitter.emit(diff_operation_name::remove,
-                                           path_buffer, nullptr));
+                                           path_buffer));
       continue;
     }
     if (task.kind == diff_task_kind::emit_add) {
@@ -1162,93 +1481,91 @@ inline void diff_nodes(const node& left_root, const node& right_root,
                                            path_buffer, task.right));
       continue;
     }
-    const node& left = *task.left;
-    const node& right = *task.right;
-    if (left.kind == engine::kind::object &&
-        right.kind == engine::kind::object) {
+    const engine::kind left_kind = task.left.type();
+    const engine::kind right_kind = task.right.type();
+    if (left_kind == engine::kind::object &&
+        right_kind == engine::kind::object) {
+      const canonical_object_view left_object{task.left};
+      const canonical_object_view right_object{task.right};
       // Push right-only adds first so left-side work executes before them.
-      for (std::size_t i = right.children.size(); i-- > 0;) {
-        const node& entry = right.children[i];
-        if (find_member(left, entry.key) == nullptr) {
+      for (std::size_t i = right_object.size(); i-- > 0;) {
+        const canonical_member& entry = right_object[i];
+        if (left_object.find(entry.key) == nullptr) {
           const std::size_t id =
               paths.add(task.path_id, escape_token(entry.key));
-          stack.push(diff_task{diff_task_kind::emit_add, nullptr, &entry, id});
+          stack.push(
+              diff_task{diff_task_kind::emit_add, {}, entry.value, id});
         }
       }
-      for (std::size_t i = left.children.size(); i-- > 0;) {
-        const node& entry = left.children[i];
-        const node* other = find_member(right, entry.key);
+      for (std::size_t i = left_object.size(); i-- > 0;) {
+        const canonical_member& entry = left_object[i];
+        const canonical_member* other = right_object.find(entry.key);
         if (other == nullptr) {
           const std::size_t id =
               paths.add(task.path_id, escape_token(entry.key));
           stack.push(
-              diff_task{diff_task_kind::emit_remove, nullptr, nullptr, id});
+              diff_task{diff_task_kind::emit_remove, {}, {}, id});
           continue;
         }
-        const bool left_container = entry.kind == engine::kind::array ||
-                                    entry.kind == engine::kind::object;
-        const bool right_container = other->kind == engine::kind::array ||
-                                     other->kind == engine::kind::object;
+        const bool left_container = is_container_value(entry.value);
+        const bool right_container = is_container_value(other->value);
         if (left_container && right_container &&
-            entry.kind == other->kind) {
+            entry.value.type() == other->value.type()) {
           const std::size_t id =
               paths.add(task.path_id, escape_token(entry.key));
-          stack.push(
-              diff_task{diff_task_kind::compare, &entry, other, id});
-        } else if (!leaf_equal(entry, *other)) {
+          stack.push(diff_task{diff_task_kind::compare, entry.value,
+                               other->value, id});
+        } else if (!value_leaf_equal(entry.value, other->value)) {
           const std::size_t id =
               paths.add(task.path_id, escape_token(entry.key));
-          stack.push(
-              diff_task{diff_task_kind::emit_replace, nullptr, other, id});
+          stack.push(diff_task{diff_task_kind::emit_replace, {},
+                               other->value, id});
         }
       }
       continue;
     }
-    if (left.kind == engine::kind::array &&
-        right.kind == engine::kind::array) {
+    if (left_kind == engine::kind::array &&
+        right_kind == engine::kind::array) {
+      const std::size_t left_size = task.left.size();
+      const std::size_t right_size = task.right.size();
       const std::size_t common =
-          left.children.size() < right.children.size()
-              ? left.children.size()
-              : right.children.size();
-      if (right.children.size() > common) {
+          left_size < right_size ? left_size : right_size;
+      if (right_size > common) {
         const std::size_t add_path_id =
             paths.add(task.path_id, std::string{"-"});
-        for (std::size_t i = right.children.size(); i-- > common;) {
-          stack.push(diff_task{diff_task_kind::emit_add, nullptr,
-                               &right.children[i], add_path_id});
+        for (std::size_t i = right_size; i-- > common;) {
+          stack.push(diff_task{diff_task_kind::emit_add, {},
+                               task.right[i], add_path_id});
         }
       }
-      for (std::size_t i = common; i < left.children.size(); ++i) {
+      for (std::size_t i = common; i < left_size; ++i) {
         const std::size_t id = paths.add(task.path_id, std::to_string(i));
-        stack.push(
-            diff_task{diff_task_kind::emit_remove, nullptr, nullptr, id});
+        stack.push(diff_task{diff_task_kind::emit_remove, {}, {}, id});
       }
       for (std::size_t i = common; i-- > 0;) {
-        const node& left_child = left.children[i];
-        const node& right_child = right.children[i];
-        const bool left_container = left_child.kind == engine::kind::array ||
-                                    left_child.kind == engine::kind::object;
-        const bool right_container = right_child.kind == engine::kind::array ||
-                                     right_child.kind == engine::kind::object;
+        const engine::value left_child = task.left[i];
+        const engine::value right_child = task.right[i];
+        const bool left_container = is_container_value(left_child);
+        const bool right_container = is_container_value(right_child);
         if (left_container && right_container &&
-            left_child.kind == right_child.kind) {
+            left_child.type() == right_child.type()) {
           const std::size_t id =
               paths.add(task.path_id, std::to_string(i));
-          stack.push(diff_task{diff_task_kind::compare, &left_child,
-                               &right_child, id});
-        } else if (!leaf_equal(left_child, right_child)) {
+          stack.push(diff_task{diff_task_kind::compare, left_child,
+                               right_child, id});
+        } else if (!value_leaf_equal(left_child, right_child)) {
           const std::size_t id =
               paths.add(task.path_id, std::to_string(i));
-          stack.push(diff_task{diff_task_kind::emit_replace, nullptr,
-                               &right_child, id});
+          stack.push(diff_task{diff_task_kind::emit_replace, {},
+                               right_child, id});
         }
       }
       continue;
     }
-    if (!leaf_equal(left, right)) {
+    if (!value_leaf_equal(task.left, task.right)) {
       build_path(paths, root_path, task.path_id, path_buffer);
       operation_ids.push_back(emitter.emit(diff_operation_name::replace,
-                                           path_buffer, &right));
+                                           path_buffer, task.right));
     }
   }
 }
@@ -1505,12 +1822,10 @@ inline engine::result<engine::document> apply_patch(
 
 inline engine::result<engine::document> diff(const engine::document& left,
                                              const engine::document& right) {
-  const detail::node left_node = detail::from_value(left.root());
-  const detail::node right_node = detail::from_value(right.root());
   engine::builder out;
   std::vector<std::uint32_t> operation_ids;
-  detail::diff_nodes(left_node, right_node, std::string_view{}, out,
-                     operation_ids);
+  detail::diff_values(left.root(), right.root(), std::string_view{}, out,
+                      operation_ids);
   return out.finish(out.make_array(std::move(operation_ids)));
 }
 

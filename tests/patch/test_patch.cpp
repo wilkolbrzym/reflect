@@ -2016,4 +2016,110 @@ void expect_diff_structure(const document& patch_document,
       }
     }};
 
+// @test patch.diff.value_duplicate_canonicalization
+[[maybe_unused]] static const registrar test_patch_diff_value_duplicates{
+    "patch.diff.value_duplicate_canonicalization", [] {
+      reflect::engine::builder left_builder;
+      const std::uint32_t left_first = left_builder.make_int64(1);
+      const std::uint32_t left_nested_first =
+          left_builder.make_int64(1);
+      const std::uint32_t left_nested_last =
+          left_builder.make_int64(2);
+      const std::uint32_t left_nested_old = left_builder.make_object(
+          {{"k", left_nested_first}, {"k", left_nested_last}});
+      const std::uint32_t left_nested_update =
+          left_builder.make_int64(9);
+      const std::uint32_t left_nested_new = left_builder.make_object(
+          {{"k", left_nested_update}});
+      const document left = left_builder.finish(left_builder.make_object(
+          {{"a", left_first},
+           {"b", left_nested_old},
+           {"a", left_nested_new}}));
+
+      reflect::engine::builder right_builder;
+      const std::uint32_t right_nested_update =
+          right_builder.make_int64(9);
+      const std::uint32_t right_nested_new = right_builder.make_object(
+          {{"k", right_nested_update}});
+      const std::uint32_t right_b_nested = right_builder.make_int64(3);
+      const std::uint32_t right_b = right_builder.make_object(
+          {{"k", right_b_nested}});
+      const document right = right_builder.finish(
+          right_builder.make_object({{"b", right_b}, {"a", right_nested_new}}));
+
+      auto difference = diff(left, right);
+      check(difference.has_value(), "duplicate nested diff succeeds");
+      if (difference) {
+        expect_equal(
+            render(*difference),
+            std::string{
+                "[{\"op\":\"replace\",\"path\":\"/b/k\",\"value\":3}]"},
+            "duplicate nested diff canonicalizes last values");
+        auto applied = apply_patch(left, parse_ok(render(*difference)));
+        check(applied.has_value(), "duplicate nested diff applies");
+        if (applied) {
+          auto residual = diff(*applied, right);
+          check(residual.has_value() && render(*residual) == "[]",
+                "duplicate nested diff roundtrip is empty");
+        }
+      }
+
+      reflect::engine::builder duplicate_builder;
+      const std::uint32_t duplicate_first =
+          duplicate_builder.make_int64(1);
+      const std::uint32_t duplicate_last =
+          duplicate_builder.make_int64(2);
+      const document duplicate_doc = duplicate_builder.finish(
+          duplicate_builder.make_object(
+              {{"x", duplicate_first}, {"x", duplicate_last}}));
+      auto same = diff(duplicate_doc, parse_ok(R"({"x":2})"));
+      check(same.has_value(), "duplicate equivalent diff succeeds");
+      if (same) {
+        expect_equal(render(*same), std::string{"[]"},
+                     "duplicate key last value matches single key");
+      }
+    }};
+
+// @test patch.diff.value_add_duplicate_emission_and_order
+[[maybe_unused]] static const registrar test_patch_diff_value_emission{
+    "patch.diff.value_add_duplicate_emission_and_order", [] {
+      const document left = parse_ok(R"({"z":1})");
+      reflect::engine::builder right_builder;
+      const std::uint32_t z = right_builder.make_int64(2);
+      const std::uint32_t x_first = right_builder.make_int64(1);
+      const std::uint32_t y = right_builder.make_int64(2);
+      const std::uint32_t x_last = right_builder.make_int64(3);
+      const std::uint32_t object = right_builder.make_object(
+          {{"x", x_first}, {"y", y}, {"x", x_last}});
+      const std::uint32_t d_first = right_builder.make_int64(1);
+      const std::uint32_t d_last = right_builder.make_int64(2);
+      const std::uint32_t array_entry = right_builder.make_object(
+          {{"d", d_first}, {"d", d_last}});
+      const std::uint32_t array =
+          right_builder.make_array({array_entry});
+      const document right = right_builder.finish(right_builder.make_object(
+          {{"z", z}, {"o", object}, {"a", array}}));
+
+      auto difference = diff(left, right);
+      check(difference.has_value(), "duplicate value emission diff succeeds");
+      if (difference) {
+        expect_equal(
+            render(*difference),
+            std::string{
+                "[{\"op\":\"replace\",\"path\":\"/z\",\"value\":2},"
+                "{\"op\":\"add\",\"path\":\"/o\","
+                "\"value\":{\"x\":3,\"y\":2}},"
+                "{\"op\":\"add\",\"path\":\"/a\","
+                "\"value\":[{\"d\":2}]}]"},
+            "added values canonicalize duplicates and preserve order");
+        auto applied = apply_patch(left, *difference);
+        check(applied.has_value(), "duplicate value diff applies");
+        if (applied) {
+          auto residual = diff(*applied, right);
+          check(residual.has_value() && render(*residual) == "[]",
+                "duplicate value diff roundtrip is empty");
+        }
+      }
+    }};
+
 }  // namespace
