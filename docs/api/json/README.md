@@ -18,6 +18,7 @@ The JSON frontend lives under `src/formats/json/` and is built on
 | `reflect.json.builder` | [builder.md](builder.md) | Fluent construction |
 | `reflect.json.io` | [io.md](io.md) | File helpers |
 | `reflect.json.patch` | [patch.md](patch.md) | RFC 6902 apply/diff |
+| `reflect.json.pointer` | [pointer.md](pointer.md) | RFC 6901 token parse/format and lookup |
 
 ## Umbrella module `reflect.json`
 
@@ -35,6 +36,7 @@ export import reflect.json.reflect;
 export import reflect.json.builder;
 export import reflect.json.io;
 export import reflect.json.patch;
+export import reflect.json.pointer;
 ```
 
 Notes:
@@ -73,13 +75,16 @@ After `import reflect.json;` (or `import reflect;`), these names in namespace
   `is_valid_many`; clean wrappers `minify`, `pretty`, `canonical`, `prune`,
   `merge`, `fingerprint`, `shape`.
 - From `reflect.json.builder`: `builder_options`, `builder`.
+- From `reflect.json.pointer`: `token_sequence`, `parse`, `format`,
+  `resolve`, `find`, and `contains` in namespace `reflect::json::pointer`
+  (module-specific namespace; see [pointer.md](pointer.md)).
 
 Module-specific namespaces stay authoritative: `reflect::json::scanner`,
 `reflect::json::parser`, `reflect::json::lexer`, `reflect::json::clean`,
-`reflect::json::ondemand`, and `reflect::json::io`/`patch` (with `io::` and
-`patch::` holding their own functions and aliases). `reflect.json.clean` also
-exposes the clean functions in `reflect::json::clean`; the top-level wrappers
-forward to them.
+`reflect::json::ondemand`, and `reflect::json::io`/`patch`/`pointer` (with
+`io::`, `patch::`, and `pointer::` holding their own functions and aliases).
+`reflect.json.clean` also exposes the clean functions in
+`reflect::json::clean`; the top-level wrappers forward to them.
 
 ## Shared JSON behavior
 
@@ -136,6 +141,7 @@ forward to them.
   serializer.
 - Clean imports engine, format, parser, scanner, and serializer.
 - Patch imports engine, format, parser.
+- Pointer imports engine only.
 - Stream imports engine, format, reflection, and on-demand.
 - Validate imports engine, format, clean, scanner, stream.
 - Builder imports engine, format, reflection, serializer.
