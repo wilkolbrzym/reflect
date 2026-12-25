@@ -337,9 +337,15 @@ Value semantics:
   for non-objects/out of range.
 - `find`/`find_field`/`find_field_unordered` are stateless, order-insensitive
   aliases honoring the document duplicate policy with results identical to a
-  full scan. `operator[](key)` uses the same policy-aware lookup. Positional
-  indexing (`operator[](index)`, `key_at`) caches child token positions per
-  document; results match sequential traversal. Lazily populated lookup and
+  full scan. `operator[](key)` uses the same policy-aware lookup. Lookup
+  indices are built lazily only for objects with at least eight members;
+  smaller objects use a direct tape scan. Positional indexing
+  (`operator[](index)`, `key_at`) resolves the first four child positions by
+  direct subtree skipping without allocating a cache slot and lazily caches
+  later positions in bounded per-document slots with inline storage for the
+  first eight cached children. Cache entries hold only token indices and
+  hashes, and every probe rechecks key bytes and the duplicate policy, so
+  results and offsets match sequential traversal. Lazily populated lookup and
   positional caches are synchronized for concurrent read-only access. Missing
   keys, wrong kinds, and out-of-range indices return invalid handles.
 - Character-array subscripts treat `N-1` bytes as the key; `N == 1` is the
