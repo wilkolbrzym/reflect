@@ -2624,3 +2624,83 @@ void expect_failure_at(
                  std::string_view{"/0"});
       }
     }};
+
+// @test stream.newline.line_fast_fallback
+[[maybe_unused]] static const registrar test_stream_newline_line_fast_fallback{
+    "stream.newline.line_fast_fallback", [] {
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+
+      document_stream scalars = parse_many("  1 2\n", newline);
+      auto first = scalars.next();
+      if (!first || !*first) {
+        fail("line fast first scalar missing");
+      }
+      const std::string_view first_source = (*first)->source();
+      check_eq(first_source, std::string_view{"1"});
+      check_eq((*first)->offset(), std::size_t{2});
+      check_eq((*first)->index(), std::size_t{0});
+      auto second = scalars.next();
+      check(!second.has_value(), "second value on same line must error");
+      expect_error(scalars.error(), 4, error_code::syntax, 1, 5, "/1",
+                   "expected newline after JSON value",
+                   "line fast trailing scalar fallback");
+
+      document_stream padded = parse_many("\r\n\n  {\"a\":1} \t\r\n2", newline);
+      auto padded_first = padded.next();
+      if (!padded_first || !*padded_first) {
+        fail("padded first document missing");
+      }
+      check_eq((*padded_first)->source(), std::string_view{"{\"a\":1}"});
+      check_eq((*padded_first)->offset(), std::size_t{5});
+      auto padded_second = padded.next();
+      if (!padded_second || !*padded_second) {
+        fail("padded second document missing");
+      }
+      check_eq((*padded_second)->source(), std::string_view{"2"});
+      check_eq((*padded_second)->index(), std::size_t{1});
+      auto padded_end = padded.next();
+      check(padded_end.has_value() && !padded_end->has_value(),
+            "padded stream ended");
+
+      document_stream malformed = parse_many("{\"a\":1} x\n", newline);
+      auto good = malformed.next();
+      if (!good || !*good) {
+        fail("malformed line first document missing");
+      }
+      check_eq((*good)->source(), std::string_view{"{\"a\":1}"});
+      auto bad = malformed.next();
+      check(!bad.has_value(), "trailing junk must error");
+      expect_error(malformed.error(), 8, error_code::syntax, 1, 9, "/1",
+                   "expected newline after JSON value",
+                   "line fast framing error precedence");
+
+      std::string raw = "{\"s\":\"";
+      raw.append(70, 'a');
+      raw.push_back('\n');
+      raw += "\"}\n";
+      document_stream embedded = parse_many(raw, newline);
+      auto embedded_next = embedded.next();
+      check(!embedded_next.has_value(), "raw newline must error");
+      expect_error(embedded.error(), 76, error_code::syntax, 1, 77, "/0",
+                   "unexpected newline inside newline_delimited document",
+                   "line fast raw newline fallback");
+
+      parse_options allow;
+      allow.allow_trailing = true;
+      stream_options trailing;
+      trailing.format = stream_format::newline_delimited;
+      trailing.value_options = allow;
+      document_stream trailing_stream = parse_many("1 2\n", trailing);
+      auto trailing_first = trailing_stream.next();
+      if (!trailing_first || !*trailing_first) {
+        fail("allow_trailing first document missing");
+      }
+      check_eq((*trailing_first)->source(), std::string_view{"1"});
+      auto trailing_second = trailing_stream.next();
+      check(!trailing_second.has_value(),
+            "allow_trailing keeps newline framing errors");
+      expect_error(trailing_stream.error(), 2, error_code::syntax, 1, 3, "/1",
+                   "expected newline after JSON value",
+                   "allow_trailing framing fallback");
+    }};

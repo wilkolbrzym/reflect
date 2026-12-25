@@ -38,7 +38,7 @@ inline bool validate_fast_stage2(
       options.validate_utf8
           ? (scanner::detail::kEscapedFlag | scanner::detail::kNonAsciiFlag)
           : scanner::detail::kEscapedFlag;
-  std::uint32_t state_stack[engine::format::hard_max_depth + 2];
+  static thread_local std::uint32_t state_stack[engine::format::hard_max_depth + 2];
   std::size_t depth = 0;
   std::uint32_t state = scanner::detail::kRootExpect;
   const std::uint32_t event_limit = static_cast<std::uint32_t>(event_count);
@@ -213,7 +213,31 @@ inline engine::result<std::size_t> validate_many(
     std::string_view input, const stream::stream_options& options = {}) {
   stream::detail::frame_state state;
   std::size_t count = 0;
+  const bool line_fast =
+      options.format == stream::stream_format::newline_delimited &&
+      !options.value_options.allow_trailing &&
+      options.value_options.duplicates !=
+          engine::format::duplicate_keys::reject;
   for (;;) {
+    if (line_fast) {
+      stream::detail::boundary range{};
+      const stream::detail::line_status status =
+          stream::detail::try_frame_newline_line(input, state, range);
+      if (status == stream::detail::line_status::end) {
+        break;
+      }
+      if (status == stream::detail::line_status::value) {
+        const std::string_view slice =
+            input.substr(range.begin, range.end - range.begin);
+        engine::result<void> validated =
+            validate_detail::validate_impl(slice, options.value_options);
+        if (validated) {
+          ++count;
+          stream::detail::commit_frame(state, options.format, range.end);
+          continue;
+        }
+      }
+    }
     engine::result<std::optional<stream::detail::boundary>> framed =
         stream::detail::frame_next(input, options, state);
     if (!framed) {
