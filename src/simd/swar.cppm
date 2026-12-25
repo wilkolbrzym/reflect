@@ -181,6 +181,70 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
   return size;
 }
 
+// Returns a 64-bit mask marking string-escape bytes in one block: control
+// bytes (< 0x20), '"' and '\\', plus bytes >= 0x80 when escape_non_ascii is
+// true.
+[[gnu::noinline]] std::uint64_t escape_block_mask_swar(
+    const char* data, bool escape_non_ascii) noexcept {
+  using namespace swar_detail;
+  const std::uint64_t ch_quote = splat('"');
+  const std::uint64_t ch_backslash = splat('\\');
+  const std::uint64_t non_ascii_mask =
+      escape_non_ascii ? kHigh : std::uint64_t{0};
+  std::uint64_t mask = 0;
+  for (std::size_t offset = 0; offset < 64; offset += 8) {
+    const std::uint64_t word = load_u64_le(data + offset);
+    const std::uint64_t special =
+        equal_high_bits(word, ch_quote) |
+        equal_high_bits(word, ch_backslash) | control_high_bits(word) |
+        (word & non_ascii_mask);
+    mask |= compress_high_bits(special)
+            << static_cast<unsigned int>(offset);
+  }
+  return mask;
+}
+
+// Word-at-a-time scan for the first string-escape byte. Bytes >= 0x80 only stop
+// the scan when escape_non_ascii is true; otherwise they pass through.
+[[gnu::noinline]] std::size_t scan_escape_run_swar(
+    std::string_view text, std::size_t pos, bool escape_non_ascii) noexcept {
+  const std::size_t size = text.size();
+  if (pos >= size) {
+    return size;
+  }
+  const char* const data = text.data();
+  const std::uint64_t ch_quote = swar_detail::splat('"');
+  const std::uint64_t ch_backslash = swar_detail::splat('\\');
+  const std::uint64_t non_ascii_mask =
+      escape_non_ascii ? swar_detail::kHigh : std::uint64_t{0};
+  while (size - pos >= 64) {
+    std::uint64_t stop = 0;
+    for (std::size_t offset = 0; offset < 64; offset += 8) {
+      const std::uint64_t word = load_u64_le(data + pos + offset);
+      const std::uint64_t special =
+          swar_detail::equal_high_bits(word, ch_quote) |
+          swar_detail::equal_high_bits(word, ch_backslash) |
+          swar_detail::control_high_bits(word) |
+          (word & non_ascii_mask);
+      stop |= swar_detail::compress_high_bits(special)
+              << static_cast<unsigned int>(offset);
+    }
+    if (stop != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(stop));
+    }
+    pos += 64;
+  }
+  while (pos < size) {
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte < 0x20U || byte == '"' || byte == '\\' ||
+        (escape_non_ascii && byte >= 0x80U)) {
+      return pos;
+    }
+    ++pos;
+  }
+  return size;
+}
+
 // Word-at-a-time skip over the four whitespace bytes.
 [[gnu::noinline]] std::size_t skip_whitespace_swar(std::string_view text,
                                                    std::size_t pos) noexcept {
