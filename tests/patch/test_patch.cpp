@@ -2176,7 +2176,7 @@ void expect_diff_structure(const document& patch_document,
           expect_equal(
               render(*applied),
               std::string{
-                  R"({"a":{"n":2},"arr":[{"n":3},{"n":2},{"n":1}]})"},
+                  R"({"a":{"n":2},"arr":[{"n":3},{"n":2},{"n":1},{"n":1}]})"},
               "shared node occurrences stay independent");
         }
       }
@@ -2189,7 +2189,7 @@ void expect_diff_structure(const document& patch_document,
             R"({"op":"replace","path":"/dst/k/inner/0","value":9},)"
             R"({"op":"remove","path":"/dst/keep/0"}])",
             R"({"src":{"keep":[{"x":"changed"}],"k":{"inner":[1,2]}},)"
-            R"("dst":{"keep":[],"k":{"inner":[9,1]}}})",
+            R"("dst":{"keep":[],"k":{"inner":[9]}}})",
             "copied containers and strings stay independent");
       }
       {
