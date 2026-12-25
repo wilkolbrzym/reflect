@@ -16,6 +16,11 @@ option(REFLECT_BUILD_EXAMPLES "Build the Reflect examples" ON)
 option(REFLECT_BUILD_BENCHMARKS "Build the Reflect benchmarks" ON)
 option(REFLECT_BUILD_FUZZERS "Build Clang libFuzzer harnesses" OFF)
 option(REFLECT_BUILD_TOOLS "Build optional developer tools" OFF)
+option(
+  REFLECT_ENABLE_AVX2_MODULES
+  "Compile the JSON scanner and parser modules and their importers with -mavx2"
+  OFF
+)
 option(REFLECT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(
   REFLECTSAN_ENABLE
@@ -119,6 +124,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|X86)$")
   endif()
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64|armv8.*)$")
   list(APPEND REFLECT_MODULE_SOURCES src/simd/neon.cppm)
+endif()
+
+# Dedicated fast-path coverage build: compile the JSON scanner and parser
+# modules with -mavx2 so the scanner __AVX2__ event-writer and number
+# validator blocks are part of the build under test. Module importers share
+# the AVX calling convention, so the option propagates -mavx2 to the reflect
+# target and its dependents. The default configuration leaves these blocks
+# disabled and keeps the library executable on x86 hosts without AVX2.
+if(REFLECT_ENABLE_AVX2_MODULES AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|X86)$")
+  message(FATAL_ERROR "REFLECT_ENABLE_AVX2_MODULES requires an x86 processor")
+endif()
+if(REFLECT_ENABLE_AVX2_MODULES AND NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+  message(FATAL_ERROR "REFLECT_ENABLE_AVX2_MODULES requires GCC or Clang")
+endif()
+if(REFLECT_ENABLE_AVX2_MODULES)
+  target_compile_options(reflect PUBLIC -mavx2)
 endif()
 
 target_sources(
