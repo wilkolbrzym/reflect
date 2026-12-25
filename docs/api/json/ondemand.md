@@ -385,9 +385,9 @@ bool contains(const owning_document& doc, std::string_view pointer);
 ```
 
 - `resolve` traverses the structural tape without materializing a DOM. It
-  reuses `reflect.json.pointer::parse` for RFC 6901 token splitting, escape
-  decoding, and pre-validation, so syntax order and array index grammar match
-  the DOM pointer helpers.
+  shares the `reflect.json.pointer` RFC 6901 token validation and decoding
+  walker, so syntax order, escape handling, and array index grammar match the
+  DOM pointer helpers.
 - Error diagnostics match `reflect.json.pointer::resolve` exactly: the same
   `invalid_pointer`, `missing_key`, `out_of_range`, and `type_mismatch` codes
   and messages, the raw pointer bytes in `path` (including embedded NUL), and

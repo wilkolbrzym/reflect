@@ -165,6 +165,146 @@ inline bool parse_array_index(std::string_view token,
   return true;
 }
 
+enum class syntax_status : std::uint8_t {
+  ok,
+  missing_slash,
+  invalid_escape,
+};
+
+struct syntax_result {
+  syntax_status status = syntax_status::ok;
+  std::size_t token_count = 0;
+};
+
+// Validates the complete pointer before traversal and counts reference tokens.
+inline syntax_result scan_pointer_syntax(std::string_view pointer) noexcept {
+  if (pointer.empty()) {
+    return {};
+  }
+  if (pointer.front() != '/') {
+    return {syntax_status::missing_slash, 0};
+  }
+  std::size_t token_count = 0;
+  for (std::size_t i = 0; i < pointer.size(); ++i) {
+    const char character = pointer[i];
+    if (character == '/') {
+      ++token_count;
+    } else if (character == '~') {
+      if (i + 1 >= pointer.size() ||
+          (pointer[i + 1] != '0' && pointer[i + 1] != '1')) {
+        return {syntax_status::invalid_escape, 0};
+      }
+      ++i;
+    }
+  }
+  return {syntax_status::ok, token_count};
+}
+
+// Visits decoded tokens after scan_pointer_syntax returned ok and pointer is
+// nonempty. Unescaped tokens are passed as views into pointer; escaped tokens
+// use one reusable scratch buffer, avoiding per-token allocations. visit
+// returns false to stop early.
+template <class Visit>
+inline void visit_pointer_tokens(std::string_view pointer, Visit&& visit) {
+  std::string decoded;
+  std::size_t position = 1;
+  for (;;) {
+    const std::size_t slash = pointer.find('/', position);
+    const std::size_t end =
+        slash == std::string_view::npos ? pointer.size() : slash;
+    const std::string_view raw =
+        pointer.substr(position, end - position);
+    if (raw.find('~') == std::string_view::npos) {
+      if (!visit(raw)) {
+        return;
+      }
+    } else {
+      decoded.clear();
+      decoded.reserve(raw.size());
+      for (std::size_t i = 0; i < raw.size(); ++i) {
+        const char character = raw[i];
+        if (character != '~') {
+          decoded.push_back(character);
+          continue;
+        }
+        const char escape = raw[++i];
+        decoded.push_back(escape == '0' ? '~' : '/');
+      }
+      if (!visit(std::string_view{decoded})) {
+        return;
+      }
+    }
+    if (slash == std::string_view::npos) {
+      return;
+    }
+    position = slash + 1;
+  }
+}
+
+// Shared RFC 6901 traversal for engine and on-demand value handles. The
+// failure callback constructs the caller's error with the same code, message,
+// and failing value, preserving both zero-location and located contracts.
+template <class Value, class Fail>
+inline engine::result<Value> walk_pointer_tokens(
+    const Value& root, std::string_view pointer, Fail&& fail) {
+  if (!root.valid()) {
+    return fail(root, engine::error_code::missing_key,
+                std::string{"invalid root value"});
+  }
+  const syntax_result syntax = scan_pointer_syntax(pointer);
+  if (syntax.status == syntax_status::missing_slash) {
+    return fail(root, engine::error_code::invalid_pointer,
+                std::string{"pointer must start with '/'"});
+  }
+  if (syntax.status == syntax_status::invalid_escape) {
+    return fail(root, engine::error_code::invalid_pointer,
+                std::string{"invalid pointer escape"});
+  }
+  if (pointer.empty()) {
+    return root;
+  }
+  Value current = root;
+  std::optional<engine::error> failure;
+  visit_pointer_tokens(pointer, [&](std::string_view token) {
+    if (current.is_object()) {
+      std::optional<Value> next = current.find(token);
+      if (!next.has_value()) {
+        failure.emplace(fail(current, engine::error_code::missing_key,
+                             "missing key '" + std::string{token} + "'")
+                           .error());
+        return false;
+      }
+      current = *next;
+    } else if (current.is_array()) {
+      std::size_t index = 0;
+      if (!parse_array_index(token, index)) {
+        failure.emplace(
+            fail(current, engine::error_code::invalid_pointer,
+                 std::string{"invalid array index in pointer"})
+                .error());
+        return false;
+      }
+      if (index >= current.size()) {
+        failure.emplace(fail(current, engine::error_code::out_of_range,
+                             std::string{"array index out of range"})
+                            .error());
+        return false;
+      }
+      current = current[index];
+    } else {
+      failure.emplace(fail(current, engine::error_code::type_mismatch,
+                           std::string{"pointer step into scalar value"})
+                          .error());
+      return false;
+    }
+    return true;
+  });
+  if (failure) {
+    return std::unexpected<engine::error>{std::move(*failure)};
+  }
+  return current;
+}
+
 }  // namespace detail
 
 // Validates pointer syntax and splits it into decoded reference tokens.
@@ -172,41 +312,19 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
   if (pointer.empty()) {
     return token_sequence{};
   }
-  if (pointer.front() != '/') {
+  const detail::syntax_result syntax = detail::scan_pointer_syntax(pointer);
+  if (syntax.status == detail::syntax_status::missing_slash) {
     return detail::leading_slash_error(pointer);
   }
-  token_sequence tokens;
-  std::size_t position = 1;
-  for (;;) {
-    const std::size_t slash = pointer.find('/', position);
-    const std::size_t end =
-        slash == std::string_view::npos ? pointer.size() : slash;
-    std::string decoded;
-    decoded.reserve(end - position);
-    for (std::size_t i = position; i < end; ++i) {
-      const char character = pointer[i];
-      if (character != '~') {
-        decoded.push_back(character);
-        continue;
-      }
-      if (i + 1 >= end) {
-        return detail::invalid_escape_error(pointer);
-      }
-      const char escape = pointer[++i];
-      if (escape == '0') {
-        decoded.push_back('~');
-      } else if (escape == '1') {
-        decoded.push_back('/');
-      } else {
-        return detail::invalid_escape_error(pointer);
-      }
-    }
-    tokens.push_back(std::move(decoded));
-    if (slash == std::string_view::npos) {
-      break;
-    }
-    position = slash + 1;
+  if (syntax.status == detail::syntax_status::invalid_escape) {
+    return detail::invalid_escape_error(pointer);
   }
+  token_sequence tokens;
+  tokens.reserve(syntax.token_count);
+  detail::visit_pointer_tokens(pointer, [&](std::string_view token) {
+    tokens.emplace_back(token);
+    return true;
+  });
   return tokens;
 }
 
@@ -231,38 +349,15 @@ inline std::string format(const token_sequence& tokens) {
 }
 
 // Resolves a pointer against a value, returning a view into the document that
-// owns the root value.
+// owns the root value. Traversal uses the shared allocation-free token walker.
 inline engine::result<engine::value> resolve(const engine::value& root,
                                              std::string_view pointer) {
-  if (!root.valid()) {
-    return detail::invalid_root_error(pointer);
-  }
-  engine::result<token_sequence> parsed = parse(pointer);
-  if (!parsed) {
-    return std::unexpected<engine::error>{std::move(parsed.error())};
-  }
-  engine::value current = root;
-  for (const std::string& token : *parsed) {
-    if (current.is_object()) {
-      std::optional<engine::value> next = current.find(token);
-      if (!next.has_value()) {
-        return detail::missing_key_error(token, pointer);
-      }
-      current = *next;
-    } else if (current.is_array()) {
-      std::size_t index = 0;
-      if (!detail::parse_array_index(token, index)) {
-        return detail::invalid_array_index_error(pointer);
-      }
-      if (index >= current.size()) {
-        return detail::array_out_of_range_error(pointer);
-      }
-      current = current[index];
-    } else {
-      return detail::scalar_step_error(pointer);
-    }
-  }
-  return current;
+  return detail::walk_pointer_tokens(
+      root, pointer,
+      [&](const engine::value&, engine::error_code code,
+          std::string message) {
+        return detail::pointer_error(code, std::move(message), pointer);
+      });
 }
 
 // Resolves a pointer against the document root.
