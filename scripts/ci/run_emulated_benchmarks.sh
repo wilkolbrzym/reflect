@@ -49,7 +49,7 @@ BENCH_NAMES=()
 if [[ -n "${BENCHES:-}" ]]; then
   read -r -a BENCH_NAMES <<< "$BENCHES"
 else
-  BENCH_NAMES=(reflect_bench_parse reflect_bench_ondemand reflect_bench_simd reflect_bench_typed)
+  BENCH_NAMES=(reflect_bench_parse reflect_bench_ondemand reflect_bench_simd reflect_bench_typed reflect_bench_dom)
 fi
 
 while [[ $# -gt 0 ]]; do
