@@ -3,6 +3,7 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <limits>
 #include <span>
@@ -84,8 +85,11 @@ write_bits_avx2(std::uint32_t*& tail, std::uint32_t base,
         _mm_loadl_epi64(reinterpret_cast<const __m128i*>(kBitOffsets.bytes[low]));
     const __m256i offsets = _mm256_cvtepu8_epi32(packed);
     const __m256i base_vec = _mm256_set1_epi32(static_cast<int>(base));
-    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst),
-                        _mm256_add_epi32(base_vec, offsets));
+    const __m256i values = _mm256_add_epi32(base_vec, offsets);
+    // Module-imported inline code can lower a vector store to an aligned
+    // move that faults on the 16-byte aligned tape storage; memcpy keeps
+    // the store alignment-agnostic regardless of the importing target.
+    std::memcpy(dst, &values, sizeof(values));
     dst += static_cast<std::size_t>(std::popcount(low));
     bits >>= 8;
     base += 8;
@@ -1258,7 +1262,7 @@ inline bool validate_number_fast_avx2(const char* data,
     return false;
   }
   const __m256i bytes = _mm256_loadu_si256(
-      reinterpret_cast<const __m256i*>(data));
+      reinterpret_cast<const __m256i_u*>(data));
   const __m256i shifted =
       _mm256_sub_epi8(bytes, _mm256_set1_epi8('0'));
   const __m256i nine = _mm256_set1_epi8(9);
