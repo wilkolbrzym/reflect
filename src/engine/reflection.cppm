@@ -1219,34 +1219,64 @@ std::uint32_t build_node(builder& out, const T& input,
   }
 }
 
+inline std::uint16_t load_le16(const char* bytes) noexcept {
+  return static_cast<std::uint16_t>(
+      static_cast<std::uint16_t>(
+          static_cast<unsigned char>(bytes[0])) |
+      static_cast<std::uint16_t>(
+          static_cast<std::uint16_t>(
+              static_cast<unsigned char>(bytes[1]))
+          << 8U));
+}
+
+inline std::uint32_t load_le32(const char* bytes) noexcept {
+  return static_cast<std::uint32_t>(
+         static_cast<std::uint32_t>(
+             static_cast<unsigned char>(bytes[0]))) |
+         (static_cast<std::uint32_t>(
+              static_cast<unsigned char>(bytes[1]))
+          << 8U) |
+         (static_cast<std::uint32_t>(
+              static_cast<unsigned char>(bytes[2]))
+          << 16U) |
+         (static_cast<std::uint32_t>(
+              static_cast<unsigned char>(bytes[3]))
+          << 24U);
+}
+
+inline std::uint64_t load_le64(const char* bytes) noexcept {
+  return static_cast<std::uint64_t>(load_le32(bytes)) |
+         (static_cast<std::uint64_t>(load_le32(bytes + 4)) << 32U);
+}
+
 inline bool bytes_equal(const char* left, const char* right,
                         std::size_t size) noexcept {
   if (size >= 8) {
-    return std::memcmp(left, right, size) == 0;
+    std::size_t offset = 0;
+    while (offset + 8 < size) {
+      if (load_le64(left + offset) != load_le64(right + offset)) {
+        return false;
+      }
+      offset += 8;
+    }
+    return load_le64(left + size - 8) ==
+           load_le64(right + size - 8);
   }
   if (size >= 4) {
-    std::uint32_t a = 0;
-    std::uint32_t b = 0;
-    std::memcpy(&a, left, 4);
-    std::memcpy(&b, right, 4);
-    if (a != b) {
+    if (load_le32(left) != load_le32(right)) {
       return false;
     }
-    std::memcpy(&a, left + size - 4, 4);
-    std::memcpy(&b, right + size - 4, 4);
-    return a == b;
+    return size == 4 ||
+           load_le32(left + size - 4) ==
+               load_le32(right + size - 4);
   }
   if (size >= 2) {
-    std::uint16_t a = 0;
-    std::uint16_t b = 0;
-    std::memcpy(&a, left, 2);
-    std::memcpy(&b, right, 2);
-    if (a != b) {
+    if (load_le16(left) != load_le16(right)) {
       return false;
     }
-    std::memcpy(&a, left + size - 2, 2);
-    std::memcpy(&b, right + size - 2, 2);
-    return a == b;
+    return size == 2 ||
+           load_le16(left + size - 2) ==
+               load_le16(right + size - 2);
   }
   return size == 0 || left[0] == right[0];
 }
@@ -1385,12 +1415,114 @@ inline std::uint8_t lookup_field(
 template <class T>
 result<T> read_node(const value& input, std::size_t depth = 0);
 
+template <class T>
+inline constexpr bool is_reflected_scalar_v = [] {
+  using bare = bare_t<T>;
+  return std::is_same_v<bare, bool> || std::is_integral_v<bare> ||
+         std::is_floating_point_v<bare> ||
+         std::is_same_v<bare, std::string> ||
+         std::is_same_v<bare, std::string_view>;
+}();
+
+inline void set_reflection_error(error& problem, error_code code,
+                                  std::string_view message) {
+  problem = error{};
+  problem.code = code;
+  problem.message.assign(message.data(), message.size());
+}
+
+inline void wrap_reflected_field_error(error& problem,
+                                       std::string_view name) {
+  std::string detail = std::move(problem.message);
+  problem.message = "field '";
+  problem.message.append(name.data(), name.size());
+  problem.message += "': ";
+  problem.message += detail;
+  problem.path = "/" + escape_token(name) + problem.path;
+}
+
+template <class T>
+bool read_scalar_value(const value& input, T& out, error& problem) {
+  using bare = bare_t<T>;
+  if constexpr (std::is_same_v<bare, bool>) {
+    if (!input.is_bool()) {
+      set_reflection_error(problem, error_code::type_mismatch,
+                           "expected boolean");
+      return false;
+    }
+    out = static_cast<bare>(input.as_bool());
+    return true;
+  } else if constexpr (std::is_integral_v<bare>) {
+    if (!input.is_int64()) {
+      set_reflection_error(problem, error_code::type_mismatch,
+                           "expected integer");
+      return false;
+    }
+    const std::int64_t raw = input.as_int64();
+    if constexpr (std::is_signed_v<bare>) {
+      if (raw < static_cast<std::int64_t>(std::numeric_limits<bare>::min()) ||
+          raw > static_cast<std::int64_t>(std::numeric_limits<bare>::max())) {
+        set_reflection_error(problem, error_code::out_of_range,
+                             "integer out of range");
+        return false;
+      }
+    } else {
+      if (raw < 0 ||
+          static_cast<std::uint64_t>(raw) >
+              static_cast<std::uint64_t>(std::numeric_limits<bare>::max())) {
+        set_reflection_error(problem, error_code::out_of_range,
+                             "integer out of range");
+        return false;
+      }
+    }
+    out = static_cast<bare>(raw);
+    return true;
+  } else if constexpr (std::is_floating_point_v<bare>) {
+    if (!input.is_number()) {
+      set_reflection_error(problem, error_code::type_mismatch,
+                           "expected number");
+      return false;
+    }
+    const double raw = input.as_double();
+    if (!std::isfinite(raw)) {
+      set_reflection_error(problem, error_code::number_out_of_range,
+                           "number out of range");
+      return false;
+    }
+    const bare narrowed = static_cast<bare>(raw);
+    if (!std::isfinite(narrowed)) {
+      set_reflection_error(problem, error_code::number_out_of_range,
+                           "number out of range");
+      return false;
+    }
+    out = narrowed;
+    return true;
+  } else if constexpr (std::is_same_v<bare, std::string>) {
+    if (!input.is_string()) {
+      set_reflection_error(problem, error_code::type_mismatch,
+                           "expected string");
+      return false;
+    }
+    out.assign(input.as_string());
+    return true;
+  } else if constexpr (std::is_same_v<bare, std::string_view>) {
+    if (!input.is_string()) {
+      set_reflection_error(problem, error_code::type_mismatch,
+                           "expected string");
+      return false;
+    }
+    out = input.as_string();
+    return true;
+  } else {
+    return false;
+  }
+}
+
 template <class T, class Tuple, std::size_t... Index>
-result<T> read_object_fields_in_order(const value& input, T& out,
-                                      const Tuple& descriptors,
-                                      const field_metadata& meta,
-                                      std::size_t depth,
-                                      std::index_sequence<Index...>) {
+bool read_object_fields_in_order_into(
+    const value& input, T& out, const Tuple& descriptors,
+    const field_metadata& meta, std::size_t depth, error& problem,
+    std::index_sequence<Index...>) {
   constexpr std::size_t field_count = sizeof...(Index);
   constexpr std::size_t no_member = static_cast<std::size_t>(-1);
   std::array<std::size_t, field_count> member_indices;
@@ -1414,7 +1546,6 @@ result<T> read_object_fields_in_order(const value& input, T& out,
       }
     }
   }
-  error problem;
   bool ok = true;
   [[maybe_unused]] auto visit = [&]<std::size_t I>() {
     if (!ok) {
@@ -1439,26 +1570,85 @@ result<T> read_object_fields_in_order(const value& input, T& out,
     }
     const value member =
         value_access::object_child(view, member_index);
+    if constexpr (is_reflected_scalar_v<member_type>) {
+      if (!read_scalar_value(member, out.*(descriptor.member), problem)) {
+        wrap_reflected_field_error(problem, descriptor.name);
+        ok = false;
+      }
+      return;
+    }
     result<member_type> parsed = read_node<member_type>(member, depth + 1);
     if (!parsed) {
-      error nested = std::move(parsed.error());
-      std::string detail_message = std::move(nested.message);
-      problem = std::move(nested);
-      problem.message = "field '";
-      problem.message.append(descriptor.name.data(), descriptor.name.size());
-      problem.message += "': ";
-      problem.message += detail_message;
-      problem.path = "/" + escape_token(descriptor.name) + problem.path;
+      problem = std::move(parsed.error());
+      wrap_reflected_field_error(problem, descriptor.name);
       ok = false;
       return;
     }
     out.*(descriptor.member) = std::move(*parsed);
   };
   (visit.template operator()<Index>(), ...);
-  if (!ok) {
+  return ok;
+}
+
+template <class T, class Tuple, std::size_t... Index>
+result<T> read_object_fields_in_order(const value& input, T& out,
+                                      const Tuple& descriptors,
+                                      const field_metadata& meta,
+                                      std::size_t depth,
+                                      std::index_sequence<Index...> indices) {
+  error problem;
+  if (!read_object_fields_in_order_into<T>(
+          input, out, descriptors, meta, depth, problem, indices)) {
     return std::unexpected<error>{std::move(problem)};
   }
   return out;
+}
+
+template <class T>
+consteval bool direct_readable_object_impl() {
+  using bare = bare_t<T>;
+  if constexpr (!reflectable<bare> || has_bases<bare>) {
+    return false;
+  } else {
+    using descriptors_type = std::remove_cvref_t<
+        decltype(reflect_fields(std::declval<const bare&>()))>;
+    if constexpr (!tuple_like_type<descriptors_type>) {
+      return false;
+    } else {
+      return std::tuple_size_v<descriptors_type> <= 64;
+    }
+  }
+}
+
+template <class T>
+inline constexpr bool direct_readable_object_v =
+    direct_readable_object_impl<bare_t<T>>();
+
+template <class T>
+bool read_direct_object_into(const value& input, T& out, std::size_t depth,
+                             error& problem) {
+  if (!input.is_object()) {
+    set_reflection_error(problem, error_code::type_mismatch,
+                         "expected object");
+    return false;
+  }
+  if (depth >= reflection_max_depth) {
+    set_reflection_error(problem, error_code::max_depth,
+                         "maximum nesting depth exceeded");
+    return false;
+  }
+  static_assert(
+      inheritance_names_unique<bare_t<T>>(),
+      "reflect.engine.reflection: duplicate serialized field name across "
+      "inherited and own reflected fields; every field name must be unique "
+      "across the base hierarchy and the derived type");
+  const auto& descriptors = reflect_fields(out);
+  using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
+  constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
+  const field_metadata& meta = metadata_for(descriptors);
+  return read_object_fields_in_order_into<T>(
+      input, out, descriptors, meta, depth, problem,
+      std::make_index_sequence<field_count>{});
 }
 
 template <class T>
@@ -1581,52 +1771,13 @@ result<T> read_inherited_object(const value& input, std::size_t depth) {
 template <class T>
 result<T> read_node(const value& input, std::size_t depth) {
   using bare = bare_t<T>;
-  if constexpr (std::is_same_v<bare, bool>) {
-    if (!input.is_bool()) {
-      return failure(error_code::type_mismatch, "expected boolean");
+  if constexpr (is_reflected_scalar_v<bare>) {
+    T out{};
+    error problem;
+    if (!read_scalar_value(input, out, problem)) {
+      return std::unexpected<error>{std::move(problem)};
     }
-    return static_cast<T>(input.as_bool());
-  } else if constexpr (std::is_integral_v<bare>) {
-    if (!input.is_int64()) {
-      return failure(error_code::type_mismatch, "expected integer");
-    }
-    const std::int64_t raw = input.as_int64();
-    if constexpr (std::is_signed_v<bare>) {
-      if (raw < static_cast<std::int64_t>(std::numeric_limits<bare>::min()) ||
-          raw > static_cast<std::int64_t>(std::numeric_limits<bare>::max())) {
-        return failure(error_code::out_of_range, "integer out of range");
-      }
-    } else {
-      if (raw < 0 ||
-          static_cast<std::uint64_t>(raw) >
-              static_cast<std::uint64_t>(std::numeric_limits<bare>::max())) {
-        return failure(error_code::out_of_range, "integer out of range");
-      }
-    }
-    return static_cast<T>(raw);
-  } else if constexpr (std::is_floating_point_v<bare>) {
-    if (!input.is_number()) {
-      return failure(error_code::type_mismatch, "expected number");
-    }
-    const double raw = input.as_double();
-    if (!std::isfinite(raw)) {
-      return failure(error_code::number_out_of_range, "number out of range");
-    }
-    const bare narrowed = static_cast<bare>(raw);
-    if (!std::isfinite(narrowed)) {
-      return failure(error_code::number_out_of_range, "number out of range");
-    }
-    return static_cast<T>(narrowed);
-  } else if constexpr (std::is_same_v<bare, std::string>) {
-    if (!input.is_string()) {
-      return failure(error_code::type_mismatch, "expected string");
-    }
-    return T{input.as_string()};
-  } else if constexpr (std::is_same_v<bare, std::string_view>) {
-    if (!input.is_string()) {
-      return failure(error_code::type_mismatch, "expected string");
-    }
-    return T{input.as_string()};
+    return out;
   } else if constexpr (is_optional_v<bare>) {
     using inner_type = typename optional_traits<bare>::value_type;
     if (input.is_null()) {
@@ -1648,6 +1799,19 @@ result<T> read_node(const value& input, std::size_t depth) {
     T out{};
     const std::size_t count = input.size();
     out.reserve(count);
+    if constexpr (direct_readable_object_v<element_type> &&
+                  std::is_default_constructible_v<element_type>) {
+      for (std::size_t index = 0; index < count; ++index) {
+        out.emplace_back();
+        error problem;
+        if (!read_direct_object_into<element_type>(
+                input[index], out.back(), depth + 1, problem)) {
+          problem.path = "/" + std::to_string(index) + problem.path;
+          return std::unexpected<error>{std::move(problem)};
+        }
+      }
+      return out;
+    }
     for (std::size_t index = 0; index < count; ++index) {
       result<element_type> element =
           read_node<element_type>(input[index], depth + 1);
