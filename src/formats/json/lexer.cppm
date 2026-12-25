@@ -56,6 +56,23 @@ inline constexpr std::array<std::uint8_t, 256> make_digit_table() {
 inline constexpr std::array<std::uint8_t, 256> digit_table =
     make_digit_table();
 
+inline constexpr std::array<std::uint8_t, 256> make_escape_table() {
+  std::array<std::uint8_t, 256> table{};
+  table[static_cast<std::size_t>('"')] = static_cast<std::uint8_t>('"');
+  table[static_cast<std::size_t>('\\')] = static_cast<std::uint8_t>('\\');
+  table[static_cast<std::size_t>('/')] = static_cast<std::uint8_t>('/');
+  table[static_cast<std::size_t>('b')] = 0x08U;
+  table[static_cast<std::size_t>('f')] = 0x0CU;
+  table[static_cast<std::size_t>('n')] = 0x0AU;
+  table[static_cast<std::size_t>('r')] = 0x0DU;
+  table[static_cast<std::size_t>('t')] = 0x09U;
+  table[static_cast<std::size_t>('u')] = 0xFFU;
+  return table;
+}
+
+inline constexpr std::array<std::uint8_t, 256> escape_table =
+    make_escape_table();
+
 struct utf8_info {
   std::uint8_t length;
   std::uint8_t second_min;
@@ -181,7 +198,7 @@ inline std::size_t scan_plain_run(std::string_view text,
 }
 
 // Scans a run of ASCII digits starting at index. Long runs use the digit mask
-// from the active SIMD classifier; short tails use a range check.
+// from the active SIMD classifier; short runs and tails use a range check.
 inline std::size_t scan_digit_run(std::string_view text,
                                   std::size_t index) noexcept {
   const std::size_t size = text.size();
@@ -279,30 +296,29 @@ inline bool parse_hex4(std::string_view text, std::size_t& index,
   return true;
 }
 
+// Encodes one Unicode scalar as UTF-8 directly into the destination string.
+// Short byte sequences use push_back so no temporary buffer or append call is
+// needed for the common two- and three-byte cases.
 inline void append_utf8(std::string& out, std::uint32_t code_point) {
   if (code_point <= 0x7FU) {
     out.push_back(static_cast<char>(code_point));
     return;
   }
-  char encoded[4];
-  std::size_t length = 0;
   if (code_point <= 0x7FFU) {
-    encoded[0] = static_cast<char>(0xC0U | (code_point >> 6));
-    encoded[1] = static_cast<char>(0x80U | (code_point & 0x3FU));
-    length = 2;
-  } else if (code_point <= 0xFFFFU) {
-    encoded[0] = static_cast<char>(0xE0U | (code_point >> 12));
-    encoded[1] = static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU));
-    encoded[2] = static_cast<char>(0x80U | (code_point & 0x3FU));
-    length = 3;
-  } else {
-    encoded[0] = static_cast<char>(0xF0U | (code_point >> 18));
-    encoded[1] = static_cast<char>(0x80U | ((code_point >> 12) & 0x3FU));
-    encoded[2] = static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU));
-    encoded[3] = static_cast<char>(0x80U | (code_point & 0x3FU));
-    length = 4;
+    out.push_back(static_cast<char>(0xC0U | (code_point >> 6)));
+    out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
+    return;
   }
-  out.append(encoded, length);
+  if (code_point <= 0xFFFFU) {
+    out.push_back(static_cast<char>(0xE0U | (code_point >> 12)));
+    out.push_back(static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
+    return;
+  }
+  out.push_back(static_cast<char>(0xF0U | (code_point >> 18)));
+  out.push_back(static_cast<char>(0x80U | ((code_point >> 12) & 0x3FU)));
+  out.push_back(static_cast<char>(0x80U | ((code_point >> 6) & 0x3FU)));
+  out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
 }
 
 }  // namespace reflect::json::lexer::detail
@@ -370,13 +386,31 @@ inline bool cursor::consume_literal(std::string_view literal) noexcept {
   if (pos > size || size - pos < literal.size()) {
     return false;
   }
-  if (literal.empty()) {
+  const std::size_t length = literal.size();
+  if (length == 0) {
     return true;
   }
-  if (input.compare(pos, literal.size(), literal) != 0) {
-    return false;
+  const char* const source = input.data() + pos;
+  const char* const expected = literal.data();
+  if (length == 4U) {
+    if ((source[0] != expected[0]) | (source[1] != expected[1]) |
+        (source[2] != expected[2]) | (source[3] != expected[3])) {
+      return false;
+    }
+  } else if (length == 5U) {
+    if ((source[0] != expected[0]) | (source[1] != expected[1]) |
+        (source[2] != expected[2]) | (source[3] != expected[3]) |
+        (source[4] != expected[4])) {
+      return false;
+    }
+  } else {
+    for (std::size_t i = 0; i < length; ++i) {
+      if (source[i] != expected[i]) {
+        return false;
+      }
+    }
   }
-  pos += literal.size();
+  pos += length;
   return true;
 }
 
@@ -431,60 +465,36 @@ inline bool cursor::scan_string(std::string& out, engine::error& err) {
       }
       const unsigned char escaped = static_cast<unsigned char>(data[index]);
       ++index;
-      switch (escaped) {
-        case 0x22U:  // '"'
-          out.push_back('"');
-          break;
-        case 0x5CU:  // '\\'
-          out.push_back('\\');
-          break;
-        case 0x2FU:  // '/'
-          out.push_back('/');
-          break;
-        case 0x62U:  // 'b'
-          out.push_back('\b');
-          break;
-        case 0x66U:  // 'f'
-          out.push_back('\f');
-          break;
-        case 0x6EU:  // 'n'
-          out.push_back('\n');
-          break;
-        case 0x72U:  // 'r'
-          out.push_back('\r');
-          break;
-        case 0x74U:  // 't'
-          out.push_back('\t');
-          break;
-        case 0x75U: {  // 'u'
-          std::uint32_t code_point = 0;
-          std::size_t bad_offset = 0;
-          if (!detail::parse_hex4(input, index, code_point, bad_offset)) {
+      const unsigned char decoded_byte = detail::escape_table[escaped];
+      if (decoded_byte == 0xFFU) {  // 'u'
+        std::uint32_t code_point = 0;
+        std::size_t bad_offset = 0;
+        if (!detail::parse_hex4(input, index, code_point, bad_offset)) {
+          return fail(bad_offset, "invalid unicode escape");
+        }
+        if (code_point >= 0xD800U && code_point <= 0xDBFFU) {
+          if (size - index < 2 || data[index] != '\\' ||
+              data[index + 1] != 'u') {
+            return fail(escape_start, "unpaired high surrogate");
+          }
+          index += 2;
+          std::uint32_t low = 0;
+          if (!detail::parse_hex4(input, index, low, bad_offset)) {
             return fail(bad_offset, "invalid unicode escape");
           }
-          if (code_point >= 0xD800U && code_point <= 0xDBFFU) {
-            if (size - index < 2 || data[index] != '\\' ||
-                data[index + 1] != 'u') {
-              return fail(escape_start, "unpaired high surrogate");
-            }
-            index += 2;
-            std::uint32_t low = 0;
-            if (!detail::parse_hex4(input, index, low, bad_offset)) {
-              return fail(bad_offset, "invalid unicode escape");
-            }
-            if (low < 0xDC00U || low > 0xDFFFU) {
-              return fail(escape_start, "unpaired high surrogate");
-            }
-            code_point =
-                0x10000U + ((code_point - 0xD800U) << 10) + (low - 0xDC00U);
-          } else if (code_point >= 0xDC00U && code_point <= 0xDFFFU) {
-            return fail(escape_start, "unpaired low surrogate");
+          if (low < 0xDC00U || low > 0xDFFFU) {
+            return fail(escape_start, "unpaired high surrogate");
           }
-          detail::append_utf8(out, code_point);
-          break;
+          code_point =
+              0x10000U + ((code_point - 0xD800U) << 10) + (low - 0xDC00U);
+        } else if (code_point >= 0xDC00U && code_point <= 0xDFFFU) {
+          return fail(escape_start, "unpaired low surrogate");
         }
-        default:
-          return fail(index - 1, "invalid escape sequence");
+        detail::append_utf8(out, code_point);
+      } else if (decoded_byte != 0U) {
+        out.push_back(static_cast<char>(decoded_byte));
+      } else {
+        return fail(index - 1, "invalid escape sequence");
       }
       segment_start = index;
       continue;
