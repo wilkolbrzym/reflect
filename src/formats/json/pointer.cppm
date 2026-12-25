@@ -1,6 +1,7 @@
 module;
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <limits>
 #include <optional>
@@ -53,6 +54,21 @@ import reflect.engine;
 //
 // find returns nullopt and contains returns false for every syntax or
 // resolution failure; use resolve for diagnostics.
+//
+// Setter:
+//   set(document/value, pointer, replacement) and
+//   set(document/value, token_sequence, replacement) deep-copy the root into
+//   a new engine::document and replace the value addressed by the pointer or
+//   decoded token sequence. The target must already exist: missing object
+//   keys, invalid/out-of-range array indices, and scalar traversal report the
+//   same errors as resolve (same codes, messages, raw pointer path for the
+//   pointer overload or formatted path for the token-sequence overload, and
+//   zero location). Root validity is checked before pointer syntax, then
+//   syntax, then traversal, then replacement validity. The empty pointer and
+//   empty token sequence replace the document root. Object lookup follows
+//   resolve: the first stored member with the key is replaced, all other
+//   duplicate members and member order are preserved. An invalid replacement
+//   handle reports type_mismatch with message "invalid replacement value".
 
 export namespace reflect::json::pointer {
 
@@ -278,6 +294,274 @@ inline bool contains(const engine::value& root, std::string_view pointer) {
 
 inline bool contains(const engine::document& doc, std::string_view pointer) {
   return contains(doc.root(), pointer);
+}
+
+
+namespace detail {
+
+inline std::uint32_t emit_scalar(engine::builder& out, engine::value item) {
+  switch (item.type()) {
+    case engine::kind::null_value:
+      return out.make_null();
+    case engine::kind::boolean:
+      return out.make_bool(item.as_bool());
+    case engine::kind::integer:
+      return out.make_int64(item.as_int64());
+    case engine::kind::floating:
+      return out.make_double(item.as_double());
+    case engine::kind::string:
+      return out.make_string(item.as_string());
+    case engine::kind::array:
+    case engine::kind::object:
+      return out.make_null();
+  }
+  return out.make_null();
+}
+
+struct emit_frame {
+  engine::value source;
+  std::size_t depth = 0;
+  std::size_t next = 0;
+  bool array = false;
+  std::string_view key;
+  std::vector<std::uint32_t> elements;
+  std::vector<engine::builder::object_entry> members;
+};
+
+inline void begin_emit_frame(std::vector<emit_frame>& stack,
+                             engine::value source, std::size_t depth,
+                             std::string_view key) {
+  emit_frame frame;
+  frame.source = source;
+  frame.depth = depth;
+  frame.key = key;
+  frame.array = source.is_array();
+  const std::size_t count = source.size();
+  if (frame.array) {
+    frame.elements.reserve(count);
+  } else {
+    frame.members.reserve(count);
+  }
+  stack.push_back(std::move(frame));
+}
+
+inline std::uint32_t emit_copy(engine::builder& out, engine::value root) {
+  if (!root.is_array() && !root.is_object()) {
+    return emit_scalar(out, root);
+  }
+  std::vector<emit_frame> stack;
+  begin_emit_frame(stack, root, 0, {});
+  std::uint32_t result = 0;
+  while (!stack.empty()) {
+    emit_frame& frame = stack.back();
+    const std::size_t count = frame.source.size();
+    if (frame.next < count) {
+      const std::size_t index = frame.next++;
+      engine::value child = frame.source[index];
+      if (frame.array) {
+        if (child.is_array() || child.is_object()) {
+          begin_emit_frame(stack, child, frame.depth + 1, {});
+        } else {
+          frame.elements.push_back(emit_scalar(out, child));
+        }
+      } else {
+        const std::string_view key = frame.source.key_at(index);
+        if (child.is_array() || child.is_object()) {
+          begin_emit_frame(stack, child, frame.depth + 1, key);
+        } else {
+          frame.members.push_back(
+              engine::builder::object_entry{key, emit_scalar(out, child)});
+        }
+      }
+      continue;
+    }
+    const bool array = frame.array;
+    const std::string_view key = frame.key;
+    const std::uint32_t id =
+        array ? out.make_array_from(frame.elements.data(),
+                                    frame.elements.size())
+              : out.make_object_from(frame.members.data(),
+                                     frame.members.size());
+    stack.pop_back();
+    if (stack.empty()) {
+      result = id;
+      break;
+    }
+    emit_frame& parent = stack.back();
+    if (parent.array) {
+      parent.elements.push_back(id);
+    } else {
+      parent.members.push_back(engine::builder::object_entry{key, id});
+    }
+  }
+  return result;
+}
+
+struct path_step {
+  bool array = false;
+  std::size_t index = 0;
+};
+
+inline std::uint32_t emit_with_replacement(
+    engine::builder& out, engine::value root, engine::value replacement,
+    const std::vector<path_step>& steps) {
+  if (steps.empty()) {
+    return emit_copy(out, replacement);
+  }
+  std::vector<emit_frame> stack;
+  begin_emit_frame(stack, root, 0, {});
+  std::uint32_t result = 0;
+  while (!stack.empty()) {
+    emit_frame& frame = stack.back();
+    const std::size_t count = frame.source.size();
+    if (frame.next < count) {
+      const std::size_t index = frame.next++;
+      const bool target =
+          frame.depth + 1 == steps.size() &&
+          steps[frame.depth].index == index;
+      if (target) {
+        const std::string_view key =
+            frame.array ? std::string_view{} : frame.source.key_at(index);
+        const std::uint32_t id = emit_copy(out, replacement);
+        if (frame.array) {
+          frame.elements.push_back(id);
+        } else {
+          frame.members.push_back(
+              engine::builder::object_entry{key, id});
+        }
+        continue;
+      }
+      engine::value child = frame.source[index];
+      if (frame.array) {
+        if (child.is_array() || child.is_object()) {
+          begin_emit_frame(stack, child, frame.depth + 1, {});
+        } else {
+          frame.elements.push_back(emit_scalar(out, child));
+        }
+      } else {
+        const std::string_view key = frame.source.key_at(index);
+        if (child.is_array() || child.is_object()) {
+          begin_emit_frame(stack, child, frame.depth + 1, key);
+        } else {
+          frame.members.push_back(
+              engine::builder::object_entry{key, emit_scalar(out, child)});
+        }
+      }
+      continue;
+    }
+    const bool array = frame.array;
+    const std::string_view key = frame.key;
+    const std::uint32_t id =
+        array ? out.make_array_from(frame.elements.data(),
+                                    frame.elements.size())
+              : out.make_object_from(frame.members.data(),
+                                     frame.members.size());
+    stack.pop_back();
+    if (stack.empty()) {
+      result = id;
+      break;
+    }
+    emit_frame& parent = stack.back();
+    if (parent.array) {
+      parent.elements.push_back(id);
+    } else {
+      parent.members.push_back(engine::builder::object_entry{key, id});
+    }
+  }
+  return result;
+}
+
+inline engine::result<engine::document> set_impl(
+    const engine::value& root, const token_sequence& tokens,
+    const engine::value& replacement, std::string_view path) {
+  if (!root.valid()) {
+    return invalid_root_error(path);
+  }
+  std::vector<path_step> steps;
+  steps.reserve(tokens.size());
+  engine::value current = root;
+  for (const std::string& token : tokens) {
+    if (current.is_object()) {
+      std::size_t member = 0;
+      const std::size_t count = current.size();
+      for (; member < count; ++member) {
+        if (std::string_view{current.key_at(member)} ==
+            std::string_view{token}) {
+          break;
+        }
+      }
+      if (member == count) {
+        return missing_key_error(token, path);
+      }
+      steps.push_back(path_step{false, member});
+      current = current[member];
+    } else if (current.is_array()) {
+      std::size_t index = 0;
+      if (!parse_array_index(token, index)) {
+        return invalid_array_index_error(path);
+      }
+      if (index >= current.size()) {
+        return array_out_of_range_error(path);
+      }
+      steps.push_back(path_step{true, index});
+      current = current[index];
+    } else {
+      return scalar_step_error(path);
+    }
+  }
+  if (!replacement.valid()) {
+    return pointer_error(engine::error_code::type_mismatch,
+                         "invalid replacement value", path);
+  }
+  engine::builder out;
+  const std::uint32_t root_index =
+      emit_with_replacement(out, root, replacement, steps);
+  return out.finish(root_index);
+}
+
+}  // namespace detail
+
+// Deep-copies the document root and replaces the value addressed by pointer.
+inline engine::result<engine::document> set(const engine::document& doc,
+                                            std::string_view pointer,
+                                            const engine::value& replacement) {
+  if (!doc.root().valid()) {
+    return detail::invalid_root_error(pointer);
+  }
+  engine::result<token_sequence> parsed = parse(pointer);
+  if (!parsed) {
+    return std::unexpected<engine::error>{std::move(parsed.error())};
+  }
+  return detail::set_impl(doc.root(), *parsed, replacement, pointer);
+}
+
+inline engine::result<engine::document> set(const engine::value& root,
+                                            std::string_view pointer,
+                                            const engine::value& replacement) {
+  if (!root.valid()) {
+    return detail::invalid_root_error(pointer);
+  }
+  engine::result<token_sequence> parsed = parse(pointer);
+  if (!parsed) {
+    return std::unexpected<engine::error>{std::move(parsed.error())};
+  }
+  return detail::set_impl(root, *parsed, replacement, pointer);
+}
+
+// Deep-copies the document root and replaces the value addressed by decoded
+// tokens. Errors carry format(tokens) as their pointer path.
+inline engine::result<engine::document> set(const engine::document& doc,
+                                            const token_sequence& tokens,
+                                            const engine::value& replacement) {
+  const std::string path = format(tokens);
+  return detail::set_impl(doc.root(), tokens, replacement, path);
+}
+
+inline engine::result<engine::document> set(const engine::value& root,
+                                            const token_sequence& tokens,
+                                            const engine::value& replacement) {
+  const std::string path = format(tokens);
+  return detail::set_impl(root, tokens, replacement, path);
 }
 
 }  // namespace reflect::json::pointer

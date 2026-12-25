@@ -22,6 +22,7 @@ using reflect::json::pointer::find;
 using reflect::json::pointer::format;
 using reflect::json::pointer::parse;
 using reflect::json::pointer::resolve;
+using reflect::json::pointer::set;
 using reflect::json::pointer::token_sequence;
 using reflect::test::check;
 using reflect::test::fail;
@@ -798,6 +799,244 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
             "empty token pointer length");
       expect_tokens(parse_pointer_ok(large_pointer), large_tokens,
                     "large empty token pointer roundtrip");
+    }};
+
+// @test api.pointer.set_tokens_and_pointer
+[[maybe_unused]] static const registrar test_pointer_set_helpers{
+    "api.pointer.set_tokens_and_pointer", [] {
+      const document original = parse_ok(
+          R"json({"a":[1,2],"obj":{"x/y":10,"~key":20,)json"
+          R"json("\u00e9":30,"a\u0000b":40},"s":"text"})json");
+      const document values = parse_ok(
+          R"json({"n5":5,"n9":9,"n11":11,"n12":12,"n21":21,"n31":31,)json"
+          R"json("n41":41,"n99":99,"obj":{"z":1},"arr":[4,5]})json");
+      const value n99 = values.root()["n99"];
+      const value n12 = values.root()["n12"];
+      const value n31 = values.root()["n31"];
+      const value n41 = values.root()["n41"];
+      const value n5 = values.root()["n5"];
+
+      // Array element and whole-container replacement without mutating source.
+      auto array_set = set(original, "/a/1", n99);
+      if (!array_set) {
+        fail("set /a/1 failed: " +
+             reflect::test::describe(array_set.error()));
+      }
+      expect_int(resolve(*array_set, "/a/1").value_or(value{}), 99,
+                 "array element updated");
+      expect_int(resolve(*array_set, "/a/0").value_or(value{}), 1,
+                 "other array element retained");
+      expect_int(resolve(original, "/a/1").value_or(value{}), 2,
+                 "source document unchanged");
+      auto array_whole = set(original, "/a", values.root()["arr"]);
+      check(array_whole.has_value(), "replace whole array member");
+      if (array_whole) {
+        expect_int(resolve(*array_whole, "/a/0").value_or(value{}), 4,
+                   "replaced array first");
+        expect_int(resolve(*array_whole, "/a/1").value_or(value{}), 5,
+                   "replaced array second");
+      }
+      auto object_whole = set(original, "/obj", values.root()["obj"]);
+      check(object_whole.has_value(), "replace whole object member");
+      if (object_whole) {
+        expect_int(resolve(*object_whole, "/obj/z").value_or(value{}), 1,
+                   "replaced object member");
+      }
+
+      // Escaped, UTF-8, and embedded NUL keys.
+      auto slash_set = set(original, "/obj/x~1y", n12);
+      check(slash_set.has_value(), "set escaped slash key");
+      if (slash_set) {
+        expect_int(resolve(*slash_set, "/obj/x~1y").value_or(value{}), 12,
+                   "escaped slash value");
+      }
+      auto tilde_set = set(original, "/obj/~0key", n12);
+      check(tilde_set.has_value(), "set escaped tilde key");
+      if (tilde_set) {
+        expect_int(resolve(*tilde_set, "/obj/~0key").value_or(value{}), 12,
+                   "escaped tilde value");
+      }
+      const std::string e_acute{"\xC3\xA9"};
+      const std::string utf8_pointer = "/obj/" + e_acute;
+      auto utf8_set = set(original, utf8_pointer, n31);
+      check(utf8_set.has_value(), "set UTF-8 key");
+      if (utf8_set) {
+        expect_int(resolve(*utf8_set, utf8_pointer).value_or(value{}), 31,
+                   "UTF-8 value");
+      }
+      const std::string nul_pointer{"/obj/a\0b", 8};
+      auto nul_set = set(original, nul_pointer, n41);
+      check(nul_set.has_value(), "set NUL key");
+      if (nul_set) {
+        expect_int(resolve(*nul_set, nul_pointer).value_or(value{}), 41,
+                   "NUL value");
+      }
+
+      // Root and empty pointer handling.
+      auto root_set = set(original, "", values.root()["obj"]);
+      check(root_set.has_value(), "empty pointer replaces root");
+      if (root_set) {
+        expect_int(resolve(*root_set, "/z").value_or(value{}), 1,
+                   "replacement root object");
+      }
+      const document scalar = parse_ok("true");
+      auto scalar_root = set(scalar, "", n5);
+      check(scalar_root.has_value(), "empty pointer on scalar root");
+      if (scalar_root) {
+        expect_int(resolve(*scalar_root, "").value_or(value{}), 5,
+                   "scalar root replaced");
+      }
+      expect_pointer_error(set(scalar, "/0", n5),
+                           error_code::type_mismatch,
+                           "pointer step into scalar value", "/0",
+                           "scalar root nonempty pointer");
+
+      // Decoded token-sequence overloads.
+      const token_sequence tokens{"obj", "x/y"};
+      auto token_set = set(original, tokens, n12);
+      check(token_set.has_value(), "token sequence set");
+      if (token_set) {
+        expect_int(resolve(*token_set, "/obj/x~1y").value_or(value{}), 12,
+                   "token sequence updated value");
+      }
+      const token_sequence array_tokens{"a", "1"};
+      auto token_array = set(original, array_tokens, n12);
+      check(token_array.has_value(), "token sequence array set");
+      if (token_array) {
+        expect_int(resolve(*token_array, "/a/1").value_or(value{}), 12,
+                   "token sequence array value");
+      }
+      auto token_root = set(original, token_sequence{}, n5);
+      check(token_root.has_value(), "empty token sequence replaces root");
+      if (token_root) {
+        expect_int(resolve(*token_root, "").value_or(value{}), 5,
+                   "root replaced through tokens");
+      }
+      expect_pointer_error(set(original, token_sequence{"missing"}, n5),
+                           error_code::missing_key,
+                           "missing key 'missing'", "/missing",
+                           "token sequence missing key path");
+      expect_pointer_error(set(original, token_sequence{"a", "01"}, n5),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/a/01",
+                           "token sequence array index path");
+
+      // Exact error contract and zero location.
+      expect_pointer_error(set(original, "/missing", n5),
+                           error_code::missing_key,
+                           "missing key 'missing'", "/missing",
+                           "set missing key");
+      expect_pointer_error(set(original, "/a/2", n5),
+                           error_code::out_of_range,
+                           "array index out of range", "/a/2",
+                           "set out of range");
+      expect_pointer_error(set(original, "/a/01", n5),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/a/01",
+                           "set invalid array index");
+      expect_pointer_error(set(original, "/a/-", n5),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/a/-",
+                           "set dash array index");
+      expect_pointer_error(set(original, "/a/0/x", n5),
+                           error_code::type_mismatch,
+                           "pointer step into scalar value", "/a/0/x",
+                           "set scalar traversal");
+      expect_pointer_error(set(original, "/s/deeper", n5),
+                           error_code::type_mismatch,
+                           "pointer step into scalar value", "/s/deeper",
+                           "set string traversal");
+      expect_pointer_error(set(original, "/missing/a~2", n5),
+                           error_code::invalid_pointer,
+                           "invalid pointer escape", "/missing/a~2",
+                           "set prevalidates escapes");
+      expect_pointer_error(set(original, "a/0", n5),
+                           error_code::invalid_pointer,
+                           "pointer must start with '/'", "a/0",
+                           "set missing leading slash");
+      const std::string missing_nul{"/obj/a\0c", 8};
+      std::string missing_nul_message = "missing key '";
+      missing_nul_message.append("a\0c", 3);
+      missing_nul_message += "'";
+      expect_pointer_error(set(original, missing_nul, n5),
+                           error_code::missing_key, missing_nul_message,
+                           missing_nul, "set missing NUL key");
+
+      // Invalid root and replacement handles.
+      const document invalid_doc;
+      expect_pointer_error(set(invalid_doc, "/a", n5),
+                           error_code::missing_key, "invalid root value",
+                           "/a", "set invalid document root");
+      expect_pointer_error(set(invalid_doc, "", n5),
+                           error_code::missing_key, "invalid root value",
+                           "", "set invalid document empty root");
+      expect_pointer_error(set(invalid_doc, "~2", n5),
+                           error_code::missing_key, "invalid root value",
+                           "~2", "set invalid root before syntax");
+      const value invalid_value;
+      expect_pointer_error(set(invalid_value, "/a", n5),
+                           error_code::missing_key, "invalid root value",
+                           "/a", "set invalid value root");
+      const value invalid_replacement;
+      expect_pointer_error(set(original, "/a/0", invalid_replacement),
+                           error_code::type_mismatch,
+                           "invalid replacement value", "/a/0",
+                           "set invalid replacement");
+      expect_pointer_error(
+          set(original, token_sequence{"a", "0"}, invalid_replacement),
+          error_code::type_mismatch, "invalid replacement value", "/a/0",
+          "set invalid replacement through tokens");
+      expect_pointer_error(set(original, "", invalid_replacement),
+                           error_code::type_mismatch,
+                           "invalid replacement value", "",
+                           "set invalid replacement at root");
+
+      // Duplicate-key documents preserve stored members and update the first
+      // member selected by value::find.
+      reflect::engine::builder duplicate_builder;
+      const std::uint32_t first_dup =
+          duplicate_builder.make_int64(1);
+      const std::uint32_t second_dup =
+          duplicate_builder.make_int64(2);
+      const std::uint32_t other =
+          duplicate_builder.make_int64(3);
+      const std::uint32_t duplicate_root =
+          duplicate_builder.make_object(
+              {{"a", first_dup}, {"a", second_dup}, {"b", other}});
+      const document duplicates =
+          duplicate_builder.finish(duplicate_root);
+      auto duplicate_set =
+          set(duplicates, "/a", values.root()["n9"]);
+      check(duplicate_set.has_value(), "set low-level duplicate key");
+      if (duplicate_set) {
+        check(duplicate_set->root().size() == 3,
+              "duplicate members preserved");
+        check(duplicate_set->root().key_at(0) == "a",
+              "first duplicate key retained");
+        check(duplicate_set->root().key_at(1) == "a",
+              "second duplicate key retained");
+        check(duplicate_set->root().key_at(2) == "b",
+              "following key retained");
+        expect_int(resolve(*duplicate_set, "/a").value_or(value{}), 9,
+                   "first duplicate replaced for resolution");
+        expect_int(duplicate_set->root()[1], 2,
+                   "second duplicate value preserved");
+        expect_int(resolve(duplicates, "/a").value_or(value{}), 1,
+                   "source duplicate document unchanged");
+      }
+      parse_options first_wins;
+      first_wins.duplicates = duplicate_keys::first_wins;
+      const document parsed_duplicates =
+          parse_ok(R"json({"a":1,"b":2,"a":3})json", first_wins);
+      auto parsed_set =
+          set(parsed_duplicates, "/a", values.root()["n9"]);
+      check(parsed_set.has_value(), "set parsed duplicate key");
+      if (parsed_set) {
+        check(parsed_set->root().size() == 2,
+              "parsed duplicate policy keeps member count");
+        expect_int(resolve(*parsed_set, "/a").value_or(value{}), 9,
+                   "parsed duplicate update");
+      }
     }};
 
 }  // namespace
