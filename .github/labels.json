@@ -383,5 +383,10 @@
     "name": "regression",
     "color": "b60205",
     "description": "A previously working behavior has regressed."
+  },
+  {
+    "name": "needs reflectsan",
+    "color": "5319e7",
+    "description": "Run the optional ReflectSan full/fuzz workflow for this pull request."
   }
 ]

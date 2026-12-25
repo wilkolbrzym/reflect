@@ -779,6 +779,71 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
                 errors.append(f"ci.yml reflectsan job missing budget wiring: {required}")
 
 
+def check_reflectsan_workflow(root: Path, errors: list[str]) -> None:
+    """Verify the opt-in ReflectSan workflow stays separate from the gate."""
+    path = root / ".github" / "workflows" / "reflectsan.yml"
+    workflow = read(path)
+    if not workflow:
+        errors.append("missing .github/workflows/reflectsan.yml")
+        return
+    blocks = job_blocks(workflow)
+    plan_block = blocks.get("plan", "")
+    target_block = blocks.get("reflectsan", "")
+    if not plan_block:
+        errors.append("reflectsan.yml missing plan job block: plan")
+    if not target_block:
+        errors.append("reflectsan.yml missing target job block: reflectsan")
+    for required in (
+        "needs reflectsan",
+        "workflow_dispatch:",
+        "pull_request:",
+        "fetch-depth: 0",
+        "scripts/ci/select_tests.py",
+        "--labels-file pr-labels.json",
+        "__all__",
+        "budget_reflectsan: ${{ steps.select.outputs.budget_reflectsan }}",
+        "job_timeout_reflectsan: ${{ steps.select.outputs.job_timeout_reflectsan }}",
+    ):
+        if required not in workflow:
+            errors.append(f"reflectsan.yml missing required item: {required}")
+    for required in (
+        "budget_reflectsan: ${{ steps.select.outputs.budget_reflectsan }}",
+        "job_timeout_reflectsan: ${{ steps.select.outputs.job_timeout_reflectsan }}",
+    ):
+        if required not in plan_block:
+            errors.append(f"reflectsan.yml plan job missing output: {required}")
+    for required in (
+        "if: needs.plan.outputs.run_build == 'true'",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+        "REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}",
+        "missing or malformed ReflectSan budget",
+        "budget_seconds=$((budget_minutes * 60))",
+        'timeout --signal=TERM --kill-after=10 "${budget_seconds}"',
+        "ReflectSan budget of ${budget_minutes} minutes was exceeded",
+        "REFLECTSAN_ENABLE=ON",
+        "REFLECTSAN_WITNESS=ON",
+        "REFLECTSAN_MODE=\"${MODE}\"",
+        "REFLECT_BUILD_FUZZERS=ON",
+        "mode=fuzz,artifact_dir=",
+        "Clang 23 ReflectSan full",
+        "Clang 23 ReflectSan fuzz",
+        "GCC 16 ReflectSan witness",
+        "reflectsan_artifact_probe",
+        "actions/upload-artifact@v7",
+        "if: always()",
+        "artifacts/",
+        "build/reflectsan/reflectsan-artifacts/",
+    ):
+        if required not in target_block:
+            errors.append(f"reflectsan.yml target job missing required item: {required}")
+    ci = read(root / ".github" / "workflows" / "ci.yml")
+    if "\n  reflectsan:\n" in ci:
+        errors.append(
+            "ci.yml must keep ReflectSan jobs in the opt-in workflow to preserve "
+            "trusted gate job expectations"
+        )
+
+
 def load_canary_release():
     path = Path(__file__).resolve().parent / "canary_release.py"
     spec = importlib.util.spec_from_file_location("reflect_canary_release", path)
@@ -928,6 +993,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_docs(root, errors)
     check_ci_manifest(root, errors)
     check_workflow_budgets(root, errors)
+    check_reflectsan_workflow(root, errors)
     check_release_policy(root, errors)
     check_ci(root, errors)
     return errors

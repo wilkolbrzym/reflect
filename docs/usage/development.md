@@ -100,24 +100,24 @@ the highest (`critical`, `high`, `medium`, `low`, `backlog`), conflicting
 ### Adaptive test and sanitizer budgets
 
 `select_tests.py` derives deterministic budgets in minutes for normal build
-tests, ASan, UBSan, ReflectSan, fuzz PR runs, and stress loops.
-Budgets are caps, not test-selection cuts: a job timeout fails the step and
-makes `CI gate` red; it never skips required tests or converts failure to
-success. A zero budget means no build or test job runs.
+tests, ASan, UBSan, ReflectSan, fuzz PR runs, and stress loops. Budgets are
+caps, not test-selection cuts: a job timeout fails the step and makes `CI gate`
+red; it never skips required tests or converts failure to success. A zero
+budget means no build or test job runs.
 
 | Scope and selection | Normal | ASan | UBSan | ReflectSan | Fuzz PR per target | Stress |
 | --- | --- | --- | --- | --- | --- | --- |
 | docs-only | 0 | 0 | 0 | 0 | 0 | 0 |
-| benchmark-only | 5 | 5 | 5 | 20 | 2 | 20 |
-| tests, examples, or non-core targeted | 5 | 10 | 10 | 25 | 2 | 30 |
-| core targeted | 10 | 15 | 15 | 40 | 5 | 45 |
-| full selection for core or build | 15 | 15 | 15 | 50 | 5 | 60 |
-| CI or tooling full | 10 | 10 | 10 | 35 | 3 | 30 |
+| benchmark-only | 5 | 5 | 5 | 15 | 2 | 20 |
+| tests, examples, or non-core targeted | 5 | 10 | 10 | 20 | 2 | 30 |
+| core targeted | 10 | 15 | 15 | 30 | 5 | 45 |
+| full selection for core or build | 15 | 15 | 15 | 40 | 5 | 60 |
+| CI or tooling full | 10 | 10 | 10 | 25 | 3 | 30 |
 | `priority: high` or `priority: critical` bonus | +5 | +5 | +5 | +10 | +3 | +30 |
 
-Floors are 5 minutes for normal and sanitizer budgets, 15 for ReflectSan and
-stress, and 2 for fuzz PR runs. Ceilings are 20 for normal and sanitizer, 70
-for ReflectSan, 120 for stress, and 10 for fuzz. Clamping applies only to
+Floors are 5 minutes for normal and sanitizer budgets, 10 for ReflectSan, 15
+for stress, and 2 for fuzz PR runs. Ceilings are 20 for normal and sanitizer,
+60 for ReflectSan, 120 for stress, and 10 for fuzz. Clamping applies only to
 active budgets; docs-only zero budgets stay zero. Priority bonuses also apply
 only to active budgets, so a docs-only change with `priority: critical` still
 schedules no build. Measurements and the rules used to calibrate these values
@@ -174,8 +174,12 @@ validates `budget_stress` and `job_timeout_stress`; its `duration_minutes`
 input defaults to 60 with a 120-minute maximum, and the job timeout ceiling is
 always the selected budget plus the manifest setup allowance. Stress accepts
 exit code 124 only when the loop reaches its own budget deadline; early timeout
-signals and test failures are red. `scripts/ci/test_workflow_budget.py` covers
-the parser, validation, dispatch overrides, manifest drift, and CLI paths.
+signals and test failures are red. The opt-in ReflectSan workflow validates the
+selected budget as a positive plan output, sets the job timeout ceiling from
+`job_timeout_reflectsan`, and enforces the same step-level timeout. Its jobs
+live in a separate workflow so the fail-closed `CI gate` job contract stays
+unchanged. `scripts/ci/test_workflow_budget.py` covers the parser, validation,
+dispatch overrides, manifest drift, and CLI paths.
 
 #### Budget calibration
 
@@ -198,6 +202,8 @@ CTest run on the same tree:
 | Recent main CI build and install overhead per job | 1.5-5.2 min |
 | Label-triggered Fuzz run, 4 targets at 2 min each (run 51579196934) | 121-122 s per target; build 26-46 s |
 | Manual Sanitizer stress runs, 60 min budget (runs 51369046365, 51343336701, 51323265322) | 61-65 min job time, success at deadline |
+| ReflectSan `full` witness Release build, GCC 16, all tests and tools (local shared 4 vCPU host, 2026-12-24) | 1675.9 s (27.9 min) build; reflect core library 2.0 min |
+| ReflectSan witness overhead over normal Release, 2026-12-24 benchmark protocol | 1.28-1.49x on parse/ondemand workloads |
 
 Calibration rules:
 
@@ -226,9 +232,16 @@ Calibration rules:
   keep the 60-minute default and 120-minute maximum.
 - ReflectSan witness builds run in the sanitize matrix under
   `budget_reflectsan`, with the sanitize job ceiling covering
-  `job_timeout_reflectsan`. The floor, ceiling, rows, and priority bonus keep
-  their initial conservative values pending the first measured ReflectSan CI
-  timings; calibration follow-up is tracked in #203.
+  `job_timeout_reflectsan`. The measured full witness Release build took
+  27.9 min on the shared 4 vCPU host, while the existing normal full-suite
+  CTest baselines are 85.7 s locally and 8.9-24.5 s on CI; witness overhead is
+  1.28-1.49x on parse/ondemand workloads. The 10-minute floor is about 7x the
+  slowest normal full-suite local baseline and bounds targeted selections;
+  rows are 15/20/30/40/25 minutes (benchmark-only, targeted, core-targeted,
+  full, CI/tooling full), giving a 60-minute job ceiling for the full row that
+  covers the measured 27.9-minute build, setup, and suite with margin. The
+  priority bonus adds 10 minutes (full row plus bonus is 50 minutes, below the
+  60-minute ceiling; the maximum job timeout ceiling is 80 minutes).
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. The `Auto-label pull requests`
@@ -266,6 +279,14 @@ CI workflows:
 - `.github/workflows/stress.yml`: dispatch-only full-suite ASan+UBSan stress
   loops with validated `budget_stress`/`job_timeout_stress` bounds, a
   60-minute default, and a 120-minute maximum.
+- `.github/workflows/reflectsan.yml`: opt-in ReflectSan evidence, triggered by
+  the `needs reflectsan` pull request label or manual dispatch (`suite=full`
+  or `suite=selected`). It runs Clang 23 `full`, Clang 23 `fuzz` with
+  `REFLECT_BUILD_FUZZERS=ON` and deterministic seed smoke runs, and a GCC 16
+  witness-only sanitize job, all under `budget_reflectsan` and
+  `job_timeout_reflectsan`, and uploads `reflectsan.report.v1` JSON, replay
+  artifacts, and the sorted site manifest. Keeping these jobs out of `ci.yml`
+  preserves the fail-closed gate's trusted base-manifest job set.
 
 ## Cross-compiling for AArch64 NEON
 
