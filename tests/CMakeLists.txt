@@ -40,6 +40,7 @@ target_sources(
     stability/test_stability.cpp
     ondemand/test_dom_api.cpp
     patch/test_patch.cpp
+    pointer/test_pointer.cpp
     parser/test_perf_dom.cpp
     ondemand/test_perf_typed.cpp
     simd/test_perf_simd.cpp
