@@ -1922,4 +1922,98 @@ void expect_diff_structure(const document& patch_document,
       }
     }};
 
+// @test patch.apply.pointer_reuse_and_operation_members
+[[maybe_unused]] static const registrar test_patch_pointer_reuse_members{
+    "patch.apply.pointer_reuse_and_operation_members", [] {
+      expect_apply_render(
+          R"({"long-member-name":1,"target/key~long":2,"arr":[0,1]})",
+          R"([{"op":"test","path":"/long-member-name","value":1},)"
+          R"({"op":"replace","path":"/long-member-name","value":10},)"
+          R"({"op":"test","path":"/target~1key~0long","value":2},)"
+          R"({"op":"copy","from":"/long-member-name",)"
+          R"("path":"/target~1key~0long"},)"
+          R"({"op":"move","from":"/long-member-name","path":"/arr/1"}])",
+          R"({"target/key~long":10,"arr":[0,10,1]})",
+          "long pointer tokens reused across operations");
+      expect_apply_render(
+          R"({"a":1,"b":2})",
+          R"([{"op":"replace","path":"/a","path":"/b",)"
+          R"("value":1,"value":9}])",
+          R"({"a":1,"b":9})",
+          "last duplicate operation members win");
+      auto failed_from = apply_patch(
+          R"({"a":1})",
+          R"([{"op":"test","path":"/a","value":1},)"
+          R"({"op":"copy","from":"/bad~2escape","path":"/b"}])");
+      expect_apply_result_failure(
+          failed_from, error_code::invalid_pointer, "/bad~2escape",
+          "invalid pointer escape",
+          "reused pointer reports invalid from escape");
+      auto failed_missing = apply_patch(
+          R"({"a":1})",
+          R"([{"op":"test","path":"/a","value":1},)"
+          R"({"op":"replace","value":9}])");
+      expect_apply_result_failure(failed_missing, error_code::missing_key,
+                                  "/1", "missing path",
+                                  "operation index after prior operation");
+    }};
+
+// @test patch.apply.move_copy_ownership
+[[maybe_unused]] static const registrar test_patch_move_copy_ownership{
+    "patch.apply.move_copy_ownership", [] {
+      expect_apply_render(
+          R"({"src":{"nested":[1,2,3],)"
+          R"("text":"long-string-value-for-ownership"},)"
+          R"("dst":[{"marker":true}]})",
+          R"([{"op":"copy","from":"/src","path":"/dst/-"},)"
+          R"({"op":"move","from":"/src/nested","path":"/dst/0"},)"
+          R"({"op":"replace","path":"/src/text","value":"changed"},)"
+          R"({"op":"test","path":"/dst/2/text",)"
+          R"("value":"long-string-value-for-ownership"},)"
+          R"({"op":"test","path":"/dst/0/2","value":3},)"
+          R"({"op":"test","path":"/dst/1/marker","value":true}])",
+          R"({"src":{"text":"changed"},)"
+          R"("dst":[[1,2,3],{"marker":true},)"
+          R"({"nested":[1,2,3],)"
+          R"("text":"long-string-value-for-ownership"}]})",
+          "copy stays isolated and move inserts nested container");
+    }};
+
+// @test patch.diff.long_paths_and_ranges
+[[maybe_unused]] static const registrar test_patch_diff_long_paths{
+    "patch.diff.long_paths_and_ranges", [] {
+      const std::string_view left_text =
+          R"({"long-key-alpha":1,"long-key-beta":[1,2],)"
+          R"("deep":{"long-path-key":"old"}})";
+      const std::string_view right_text =
+          R"({"long-key-alpha":2,"long-key-gamma":4,)"
+          R"("long-key-beta":[1,3,4],)"
+          R"("deep":{"long-path-key":"new"},"extra~key":true})";
+      const std::string expected =
+          "[{\"op\":\"replace\",\"path\":\"/long-key-alpha\","
+          "\"value\":2},"
+          "{\"op\":\"replace\",\"path\":\"/long-key-beta/1\","
+          "\"value\":3},"
+          "{\"op\":\"add\",\"path\":\"/long-key-beta/-\","
+          "\"value\":4},"
+          "{\"op\":\"replace\",\"path\":\"/deep/long-path-key\","
+          "\"value\":\"new\"},"
+          "{\"op\":\"add\",\"path\":\"/long-key-gamma\","
+          "\"value\":4},"
+          "{\"op\":\"add\",\"path\":\"/extra~0key\","
+          "\"value\":true}]";
+      const document patch_document = diff_ok(left_text, right_text);
+      expect_equal(render(patch_document), expected,
+                   "long path diff output");
+      const document again = diff_ok(left_text, right_text);
+      expect_equal(render(again), expected, "long path diff deterministic");
+      auto applied = apply_patch(parse_ok(left_text), patch_document);
+      check(applied.has_value(), "long path diff applies");
+      if (applied) {
+        auto residual = diff(*applied, parse_ok(right_text));
+        check(residual.has_value() && render(*residual) == "[]",
+              "long path diff roundtrip is semantically empty");
+      }
+    }};
+
 }  // namespace
