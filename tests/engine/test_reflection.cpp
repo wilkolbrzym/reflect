@@ -2521,4 +2521,138 @@ auto reflect_fields(const reflection_direct_numbers_t&) {
       }
     }};
 
+struct reflection_long_names_t {
+  int first = 0;
+  int second = 0;
+};
+
+auto reflect_fields(const reflection_long_names_t&) {
+  return std::tuple{
+      field{"long_field_one", &reflection_long_names_t::first},
+      field{"long_field_two", &reflection_long_names_t::second},
+  };
+}
+
+struct reflection_direct_map_t {
+  std::map<std::string, int> counts;
+  std::unordered_map<std::string, std::string> labels;
+};
+
+auto reflect_fields(const reflection_direct_map_t&) {
+  return std::tuple{
+      field{"counts", &reflection_direct_map_t::counts},
+      field{"labels", &reflection_direct_map_t::labels},
+  };
+}
+
+struct reflection_direct_inherited_base_t {
+  int base_value = 0;
+};
+
+struct reflection_direct_inherited_t : reflection_direct_inherited_base_t {
+  int own_value = 0;
+};
+
+constexpr auto reflect_fields(const reflection_direct_inherited_base_t&) {
+  return std::tuple{
+      field{"base_value", &reflection_direct_inherited_base_t::base_value},
+  };
+}
+
+constexpr auto reflect_fields(const reflection_direct_inherited_t&) {
+  return std::tuple{
+      field{"own_value", &reflection_direct_inherited_t::own_value},
+  };
+}
+
+constexpr auto reflect_bases(const reflection_direct_inherited_t&) {
+  return std::tuple{reflect::engine::base<reflection_direct_inherited_base_t>{}};
+}
+
+// @test reflection.audit.direct_member_append_and_scalar_read
+[[maybe_unused]] static const registrar
+    test_reflection_direct_member_append_and_scalar_read{
+        "reflection.audit.direct_member_append_and_scalar_read", [] {
+          const reflection_long_names_t names{1, 2};
+          const document names_doc = reflect::engine::to_document(names);
+          check_eq(reflect::json::stringify(names_doc),
+                   std::string{R"({"long_field_one":1,"long_field_two":2})"});
+          const auto long_input = reflect::json::parse(std::string_view{
+              R"({"long_field_one":3,"unknown":9,"long_field_two":4,)"
+              R"("long_field_one":5})"});
+          check(long_input.has_value(), "long field name document parse");
+          if (long_input) {
+            const auto parsed =
+                reflect::engine::from_document<reflection_long_names_t>(
+                    *long_input);
+            check(parsed.has_value(), "long field names resolve");
+            if (parsed) {
+              check_eq(parsed->first, 5);
+              check_eq(parsed->second, 4);
+            }
+          }
+
+          const reflection_direct_map_t maps{
+              {{"b", 2}, {"a", 1}}, {{"z", "last"}, {"a", "first"}}};
+          const document map_doc = reflect::engine::to_document(maps);
+          check_eq(reflect::json::stringify(map_doc),
+                   std::string{R"({"counts":{"a":1,"b":2},)"
+                               R"("labels":{"a":"first","z":"last"}})"});
+          const auto map_back =
+              reflect::engine::from_document<reflection_direct_map_t>(map_doc);
+          check(map_back.has_value(), "direct map conversion roundtrip");
+          if (map_back) {
+            check_eq(map_back->counts.at("b"), 2);
+            check_eq(map_back->labels.at("z"), std::string{"last"});
+          }
+
+          reflection_direct_inherited_t inherited;
+          inherited.base_value = 7;
+          inherited.own_value = 8;
+          const document inherited_doc =
+              reflect::engine::to_document(inherited);
+          check_eq(reflect::json::stringify(inherited_doc),
+                   std::string{R"({"base_value":7,"own_value":8})"});
+          const auto inherited_back =
+              reflect::engine::from_document<reflection_direct_inherited_t>(
+                  inherited_doc);
+          check(inherited_back.has_value(), "inherited direct build roundtrip");
+          if (inherited_back) {
+            check_eq(inherited_back->base_value, 7);
+            check_eq(inherited_back->own_value, 8);
+          }
+
+          const std::vector<reflection_direct_scalar_t> records{
+              reflection_direct_scalar_t{1, "one", true, 1.5},
+              reflection_direct_scalar_t{2, "two", false, 2.5}};
+          const document records_doc = reflect::engine::to_document(records);
+          const auto records_back =
+              reflect::engine::from_document<std::vector<
+                  reflection_direct_scalar_t>>(records_doc);
+          check(records_back.has_value(), "vector direct object read");
+          if (records_back) {
+            check_eq(records_back->size(), std::size_t{2});
+            check_eq((*records_back)[1].name, std::string{"two"});
+            check_eq((*records_back)[1].score, 2.5);
+          }
+          const auto bad_record = reflect::json::parse(std::string_view{
+              R"([{"id":1,"name":"ok","active":true,"score":1.0},)"
+              R"({"id":"bad","name":"x","active":false,"score":2.0}])"});
+          check(bad_record.has_value(), "vector direct error document parse");
+          if (bad_record) {
+            const auto failed =
+                reflect::engine::from_document<std::vector<
+                    reflection_direct_scalar_t>>(*bad_record);
+            check(!failed, "vector direct object read error");
+            if (!failed) {
+              check_eq(failed.error().code,
+                       reflect::engine::error_code::type_mismatch);
+              check_eq(failed.error().message,
+                       std::string{"field 'id': expected integer"});
+              check_eq(failed.error().path, std::string{"/1/id"});
+              check_eq(failed.error().offset, std::size_t{0});
+            }
+          }
+        }};
+
 }  // namespace
