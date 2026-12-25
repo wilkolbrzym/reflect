@@ -53,6 +53,14 @@ def main() -> int:
                 f"{label}: expected substring {expected!r}, got {errors!r}",
             )
 
+    def expect_ok(label: str, mutate) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            copy_repository(root)
+            mutate(root)
+            errors = conformance_check.collect_errors(root)
+            check(not errors, f"{label}: expected no errors, got {errors!r}")
+
     errors = conformance_check.collect_errors(ROOT)
     check(not errors, f"repository conformance check must pass: {errors!r}")
 
@@ -61,10 +69,37 @@ def main() -> int:
         lambda root: (root / ".github" / "workflows" / "canary-release.yml").write_text(
             (root / ".github" / "workflows" / "canary-release.yml")
             .read_text(encoding="utf-8")
-            .replace('cron: "0 22 * * *"', 'cron: "0 0 * * *"'),
+            .replace('cron: "0 * * * *"', 'cron: "15 * * * *"'),
             encoding="utf-8",
         ),
-        "does not match release policy schedule_utc",
+        "does not match release policy schedule_utc minute",
+    )
+    expect_error(
+        "release policy cron not hourly",
+        lambda root: (root / ".github" / "workflows" / "canary-release.yml").write_text(
+            (root / ".github" / "workflows" / "canary-release.yml")
+            .read_text(encoding="utf-8")
+            .replace('cron: "0 * * * *"', 'cron: "0 22 * * *"'),
+            encoding="utf-8",
+        ),
+        "hourly tick at the schedule minute",
+    )
+    expect_ok(
+        "release policy non-zero schedule minute",
+        lambda root: (
+            (root / ".github" / "release-policy.json").write_text(
+                (root / ".github" / "release-policy.json")
+                .read_text(encoding="utf-8")
+                .replace('"schedule_utc": "22:00"', '"schedule_utc": "22:30"'),
+                encoding="utf-8",
+            ),
+            (root / ".github" / "workflows" / "canary-release.yml").write_text(
+                (root / ".github" / "workflows" / "canary-release.yml")
+                .read_text(encoding="utf-8")
+                .replace('cron: "0 * * * *"', 'cron: "30 * * * *"'),
+                encoding="utf-8",
+            ),
+        ),
     )
     expect_error(
         "release policy interval invalid",
@@ -573,6 +608,74 @@ def main() -> int:
             encoding="utf-8",
         ),
         "ci.yml reflectsan job missing budget wiring: needs.plan.outputs.budget_reflectsan",
+    )
+    expect_error(
+        "avx2 module option missing",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace("REFLECT_ENABLE_AVX2_MODULES", "REFLECT_DISABLED_AVX2_MODULES"),
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt missing REFLECT_ENABLE_AVX2_MODULES option",
+    )
+    expect_error(
+        "avx2 module flag missing",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "target_compile_options(reflect PUBLIC -mavx2)",
+                "target_compile_options(reflect PUBLIC -msse4.2)",
+            ),
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt REFLECT_ENABLE_AVX2_MODULES block missing "
+        "target_compile_options(reflect PUBLIC -mavx2)",
+    )
+    expect_error(
+        "avx2 ci build flag missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("-DREFLECT_ENABLE_AVX2_MODULES=ON", "-DREFLECT_ENABLE_AVX2_MODULES=OFF"),
+            encoding="utf-8",
+        ),
+        "ci.yml missing AVX2 module fast-path build flag: -DREFLECT_ENABLE_AVX2_MODULES=ON",
+    )
+    expect_error(
+        "avx2 ci step missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("Build and test AVX2 fast paths", "Build scanner and parser"),
+            encoding="utf-8",
+        ),
+        "ci.yml missing AVX2 fast-path build step: "
+        "Build and test AVX2 fast paths",
+    )
+    expect_error(
+        "avx2 ci step condition missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("if: matrix.preset == 'gcc-debug'", "if: matrix.preset == 'clang-debug'"),
+            encoding="utf-8",
+        ),
+        "ci.yml AVX2 fast-path step must run in the GCC Debug job",
+    )
+    expect_error(
+        "avx2 ci test suites missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                'ctest --test-dir build/gcc-avx2 -L "^(scanner|parser)$" --output-on-failure',
+                "ctest --test-dir build/gcc-avx2 --output-on-failure",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml AVX2 fast-path step must run scanner and parser test suites",
     )
 
     if failures:

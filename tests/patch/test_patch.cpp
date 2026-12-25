@@ -1922,4 +1922,204 @@ void expect_diff_structure(const document& patch_document,
       }
     }};
 
+// @test patch.apply.pointer_reuse_and_operation_members
+[[maybe_unused]] static const registrar test_patch_pointer_reuse_members{
+    "patch.apply.pointer_reuse_and_operation_members", [] {
+      expect_apply_render(
+          R"({"long-member-name":1,"target/key~long":2,"arr":[0,1]})",
+          R"([{"op":"test","path":"/long-member-name","value":1},)"
+          R"({"op":"replace","path":"/long-member-name","value":10},)"
+          R"({"op":"test","path":"/target~1key~0long","value":2},)"
+          R"({"op":"copy","from":"/long-member-name",)"
+          R"("path":"/target~1key~0long"},)"
+          R"({"op":"move","from":"/long-member-name","path":"/arr/1"}])",
+          R"({"target/key~long":10,"arr":[0,10,1]})",
+          "long pointer tokens reused across operations");
+      expect_apply_render(
+          R"({"a":1,"b":2})",
+          R"([{"op":"replace","path":"/a","path":"/b",)"
+          R"("value":1,"value":9}])",
+          R"({"a":1,"b":9})",
+          "last duplicate operation members win");
+      auto failed_from = apply_patch(
+          R"({"a":1})",
+          R"([{"op":"test","path":"/a","value":1},)"
+          R"({"op":"copy","from":"/bad~2escape","path":"/b"}])");
+      expect_apply_result_failure(
+          failed_from, error_code::invalid_pointer, "/bad~2escape",
+          "invalid pointer escape",
+          "reused pointer reports invalid from escape");
+      auto failed_missing = apply_patch(
+          R"({"a":1})",
+          R"([{"op":"test","path":"/a","value":1},)"
+          R"({"op":"replace","value":9}])");
+      expect_apply_result_failure(failed_missing, error_code::missing_key,
+                                  "/1", "missing path",
+                                  "operation index after prior operation");
+    }};
+
+// @test patch.apply.move_copy_ownership
+[[maybe_unused]] static const registrar test_patch_move_copy_ownership{
+    "patch.apply.move_copy_ownership", [] {
+      expect_apply_render(
+          R"({"src":{"nested":[1,2,3],)"
+          R"("text":"long-string-value-for-ownership"},)"
+          R"("dst":[{"marker":true}]})",
+          R"([{"op":"copy","from":"/src","path":"/dst/-"},)"
+          R"({"op":"move","from":"/src/nested","path":"/dst/0"},)"
+          R"({"op":"replace","path":"/src/text","value":"changed"},)"
+          R"({"op":"test","path":"/dst/2/text",)"
+          R"("value":"long-string-value-for-ownership"},)"
+          R"({"op":"test","path":"/dst/0/2","value":3},)"
+          R"({"op":"test","path":"/dst/1/marker","value":true}])",
+          R"({"src":{"text":"changed"},)"
+          R"("dst":[[1,2,3],{"marker":true},)"
+          R"({"nested":[1,2,3],)"
+          R"("text":"long-string-value-for-ownership"}]})",
+          "copy stays isolated and move inserts nested container");
+    }};
+
+// @test patch.diff.long_paths_and_ranges
+[[maybe_unused]] static const registrar test_patch_diff_long_paths{
+    "patch.diff.long_paths_and_ranges", [] {
+      const std::string_view left_text =
+          R"({"long-key-alpha":1,"long-key-beta":[1,2],)"
+          R"("deep":{"long-path-key":"old"}})";
+      const std::string_view right_text =
+          R"({"long-key-alpha":2,"long-key-gamma":4,)"
+          R"("long-key-beta":[1,3,4],)"
+          R"("deep":{"long-path-key":"new"},"extra~key":true})";
+      const std::string expected =
+          "[{\"op\":\"replace\",\"path\":\"/long-key-alpha\","
+          "\"value\":2},"
+          "{\"op\":\"replace\",\"path\":\"/long-key-beta/1\","
+          "\"value\":3},"
+          "{\"op\":\"add\",\"path\":\"/long-key-beta/-\","
+          "\"value\":4},"
+          "{\"op\":\"replace\",\"path\":\"/deep/long-path-key\","
+          "\"value\":\"new\"},"
+          "{\"op\":\"add\",\"path\":\"/long-key-gamma\","
+          "\"value\":4},"
+          "{\"op\":\"add\",\"path\":\"/extra~0key\","
+          "\"value\":true}]";
+      const document patch_document = diff_ok(left_text, right_text);
+      expect_equal(render(patch_document), expected,
+                   "long path diff output");
+      const document again = diff_ok(left_text, right_text);
+      expect_equal(render(again), expected, "long path diff deterministic");
+      auto applied = apply_patch(parse_ok(left_text), patch_document);
+      check(applied.has_value(), "long path diff applies");
+      if (applied) {
+        auto residual = diff(*applied, parse_ok(right_text));
+        check(residual.has_value() && render(*residual) == "[]",
+              "long path diff roundtrip is semantically empty");
+      }
+    }};
+
+// @test patch.diff.value_duplicate_canonicalization
+[[maybe_unused]] static const registrar test_patch_diff_value_duplicates{
+    "patch.diff.value_duplicate_canonicalization", [] {
+      reflect::engine::builder left_builder;
+      const std::uint32_t left_first = left_builder.make_int64(1);
+      const std::uint32_t left_nested_first =
+          left_builder.make_int64(1);
+      const std::uint32_t left_nested_last =
+          left_builder.make_int64(2);
+      const std::uint32_t left_nested_old = left_builder.make_object(
+          {{"k", left_nested_first}, {"k", left_nested_last}});
+      const std::uint32_t left_nested_update =
+          left_builder.make_int64(9);
+      const std::uint32_t left_nested_new = left_builder.make_object(
+          {{"k", left_nested_update}});
+      const document left = left_builder.finish(left_builder.make_object(
+          {{"a", left_first},
+           {"b", left_nested_old},
+           {"a", left_nested_new}}));
+
+      reflect::engine::builder right_builder;
+      const std::uint32_t right_nested_update =
+          right_builder.make_int64(9);
+      const std::uint32_t right_nested_new = right_builder.make_object(
+          {{"k", right_nested_update}});
+      const std::uint32_t right_b_nested = right_builder.make_int64(3);
+      const std::uint32_t right_b = right_builder.make_object(
+          {{"k", right_b_nested}});
+      const document right = right_builder.finish(
+          right_builder.make_object({{"b", right_b}, {"a", right_nested_new}}));
+
+      auto difference = diff(left, right);
+      check(difference.has_value(), "duplicate nested diff succeeds");
+      if (difference) {
+        expect_equal(
+            render(*difference),
+            std::string{
+                "[{\"op\":\"replace\",\"path\":\"/b/k\",\"value\":3}]"},
+            "duplicate nested diff canonicalizes last values");
+        auto applied = apply_patch(left, parse_ok(render(*difference)));
+        check(applied.has_value(), "duplicate nested diff applies");
+        if (applied) {
+          auto residual = diff(*applied, right);
+          check(residual.has_value() && render(*residual) == "[]",
+                "duplicate nested diff roundtrip is empty");
+        }
+      }
+
+      reflect::engine::builder duplicate_builder;
+      const std::uint32_t duplicate_first =
+          duplicate_builder.make_int64(1);
+      const std::uint32_t duplicate_last =
+          duplicate_builder.make_int64(2);
+      const document duplicate_doc = duplicate_builder.finish(
+          duplicate_builder.make_object(
+              {{"x", duplicate_first}, {"x", duplicate_last}}));
+      auto same = diff(duplicate_doc, parse_ok(R"({"x":2})"));
+      check(same.has_value(), "duplicate equivalent diff succeeds");
+      if (same) {
+        expect_equal(render(*same), std::string{"[]"},
+                     "duplicate key last value matches single key");
+      }
+    }};
+
+// @test patch.diff.value_add_duplicate_emission_and_order
+[[maybe_unused]] static const registrar test_patch_diff_value_emission{
+    "patch.diff.value_add_duplicate_emission_and_order", [] {
+      const document left = parse_ok(R"({"z":1})");
+      reflect::engine::builder right_builder;
+      const std::uint32_t z = right_builder.make_int64(2);
+      const std::uint32_t x_first = right_builder.make_int64(1);
+      const std::uint32_t y = right_builder.make_int64(2);
+      const std::uint32_t x_last = right_builder.make_int64(3);
+      const std::uint32_t object = right_builder.make_object(
+          {{"x", x_first}, {"y", y}, {"x", x_last}});
+      const std::uint32_t d_first = right_builder.make_int64(1);
+      const std::uint32_t d_last = right_builder.make_int64(2);
+      const std::uint32_t array_entry = right_builder.make_object(
+          {{"d", d_first}, {"d", d_last}});
+      const std::uint32_t array =
+          right_builder.make_array({array_entry});
+      const document right = right_builder.finish(right_builder.make_object(
+          {{"z", z}, {"o", object}, {"a", array}}));
+
+      auto difference = diff(left, right);
+      check(difference.has_value(), "duplicate value emission diff succeeds");
+      if (difference) {
+        expect_equal(
+            render(*difference),
+            std::string{
+                "[{\"op\":\"replace\",\"path\":\"/z\",\"value\":2},"
+                "{\"op\":\"add\",\"path\":\"/o\","
+                "\"value\":{\"x\":3,\"y\":2}},"
+                "{\"op\":\"add\",\"path\":\"/a\","
+                "\"value\":[{\"d\":2}]}]"},
+            "added values canonicalize duplicates and preserve order");
+        auto applied = apply_patch(left, *difference);
+        check(applied.has_value(), "duplicate value diff applies");
+        if (applied) {
+          auto residual = diff(*applied, right);
+          check(residual.has_value() && render(*residual) == "[]",
+                "duplicate value diff roundtrip is empty");
+        }
+      }
+    }};
+
 }  // namespace
