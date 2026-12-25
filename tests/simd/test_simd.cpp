@@ -29,6 +29,8 @@ using reflect::simd::is_isa_supported;
 using reflect::simd::parse_i64_fast;
 using reflect::simd::parse_isa_name;
 using reflect::simd::parse_u64_digits;
+using reflect::simd::escape_block_mask;
+using reflect::simd::scan_escape_run;
 using reflect::simd::scan_plain_run;
 using reflect::simd::set_isa_override;
 using reflect::simd::skip_whitespace;
@@ -171,6 +173,34 @@ std::string special_mix_block() {
   }
   block.resize(64);
   return block;
+}
+
+std::uint64_t reference_escape_mask(const char* data,
+                                    bool escape_non_ascii) noexcept {
+  std::uint64_t mask = 0;
+  for (std::size_t i = 0; i < 64; ++i) {
+    const unsigned char byte = static_cast<unsigned char>(data[i]);
+    if (byte < 0x20U || byte == '"' || byte == '\\' ||
+        (escape_non_ascii && byte >= 0x80U)) {
+      mask |= std::uint64_t{1} << i;
+    }
+  }
+  return mask;
+}
+
+std::size_t reference_scan_escape(std::string_view text, std::size_t pos,
+                                  bool escape_non_ascii) noexcept {
+  if (pos >= text.size()) {
+    return text.size();
+  }
+  for (std::size_t i = pos; i < text.size(); ++i) {
+    const unsigned char byte = static_cast<unsigned char>(text[i]);
+    if (byte < 0x20U || byte == '"' || byte == '\\' ||
+        (escape_non_ascii && byte >= 0x80U)) {
+      return i;
+    }
+  }
+  return text.size();
 }
 
 struct override_scope {
@@ -1768,6 +1798,97 @@ std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
                      reference_ws(ws_view, 0));
           }
 #endif
+        }
+      }
+    }};
+
+// @test simd.escape_block.all_bytes
+[[maybe_unused]] static const registrar test_simd_escape_block_all_bytes{
+    "simd.escape_block.all_bytes", [] {
+      override_scope scope;
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (unsigned int byte = 0; byte < 256U; ++byte) {
+          for (std::size_t position : {0U, 1U, 15U, 16U, 31U, 32U, 47U,
+                                       48U, 63U}) {
+            std::string block(64, 'a');
+            block[position] = static_cast<char>(static_cast<unsigned char>(byte));
+            for (const bool escape_non_ascii : {false, true}) {
+              check_eq(escape_block_mask(block.data(), escape_non_ascii),
+                       reference_escape_mask(block.data(), escape_non_ascii));
+            }
+          }
+        }
+        std::string mixed = special_mix_block();
+        for (const bool escape_non_ascii : {false, true}) {
+          check_eq(escape_block_mask(mixed.data(), escape_non_ascii),
+                   reference_escape_mask(mixed.data(), escape_non_ascii));
+        }
+        guarded_buffer guarded(std::string_view{mixed}, 32, 32);
+        for (const bool escape_non_ascii : {false, true}) {
+          check_eq(escape_block_mask(guarded.data(), escape_non_ascii),
+                   reference_escape_mask(mixed.data(), escape_non_ascii));
+        }
+        check(guarded.guards_intact(), "escape_block_mask guards");
+      }
+    }};
+
+// @test simd.scan_escape.runs
+[[maybe_unused]] static const registrar test_simd_scan_escape_runs{
+    "simd.scan_escape.runs", [] {
+      override_scope scope;
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (const bool escape_non_ascii : {false, true}) {
+          const std::string empty;
+          check_eq(scan_escape_run(empty, 0, escape_non_ascii), std::size_t{0});
+          const std::string high(300, static_cast<char>(0xC5));
+          check_eq(scan_escape_run(high, 0, escape_non_ascii),
+                   escape_non_ascii ? std::size_t{0} : std::size_t{300});
+          static constexpr std::array<char, 5> specials{
+              '"', '\\', '\x1f', static_cast<char>(0x80),
+              static_cast<char>(0xff)};
+          for (const std::size_t length :
+               {31U, 32U, 33U, 63U, 64U, 65U, 127U, 128U, 129U, 191U, 192U,
+                193U, 255U, 256U, 257U, 300U}) {
+            const std::string plain(length, 'a');
+            check_eq(scan_escape_run(plain, 0, escape_non_ascii), length);
+            for (const char special : specials) {
+              for (const std::size_t cut :
+                   {std::size_t{0}, std::size_t{1}, std::size_t{15},
+                    std::size_t{16}, std::size_t{31}, std::size_t{32},
+                    std::size_t{33}, std::size_t{63}, std::size_t{64},
+                    std::size_t{127}, std::size_t{128}, length - 1U}) {
+                if (cut >= length) {
+                  continue;
+                }
+                std::string text(length, 'a');
+                text[cut] = special;
+                check_eq(scan_escape_run(text, 0, escape_non_ascii),
+                         reference_scan_escape(text, 0, escape_non_ascii));
+                if (cut > 1U) {
+                  check_eq(scan_escape_run(text, 1, escape_non_ascii),
+                           reference_scan_escape(text, 1, escape_non_ascii));
+                }
+              }
+            }
+            std::string mixed(length, 'a');
+            for (std::size_t index = 0; index < length; index += 67U) {
+              mixed[index] = static_cast<char>(0xE2);
+            }
+            mixed[length / 2U] = '\\';
+            check_eq(scan_escape_run(mixed, 0, escape_non_ascii),
+                     reference_scan_escape(mixed, 0, escape_non_ascii));
+            check_eq(scan_escape_run(mixed, length, escape_non_ascii), length);
+            check_eq(scan_escape_run(mixed, length + 5U, escape_non_ascii),
+                     length);
+          }
         }
       }
     }};
