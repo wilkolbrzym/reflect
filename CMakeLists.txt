@@ -74,6 +74,7 @@ set(REFLECT_MODULE_SOURCES
   src/formats/json/ondemand.cppm
   src/formats/json/stream.cppm
   src/formats/json/validate.cppm
+  src/formats/json/lazy_scan.cppm
   src/formats/json/lexer.cppm
   src/formats/json/parser.cppm
   src/formats/json/serializer.cppm
