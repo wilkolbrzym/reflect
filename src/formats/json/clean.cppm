@@ -443,6 +443,66 @@ inline bool decode_token_string(std::string_view input,
                                 out, error);
 }
 
+// Member descriptor and reusable scratch storage shared by the canonical and
+// sorted pretty writers. Descriptors refer to the input token and to decoded
+// escaped keys in a flat byte buffer, so collecting and sorting members does
+// not allocate per object or per escaped key.
+struct sorted_member {
+  std::uint32_t key_begin = 0;
+  std::uint32_t key_end = 0;
+  std::uint32_t value_index = 0;
+  std::uint32_t decoded_offset = 0;
+  std::uint32_t decoded_length = 0;
+  std::uint32_t original = 0;
+  bool escaped = false;
+};
+
+class member_scratch {
+ public:
+  std::size_t size() const noexcept { return members_.size(); }
+  std::size_t decoded_size() const noexcept { return decoded_.size(); }
+
+  sorted_member* data() noexcept { return members_.data(); }
+
+  void resize(std::size_t count) { members_.resize(count); }
+
+  sorted_member& at(std::size_t index) noexcept {
+    return members_[index];
+  }
+
+  void truncate(std::size_t base) noexcept { members_.resize(base); }
+
+  void truncate_decoded(std::size_t base) noexcept {
+    decoded_.resize(base);
+  }
+
+  bool decode_key(std::string_view body, std::size_t content_offset,
+                  sorted_member& entry, engine::error& error) {
+    const std::size_t start = decoded_.size();
+    entry.escaped = true;
+    entry.decoded_offset = static_cast<std::uint32_t>(start);
+    entry.decoded_length = 0;
+    if (!scanner::decode_string(body, content_offset, decoded_, error)) {
+      return false;
+    }
+    entry.decoded_length = static_cast<std::uint32_t>(decoded_.size() - start);
+    return true;
+  }
+
+  std::string_view decoded_view(const sorted_member& entry) const noexcept {
+    if (entry.decoded_length == 0) {
+      return {};
+    }
+    return std::string_view{
+        decoded_.data() + static_cast<std::size_t>(entry.decoded_offset),
+        static_cast<std::size_t>(entry.decoded_length)};
+  }
+
+ private:
+  std::vector<sorted_member> members_;
+  std::string decoded_;
+};
+
 class canonical_writer {
  public:
   canonical_writer(std::string_view input,
@@ -499,6 +559,17 @@ class canonical_writer {
     return true;
   }
 
+  std::string_view key_of(const sorted_member& entry) const noexcept {
+    if (entry.escaped) {
+      return members_.decoded_view(entry);
+    }
+    const std::size_t begin =
+        static_cast<std::size_t>(entry.key_begin) + 1U;
+    const std::size_t length =
+        static_cast<std::size_t>(entry.key_end - entry.key_begin) - 2U;
+    return std::string_view{input_.data() + begin, length};
+  }
+
   bool emit(std::size_t token_index, engine::error& error) {
     const scanner::token& item = index_.at(token_index);
     switch (item.kind) {
@@ -533,78 +604,75 @@ class canonical_writer {
         return true;
       }
       case scanner::token_kind::object: {
-        struct member_entry {
-          std::size_t key_index = 0;
-          std::size_t value_index = 0;
-          std::string decoded;
-          std::string_view raw_key;
-          std::uint32_t original = 0;
-          bool escaped = false;
-        };
-        std::vector<member_entry> chosen;
-        chosen.reserve(item.count);
+        const std::size_t count = item.count;
+        if (count == 0) {
+          out_ += "{}";
+          return true;
+        }
+        const std::size_t base = members_.size();
+        const std::size_t decoded_base = members_.decoded_size();
+        members_.resize(base + count);
         std::size_t cursor = token_index + 1;
         for (std::uint32_t i = 0; i < item.count; ++i) {
           const scanner::token& key_token = index_.at(cursor);
           const std::size_t value_index = cursor + 1;
-          member_entry entry;
-          entry.key_index = cursor;
-          entry.value_index = value_index;
+          sorted_member& entry = members_.at(base + i);
+          entry.key_begin = key_token.begin;
+          entry.key_end = key_token.end;
+          entry.value_index = static_cast<std::uint32_t>(value_index);
           entry.original = i;
-          entry.raw_key = input_.substr(
-              key_token.begin + 1,
-              static_cast<std::size_t>(key_token.end - key_token.begin - 2));
           if (key_token.kind == scanner::token_kind::string_escaped) {
-            entry.escaped = true;
-            std::string scratch;
-            if (!decode_token_string(input_, key_token, scratch, error)) {
+            const std::string_view body = input_.substr(
+                key_token.begin + 1,
+                static_cast<std::size_t>(
+                    key_token.end - key_token.begin - 2));
+            if (!members_.decode_key(
+                    body, static_cast<std::size_t>(key_token.begin) + 1U,
+                    entry, error)) {
               return false;
             }
-            entry.decoded = std::move(scratch);
           }
-          chosen.push_back(std::move(entry));
           const scanner::token& value_token = index_.at(value_index);
           cursor = value_token.is_container() ? value_token.subtree_end
                                               : value_index + 1;
         }
-        const auto key_of = [](const member_entry& entry) noexcept {
-          return entry.escaped ? std::string_view{entry.decoded}
-                               : entry.raw_key;
+        const auto compare_members = [this](
+                                         const sorted_member& left,
+                                         const sorted_member& right) {
+          const int order =
+              byte_less::compare(key_of(left), key_of(right));
+          if (order != 0) {
+            return order < 0;
+          }
+          return left.original < right.original;
         };
-        std::sort(chosen.begin(), chosen.end(),
-                  [&key_of](const member_entry& left,
-                            const member_entry& right) {
-                    const int order =
-                        byte_less::compare(key_of(left), key_of(right));
-                    if (order != 0) {
-                      return order < 0;
-                    }
-                    return left.original < right.original;
-                  });
+        std::sort(members_.data() + base, members_.data() + base + count,
+                  compare_members);
         out_.push_back('{');
         bool first = true;
         std::size_t position = 0;
-        while (position < chosen.size()) {
+        while (position < count) {
           std::size_t group_end = position + 1;
-          while (group_end < chosen.size() &&
-                 byte_less::compare(key_of(chosen[position]),
-                                    key_of(chosen[group_end])) == 0) {
+          while (group_end < count &&
+                 byte_less::compare(key_of(members_.at(base + position)),
+                                    key_of(members_.at(base + group_end))) ==
+                     0) {
             ++group_end;
           }
-          const member_entry& selected =
+          const sorted_member selected =
               options_.duplicates ==
                       engine::format::duplicate_keys::first_wins
-                  ? chosen[position]
-                  : chosen[group_end - 1];
+                  ? members_.at(base + position)
+                  : members_.at(base + group_end - 1);
           if (!first) {
             out_.push_back(',');
           }
           first = false;
           if (!selected.escaped && !options_.ascii_only) {
-            const scanner::token& key_token = index_.at(selected.key_index);
             out_.append(
-                input_.data() + key_token.begin,
-                static_cast<std::size_t>(key_token.end - key_token.begin));
+                input_.data() + selected.key_begin,
+                static_cast<std::size_t>(selected.key_end -
+                                         selected.key_begin));
           } else {
             append_canonical_string(out_, key_of(selected),
                                     options_.ascii_only);
@@ -616,6 +684,8 @@ class canonical_writer {
           position = group_end;
         }
         out_.push_back('}');
+        members_.truncate(base);
+        members_.truncate_decoded(decoded_base);
         return true;
       }
     }
@@ -626,6 +696,7 @@ class canonical_writer {
   std::string_view input_;
   const scanner::structural_index& index_;
   canonical_options options_;
+  member_scratch members_;
   std::string out_;
   std::string scratch_;
 };
@@ -1258,6 +1329,17 @@ class pretty_writer {
                static_cast<std::size_t>(item.end - item.begin));
   }
 
+  std::string_view key_of(const sorted_member& entry) const noexcept {
+    if (entry.escaped) {
+      return members_.decoded_view(entry);
+    }
+    const std::size_t begin =
+        static_cast<std::size_t>(entry.key_begin) + 1U;
+    const std::size_t length =
+        static_cast<std::size_t>(entry.key_end - entry.key_begin) - 2U;
+    return std::string_view{input_.data() + begin, length};
+  }
+
   void emit(std::size_t token_index, std::size_t depth) {
     const scanner::token& item = index_.at(token_index);
     switch (item.kind) {
@@ -1323,58 +1405,61 @@ class pretty_writer {
           out_.put('}');
           return;
         }
-        struct member_ref {
-          std::size_t key_index = 0;
-          std::size_t value_index = 0;
-          std::string decoded;
-          std::string_view raw_key;
-          bool escaped = false;
-        };
-        std::vector<member_ref> members;
-        members.reserve(item.count);
+        const std::size_t count = item.count;
+        const std::size_t base = members_.size();
+        const std::size_t decoded_base = members_.decoded_size();
+        members_.resize(base + count);
         std::size_t cursor = token_index + 1;
         for (std::uint32_t i = 0; i < item.count; ++i) {
           const scanner::token& key_token = index_.at(cursor);
           const std::size_t value_index = cursor + 1;
-          member_ref entry;
-          entry.key_index = cursor;
-          entry.value_index = value_index;
-          entry.raw_key = input_.substr(
-              key_token.begin + 1,
-              static_cast<std::size_t>(key_token.end - key_token.begin - 2));
+          sorted_member& entry = members_.at(base + i);
+          entry.key_begin = key_token.begin;
+          entry.key_end = key_token.end;
+          entry.value_index = static_cast<std::uint32_t>(value_index);
+          entry.original = i;
           if (key_token.kind == scanner::token_kind::string_escaped) {
-            entry.escaped = true;
             engine::error ignored;
-            std::string scratch;
-            static_cast<void>(decode_token_string(input_, key_token, scratch,
-                                                  ignored));
-            entry.decoded = std::move(scratch);
+            const std::string_view body = input_.substr(
+                key_token.begin + 1,
+                static_cast<std::size_t>(
+                    key_token.end - key_token.begin - 2));
+            static_cast<void>(members_.decode_key(
+                body, static_cast<std::size_t>(key_token.begin) + 1U,
+                entry, ignored));
           }
-          members.push_back(std::move(entry));
           const scanner::token& value_token = index_.at(value_index);
           cursor = value_token.is_container() ? value_token.subtree_end
                                               : value_index + 1;
         }
-        const auto key_of = [](const member_ref& entry) noexcept {
-          return entry.escaped ? std::string_view{entry.decoded}
-                               : entry.raw_key;
+        const auto compare_members = [this](
+                                         const sorted_member& left,
+                                         const sorted_member& right) {
+          const int order =
+              byte_less::compare(key_of(left), key_of(right));
+          if (order != 0) {
+            return order < 0;
+          }
+          return left.original < right.original;
         };
-        std::stable_sort(
-            members.begin(), members.end(),
-            [&key_of](const member_ref& left, const member_ref& right) {
-              return byte_less::compare(key_of(left), key_of(right)) < 0;
-            });
-        for (std::size_t i = 0; i < members.size(); ++i) {
+        std::sort(members_.data() + base, members_.data() + base + count,
+                  compare_members);
+        for (std::size_t i = 0; i < count; ++i) {
           if (i != 0U) {
             out_.put(',');
           }
           newline_indent(depth + 1);
-          append_raw(index_.at(members[i].key_index));
+          const sorted_member entry = members_.at(base + i);
+          out_.write(input_.data() + entry.key_begin,
+                     static_cast<std::size_t>(entry.key_end -
+                                              entry.key_begin));
           out_.write(": ", 2U);
-          emit(members[i].value_index, depth + 1);
+          emit(entry.value_index, depth + 1);
         }
         newline_indent(depth);
         out_.put('}');
+        members_.truncate(base);
+        members_.truncate_decoded(decoded_base);
         return;
       }
     }
@@ -1383,6 +1468,7 @@ class pretty_writer {
   std::string_view input_;
   const scanner::structural_index& index_;
   pretty_options options_;
+  member_scratch members_;
   std::string target_;
   compact_buffer out_;
 };
