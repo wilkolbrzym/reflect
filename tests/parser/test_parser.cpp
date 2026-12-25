@@ -118,6 +118,27 @@ void expect_error_depth_parity(
            std::string_view{"maximum nesting depth exceeded"});
 }
 
+void expect_fast_slow_error_parity(std::string_view input,
+                                   std::string_view expected_message = {}) {
+  reflect::engine::format::parse_options slow_options;
+  slow_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+  auto fast = reflect::json::parse(input);
+  auto slow = reflect::json::parse(input, slow_options);
+  if (fast) {
+    fail("expected parse failure for " + quote(input));
+  }
+  if (slow) {
+    fail("expected slow parse failure for " + quote(input));
+  }
+  check_eq(fast.error().offset, slow.error().offset);
+  check_eq(std::string_view{fast.error().message},
+           std::string_view{slow.error().message});
+  check_eq(fast.error().code, slow.error().code);
+  if (!expected_message.empty()) {
+    check_eq(std::string_view{fast.error().message}, expected_message);
+  }
+}
+
 // @test parser.scalar.null
 [[maybe_unused]] static const registrar test_parser_scalar_null{
     "parser.scalar.null", [] {
@@ -3008,5 +3029,289 @@ void expect_error_depth_parity(
         }
       }
     }};
+
+// @test parser.hotpaths.string_scan_boundaries
+[[maybe_unused]] static const registrar test_parser_hotpaths_string_scan_boundaries{
+    "parser.hotpaths.string_scan_boundaries", [] {
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      for (std::size_t length = 0; length <= 72; ++length) {
+        std::string raw;
+        raw.reserve(length);
+        for (std::size_t i = 0; i < length; ++i) {
+          raw.push_back(static_cast<char>('a' + static_cast<int>(i % 26U)));
+        }
+        const std::string input = "\"" + raw + "\"";
+        const document fast = parse_ok(input);
+        check_eq(fast.root().as_string(), std::string_view{raw});
+        auto slow = reflect::json::parse(input, slow_options);
+        if (!slow) {
+          fail("slow parser failed on plain string length " +
+               std::to_string(length) + ": " + describe(slow.error()));
+        } else {
+          check_eq(slow->root().as_string(), std::string_view{raw});
+        }
+      }
+
+      const std::string unicode =
+          "caf\xC3\xA9-\xE2\x82\xAC-\xE4\xB8\xAD";
+      for (const std::size_t prefix :
+           {std::size_t{0}, std::size_t{7}, std::size_t{8}, std::size_t{15},
+            std::size_t{16}, std::size_t{17}, std::size_t{23},
+            std::size_t{24}, std::size_t{31}, std::size_t{32},
+            std::size_t{33}, std::size_t{63}}) {
+        std::string raw(prefix, 'x');
+        raw += unicode;
+        raw += "-tail";
+        const std::string input = "\"" + raw + "\"";
+        const document fast = parse_ok(input);
+        check_eq(fast.root().as_string(), std::string_view{raw});
+        auto slow = reflect::json::parse(input, slow_options);
+        if (!slow) {
+          fail("slow parser failed on unicode string: " +
+               describe(slow.error()));
+        } else {
+          check_eq(slow->root().as_string(), std::string_view{raw});
+        }
+      }
+
+      for (const std::size_t prefix :
+           {std::size_t{0}, std::size_t{7}, std::size_t{8}, std::size_t{15},
+            std::size_t{16}, std::size_t{17}, std::size_t{31},
+            std::size_t{32}, std::size_t{33}}) {
+        const std::string plain(prefix, 'p');
+        const std::string input = "\"" + plain +
+                                  "\\n\\t\\\"\\\\\\u00e9\\u20ac" +
+                                  plain + "\"";
+        std::string expected = plain;
+        expected += "\n\t\"\\";
+        expected += "\xC3\xA9\xE2\x82\xAC";
+        expected += plain;
+        const document fast = parse_ok(input);
+        check_eq(fast.root().as_string(), std::string_view{expected});
+        auto slow = reflect::json::parse(input, slow_options);
+        if (!slow) {
+          fail("slow parser failed on escaped string: " +
+               describe(slow.error()));
+        } else {
+          check_eq(slow->root().as_string(), std::string_view{expected});
+        }
+      }
+    }};
+
+// @test parser.hotpaths.whitespace_runs
+[[maybe_unused]] static const registrar test_parser_hotpaths_whitespace_runs{
+    "parser.hotpaths.whitespace_runs", [] {
+      for (std::size_t length = 0; length <= 70; ++length) {
+        std::string ws;
+        ws.reserve(length);
+        while (ws.size() < length) {
+          ws.push_back(" \t\r\n"[ws.size() % 4U]);
+        }
+        const std::string input = ws + "{\"a\"" + ws + ":" + ws + "[" + ws +
+                                  "1" + ws + "," + ws + "true" + ws + "," + ws +
+                                  "null" + ws + "]" + ws + "}" + ws;
+        const document doc = parse_ok(input);
+        check_eq(doc.root()["a"].size(), std::size_t{3});
+        check_eq(doc.root()["a"][std::size_t{0}].as_int64(),
+                 std::int64_t{1});
+        check_eq(doc.root()["a"][std::size_t{1}].as_bool(), true);
+        check(doc.root()["a"][std::size_t{2}].is_null(), "whitespace null");
+        check(reflect::json::validate(input).has_value(),
+              "validation accepts whitespace runs");
+      }
+
+      for (const std::size_t length :
+           {std::size_t{0}, std::size_t{1}, std::size_t{3}, std::size_t{4},
+            std::size_t{5}, std::size_t{15}, std::size_t{16},
+            std::size_t{17}, std::size_t{63}, std::size_t{64},
+            std::size_t{65}}) {
+        std::string ws;
+        ws.reserve(length);
+        while (ws.size() < length) {
+          ws.push_back(" \t\r\n"[ws.size() % 4U]);
+        }
+        const std::string bad = ws + "[1," + ws + "]";
+        const std::size_t bracket = ws.size() + 3U + ws.size();
+        expect_error(bad, bracket, "expected value");
+        expect_fast_slow_error_parity(bad, "expected value");
+        expect_error(std::string(10, ' ') + "\x0b" + "1", 10,
+                     "expected value");
+      }
+    }};
+
+// @test parser.hotpaths.literal_and_boundary_errors
+[[maybe_unused]] static const registrar test_parser_hotpaths_literal_and_boundary_errors{
+    "parser.hotpaths.literal_and_boundary_errors", [] {
+      const document scalars = parse_ok(" [null , true , false] ");
+      check(scalars.root()[std::size_t{0}].is_null(), "literal null");
+      check_eq(scalars.root()[std::size_t{1}].as_bool(), true);
+      check_eq(scalars.root()[std::size_t{2}].as_bool(), false);
+      const std::string spaced = "[" + std::string(70, ' ') +
+                                 "true," + std::string(33, '\t') +
+                                 "false," + std::string(16, '\n') + "null]";
+      const document spaced_doc = parse_ok(spaced);
+      check_eq(spaced_doc.root().size(), std::size_t{3});
+      check_eq(spaced_doc.root()[std::size_t{0}].as_bool(), true);
+      check_eq(spaced_doc.root()[std::size_t{1}].as_bool(), false);
+      check(spaced_doc.root()[std::size_t{2}].is_null(), "spaced null");
+
+      for (const std::string_view input :
+           {"nul", "nulx", "tru", "trux", "fals", "falsx", "[nul]",
+            "[tru,false]", "{\"a\":fals}", "nullx", "truex", "falsex",
+            "[null,true,false] extra"}) {
+        expect_fast_slow_error_parity(input);
+      }
+      expect_error("nullx", std::size_t{4}, "unexpected trailing data");
+      expect_error("truex", std::size_t{4}, "unexpected trailing data");
+      expect_error("falsex", std::size_t{5}, "unexpected trailing data");
+      const std::string long_partial = "[" + std::string(70, ' ') + "fals]";
+      expect_error(long_partial, long_partial.size() - 1U, "invalid literal");
+      expect_fast_slow_error_parity(long_partial, "invalid literal");
+    }};
+
+// @test parser.hotpaths.malformed_long_string_offsets
+[[maybe_unused]] static const registrar test_parser_hotpaths_malformed_long_string_offsets{
+    "parser.hotpaths.malformed_long_string_offsets", [] {
+      for (const std::size_t prefix :
+           {std::size_t{0}, std::size_t{7}, std::size_t{8}, std::size_t{15},
+            std::size_t{16}, std::size_t{17}, std::size_t{31},
+            std::size_t{32}, std::size_t{33}, std::size_t{63},
+            std::size_t{64}, std::size_t{65}}) {
+        const std::string control = "\"" + std::string(prefix, 'a') +
+                                    "\n\"";
+        expect_fast_slow_error_parity(control, "control character in string");
+        auto control_result = reflect::json::parse(control);
+        if (!control_result) {
+          check_eq(control_result.error().offset, 1U + prefix);
+        }
+        const std::string escape = "\"" + std::string(prefix, 'a') +
+                                   "\\q\"";
+        expect_fast_slow_error_parity(escape, "invalid escape sequence");
+        auto escape_result = reflect::json::parse(escape);
+        if (!escape_result) {
+          check_eq(escape_result.error().offset, 2U + prefix);
+        }
+        const std::string utf8 = "\"" + std::string(prefix, 'a') +
+                                 "\xC3\x28\"";
+        expect_fast_slow_error_parity(utf8, "invalid UTF-8");
+        auto utf8_result = reflect::json::parse(utf8);
+        if (!utf8_result) {
+          check_eq(utf8_result.error().offset, 2U + prefix);
+        }
+        check(!reflect::json::validate(control).has_value(),
+              "validation rejects control character");
+        check(!reflect::json::validate(escape).has_value(),
+              "validation rejects bad escape");
+        check(!reflect::json::validate(utf8).has_value(),
+              "validation rejects invalid UTF-8");
+      }
+      const std::string unterminated = "\"" + std::string(80, 'a');
+      expect_error(unterminated, unterminated.size(), "unterminated string");
+      expect_fast_slow_error_parity(unterminated, "unterminated string");
+    }};
+
+// @test parser.hotpaths.utf8_validation_modes
+[[maybe_unused]] static const registrar test_parser_hotpaths_utf8_validation_modes{
+    "parser.hotpaths.utf8_validation_modes", [] {
+      reflect::engine::format::parse_options lenient;
+      lenient.validate_utf8 = false;
+      reflect::engine::format::parse_options lenient_slow = lenient;
+      lenient_slow.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      const std::string raw = "\"" + std::string(70, 'a') + "\xC3\x28" +
+                              "\\n\"";
+      auto fast = reflect::json::parse(raw, lenient);
+      check(fast.has_value(), "lenient parser accepts invalid UTF-8");
+      auto slow = reflect::json::parse(raw, lenient_slow);
+      check(slow.has_value(), "slow lenient parser accepts invalid UTF-8");
+      std::string expected(70, 'a');
+      expected += "\xC3\x28";
+      expected.push_back('\n');
+      if (fast) {
+        check_eq(fast->root().as_string(), std::string_view{expected});
+      }
+      if (slow) {
+        check_eq(slow->root().as_string(), std::string_view{expected});
+      }
+      const std::string raw_key =
+          "{\"" + std::string(70, 'k') + "\xC3\x28\":" + "1}";
+      auto key_fast = reflect::json::parse(raw_key, lenient);
+      check(key_fast.has_value(), "lenient parser accepts invalid UTF-8 key");
+      if (key_fast) {
+        std::string key(70, 'k');
+        key += "\xC3\x28";
+        check_eq(key_fast->root()[std::string_view{key}].as_int64(),
+                 std::int64_t{1});
+      }
+    }};
+
+// @test parser.hotpaths.large_whitespace_and_escapes_parity
+[[maybe_unused]] static const registrar test_parser_hotpaths_large_whitespace_and_escapes_parity{
+    "parser.hotpaths.large_whitespace_and_escapes_parity", [] {
+      constexpr int count = 600;
+      const std::string long_plain(70, 'n');
+      std::string input;
+      input.reserve(static_cast<std::size_t>(count) * 192U + 64U);
+      input += "{\n  \"meta\" : { \"kind\" : \"hotpath\", \"size\" : ";
+      input += std::to_string(count);
+      input += " },\n  \"items\" : [";
+      for (int i = 0; i < count; ++i) {
+        if (i != 0) {
+          input += ",\n";
+        }
+        input += "    {\n      \"id\" : ";
+        input += std::to_string(i);
+        input += ",\n      \"plain\" : \"";
+        input += long_plain;
+        input += "\",\n      \"escaped\" : \"line\\n\\t\\\"\\u00e9\\u20ac\",\n      \"utf8\" : \"caf";
+        input += "\xC3\xA9-\xE2\x82\xAC\",\n      \"ok\" : ";
+        input += (i % 2 == 0) ? "true" : "false";
+        input += ",\n      \"nested\" : { \"value\" : ";
+        input += std::to_string(i % 17);
+        input += " }\n    }";
+      }
+      input += "\n  ]\n}\n";
+      const document fast = parse_ok(input);
+      reflect::engine::format::parse_options slow_options;
+      slow_options.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      auto slow_result = reflect::json::parse(input, slow_options);
+      if (!slow_result) {
+        fail("slow parser failed on large hotpath document: " +
+             describe(slow_result.error()));
+        return;
+      }
+      const document& slow = *slow_result;
+      check_eq(fast.root()["items"].size(), static_cast<std::size_t>(count));
+      check_eq(fast.node_count(), slow.node_count());
+      check_eq(fast.root()["meta"]["size"].as_int64(),
+               static_cast<std::int64_t>(count));
+      check_eq(fast.root()["items"][count - 1]["id"].as_int64(),
+               static_cast<std::int64_t>(count - 1));
+      check_eq(fast.root()["items"][count - 1]["nested"]["value"].as_int64(),
+               static_cast<std::int64_t>((count - 1) % 17));
+      const std::string fast_text = reflect::json::stringify(fast);
+      const std::string slow_text = reflect::json::stringify(slow);
+      check_eq(fast_text.size(), slow_text.size());
+      check_eq(fnv1a64(fast_text), fnv1a64(slow_text));
+      check(reflect::json::validate(input).has_value(),
+            "validation accepts large hotpath document");
+
+      std::string bad = input;
+      bad.back() = '}';
+      expect_fast_slow_error_parity(bad, "unexpected trailing data");
+      std::string unterminated = input;
+      constexpr std::string_view closing = "\n  ]\n}\n";
+      if (!unterminated.ends_with(closing)) {
+        fail("large hotpath document has unexpected closing bytes");
+      }
+      unterminated.resize(unterminated.size() - closing.size());
+      unterminated += ",\n    \"tail";
+      expect_error(unterminated, unterminated.size(), "unterminated string");
+      expect_fast_slow_error_parity(unterminated, "unterminated string");
+    }};
+
 
 }  // namespace
