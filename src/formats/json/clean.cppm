@@ -414,9 +414,9 @@ inline bool normalize_number(std::string_view lexeme, std::string& out) {
   return false;
 }
 
-inline bool validate_numbers(std::string_view input,
-                             const scanner::structural_index& index,
-                             engine::error& error) {
+[[gnu::used]] inline bool validate_numbers(std::string_view input,
+                                             const scanner::structural_index& index,
+                                             engine::error& error) {
   std::string scratch;
   for (const scanner::token& item : index.tokens()) {
     if (item.kind != scanner::token_kind::number) {
@@ -1995,6 +1995,93 @@ inline bool prune_changes(const engine::value& input,
   return true;
 }
 
+// Fast overflow screen for the validation pass: only decimal magnitudes above
+// 1e308 can fail normalization, so ordinary integers and decimals avoid the
+// from_chars/to_chars round trip. Kept after the writers so canonical and
+// pretty code layout is unchanged.
+[[gnu::noinline, gnu::section(".text.cold")]] inline bool number_cannot_overflow(
+    std::string_view lexeme) noexcept {
+  const std::size_t size = lexeme.size();
+  std::size_t i = 0;
+  if (i < size && lexeme[i] == '-') {
+    ++i;
+  }
+  std::size_t integer_digits = 0;
+  std::size_t first_significant = static_cast<std::size_t>(-1);
+  std::size_t digit_position = 0;
+  while (i < size && decimal_digit(lexeme[i])) {
+    if (first_significant == static_cast<std::size_t>(-1) &&
+        lexeme[i] != '0') {
+      first_significant = digit_position;
+    }
+    ++digit_position;
+    ++integer_digits;
+    ++i;
+  }
+  if (i < size && lexeme[i] == '.') {
+    ++i;
+    while (i < size && decimal_digit(lexeme[i])) {
+      if (first_significant == static_cast<std::size_t>(-1) &&
+          lexeme[i] != '0') {
+        first_significant = digit_position;
+      }
+      ++digit_position;
+      ++i;
+    }
+  }
+  if (first_significant == static_cast<std::size_t>(-1)) {
+    return true;
+  }
+  std::int64_t exponent = 0;
+  if (i < size && (lexeme[i] == 'e' || lexeme[i] == 'E')) {
+    ++i;
+    bool negative = false;
+    if (i < size && (lexeme[i] == '+' || lexeme[i] == '-')) {
+      negative = lexeme[i] == '-';
+      ++i;
+    }
+    constexpr std::int64_t cap = 1000000000;
+    while (i < size && decimal_digit(lexeme[i])) {
+      if (exponent < cap) {
+        exponent =
+            exponent * 10 + static_cast<std::int64_t>(lexeme[i] - '0');
+      }
+      ++i;
+    }
+    if (negative) {
+      exponent = -exponent;
+    }
+  }
+  const std::int64_t order =
+      static_cast<std::int64_t>(integer_digits) - 1 -
+      static_cast<std::int64_t>(first_significant) + exponent;
+  return order <= 307;
+}
+
+[[gnu::section(".text.cold")]] inline bool validate_numbers_fast(std::string_view input,
+                                  const scanner::structural_index& index,
+                                  engine::error& error) {
+  std::string scratch;
+  for (const scanner::token& item : index.tokens()) {
+    if (item.kind != scanner::token_kind::number) {
+      continue;
+    }
+    const std::string_view lexeme = input.substr(
+        item.begin, static_cast<std::size_t>(item.end - item.begin));
+    if (number_cannot_overflow(lexeme)) {
+      continue;
+    }
+    scratch.clear();
+    if (!normalize_number(lexeme, scratch)) {
+      error = engine::error{item.begin, "number out of range",
+                            engine::error_code::number_out_of_range};
+      engine::locate_error(input, error);
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace detail
 
 inline std::string digest::hex() const {
@@ -2035,7 +2122,7 @@ inline engine::result<std::string> canonical(std::string_view input,
     return std::unexpected<engine::error>{std::move(index.error())};
   }
   engine::error number_error;
-  if (!detail::validate_numbers(input, *index, number_error)) {
+  if (!detail::validate_numbers_fast(input, *index, number_error)) {
     return std::unexpected<engine::error>{std::move(number_error)};
   }
   detail::canonical_writer writer{input, *index, options};
