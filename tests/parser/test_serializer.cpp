@@ -266,6 +266,66 @@ struct isa_override_scope {
       expect_stringify("-9223372036854775808", "-9223372036854775808");
     }};
 
+// @test serializer.scalar.int64_boundaries
+[[maybe_unused]] static const registrar test_serializer_scalar_int64_boundaries{
+    "serializer.scalar.int64_boundaries", [] {
+      std::vector<std::int64_t> values;
+      values.push_back(0);
+      values.push_back(1);
+      values.push_back(-1);
+      values.push_back(9);
+      values.push_back(10);
+      values.push_back(-9);
+      values.push_back(-10);
+      std::int64_t power = 10;
+      for (int digits = 2; digits <= 18; ++digits) {
+        values.push_back(power - 1);
+        values.push_back(power);
+        values.push_back(power + 1);
+        values.push_back(-power);
+        values.push_back(-(power - 1));
+        if (digits < 18) {
+          power *= 10;
+        }
+      }
+      values.push_back(std::numeric_limits<std::int64_t>::max());
+      values.push_back(std::numeric_limits<std::int64_t>::max() - 1);
+      values.push_back(std::numeric_limits<std::int64_t>::min());
+      values.push_back(std::numeric_limits<std::int64_t>::min() + 1);
+      std::uint64_t state = 0x9e3779b97f4a7c15ULL;
+      for (int index = 0; index < 256; ++index) {
+        state = state * 6364136223846793005ULL +
+                1442695040888963407ULL;
+        std::int64_t value = static_cast<std::int64_t>(state);
+        if (index % 3 == 0) {
+          value = static_cast<std::int64_t>(state % 1000000ULL) - 500000LL;
+        } else if (index % 3 == 1) {
+          const std::uint64_t magnitude = state % 999999999999999999ULL;
+          value = (state & 1U) != 0U ? -static_cast<std::int64_t>(magnitude)
+                                     : static_cast<std::int64_t>(magnitude);
+        }
+        values.push_back(value);
+      }
+      for (const std::int64_t value : values) {
+        char buffer[32];
+        const auto [end, error] =
+            std::to_chars(buffer, buffer + sizeof(buffer), value);
+        check(error == std::errc{}, "to_chars formats int64 boundary");
+        const std::string expected(buffer, end);
+        check_eq(reflect::json::stringify(value), expected);
+        std::string reused = "stale";
+        reflect::json::stringify_to(reused, value);
+        check_eq(reused, expected);
+        expect_stringify(expected, expected);
+      }
+      const std::string typed = reflect::json::stringify(values);
+      auto parsed = reflect::json::parse(typed);
+      check(parsed.has_value(), "int64 boundary array reparses");
+      if (parsed) {
+        check_eq(reflect::json::stringify(*parsed), typed);
+      }
+    }};
+
 // @test serializer.scalar.simple_doubles
 [[maybe_unused]] static const registrar test_serializer_scalar_simple_doubles{
     "serializer.scalar.simple_doubles", [] {
