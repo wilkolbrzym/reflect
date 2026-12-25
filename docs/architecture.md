@@ -36,7 +36,8 @@ flowchart LR
   `parse_typed` / `stringify` adapters.
 - `reflect.format` owns the unified cross-format public API (`format_traits`,
   capability concepts, generic `parse` / `stringify` / `validate` / typed /
-  `parse_many` entry points) and is format-agnostic; the JSON adapter lives in
+  on-demand / `parse_many` entry points, and format-neutral stream framing
+  options) and is format-agnostic; the JSON adapter lives in
   `reflect.json.format` (`src/formats/json/format.cppm`).
 - `reflect.simd` owns portable and ISA-specific structural scanning primitives
   plus runtime dispatch.

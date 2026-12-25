@@ -2,6 +2,7 @@ module;
 
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <string>
 #include <string_view>
@@ -35,6 +36,28 @@ class document_sink {
   virtual engine::result<void> consume(const engine::document& document) = 0;
 };
 
+// Format-neutral framing conventions for multi-document streams. A format
+// maps the framing modes it supports to its native syntax in its
+// format_parse_many hook; unsupported modes or values outside this enum must
+// fail deterministically.
+//   whitespace_delimited  - documents separated by space, tab, LF, or CR
+//   newline_delimited     - one document per line; blank lines are skipped
+//   comma_delimited       - documents separated by single commas
+//   comma_delimited_array - elements of one array, yielded as documents
+//   record_sequence       - RFC 7464-style 0x1E-prefixed records
+enum class stream_framing : std::uint8_t {
+  whitespace_delimited,
+  newline_delimited,
+  comma_delimited,
+  comma_delimited_array,
+  record_sequence,
+};
+
+struct stream_options {
+  stream_framing framing = stream_framing::whitespace_delimited;
+  parse_options value_options{};
+};
+
 // Optional ADL hook: format_validate(const Tag&, string_view, parse_options)
 // returning engine::result<void>. When absent, validate<Format> falls back to
 // parse<Format> and discards the document.
@@ -46,15 +69,29 @@ concept native_validate_format =
           std::same_as<engine::result<void>>;
     };
 
-// Optional ADL hook: format_parse_many(const Tag&, string_view, parse_options,
-// document_sink&) returning engine::result<std::size_t>.
+// Optional ADL hook: format_parse_many(const Tag&, string_view,
+// const stream_options&, document_sink&) returning engine::result<std::size_t>.
 template <class Format>
 concept stream_format =
     format_frontend<Format> &&
-    requires(const Format& tag, std::string_view input, parse_options options,
-             document_sink& sink) {
+    requires(const Format& tag, std::string_view input,
+             const stream_options& options, document_sink& sink) {
       { format_parse_many(tag, input, options, sink) } ->
           std::same_as<engine::result<std::size_t>>;
+    };
+
+// Format-neutral contract for lazy on-demand documents. A format's
+// format_ondemand_parse hook returns engine::result<Document> where Document
+// satisfies this concept: it is move-constructible, reports validity, exposes
+// its borrowed input view, and classifies its root with the shared engine
+// kind. Format-specific lazy accessors live on Document in the format module.
+template <class Document>
+concept ondemand_document =
+    std::move_constructible<Document> &&
+    requires(const Document& document) {
+      { document.valid() } -> std::convertible_to<bool>;
+      { document.input() } -> std::convertible_to<std::string_view>;
+      { document.type() } -> std::same_as<engine::kind>;
     };
 
 namespace detail {
@@ -80,17 +117,17 @@ engine::result<void> call_format_validate(const Format& tag,
 
 template <class Format>
   requires stream_format<Format>
-engine::result<std::size_t> call_format_parse_many(const Format& tag,
-                                                   std::string_view input,
-                                                   parse_options options,
-                                                   document_sink& sink) {
+engine::result<std::size_t> call_format_parse_many(
+    const Format& tag, std::string_view input, const stream_options& options,
+    document_sink& sink) {
   return format_parse_many(tag, input, options, sink);
 }
 
 // Optional constexpr capability declaration:
 //   constexpr bool format_supports_ondemand(const Tag&) noexcept;
-// It advertises that a format-specific on-demand module exists; the generic
-// facade does not wrap on-demand documents yet.
+// It advertises that a format provides lazy on-demand access; ondemand_format
+// additionally requires the format_ondemand_parse hook so the declaration
+// always has a callable entry point.
 template <class Format>
   requires requires(const Format& tag) {
     { format_supports_ondemand(tag) } -> std::convertible_to<bool>;
@@ -104,11 +141,57 @@ constexpr bool ondemand_declared() {
   return false;
 }
 
-}  // namespace detail
+template <class T>
+struct ondemand_result_traits {
+  static constexpr bool valid = false;
+};
+
+template <class Document>
+struct ondemand_result_traits<engine::result<Document>> {
+  using document_type = Document;
+  static constexpr bool valid = ondemand_document<Document>;
+};
 
 template <class Format>
+concept ondemand_parse_hook =
+    requires(const Format& tag, std::string_view input, parse_options options) {
+      requires ondemand_result_traits<decltype(
+          format_ondemand_parse(tag, input, options))>::valid;
+    };
+
+template <class Format>
+using ondemand_parse_result_t = decltype(format_ondemand_parse(
+    std::declval<const Format&>(), std::declval<std::string_view>(),
+    std::declval<parse_options>()));
+
+}  // namespace detail
+
+// Optional ADL hook: format_ondemand_parse(const Tag&, string_view,
+// parse_options) returning engine::result<Document> with Document satisfying
+// ondemand_document. A format must also declare format_supports_ondemand true.
+template <class Format>
 concept ondemand_format =
-    format_frontend<Format> && detail::ondemand_declared<Format>();
+    format_frontend<Format> && detail::ondemand_declared<Format>() &&
+    detail::ondemand_parse_hook<Format>;
+
+// Lazy document type returned by format_ondemand_parse for Format.
+template <class Format>
+  requires ondemand_format<Format>
+using ondemand_document_t =
+    typename detail::ondemand_result_traits<
+        detail::ondemand_parse_result_t<Format>>::document_type;
+
+// Optional ADL hook: format_ondemand_parse_typed<T>(const Tag&, string_view,
+// parse_options) returning engine::result<T>. It preserves the format's
+// checked typed extraction semantics, including string_view compatibility
+// rules, without materializing an intermediate document at this layer.
+template <class T, class Format>
+concept ondemand_typed_format =
+    ondemand_format<Format> &&
+    requires(const Format& tag, std::string_view input, parse_options options) {
+      { format_ondemand_parse_typed<T>(tag, input, options) } ->
+          std::same_as<engine::result<T>>;
+    };
 
 // Compile-time description of a format tag. Capabilities are derived from the
 // ADL hooks found for Format; there is no runtime probing or auto-detection.
@@ -146,6 +229,25 @@ template <class T, format_frontend Format>
 engine::result<T> parse_typed(std::string_view input,
                               parse_options options = {}) {
   return engine::format::parse_typed<Format, T>(input, options);
+}
+
+// Parse input into the format's lazy on-demand document. The format is chosen
+// explicitly by tag type; the hook's result, errors, offsets, and lifetime
+// contract are returned unchanged.
+template <ondemand_format Format>
+engine::result<ondemand_document_t<Format>> parse_ondemand(
+    std::string_view input, parse_options options = {}) {
+  const Format tag{};
+  return format_ondemand_parse(tag, input, options);
+}
+
+// Parse and convert input through the format's on-demand typed hook.
+template <class T, class Format>
+  requires ondemand_typed_format<T, Format>
+engine::result<T> parse_ondemand_typed(std::string_view input,
+                                       parse_options options = {}) {
+  const Format tag{};
+  return format_ondemand_parse_typed<T>(tag, input, options);
 }
 
 // Serialize a format-neutral document through the selected format.
@@ -190,9 +292,20 @@ bool is_valid(std::string_view input, parse_options options = {}) {
 template <stream_format Format>
 engine::result<std::size_t> parse_many(std::string_view input,
                                        document_sink& sink,
-                                       parse_options options = {}) {
+                                       const stream_options& options) {
   const Format tag{};
   return detail::call_format_parse_many(tag, input, options, sink);
+}
+
+// Parse a sequence with the default whitespace-delimited framing and the
+// shared parse options forwarded as stream_options::value_options.
+template <stream_format Format>
+engine::result<std::size_t> parse_many(std::string_view input,
+                                       document_sink& sink,
+                                       parse_options options = {}) {
+  stream_options defaults;
+  defaults.value_options = options;
+  return parse_many<Format>(input, sink, defaults);
 }
 
 // Format name advertised by the ADL hook.
