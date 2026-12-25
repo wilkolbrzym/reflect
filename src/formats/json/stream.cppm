@@ -1,6 +1,9 @@
 module;
 
 #include <bit>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -163,9 +166,59 @@ inline std::size_t scan_quoted(std::string_view input, std::size_t start,
   return size;
 }
 
+#if defined(__SSE2__)
+// Special-byte mask for one 16-byte container boundary block: quotes, braces,
+// brackets, and (when requested) raw LF. Bit i corresponds to data[i].
+template <bool StopAtNewline>
+inline std::uint32_t container_special_mask16(const char* data) noexcept {
+  const __m128i bytes =
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(data));
+  const __m128i quote = _mm_cmpeq_epi8(bytes, _mm_set1_epi8('"'));
+  const __m128i lbrace = _mm_cmpeq_epi8(bytes, _mm_set1_epi8('{'));
+  const __m128i rbrace = _mm_cmpeq_epi8(bytes, _mm_set1_epi8('}'));
+  const __m128i lbracket = _mm_cmpeq_epi8(bytes, _mm_set1_epi8('['));
+  const __m128i rbracket = _mm_cmpeq_epi8(bytes, _mm_set1_epi8(']'));
+  __m128i matches = _mm_or_si128(
+      _mm_or_si128(_mm_or_si128(quote, lbrace),
+                   _mm_or_si128(rbrace, lbracket)),
+      rbracket);
+  if constexpr (StopAtNewline) {
+    matches = _mm_or_si128(matches,
+                           _mm_cmpeq_epi8(bytes, _mm_set1_epi8('\n')));
+  }
+  return static_cast<std::uint32_t>(_mm_movemask_epi8(matches));
+}
+#endif
+
+// Special-byte mask for container boundary scanning: quotes, braces,
+// brackets, and (when requested) raw LF. Lanes are exact for every byte value
+// and use the same little-endian word layout as scan_quoted.
+template <bool StopAtNewline>
+inline std::uint64_t container_special_mask(std::uint64_t word) noexcept {
+  constexpr std::uint64_t quote_pattern = repeat_byte('"');
+  constexpr std::uint64_t lbrace_pattern = repeat_byte('{');
+  constexpr std::uint64_t rbrace_pattern = repeat_byte('}');
+  constexpr std::uint64_t lbracket_pattern = repeat_byte('[');
+  constexpr std::uint64_t rbracket_pattern = repeat_byte(']');
+  constexpr std::uint64_t newline_pattern = repeat_byte('\n');
+  std::uint64_t mask =
+      byte_match_mask(word, quote_pattern) |
+      byte_match_mask(word, lbrace_pattern) |
+      byte_match_mask(word, rbrace_pattern) |
+      byte_match_mask(word, lbracket_pattern) |
+      byte_match_mask(word, rbracket_pattern);
+  if constexpr (StopAtNewline) {
+    mask |= byte_match_mask(word, newline_pattern);
+  }
+  return mask;
+}
+
 // Track container depth outside strings. Mismatched brackets stop the scan at
 // depth zero and are diagnosed by the per-document parser, which sees the
-// offending byte inside the slice.
+// offending byte inside the slice. Eight-byte SWAR lanes skip runs of bytes
+// that cannot affect depth or string state; special bytes are handled in
+// stream order through the same quote and bracket transitions as the scalar
+// scan.
 template <bool StopAtNewline>
 inline std::size_t scan_container(std::string_view input, std::size_t start,
                                   std::size_t& newline_pos) noexcept {
@@ -174,6 +227,33 @@ inline std::size_t scan_container(std::string_view input, std::size_t start,
   std::size_t depth = 0;
   std::size_t i = start;
   while (i < size) {
+#if defined(__SSE2__)
+    while (i + 16 <= size) {
+      const std::uint32_t matches =
+          container_special_mask16<StopAtNewline>(data + i);
+      if (matches == 0) {
+        i += 16;
+        continue;
+      }
+      i += static_cast<std::size_t>(std::countr_zero(matches));
+      break;
+    }
+#else
+    while (i + 8 <= size) {
+      const std::uint64_t word = load_u64(data + i);
+      const std::uint64_t matches =
+          container_special_mask<StopAtNewline>(word);
+      if (matches == 0) {
+        i += 8;
+        continue;
+      }
+      i += first_byte_offset(matches);
+      break;
+    }
+#endif
+    if (i >= size) {
+      break;
+    }
     const char c = data[i];
     if (c == '"') {
       i = scan_quoted<StopAtNewline>(input, i, newline_pos);
