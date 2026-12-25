@@ -9,11 +9,11 @@ module;
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <expected>
 #include <new>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -2034,11 +2034,14 @@ class document {
     std::string text;
   };
   // Stable per-token decoded-string cache (references survive rehash).
-  // Entries live in a deque so stored text addresses stay stable when the
-  // cache grows; decoded_table_ is an open-addressing index into it. The
-  // deque is created lazily so documents without escaped strings avoid its
-  // startup allocations.
-  mutable std::optional<std::deque<decoded_entry>> decoded_cache_;
+  // Entries live behind stable pointers in a lazily created vector so stored
+  // text addresses stay stable when the cache grows; decoded_table_ is an
+  // open-addressing index into it. Creating the cache lazily avoids startup
+  // allocations for documents without escaped strings, and a vector of unique
+  // pointers keeps default construction and moves allocation-free, unlike a
+  // deque whose move constructor allocates.
+  mutable std::optional<std::vector<std::unique_ptr<decoded_entry>>>
+      decoded_cache_;
   mutable std::vector<std::uint32_t> decoded_table_;
   engine::format::duplicate_keys duplicate_policy_ =
       engine::format::duplicate_keys::last_wins;
@@ -3700,7 +3703,8 @@ inline std::string_view document::decode_token(
   const std::size_t mask =
       decoded_table_.empty() ? 0 : decoded_table_.size() - 1;
   if (!decoded_table_.empty() && decoded_cache_) {
-    const std::deque<decoded_entry>& cache = *decoded_cache_;
+    const std::vector<std::unique_ptr<decoded_entry>>& cache =
+        *decoded_cache_;
     std::size_t slot =
         (static_cast<std::uint64_t>(item.begin) * 0x9E3779B97F4A7C15ULL) >>
         32 & mask;
@@ -3710,7 +3714,7 @@ inline std::string_view document::decode_token(
         break;
       }
       const decoded_entry& cached =
-          cache[static_cast<std::size_t>(entry - 1)];
+          *cache[static_cast<std::size_t>(entry - 1)];
       if (cached.begin == item.begin) {
         return cached.text;
       }
@@ -3734,8 +3738,10 @@ inline std::string_view document::decode_token(
     if (!decoded_cache_) {
       decoded_cache_.emplace();
     }
-    std::deque<decoded_entry>& cache = *decoded_cache_;
-    cache.push_back(decoded_entry{item.begin, std::move(storage)});
+    std::vector<std::unique_ptr<decoded_entry>>& cache = *decoded_cache_;
+    cache.push_back(
+        std::make_unique<decoded_entry>(decoded_entry{item.begin,
+                                                     std::move(storage)}));
     const std::uint32_t new_entry =
         static_cast<std::uint32_t>(cache.size());
     if (decoded_table_.empty()) {
@@ -3746,7 +3752,7 @@ inline std::string_view document::decode_token(
       for (std::uint32_t i = 1; i < new_entry; ++i) {
         std::size_t slot =
             (static_cast<std::uint64_t>(
-                 cache[static_cast<std::size_t>(i - 1)].begin) *
+                 cache[static_cast<std::size_t>(i - 1)]->begin) *
              0x9E3779B97F4A7C15ULL) >>
             32 & grown_mask;
         while (grown[slot] != 0) {
@@ -3767,11 +3773,11 @@ inline std::string_view document::decode_token(
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
     if (validate_utf8_) {
       reflect::sanitize::runtime::check_utf8_witness(
-          cache.back().text,
+          cache.back()->text,
           reflect::sanitize::runtime::site_ondemand_decode_token);
     }
 #endif
-    return cache.back().text;
+    return cache.back()->text;
   } catch (const std::bad_alloc&) {
     return {};
   }
