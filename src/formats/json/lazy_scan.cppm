@@ -235,12 +235,16 @@ class cursor {
   // (either because the document was created eagerly or because an
   // incremental check fell back). On an error after a local failure this is
   // false because no fallback events exist; see fell_back().
-  bool canonical_tape() const noexcept { return fallback_events_ != nullptr; }
+  bool canonical_tape() const noexcept {
+    return tape_source_ != tape_source::none;
+  }
   // True if an incremental fast-path check failed and the cursor invoked the
   // canonical full scanner, regardless of whether that scan succeeded.
   bool fell_back() const noexcept { return fell_back_; }
 
  private:
+  enum class tape_source : std::uint8_t { none, document, local };
+
   struct frame {
     std::uint32_t begin = 0;
     std::uint32_t depth = 0;
@@ -250,6 +254,16 @@ class cursor {
   };
 
   static constexpr std::size_t kInlineFrames = 32;
+
+  const std::vector<event>* tape_events() const noexcept {
+    if (tape_source_ == tape_source::document) {
+      return &doc_->eager_events_;
+    }
+    if (tape_source_ == tape_source::local) {
+      return &local_fallback_;
+    }
+    return nullptr;
+  }
 
   void push_frame(const frame& value) {
     if (frame_count_ < kInlineFrames) {
@@ -288,7 +302,7 @@ class cursor {
   std::array<frame, kInlineFrames> inline_frames_{};
   std::vector<frame> overflow_frames_;
   std::size_t frame_count_ = 0;
-  const std::vector<event>* fallback_events_ = nullptr;
+  tape_source tape_source_ = tape_source::none;
   std::size_t fallback_index_ = 0;
   std::vector<event> local_fallback_;
   std::size_t emitted_ = 0;
@@ -309,18 +323,18 @@ inline engine::result<lazy_document> lazy_document::scan(
       !options.allow_trailing &&
       options.duplicates != engine::format::duplicate_keys::reject;
   if (fast_eligible) {
-    std::vector<std::uint32_t> events(input.size() / 2 + 256);
-    std::vector<std::uint32_t> closes(input.size() / 8 + 128);
-    scanner::detail::stage1_indexer stage1{input.data(), input.size(), events,
-                                           closes};
+    doc.events_.resize(input.size() / 2 + 256);
+    doc.closes_.resize(input.size() / 8 + 128);
+    scanner::detail::stage1_indexer stage1{input.data(), input.size(),
+                                           doc.events_, doc.closes_};
     if (stage1.run()) {
-      doc.events_.assign(stage1.events(),
-                         stage1.events() + stage1.count());
-      doc.closes_.assign(stage1.closes(),
-                         stage1.closes() + stage1.close_count());
+      doc.events_.resize(stage1.count());
+      doc.closes_.resize(stage1.close_count());
       doc.mode_ = mode::lazy_stage1;
       return doc;
     }
+    std::vector<std::uint32_t>().swap(doc.events_);
+    std::vector<std::uint32_t>().swap(doc.closes_);
   }
   engine::result<scanner::structural_index> built =
       scanner::build(input, options);
@@ -360,7 +374,7 @@ inline cursor::cursor(const lazy_document& document) noexcept
       close_limit_(static_cast<std::uint32_t>(document.closes_.size())),
       state_(scanner::detail::kRootExpect) {
   if (document.mode_ == lazy_document::mode::canonical_tape) {
-    fallback_events_ = &document.eager_events_;
+    tape_source_ = tape_source::document;
     fallback_index_ = 0;
   }
 }
@@ -381,17 +395,18 @@ inline bool cursor::enter_canonical_fallback() {
     has_error_ = true;
     return false;
   }
-  fallback_events_ = &local_fallback_;
+  tape_source_ = tape_source::local;
   fallback_index_ = emitted_;
   return true;
 }
 
 inline cursor_status cursor::emit(event& out) {
-  if (fallback_events_ != nullptr) {
-    if (fallback_index_ >= fallback_events_->size()) {
+  if (const std::vector<event>* fallback_events = tape_events();
+      fallback_events != nullptr) {
+    if (fallback_index_ >= fallback_events->size()) {
       return cursor_status::end;
     }
-    out = (*fallback_events_)[fallback_index_];
+    out = (*fallback_events)[fallback_index_];
     ++fallback_index_;
     ++emitted_;
     return cursor_status::event;
