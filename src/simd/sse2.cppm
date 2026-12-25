@@ -119,6 +119,84 @@ export namespace reflect::simd::detail {
   return size;
 }
 
+// Returns a 64-bit mask marking string-escape bytes in one block: control
+// bytes (< 0x20), '"' and '\\', plus bytes >= 0x80 when escape_non_ascii is
+// true.
+[[gnu::noinline]] std::uint64_t escape_block_mask_sse2(
+    const char* data, bool escape_non_ascii) noexcept {
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i ctrl_limit = _mm_set1_epi8(0x1F);
+  const __m128i quote_char = _mm_set1_epi8('"');
+  const __m128i backslash_char = _mm_set1_epi8('\\');
+  std::uint64_t mask = 0;
+  for (std::size_t offset = 0; offset < 64; offset += 16) {
+    const __m128i v = _mm_loadu_si128(
+        reinterpret_cast<const __m128i*>(data + offset));
+    const __m128i control =
+        _mm_cmpeq_epi8(_mm_subs_epu8(v, ctrl_limit), zero);
+    const __m128i quote = _mm_cmpeq_epi8(v, quote_char);
+    const __m128i backslash = _mm_cmpeq_epi8(v, backslash_char);
+    std::uint32_t bits = static_cast<std::uint32_t>(
+                             _mm_movemask_epi8(_mm_or_si128(
+                                 _mm_or_si128(control, quote), backslash))) &
+                         0xFFFFU;
+    if (escape_non_ascii) {
+      bits |= static_cast<std::uint32_t>(_mm_movemask_epi8(v)) & 0xFFFFU;
+    }
+    mask |= static_cast<std::uint64_t>(bits)
+            << static_cast<unsigned int>(offset);
+  }
+  return mask;
+}
+
+// Scans for the first string-escape byte using four 16-byte lanes per block.
+[[gnu::noinline]] std::size_t scan_escape_run_sse2(
+    std::string_view text, std::size_t pos, bool escape_non_ascii) noexcept {
+  const std::size_t size = text.size();
+  if (pos >= size) {
+    return size;
+  }
+  const char* const data = text.data();
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i ctrl_limit = _mm_set1_epi8(0x1F);
+  const __m128i quote_char = _mm_set1_epi8('"');
+  const __m128i backslash_char = _mm_set1_epi8('\\');
+  while (size - pos >= 64) {
+    std::uint64_t stop = 0;
+    for (std::size_t offset = 0; offset < 64; offset += 16) {
+      const __m128i v = _mm_loadu_si128(
+          reinterpret_cast<const __m128i*>(data + pos + offset));
+      const __m128i control =
+          _mm_cmpeq_epi8(_mm_subs_epu8(v, ctrl_limit), zero);
+      const __m128i quote = _mm_cmpeq_epi8(v, quote_char);
+      const __m128i backslash = _mm_cmpeq_epi8(v, backslash_char);
+      std::uint32_t bits = static_cast<std::uint32_t>(
+                               _mm_movemask_epi8(_mm_or_si128(
+                                   _mm_or_si128(control, quote),
+                                   backslash))) &
+                           0xFFFFU;
+      if (escape_non_ascii) {
+        bits |= static_cast<std::uint32_t>(_mm_movemask_epi8(v)) & 0xFFFFU;
+      }
+      stop |= static_cast<std::uint64_t>(bits)
+              << static_cast<unsigned int>(offset);
+    }
+    if (stop != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(stop));
+    }
+    pos += 64;
+  }
+  while (pos < size) {
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte < 0x20U || byte == '"' || byte == '\\' ||
+        (escape_non_ascii && byte >= 0x80U)) {
+      return pos;
+    }
+    ++pos;
+  }
+  return size;
+}
+
 // Skips the four whitespace bytes using four 16-byte lanes per block.
 [[gnu::noinline]] std::size_t skip_whitespace_sse2(std::string_view text,
                                                    std::size_t pos) noexcept {

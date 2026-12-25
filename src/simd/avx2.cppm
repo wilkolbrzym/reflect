@@ -198,6 +198,114 @@ whitespace_stop_mask_avx2(const char* lane, __m256i ws_table) noexcept {
       _mm256_movemask_epi8(whitespace_match_vec_avx2(lane, ws_table)));
 }
 
+// Returns the stop vector for one 32-byte lane of the escape scan. A byte is
+// marked when it needs string escaping: control bytes (< 0x20), quote, and
+// backslash, plus non-ASCII bytes when EscapeNonAscii is set.
+template <bool EscapeNonAscii>
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline __m256i
+escape_stop_vec_avx2(const char* lane, __m256i ctrl_limit,
+                     __m256i quote_char, __m256i backslash_char) noexcept {
+  const __m256i v =
+      _mm256_loadu_si256(reinterpret_cast<const __m256i*>(lane));
+  // Signed 0x20 > v covers control bytes and non-ASCII bytes (negative).
+  const __m256i outside = _mm256_cmpgt_epi8(ctrl_limit, v);
+  const __m256i quote = _mm256_cmpeq_epi8(v, quote_char);
+  const __m256i backslash = _mm256_cmpeq_epi8(v, backslash_char);
+  if constexpr (EscapeNonAscii) {
+    return _mm256_or_si256(_mm256_or_si256(outside, quote), backslash);
+  } else {
+    // Clear high bytes from the signed outside compare so they pass through.
+    const __m256i control = _mm256_andnot_si256(v, outside);
+    return _mm256_or_si256(_mm256_or_si256(control, quote), backslash);
+  }
+}
+
+template <bool EscapeNonAscii>
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline
+    std::size_t scan_escape_run_impl_avx2(
+    std::string_view text, std::size_t pos) noexcept {
+  const std::size_t size = text.size();
+  if (pos >= size) {
+    return size;
+  }
+  const char* const data = text.data();
+  const __m256i ctrl_limit = broadcast_byte_const_avx2(kAvx2ByteCurl);
+  const __m256i quote_char = broadcast_byte_const_avx2(kAvx2ByteQuote);
+  const __m256i backslash_char =
+      broadcast_byte_const_avx2(kAvx2ByteBackslash);
+  while (size - pos >= 128) {
+    const __m256i stop0 = escape_stop_vec_avx2<EscapeNonAscii>(
+        data + pos, ctrl_limit, quote_char, backslash_char);
+    const __m256i stop1 = escape_stop_vec_avx2<EscapeNonAscii>(
+        data + pos + 32, ctrl_limit, quote_char, backslash_char);
+    const __m256i stop2 = escape_stop_vec_avx2<EscapeNonAscii>(
+        data + pos + 64, ctrl_limit, quote_char, backslash_char);
+    const __m256i stop3 = escape_stop_vec_avx2<EscapeNonAscii>(
+        data + pos + 96, ctrl_limit, quote_char, backslash_char);
+    const __m256i any = _mm256_or_si256(
+        _mm256_or_si256(stop0, stop1), _mm256_or_si256(stop2, stop3));
+    if (static_cast<std::uint32_t>(_mm256_movemask_epi8(any)) == 0U) {
+      pos += 128;
+      continue;
+    }
+    const std::uint32_t bits0 = static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(stop0));
+    if (bits0 != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(bits0));
+    }
+    const std::uint32_t bits1 = static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(stop1));
+    if (bits1 != 0U) {
+      return pos + 32 + static_cast<std::size_t>(std::countr_zero(bits1));
+    }
+    const std::uint32_t bits2 = static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(stop2));
+    if (bits2 != 0U) {
+      return pos + 64 + static_cast<std::size_t>(std::countr_zero(bits2));
+    }
+    const std::uint32_t bits3 = static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(stop3));
+    return pos + 96 + static_cast<std::size_t>(std::countr_zero(bits3));
+  }
+  while (size - pos >= 32) {
+    const __m256i stop = escape_stop_vec_avx2<EscapeNonAscii>(
+        data + pos, ctrl_limit, quote_char, backslash_char);
+    const std::uint32_t bits = static_cast<std::uint32_t>(
+        _mm256_movemask_epi8(stop));
+    if (bits != 0U) {
+      return pos + static_cast<std::size_t>(std::countr_zero(bits));
+    }
+    pos += 32;
+  }
+  while (pos < size) {
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte < 0x20U || byte == '"' || byte == '\\' ||
+        (EscapeNonAscii && byte >= 0x80U)) {
+      return pos;
+    }
+    ++pos;
+  }
+  return size;
+}
+
+template <bool EscapeNonAscii>
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline std::uint64_t
+escape_block_mask_impl_avx2(const char* data) noexcept {
+  const __m256i ctrl_limit = broadcast_byte_const_avx2(kAvx2ByteCurl);
+  const __m256i quote_char = broadcast_byte_const_avx2(kAvx2ByteQuote);
+  const __m256i backslash_char =
+      broadcast_byte_const_avx2(kAvx2ByteBackslash);
+  const __m256i stop0 = escape_stop_vec_avx2<EscapeNonAscii>(
+      data, ctrl_limit, quote_char, backslash_char);
+  const __m256i stop1 = escape_stop_vec_avx2<EscapeNonAscii>(
+      data + 32, ctrl_limit, quote_char, backslash_char);
+  const std::uint64_t low = static_cast<std::uint32_t>(
+      _mm256_movemask_epi8(stop0));
+  const std::uint64_t high = static_cast<std::uint32_t>(
+      _mm256_movemask_epi8(stop1));
+  return low | (high << 32U);
+}
+
 }  // namespace reflect::simd::detail
 
 export namespace reflect::simd::detail {
@@ -496,6 +604,25 @@ skip_whitespace_avx2(
     ++pos;
   }
   return pos;
+}
+
+// Scans for the first string-escape byte. Bytes >= 0x80 only stop the scan when
+// escape_non_ascii is true; otherwise they pass through.
+[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 std::size_t
+scan_escape_run_avx2(
+    std::string_view text, std::size_t pos, bool escape_non_ascii) noexcept {
+  if (escape_non_ascii) {
+    return scan_escape_run_impl_avx2<true>(text, pos);
+  }
+  return scan_escape_run_impl_avx2<false>(text, pos);
+}
+
+[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 std::uint64_t
+escape_block_mask_avx2(const char* data, bool escape_non_ascii) noexcept {
+  if (escape_non_ascii) {
+    return escape_block_mask_impl_avx2<true>(data);
+  }
+  return escape_block_mask_impl_avx2<false>(data);
 }
 
 }  // namespace reflect::simd::detail

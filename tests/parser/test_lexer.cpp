@@ -2171,4 +2171,311 @@ void expect_number_failure(std::string_view input,
       compare(collect(), reference);
     }};
 
+// @test lexer.string.escape_table_matches_reference
+[[maybe_unused]] static const registrar test_lexer_string_escape_table_matches_reference{
+    "lexer.string.escape_table_matches_reference", [] {
+      for (std::uint32_t escaped = 0; escaped <= 0xFFU; ++escaped) {
+        const unsigned char byte = static_cast<unsigned char>(escaped);
+        std::string input = "\"x\\";
+        input.push_back(static_cast<char>(byte));
+        if (byte == 'u') {
+          input += "0041";
+        }
+        input += "y\"";
+        std::string expected;
+        bool ok = true;
+        switch (byte) {
+          case '"':
+            expected = "x\"y";
+            break;
+          case '\\':
+            expected = "x\\y";
+            break;
+          case '/':
+            expected = "x/y";
+            break;
+          case 'b':
+            expected = "x\by";
+            break;
+          case 'f':
+            expected = "x\fy";
+            break;
+          case 'n':
+            expected = "x\ny";
+            break;
+          case 'r':
+            expected = "x\ry";
+            break;
+          case 't':
+            expected = "x\ty";
+            break;
+          case 'u':
+            expected = "xAy";
+            break;
+          default:
+            ok = false;
+            break;
+        }
+        if (ok) {
+          expect_string_ok(input, expected, input.size());
+        } else {
+          expect_string_failure(input, 3, "invalid escape sequence");
+        }
+      }
+    }};
+
+// @test lexer.string.long_segment_boundaries
+[[maybe_unused]] static const registrar test_lexer_string_long_segment_boundaries{
+    "lexer.string.long_segment_boundaries", [] {
+      const std::string euro = bytes({0xE2, 0x82, 0xAC});
+      const std::string emoji = bytes({0xF0, 0x9F, 0x98, 0x80});
+      const std::size_t prefix_lengths[] = {0U,   1U,   7U,   63U,  64U,
+                                            65U,  127U, 128U, 255U, 256U,
+                                            257U, 300U};
+      const std::size_t suffix_lengths[] = {0U, 1U, 31U, 64U, 129U, 257U};
+      for (const std::size_t prefix_length : prefix_lengths) {
+        for (const std::size_t suffix_length : suffix_lengths) {
+          const std::string prefix(prefix_length, 'a');
+          const std::string suffix(suffix_length, 's');
+          std::string input = "\"";
+          input += prefix;
+          input += "\\\"\\n\\u20ac";
+          input += suffix;
+          input += "\\t\\ud83d\\ude00\"";
+          std::string expected = prefix;
+          expected.push_back('"');
+          expected.push_back('\n');
+          expected += euro;
+          expected += suffix;
+          expected.push_back('\t');
+          expected += emoji;
+          expect_string_ok(input, expected, input.size());
+        }
+      }
+      {
+        std::string input = "\"";
+        input.append(300, 'z');
+        input += "\\n\\u20ac";
+        input += "\\q\"";
+        const std::size_t bad_offset = input.rfind("\\q") + 1U;
+        expect_string_failure(input, bad_offset, "invalid escape sequence", 0,
+                              "keep");
+      }
+      {
+        std::string input = "\"";
+        input.append(260, 'q');
+        input += "\\n\\u20ac";
+        expect_string_failure(input, input.size(), "unterminated string", 0,
+                              "keep");
+      }
+    }};
+
+// @test lexer.number.word_and_block_boundaries
+[[maybe_unused]] static const registrar test_lexer_number_word_and_block_boundaries{
+    "lexer.number.word_and_block_boundaries", [] {
+      const std::string tail =
+          " 1234567890123456789012345678901234567890123456789012345678901234567890";
+      const std::size_t positions[] = {0U,  6U,  7U,  8U,  9U,  14U, 15U,
+                                       16U, 17U, 30U, 31U, 32U, 33U, 61U,
+                                       62U, 63U, 64U, 65U, 66U, 94U, 95U,
+                                       96U, 97U};
+      for (const std::size_t position : positions) {
+        for (std::uint32_t candidate = 0; candidate <= 255U; ++candidate) {
+          std::string input = "1";
+          input.append(position, '2');
+          input.push_back(static_cast<char>(candidate));
+          input += tail;
+          const std::size_t prefix_length = 1U + position;
+          const std::string_view view{input};
+          const bool digit = candidate >= 0x30U && candidate <= 0x39U;
+          if (digit) {
+            expect_number_ok(input, view.substr(0, prefix_length + 1U),
+                             prefix_length + 1U);
+          } else if (candidate == 0x2EU) {
+            expect_number_failure(input, prefix_length + 1U,
+                                  "expected digit in fraction");
+          } else if (candidate == 0x65U || candidate == 0x45U) {
+            expect_number_failure(input, prefix_length + 1U,
+                                  "expected digit in exponent");
+          } else {
+            expect_number_ok(input, view.substr(0, prefix_length),
+                             prefix_length);
+          }
+        }
+      }
+      for (const std::size_t length :
+           {31U, 32U, 33U, 63U, 64U, 65U, 95U, 96U, 97U, 128U, 129U,
+            257U}) {
+        const std::string digits(length, '9');
+        const std::string input = digits + "," + tail;
+        expect_number_ok(input, std::string_view{input}.substr(0, length),
+                         length);
+      }
+    }};
+
+// @test lexer.whitespace.delegate_boundary_bytes
+[[maybe_unused]] static const registrar test_lexer_whitespace_delegate_boundary_bytes{
+    "lexer.whitespace.delegate_boundary_bytes", [] {
+      for (std::uint32_t candidate = 0; candidate <= 255U; ++candidate) {
+        const char byte = static_cast<char>(candidate);
+        const bool is_whitespace =
+            byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+        std::string input(16, ' ');
+        input.push_back(byte);
+        input += "x";
+        cursor state{input, 0};
+        state.skip_whitespace();
+        check_eq(state.pos, is_whitespace ? std::size_t{17}
+                                          : std::size_t{16});
+        check_eq(state.peek(), is_whitespace ? 'x' : byte);
+      }
+      for (const std::size_t length :
+           {15U, 16U, 17U, 31U, 32U, 33U, 63U, 64U, 65U, 127U, 128U,
+            129U}) {
+        std::string input;
+        for (std::size_t i = 0; i < length; ++i) {
+          input.push_back(" \t\n\r"[i % 4U]);
+        }
+        input += " \t";
+        input.push_back('x');
+        cursor state{input, 0};
+        state.skip_whitespace();
+        check_eq(state.pos, length + 2U);
+        check_eq(state.peek(), 'x');
+      }
+    }};
+
+// @test lexer.literal.generic_lengths_and_mismatch_offsets
+[[maybe_unused]] static const registrar test_lexer_literal_generic_lengths_and_mismatch_offsets{
+    "lexer.literal.generic_lengths_and_mismatch_offsets", [] {
+      for (const std::size_t length : {1U, 2U, 3U, 4U, 5U, 6U, 7U, 11U}) {
+        std::string literal(length, 'k');
+        std::string input = "xx" + literal + "yy";
+        cursor exact{input, 2};
+        check(exact.consume_literal(literal), "exact literal matches");
+        check_eq(exact.pos, 2U + length);
+        for (std::size_t mismatch = 0; mismatch < length; ++mismatch) {
+          std::string mismatch_literal = literal;
+          mismatch_literal[mismatch] =
+              static_cast<char>(mismatch_literal[mismatch] + 1);
+          cursor failed{input, 2};
+          check(!failed.consume_literal(mismatch_literal),
+                "mismatch rejects literal");
+          check_eq(failed.pos, std::size_t{2});
+        }
+        std::string short_input = "xx";
+        short_input.append(length - 1U, 'k');
+        cursor short_state{short_input, 2};
+        check(!short_state.consume_literal(literal), "short input rejects");
+        check_eq(short_state.pos, std::size_t{2});
+      }
+    }};
+
+// @test lexer.isa.word_and_buffer_boundary_parity
+[[maybe_unused]] static const registrar test_lexer_isa_word_and_buffer_boundary_parity{
+    "lexer.isa.word_and_buffer_boundary_parity", [] {
+      const auto mix = [](std::uint64_t seed, std::uint64_t value) {
+        return (seed ^ value) * 1099511628211ULL;
+      };
+      const auto collect = [&mix]() {
+        std::uint64_t checksum = 1469598103934665603ULL;
+        const std::string tail =
+            " 123456789012345678901234567890123456789012345678901234567890"
+            "12345678901234567890";
+        const std::size_t string_lengths[] = {63U,  64U,  65U,  127U,
+                                              128U, 129U, 257U};
+        for (const std::size_t length : string_lengths) {
+          std::string input = "\"";
+          input.append(length, 'a');
+          input += "\\n\\u20ac\"";
+          cursor state{input, 0};
+          std::string out;
+          error failure;
+          if (!state.scan_string(out, failure)) {
+            checksum = mix(checksum, 1000U + failure.offset);
+            continue;
+          }
+          checksum = mix(checksum, state.pos);
+          checksum = mix(checksum, out.size());
+          checksum = mix(checksum, static_cast<unsigned char>(out.back()));
+          std::string escaped = "\"";
+          escaped.append(length, 'b');
+          escaped += "\\\"\\u20ac";
+          escaped.append(70, 'c');
+          escaped += "\\ud83d\\ude00\"";
+          cursor escaped_state{escaped, 0};
+          out.clear();
+          if (!escaped_state.scan_string(out, failure)) {
+            checksum = mix(checksum, 2000U + failure.offset);
+          } else {
+            checksum = mix(checksum, escaped_state.pos);
+            checksum = mix(checksum, out.size());
+            checksum = mix(checksum,
+                           static_cast<unsigned char>(out[out.size() / 2U]));
+          }
+        }
+        const std::size_t number_lengths[] = {
+            15U, 16U, 17U, 31U, 32U, 33U, 63U, 64U, 65U, 96U, 97U, 129U};
+        for (const std::size_t length : number_lengths) {
+          const std::string digits(length, '5');
+          const std::string inputs[] = {digits + "," + tail,
+                                        "-" + digits + ".25e+10" + tail,
+                                        "0." + digits + "e-2" + tail};
+          for (const std::string& input : inputs) {
+            cursor state{input, 0};
+            std::string_view raw;
+            error failure;
+            if (!state.scan_number(raw, failure)) {
+              checksum = mix(checksum, 3000U + failure.offset);
+              continue;
+            }
+            checksum = mix(checksum, state.pos);
+            checksum = mix(checksum, raw.size());
+            checksum = mix(checksum, static_cast<unsigned char>(raw.back()));
+          }
+          for (const std::size_t position :
+               {31U, 32U, 33U, 63U, 64U, 65U}) {
+            std::string input = "1";
+            input.append(position, '2');
+            input += "q" + tail;
+            cursor state{input, 0};
+            std::string_view raw;
+            error failure;
+            if (!state.scan_number(raw, failure)) {
+              checksum = mix(checksum, 4000U + failure.offset);
+            } else {
+              checksum = mix(checksum, state.pos);
+              checksum = mix(checksum, raw.size());
+            }
+          }
+        }
+        const std::size_t whitespace_lengths[] = {
+            0U, 7U, 15U, 16U, 17U, 31U, 32U, 33U, 63U, 64U, 65U, 129U};
+        for (const std::size_t length : whitespace_lengths) {
+          std::string input(length, ' ');
+          input += "\t\n x";
+          cursor state{input, 0};
+          state.skip_whitespace();
+          checksum = mix(checksum, state.pos);
+          checksum = mix(checksum, static_cast<unsigned char>(state.peek()));
+        }
+        return checksum;
+      };
+      reflect::simd::clear_isa_override();
+      const std::uint64_t reference = collect();
+      for (const reflect::simd::isa candidate :
+           {reflect::simd::isa::swar, reflect::simd::isa::sse2,
+            reflect::simd::isa::sse42, reflect::simd::isa::avx2,
+            reflect::simd::isa::avx512, reflect::simd::isa::neon}) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          continue;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "apply isa override");
+        check_eq(collect(), reference);
+      }
+      reflect::simd::clear_isa_override();
+      check_eq(collect(), reference);
+    }};
+
 }  // namespace
