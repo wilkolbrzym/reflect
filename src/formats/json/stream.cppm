@@ -255,6 +255,172 @@ inline bool scan_value_newline(std::string_view input, std::size_t pos,
   return scan_value_impl<true>(input, pos, out, newline_pos);
 }
 
+inline std::uint64_t prefix_xor64(std::uint64_t value) noexcept {
+  value ^= value << 1;
+  value ^= value << 2;
+  value ^= value << 4;
+  value ^= value << 8;
+  value ^= value << 16;
+  value ^= value << 32;
+  return value;
+}
+
+// Marks bytes preceded by an odd run of backslashes and carries the escape
+// state across 64-byte blocks, matching the scanner stage-1 representation.
+inline std::uint64_t escaped_byte_mask(std::uint64_t backslash,
+                                       std::uint64_t& next_is_escaped) noexcept {
+  if (backslash == 0) {
+    const std::uint64_t escaped = next_is_escaped;
+    next_is_escaped = 0;
+    return escaped;
+  }
+  constexpr std::uint64_t kOddBits = 0xAAAAAAAAAAAAAAAAULL;
+  const std::uint64_t potential_escape = backslash & ~next_is_escaped;
+  const std::uint64_t maybe_escaped = potential_escape << 1;
+  const std::uint64_t maybe_escaped_and_odd = maybe_escaped | kOddBits;
+  const std::uint64_t even_series_codes_and_odd =
+      maybe_escaped_and_odd - potential_escape;
+  const std::uint64_t escape_and_terminal_code =
+      even_series_codes_and_odd ^ kOddBits;
+  const std::uint64_t escaped =
+      escape_and_terminal_code ^ (backslash | next_is_escaped);
+  const std::uint64_t escape = escape_and_terminal_code & backslash;
+  next_is_escaped = escape >> 63;
+  return escaped;
+}
+
+// Candidate boundary scans for non-newline framing. They use the shared
+// 64-byte classifier and keep quote/escape state across blocks so string
+// contents are never scanned twice. Malformed input may be cut differently
+// from scan_value; callers parse or validate the candidate slice and fall
+// back to the exact framing scanners whenever it is rejected.
+inline std::size_t scan_quoted_fast(std::string_view input,
+                                    std::size_t start) noexcept {
+  const char* const data = input.data();
+  const std::size_t size = input.size();
+  std::size_t i = start + 1;
+  std::uint64_t next_is_escaped = 0;
+  reflect::simd::block_masks batch[4];
+  while (i < size) {
+    const std::size_t remaining = size - i;
+    if (remaining >= 64) {
+      const std::size_t full = remaining / 64;
+      const std::size_t count = full < 4 ? full : 4;
+      reflect::simd::classify_blocks(data + i, count, batch);
+      for (std::size_t block = 0; block < count; ++block) {
+        const std::uint64_t escaped =
+            escaped_byte_mask(batch[block].backslash, next_is_escaped);
+        const std::uint64_t real_quote = batch[block].quote & ~escaped;
+        if (real_quote != 0) {
+          return i + block * 64 +
+                 static_cast<std::size_t>(std::countr_zero(real_quote)) + 1;
+        }
+      }
+      i += count * 64;
+      continue;
+    }
+    const reflect::simd::block_masks masks =
+        reflect::simd::classify_tail(data + i, remaining);
+    const std::uint64_t escaped =
+        escaped_byte_mask(masks.backslash, next_is_escaped);
+    const std::uint64_t real_quote = masks.quote & ~escaped;
+    if (real_quote != 0) {
+      return i + static_cast<std::size_t>(std::countr_zero(real_quote)) + 1;
+    }
+    i += remaining;
+  }
+  return size;
+}
+
+inline std::size_t scan_container_fast(std::string_view input,
+                                       std::size_t start) noexcept {
+  const char* const data = input.data();
+  const std::size_t size = input.size();
+  std::size_t i = start;
+  std::size_t depth = 0;
+  std::uint64_t next_is_escaped = 0;
+  std::uint64_t inside_mask = 0;
+  reflect::simd::block_masks batch[4];
+  while (i < size) {
+    const std::size_t remaining = size - i;
+    bool tail = false;
+    std::size_t count = 1;
+    reflect::simd::block_masks tail_masks{};
+    if (remaining >= 64) {
+      const std::size_t full = remaining / 64;
+      count = full < 4 ? full : 4;
+      reflect::simd::classify_blocks(data + i, count, batch);
+    } else {
+      tail = true;
+      tail_masks = reflect::simd::classify_tail(data + i, remaining);
+    }
+    for (std::size_t block = 0; block < count; ++block) {
+      const reflect::simd::block_masks& masks =
+          tail ? tail_masks : batch[block];
+      const std::uint64_t escaped =
+          escaped_byte_mask(masks.backslash, next_is_escaped);
+      const std::uint64_t real_quote = masks.quote & ~escaped;
+      const std::uint64_t parity = prefix_xor64(real_quote) ^ inside_mask;
+      const std::uint64_t outside = ~parity & ~real_quote;
+      std::uint64_t structural = masks.structural & outside;
+      const std::size_t base = i + block * 64;
+      while (structural != 0) {
+        const std::size_t bit =
+            static_cast<std::size_t>(std::countr_zero(structural));
+        structural &= structural - 1;
+        const char c = data[base + bit];
+        if (c == '{' || c == '[') {
+          ++depth;
+        } else if (c == '}' || c == ']') {
+          --depth;
+          if (depth == 0) {
+            return base + bit + 1;
+          }
+        }
+      }
+      inside_mask = static_cast<std::uint64_t>(
+          static_cast<std::int64_t>(parity) >> 63);
+    }
+    if (tail) {
+      return size;
+    }
+    i += count * 64;
+  }
+  return size;
+}
+
+inline bool scan_value_fast(std::string_view input, std::size_t pos,
+                            boundary& out) noexcept {
+  const std::size_t size = input.size();
+  if (pos >= size) {
+    return false;
+  }
+  const char first = input[pos];
+  if (first == '"') {
+    out.begin = pos;
+    out.end = scan_quoted_fast(input, pos);
+    return true;
+  }
+  if (first == '{' || first == '[') {
+    out.begin = pos;
+    out.end = scan_container_fast(input, pos);
+    return true;
+  }
+  if (is_scalar_delimiter(first)) {
+    return false;
+  }
+  std::size_t i = pos;
+  while (i < size && !is_scalar_delimiter(input[i])) {
+    ++i;
+  }
+  if (i == pos) {
+    return false;
+  }
+  out.begin = pos;
+  out.end = i;
+  return true;
+}
+
 inline engine::error located_error(std::string_view source, std::size_t offset,
                                    engine::error_code code,
                                    std::string message) {
@@ -569,6 +735,91 @@ inline engine::result<std::optional<boundary>> frame_array(
   return std::optional<boundary>{range};
 }
 
+inline bool try_frame_fast(std::string_view input, stream_format format,
+                           const frame_state& state, boundary& out,
+                           frame_state& next) noexcept {
+  next = state;
+  const std::size_t size = input.size();
+  std::size_t pos = 0;
+  switch (format) {
+    case stream_format::whitespace_delimited: {
+      pos = state.position;
+      if (state.next_index > 0 && pos < size &&
+          !is_whitespace(input[pos])) {
+        return false;
+      }
+      pos = skip_whitespace(input, pos);
+      if (pos >= size) {
+        return false;
+      }
+      break;
+    }
+    case stream_format::comma_delimited: {
+      pos = skip_whitespace(input, state.position);
+      if (pos >= size) {
+        return false;
+      }
+      if (state.next_index > 0) {
+        if (input[pos] != ',') {
+          return false;
+        }
+        ++pos;
+        pos = skip_whitespace(input, pos);
+        if (pos >= size) {
+          return false;
+        }
+      }
+      break;
+    }
+    case stream_format::comma_delimited_array: {
+      if (!state.started) {
+        const std::size_t start = skip_whitespace(input, 0);
+        if (start >= size || input[start] != '[') {
+          return false;
+        }
+        next.started = true;
+        pos = start + 1;
+      } else {
+        pos = state.position;
+      }
+      pos = skip_whitespace(input, pos);
+      if (pos >= size) {
+        return false;
+      }
+      if (state.array_need_comma) {
+        if (input[pos] == ']' || input[pos] != ',') {
+          return false;
+        }
+        ++pos;
+        pos = skip_whitespace(input, pos);
+        if (pos >= size || input[pos] == ']') {
+          return false;
+        }
+      } else if (input[pos] == ']') {
+        return false;
+      }
+      break;
+    }
+    case stream_format::json_sequence: {
+      pos = skip_whitespace(input, state.position);
+      if (pos >= size || input[pos] != record_separator) {
+        return false;
+      }
+      ++pos;
+      pos = skip_whitespace(input, pos);
+      if (pos >= size) {
+        return false;
+      }
+      break;
+    }
+    case stream_format::newline_delimited:
+      return false;
+    default:
+      return false;
+  }
+  return scan_value_fast(input, pos, out);
+}
+
 inline engine::result<std::optional<boundary>> frame_next(
     std::string_view input, const stream_options& options,
     frame_state& state) {
@@ -813,21 +1064,35 @@ class document_stream {
     if (done_) {
       return std::optional<stream_document>{};
     }
-    if (options_.format == stream_format::newline_delimited &&
-        !options_.value_options.allow_trailing &&
-        options_.value_options.duplicates !=
-            engine::format::duplicate_keys::reject) {
-      detail::boundary range{};
-      const detail::line_status status =
-          detail::try_frame_newline_line(input_, state_, range);
-      if (status == detail::line_status::end) {
-        done_ = true;
-        return std::optional<stream_document>{};
+    if (options_.format == stream_format::newline_delimited) {
+      if (!options_.value_options.allow_trailing &&
+          options_.value_options.duplicates !=
+              engine::format::duplicate_keys::reject) {
+        detail::boundary range{};
+        const detail::line_status status =
+            detail::try_frame_newline_line(input_, state_, range);
+        if (status == detail::line_status::end) {
+          done_ = true;
+          return std::optional<stream_document>{};
+        }
+        if (status == detail::line_status::value) {
+          engine::result<stream_document> item =
+              parse_value_at(range.begin, range.end);
+          if (item) {
+            detail::commit_frame(state_, options_.format, range.end);
+            return std::optional<stream_document>{std::move(*item)};
+          }
+        }
       }
-      if (status == detail::line_status::value) {
+    } else {
+      detail::boundary range{};
+      detail::frame_state candidate_state{};
+      if (detail::try_frame_fast(input_, options_.format, state_, range,
+                                 candidate_state)) {
         engine::result<stream_document> item =
             parse_value_at(range.begin, range.end);
         if (item) {
+          state_ = candidate_state;
           detail::commit_frame(state_, options_.format, range.end);
           return std::optional<stream_document>{std::move(*item)};
         }

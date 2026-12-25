@@ -204,6 +204,54 @@ inline bool is_valid(std::string_view input,
   return validate(input, options).has_value();
 }
 
+// Candidate framing for non-newline stream formats. The fast scanner cuts a
+// slice without scanning quoted contents twice; a rejected candidate falls
+// back to exact frame_next so framing diagnostics keep their precedence.
+[[gnu::noinline]] inline engine::result<std::size_t> validate_many_framed(
+    std::string_view input, const stream::stream_options& options) {
+  stream::detail::frame_state state;
+  std::size_t count = 0;
+  for (;;) {
+    stream::detail::boundary range{};
+    stream::detail::frame_state candidate_state{};
+    if (stream::detail::try_frame_fast(input, options.format, state, range,
+                                       candidate_state)) {
+      const std::string_view slice =
+          input.substr(range.begin, range.end - range.begin);
+      engine::result<void> validated =
+          validate_detail::validate_impl(slice, options.value_options);
+      if (validated) {
+        ++count;
+        state = candidate_state;
+        stream::detail::commit_frame(state, options.format, range.end);
+        continue;
+      }
+    }
+    engine::result<std::optional<stream::detail::boundary>> framed =
+        stream::detail::frame_next(input, options, state);
+    if (!framed) {
+      return std::unexpected<engine::error>{std::move(framed.error())};
+    }
+    if (!*framed) {
+      break;
+    }
+    const stream::detail::boundary exact = **framed;
+    const std::string_view slice =
+        input.substr(exact.begin, exact.end - exact.begin);
+    engine::result<void> validated =
+        validate_detail::validate_impl(slice, options.value_options);
+    if (!validated) {
+      engine::error problem = std::move(validated.error());
+      stream::detail::rebase_error(problem, exact.begin, state.next_index,
+                                   input);
+      return std::unexpected<engine::error>{std::move(problem)};
+    }
+    ++count;
+    stream::detail::commit_frame(state, options.format, exact.end);
+  }
+  return count;
+}
+
 // Validate every document in a stream under `options` and return the number
 // of documents. On the first error the diagnostic is absolute in the stream
 // input and its path starts with the document index: "/<document-index>..."
@@ -211,10 +259,12 @@ inline bool is_valid(std::string_view input,
 // before the next value, followed by any nested pointer segments.
 inline engine::result<std::size_t> validate_many(
     std::string_view input, const stream::stream_options& options = {}) {
+  if (options.format != stream::stream_format::newline_delimited) {
+    return validate_many_framed(input, options);
+  }
   stream::detail::frame_state state;
   std::size_t count = 0;
   const bool line_fast =
-      options.format == stream::stream_format::newline_delimited &&
       !options.value_options.allow_trailing &&
       options.value_options.duplicates !=
           engine::format::duplicate_keys::reject;
