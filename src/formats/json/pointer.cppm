@@ -66,6 +66,68 @@ namespace detail {
       0, std::move(message), code, 0, 0, std::string{pointer}}};
 }
 
+[[nodiscard]] inline std::unexpected<engine::error> invalid_root_error(
+    std::string_view pointer) {
+  return pointer_error(engine::error_code::missing_key, "invalid root value",
+                       pointer);
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> leading_slash_error(
+    std::string_view pointer) {
+  return pointer_error(engine::error_code::invalid_pointer,
+                       "pointer must start with '/'", pointer);
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> invalid_escape_error(
+    std::string_view pointer) {
+  return pointer_error(engine::error_code::invalid_pointer,
+                       "invalid pointer escape", pointer);
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> missing_key_error(
+    std::string_view key, std::string_view pointer) {
+  return pointer_error(engine::error_code::missing_key,
+                       "missing key '" + std::string{key} + "'", pointer);
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> invalid_array_index_error(
+    std::string_view pointer) {
+  return pointer_error(engine::error_code::invalid_pointer,
+                       "invalid array index in pointer", pointer);
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> array_out_of_range_error(
+    std::string_view pointer) {
+  return pointer_error(engine::error_code::out_of_range,
+                       "array index out of range", pointer);
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> scalar_step_error(
+    std::string_view pointer) {
+  return pointer_error(engine::error_code::type_mismatch,
+                       "pointer step into scalar value", pointer);
+}
+
+// Appends one decoded token with '~' escaped as "~0" and '/' as "~1".
+inline void append_escaped_token(std::string& out, std::string_view token) {
+  for (const char character : token) {
+    if (character == '~') {
+      out += "~0";
+    } else if (character == '/') {
+      out += "~1";
+    } else {
+      out.push_back(character);
+    }
+  }
+}
+
+inline std::string escape_token(std::string_view token) {
+  std::string out;
+  out.reserve(token.size());
+  append_escaped_token(out, token);
+  return out;
+}
+
 inline bool parse_array_index(std::string_view token,
                               std::size_t& index) noexcept {
   if (token.empty() || (token.size() > 1 && token.front() == '0')) {
@@ -95,8 +157,7 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
     return token_sequence{};
   }
   if (pointer.front() != '/') {
-    return detail::pointer_error(engine::error_code::invalid_pointer,
-                                 "pointer must start with '/'", pointer);
+    return detail::leading_slash_error(pointer);
   }
   token_sequence tokens;
   std::size_t position = 1;
@@ -113,8 +174,7 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
         continue;
       }
       if (i + 1 >= end) {
-        return detail::pointer_error(engine::error_code::invalid_pointer,
-                                     "invalid pointer escape", pointer);
+        return detail::invalid_escape_error(pointer);
       }
       const char escape = pointer[++i];
       if (escape == '0') {
@@ -122,8 +182,7 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
       } else if (escape == '1') {
         decoded.push_back('/');
       } else {
-        return detail::pointer_error(engine::error_code::invalid_pointer,
-                                     "invalid pointer escape", pointer);
+        return detail::invalid_escape_error(pointer);
       }
     }
     tokens.push_back(std::move(decoded));
@@ -150,15 +209,7 @@ inline std::string format(const token_sequence& tokens) {
   out.reserve(size);
   for (const std::string& token : tokens) {
     out.push_back('/');
-    for (const char character : token) {
-      if (character == '~') {
-        out += "~0";
-      } else if (character == '/') {
-        out += "~1";
-      } else {
-        out.push_back(character);
-      }
-    }
+    detail::append_escaped_token(out, token);
   }
   return out;
 }
@@ -168,8 +219,7 @@ inline std::string format(const token_sequence& tokens) {
 inline engine::result<engine::value> resolve(const engine::value& root,
                                              std::string_view pointer) {
   if (!root.valid()) {
-    return detail::pointer_error(engine::error_code::missing_key,
-                                 "invalid root value", pointer);
+    return detail::invalid_root_error(pointer);
   }
   engine::result<token_sequence> parsed = parse(pointer);
   if (!parsed) {
@@ -180,25 +230,20 @@ inline engine::result<engine::value> resolve(const engine::value& root,
     if (current.is_object()) {
       std::optional<engine::value> next = current.find(token);
       if (!next.has_value()) {
-        return detail::pointer_error(engine::error_code::missing_key,
-                                     "missing key '" + token + "'", pointer);
+        return detail::missing_key_error(token, pointer);
       }
       current = *next;
     } else if (current.is_array()) {
       std::size_t index = 0;
       if (!detail::parse_array_index(token, index)) {
-        return detail::pointer_error(engine::error_code::invalid_pointer,
-                                     "invalid array index in pointer",
-                                     pointer);
+        return detail::invalid_array_index_error(pointer);
       }
       if (index >= current.size()) {
-        return detail::pointer_error(engine::error_code::out_of_range,
-                                     "array index out of range", pointer);
+        return detail::array_out_of_range_error(pointer);
       }
       current = current[index];
     } else {
-      return detail::pointer_error(engine::error_code::type_mismatch,
-                                   "pointer step into scalar value", pointer);
+      return detail::scalar_step_error(pointer);
     }
   }
   return current;

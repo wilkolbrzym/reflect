@@ -29,6 +29,7 @@ import reflect.engine;
 import reflect.engine.format;
 import reflect.engine.reflection;
 import reflect.json.scanner;
+import reflect.json.pointer;
 import reflect.simd;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
 import reflect.sanitize.runtime;
@@ -261,75 +262,7 @@ constexpr std::uint64_t required_field_mask(std::index_sequence<Index...>) {
 }
 
 inline std::string escape_pointer_token(std::string_view token) {
-  std::string out;
-  out.reserve(token.size());
-  for (const char c : token) {
-    if (c == '~') {
-      out += "~0";
-    } else if (c == '/') {
-      out += "~1";
-    } else {
-      out.push_back(c);
-    }
-  }
-  return out;
-}
-
-inline bool decode_pointer_segment(std::string_view raw, std::string& out) {
-  out.clear();
-  out.reserve(raw.size());
-  for (std::size_t i = 0; i < raw.size(); ++i) {
-    if (raw[i] != '~') {
-      out.push_back(raw[i]);
-      continue;
-    }
-    if (i + 1 >= raw.size()) {
-      return false;
-    }
-    const char code = raw[++i];
-    if (code == '0') {
-      out.push_back('~');
-    } else if (code == '1') {
-      out.push_back('/');
-    } else {
-      return false;
-    }
-  }
-  return true;
-}
-
-inline bool pointer_escapes_valid(std::string_view pointer) noexcept {
-  for (std::size_t i = 0; i < pointer.size(); ++i) {
-    if (pointer[i] != '~') {
-      continue;
-    }
-    if (i + 1 >= pointer.size() ||
-        (pointer[i + 1] != '0' && pointer[i + 1] != '1')) {
-      return false;
-    }
-    ++i;
-  }
-  return true;
-}
-
-inline bool parse_pointer_index(std::string_view segment,
-                                std::size_t& out) noexcept {
-  if (segment.empty() || (segment.size() > 1 && segment.front() == '0')) {
-    return false;
-  }
-  std::size_t value = 0;
-  for (const char c : segment) {
-    if (c < '0' || c > '9') {
-      return false;
-    }
-    const std::size_t digit = static_cast<std::size_t>(c - '0');
-    if (value > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
-      return false;
-    }
-    value = value * 10 + digit;
-  }
-  out = value;
-  return true;
+  return reflect::json::pointer::detail::escape_token(token);
 }
 
 inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
@@ -3274,55 +3207,38 @@ inline std::optional<value> value::find(std::string_view key) const noexcept {
   return found;
 }
 
-inline engine::result<value> detail::resolve_pointer(
-    const value& root, std::string_view pointer) {
-  const auto fail = [&](const value& at, engine::error_code code,
-                        std::string message) {
-    engine::error out{at.offset(), std::move(message), code, 0, 0,
-                      std::string{pointer}};
-    engine::locate_error(root.source(), out);
-    return std::unexpected<engine::error>{std::move(out)};
-  };
+namespace detail {
+
+// Shared RFC 6901 walk over an on-demand tape using reflect.json.pointer's
+// decoded token sequence. The failure callback decides whether diagnostics
+// stay at zero location (pointer parity) or are located against the input.
+template <class Fail>
+inline engine::result<value> walk_pointer(const value& root,
+                                          std::string_view pointer,
+                                          Fail&& fail) {
   if (!root.valid()) {
     return fail(root, engine::error_code::missing_key,
-                "invalid root value");
+                std::string{"invalid root value"});
   }
-  if (pointer.empty()) {
-    return root;
-  }
-  if (pointer.front() != '/') {
-    return fail(root, engine::error_code::invalid_pointer,
-                "pointer must start with '/'");
-  }
-  // Match the DOM pointer helpers: validate every '~' escape before walking
-  // so an earlier missing segment or scalar cannot mask a malformed escape.
-  if (!detail::pointer_escapes_valid(pointer)) {
-    return fail(root, engine::error_code::invalid_pointer,
-                "invalid pointer escape");
+  engine::result<reflect::json::pointer::token_sequence> parsed =
+      reflect::json::pointer::parse(pointer);
+  if (!parsed) {
+    return fail(root, parsed.error().code,
+                std::move(parsed.error().message));
   }
   value current = root;
-  std::size_t position = 1;
-  for (;;) {
-    const std::size_t slash = pointer.find('/', position);
-    const std::size_t end =
-        slash == std::string_view::npos ? pointer.size() : slash;
-    const std::string_view raw_segment =
-        pointer.substr(position, end - position);
-    std::string decoded;
-    if (!detail::decode_pointer_segment(raw_segment, decoded)) {
-      return fail(root, engine::error_code::invalid_pointer,
-                  "invalid pointer escape");
-    }
+  for (const std::string& token : *parsed) {
     if (current.is_object()) {
-      std::optional<value> found = current.find(decoded);
+      std::optional<value> found = current.find(token);
       if (!found.has_value()) {
         return fail(current, engine::error_code::missing_key,
-                    "missing key '" + decoded + "'");
+                    "missing key '" + token + "'");
       }
       current = *found;
     } else if (current.is_array()) {
       std::size_t element_index = 0;
-      if (!detail::parse_pointer_index(decoded, element_index)) {
+      if (!reflect::json::pointer::detail::parse_array_index(
+              token, element_index)) {
         return fail(current, engine::error_code::invalid_pointer,
                     "invalid array index in pointer");
       }
@@ -3335,12 +3251,82 @@ inline engine::result<value> detail::resolve_pointer(
       return fail(current, engine::error_code::type_mismatch,
                   "pointer step into scalar value");
     }
-    if (slash == std::string_view::npos) {
-      break;
-    }
-    position = slash + 1;
   }
   return current;
+}
+
+inline engine::result<value> resolve_pointer_raw(const value& root,
+                                                 std::string_view pointer) {
+  return walk_pointer(
+      root, pointer,
+      [&](const value&, engine::error_code code, std::string message) {
+        return reflect::json::pointer::detail::pointer_error(
+            code, std::move(message), pointer);
+      });
+}
+
+}  // namespace detail
+
+inline engine::result<value> detail::resolve_pointer(
+    const value& root, std::string_view pointer) {
+  return detail::walk_pointer(
+      root, pointer,
+      [&](const value& at, engine::error_code code, std::string message) {
+        engine::error out{at.offset(), std::move(message), code, 0, 0,
+                          std::string{pointer}};
+        engine::locate_error(root.source(), out);
+        return std::unexpected<engine::error>{std::move(out)};
+      });
+}
+
+// Public on-demand pointer queries. Diagnostics match reflect.json.pointer
+// exactly: same codes and messages, raw pointer bytes as path, and a zero
+// offset/line/column. The existing at()/get_path() helpers retain their
+// located diagnostics.
+inline engine::result<value> resolve(const value& root,
+                                     std::string_view pointer) {
+  return detail::resolve_pointer_raw(root, pointer);
+}
+
+inline engine::result<value> resolve(const document& doc,
+                                     std::string_view pointer) {
+  return resolve(doc.root(), pointer);
+}
+
+inline engine::result<value> resolve(const owning_document& doc,
+                                     std::string_view pointer) {
+  return resolve(doc.as_document(), pointer);
+}
+
+inline std::optional<value> find(const value& root,
+                                 std::string_view pointer) {
+  engine::result<value> resolved = detail::resolve_pointer_raw(root, pointer);
+  if (!resolved) {
+    return std::nullopt;
+  }
+  return *resolved;
+}
+
+inline std::optional<value> find(const document& doc,
+                                 std::string_view pointer) {
+  return find(doc.root(), pointer);
+}
+
+inline std::optional<value> find(const owning_document& doc,
+                                 std::string_view pointer) {
+  return find(doc.as_document(), pointer);
+}
+
+inline bool contains(const value& root, std::string_view pointer) {
+  return find(root, pointer).has_value();
+}
+
+inline bool contains(const document& doc, std::string_view pointer) {
+  return contains(doc.root(), pointer);
+}
+
+inline bool contains(const owning_document& doc, std::string_view pointer) {
+  return contains(doc.as_document(), pointer);
 }
 
 inline value value::at(std::string_view pointer) const noexcept {
