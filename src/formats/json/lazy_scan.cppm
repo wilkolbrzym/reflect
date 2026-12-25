@@ -1,10 +1,16 @@
 module;
 
 #include <array>
+#include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <limits>
 #include <expected>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -13,7 +19,9 @@ export module reflect.json.lazy_scan;
 
 import reflect.engine;
 import reflect.engine.format;
+import reflect.json.ondemand;
 import reflect.json.scanner;
+import reflect.simd;
 
 // Experimental stage1-only lazy scan path.
 //
@@ -73,6 +81,7 @@ enum class cursor_status : std::uint8_t {
 
 class cursor;
 class lazy_document;
+class view;
 
 namespace detail {
 
@@ -156,8 +165,30 @@ class lazy_document {
   lazy_document() = default;
   lazy_document(const lazy_document&) = delete;
   lazy_document& operator=(const lazy_document&) = delete;
-  lazy_document(lazy_document&&) noexcept = default;
-  lazy_document& operator=(lazy_document&&) noexcept = default;
+  lazy_document(lazy_document&& other) noexcept
+      : input_(other.input_),
+        options_(other.options_),
+        max_depth_(other.max_depth_),
+        validate_utf8_(other.validate_utf8_),
+        mode_(other.mode_),
+        events_(std::move(other.events_)),
+        closes_(std::move(other.closes_)),
+        eager_events_(std::move(other.eager_events_)),
+        decoded_cache_(std::move(other.decoded_cache_)) {}
+  lazy_document& operator=(lazy_document&& other) noexcept {
+    if (this != &other) {
+      input_ = other.input_;
+      options_ = other.options_;
+      max_depth_ = other.max_depth_;
+      validate_utf8_ = other.validate_utf8_;
+      mode_ = other.mode_;
+      events_ = std::move(other.events_);
+      closes_ = std::move(other.closes_);
+      eager_events_ = std::move(other.eager_events_);
+      decoded_cache_ = std::move(other.decoded_cache_);
+    }
+    return *this;
+  }
 
   // Run only the SIMD stage-1 structural indexer when the scanner's fast-path
   // gates allow it. Otherwise (or if stage 1 rejects the input) validate and
@@ -199,10 +230,25 @@ class lazy_document {
   // canonical scanner error on failure and success otherwise.
   engine::result<void> validate() const;
 
+  // On-demand root view. Root event validation errors match the canonical
+  // scanner. The returned view borrows this document.
+  engine::result<view> root() const noexcept;
+
   cursor walk() const noexcept;
 
  private:
   friend class cursor;
+  friend class view;
+
+  struct decoded_entry {
+    std::uint32_t begin = 0;
+    std::string text;
+  };
+
+  // Decode an escaped string event once, keeping returned views stable for
+  // the lifetime of the document. Uses the same spin-lock pattern as the
+  // on-demand document so concurrent const readers are safe.
+  std::string_view decoded_string(const event& item) const noexcept;
 
   enum class mode : std::uint8_t { lazy_stage1, canonical_tape };
 
@@ -214,13 +260,16 @@ class lazy_document {
   std::vector<std::uint32_t> events_;
   std::vector<std::uint32_t> closes_;
   std::vector<event> eager_events_;
+  mutable std::atomic_flag decode_lock_ = ATOMIC_FLAG_INIT;
+  mutable std::deque<decoded_entry> decoded_cache_;
 };
 
 class cursor {
  public:
+  cursor() noexcept = default;
   explicit cursor(const lazy_document& document) noexcept;
-  cursor(const cursor&) = delete;
-  cursor& operator=(const cursor&) = delete;
+  cursor(const cursor&) = default;
+  cursor& operator=(const cursor&) = default;
   cursor(cursor&&) noexcept = default;
   cursor& operator=(cursor&&) noexcept = default;
 
@@ -568,6 +617,743 @@ inline cursor_status cursor::next(event& out) {
     return cursor_status::error;
   }
   return emit(out);
+}
+
+namespace detail {
+
+[[nodiscard]] inline std::unexpected<engine::error> view_fail_on(
+    const lazy_document* doc, std::size_t offset, engine::error_code code,
+    std::string message, std::string path = {}) {
+  engine::error out{offset, std::move(message), code, 0, 0, std::move(path)};
+  engine::locate_error(doc == nullptr ? std::string_view{} : doc->input(),
+                       out);
+  return std::unexpected<engine::error>{std::move(out)};
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> view_fail_on_source(
+    std::string_view source, std::size_t offset, engine::error_code code,
+    std::string message, std::string path = {}) {
+  engine::error out{offset, std::move(message), code, 0, 0, std::move(path)};
+  engine::locate_error(source, out);
+  return std::unexpected<engine::error>{std::move(out)};
+}
+
+inline bool event_is_string(const event& item) noexcept {
+  return item.kind == scanner::token_kind::string ||
+         item.kind == scanner::token_kind::string_escaped;
+}
+
+inline bool event_is_container(const event& item) noexcept {
+  return !item.container_end &&
+         (item.kind == scanner::token_kind::array ||
+          item.kind == scanner::token_kind::object);
+}
+
+class decode_guard {
+ public:
+  explicit decode_guard(std::atomic_flag& target) noexcept : flag_(target) {
+    while (flag_.test_and_set(std::memory_order_acquire)) {
+    }
+  }
+  ~decode_guard() noexcept { flag_.clear(std::memory_order_release); }
+  decode_guard(const decode_guard&) = delete;
+  decode_guard& operator=(const decode_guard&) = delete;
+
+ private:
+  std::atomic_flag& flag_;
+};
+
+}  // namespace detail
+
+// Lightweight on-demand view over one validated-or-lazy value event. A view
+// borrows its lazy_document; operations validate only the prefix they reach
+// and propagate exact canonical scanner errors. Root and container views cache
+// an independent cursor snapshot so nested lookups and iteration do not rescan
+// earlier siblings.
+class view {
+ public:
+  view() noexcept = default;
+
+  bool valid() const noexcept { return doc_ != nullptr; }
+  std::string_view source() const noexcept {
+    return doc_ == nullptr ? std::string_view{} : doc_->input();
+  }
+  std::uint32_t offset() const noexcept {
+    return valid() ? event_.begin : 0U;
+  }
+  const char* current_location() const noexcept {
+    return doc_ == nullptr ? nullptr : doc_->input().data() + event_.begin;
+  }
+  std::size_t current_depth() const noexcept {
+    return valid() ? static_cast<std::size_t>(event_.depth) : 0U;
+  }
+  scanner::token_kind kind() const noexcept { return event_.kind; }
+  engine::kind type() const noexcept;
+  bool is_null() const noexcept;
+  bool is_bool() const noexcept;
+  bool is_int64() const noexcept;
+  bool is_double() const noexcept;
+  bool is_number() const noexcept;
+  bool is_string() const noexcept;
+  bool is_array() const noexcept;
+  bool is_object() const noexcept;
+  bool is_scalar() const noexcept;
+  std::optional<reflect::json::ondemand::number_type> number_type() const
+      noexcept;
+  bool is_number_type(reflect::json::ondemand::number_type expected) const
+      noexcept;
+  bool is_integer() const noexcept;
+  bool is_negative() const noexcept;
+
+  // Raw lexeme for scalars and strings. Container views do not retain a close
+  // offset, so raw() is empty for arrays and objects.
+  std::string_view raw() const noexcept;
+  std::string_view raw_json() const noexcept { return raw(); }
+  std::string_view raw_string() const noexcept;
+  std::string_view as_string() const noexcept;
+  bool as_bool() const noexcept;
+  std::int64_t as_int64() const noexcept;
+  double as_double() const noexcept;
+
+  engine::result<std::string_view> get_string() const;
+  engine::result<std::int64_t> get_int64() const;
+  engine::result<std::int32_t> get_int32() const;
+  engine::result<std::int16_t> get_int16() const;
+  engine::result<std::int8_t> get_int8() const;
+  engine::result<std::uint64_t> get_uint64() const;
+  engine::result<std::uint32_t> get_uint32() const;
+  engine::result<std::uint16_t> get_uint16() const;
+  engine::result<std::uint8_t> get_uint8() const;
+  engine::result<double> get_double() const;
+  engine::result<bool> get_bool() const;
+
+  // Stateless order-insensitive field lookup honoring the document duplicate
+  // policy (first_wins returns the first match; last_wins scans the complete
+  // object and returns the last). A missing key or non-object value yields
+  // nullopt; malformed input reached during the scan yields the canonical
+  // scanner error.
+  engine::result<std::optional<view>> find_field(
+      std::string_view key) const noexcept;
+  engine::result<std::optional<view>> find_field_unordered(
+      std::string_view key) const noexcept {
+    return find_field(key);
+  }
+  template <std::size_t N>
+  engine::result<std::optional<view>> find_field(
+      const char (&key)[N]) const noexcept {
+    return find_field(std::string_view{key, N == 0 ? 0 : N - 1});
+  }
+  template <std::size_t N>
+  engine::result<std::optional<view>> find_field_unordered(
+      const char (&key)[N]) const noexcept {
+    return find_field(key);
+  }
+
+  // Stateless array element lookup by zero-based index. Out-of-range or
+  // non-array values yield nullopt; malformed input reached before the target
+  // yields the canonical scanner error.
+  engine::result<std::optional<view>> at_index(
+      std::size_t index) const noexcept;
+
+  // Validate the complete container subtree and return its arity. Scalars
+  // return 0. On malformed input returns the canonical scanner error.
+  engine::result<std::size_t> count_elements() const noexcept;
+
+  // Streaming iteration. Member keys are decoded through the document cache
+  // (escaped keys are decoded once); unescaped keys and strings remain
+  // zero-copy views into the caller input. Iteration stops at the first
+  // malformed item and returns the canonical error. Non-container views yield
+  // no members/elements and succeed.
+  template <class F>
+  engine::result<void> for_each_member(F&& fn) const noexcept;
+  template <class F>
+  engine::result<void> for_each_element(F&& fn) const noexcept;
+
+ private:
+  friend class lazy_document;
+
+  static view make_child(const lazy_document& doc, const event& item,
+                         const cursor& after) noexcept {
+    view out;
+    out.doc_ = &doc;
+    out.event_ = item;
+    if (detail::event_is_container(item)) {
+      out.after_ = after;
+      out.has_after_ = true;
+    }
+    return out;
+  }
+
+  const lazy_document* doc_ = nullptr;
+  event event_{};
+  cursor after_{};
+  bool has_after_ = false;
+};
+
+inline engine::result<view> lazy_document::root() const noexcept {
+  cursor walker{*this};
+  event item{};
+  const cursor_status status = walker.next(item);
+  if (status == cursor_status::error) {
+    return std::unexpected<engine::error>{walker.error()};
+  }
+  if (status == cursor_status::end) {
+    engine::result<scanner::structural_index> built =
+        scanner::build(input_, options_);
+    if (!built) {
+      return std::unexpected<engine::error>{std::move(built.error())};
+    }
+    return detail::view_fail_on(this, 0, engine::error_code::unexpected_eof,
+                                "unexpected end of input");
+  }
+  view out;
+  out.doc_ = this;
+  out.event_ = item;
+  if (detail::event_is_container(item)) {
+    out.after_ = walker;
+    out.has_after_ = true;
+  }
+  return out;
+}
+
+inline std::string_view lazy_document::decoded_string(
+    const event& item) const noexcept {
+  if (item.kind == scanner::token_kind::string) {
+    return std::string_view{input_.data() + item.begin + 1,
+                            static_cast<std::size_t>(item.end - item.begin - 2)};
+  }
+  const detail::decode_guard locked{decode_lock_};
+  for (const decoded_entry& entry : decoded_cache_) {
+    if (entry.begin == item.begin) {
+      return entry.text;
+    }
+  }
+  const std::string_view body{
+      input_.data() + item.begin + 1,
+      static_cast<std::size_t>(item.end - item.begin - 2)};
+  std::string text;
+  try {
+    text.reserve(body.size());
+  } catch (...) {
+    return {};
+  }
+  engine::error error;
+  if (!scanner::decode_string(body, static_cast<std::size_t>(item.begin) + 1,
+                              text, error, validate_utf8_)) {
+    return {};
+  }
+  try {
+    decoded_cache_.push_back(decoded_entry{item.begin, std::move(text)});
+  } catch (...) {
+    return {};
+  }
+  return decoded_cache_.back().text;
+}
+
+inline engine::kind view::type() const noexcept {
+  if (!valid()) {
+    return engine::kind::null_value;
+  }
+  switch (event_.kind) {
+    case scanner::token_kind::null_value:
+      return engine::kind::null_value;
+    case scanner::token_kind::false_value:
+    case scanner::token_kind::true_value:
+      return engine::kind::boolean;
+    case scanner::token_kind::number: {
+      const std::string_view text =
+          doc_->input().substr(event_.begin, event_.end - event_.begin);
+      std::int64_t parsed = 0;
+      if (reflect::json::ondemand::detail::parse_i64_ascii_short(
+              text.data(), text.size(), parsed) ||
+          reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
+        return engine::kind::integer;
+      }
+      return engine::kind::floating;
+    }
+    case scanner::token_kind::string:
+    case scanner::token_kind::string_escaped:
+      return engine::kind::string;
+    case scanner::token_kind::array:
+      return engine::kind::array;
+    case scanner::token_kind::object:
+      return engine::kind::object;
+  }
+  return engine::kind::null_value;
+}
+
+inline bool view::is_null() const noexcept {
+  return valid() && event_.kind == scanner::token_kind::null_value;
+}
+inline bool view::is_bool() const noexcept {
+  return valid() &&
+         (event_.kind == scanner::token_kind::true_value ||
+          event_.kind == scanner::token_kind::false_value);
+}
+inline bool view::is_number() const noexcept {
+  return valid() && event_.kind == scanner::token_kind::number;
+}
+inline bool view::is_string() const noexcept {
+  return valid() && detail::event_is_string(event_);
+}
+inline bool view::is_array() const noexcept {
+  return valid() && event_.kind == scanner::token_kind::array;
+}
+inline bool view::is_object() const noexcept {
+  return valid() && event_.kind == scanner::token_kind::object;
+}
+inline bool view::is_scalar() const noexcept {
+  return valid() && !detail::event_is_container(event_);
+}
+inline bool view::is_int64() const noexcept {
+  return type() == engine::kind::integer;
+}
+inline bool view::is_double() const noexcept {
+  return type() == engine::kind::floating;
+}
+inline std::optional<reflect::json::ondemand::number_type> view::number_type()
+    const noexcept {
+  if (!is_number()) {
+    return std::nullopt;
+  }
+  return reflect::json::ondemand::detail::classify_number_lexeme(
+      doc_->input().substr(event_.begin, event_.end - event_.begin));
+}
+inline bool view::is_number_type(
+    reflect::json::ondemand::number_type expected) const noexcept {
+  const std::optional<reflect::json::ondemand::number_type> actual =
+      number_type();
+  return actual.has_value() && *actual == expected;
+}
+inline bool view::is_integer() const noexcept {
+  const std::optional<reflect::json::ondemand::number_type> actual =
+      number_type();
+  return actual.has_value() &&
+         *actual != reflect::json::ondemand::number_type::floating_point;
+}
+inline bool view::is_negative() const noexcept {
+  return is_number() && event_.begin < event_.end &&
+         doc_->input()[event_.begin] == '-';
+}
+
+inline std::string_view view::raw() const noexcept {
+  if (!valid() || detail::event_is_container(event_)) {
+    return {};
+  }
+  return doc_->input().substr(event_.begin, event_.end - event_.begin);
+}
+
+inline std::string_view view::raw_string() const noexcept {
+  if (!is_string()) {
+    return {};
+  }
+  return doc_->input().substr(event_.begin + 1,
+                              static_cast<std::size_t>(event_.end - event_.begin - 2));
+}
+
+inline std::string_view view::as_string() const noexcept {
+  if (!is_string()) {
+    return {};
+  }
+  return doc_->decoded_string(event_);
+}
+
+inline bool view::as_bool() const noexcept {
+  return valid() && event_.kind == scanner::token_kind::true_value;
+}
+
+inline std::int64_t view::as_int64() const noexcept {
+  if (!is_number()) {
+    return 0;
+  }
+  const std::string_view text =
+      doc_->input().substr(event_.begin, event_.end - event_.begin);
+  std::int64_t parsed = 0;
+  if (!reflect::json::ondemand::detail::parse_i64_ascii_short(
+          text.data(), text.size(), parsed) &&
+      !reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
+    return 0;
+  }
+  return parsed;
+}
+
+inline double view::as_double() const noexcept {
+  if (!is_number()) {
+    return 0.0;
+  }
+  return reflect::json::ondemand::detail::parse_double_lexeme(
+      doc_->input().substr(event_.begin, event_.end - event_.begin));
+}
+
+inline engine::result<std::string_view> view::get_string() const {
+  if (!is_string()) {
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::type_mismatch,
+                                "expected string");
+  }
+  return as_string();
+}
+
+inline engine::result<std::int64_t> view::get_int64() const {
+  if (!is_number()) {
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::type_mismatch,
+                                "expected integer");
+  }
+  const std::string_view text =
+      doc_->input().substr(event_.begin, event_.end - event_.begin);
+  std::int64_t parsed = 0;
+  if (reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
+    return parsed;
+  }
+  if (reflect::json::ondemand::detail::has_fraction_or_exponent(text)) {
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::type_mismatch,
+                                "expected integer");
+  }
+  return detail::view_fail_on(doc_, offset(),
+                              engine::error_code::out_of_range,
+                              "integer out of range");
+}
+
+namespace detail {
+template <class Int>
+inline engine::result<Int> view_narrow_signed(const view& input,
+                                              engine::result<std::int64_t> raw) {
+  if (!raw) {
+    return std::unexpected<engine::error>{std::move(raw.error())};
+  }
+  if (*raw < static_cast<std::int64_t>(std::numeric_limits<Int>::min()) ||
+      *raw > static_cast<std::int64_t>(std::numeric_limits<Int>::max())) {
+    return view_fail_on_source(input.source(), input.offset(),
+                               engine::error_code::out_of_range,
+                               "integer out of range");
+  }
+  return static_cast<Int>(*raw);
+}
+template <class Int>
+inline engine::result<Int> view_narrow_unsigned(
+    const view& input, engine::result<std::uint64_t> raw) {
+  if (!raw) {
+    return std::unexpected<engine::error>{std::move(raw.error())};
+  }
+  if (*raw >
+      static_cast<std::uint64_t>(std::numeric_limits<Int>::max())) {
+    return view_fail_on_source(input.source(), input.offset(),
+                               engine::error_code::out_of_range,
+                               "integer out of range");
+  }
+  return static_cast<Int>(*raw);
+}
+}  // namespace detail
+
+inline engine::result<std::int32_t> view::get_int32() const {
+  return detail::view_narrow_signed<std::int32_t>(*this, get_int64());
+}
+inline engine::result<std::int16_t> view::get_int16() const {
+  return detail::view_narrow_signed<std::int16_t>(*this, get_int64());
+}
+inline engine::result<std::int8_t> view::get_int8() const {
+  return detail::view_narrow_signed<std::int8_t>(*this, get_int64());
+}
+
+inline engine::result<std::uint64_t> view::get_uint64() const {
+  if (!is_number()) {
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::type_mismatch,
+                                "expected unsigned integer");
+  }
+  const std::string_view text =
+      doc_->input().substr(event_.begin, event_.end - event_.begin);
+  if (text.empty()) {
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::type_mismatch,
+                                "expected unsigned integer");
+  }
+  if (text.front() == '-') {
+    if (text.size() == 2 && text[1] == '0') {
+      return std::uint64_t{0};
+    }
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::type_mismatch,
+                                "expected unsigned integer");
+  }
+  std::uint64_t parsed = 0;
+  if (reflect::json::ondemand::detail::parse_u64_lexeme(text, parsed)) {
+    return parsed;
+  }
+  if (reflect::json::ondemand::detail::has_fraction_or_exponent(text)) {
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::type_mismatch,
+                                "expected unsigned integer");
+  }
+  return detail::view_fail_on(doc_, offset(),
+                              engine::error_code::out_of_range,
+                              "integer out of range");
+}
+
+inline engine::result<std::uint32_t> view::get_uint32() const {
+  return detail::view_narrow_unsigned<std::uint32_t>(*this, get_uint64());
+}
+inline engine::result<std::uint16_t> view::get_uint16() const {
+  return detail::view_narrow_unsigned<std::uint16_t>(*this, get_uint64());
+}
+inline engine::result<std::uint8_t> view::get_uint8() const {
+  return detail::view_narrow_unsigned<std::uint8_t>(*this, get_uint64());
+}
+
+inline engine::result<double> view::get_double() const {
+  if (!is_number()) {
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::type_mismatch,
+                                "expected number");
+  }
+  const double parsed = as_double();
+  if (!std::isfinite(parsed)) {
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::number_out_of_range,
+                                "number out of range");
+  }
+  return parsed;
+}
+
+inline engine::result<bool> view::get_bool() const {
+  if (!is_bool()) {
+    return detail::view_fail_on(doc_, offset(),
+                                engine::error_code::type_mismatch,
+                                "expected boolean");
+  }
+  return event_.kind == scanner::token_kind::true_value;
+}
+
+namespace detail {
+
+// Skip one complete value in `walker`, consuming its container events. The
+// value event itself has already been consumed.
+inline cursor_status skip_value(cursor& walker, const event& item) noexcept {
+  if (!event_is_container(item)) {
+    return cursor_status::event;
+  }
+  std::size_t depth = 1;
+  while (depth != 0) {
+    event inner{};
+    const cursor_status status = walker.next(inner);
+    if (status != cursor_status::event) {
+      return status;
+    }
+    if (inner.container_end) {
+      --depth;
+    } else if (event_is_container(inner)) {
+      ++depth;
+    }
+  }
+  return cursor_status::event;
+}
+
+}  // namespace detail
+
+inline engine::result<std::optional<view>> view::find_field(
+    std::string_view key) const noexcept {
+  if (!valid() || event_.kind != scanner::token_kind::object || !has_after_) {
+    return std::optional<view>{};
+  }
+  cursor walker = after_;
+  const bool first_wins =
+      doc_->options().duplicates == engine::format::duplicate_keys::first_wins;
+  std::optional<view> matched;
+  for (;;) {
+    event key_event{};
+    cursor_status status = walker.next(key_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close");
+    }
+    if (key_event.container_end) {
+      break;
+    }
+    event value_event{};
+    status = walker.next(value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close");
+    }
+    if (key_event.is_key) {
+      const std::string_view candidate = doc_->decoded_string(key_event);
+      if (candidate.size() != key.size() ||
+          (!key.empty() &&
+           !reflect::json::ondemand::detail::bytes_equal(
+               candidate.data(), key.data(), key.size()))) {
+        const cursor_status skipped = detail::skip_value(walker, value_event);
+        if (skipped == cursor_status::error) {
+          return std::unexpected<engine::error>{walker.error()};
+        }
+        continue;
+      }
+      view child = view::make_child(*doc_, value_event, walker);
+      if (first_wins) {
+        return std::optional<view>{child};
+      }
+      matched = child;
+    }
+    status = detail::skip_value(walker, value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+  }
+  return matched;
+}
+
+inline engine::result<std::optional<view>> view::at_index(
+    std::size_t index) const noexcept {
+  if (!valid() || event_.kind != scanner::token_kind::array || !has_after_) {
+    return std::optional<view>{};
+  }
+  cursor walker = after_;
+  std::size_t current = 0;
+  for (;;) {
+    event value_event{};
+    cursor_status status = walker.next(value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close");
+    }
+    if (value_event.container_end) {
+      return std::optional<view>{};
+    }
+    if (current == index) {
+      return std::optional<view>{
+          view::make_child(*doc_, value_event, walker)};
+    }
+    status = detail::skip_value(walker, value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    ++current;
+  }
+}
+
+inline engine::result<std::size_t> view::count_elements() const noexcept {
+  if (!valid() || !detail::event_is_container(event_)) {
+    return std::size_t{0};
+  }
+  if (!has_after_) {
+    return detail::view_fail_on(doc_, offset(), engine::error_code::custom,
+                                "lazy view missing cursor state");
+  }
+  cursor walker = after_;
+  std::size_t depth = 1;
+  while (depth != 0) {
+    event inner{};
+    const cursor_status status = walker.next(inner);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close");
+    }
+    if (inner.container_end) {
+      --depth;
+      if (depth == 0) {
+        return static_cast<std::size_t>(inner.count);
+      }
+    } else if (detail::event_is_container(inner)) {
+      ++depth;
+    }
+  }
+  return std::size_t{0};
+}
+
+template <class F>
+engine::result<void> view::for_each_member(F&& fn) const noexcept {
+  if (!valid() || event_.kind != scanner::token_kind::object) {
+    return engine::result<void>{};
+  }
+  if (!has_after_) {
+    return std::unexpected<engine::error>{detail::view_fail_on(
+        doc_, offset(), engine::error_code::custom,
+        "lazy view missing cursor state").error()};
+  }
+  cursor walker = after_;
+  for (;;) {
+    event key_event{};
+    cursor_status status = walker.next(key_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return std::unexpected<engine::error>{detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close").error()};
+    }
+    if (key_event.container_end) {
+      return engine::result<void>{};
+    }
+    event value_event{};
+    status = walker.next(value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return std::unexpected<engine::error>{detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close").error()};
+    }
+    const std::string_view key_text = doc_->decoded_string(key_event);
+    view child = view::make_child(*doc_, value_event, walker);
+    status = detail::skip_value(walker, value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    fn(key_text, child);
+  }
+}
+
+template <class F>
+engine::result<void> view::for_each_element(F&& fn) const noexcept {
+  if (!valid() || event_.kind != scanner::token_kind::array) {
+    return engine::result<void>{};
+  }
+  if (!has_after_) {
+    return std::unexpected<engine::error>{detail::view_fail_on(
+        doc_, offset(), engine::error_code::custom,
+        "lazy view missing cursor state").error()};
+  }
+  cursor walker = after_;
+  for (;;) {
+    event value_event{};
+    cursor_status status = walker.next(value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    if (status == cursor_status::end) {
+      return std::unexpected<engine::error>{detail::view_fail_on(
+          doc_, offset(), engine::error_code::custom,
+          "lazy view cursor ended before container close").error()};
+    }
+    if (value_event.container_end) {
+      return engine::result<void>{};
+    }
+    view child = view::make_child(*doc_, value_event, walker);
+    status = detail::skip_value(walker, value_event);
+    if (status == cursor_status::error) {
+      return std::unexpected<engine::error>{walker.error()};
+    }
+    fn(child);
+  }
 }
 
 }  // namespace reflect::json::lazy

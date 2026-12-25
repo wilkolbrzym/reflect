@@ -28,8 +28,14 @@ which exposes tokens incrementally and avoids touching unread tokens.
   scalar classification as `fast_stage2`. It emits `event` records:
   scalars/strings with their lexeme span, and container-begin/container-end
   events with depth and direct child count.
-- The prototype covers traversal events only; it does not yet expose the full
-  `ondemand::document` / `value` / `array_view` / `object_view` surface.
+- The prototype also exposes `lazy::view` on-demand handles over cursor
+  events: root access, field lookup (`find_field` /
+  `find_field_unordered`), array indexing (`at_index`), object/array
+  iteration (`for_each_member` / `for_each_element`), container field count
+  (`count_elements`), and zero-copy/decoded scalar getters. Each container
+  view retains an independent cursor snapshot so nested lookups do not rescan
+  earlier siblings, while each operation validates only the prefix it reaches
+  and surfaces exact canonical errors on the first malformed item.
 
 ## Exactness contract
 
@@ -130,13 +136,52 @@ baseline main build using the identical harness, the untouched
 stayed within 0.96x-1.07x (median 1.00x) across 23 payload/mode cases, so no
 systematic regression was observed.
 
+### On-demand view slice
+
+The `lazy::view` integration adds paired benchmark modes to
+`benchmarks/bench_lazy_scan.cpp`: `lazy_lookup` / `ondemand_lookup`,
+`lazy_iterate` / `ondemand_iterate`, and `lazy_view_traverse` /
+`ondemand_traverse`. Each mode now compares the two checksums up front and
+aborts on any mismatch; all reported modes produced identical checksums across
+all reps. Medians below are thread-CPU nanoseconds per operation over 5
+alternating paired reps pinned to CPU 1 (GCC 16 Release, 256 KiB standard
+payloads, 25 timed iterations per rep):
+
+| Payload | Mode | Baseline `1e50c2e` | New | New/base |
+| --- | --- | ---: | ---: | ---: |
+| `records` | `eager_scan` | 583834 | 560308 | 0.96 |
+| `wide_objects` | `lazy_open` | 212201 | 187469 | 0.88 |
+| `wide_objects` | `lazy_prefix` | 221814 | 183992 | 0.83 |
+| `records` | `ondemand_parse` | 565769 | 535103 | 0.95 |
+| `records` | `ondemand_traverse` | 990480 | 982428 | 0.99 |
+
+Untouched modes stayed within noise of the baseline. Within the new build on
+identical checksums:
+
+| Payload | Mode | `ondemand` | `lazy::view` | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| `wide_objects` | lookup (`status`, `updated_at`) | 429723 | 190893 | 2.25x |
+| `wide_objects` | iterate first object fields | 430724 | 202149 | 2.13x |
+| `records` | full traverse all records | 974377 | 7035605 | 0.14x |
+
+Selective field lookup and first-object iteration avoid full-document
+validation and tape construction, so they beat eager on-demand parsing on the
+same payload. Full traversal with four stateless `last_wins` field lookups per
+record is slower: each lookup starts from the record's cursor snapshot and
+scans the complete record to honor duplicate policy, revalidating its fields
+four times per record. A stateful ordered lookup cursor (or per-view child
+index) is required before full lazy traversal can beat the eager tape.
+
 ## Remaining work
 
 - Refine the public shape of the experimental lazy API exposed through
   `reflect.json` before stabilizing it.
-- Adapt the prototype to on-demand field lookup and array/object iteration
-  without forcing full tape construction, or implement on-demand tape filling
-  with explicit completion points.
+- Extend `lazy::view` to the remaining `ondemand::value` surface (JSON
+  pointer traversal and typed struct/map/vector extraction) without forcing
+  full tape construction.
+- Decide whether the existing eager `ondemand::document::parse` API should
+  gain an explicit lazy mode or remain eager-validation while callers opt in
+  through `lazy_scan`.
 - Add lazy duplicate-key rejection semantics if `duplicates == reject` should
   support early exit; otherwise keep it on the eager fallback gate.
 - Differential/fuzz coverage across the full conformance corpus and all ISAs,
