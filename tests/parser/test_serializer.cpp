@@ -1224,6 +1224,117 @@ auto reflect_fields(const serializer_test_tree&) {
       }
     }};
 
+// @test serializer.string.escape_scan_boundaries
+[[maybe_unused]] static const registrar test_serializer_escape_scan_boundaries{
+    "serializer.string.escape_scan_boundaries", [] {
+      const std::string golden{"\x1f\x20\x22\x5c\x7f\xc5\xbc"};
+      check_eq(reflect::json::stringify(golden),
+               std::string{"\"\\u001f \\\"\\\\\x7f\xc5\xbc\""});
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      check_eq(reflect::json::stringify(golden, ascii),
+               std::string{"\"\\u001f \\\"\\\\\x7f\\u017c\""});
+
+      const std::string pattern =
+          "ab\x1f \x22\x5c\x7f\xc5\xbc\xe2\x82\xac\xf0\x9f\x98\x80"
+          "\xff";
+      const std::string valid_utf8 =
+          "ab\x1f \x22\x5c\x7f\xc5\xbc\xe2\x82\xac\xf0\x9f\x98\x80";
+      constexpr std::size_t lengths[] = {
+          0,     1,     7,     8,     9,     31,    32,    33,    62,    63,
+          64,    65,    66,    126,   127,   128,   129,   130,   255,   256,
+          257,   511,   512,   513,   4095,  4096,  4097,  16383, 16384, 16385,
+          20000};
+      for (const std::size_t length : lengths) {
+        const auto repeat_to = [length](std::string_view unit) {
+          std::string text;
+          text.reserve(length);
+          while (text.size() < length) {
+            const std::size_t remaining = length - text.size();
+            text.append(unit.substr(0, remaining));
+          }
+          return text;
+        };
+        const auto repeat_utf8_to = [length](std::string_view unit) {
+          std::string text;
+          text.reserve(length);
+          std::size_t index = 0;
+          while (text.size() < length) {
+            const unsigned char lead =
+                static_cast<unsigned char>(unit[index]);
+            const std::size_t width =
+                lead < 0x80U ? 1U
+                : (lead & 0xE0U) == 0xC0U ? 2U
+                : (lead & 0xF0U) == 0xE0U ? 3U : 4U;
+            if (width > length - text.size()) {
+              text.append(length - text.size(), 'a');
+              break;
+            }
+            text.append(unit.substr(index, width));
+            index = (index + width) % unit.size();
+          }
+          return text;
+        };
+        const std::string mixed = repeat_to(pattern);
+        const std::string valid = repeat_utf8_to(valid_utf8);
+        const std::string high = repeat_to(std::string_view{"\x80\xff"});
+        for (const std::string* text : {&mixed, &valid, &high}) {
+          const document doc = make_string_document(*text);
+          const std::string plain_expected = reference_escape(*text, false);
+          const std::string ascii_expected = reference_escape(*text, true);
+          check_eq(reflect::json::stringify(doc), plain_expected);
+          check_eq(reflect::json::stringify(*text), plain_expected);
+          check_eq(reflect::json::stringify(doc, ascii), ascii_expected);
+          check_eq(reflect::json::stringify(*text, ascii), ascii_expected);
+          std::string reused = "stale output";
+          reflect::json::stringify_to(reused, doc, ascii);
+          check_eq(reused, ascii_expected);
+        }
+        const auto parse_plain =
+            reflect::json::parse(reference_escape(valid, false));
+        check(parse_plain.has_value(), "plain utf8 output parses");
+        if (parse_plain) {
+          check(parse_plain->root().as_string() == std::string_view{valid},
+                "plain utf8 output roundtrips");
+        }
+        const auto parse_ascii =
+            reflect::json::parse(reference_escape(valid, true));
+        check(parse_ascii.has_value(), "ascii escaped output parses");
+        if (parse_ascii) {
+          check(parse_ascii->root().as_string() == std::string_view{valid},
+                "ascii escaped output roundtrips");
+        }
+        const auto parse_mixed_ascii =
+            reflect::json::parse(reference_escape(mixed, true));
+        check(parse_mixed_ascii.has_value(),
+              "invalid bytes escaped output parses");
+      }
+
+      static constexpr char specials[] = {'\x1f', '\x20', '"', '\\', '\n',
+                                          '\t',    '\x7f', static_cast<char>(0x80),
+                                          static_cast<char>(0xff)};
+      for (const std::size_t cut : {std::size_t{0}, std::size_t{1},
+                                    std::size_t{31}, std::size_t{32},
+                                    std::size_t{63}, std::size_t{64},
+                                    std::size_t{127}, std::size_t{128},
+                                    std::size_t{255}, std::size_t{256},
+                                    std::size_t{511}, std::size_t{512},
+                                    std::size_t{16383}, std::size_t{16384}}) {
+        std::string text(16400, 'x');
+        for (std::size_t offset = 0; offset < sizeof(specials); ++offset) {
+          const std::size_t position = cut + offset;
+          if (position < text.size()) {
+            text[position] = specials[offset];
+          }
+        }
+        const document doc = make_string_document(text);
+        const std::string expected_plain = reference_escape(text, false);
+        const std::string expected_ascii = reference_escape(text, true);
+        check_eq(reflect::json::stringify(doc), expected_plain);
+        check_eq(reflect::json::stringify(text, ascii), expected_ascii);
+      }
+    }};
+
 // @test serializer.avx2.utf8_escape_non_ascii_modes
 [[maybe_unused]] static const registrar test_serializer_avx2_utf8_escape_non_ascii_modes{
     "serializer.avx2.utf8_escape_non_ascii_modes", [] {
