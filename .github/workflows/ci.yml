@@ -322,6 +322,24 @@ jobs:
           fi
           exit "${status}"
 
+      # Compiles src/formats/json/scanner.cppm and parser.cppm with -mavx2 so
+      # the __AVX2__ event writer and number validator are built and exercised
+      # by the scanner and parser suites in at least one job.
+      - name: Build and test AVX2 fast paths
+        if: matrix.preset == 'gcc-debug'
+        shell: bash
+        run: |
+          cmake -S . -B build/gcc-avx2 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=g++-16 \
+            -DREFLECT_BUILD_TESTS=ON \
+            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_BENCHMARKS=OFF \
+            -DREFLECT_WARNINGS_AS_ERRORS=ON \
+            -DREFLECT_ENABLE_AVX2_MODULES=ON
+          cmake --build build/gcc-avx2 --parallel
+          ctest --test-dir build/gcc-avx2 -L "^(scanner|parser)$" --output-on-failure
+
       - name: Summary
         shell: bash
         run: |
