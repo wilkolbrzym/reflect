@@ -1,0 +1,332 @@
+name: ReflectSan
+
+# Optional ReflectSan evidence. The fail-closed CI gate evaluates the job set
+# of ci.yml against the trusted base manifest, so these opt-in jobs live in a
+# separate workflow and never change required gate expectations.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Test suite: full or selected (branch diff vs main, sanitize fallback)"
+        required: false
+        default: "full"
+        type: choice
+        options:
+          - full
+          - selected
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reflectsan-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: Plan ReflectSan budget
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'needs reflectsan'))
+    runs-on: ubuntu-24.04
+    outputs:
+      labels: ${{ steps.select.outputs.labels }}
+      run_build: ${{ steps.select.outputs.run_build }}
+      summary: ${{ steps.select.outputs.summary }}
+      scope: ${{ steps.select.outputs.scope }}
+      selection: ${{ steps.select.outputs.selection }}
+      budget_row: ${{ steps.select.outputs.budget_row }}
+      budgets: ${{ steps.select.outputs.budgets }}
+      budget_reasons: ${{ steps.select.outputs.budget_reasons }}
+      budget_reflectsan: ${{ steps.select.outputs.budget_reflectsan }}
+      job_timeout_reflectsan: ${{ steps.select.outputs.job_timeout_reflectsan }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute changed files
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SUITE: ${{ inputs.suite || 'full' }}
+        run: |
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            git diff --name-only "${{ github.event.pull_request.base.sha }}...HEAD" > changed-files.txt
+          elif [[ "${SUITE}" == "selected" ]]; then
+            git fetch origin main --quiet || true
+            if git rev-parse --verify origin/main >/dev/null 2>&1; then
+              git diff --name-only origin/main...HEAD > changed-files.txt
+            else
+              : > changed-files.txt
+            fi
+            if [[ ! -s changed-files.txt ]]; then
+              echo "tests/sanitize/test_sanitize.cpp" > changed-files.txt
+            fi
+          else
+            echo "__all__" > changed-files.txt
+          fi
+          echo "Changed files:"
+          cat changed-files.txt
+
+      - name: Collect pull request labels
+        shell: bash
+        env:
+          PR_LABELS_JSON: ${{ github.event_name == 'pull_request' && toJSON(github.event.pull_request.labels.*.name) || '[]' }}
+        run: |
+          printf '%s\n' "${PR_LABELS_JSON}" > pr-labels.json
+          cat pr-labels.json
+
+      - name: Select ReflectSan tests
+        id: select
+        shell: bash
+        run: |
+          python3 scripts/ci/select_tests.py changed-files.txt --labels-file pr-labels.json >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+      - name: Report ReflectSan plan
+        shell: bash
+        env:
+          PLAN_SUMMARY: ${{ steps.select.outputs.summary }}
+          PLAN_SCOPE: ${{ steps.select.outputs.scope }}
+          PLAN_SELECTION: ${{ steps.select.outputs.selection }}
+          PLAN_BUDGET_ROW: ${{ steps.select.outputs.budget_row }}
+          PLAN_BUDGETS: ${{ steps.select.outputs.budgets }}
+          PLAN_BUDGET_REASONS: ${{ steps.select.outputs.budget_reasons }}
+          PLAN_JOB_TIMEOUTS: ${{ steps.select.outputs.job_timeout_minutes }}
+        run: |
+          echo "### ReflectSan plan" >> "$GITHUB_STEP_SUMMARY"
+          echo "Summary: ${PLAN_SUMMARY}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Scope: ${PLAN_SCOPE} (selection: ${PLAN_SELECTION}, budget row: ${PLAN_BUDGET_ROW})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budgets (minutes): \`${PLAN_BUDGETS}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budget reasons: ${PLAN_BUDGET_REASONS}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Job timeout ceilings (minutes): \`${PLAN_JOB_TIMEOUTS}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  reflectsan:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.run_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Clang 23 ReflectSan full
+            compiler: clang
+            mode: full
+          - name: Clang 23 ReflectSan fuzz
+            compiler: clang
+            mode: fuzz
+          - name: GCC 16 ReflectSan witness
+            compiler: gcc
+            mode: full
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install CMake
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv ninja-build
+          python3 -m venv .cmake-venv
+          .cmake-venv/bin/pip install --quiet -r requirements.txt
+          echo "$PWD/.cmake-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install GCC 16
+        if: matrix.compiler == 'gcc'
+        shell: bash
+        run: |
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          for attempt in 1 2 3; do
+            if sudo apt-get update &&
+              sudo apt-get install -y --no-install-recommends g++-16; then
+              exit 0
+            fi
+            echo "GCC 16 installation failed; retrying (${attempt}/3)."
+            sleep 15
+          done
+          echo "ERROR: could not install GCC 16." >&2
+          exit 1
+
+      - name: Install Clang 23
+        if: matrix.compiler == 'clang'
+        shell: bash
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key |
+            sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-23 libclang-rt-23-dev
+
+      - name: Configure ReflectSan
+        shell: bash
+        env:
+          COMPILER: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          compiler="g++-16"
+          cxx_flags=("-DCMAKE_CXX_FLAGS=-fno-builtin-memcpy")
+          if [[ "${COMPILER}" == "clang" ]]; then
+            compiler="clang++-23"
+            cxx_flags=()
+          fi
+          extra=()
+          if [[ "${MODE}" == "fuzz" ]]; then
+            extra+=("-DREFLECT_BUILD_FUZZERS=ON")
+          fi
+          cmake -S . -B build/reflectsan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER="${compiler}" \
+            "${cxx_flags[@]}" \
+            -DREFLECT_WARNINGS_AS_ERRORS=ON \
+            -DREFLECT_BUILD_TESTS=ON \
+            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_BENCHMARKS=OFF \
+            -DREFLECT_BUILD_TOOLS=ON \
+            -DREFLECTSAN_ENABLE=ON \
+            -DREFLECTSAN_WITNESS=ON \
+            -DREFLECTSAN_MODE="${MODE}" \
+            "${extra[@]}"
+
+      - name: Build ReflectSan targets
+        run: cmake --build build/reflectsan --parallel
+
+      - name: Prepare seed corpus
+        if: matrix.mode == 'fuzz'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          targets = [
+              "fuzz_json_dom_clean",
+              "fuzz_json_ondemand",
+              "fuzz_json_stream_patch",
+              "fuzz_json_typed_builder",
+          ]
+          seeds = [
+              b"{}",
+              b"[]",
+              b"null",
+              b"true",
+              b"false",
+              b"0",
+              b"-0.0",
+              b"12345678901234567890",
+              b'"hello\\nworld"',
+              b'{"a":[1,2,3],"b":"x","c":{"d":null}}',
+              b'[{"a":1},{"b":[true,false]}]',
+              b'{"a":1}\\n{"b":2}\\n',
+              b'{"a":1} {"b":2}',
+              b'{"a":1},{"b":2}',
+              b'[{"a":1},{"b":2}]',
+              b'\\x1e{"a":1}\\x1e[2,3]',
+              b'[{"op":"add","path":"/a","value":1}]',
+              b'[{"op":"replace","path":"/1","value":{"x":[1,2]}}]',
+          ]
+          for target in targets:
+              directory = Path("corpus") / target
+              directory.mkdir(parents=True, exist_ok=True)
+              for index, data in enumerate(seeds):
+                  (directory / f"seed_{index:02d}").write_bytes(data)
+          PY
+
+      - name: Run ReflectSan tests and fuzz smoke
+        shell: bash
+        env:
+          PLAN_LABELS: ${{ needs.plan.outputs.labels }}
+          PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
+          REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}
+          COMPILER: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          labels="${PLAN_LABELS}"
+          budget_minutes="${REFLECTSAN_BUDGET_MINUTES:-0}"
+          echo "Selected labels: ${labels}"
+          echo "ReflectSan budget: ${budget_minutes} minutes (compiler ${COMPILER}, mode ${MODE})"
+          if [[ ! "${budget_minutes}" =~ ^[0-9]+$ ]] || (( budget_minutes <= 0 )); then
+            echo "::error::missing or malformed ReflectSan budget: '${budget_minutes}'" >&2
+            exit 1
+          fi
+          budget_seconds=$((budget_minutes * 60))
+          mkdir -p artifacts/fuzz artifacts/reflectsan-replay
+          set +e
+          timeout --signal=TERM --kill-after=10 "${budget_seconds}" bash <<'BASH'
+          set -euo pipefail
+          if [[ "${COMPILER}" == "gcc" ]]; then
+            ctest --test-dir build/reflectsan -L sanitize --output-on-failure
+          elif [[ "${PLAN_SELECTION}" == "full" || "${PLAN_LABELS}" == "__all__" ]]; then
+            ctest --test-dir build/reflectsan --output-on-failure
+          else
+            ctest --test-dir build/reflectsan -L "^(${PLAN_LABELS}|sanitize)$" --output-on-failure
+          fi
+          if [[ "${MODE}" == "fuzz" ]]; then
+            echo "Running ReflectSan fuzz mode over the deterministic seed corpus"
+            for target in fuzz_json_dom_clean fuzz_json_ondemand fuzz_json_stream_patch fuzz_json_typed_builder; do
+              binary="build/reflectsan/tests/fuzz/${target}"
+              if [[ ! -x "${binary}" ]]; then
+                echo "::error::missing ReflectSan fuzzer binary: ${binary}" >&2
+                exit 1
+              fi
+              for seed in "corpus/${target}"/*; do
+                if [[ ! -f "${seed}" ]]; then
+                  continue
+                fi
+                timeout --signal=TERM --kill-after=10 60 \
+                  env REFLECTSAN_OPTIONS="mode=fuzz,artifact_dir=${PWD}/artifacts/reflectsan-replay" \
+                  "${binary}" "${seed}" -rss_limit_mb=3072 -artifact_prefix=artifacts/fuzz/ || exit $?
+              done
+            done
+          fi
+          BASH
+          status=$?
+          set -e
+          if [[ "${status}" -eq 124 || "${status}" -eq 137 ]]; then
+            echo "::error::ReflectSan budget of ${budget_minutes} minutes was exceeded"
+          fi
+          exit "${status}"
+
+      - name: Generate ReflectSan report and replay artifacts
+        shell: bash
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          output="artifacts/reflectsan-${MODE}"
+          mkdir -p "${output}"
+          build/reflectsan/tests/reflectsan_artifact_probe "${output}" "${MODE}"
+          if [[ -x build/reflectsan/tools/reflectsan ]]; then
+            build/reflectsan/tools/reflectsan manifest > "${output}/manifest.json"
+          fi
+
+      - name: Summary
+        if: always()
+        shell: bash
+        env:
+          PLAN_SUMMARY: ${{ needs.plan.outputs.summary }}
+          PLAN_LABELS: ${{ needs.plan.outputs.labels }}
+          PLAN_BUDGETS: ${{ needs.plan.outputs.budgets }}
+          PLAN_BUDGET_REASONS: ${{ needs.plan.outputs.budget_reasons }}
+        run: |
+          echo "### ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "${PLAN_SUMMARY}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Labels: \`${PLAN_LABELS}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budgets: \`${PLAN_BUDGETS}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Budget reasons: ${PLAN_BUDGET_REASONS}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ReflectSan artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reflectsan-${{ matrix.compiler }}-${{ matrix.mode }}-artifacts
+          path: |
+            artifacts/
+            build/reflectsan/reflectsan-artifacts/
+          if-no-files-found: ignore
