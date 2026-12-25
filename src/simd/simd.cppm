@@ -349,6 +349,77 @@ inline std::size_t scan_plain_run_slow(
   return kScanPlainTable[encode_isa(selected)](text, pos);
 }
 
+using escape_block_fn = std::uint64_t (*)(const char*, bool) noexcept;
+
+inline std::uint64_t escape_block_mask_slow(
+    const char* data, bool escape_non_ascii) noexcept;
+
+inline constexpr escape_block_fn kEscapeBlockTable[7] = {
+    &escape_block_mask_slow,
+    &escape_block_mask_swar,
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    &escape_block_mask_sse2,
+    &escape_block_mask_sse2,
+    &escape_block_mask_avx2,
+    &escape_block_mask_avx2,
+    &escape_block_mask_swar,
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    &escape_block_mask_swar,
+    &escape_block_mask_swar,
+    &escape_block_mask_swar,
+    &escape_block_mask_swar,
+    &escape_block_mask_swar,
+#else
+    &escape_block_mask_swar,
+    &escape_block_mask_swar,
+    &escape_block_mask_swar,
+    &escape_block_mask_swar,
+    &escape_block_mask_swar,
+#endif
+};
+
+inline std::uint64_t escape_block_mask_slow(
+    const char* data, bool escape_non_ascii) noexcept {
+  const isa selected = resolve_isa_slow();
+  return kEscapeBlockTable[encode_isa(selected)](data, escape_non_ascii);
+}
+
+using escape_run_fn = std::size_t (*)(
+    std::string_view, std::size_t, bool) noexcept;
+
+inline std::size_t scan_escape_run_slow(
+    std::string_view text, std::size_t pos, bool escape_non_ascii) noexcept;
+
+inline constexpr escape_run_fn kEscapeScanTable[7] = {
+    &scan_escape_run_slow,
+    &scan_escape_run_swar,
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    &scan_escape_run_sse2,
+    &scan_escape_run_sse2,
+    &scan_escape_run_avx2,
+    &scan_escape_run_avx2,
+    &scan_escape_run_swar,
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    &scan_escape_run_swar,
+    &scan_escape_run_swar,
+    &scan_escape_run_swar,
+    &scan_escape_run_swar,
+    &scan_escape_run_swar,
+#else
+    &scan_escape_run_swar,
+    &scan_escape_run_swar,
+    &scan_escape_run_swar,
+    &scan_escape_run_swar,
+    &scan_escape_run_swar,
+#endif
+};
+
+inline std::size_t scan_escape_run_slow(
+    std::string_view text, std::size_t pos, bool escape_non_ascii) noexcept {
+  const isa selected = resolve_isa_slow();
+  return kEscapeScanTable[encode_isa(selected)](text, pos, escape_non_ascii);
+}
+
 inline std::size_t skip_whitespace_slow(
     std::string_view text, std::size_t pos) noexcept;
 
@@ -504,6 +575,35 @@ inline std::size_t scan_plain_run(std::string_view text,
   }
 #endif
   return detail::kScanPlainTable[code](text, pos);
+}
+
+// Returns a 64-bit mask marking string-escape bytes in one 64-byte block:
+// control bytes (< 0x20), '"' and '\\', plus bytes >= 0x80 when
+// escape_non_ascii is true.
+inline std::uint64_t escape_block_mask(const char* data,
+                                       bool escape_non_ascii) noexcept {
+  const std::uint32_t bits =
+      detail::dispatch().bits.load(std::memory_order_relaxed);
+  const std::uint32_t code = bits & detail::kCodeMask;
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+  if (code == detail::kAvx2Code) {
+    return detail::escape_block_mask_avx2(data, escape_non_ascii);
+  }
+#endif
+  return detail::kEscapeBlockTable[code](data, escape_non_ascii);
+}
+
+// Scans for the first byte that needs string escaping. Bytes >= 0x80 stop the
+// scan only when escape_non_ascii is true; otherwise they pass through.
+inline std::size_t scan_escape_run(std::string_view text, std::size_t pos,
+                                   bool escape_non_ascii) noexcept {
+  const std::uint32_t code = detail::resolved_isa_code();
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+  if (code == detail::kAvx2Code) {
+    return detail::scan_escape_run_avx2(text, pos, escape_non_ascii);
+  }
+#endif
+  return detail::kEscapeScanTable[code](text, pos, escape_non_ascii);
 }
 
 inline std::size_t skip_whitespace(std::string_view text,
