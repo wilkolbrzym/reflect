@@ -50,6 +50,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, performance, tests:** Performance: Streamline stream and validation hot paths ([#135](https://github.com/wilkolbrzym/reflect/pull/135)).
 - **json, parser, tests:** Performance: Streamline DOM parser hot paths ([#121](https://github.com/wilkolbrzym/reflect/pull/121)).
 - **docs, json, performance, tests:** Performance: Streamline lookup and traversal caches ([#123](https://github.com/wilkolbrzym/reflect/pull/123)).
+- **ci, docs, tests, tooling:** CI: Schedule canary releases hourly with main-move recovery ([#209](https://github.com/wilkolbrzym/reflect/pull/209)).
 
 ### Fixed
 
