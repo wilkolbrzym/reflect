@@ -74,8 +74,9 @@ The test suite is intentionally large and focused.
   (minify, pretty, canonical, prune, merge, fingerprint, shape).
 - `test_dom.cpp` covers `reflect.json.dom` (`padded_string` owning/reuse
   semantics and padding contract, `padded_string_view` borrowing, stateful
-  parser reuse/options/error parity, `parse_many`, validation helpers, large
-  inputs, and edge cases).
+  parser reuse/options/error parity, `parse_borrowed` zero-copy lifetime and
+  error parity, `parse_into`/`parse_into_borrowed` slot reuse, `parse_many`,
+  validation helpers, large inputs, and edge cases).
 - `test_stream.cpp` covers `reflect.json.stream` (`parse_many`, stream formats,
   lazy range iteration, source offsets, per-document diagnostics, typed and
   owning streams).

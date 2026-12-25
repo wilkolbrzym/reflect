@@ -65,9 +65,11 @@ int main(int argc, char** argv) {
     return status;
   }
   const std::string mode = opts.mode.empty() ? "parse" : opts.mode;
-  if (mode != "parse" && mode != "parse_many" && mode != "all") {
+  if (mode != "parse" && mode != "parse_many" && mode != "all" &&
+      mode != "borrowed" && mode != "reuse") {
     std::fprintf(stderr,
-                 "error: unknown mode '%s' (expected parse, parse_many, all)\n",
+                 "error: unknown mode '%s' (expected parse, parse_many, all, "
+                 "borrowed, reuse)\n",
                  mode.c_str());
     return 1;
   }
@@ -80,6 +82,88 @@ int main(int argc, char** argv) {
   if (mode == "parse_many") {
     opts.payload = "ndjson";
     opts.payload_set = true;
+  }
+
+  if (mode == "borrowed" || mode == "reuse") {
+    std::vector<std::string> payloads;
+    if (opts.payload == "all") {
+      for (const std::string& name : bench::payload_names()) {
+        if (name != "ndjson") {
+          payloads.push_back(name);
+        }
+      }
+    } else {
+      payloads = {opts.payload};
+    }
+    const std::vector<bench::run_case> plan =
+        bench::build_run_plan(opts, payloads, 50);
+    for (const bench::run_case& run : plan) {
+      bench::reset_peak_rss();
+      const std::string payload =
+          bench::generate_payload(run.payload, run.bytes);
+      if (payload.empty()) {
+        std::fprintf(stderr, "error: failed to generate payload '%s'\n",
+                     run.payload.c_str());
+        return 1;
+      }
+      const int iterations = run.iterations;
+      reflect::json::dom::parser parser;
+      const reflect::json::dom::padded_string padded{payload};
+      bool ok = true;
+      if (mode == "borrowed") {
+        const bench::timing borrowed = bench::measure(
+            [&]() -> std::uint64_t {
+              auto doc = parser.parse_borrowed(
+                  reflect::json::padded_string_view{padded});
+              if (!doc) {
+                ok = false;
+                return 0;
+              }
+              return parse_checksum(*doc);
+            },
+            iterations, opts.warmup, payload.size(), opts.rounds);
+        auto baseline_doc = reflect::json::parse(payload);
+        auto borrowed_doc = parser.parse_borrowed(
+            reflect::json::padded_string_view{padded});
+        if (!ok || !baseline_doc || !borrowed_doc ||
+            reflect::json::stringify(*baseline_doc) !=
+                reflect::json::stringify(*borrowed_doc)) {
+          std::fprintf(stderr,
+                       "error: borrowed parse mismatch for '%s'\n",
+                       run.payload.c_str());
+          return 1;
+        }
+        bench::print_result(
+            make_result(opts, run.tier, "facade_borrowed_parse",
+                        run.payload, payload.size(), iterations, borrowed),
+            opts);
+      } else {
+        reflect::engine::document target;
+        const bench::timing reuse = bench::measure(
+            [&]() -> std::uint64_t {
+              auto parsed = parser.parse_into(target, payload);
+              if (!parsed) {
+                ok = false;
+                return 0;
+              }
+              return parse_checksum(target);
+            },
+            iterations, opts.warmup, payload.size(), opts.rounds);
+        auto baseline_doc = reflect::json::parse(payload);
+        if (!ok || !baseline_doc ||
+            reflect::json::stringify(*baseline_doc) !=
+                reflect::json::stringify(target)) {
+          std::fprintf(stderr, "error: parse_into mismatch for '%s'\n",
+                       run.payload.c_str());
+          return 1;
+        }
+        bench::print_result(
+            make_result(opts, run.tier, "facade_parse_into", run.payload,
+                        payload.size(), iterations, reuse),
+            opts);
+      }
+      bench::gc_release_memory();
+    }
   }
 
   if (mode == "parse" || mode == "all") {
