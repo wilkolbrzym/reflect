@@ -241,7 +241,7 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
 [[maybe_unused]] static const registrar test_pointer_rfc_examples{
     "api.pointer.resolve_rfc6901_examples", [] {
       const document doc = parse_ok(
-          R"json({"foo":["bar","baz"],"":0,"a/b":1,"c%d":2,"e^f":3,)"
+          R"json({"foo":["bar","baz"],"":0,"a/b":1,"c%d":2,"e^f":3,)json"
           R"json("g|h":4,"i\\j":5,"k\"l":6," ":7,"m~n":8})json");
       check(doc.root().is_object(), "RFC example root is object");
       check(doc.root().size() == 10, "RFC example member count");
@@ -281,10 +281,10 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
 [[maybe_unused]] static const registrar test_pointer_collections{
     "api.pointer.resolve_array_and_object_tokens", [] {
       const document doc = parse_ok(
-          R"json({"arr":[10,20,30],"obj":{"0":"zero","1":"one",)"
-          R"json("01":"leading","00":"double","-":"dash",)"
-          R"json("-1":"negative","+1":"plus","1e2":"exp","":"empty",)"
-          R"json("18446744073709551616":"huge",)"
+          R"json({"arr":[10,20,30],"obj":{"0":"zero","1":"one",)json"
+          R"json("01":"leading","00":"double","-":"dash",)json"
+          R"json("-1":"negative","+1":"plus","1e2":"exp","":"empty",)json"
+          R"json("18446744073709551616":"huge",)json"
           R"json("999999999999999999999999":"big"}})json");
       expect_resolve_int(doc, "/arr/0", 10, "array first");
       expect_resolve_int(doc, "/arr/2", 30, "array last");
@@ -449,9 +449,9 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
 [[maybe_unused]] static const registrar test_pointer_bytes{
     "api.pointer.unicode_nul_and_raw_bytes", [] {
       const document doc = parse_ok(
-          R"json({"\u00e9":"caf\u00e9","\u65e5\u672c":["x"],)"
-          R"json("a\u0000b":42,"~key":1,"/key":2,"a~1b":3,)"
-          R"json("emoji\uD83D\uDE00":4})json");
+          R"json({"\u00e9":"caf\u00e9","\u65e5\u672c":["x"],)json"
+          R"json("a\u0000b":42,"~key":1,"/key":2,"a~1b":3,)json"
+          R"json("\uD83D\uDE00":4})json");
       const std::string e_acute{"\xC3\xA9"};
       const std::string japanese{"\xE6\x97\xA5\xE6\x9C\xAC"};
       const std::string cafe{"caf\xC3\xA9"};
@@ -587,7 +587,7 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
 [[maybe_unused]] static const registrar test_pointer_find_contains{
     "api.pointer.find_and_contains_helpers", [] {
       const document doc = parse_ok(
-          R"json({"n":null,"f":false,"z":0,"s":"","e":[],)"
+          R"json({"n":null,"f":false,"z":0,"s":"","e":[],)json"
           R"json("o":{"k":1},"a":[0,1]})json");
 
       auto root = find(doc, "");
