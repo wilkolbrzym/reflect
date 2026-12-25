@@ -1676,6 +1676,7 @@ inline std::uint32_t infer_shape(shape_tree& tree, const engine::value& input) {
                 });
       return index;
     }
+    return kNoShapeField;
   }
   tree.nodes[index].kind = shape_kind::mixed;
   return index;

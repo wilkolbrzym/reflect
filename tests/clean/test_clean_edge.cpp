@@ -1166,6 +1166,169 @@ std::string hex64(std::uint64_t value) {
                clean_ok(shape(R"({"a":2})"), "duplicate single"));
     }};
 
+// @test clean.edge.shape.nul_and_utf8_keys
+[[maybe_unused]] static const registrar test_clean_edge_shape_nul_utf8{
+    "clean.edge.shape.nul_and_utf8_keys", [] {
+      const std::string input =
+          "{\"\\u0000\":1,\"\\u00e9\":2,\"\\u20ac\":3,"
+          "\"a\\u0000b\":4,\"\":5,\"A\":6,\"z\":7}";
+      const std::string expected =
+          "{\"type\":\"object\",\"fields\":{"
+          "\"\":{\"type\":\"integer\"},"
+          "\"\\u0000\":{\"type\":\"integer\"},"
+          "\"A\":{\"type\":\"integer\"},"
+          "\"a\\u0000b\":{\"type\":\"integer\"},"
+          "\"z\":{\"type\":\"integer\"},"
+          "\"\xc3\xa9\":{\"type\":\"integer\"},"
+          "\"\xe2\x82\xac\":{\"type\":\"integer\"}},"
+          "\"required\":[\"\",\"\\u0000\",\"A\",\"a\\u0000b\","
+          "\"z\",\"\xc3\xa9\",\"\xe2\x82\xac\"]}";
+      check_eq(clean_ok(shape(input), "nul utf8 shape"), expected);
+      auto reparsed = reflect::json::parse(expected);
+      check(reparsed.has_value(), "nul utf8 shape parses");
+      if (reparsed) {
+        check_eq(reparsed->root().size(), std::size_t{3});
+        check_eq(reparsed->root()["fields"].size(), std::size_t{7});
+      }
+    }};
+
+// @test clean.edge.shape.duplicate_keys
+[[maybe_unused]] static const registrar test_clean_edge_shape_duplicates{
+    "clean.edge.shape.duplicate_keys", [] {
+      check_eq(clean_ok(shape(R"({"a":1,"a":"x"})"), "duplicate mixed"),
+               clean_ok(shape(R"({"a":"x"})"), "duplicate mixed single"));
+      check_eq(clean_ok(shape(R"({"a":1,"\u0061":2.5})"), "duplicate escaped"),
+               clean_ok(shape(R"({"a":2.5})"), "duplicate escaped single"));
+      check_eq(
+          clean_ok(shape(R"([{"a":1},{"a":true,"a":2.5}])"),
+                   "duplicate array"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"number\"}},"
+                      "\"required\":[\"a\"]}}"});
+      check_eq(
+          clean_ok(shape(R"([{"a":1},{}])"), "empty object clears required"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"integer\"}},"
+                      "\"required\":[]}}"});
+      check_eq(
+          clean_ok(shape(R"([{},{"a":1}])"), "empty object first"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"integer\"}},"
+                      "\"required\":[]}}"});
+      check_eq(
+          clean_ok(shape(R"({"a":[{},{}]})"), "nested empty objects"),
+          std::string{"{\"type\":\"object\",\"fields\":{\"a\":{\"type\":"
+                      "\"array\",\"items\":{\"type\":\"object\",\"fields\":{},"
+                      "\"required\":[]}}},\"required\":[\"a\"]}"});
+      check_eq(clean_ok(shape(R"([[],[1],[],[]])"), "empty arrays"),
+               clean_ok(shape(R"([[1]])"), "empty arrays nonempty"));
+      check_eq(
+          clean_ok(shape(R"([{"a":{"b":1}},{"a":{}}])"), "nested required"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"object\",\"fields\":{"
+                      "\"b\":{\"type\":\"integer\"}},\"required\":[]}},"
+                      "\"required\":[\"a\"]}}"});
+      check_eq(
+          clean_ok(shape(R"([{"a":1},{"b":2},{"c":3,"a":4}])"),
+                   "required exhausted then new fields"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"integer\"},"
+                      "\"b\":{\"type\":\"integer\"},"
+                      "\"c\":{\"type\":\"integer\"}},"
+                      "\"required\":[]}}"});
+    }};
+
+// @test clean.edge.shape.large_and_deep
+[[maybe_unused]] static const registrar test_clean_edge_shape_large_deep{
+    "clean.edge.shape.large_and_deep", [] {
+      constexpr std::size_t kDepth = 200;
+      std::string deep;
+      deep.reserve(kDepth * 2 + 1);
+      for (std::size_t i = 0; i < kDepth; ++i) {
+        deep.push_back('[');
+      }
+      deep.push_back('1');
+      for (std::size_t i = 0; i < kDepth; ++i) {
+        deep.push_back(']');
+      }
+      std::string expected_deep;
+      expected_deep.reserve(64 + kDepth * 24);
+      for (std::size_t i = 0; i < kDepth; ++i) {
+        expected_deep += "{\"type\":\"array\",\"items\":";
+      }
+      expected_deep += "{\"type\":\"integer\"}";
+      expected_deep.append(kDepth, '}');
+      check_eq(clean_ok(shape(deep), "deep arrays"), expected_deep);
+
+      constexpr std::size_t kWide = 512;
+      const auto wide_key = [](std::size_t index) {
+        std::string key = "k";
+        key.push_back(static_cast<char>('0' + (index / 100U)));
+        key.push_back(static_cast<char>('0' + ((index / 10U) % 10U)));
+        key.push_back(static_cast<char>('0' + (index % 10U)));
+        return key;
+      };
+      std::string wide = "{";
+      for (std::size_t i = 0; i < kWide; ++i) {
+        if (i != 0) {
+          wide.push_back(',');
+        }
+        wide += "\"";
+        wide += wide_key(i);
+        wide += "\":";
+        wide += (i % 2 == 0) ? "1" : "\"x\"";
+      }
+      wide.push_back('}');
+      std::string expected_wide = "{\"type\":\"object\",\"fields\":{";
+      for (std::size_t i = 0; i < kWide; ++i) {
+        if (i != 0) {
+          expected_wide.push_back(',');
+        }
+        expected_wide += "\"";
+        expected_wide += wide_key(i);
+        expected_wide += "\":{\"type\":\"";
+        expected_wide += (i % 2 == 0) ? "integer" : "string";
+        expected_wide += "\"}";
+      }
+      expected_wide += "},\"required\":[";
+      for (std::size_t i = 0; i < kWide; ++i) {
+        if (i != 0) {
+          expected_wide.push_back(',');
+        }
+        expected_wide += "\"";
+        expected_wide += wide_key(i);
+        expected_wide += "\"";
+      }
+      expected_wide += "]}";
+      check_eq(clean_ok(shape(wide), "wide object"), expected_wide);
+
+      std::string large = "[";
+      for (std::size_t i = 0; i < 400; ++i) {
+        if (i != 0) {
+          large.push_back(',');
+        }
+        large += "{\"id\":";
+        large += std::to_string(i);
+        large += ",\"value\":";
+        large += (i % 3 == 0) ? "1" : ((i % 3 == 1) ? "1.5" : "true");
+        large += ",\"maybe\":";
+        large += (i % 4 == 0) ? "null" : "\"s\"";
+        if (i % 2 == 0) {
+          large += ",\"even\":true";
+        }
+        large.push_back('}');
+      }
+      large.push_back(']');
+      const std::string expected_large =
+          "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"fields\":{"
+          "\"even\":{\"type\":\"boolean\"},"
+          "\"id\":{\"type\":\"integer\"},"
+          "\"maybe\":{\"type\":\"mixed\"},"
+          "\"value\":{\"type\":\"mixed\"}},"
+          "\"required\":[\"id\",\"maybe\",\"value\"]}}";
+      check_eq(clean_ok(shape(large), "large array shape"), expected_large);
+    }};
+
 // @test clean.edge.errors_all_located
 [[maybe_unused]] static const registrar test_clean_edge_errors_located{
     "clean.edge.errors_all_located", [] {

@@ -189,8 +189,10 @@ Produces a deterministic structural summary as compact JSON:
 - Output key order is fixed: `type` first, then `items` for arrays, or `fields`
   then `required` for objects. Output JSON strings use minimal decoding/escaping
   compatible with canonical string output with `ascii_only = false`.
-- Malformed input or out-of-range DOM numbers fail with the underlying parse
-  error. There is no guessing or repair.
+- Input is parsed into the DOM with default parse options, so duplicate object
+  keys follow `last_wins` before inference and object members are seen with
+  unique decoded keys. Malformed input or out-of-range DOM numbers fail with
+  the underlying parse error. There is no guessing or repair.
 
 Example: `shape(R"({"b":1,"a":"x"})")` returns
 `{"type":"object","fields":{"a":{"type":"string"},"b":{"type":"integer"}},"required":["a","b"]}`.
