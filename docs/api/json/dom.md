@@ -119,6 +119,24 @@ class parser {
   engine::result<document> parse(padded_string_view input,
                                  const parse_options& options) const;
 
+  engine::result<document> parse_borrowed(padded_string_view input) const;
+  engine::result<document> parse_borrowed(
+      padded_string_view input, const parse_options& options) const;
+
+  engine::result<void> parse_into(document& out,
+                                  std::string_view input) const;
+  engine::result<void> parse_into(document& out, std::string_view input,
+                                  const parse_options& options) const;
+  engine::result<void> parse_into(document& out,
+                                  padded_string_view input) const;
+  engine::result<void> parse_into(document& out, padded_string_view input,
+                                  const parse_options& options) const;
+  engine::result<void> parse_into_borrowed(document& out,
+                                           padded_string_view input) const;
+  engine::result<void> parse_into_borrowed(
+      document& out, padded_string_view input,
+      const parse_options& options) const;
+
   engine::result<void> validate(std::string_view input) const;
   engine::result<void> validate(std::string_view input,
                                 const parse_options& options) const;
@@ -148,13 +166,16 @@ class parser {
 };
 ```
 
-`parser` is move-only and stateful in its stored `parse_options` and in the
-padded-input APIs it accepts. `parse(input)` delegates directly to
-`reflect::json::parser::parse(input, options())`, so behavior, documents,
-errors, offsets, and line/column diagnostics are identical to
+`parser` is move-only and stateful in its stored `parse_options` and reusable
+parse scratch buffers. `parse(input)` delegates directly to
+`reflect::json::parser::parse(input, options(), workspace)`, so behavior,
+documents, errors, offsets, and line/column diagnostics are identical to
 `reflect::json::parse`. The explicit-options `parse` and `validate` overloads
 apply the supplied options for that call only and do not modify the stored
 options. `set_options` replaces the stored options for later calls.
+`parse_borrowed` and `parse_into`/`parse_into_borrowed` use the same parser
+front end and diagnostics; only text storage ownership and document capacity
+reuse differ.
 
 ### Contracts
 
@@ -189,6 +210,31 @@ options. `set_options` replaces the stored options for later calls.
   path. They perform no padding-dependent validation and produce the same
   result as `parse(view())`; callers are not required to pad inputs for the
   `std::string_view` overloads.
+- **Borrowed parse:** `parse_borrowed(padded_string_view)` avoids copying the
+  input into the document text arena. Unescaped string bodies, object keys,
+  and raw floating-point tokens reference the caller's bytes directly; escaped
+  or decoded strings and keys are decoded into document-owned storage exactly
+  as in `parse`. The returned document has the same nodes, members, values,
+  serialized output, and errors as `parse`, but carries a lifetime contract:
+  the backing buffer must outlive the document and must not be modified while
+  the document is alive. Modifying the buffer invalidates all borrowed values
+  and views; destroying it before the document invalidates them (reading them
+  is undefined behavior, matching `std::string_view`). Decoded values remain
+  valid when the buffer is destroyed, but a document may also contain borrowed
+  ranges, so the safe rule is: buffer destroyed last. Because the parameter is
+  `padded_string_view` with an rvalue constructor deleted from `padded_string`,
+  passing a temporary buffer is rejected at compile time. Inputs of 2 GiB or
+  more fall back to owned copying with identical results. `validate_dom`
+  discards its document immediately and therefore uses the borrowed path
+  internally with no externally visible lifetime change.
+- **Document slot reuse:** `parse_into(out, input)` reuses `out`'s existing
+  node, element, member, and text capacity (clearing it first) for the new
+  document. `out` is moved from before parsing: on success it holds the new
+  owning document, and on failure it is reset to a valid empty document
+  (`node_count() == 0`, `empty() == true`) while the exact parse error is
+  returned. `parse_into_borrowed(out, padded_string_view)` combines slot reuse
+  with the borrowed lifetime contract. Earlier documents are never affected;
+  reuse applies only to the explicit `out` slot.
 - **`validate`:** delegates to `reflect::json::validate`, a scanner-based
   grammar check with the stored options. It validates syntax, escapes, raw
   UTF-8, depth up to the clamped `hard_max_depth`, duplicate policy, and
@@ -221,30 +267,59 @@ options. `set_options` replaces the stored options for later calls.
 
 ### Allocation reuse and lifetime
 
-`parser` stores only its options. Returned documents own node, element,
-member, and text storage; destroying a document returns its blocks to the
-engine's bounded process-wide allocation pool, which reuses them for
-subsequent parses (including repeated calls on one `parser`). Earlier
-documents are unaffected by later parses and remain valid until moved from or
-destroyed. For callers staging inputs, `padded_string::reserve` and
-`assign` reuse the padded input allocation across iterations. The parser
-facade itself performs no per-parse heap allocation beyond what the existing
-parser allocates.
+`parser` stores its options and reusable scratch buffers (pending members,
+element staging, decoded-key staging, and decoded-string staging). The scratch
+capacities persist across `parse`, `parse_borrowed`, `parse_into`, and
+`validate_dom` calls on the same instance, so repeated or iterative parses do
+not reallocate them; failures clear sizes without poisoning later calls.
+
+`parse` returns documents owning node, element, member, text, and source
+storage. Destroying a document returns its blocks to the engine's bounded
+process-wide allocation pool, which reuses them for subsequent parses
+(including repeated calls on one `parser`). Earlier documents are unaffected by
+later parses and remain valid until moved from or destroyed. `parse_into`
+additionally reuses the caller-provided document's existing structural and
+text capacity across parses, avoiding allocations for same-shaped workloads;
+the returned document still owns its storage.
+
+`parse_borrowed` does not copy the whole input into the document text arena:
+only structural tables and decoded/escaped segments are allocated, and
+unescaped strings, keys, and raw double tokens are views into the caller's
+padded buffer. This removes the full-source copy for large inputs (for example
+the 256 MiB payload cases). Callers staging inputs can combine this with
+`padded_string::reserve`/`assign`, which reuse the padded input allocation
+across iterations, and with `parse_into_borrowed` to reuse the output slot's
+structural capacity as well. The parser facade itself performs no per-parse
+heap allocation beyond what the existing parser and document storage require.
+
+### Thread safety
+
+A `parser` instance is not synchronized. Its parse methods reuse the stored
+scratch workspace, so concurrent calls on one instance (including const calls)
+require external synchronization. Separate `parser` instances, `padded_string`
+buffers, documents, and validation calls are independent and safe to use
+concurrently as long as each object is not concurrently modified. Borrowed
+documents must be destroyed before their backing buffer is modified or
+destroyed. The underlying document allocation pool uses short internal
+critical sections. Malformed JSON does not throw; allocation failures can
+propagate as `std::bad_alloc`.
 
 ## Integration
 
 - `reflect.json.parser` remains the authoritative DOM parser and provides
-  `parse(std::string_view[, parse_options])`.
+  `parse(std::string_view[, parse_options])`, plus the new
+  `parse_borrowed`, `parse_into`, and `parse_into_borrowed` entry points with
+  the same parser front end.
 - `reflect.json.stream` remains the authoritative multi-document framing
   implementation.
 - `reflect.json.validate` remains the authoritative scanner validation API.
 - `reflect::json::parse`, `parse_many`, `validate`, and `validate_many`
   keep their existing signatures and behavior; this module is additive.
-- Padded input is an optional API contract. The current engine scanners accept
-  bounded unpadded views; guaranteeing 64 readable bytes beyond `size()` lets
-  callers and future fast paths consume block-width SIMD loads without tail
-  masking. Wiring a padded fast path into the parser/scanner is tracked
-  separately; this module does not change parse throughput semantics.
+- Padded input is an optional API contract. The engine scanners continue to
+  accept bounded unpadded views. The DOM fixed-width tail masking remains the
+  fallback path; the padded input contract is consumed here by the zero-copy
+  borrowed DOM slice (`parse_borrowed`), which preserves exact acceptance and
+  diagnostics for both padded and unpadded views.
 
 ## Thread safety
 
