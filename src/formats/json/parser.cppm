@@ -1672,12 +1672,14 @@ class fast_parser {
     bool fallback = false;
     std::size_t direct_count = 0;
     while (true) {
+      const bool container = first == '[' || first == '{';
       std::uint32_t element = 0;
-      if (!parse_value(element, depth + 1)) {
+      if (!parse_value_after_ws(element, depth + 1, first)) {
         return false;
       }
       if (!fallback &&
-          builder_.element_mark() == start_mark + direct_count) {
+          (!container ||
+           builder_.element_mark() == start_mark + direct_count)) {
         builder_.push_element(element);
         ++direct_count;
       } else {
@@ -1696,6 +1698,9 @@ class fast_parser {
       }
       if (separator == ',') {
         ++pos_;
+        if (!skip_ws_peek(first)) {
+          return false;
+        }
         continue;
       }
       if (separator == ']') {
@@ -1735,8 +1740,7 @@ class fast_parser {
     std::size_t direct_count = 0;
     std::uint64_t seen_key_lengths = 0;
     while (true) {
-      char next = 0;
-      if (!skip_ws_peek(next) || next != '"') {
+      if (first != '"') {
         return false;
       }
       const std::size_t key_quote = pos_;
@@ -1804,11 +1808,16 @@ class fast_parser {
         return false;
       }
       ++pos_;
-      std::uint32_t member_value = 0;
-      if (!parse_value(member_value, depth + 1)) {
+      char value_first = 0;
+      if (!skip_ws_peek(value_first)) {
         return false;
       }
-      if (!fallback &&
+      const bool container = value_first == '[' || value_first == '{';
+      std::uint32_t member_value = 0;
+      if (!parse_value_after_ws(member_value, depth + 1, value_first)) {
+        return false;
+      }
+      if (!fallback && container &&
           builder_.member_count() != member_start + direct_count) {
         fallback = true;
         for (std::size_t rel = 0; rel < direct_count; ++rel) {
@@ -1845,6 +1854,9 @@ class fast_parser {
       }
       if (separator == ',') {
         ++pos_;
+        if (!skip_ws_peek(first)) {
+          return false;
+        }
         continue;
       }
       if (separator == '}') {
@@ -1870,6 +1882,11 @@ class fast_parser {
     if (!skip_ws_peek(current)) {
       return false;
     }
+    return parse_value_after_ws(out, depth, current);
+  }
+
+  [[gnu::always_inline]] inline bool parse_value_after_ws(
+      std::uint32_t& out, std::size_t depth, char current) {
     switch (current) {
       case 'n': {
         if (pos_ + 4U > size_ ||
