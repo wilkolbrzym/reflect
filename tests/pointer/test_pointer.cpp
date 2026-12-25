@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <source_location>
 #include <string>
@@ -152,6 +153,112 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
   expect_int(*found_value, expected, what);
   check(contains(doc, pointer), "document contains pointer");
   check(contains(doc.root(), pointer), "value contains pointer");
+}
+
+std::optional<std::size_t> reference_array_index(
+    std::string_view token) {
+  if (token.empty() || (token.size() > 1 && token.front() == '0')) {
+    return std::nullopt;
+  }
+  std::size_t parsed = 0;
+  for (const char character : token) {
+    if (character < '0' || character > '9') {
+      return std::nullopt;
+    }
+    const std::size_t digit =
+        static_cast<std::size_t>(character - '0');
+    if (parsed > (std::numeric_limits<std::size_t>::max() - digit) / 10U) {
+      return std::nullopt;
+    }
+    parsed = parsed * 10U + digit;
+  }
+  return parsed;
+}
+
+// Reference traversal through the public token-sequence parser. This mirrors
+// the previous token-vector resolver so tests can verify that streaming
+// resolution preserves every result and diagnostic.
+reflect::engine::result<value> reference_resolve(const document& doc,
+                                        std::string_view pointer) {
+  const value root = doc.root();
+  if (!root.valid()) {
+    return std::unexpected<error>{error{
+        0, "invalid root value", error_code::missing_key, 0, 0,
+        std::string{pointer}}};
+  }
+  auto parsed = parse(pointer);
+  if (!parsed) {
+    return std::unexpected<error>{parsed.error()};
+  }
+  value current = root;
+  for (const std::string& token : *parsed) {
+    if (current.is_object()) {
+      std::optional<value> next = current.find(token);
+      if (!next.has_value()) {
+        return std::unexpected<error>{error{
+            0, "missing key '" + token + "'", error_code::missing_key, 0, 0,
+            std::string{pointer}}};
+      }
+      current = *next;
+    } else if (current.is_array()) {
+      const std::optional<std::size_t> index =
+          reference_array_index(token);
+      if (!index.has_value()) {
+        return std::unexpected<error>{error{
+            0, "invalid array index in pointer",
+            error_code::invalid_pointer, 0, 0, std::string{pointer}}};
+      }
+      if (*index >= current.size()) {
+        return std::unexpected<error>{error{
+            0, "array index out of range", error_code::out_of_range, 0, 0,
+            std::string{pointer}}};
+      }
+      current = current[*index];
+    } else {
+      return std::unexpected<error>{error{
+          0, "pointer step into scalar value", error_code::type_mismatch, 0,
+          0, std::string{pointer}}};
+    }
+  }
+  return current;
+}
+
+void expect_reference_match(const document& doc, std::string_view pointer,
+                            std::string_view what) {
+  auto actual = resolve(doc, pointer);
+  auto expected = reference_resolve(doc, pointer);
+  if (actual.has_value() != expected.has_value()) {
+    fail(std::string{what} +
+         ": resolve and token-sequence reference disagree on success for " +
+         quote(pointer));
+  }
+  if (actual) {
+    const std::string actual_text = reflect::json::stringify(*actual);
+    const std::string expected_text = reflect::json::stringify(*expected);
+    if (actual_text != expected_text) {
+      fail(std::string{what} + ": resolved value differs for " +
+           quote(pointer) + ": got " + quote(actual_text) + ", expected " +
+           quote(expected_text));
+    }
+  } else {
+    const error& got = actual.error();
+    const error& want = expected.error();
+    if (got.code != want.code || got.message != want.message ||
+        got.path != want.path || got.offset != want.offset ||
+        got.line != want.line || got.column != want.column) {
+      fail(std::string{what} + ": error differs for " + quote(pointer) +
+           ": got " + reflect::test::describe(got) + ", expected " +
+           reflect::test::describe(want));
+    }
+  }
+  if (find(doc, pointer).has_value() != actual.has_value()) {
+    fail(std::string{what} + ": find disagrees with resolve for " +
+         quote(pointer));
+  }
+  if (contains(doc, pointer) != actual.has_value()) {
+    fail(std::string{what} + ": contains disagrees with resolve for " +
+         quote(pointer));
+  }
 }
 
 // @test api.pointer.parse_and_format_contract
@@ -798,6 +905,315 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
             "empty token pointer length");
       expect_tokens(parse_pointer_ok(large_pointer), large_tokens,
                     "large empty token pointer roundtrip");
+    }};
+
+// @test api.pointer.resolve_streaming_edge_cases
+[[maybe_unused]] static const registrar test_pointer_resolve_edge_cases{
+    "api.pointer.resolve_streaming_edge_cases", [] {
+      const document doc = parse_ok(
+          R"json({"":0,"/":1,"~":2,"~1":3,"~01":4,)json"
+          R"json("arr":[{"k":10},{"k":20}],"scalar":7,)json"
+          R"json("a/b":{"m~n":8},"~key":9,"/key":10})json");
+      auto root = resolve(doc, "");
+      if (!root) {
+        fail("empty pointer resolve failed: " +
+             reflect::test::describe(root.error()));
+      }
+      check(root->valid() && root->is_object() && root->size() == 10,
+            "empty pointer selects object root");
+      expect_resolve_int(doc, "/", 0, "empty token key");
+      expect_resolve_int(doc, "/~0", 2, "escaped tilde key");
+      expect_resolve_int(doc, "/~1", 1, "escaped slash key");
+      expect_resolve_int(doc, "/~01", 3, "tilde-one literal key");
+      expect_resolve_int(doc, "/~0key", 9, "escaped tilde prefix key");
+      expect_resolve_int(doc, "/~1key", 10, "escaped slash prefix key");
+      expect_resolve_int(doc, "/a~1b/m~0n", 8,
+                         "nested escaped tokens");
+      expect_pointer_error(resolve(doc, "/~0~1"),
+                           error_code::missing_key, "missing key '~/'",
+                           "/~0~1", "missing escaped token");
+
+      const document empty_doc = parse_ok(R"json({"":{"":5}})json");
+      expect_resolve_int(empty_doc, "//", 5, "two empty tokens");
+      expect_pointer_error(resolve(empty_doc, "///"),
+                           error_code::type_mismatch,
+                           "pointer step into scalar value", "///",
+                           "empty token through scalar");
+
+      const char* invalid_escapes[] = {
+          "/~", "/~2", "/a~", "/a~1~", "/a~2/b", "//~x", "/a/x~9",
+      };
+      for (const char* pointer : invalid_escapes) {
+        expect_pointer_error(resolve(doc, pointer),
+                             error_code::invalid_pointer,
+                             "invalid pointer escape", pointer,
+                             "invalid escape " + quote(pointer));
+      }
+      expect_pointer_error(resolve(doc, "bad~2"),
+                           error_code::invalid_pointer,
+                           "pointer must start with '/'", "bad~2",
+                           "leading slash checked before escape");
+
+      expect_resolve_int(doc, "/arr/0/k", 10, "array object element");
+      expect_resolve_int(doc, "/arr/1/k", 20, "array second element");
+      expect_pointer_error(resolve(doc, "/arr/2"),
+                           error_code::out_of_range,
+                           "array index out of range", "/arr/2",
+                           "array index at size");
+      expect_pointer_error(resolve(doc, "/arr/01"),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/arr/01",
+                           "leading zero array index");
+      expect_pointer_error(resolve(doc, "/arr/00"),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/arr/00",
+                           "double zero array index");
+      expect_pointer_error(resolve(doc, "/arr/-"),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/arr/-",
+                           "dash array index");
+      expect_pointer_error(resolve(doc, "/arr/+1"),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/arr/+1",
+                           "plus array index");
+      expect_pointer_error(resolve(doc, "/arr/1.0"),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/arr/1.0",
+                           "decimal array index");
+      expect_pointer_error(resolve(doc, "/arr/"),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/arr/",
+                           "empty array index");
+      expect_pointer_error(resolve(doc, "/arr/18446744073709551616"),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer",
+                           "/arr/18446744073709551616",
+                           "overflowing array index");
+      expect_pointer_error(resolve(doc, "/arr/18446744073709551615"),
+                           error_code::out_of_range,
+                           "array index out of range",
+                           "/arr/18446744073709551615",
+                           "maximum size_t array index");
+      expect_pointer_error(resolve(doc, "/scalar/x"),
+                           error_code::type_mismatch,
+                           "pointer step into scalar value", "/scalar/x",
+                           "scalar traversal");
+      expect_pointer_error(resolve(doc, "/arr/0/k/x"),
+                           error_code::type_mismatch,
+                           "pointer step into scalar value", "/arr/0/k/x",
+                           "array scalar traversal");
+
+      const std::string nul_pointer{"/a\0b", 4};
+      const document nul_doc = parse_ok(R"json({"a\u0000b":42})json");
+      expect_resolve_int(nul_doc, nul_pointer, 42, "NUL key lookup");
+      expect_reference_match(nul_doc, nul_pointer, "NUL differential");
+
+      const document bytes_doc = parse_ok(
+          R"json({"\u00e9":["caf\u00e9"],"\uD83D\uDE00":4})json");
+      const std::string acute = "/\xC3\xA9";
+      const std::string emoji = "/\xF0\x9F\x98\x80";
+      expect_reference_match(bytes_doc, acute, "UTF-8 differential");
+      expect_reference_match(bytes_doc, emoji, "emoji differential");
+      expect_reference_match(bytes_doc, acute + "/0",
+                             "UTF-8 nested differential");
+    }};
+
+// @test api.pointer.resolve_long_escaped_tokens
+[[maybe_unused]] static const registrar test_pointer_resolve_long_tokens{
+    "api.pointer.resolve_long_escaped_tokens", [] {
+      const std::string inline_key(128, '/');
+      const std::string dynamic_key(129, '/');
+      const std::string tilde_key(256, '~');
+      const std::string nul_key{"x/y\0z", 5};
+      reflect::engine::builder builder;
+      std::vector<reflect::engine::builder::object_entry> members;
+      members.push_back({inline_key, builder.make_int64(11)});
+      members.push_back({dynamic_key, builder.make_int64(22)});
+      members.push_back({tilde_key, builder.make_int64(33)});
+      members.push_back({nul_key, builder.make_int64(44)});
+      const document doc =
+          builder.finish(builder.make_object(std::move(members)));
+
+      const std::string inline_pointer = format(token_sequence{inline_key});
+      const std::string dynamic_pointer =
+          format(token_sequence{dynamic_key});
+      const std::string tilde_pointer = format(token_sequence{tilde_key});
+      const std::string nul_pointer = format(token_sequence{nul_key});
+      check(inline_pointer.size() == 257, "inline escaped pointer length");
+      check(dynamic_pointer.size() == 259,
+            "dynamic escaped pointer length");
+      expect_resolve_int(doc, inline_pointer, 11,
+                         "escaped token at inline buffer limit");
+      expect_resolve_int(doc, dynamic_pointer, 22,
+                         "escaped token beyond inline buffer");
+      expect_resolve_int(doc, tilde_pointer, 33,
+                         "long tilde token");
+      expect_resolve_int(doc, nul_pointer, 44,
+                         "escaped token with NUL");
+      expect_reference_match(doc, inline_pointer, "inline token reference");
+      expect_reference_match(doc, dynamic_pointer,
+                             "dynamic token reference");
+      expect_reference_match(doc, tilde_pointer, "tilde token reference");
+      expect_reference_match(doc, nul_pointer, "NUL token reference");
+
+      const std::string missing_key(300, '/');
+      const std::string missing_pointer =
+          format(token_sequence{missing_key});
+      std::string missing_message = "missing key '";
+      missing_message += missing_key;
+      missing_message += "'";
+      expect_pointer_error(resolve(doc, missing_pointer),
+                           error_code::missing_key, missing_message,
+                           missing_pointer, "missing long escaped key");
+      expect_reference_match(doc, missing_pointer,
+                             "missing long escaped differential");
+    }};
+
+// @test api.pointer.resolve_matches_token_sequence_reference
+[[maybe_unused]] static const registrar test_pointer_resolve_differential{
+    "api.pointer.resolve_matches_token_sequence_reference", [] {
+      const document doc = parse_ok(
+          R"json({"":0,"/":1,"~":2,"~1":3,"~01":4,)json"
+          R"json("arr":[{"k":10},{"k":20}],"scalar":7,)json"
+          R"json("a/b":{"m~n":8},"a\u0000b":42,"\u00e9":["caf\u00e9"],)json"
+          R"json("\uD83D\uDE00":4})json");
+      const std::string nul_pointer{"/a\0b", 4};
+      const std::string acute_pointer = "/\xC3\xA9";
+      const std::string emoji_pointer = "/\xF0\x9F\x98\x80";
+      const std::string pointers[] = {
+          "",
+          "/",
+          "//",
+          "/~0",
+          "/~1",
+          "/~01",
+          "/~0~1",
+          "/a~1b/m~0n",
+          "/~",
+          "/~2",
+          "/a~",
+          "/a~2/b",
+          "/a/x~9",
+          "/missing/~9",
+          "/arr/9/~x",
+          "bad~2",
+          "~0",
+          "a/b",
+          "/arr/0",
+          "/arr/0/k",
+          "/arr/1/k",
+          "/arr/2",
+          "/arr/01",
+          "/arr/00",
+          "/arr/-",
+          "/arr/+1",
+          "/arr/-1",
+          "/arr/",
+          "/arr/1.0",
+          "/arr/18446744073709551615",
+          "/arr/18446744073709551616",
+          "/missing",
+          "/scalar",
+          "/scalar/x",
+          "/arr/0/k/x",
+          nul_pointer,
+          acute_pointer,
+          acute_pointer + "/0",
+          emoji_pointer,
+      };
+      for (const std::string& pointer : pointers) {
+        expect_reference_match(doc, pointer, "edge document reference");
+      }
+
+      const document empty_doc = parse_ok(R"json({"":{"":5}})json");
+      expect_reference_match(empty_doc, "", "empty document root");
+      expect_reference_match(empty_doc, "/", "empty document one token");
+      expect_reference_match(empty_doc, "//", "empty document two tokens");
+      expect_reference_match(empty_doc, "///",
+                             "empty document scalar step");
+
+      const document scalar_docs[] = {
+          parse_ok("null"),
+          parse_ok("true"),
+          parse_ok("5"),
+          parse_ok("\"text\""),
+      };
+      for (const document& scalar_doc : scalar_docs) {
+        expect_reference_match(scalar_doc, "", "scalar empty pointer");
+        expect_reference_match(scalar_doc, "/0", "scalar step");
+      }
+
+      const document last_wins_doc =
+          parse_ok(R"json({"a":1,"b":2,"a":3})json");
+      parse_options first_wins;
+      first_wins.duplicates = duplicate_keys::first_wins;
+      const document first_wins_doc =
+          parse_ok(R"json({"a":1,"b":2,"a":3})json", first_wins);
+      expect_reference_match(last_wins_doc, "/a", "last_wins duplicate");
+      expect_reference_match(first_wins_doc, "/a", "first_wins duplicate");
+
+      reflect::engine::builder duplicate_builder;
+      const std::uint32_t first = duplicate_builder.make_int64(1);
+      const std::uint32_t second = duplicate_builder.make_int64(2);
+      const std::uint32_t duplicate_root =
+          duplicate_builder.make_object({{"a", first}, {"a", second}});
+      const document duplicate_doc =
+          duplicate_builder.finish(duplicate_root);
+      expect_reference_match(duplicate_doc, "/a",
+                             "low-level duplicate first member");
+      expect_reference_match(duplicate_doc, "/missing",
+                             "low-level duplicate missing");
+
+      value invalid_value;
+      auto invalid_actual = resolve(invalid_value, "/a");
+      auto invalid_expected = reference_resolve(
+          document{}, "/a");
+      check(!invalid_actual.has_value() && !invalid_expected.has_value(),
+            "invalid root failures");
+      if (!invalid_actual.has_value() && !invalid_expected.has_value()) {
+        check(invalid_actual.error().code == error_code::missing_key &&
+                  invalid_actual.error().message == "invalid root value" &&
+                  invalid_actual.error().path == "/a" &&
+                  invalid_actual.error().code == invalid_expected.error().code &&
+                  invalid_actual.error().message ==
+                      invalid_expected.error().message &&
+                  invalid_actual.error().path == invalid_expected.error().path,
+              "invalid root error parity");
+      }
+      check(!find(invalid_value, "").has_value() &&
+                !contains(invalid_value, ""),
+            "invalid value helpers");
+
+      constexpr std::size_t deep_levels = 128;
+      reflect::engine::builder deep_builder;
+      std::uint32_t deep_root = deep_builder.make_int64(88);
+      for (std::size_t level = 0; level < deep_levels; ++level) {
+        deep_root = deep_builder.make_object({{"k", deep_root}});
+      }
+      const document deep_doc = deep_builder.finish(deep_root);
+      const std::string deep_pointer =
+          format(token_sequence(deep_levels, "k"));
+      expect_reference_match(deep_doc, deep_pointer, "deep path reference");
+      expect_reference_match(deep_doc, deep_pointer + "/x",
+                             "deep path scalar reference");
+
+      constexpr std::size_t wide_count = 256;
+      reflect::engine::builder wide_builder;
+      std::vector<std::string> wide_keys;
+      wide_keys.reserve(wide_count);
+      std::vector<reflect::engine::builder::object_entry> wide_members;
+      wide_members.reserve(wide_count);
+      for (std::size_t index = 0; index < wide_count; ++index) {
+        wide_keys.push_back("key" + std::to_string(index));
+        wide_members.push_back(
+            {wide_keys.back(),
+             wide_builder.make_int64(static_cast<std::int64_t>(index))});
+      }
+      const document wide_doc = wide_builder.finish(
+          wide_builder.make_object(std::move(wide_members)));
+      expect_reference_match(wide_doc, "/key0", "wide object first");
+      expect_reference_match(wide_doc, "/key255", "wide object last");
+      expect_reference_match(wide_doc, "/key256", "wide object missing");
     }};
 
 }  // namespace

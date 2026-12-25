@@ -1,5 +1,6 @@
 module;
 
+#include <array>
 #include <cstddef>
 #include <expected>
 #include <limits>
@@ -32,6 +33,8 @@ import reflect.engine;
 //
 // Resolution:
 //   Root validity is checked first, then pointer syntax, then traversal.
+//   Escapes are validated across the raw pointer before traversal and tokens
+//   are decoded on the fly without materializing a token_sequence.
 //   Traversal follows engine::document/engine::value representation:
 //   object tokens are matched as exact byte keys with engine::value::find
 //   (first stored member for low-level duplicate-key documents; parsed
@@ -85,6 +88,56 @@ inline bool parse_array_index(std::string_view token,
   }
   index = parsed;
   return true;
+}
+
+// Validates every '~' escape in a nonempty pointer in one pass. The caller
+// has already verified the leading '/'. Sets has_escape when any '~' is
+// present so unescaped tokens can be looked up without decoding.
+inline bool pointer_syntax_valid(std::string_view pointer,
+                                 bool& has_escape) noexcept {
+  has_escape = false;
+  for (std::size_t i = 1; i < pointer.size(); ++i) {
+    if (pointer[i] != '~') {
+      continue;
+    }
+    has_escape = true;
+    if (i + 1 >= pointer.size()) {
+      return false;
+    }
+    const char escape = pointer[++i];
+    if (escape != '0' && escape != '1') {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline constexpr std::size_t inline_token_capacity = 256;
+
+// Decodes a syntax-validated reference token. Unescaped tokens are returned
+// as a view into pointer storage; escaped tokens are decoded into the stack
+// buffer, or into dynamic storage when the token is longer than the buffer.
+inline std::string_view decode_token(
+    std::string_view raw, std::array<char, inline_token_capacity>& buffer,
+    std::string& dynamic) {
+  if (raw.find('~') == std::string_view::npos) {
+    return raw;
+  }
+  char* output = buffer.data();
+  if (raw.size() > buffer.size()) {
+    dynamic.resize(raw.size());
+    output = dynamic.data();
+  }
+  std::size_t length = 0;
+  for (std::size_t i = 0; i < raw.size(); ++i) {
+    char character = raw[i];
+    if (character == '~') {
+      ++i;
+      character = raw[i] == '0' ? '~' : '/';
+    }
+    output[length++] = character;
+  }
+  return std::string_view{output, length};
 }
 
 }  // namespace detail
@@ -164,24 +217,48 @@ inline std::string format(const token_sequence& tokens) {
 }
 
 // Resolves a pointer against a value, returning a view into the document that
-// owns the root value.
+// owns the root value. Syntax is validated before traversal and tokens are
+// decoded on the fly without materializing a token_sequence.
 inline engine::result<engine::value> resolve(const engine::value& root,
                                              std::string_view pointer) {
   if (!root.valid()) {
     return detail::pointer_error(engine::error_code::missing_key,
                                  "invalid root value", pointer);
   }
-  engine::result<token_sequence> parsed = parse(pointer);
-  if (!parsed) {
-    return std::unexpected<engine::error>{std::move(parsed.error())};
+  if (pointer.empty()) {
+    return root;
+  }
+  if (pointer.front() != '/') {
+    return detail::pointer_error(engine::error_code::invalid_pointer,
+                                 "pointer must start with '/'", pointer);
+  }
+  bool has_escape = false;
+  if (!detail::pointer_syntax_valid(pointer, has_escape)) {
+    return detail::pointer_error(engine::error_code::invalid_pointer,
+                                 "invalid pointer escape", pointer);
   }
   engine::value current = root;
-  for (const std::string& token : *parsed) {
+  std::array<char, detail::inline_token_capacity> token_buffer;
+  std::string dynamic_token;
+  std::size_t position = 1;
+  for (;;) {
+    const std::size_t slash = pointer.find('/', position);
+    const std::size_t end =
+        slash == std::string_view::npos ? pointer.size() : slash;
+    std::string_view token = pointer.substr(position, end - position);
+    if (has_escape) {
+      token = detail::decode_token(token, token_buffer, dynamic_token);
+    }
     if (current.is_object()) {
       std::optional<engine::value> next = current.find(token);
       if (!next.has_value()) {
+        std::string message;
+        message.reserve(std::size_t{14} + token.size());
+        message += "missing key '";
+        message.append(token);
+        message.push_back('\'');
         return detail::pointer_error(engine::error_code::missing_key,
-                                     "missing key '" + token + "'", pointer);
+                                     std::move(message), pointer);
       }
       current = *next;
     } else if (current.is_array()) {
@@ -200,6 +277,10 @@ inline engine::result<engine::value> resolve(const engine::value& root,
       return detail::pointer_error(engine::error_code::type_mismatch,
                                    "pointer step into scalar value", pointer);
     }
+    if (slash == std::string_view::npos) {
+      break;
+    }
+    position = slash + 1;
   }
   return current;
 }
