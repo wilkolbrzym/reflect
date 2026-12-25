@@ -1070,6 +1070,32 @@ struct frame {
   return {};
 }
 
+// Cross-call builder mark history witness: the mark must fit the current
+// table, the previously closed range end must still fit the current table,
+// and the new mark must not precede that previously closed range (marks are
+// consumed monotonically in LIFO order over the append-only table).
+[[nodiscard]] inline validation_result check_builder_mark_history(
+    std::size_t mark, std::size_t current_size,
+    std::size_t previous_end) noexcept {
+  if (mark > current_size) {
+    return std::unexpected(diagnostic{
+        code::builder_mark_nonmonotonic, no_value, mark, current_size,
+        current_size, "builder mark exceeds the current table size"});
+  }
+  if (previous_end > current_size) {
+    return std::unexpected(diagnostic{
+        code::builder_mark_nonmonotonic, no_value, previous_end, mark,
+        current_size,
+        "builder mark history exceeds the current table size"});
+  }
+  if (mark < previous_end) {
+    return std::unexpected(diagnostic{
+        code::builder_mark_nonmonotonic, no_value, mark, previous_end,
+        current_size, "builder mark precedes previously closed range"});
+  }
+  return {};
+}
+
 // Builder push witness: the returned node index must lie below the post-push
 // node table size and fit in the uint32 offset representation.
 [[nodiscard]] inline validation_result check_builder_node_index(

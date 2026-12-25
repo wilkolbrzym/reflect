@@ -1199,6 +1199,227 @@ static void test_replay_artifact_errors(void) {
   CHECK(artifact.directory[0] == '\0');
 }
 
+static const reflectsan_rt_site_descriptor* find_site(const char* function,
+                                                      const char* check_class) {
+  const reflectsan_rt_site_descriptor* manifest =
+      reflectsan_rt_site_manifest();
+  size_t index;
+  for (index = 0; index < REFLECTSAN_RT_SITE_MANIFEST_COUNT; ++index) {
+    if (strcmp(manifest[index].function, function) == 0 &&
+        strcmp(manifest[index].check_class, check_class) == 0) {
+      return &manifest[index];
+    }
+  }
+  return NULL;
+}
+
+static void test_witness(void) {
+  reflectsan_rt_diagnostic diagnostic;
+  CHECK(reflectsan_rt_witness_check_text_range(16U, 2U, 3U, &diagnostic) == 1);
+  CHECK(diagnostic.code == 0U);
+  CHECK(reflectsan_rt_witness_check_text_range(16U, 17U, 0U, &diagnostic) ==
+        0);
+  CHECK(diagnostic.code == 1000U);
+  CHECK(diagnostic.offset == 17U);
+  CHECK(diagnostic.limit == 16U);
+  CHECK(strcmp(diagnostic.detail, "text offset exceeds arena size") == 0);
+
+  reflectsan_rt_parser_witness parser = {4U, 5U, 0U, 0U, 0U, 0U, 1U};
+  CHECK(reflectsan_rt_witness_check_parser(&parser, &diagnostic) == 0);
+  CHECK(diagnostic.code == 1027U);
+  CHECK(diagnostic.offset == 5U);
+  CHECK(diagnostic.limit == 4U);
+  parser.position = 4U;
+  parser.source_base = UINT64_C(0xFFFFFFFF) - 1U;
+  CHECK(reflectsan_rt_witness_check_parser(&parser, &diagnostic) == 0);
+  CHECK(diagnostic.code == 1028U);
+  parser.source_base = 0U;
+  parser.depth = 2U;
+  parser.max_depth = 1U;
+  parser.require_empty_pending = 0U;
+  CHECK(reflectsan_rt_witness_check_parser(&parser, &diagnostic) == 0);
+  CHECK(diagnostic.code == 1030U);
+  parser.depth = 0U;
+  parser.pending_count = 2U;
+  parser.require_empty_pending = 1U;
+  CHECK(reflectsan_rt_witness_check_parser(&parser, &diagnostic) == 0);
+  CHECK(diagnostic.code == 1029U);
+  parser.pending_count = 0U;
+  CHECK(reflectsan_rt_witness_check_parser(&parser, &diagnostic) == 1);
+  CHECK(reflectsan_rt_witness_check_parser(NULL, &diagnostic) == 0);
+  CHECK(diagnostic.code == 0U);
+
+  CHECK(reflectsan_rt_witness_check_ondemand_token_pointer(3U, 3U,
+                                                           &diagnostic) == 0);
+  CHECK(diagnostic.code == 1031U);
+  CHECK(reflectsan_rt_witness_check_ondemand_token_index(3U, 3U,
+                                                         &diagnostic) == 0);
+  CHECK(diagnostic.code == 1032U);
+  CHECK(reflectsan_rt_witness_check_ondemand_depth_walk(3U, 2U, 3U,
+                                                        &diagnostic) == 0);
+  CHECK(diagnostic.code == 1034U);
+  CHECK(diagnostic.length == 3U);
+
+  reflectsan_rt_simd_block_witness simd = {10U, 6U, 4U, 0xFU, 0x10U};
+  CHECK(reflectsan_rt_witness_check_simd_block(&simd, &diagnostic) == 0);
+  CHECK(diagnostic.code == 1047U);
+  CHECK(diagnostic.offset == 6U);
+  CHECK(diagnostic.length == 1U);
+  CHECK(diagnostic.limit == 4U);
+  simd.observed_mask = 0xFU;
+  CHECK(reflectsan_rt_witness_check_simd_block(&simd, &diagnostic) == 1);
+
+  CHECK(reflectsan_rt_witness_check_stream_segment(10U, 8U, 12U,
+                                                   &diagnostic) == 0);
+  CHECK(diagnostic.code == 1039U);
+  CHECK(reflectsan_rt_witness_check_stream_rebase(10U, 8U, 5U,
+                                                  &diagnostic) == 0);
+  CHECK(diagnostic.code == 1040U);
+  CHECK(reflectsan_rt_witness_check_patch_path_token("\xC0\xAF", 2U,
+                                                     &diagnostic) == 0);
+  CHECK(diagnostic.code == 1035U);
+  CHECK(diagnostic.index == 0U);
+  CHECK(diagnostic.limit == 2U);
+  CHECK(reflectsan_rt_witness_check_patch_frame_next(4U, 5U, &diagnostic) ==
+        0);
+  CHECK(diagnostic.code == 1036U);
+  CHECK(reflectsan_rt_witness_check_patch_node(9U, &diagnostic) == 0);
+  CHECK(diagnostic.code == 1038U);
+
+  CHECK(reflectsan_rt_witness_check_builder_mark(5U, 4U, &diagnostic) == 0);
+  CHECK(diagnostic.code == 1042U);
+  CHECK(reflectsan_rt_witness_check_builder_mark_history(0U, 0U, 0U,
+                                                         &diagnostic) == 1);
+  CHECK(reflectsan_rt_witness_check_builder_mark_history(4U, 4U, 4U,
+                                                         &diagnostic) == 1);
+  CHECK(reflectsan_rt_witness_check_builder_mark_history(1U, 5U, 3U,
+                                                         &diagnostic) == 0);
+  CHECK(diagnostic.code == 1042U);
+  CHECK(diagnostic.offset == 1U);
+  CHECK(diagnostic.length == 3U);
+  CHECK(diagnostic.limit == 5U);
+  CHECK(strcmp(diagnostic.detail,
+               "builder mark precedes previously closed range") == 0);
+  CHECK(reflectsan_rt_witness_check_builder_mark_history(1U, 2U, 5U,
+                                                         &diagnostic) == 0);
+  CHECK(strcmp(diagnostic.detail,
+               "builder mark history exceeds the current table size") == 0);
+  CHECK(reflectsan_rt_witness_check_builder_node_index(8U, 8U,
+                                                       &diagnostic) == 0);
+  CHECK(diagnostic.code == 1043U);
+  CHECK(reflectsan_rt_witness_check_builder_size(UINT64_C(4294967295), 1U,
+                                                 &diagnostic) == 0);
+  CHECK(diagnostic.code == 1045U);
+  CHECK(reflectsan_rt_witness_check_builder_pool_class(17U, 0U, 16U, 19U,
+                                                       &diagnostic) == 0);
+  CHECK(diagnostic.code == 1044U);
+  CHECK(diagnostic.limit == 16U);
+  CHECK(reflectsan_rt_witness_check_builder_pool_class(16U, 0U, 16U, 19U,
+                                                       &diagnostic) == 1);
+
+  CHECK(reflectsan_rt_witness_check_escape_decode("caf\xC3\xA9", 5U,
+                                                  &diagnostic) == 1);
+  CHECK(reflectsan_rt_witness_check_escape_decode("\xC0\xAF", 2U,
+                                                  &diagnostic) == 0);
+  CHECK(diagnostic.code == 1049U);
+  CHECK(diagnostic.index == 0U);
+  CHECK(diagnostic.offset == 0U);
+  CHECK(diagnostic.length == REFLECTSAN_RT_NO_VALUE);
+  CHECK(diagnostic.limit == 2U);
+  CHECK(strcmp(diagnostic.detail,
+               "decoded string output is not valid UTF-8") == 0);
+  CHECK(reflectsan_rt_witness_check_escape_decode(NULL, 9U, &diagnostic) == 1);
+  CHECK(reflectsan_rt_witness_check_utf8("\xED\xA0\x80", 3U, &diagnostic) ==
+        0);
+  CHECK(diagnostic.code == 1025U);
+
+  const reflectsan_rt_site_descriptor* array_mark = find_site(
+      "reflect::engine::builder::make_array_since", "builder-mark");
+  const reflectsan_rt_site_descriptor* decode_site = find_site(
+      "reflect::json::scanner::decode_string", "escape-decode");
+  CHECK(array_mark != NULL);
+  CHECK(decode_site != NULL);
+  if (array_mark == NULL || decode_site == NULL) {
+    return;
+  }
+
+  reflectsan_rt_witness_state state;
+  memset(&state, 0xA5, sizeof(state));
+  CHECK(reflectsan_rt_witness_init(&state, 8U) == 1);
+  CHECK(state.checks_checked == 0U);
+  CHECK(state.violations_seen == 0U);
+  CHECK(state.violation_seen == 0U);
+  CHECK(state.report.limit == 8U);
+  CHECK(state.report.entry_count == 0U);
+
+  CHECK(reflectsan_rt_witness_builder_mark_history(
+            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+  CHECK(state.checks_checked == 1U);
+  CHECK(state.violation_seen == 0U);
+  CHECK(state.report.entry_count == 0U);
+
+  CHECK(reflectsan_rt_witness_builder_mark_history(
+            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+  CHECK(reflectsan_rt_witness_builder_mark_history(
+            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+  CHECK(reflectsan_rt_witness_builder_mark_history(
+            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+
+  reflectsan_rt_diagnostic hook_diagnostic;
+  CHECK(reflectsan_rt_witness_check_builder_mark_history(0U, 1U, 1U,
+                                                         &hook_diagnostic) ==
+        1);
+  CHECK(reflectsan_rt_witness_builder_mark_history(
+            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+
+  CHECK(reflectsan_rt_witness_escape_decode(
+            &state, decode_site->site_id, "\xC0\xAF", 2U) == 0);
+  CHECK(state.checks_checked == 6U);
+  CHECK(state.violation_seen == 1U);
+  CHECK(state.violations_seen == 1U);
+  CHECK(state.report.entry_count == 1U);
+  CHECK(state.report.entries[0].sequence == 0U);
+  CHECK(state.report.entries[0].site_id == decode_site->site_id);
+  CHECK(state.report.entries[0].code == 1049U);
+  CHECK(state.report.entries[0].index == 0U);
+  CHECK(state.report.entries[0].offset == 0U);
+  CHECK(state.report.entries[0].length == REFLECTSAN_RT_NO_VALUE);
+  CHECK(state.report.entries[0].limit == 2U);
+  CHECK(strcmp(state.report.entries[0].file,
+               "src/formats/json/scanner.cppm") == 0);
+  CHECK(strcmp(state.report.entries[0].function,
+               "reflect::json::scanner::decode_string") == 0);
+  CHECK(strcmp(state.report.entries[0].detail,
+               "decoded string output is not valid UTF-8") == 0);
+
+  CHECK(reflectsan_rt_witness_escape_decode(
+            &state, decode_site->site_id, "\xC0\xAF", 2U) == 0);
+  CHECK(state.report.entry_count == 1U);
+  CHECK(state.report.dropped_count == 1U);
+  CHECK(state.checks_checked == 7U);
+
+  CHECK(reflectsan_rt_witness_parser(&state, array_mark->site_id, NULL) == 0);
+  CHECK(state.checks_checked == 7U);
+  CHECK(reflectsan_rt_witness_parser(&state, 0U, &parser) == 1);
+  CHECK(state.checks_checked == 8U);
+
+  char report[4096];
+  int complete = -1;
+  const size_t report_length = reflectsan_rt_report_render_fixed(
+      &state.report, report, sizeof(report), "full",
+      REFLECTSAN_RT_NO_VALUE, &complete);
+  CHECK(complete == 1);
+  CHECK(report_length < sizeof(report));
+  report[report_length] = '\0';
+  CHECK(strstr(report, "\"name\":\"escape_decode_invalid\"") != NULL);
+  CHECK(strstr(report, "\"file\":\"src/formats/json/scanner.cppm\"") != NULL);
+  CHECK(strstr(report, "\"dropped_count\":1") != NULL);
+
+  CHECK(reflectsan_rt_witness_init(NULL, 8U) == 0);
+  CHECK(reflectsan_rt_witness_builder_mark_history(NULL, 0U, 0U, 1U, 1U) ==
+        0);
+}
+
 int main(void) {
   test_metadata();
   test_sites();
@@ -1213,6 +1434,7 @@ int main(void) {
   test_replay_helpers();
   test_replay_metadata();
   test_replay_artifact_errors();
+  test_witness();
   if (failures != 0) {
     fprintf(stderr, "%d C ABI check(s) failed\n", failures);
     return 1;

@@ -1239,6 +1239,16 @@ inline void check_builder_mark_witness(std::size_t mark,
                             site_id, current_size);
 }
 
+inline void check_builder_mark_history_witness(
+    std::size_t mark, std::size_t current_size, std::size_t previous_end,
+    std::uint32_t site_id) noexcept {
+  runtime_state& state = active_runtime();
+  ++state.checks_checked;
+  detail::report_if_invalid(
+      core::check_builder_mark_history(mark, current_size, previous_end),
+      site_id, current_size);
+}
+
 inline void check_text_range_witness(std::size_t arena_size,
                                      std::uint32_t offset,
                                      std::uint32_t length,
