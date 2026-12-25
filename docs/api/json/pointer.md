@@ -28,6 +28,19 @@ std::optional<engine::value> find(const engine::document& doc,
 
 bool contains(const engine::value& root, std::string_view pointer);
 bool contains(const engine::document& doc, std::string_view pointer);
+
+engine::result<engine::document> set(const engine::value& root,
+                                     std::string_view pointer,
+                                     const engine::value& replacement);
+engine::result<engine::document> set(const engine::document& doc,
+                                     std::string_view pointer,
+                                     const engine::value& replacement);
+engine::result<engine::document> set(const engine::value& root,
+                                     const token_sequence& tokens,
+                                     const engine::value& replacement);
+engine::result<engine::document> set(const engine::document& doc,
+                                     const token_sequence& tokens,
+                                     const engine::value& replacement);
 ```
 
 `format` accepts a `token_sequence` (including an initializer list of
@@ -135,6 +148,35 @@ nested documents and long pointers do not grow the call stack.
   details; use `resolve` when diagnostics are needed.
 - The `engine::document` overloads forward to `doc.root()`, so a
   default-constructed document behaves like an invalid value handle.
+
+## Setter (`set`)
+
+- `set` deep-copies the root value into a new `engine::document` and replaces
+  the value addressed by the pointer or decoded token sequence. The source
+  document and value are never modified.
+- Root handling matches resolution: the empty pointer or empty token sequence
+  replaces the whole document root (including a scalar root). A nonempty
+  pointer on a scalar root reports `type_mismatch` with message
+  `pointer step into scalar value` after syntax validation.
+- The target must already exist. Missing object keys, invalid or
+  out-of-range array indices, scalar traversal, invalid escapes, and malformed
+  leading-token syntax report the same codes, messages, and zero-location
+  diagnostics as `resolve`. The document/value pointer overloads put the raw
+  pointer bytes in `path`; token-sequence overloads put `format(tokens)` in
+  `path`.
+- Validation order is root validity, pointer syntax (for the pointer
+  overload), traversal, then replacement validity. An invalid replacement
+  handle reports `type_mismatch` with message `invalid replacement value` and
+  `path` equal to the pointer or formatted token sequence.
+- Object lookup matches resolution: the first stored member with the decoded
+  key is replaced. Duplicate members after it and member order are preserved,
+  so a low-level duplicate-key document keeps all stored members while
+  `resolve` observes the updated first match; parsed documents keep their
+  configured duplicate policy.
+- Array tokens use the RFC 6901 grammar and update existing elements only;
+  index `size` is `out_of_range` and `-` is invalid.
+- Setter errors use `offset = line = column = 0` and do not include located
+  source positions.
 
 ## Ownership, lifetime, and thread safety
 
