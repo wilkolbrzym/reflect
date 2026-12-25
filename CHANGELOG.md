@@ -49,6 +49,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **performance, serializer, tests:** Performance: Streamline serializer number and formatting hot paths ([#131](https://github.com/wilkolbrzym/reflect/pull/131)).
 - **json, performance, tests:** Performance: Streamline stream and validation hot paths ([#135](https://github.com/wilkolbrzym/reflect/pull/135)).
 - **json, parser, tests:** Performance: Streamline DOM parser hot paths ([#121](https://github.com/wilkolbrzym/reflect/pull/121)).
+- **docs, json, performance, tests:** Performance: Streamline lookup and traversal caches ([#123](https://github.com/wilkolbrzym/reflect/pull/123)).
 
 ### Fixed
 
