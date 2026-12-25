@@ -61,6 +61,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, tests:** Performance: Streamline JSON Patch diff and apply hot paths ([#249](https://github.com/wilkolbrzym/reflect/pull/249)).
 - **json, reflection, tests:** Performance: Streamline reflected parse and conversion paths ([#251](https://github.com/wilkolbrzym/reflect/pull/251)).
 - **api, docs, json, performance, tests:** Performance: Add ordered object lookup cursor ([#187](https://github.com/wilkolbrzym/reflect/pull/187)).
+- **json, tests:** Performance: Streamline typed JSON builder construction and file IO paths ([#261](https://github.com/wilkolbrzym/reflect/pull/261)).
 
 ### Fixed
 
