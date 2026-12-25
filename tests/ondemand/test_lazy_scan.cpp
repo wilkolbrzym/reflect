@@ -1,15 +1,18 @@
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <source_location>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 import reflect.engine;
 import reflect.engine.format;
 import reflect.json.lazy_scan;
+import reflect.json.ondemand;
 import reflect.json.scanner;
 import reflect.test.harness;
 
@@ -1338,3 +1341,538 @@ void expect_lazy_parity(std::string_view input, const parse_options& options,
         expect_lazy_parity(input, lenient);
       }
     }};
+
+
+template <class A, class B>
+static void check_equal_msg(const A& actual, const B& expected,
+                            std::string_view message) {
+  reflect::test::check(actual == expected, message);
+}
+
+// @test lazy_scan.view_lookup_parity
+[[maybe_unused]] static const registrar test_lazy_scan_view_lookup_parity{
+    "lazy_scan.view_lookup_parity", [] {
+      using reflect::json::lazy::view;
+      const std::vector<std::string> inputs{
+          "{\"a\":1,\"b\":-2.5,\"c\":\"plain\",\"d\":true,\"e\":null,"
+          "\"f\":[1,2,3],\"g\":{\"h\":\"i\"}}",
+          "{}",
+          "{\"a\\u0062\":1,\"c\\/d\":2,\"\\u0000\":3,\"\":4}",
+          "{\"k\":1,\"k\":2,\"j\":3}",
+          bytes({'{', '"', 'k', 0xC3, 0xA9, '"', ':', '"', 0xE4, 0xB8,
+                 0xAD, '"', '}'}),
+          "{\"outer\":{\"inner\":[10,20,{\"leaf\":\"v\"}]}}",
+          "[0,1,2,3]",
+          "{\"a\":18446744073709551615,\"b\":-9223372036854775808,"
+          "\"c\":1e400,\"d\":-0.0}",
+          "null",
+          "true",
+          "123",
+          "\"plain\"",
+          "\"a\\nb\"",
+      };
+      const std::vector<std::string> keys{
+          "a", "ab", "c/d", "", "k", "j", "missing", "c",
+          bytes({'k', 0xC3, 0xA9})};
+      for (const std::string& input : inputs) {
+        for (const duplicate_keys policy :
+             {duplicate_keys::last_wins, duplicate_keys::first_wins}) {
+          parse_options options;
+          options.duplicates = policy;
+          auto lazy = lazy_document::scan(input, options);
+          if (!lazy) {
+            fail("lazy scan failed for " + quote(input));
+          }
+          auto root = lazy->root();
+          if (!root) {
+            fail("lazy root failed for " + quote(input) + ": " +
+                 reflect::test::describe(root.error()));
+          }
+          auto canonical =
+              reflect::json::ondemand::parse(input, options);
+          if (!canonical) {
+            fail("ondemand parse failed for " + quote(input));
+          }
+          const auto eager_root = canonical->root();
+          check(root->kind() ==
+                    (eager_root.is_object()
+                         ? token_kind::object
+                         : eager_root.is_array()
+                               ? token_kind::array
+                               : root->kind()),
+                "root kind mismatch for " + quote(input));
+          const auto lazy_count = root->count_elements();
+          if (!lazy_count) {
+            fail("lazy count failed for " + quote(input));
+          }
+          check_equal_msg(*lazy_count, eager_root.size(),
+                   "root count mismatch for " + quote(input));
+
+          if (root->is_object()) {
+            for (const std::string& key : keys) {
+              auto found = root->find_field(key);
+              if (!found) {
+                fail("lazy find_field error for " + quote(input) + " key " +
+                     quote(key) + ": " +
+                     reflect::test::describe(found.error()));
+              }
+              const auto expected = eager_root.find_field(key);
+              check(found->has_value() == expected.has_value(),
+                    "presence mismatch for " + quote(input) + " key " +
+                        quote(key));
+              if (!found->has_value()) {
+                continue;
+              }
+              const view& actual = **found;
+              const auto& eager_value = *expected;
+              check_equal_msg(actual.offset(), eager_value.offset(),
+                       "offset mismatch for key " + quote(key));
+              check(actual.type() == eager_value.type(),
+                    "type mismatch for key " + quote(key));
+              check(actual.is_null() == eager_value.is_null(),
+                    "is_null mismatch");
+              check(actual.is_bool() == eager_value.is_bool(),
+                    "is_bool mismatch");
+              check(actual.is_number() == eager_value.is_number(),
+                    "is_number mismatch");
+              check(actual.is_string() == eager_value.is_string(),
+                    "is_string mismatch");
+              check(actual.is_array() == eager_value.is_array(),
+                    "is_array mismatch");
+              check(actual.is_object() == eager_value.is_object(),
+                    "is_object mismatch");
+              check(actual.is_scalar() == eager_value.is_scalar(),
+                    "is_scalar mismatch");
+              check(actual.as_string() == eager_value.as_string(),
+                    "as_string mismatch for key " + quote(key));
+              check(actual.as_bool() == eager_value.as_bool(),
+                    "as_bool mismatch for key " + quote(key));
+              check(actual.as_int64() == eager_value.as_int64(),
+                    "as_int64 mismatch for key " + quote(key));
+              check(actual.as_double() == eager_value.as_double(),
+                    "as_double mismatch for key " + quote(key));
+              if (!actual.is_array() && !actual.is_object()) {
+                check(actual.raw() == eager_value.raw(),
+                      "raw mismatch for key " + quote(key));
+                check(actual.raw_string() == eager_value.raw_string(),
+                      "raw_string mismatch for key " + quote(key));
+              }
+              const auto a_str = actual.get_string();
+              const auto e_str = eager_value.get_string();
+              check(a_str.has_value() == e_str.has_value(),
+                    "get_string status mismatch");
+              if (a_str) {
+                check_equal_msg(*a_str, *e_str, "get_string value mismatch");
+              }
+              const auto a_i64 = actual.get_int64();
+              const auto e_i64 = eager_value.get_int64();
+              check(a_i64.has_value() == e_i64.has_value(),
+                    "get_int64 status mismatch");
+              if (a_i64) {
+                check_equal_msg(*a_i64, *e_i64, "get_int64 value mismatch");
+              } else {
+                expect_same_error(a_i64.error(), e_i64.error(), input);
+              }
+              const auto a_dbl = actual.get_double();
+              const auto e_dbl = eager_value.get_double();
+              check(a_dbl.has_value() == e_dbl.has_value(),
+                    "get_double status mismatch");
+              if (a_dbl) {
+                check_equal_msg(*a_dbl, *e_dbl, "get_double value mismatch");
+              } else {
+                expect_same_error(a_dbl.error(), e_dbl.error(), input);
+              }
+              const auto a_u64 = actual.get_uint64();
+              const auto e_u64 = eager_value.get_uint64();
+              check(a_u64.has_value() == e_u64.has_value(),
+                    "get_uint64 status mismatch");
+              if (a_u64) {
+                check_equal_msg(*a_u64, *e_u64, "get_uint64 value mismatch");
+              } else {
+                expect_same_error(a_u64.error(), e_u64.error(), input);
+              }
+              const auto a_bool = actual.get_bool();
+              const auto e_bool = eager_value.get_bool();
+              check(a_bool.has_value() == e_bool.has_value(),
+                    "get_bool status mismatch");
+              if (a_bool) {
+                check_equal_msg(*a_bool, *e_bool, "get_bool value mismatch");
+              } else {
+                expect_same_error(a_bool.error(), e_bool.error(), input);
+              }
+            }
+            auto unordered = root->find_field_unordered("missing");
+            if (!unordered || unordered->has_value()) {
+              fail("unordered missing-key mismatch for " + quote(input));
+            }
+            std::vector<std::string> actual_keys;
+            std::vector<std::string> eager_keys;
+            auto iterated = root->for_each_member(
+                [&](std::string_view key, view) { actual_keys.emplace_back(key); });
+            if (!iterated) {
+              fail("for_each_member failed for " + quote(input));
+            }
+            for (const auto member : eager_root.members()) {
+              eager_keys.emplace_back(member.key);
+            }
+            check_equal_msg(actual_keys.size(), eager_keys.size(),
+                     "member count mismatch for " + quote(input));
+            for (std::size_t i = 0; i < actual_keys.size(); ++i) {
+              check_equal_msg(actual_keys[i], eager_keys[i],
+                       "member key mismatch");
+            }
+          }
+          if (root->is_array()) {
+            for (std::size_t i = 0; i <= root->count_elements().value_or(0);
+                 ++i) {
+              auto item = root->at_index(i);
+              if (!item) {
+                fail("at_index error for " + quote(input));
+              }
+              const bool expected_in_range =
+                  i < eager_root.size();
+              check(item->has_value() == expected_in_range,
+                    "at_index presence mismatch for " + quote(input));
+              if (expected_in_range) {
+                check_equal_msg((*item)->offset(), eager_root[i].offset(),
+                         "at_index offset mismatch");
+                check((*item)->raw() == eager_root[i].raw(),
+                      "at_index raw mismatch");
+              }
+            }
+            std::vector<std::string> actual_raw;
+            auto iterated = root->for_each_element(
+                [&](view item) { actual_raw.emplace_back(item.raw()); });
+            if (!iterated) {
+              fail("for_each_element failed for " + quote(input));
+            }
+            check_equal_msg(actual_raw.size(), eager_root.size(),
+                     "element count mismatch for " + quote(input));
+            for (std::size_t i = 0; i < actual_raw.size(); ++i) {
+              check_equal_msg(actual_raw[i], eager_root[i].raw(),
+                       "element raw mismatch");
+            }
+          }
+          if (root->is_scalar()) {
+            check(root->type() == eager_root.type(), "scalar type");
+            check(root->raw() == eager_root.raw(), "scalar raw");
+            check(root->as_string() == eager_root.as_string(),
+                  "scalar as_string");
+            check(root->as_bool() == eager_root.as_bool(), "scalar as_bool");
+            check(root->as_int64() == eager_root.as_int64(),
+                  "scalar as_int64");
+            check(root->as_double() == eager_root.as_double(),
+                  "scalar as_double");
+          }
+        }
+      }
+      // Nested container views: field lookup and iteration from a child view.
+      const std::string nested =
+          "{\"first\":{\"inner\":[10,20,{\"leaf\":\"v\"}]},\"second\":4}";
+      auto lazy = lazy_document::scan(nested);
+      auto root = lazy->root();
+      auto first = root->find_field("first");
+      if (!first || !first->has_value()) {
+        fail("nested first lookup failed");
+      }
+      auto inner = (*first)->find_field("inner");
+      if (!inner || !inner->has_value()) {
+        fail("nested inner lookup failed");
+      }
+      auto leaf_obj = (*inner)->at_index(2);
+      if (!leaf_obj || !leaf_obj->has_value()) {
+        fail("nested at_index failed");
+      }
+      auto leaf = (*leaf_obj)->find_field("leaf");
+      if (!leaf || !leaf->has_value() ||
+          (*leaf)->as_string() != "v") {
+        fail("nested leaf lookup mismatch");
+      }
+      check_equal_msg((*leaf)->current_depth(), std::size_t{4},
+               "nested depth mismatch");
+    }};
+
+// @test lazy_scan.view_errors_and_options
+[[maybe_unused]] static const registrar test_lazy_scan_view_errors_and_options{
+    "lazy_scan.view_errors_and_options", [] {
+      using reflect::json::lazy::view;
+      const std::vector<std::string> invalid{
+          "{\"a\":1,\"b\":}",
+          "{\"a\":}",
+          "{\"a\":1,}",
+          "{\"\\q\":1}",
+          "{\"a\":1 \"b\":2}",
+          "{\"a\":\"\\uD800\"}",
+          "{\"a\":01}",
+          "{\"a\":[1,2}",
+          "tru",
+          "1 2",
+          bytes({'{', '"', 'k', '"', ':', '"', 0xFF, '"', '}'}),
+      };
+      for (const std::string& input : invalid) {
+        auto canonical = reflect::json::scanner::build(input);
+        check(!canonical.has_value(), "expected canonical failure");
+        auto lazy = lazy_document::scan(input);
+        if (!lazy) {
+          expect_same_error(lazy.error(), canonical.error(), input);
+          continue;
+        }
+        auto root = lazy->root();
+        if (!root) {
+          expect_same_error(root.error(), canonical.error(), input);
+          continue;
+        }
+        if (root->is_object()) {
+          auto found = root->find_field("a");
+          if (!found) {
+            expect_same_error(found.error(), canonical.error(), input);
+            continue;
+          }
+        }
+        auto count = root->count_elements();
+        if (!count) {
+          expect_same_error(count.error(), canonical.error(), input);
+          continue;
+        }
+        auto validated = lazy->validate();
+        if (validated) {
+          fail("expected lazy view error for " + quote(input));
+        }
+        expect_same_error(validated.error(), canonical.error(), input);
+      }
+
+      // First-wins can stop before a later malformed member; last-wins scans
+      // the complete object and reports the canonical error.
+      const std::string late_error = "{\"a\":1,\"b\":}";
+      auto canonical = reflect::json::scanner::build(late_error);
+      check(!canonical.has_value(), "canonical must reject late error");
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      auto first_doc = lazy_document::scan(late_error, first);
+      auto first_root = first_doc->root();
+      auto first_found = first_root->find_field("a");
+      if (!first_found || !first_found->has_value() ||
+          (*first_found)->as_int64() != 1) {
+        fail("first-wins prefix lookup must succeed");
+      }
+      parse_options last;
+      last.duplicates = duplicate_keys::last_wins;
+      auto last_doc = lazy_document::scan(late_error, last);
+      auto last_root = last_doc->root();
+      auto last_found = last_root->find_field("a");
+      if (last_found) {
+        fail("last-wins lookup must surface later error");
+      }
+      expect_same_error(last_found.error(), canonical.error(), late_error);
+
+      // Getters return the same type_mismatch diagnostics and offsets as
+      // ondemand values.
+      const std::string types =
+          "{\"s\":\"x\",\"n\":1.5,\"big\":18446744073709551615,"
+          "\"neg\":-9223372036854775809,\"b\":true,\"z\":null,\"o\":{}}";
+      auto lazy = lazy_document::scan(types);
+      auto root = lazy->root();
+      auto eager = reflect::json::ondemand::parse(types);
+      for (const char* key : {"s", "n", "big", "neg", "b", "z", "o"}) {
+        auto actual = root->find_field(key);
+        if (!actual || !actual->has_value()) {
+          fail("lookup missing for type test");
+        }
+        const auto expected = eager->root().find_field(key);
+        if (!expected) {
+          fail("ondemand lookup missing for type test");
+        }
+        const auto a_str = (*actual)->get_string();
+        const auto e_str = expected->get_string();
+        check(a_str.has_value() == e_str.has_value(),
+              "get_string status mismatch");
+        if (!a_str) {
+          expect_same_error(a_str.error(), e_str.error(), types);
+        }
+        const auto a_i64 = (*actual)->get_int64();
+        const auto e_i64 = expected->get_int64();
+        check(a_i64.has_value() == e_i64.has_value(),
+              "get_int64 status mismatch");
+        if (!a_i64) {
+          expect_same_error(a_i64.error(), e_i64.error(), types);
+        }
+        const auto a_u64 = (*actual)->get_uint64();
+        const auto e_u64 = expected->get_uint64();
+        check(a_u64.has_value() == e_u64.has_value(),
+              "get_uint64 status mismatch");
+        if (!a_u64) {
+          expect_same_error(a_u64.error(), e_u64.error(), types);
+        }
+        const auto a_dbl = (*actual)->get_double();
+        const auto e_dbl = expected->get_double();
+        check(a_dbl.has_value() == e_dbl.has_value(),
+              "get_double status mismatch");
+        if (!a_dbl) {
+          expect_same_error(a_dbl.error(), e_dbl.error(), types);
+        }
+        const auto a_bool = (*actual)->get_bool();
+        const auto e_bool = expected->get_bool();
+        check(a_bool.has_value() == e_bool.has_value(),
+              "get_bool status mismatch");
+        if (!a_bool) {
+          expect_same_error(a_bool.error(), e_bool.error(), types);
+        }
+      }
+
+      // validate_utf8 and max_depth option parity on view operations.
+      const std::string utf8_bad = bytes({'{', '"', 'k', '"', ':', '"', 0xFF,
+                                          '"', '}'});
+      parse_options strict;
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      auto strict_doc = lazy_document::scan(utf8_bad, strict);
+      auto strict_root = strict_doc->root();
+      auto strict_count = strict_root->count_elements();
+      auto strict_canonical = reflect::json::scanner::build(utf8_bad, strict);
+      check(!strict_canonical.has_value(), "strict canonical must reject");
+      if (strict_count) {
+        fail("strict view count must surface utf8 error");
+      }
+      expect_same_error(strict_count.error(), strict_canonical.error(),
+                        utf8_bad);
+      auto lenient_doc = lazy_document::scan(utf8_bad, lenient);
+      auto lenient_root = lenient_doc->root();
+      auto lenient_count = lenient_root->count_elements();
+      if (!lenient_count || *lenient_count != 1) {
+        fail("lenient view count must succeed");
+      }
+
+      const std::string deep = "[[[[1]]]]";
+      parse_options shallow;
+      shallow.max_depth = 2;
+      auto shallow_doc = lazy_document::scan(deep, shallow);
+      auto shallow_root = shallow_doc->root();
+      auto shallow_count = shallow_root->count_elements();
+      auto shallow_canonical = reflect::json::scanner::build(deep, shallow);
+      check(!shallow_canonical.has_value(), "shallow canonical must reject");
+      if (shallow_count) {
+        fail("shallow view count must surface depth error");
+      }
+      expect_same_error(shallow_count.error(), shallow_canonical.error(),
+                        deep);
+    }};
+
+// @test lazy_scan.view_iteration_and_concurrency
+[[maybe_unused]] static const registrar
+    test_lazy_scan_view_iteration_and_concurrency{
+        "lazy_scan.view_iteration_and_concurrency", [] {
+          using reflect::json::lazy::view;
+          std::string input = "{";
+          for (int i = 0; i < 96; ++i) {
+            if (i != 0) {
+              input.push_back(',');
+            }
+            input += "\"k" + std::to_string(i) + "\":";
+            if (i % 4 == 0) {
+              input += "\"v" + std::to_string(i) + "\"";
+            } else if (i % 4 == 1) {
+              input += std::to_string(i * 7);
+            } else if (i % 4 == 2) {
+              input += (i % 8 == 2) ? "true" : "false";
+            } else {
+              input += "null";
+            }
+          }
+          input += ",\"esc\\u0061ped\":99}";
+          auto lazy = lazy_document::scan(input);
+          auto root = lazy->root();
+          auto eager = reflect::json::ondemand::parse(input);
+          std::size_t seen = 0;
+          auto walked = root->for_each_member(
+              [&](std::string_view key, view item) {
+                const std::string_view expected_key =
+                    eager->root().key_at(seen);
+                check_equal_msg(key, std::string_view{expected_key},
+                         "wide key mismatch");
+                const auto expected_value = eager->root()[std::string{key}];
+                check(item.type() == expected_value.type(),
+                      "wide value type mismatch");
+                check(item.raw() == expected_value.raw(),
+                      "wide value raw mismatch");
+                ++seen;
+              });
+          if (!walked) {
+            fail("wide iteration failed");
+          }
+          check_equal_msg(seen, eager->root().size(), "wide member count");
+          auto count = root->count_elements();
+          if (!count) {
+            fail("wide count failed");
+          }
+          check_equal_msg(*count, eager->root().size(), "wide count mismatch");
+          auto escaped = root->find_field("escaped");
+          if (!escaped || !escaped->has_value() ||
+              (*escaped)->as_int64() != 99) {
+            fail("escaped field lookup mismatch");
+          }
+          auto unordered_escaped =
+              root->find_field_unordered("escaped");
+          if (!unordered_escaped || !unordered_escaped->has_value() ||
+              (*unordered_escaped)->as_int64() != 99) {
+            fail("unordered escaped field lookup mismatch");
+          }
+
+          // Concurrent const views share the document decode cache safely.
+          std::atomic<int> failures{0};
+          std::vector<std::thread> threads;
+          for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&, t]() {
+              for (int round = 0; round < 200; ++round) {
+                auto local_doc = lazy_document::scan(input);
+                if (!local_doc) {
+                  failures.fetch_add(1);
+                  continue;
+                }
+                auto local_root = local_doc->root();
+                if (!local_root) {
+                  failures.fetch_add(1);
+                  continue;
+                }
+                auto found = local_root->find_field("escaped");
+                if (!found || !found->has_value() ||
+                    (*found)->as_int64() != 99) {
+                  failures.fetch_add(1);
+                }
+                auto key = local_root->find_field(
+                    "k" + std::to_string(t + 10));
+                if (!key) {
+                  failures.fetch_add(1);
+                }
+              }
+            });
+          }
+          for (auto& thread : threads) {
+            thread.join();
+          }
+          threads.clear();
+          check_equal_msg(failures.load(), 0, "concurrent view failures");
+
+          // Concurrent reads share one document and its escaped-key cache.
+          auto shared = lazy_document::scan(input);
+          std::atomic<int> shared_failures{0};
+          for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&]() {
+              for (int round = 0; round < 500; ++round) {
+                auto shared_root = shared->root();
+                if (!shared_root) {
+                  shared_failures.fetch_add(1);
+                  continue;
+                }
+                auto found = shared_root->find_field("escaped");
+                if (!found || !found->has_value() ||
+                    (*found)->as_int64() != 99) {
+                  shared_failures.fetch_add(1);
+                }
+              }
+            });
+          }
+          for (auto& thread : threads) {
+            thread.join();
+          }
+          check_equal_msg(shared_failures.load(), 0, "shared concurrent failures");
+        }};

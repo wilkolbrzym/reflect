@@ -128,3 +128,137 @@ class cursor {
    event stream and replayed from the current position.
 4. Draining the cursor validates the complete input with the same acceptance
    and diagnostics as `scanner::build`.
+
+
+## `view`
+
+Module: `reflect.json.lazy_scan` (`import reflect.json.lazy_scan;`).
+Namespace: `reflect::json::lazy`.
+
+`view` is a lightweight on-demand handle over one value event produced by the
+lazy cursor. It borrows the `lazy_document` and keeps an independent cursor
+snapshot from the parent container so nested field lookup and iteration do not
+rescan earlier siblings. Every access validates only the prefix it reaches:
+unvisited input is not validated and cannot report an error. When an access
+reaches malformed input, the document cursor falls back to the canonical
+scanner and the operation returns that exact `engine::error` (offset, message,
+code, line, column, path). Getters report the same `type_mismatch`,
+`out_of_range`, and `number_out_of_range` diagnostics as on-demand values.
+
+```cpp
+class view {
+ public:
+  view() noexcept = default;
+  bool valid() const noexcept;
+  std::string_view source() const noexcept;
+  std::uint32_t offset() const noexcept;
+  const char* current_location() const noexcept;
+  std::size_t current_depth() const noexcept;
+  scanner::token_kind kind() const noexcept;
+  engine::kind type() const noexcept;
+
+  bool is_null() const noexcept;
+  bool is_bool() const noexcept;
+  bool is_int64() const noexcept;
+  bool is_double() const noexcept;
+  bool is_number() const noexcept;
+  bool is_string() const noexcept;
+  bool is_array() const noexcept;
+  bool is_object() const noexcept;
+  bool is_scalar() const noexcept;
+  std::optional<reflect::json::ondemand::number_type> number_type() const
+      noexcept;
+  bool is_number_type(reflect::json::ondemand::number_type expected) const
+      noexcept;
+  bool is_integer() const noexcept;
+  bool is_negative() const noexcept;
+
+  std::string_view raw() const noexcept;
+  std::string_view raw_json() const noexcept;
+  std::string_view raw_string() const noexcept;
+  std::string_view as_string() const noexcept;
+  bool as_bool() const noexcept;
+  std::int64_t as_int64() const noexcept;
+  double as_double() const noexcept;
+
+  engine::result<std::string_view> get_string() const;
+  engine::result<std::int64_t> get_int64() const;
+  engine::result<std::int32_t> get_int32() const;
+  engine::result<std::int16_t> get_int16() const;
+  engine::result<std::int8_t> get_int8() const;
+  engine::result<std::uint64_t> get_uint64() const;
+  engine::result<std::uint32_t> get_uint32() const;
+  engine::result<std::uint16_t> get_uint16() const;
+  engine::result<std::uint8_t> get_uint8() const;
+  engine::result<double> get_double() const;
+  engine::result<bool> get_bool() const;
+
+  engine::result<std::optional<view>> find_field(
+      std::string_view key) const noexcept;
+  engine::result<std::optional<view>> find_field_unordered(
+      std::string_view key) const noexcept;
+  template <std::size_t N>
+  engine::result<std::optional<view>> find_field(
+      const char (&key)[N]) const noexcept;
+  template <std::size_t N>
+  engine::result<std::optional<view>> find_field_unordered(
+      const char (&key)[N]) const noexcept;
+  engine::result<std::optional<view>> at_index(
+      std::size_t index) const noexcept;
+
+  engine::result<std::size_t> count_elements() const noexcept;
+  template <class F>
+  engine::result<void> for_each_member(F&& fn) const noexcept;
+  template <class F>
+  engine::result<void> for_each_element(F&& fn) const noexcept;
+};
+
+engine::result<view> lazy_document::root() const noexcept;
+```
+
+- `root()` consumes the root event; malformed root input returns the canonical
+  scanner error. The returned view must not outlive the document.
+- `find_field` / `find_field_unordered` are stateless order-insensitive
+  aliases like the on-demand equivalents. They compare decoded key bytes
+  (unescaped keys compare zero-copy; escaped keys decode through the document
+  cache) and honor `duplicates`: `first_wins` returns the first match without
+  validating the remaining suffix, while `last_wins` scans the complete object
+  and returns the last match. Missing keys and non-object values return
+  `nullopt`; malformed input reached during the scan returns the canonical
+  scanner error. Each call starts from the view's cursor snapshot, so repeated
+  `last_wins` lookups over one wide object rescan it from the start; use
+  `for_each_member` when visiting every member.
+- `at_index` scans an array up to the requested zero-based element. Missing
+  indices and non-array values return `nullopt`; malformed input reached before
+  the target returns the canonical scanner error.
+- `for_each_member` calls `fn(std::string_view key, view value)` in source
+  order; `for_each_element` calls `fn(view value)`. Unescaped keys and scalar
+  strings are zero-copy views into the caller input; escaped strings are
+  decoded once into a document cache with stable addresses. Iteration stops at
+  the first malformed item and returns the canonical scanner error. Non-object
+  / non-array views iterate zero items and succeed.
+- `count_elements()` drains and validates the complete container subtree and
+  returns its arity (`0` for scalars). It returns the canonical scanner error
+  on malformed input.
+- `raw()` returns the full token lexeme for scalars and strings; container
+  views do not retain a closing offset, so `raw()` is empty for arrays and
+  objects. `raw_string()` returns the bytes between quotes with escapes
+  intact.
+- Concurrent const access is safe: each view owns its cursor snapshot and
+  escaped-string decoding is synchronized per document. Views are copyable
+  value handles like on-demand `value` handles.
+
+Example:
+
+```cpp
+auto doc = reflect::json::lazy::lazy_document::scan(input);
+auto root = doc->root();
+if (!root) return root.error();
+auto record = (*root).at_index(0);
+if (!record || !record->has_value()) return ...;
+auto name = (**record).find_field("name");
+if (!name) return name.error();  // canonical diagnostic when malformed
+if (name->has_value()) {
+  std::string_view text = (**name).as_string();  // zero-copy when unescaped
+}
+```
