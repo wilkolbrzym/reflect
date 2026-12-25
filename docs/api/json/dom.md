@@ -234,7 +234,10 @@ reuse differ.
   (`node_count() == 0`, `empty() == true`) while the exact parse error is
   returned. `parse_into_borrowed(out, padded_string_view)` combines slot reuse
   with the borrowed lifetime contract. Earlier documents are never affected;
-  reuse applies only to the explicit `out` slot.
+  reuse applies only to the explicit `out` slot. `input` must not reference
+  storage owned by `out` (for example a string view obtained from `out`'s
+  previous document); copy such views into independent storage before parsing
+  into the same slot.
 - **`validate`:** delegates to `reflect::json::validate`, a scanner-based
   grammar check with the stored options. It validates syntax, escapes, raw
   UTF-8, depth up to the clamped `hard_max_depth`, duplicate policy, and
@@ -292,18 +295,6 @@ across iterations, and with `parse_into_borrowed` to reuse the output slot's
 structural capacity as well. The parser facade itself performs no per-parse
 heap allocation beyond what the existing parser and document storage require.
 
-### Thread safety
-
-A `parser` instance is not synchronized. Its parse methods reuse the stored
-scratch workspace, so concurrent calls on one instance (including const calls)
-require external synchronization. Separate `parser` instances, `padded_string`
-buffers, documents, and validation calls are independent and safe to use
-concurrently as long as each object is not concurrently modified. Borrowed
-documents must be destroyed before their backing buffer is modified or
-destroyed. The underlying document allocation pool uses short internal
-critical sections. Malformed JSON does not throw; allocation failures can
-propagate as `std::bad_alloc`.
-
 ## Integration
 
 - `reflect.json.parser` remains the authoritative DOM parser and provides
@@ -316,17 +307,20 @@ propagate as `std::bad_alloc`.
 - `reflect::json::parse`, `parse_many`, `validate`, and `validate_many`
   keep their existing signatures and behavior; this module is additive.
 - Padded input is an optional API contract. The engine scanners continue to
-  accept bounded unpadded views. The DOM fixed-width tail masking remains the
-  fallback path; the padded input contract is consumed here by the zero-copy
-  borrowed DOM slice (`parse_borrowed`), which preserves exact acceptance and
-  diagnostics for both padded and unpadded views.
+  accept bounded unpadded views and the DOM parser keeps its fixed-width tail
+  masking. `parse_borrowed` uses the padded-input lifetime contract to avoid
+  copying unescaped source ranges while preserving exact acceptance and
+  diagnostics for both padded and unpadded views; it does not introduce a
+  separate tail-load scanner path.
 
 ## Thread safety
 
-A `parser` instance is not synchronized; concurrent calls on one instance must
-be externally synchronized if its options are mutated. Separate `parser`
-instances, `padded_string` buffers, and validation calls are independent and
-safe to use concurrently as long as each object is not concurrently modified.
-The underlying document allocation pool uses short internal critical sections.
-Malformed JSON does not throw; allocation failures can propagate as
-`std::bad_alloc`.
+A `parser` instance is not synchronized. Its parse methods reuse the stored
+scratch workspace, so concurrent calls on one instance (including const calls)
+require external synchronization. Separate `parser` instances, `padded_string`
+buffers, documents, and validation calls are independent and safe to use
+concurrently as long as each object is not concurrently modified. Borrowed
+documents must be destroyed before their backing buffer is modified or
+destroyed. The underlying document allocation pool uses short internal
+critical sections. Malformed JSON does not throw; allocation failures can
+propagate as `std::bad_alloc`.
