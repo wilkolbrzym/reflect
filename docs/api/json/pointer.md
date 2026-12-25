@@ -198,9 +198,9 @@ This module adds explicit token-sequence parse/format functions plus
 `reflect.json.patch` uses the same pointer grammar for RFC 6902 `path` and
 `from` fields.
 
-`reflect.json.ondemand` imports this module and reuses `parse`, token escaping,
-array index parsing, and the error constructors for its own `resolve`/`find`/
-`contains` overloads over on-demand values and documents. Those queries return
-the same codes, messages, raw-pointer `path`, and zero-location diagnostics
-without materializing a DOM while leaving on-demand `at`/`get_path` located
-diagnostics unchanged.
+`reflect.json.ondemand` imports this module and reuses its token validation and
+decoding walker, token escaping, array index parsing, and error constructors
+for its own `resolve`/`find`/`contains` overloads over on-demand values and
+documents. Those queries return the same codes, messages, raw-pointer `path`,
+and zero-location diagnostics without materializing a DOM while leaving
+on-demand `at`/`get_path` located diagnostics unchanged.
