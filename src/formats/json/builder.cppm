@@ -275,7 +275,10 @@ class builder {
 
   staged_node* prepare_ready_slot() {
     if (stack_.empty()) {
-      root_.emplace();
+      // Construct through assignment: Clang 23 mis-evaluates
+      // is_constructible_v for a nested aggregate with default member
+      // initializers when the enclosing class declares a special member.
+      root_ = staged_node{};
       return &*root_;
     }
     frame& top = stack_.back();
