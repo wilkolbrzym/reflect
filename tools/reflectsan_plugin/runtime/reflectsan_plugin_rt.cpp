@@ -37,3 +37,13 @@ extern "C" [[noreturn]] void __reflectsan_division_overflow(
     std::uint32_t site_id) {
   report("ubsan_division_overflow", site_id);
 }
+
+extern "C" [[noreturn]] void __reflectsan_signed_overflow(
+    std::uint32_t site_id) {
+  report("ubsan_signed_overflow", site_id);
+}
+
+extern "C" [[noreturn]] void __reflectsan_shift_exponent(
+    std::uint32_t site_id) {
+  report("ubsan_shift_exponent", site_id);
+}

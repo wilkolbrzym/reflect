@@ -212,6 +212,50 @@ def main() -> int:
         ("assumed_divide", "ubsan_division_overflow"): ("checked", None),
         ("divide_by_minus_one", "ubsan_division_by_zero"): ("checked", None),
         ("divide_by_minus_one", "ubsan_division_overflow"): ("checked", None),
+        ("signed_add_unknown", "ubsan_signed_overflow"): ("checked", None),
+        ("signed_mul_unknown", "ubsan_signed_overflow"): ("checked", None),
+        ("signed_neg_unknown", "ubsan_signed_overflow"): ("checked", None),
+        ("signed_add_masked", "ubsan_signed_overflow"): (
+            "elided",
+            "known-bits",
+        ),
+        ("signed_mul_masked", "ubsan_signed_overflow"): (
+            "elided",
+            "known-bits",
+        ),
+        ("signed_add_guarded", "ubsan_signed_overflow"): (
+            "elided",
+            "dominating-bounds",
+        ),
+        ("signed_neg_guarded", "ubsan_signed_overflow"): (
+            "elided",
+            "dominating-bounds",
+        ),
+        ("shift_unknown", "ubsan_shift_exponent"): ("checked", None),
+        ("shift_right_unknown", "ubsan_shift_exponent"): ("checked", None),
+        ("shift_volatile", "ubsan_shift_exponent"): ("checked", None),
+        ("shift_const", "ubsan_shift_exponent"): ("elided", "const-range"),
+        ("shift_right_const", "ubsan_shift_exponent"): (
+            "elided",
+            "const-range",
+        ),
+        ("shift_unsigned_const", "ubsan_shift_exponent"): (
+            "elided",
+            "const-range",
+        ),
+        ("shift_const_bad", "ubsan_shift_exponent"): (
+            "proven_violation",
+            "const-range",
+        ),
+        ("shift_masked", "ubsan_shift_exponent"): ("elided", "known-bits"),
+        ("shift_guarded", "ubsan_shift_exponent"): (
+            "elided",
+            "dominating-bounds",
+        ),
+        ("shift_unsigned_guarded", "ubsan_shift_exponent"): (
+            "elided",
+            "dominating-bounds",
+        ),
     }
     for tuple_key, (status, rule) in expected.items():
         assert tuple_key in sites, f"missing site {tuple_key}"
@@ -246,9 +290,56 @@ def main() -> int:
         ir.count("call void @__reflectsan_division_overflow(")
         == checked_overflow
     )
+    checked_signed = sum(
+        1
+        for (_, check_class), site in sites.items()
+        if check_class == "ubsan_signed_overflow"
+        and site["proof_status"] == "checked"
+    )
+    checked_shift = sum(
+        1
+        for (_, check_class), site in sites.items()
+        if check_class == "ubsan_shift_exponent"
+        and site["proof_status"] == "checked"
+    )
+    proven_shift = sum(
+        1
+        for (_, check_class), site in sites.items()
+        if check_class == "ubsan_shift_exponent"
+        and site["proof_status"] == "proven_violation"
+    )
+    assert (
+        ir.count("call void @__reflectsan_signed_overflow(") == checked_signed
+    )
+    assert (
+        ir.count("call void @__reflectsan_shift_exponent(")
+        == checked_shift + proven_shift
+    )
     for function in ("divide_const", "guarded_divide", "assumed_divide"):
         body = function_body(ir, function)
         assert "__reflectsan_division_by_zero" not in body, function
+    for function in (
+        "signed_add_masked",
+        "signed_mul_masked",
+        "signed_add_guarded",
+        "signed_neg_guarded",
+    ):
+        body = function_body(ir, function)
+        assert "__reflectsan_signed_overflow" not in body, function
+    for function in (
+        "shift_const",
+        "shift_right_const",
+        "shift_unsigned_const",
+        "shift_masked",
+        "shift_guarded",
+        "shift_unsigned_guarded",
+    ):
+        body = function_body(ir, function)
+        assert "__reflectsan_shift_exponent" not in body, function
+    assert (
+        "__reflectsan_shift_exponent"
+        in function_body(ir, "shift_const_bad")
+    )
 
     # Determinism: identical inputs and work directory produce identical IR and
     # manifest bytes.
@@ -339,6 +430,63 @@ def main() -> int:
         "schema": "reflectsan.plugin.report.v1",
         "check_class": "ubsan_division_overflow",
         "site_id": sites[("divide_unknown", "ubsan_division_overflow")][
+            "site_id"
+        ],
+    }, report
+
+    add_overflow = subprocess.run(
+        [str(binary), "add_overflow"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert add_overflow.returncode == 2, (
+        add_overflow.returncode,
+        add_overflow.stderr,
+    )
+    report = json.loads(add_overflow.stderr.strip())
+    assert report == {
+        "schema": "reflectsan.plugin.report.v1",
+        "check_class": "ubsan_signed_overflow",
+        "site_id": sites[("signed_add_unknown", "ubsan_signed_overflow")][
+            "site_id"
+        ],
+    }, report
+
+    shift_exponent = subprocess.run(
+        [str(binary), "shift_exponent"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert shift_exponent.returncode == 2, (
+        shift_exponent.returncode,
+        shift_exponent.stderr,
+    )
+    report = json.loads(shift_exponent.stderr.strip())
+    assert report == {
+        "schema": "reflectsan.plugin.report.v1",
+        "check_class": "ubsan_shift_exponent",
+        "site_id": sites[("shift_unknown", "ubsan_shift_exponent")][
+            "site_id"
+        ],
+    }, report
+
+    shift_const_bad = subprocess.run(
+        [str(binary), "shift_const_bad"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert shift_const_bad.returncode == 2, (
+        shift_const_bad.returncode,
+        shift_const_bad.stderr,
+    )
+    report = json.loads(shift_const_bad.stderr.strip())
+    assert report == {
+        "schema": "reflectsan.plugin.report.v1",
+        "check_class": "ubsan_shift_exponent",
+        "site_id": sites[("shift_const_bad", "ubsan_shift_exponent")][
             "site_id"
         ],
     }, report
