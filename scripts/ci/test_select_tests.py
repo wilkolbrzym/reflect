@@ -185,6 +185,8 @@ def main() -> int:
     # Source and test file mappings.
     expect_labels("src/formats/json/patch.cppm", {"patch", "parser", "reflection", "api"})
     expect_labels("tests/patch/test_patch.cpp", {"patch"})
+    expect_labels("src/formats/json/pointer.cppm", {"api"})
+    expect_labels("tests/pointer/test_pointer.cpp", {"api"})
     expect_labels("tests/ondemand/test_dom_api.cpp", {"dom_api"})
     expect_labels("tests/ondemand/test_perf_typed.cpp", {"perf_typed"})
 

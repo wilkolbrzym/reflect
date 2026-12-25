@@ -82,6 +82,7 @@ set(REFLECT_MODULE_SOURCES
   src/formats/json/builder.cppm
   src/formats/json/io.cppm
   src/formats/json/patch.cppm
+  src/formats/json/pointer.cppm
   src/formats/json/json.cppm
   src/reflect.cppm
 )
