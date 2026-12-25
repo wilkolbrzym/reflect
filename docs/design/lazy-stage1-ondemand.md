@@ -106,12 +106,34 @@ generators. Checksums over eager tape tokens and lazy events are compared
 before timing. Release build uses the documented benchmark flags
 (`-O3 -DNDEBUG -march=native`, GCC 16 `-fno-builtin-memcpy`).
 
-<!-- MEASUREMENTS -->
+Thread-CPU median latency (`median_cpu_ns_per_op`, microseconds) over 7
+alternating paired reps pinned to one CPU; checksums were identical across
+reps and across builds for shared modes. Payload targets are 256 KiB except
+the large `records` case (1 MiB).
+
+| Payload | `eager_scan` | `lazy_open` | `eager_walk` | `lazy_walk` | `lazy_prefix` | `ondemand_parse` | `ondemand_traverse` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `records` | 960.8 | 278.0 | 1165.7 | 1633.5 | 283.7 | 967.5 | 1764.8 |
+| `strings` | 662.7 | 301.7 | 759.4 | 1124.5 | 312.9 | 668.8 | - |
+| `numbers` | 1058.0 | 199.6 | 1169.1 | 1382.6 | 203.9 | 1036.9 | - |
+| `nested` | 1101.5 | 288.8 | 1327.9 | 1893.5 | 288.9 | 1096.1 | - |
+| `wide_objects` | 762.8 | 300.2 | 900.9 | 1243.2 | 303.2 | 731.9 | - |
+| `numeric_arrays` | 1202.5 | 202.1 | 1298.3 | 1515.7 | 204.9 | 1153.2 | - |
+| `records` (1 MiB) | 4680.3 | 1450.0 | 5470.9 | 6900.3 | 1451.8 | 4542.3 | 7542.3 |
+
+`lazy_open` and `lazy_prefix` are 2.2x-6.0x faster than `eager_scan`
+(`lazy_prefix` stays within 4% of `lazy_open` on these payloads),
+while full `lazy_walk` is 1.17x-1.48x slower than `eager_walk` because it
+validates incrementally instead of using the prebuilt tape. Compared with a
+baseline main build using the identical harness, the untouched
+`eager_scan`, `eager_walk`, `ondemand_parse`, and `ondemand_traverse` modes
+stayed within 0.96x-1.07x (median 1.00x) across 23 payload/mode cases, so no
+systematic regression was observed.
 
 ## Remaining work
 
-- Decide the public shape of an opt-in lazy on-demand API and whether to
-  expose it through `reflect.json` once stable.
+- Refine the public shape of the experimental lazy API exposed through
+  `reflect.json` before stabilizing it.
 - Adapt the prototype to on-demand field lookup and array/object iteration
   without forcing full tape construction, or implement on-demand tape filling
   with explicit completion points.
