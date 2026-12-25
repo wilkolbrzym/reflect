@@ -64,6 +64,7 @@ Standard library headers appear only in the global module fragment.
 | `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` |
 | `reflect.json.stream` | `src/formats/json/stream.cppm` |
 | `reflect.json.validate` | `src/formats/json/validate.cppm` |
+| `reflect.json.lazy_scan` | `src/formats/json/lazy_scan.cppm` |
 | `reflect.json.lexer` | `src/formats/json/lexer.cppm` |
 | `reflect.json.parser` | `src/formats/json/parser.cppm` |
 | `reflect.json.serializer` | `src/formats/json/serializer.cppm` |

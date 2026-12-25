@@ -33,6 +33,8 @@ without notice. This page indexes the project documentation.
   design, deterministic guarantees, prototype scope, and rollout plan.
 - [design/reflectsan-benchmark.md](design/reflectsan-benchmark.md): ReflectSan
   benchmark protocol, configurations, checksums, and acceptance gates.
+- [design/lazy-stage1-ondemand.md](design/lazy-stage1-ondemand.md): lazy
+  stage-1 on-demand scan feasibility, contract, prototype, and tradeoffs.
 
 ## Project status and benchmarks
 

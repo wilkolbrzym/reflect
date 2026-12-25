@@ -20,6 +20,7 @@ endfunction()
 
 reflect_add_benchmark(reflect_bench_parse bench_parse.cpp)
 reflect_add_benchmark(reflect_bench_ondemand bench_ondemand.cpp)
+reflect_add_benchmark(reflect_bench_lazy_scan bench_lazy_scan.cpp)
 reflect_add_benchmark(reflect_bench_simd bench_simd.cpp)
 reflect_add_benchmark(reflect_bench_typed bench_typed.cpp)
 reflect_add_benchmark(reflect_bench_clean bench_clean.cpp)
