@@ -36,6 +36,7 @@ DEFAULT_BENCHES=(
   reflect_bench_simd
   reflect_bench_typed
   reflect_bench_patch
+  reflect_bench_dom
 )
 
 EXPLICIT_NAMES=0

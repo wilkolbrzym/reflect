@@ -13,3 +13,4 @@ export import reflect.json.reflect;
 export import reflect.json.builder;
 export import reflect.json.io;
 export import reflect.json.patch;
+export import reflect.json.dom;

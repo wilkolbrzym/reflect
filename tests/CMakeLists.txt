@@ -46,6 +46,7 @@ target_sources(
     stability/test_final_edge.cpp
     builder/test_builder.cpp
     builder/test_io.cpp
+    dom/test_dom.cpp
 )
 
 target_link_libraries(reflect_tests PRIVATE reflect::reflect)
