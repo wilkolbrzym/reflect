@@ -263,6 +263,30 @@ class output_buffer {
     cursor_ = position;
   }
 
+  // Flushes pending bytes and appends a quoted clean string directly to the
+  // target. Returns false when `data` overlaps the current target storage so
+  // the caller can use the staging path; otherwise the copy is direct.
+  bool write_quoted_clean_direct(const char* data, std::size_t size) {
+    if (!target_.empty() && size != 0U) {
+      const auto out_begin =
+          reinterpret_cast<std::uintptr_t>(target_.data());
+      const auto out_end = out_begin + target_.size();
+      const auto data_begin = reinterpret_cast<std::uintptr_t>(data);
+      const bool overlaps =
+          data_begin >= out_begin ? data_begin < out_end
+                                  : out_begin - data_begin < size;
+      if (overlaps) {
+        return false;
+      }
+    }
+    flush();
+    target_.reserve(target_.size() + size + 2U);
+    target_.push_back('"');
+    target_.append(data, size);
+    target_.push_back('"');
+    return true;
+  }
+
   void flush() {
     if (cursor_ != storage_) {
       target_.append(storage_,
@@ -278,6 +302,26 @@ class output_buffer {
   char* limit_;
 };
 
+struct escape_pair {
+  char first;
+  char second;
+};
+
+inline constexpr std::array<escape_pair, 256> make_escape_pairs() noexcept {
+  std::array<escape_pair, 256> table{};
+  table[0x22] = escape_pair{'\\', '"'};
+  table[0x5C] = escape_pair{'\\', '\\'};
+  table[0x08] = escape_pair{'\\', 'b'};
+  table[0x0C] = escape_pair{'\\', 'f'};
+  table[0x0A] = escape_pair{'\\', 'n'};
+  table[0x0D] = escape_pair{'\\', 'r'};
+  table[0x09] = escape_pair{'\\', 't'};
+  return table;
+}
+
+inline constexpr std::array<escape_pair, 256> escape_pairs =
+    make_escape_pairs();
+
 inline void put_unicode_escape(output_buffer& out, std::uint32_t unit) {
   char buffer[6];
   buffer[0] = '\\';
@@ -290,35 +334,16 @@ inline void put_unicode_escape(output_buffer& out, std::uint32_t unit) {
 }
 
 inline void put_escaped_byte(output_buffer& out, unsigned char byte) {
-  switch (byte) {
-    case 0x22U:
-      out.write_bytes("\\\"", 2U);
-      return;
-    case 0x5CU:
-      out.write_bytes("\\\\", 2U);
-      return;
-    case 0x08U:
-      out.write_bytes("\\b", 2U);
-      return;
-    case 0x0CU:
-      out.write_bytes("\\f", 2U);
-      return;
-    case 0x0AU:
-      out.write_bytes("\\n", 2U);
-      return;
-    case 0x0DU:
-      out.write_bytes("\\r", 2U);
-      return;
-    case 0x09U:
-      out.write_bytes("\\t", 2U);
-      return;
-    default:
-      if (byte < 0x20U) {
-        put_unicode_escape(out, byte);
-      } else {
-        out.put(static_cast<char>(byte));
-      }
-      return;
+  const escape_pair pair = escape_pairs[byte];
+  if (pair.first != '\0') {
+    out.put(pair.first);
+    out.put(pair.second);
+    return;
+  }
+  if (byte < 0x20U) {
+    put_unicode_escape(out, byte);
+  } else {
+    out.put(static_cast<char>(byte));
   }
 }
 
@@ -403,59 +428,26 @@ REFLECT_SERIALIZER_INLINE char* write_unicode_escape_raw(
 
 REFLECT_SERIALIZER_INLINE char* write_escaped_byte_raw(
     char* destination, unsigned char byte) noexcept {
-  switch (byte) {
-    case 0x22U:
-      destination[0] = '\\';
-      destination[1] = '"';
-      return destination + 2U;
-    case 0x5CU:
-      destination[0] = '\\';
-      destination[1] = '\\';
-      return destination + 2U;
-    case 0x08U:
-      destination[0] = '\\';
-      destination[1] = 'b';
-      return destination + 2U;
-    case 0x0CU:
-      destination[0] = '\\';
-      destination[1] = 'f';
-      return destination + 2U;
-    case 0x0AU:
-      destination[0] = '\\';
-      destination[1] = 'n';
-      return destination + 2U;
-    case 0x0DU:
-      destination[0] = '\\';
-      destination[1] = 'r';
-      return destination + 2U;
-    case 0x09U:
-      destination[0] = '\\';
-      destination[1] = 't';
-      return destination + 2U;
-    default:
-      if (byte < 0x20U) {
-        return write_unicode_escape_raw(destination, byte);
-      }
-      destination[0] = static_cast<char>(byte);
-      return destination + 1U;
+  const escape_pair pair = escape_pairs[byte];
+  if (pair.first != '\0') {
+    destination[0] = pair.first;
+    destination[1] = pair.second;
+    return destination + 2U;
   }
+  if (byte < 0x20U) {
+    return write_unicode_escape_raw(destination, byte);
+  }
+  destination[0] = static_cast<char>(byte);
+  return destination + 1U;
 }
 
 inline constexpr std::size_t kEscapeBlockSize = 64U;
 // Block classification is used for escaped strings and keys at least this
 // long; shorter inputs stay on the scalar SWAR loop.
 inline constexpr std::size_t kEscapeBlockThreshold = 64U;
-inline constexpr std::size_t kEscapeTailThreshold = 32U;
 // Upper bound on escaped output for one 64-byte input block: six bytes per
 // byte plus the extra cost of a UTF-8 scalar straddling the block boundary.
 inline constexpr std::size_t kEscapeBlockExpansion = 64U * 6U + 12U;
-
-REFLECT_SERIALIZER_INLINE std::uint64_t block_escape_mask(
-    const reflect::simd::block_masks& masks, bool escape_non_ascii) noexcept {
-  const std::uint64_t escaped =
-      masks.control | masks.quote | masks.backslash;
-  return escape_non_ascii ? (escaped | masks.non_ascii) : escaped;
-}
 
 // Emits one classified block whose special bytes are in `special`. The caller
 // has already flushed the clean prefix up to `run` and reserved
@@ -526,10 +518,8 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_blocks_slow(
   std::size_t run = 0;
   std::size_t pos = 0;
   while (size - pos >= kEscapeBlockSize) {
-    const reflect::simd::block_masks masks =
-        reflect::simd::classify_block(data + pos);
     const std::uint64_t special =
-        block_escape_mask(masks, EscapeNonAscii);
+        reflect::simd::escape_block_mask(data + pos, EscapeNonAscii);
     if (special == 0U) {
       pos += kEscapeBlockSize;
       continue;
@@ -546,28 +536,6 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_blocks_slow(
                                                 special, run, cursor);
     out.commit(cursor);
     pos = run;
-  }
-  if (size - pos >= kEscapeTailThreshold) {
-    const std::size_t remaining = size - pos;
-    const reflect::simd::block_masks masks =
-        reflect::simd::classify_tail(data + pos, remaining);
-    const std::uint64_t special =
-        block_escape_mask(masks, EscapeNonAscii);
-    if (special == 0U) {
-      pos = size;
-    } else {
-      const std::size_t first_hit =
-          pos + static_cast<std::size_t>(std::countr_zero(special));
-      if (first_hit > run) {
-        out.write_bytes(data + run, first_hit - run);
-        run = first_hit;
-      }
-      char* cursor = out.reserve_head(kEscapeBlockExpansion);
-      cursor = emit_escaped_block<EscapeNonAscii>(data, text, pos, size,
-                                                  special, run, cursor);
-      out.commit(cursor);
-      pos = run;
-    }
   }
   if constexpr (!EscapeNonAscii) {
     while (size - pos >= 8U) {
@@ -644,6 +612,9 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_blocks_slow(
 REFLECT_SERIALIZER_INLINE void write_quoted_clean(output_buffer& out,
                                                   const char* data,
                                                   std::size_t size) {
+  if (size >= 512U && out.write_quoted_clean_direct(data, size)) {
+    return;
+  }
   if (size <= output_buffer::kCapacity - 2U) {
     char* const start = out.reserve_head(size + 2U);
     start[0] = '"';
@@ -816,19 +787,17 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_wide(
   const char* const data = text.data();
   const std::size_t size = text.size();
   if (size >= 32U && avx2_escape_enabled()) {
-    const std::size_t stop = reflect::simd::scan_plain_run(text, 0);
+    const std::size_t stop = reflect::simd::scan_escape_run(text, 0, false);
     if (stop == size) {
       write_quoted_clean(out, data, size);
       return;
     }
-    if (static_cast<unsigned char>(data[stop]) < 0x80U) {
-      if (size >= kEscapeBlockThreshold) {
-        append_escaped_blocks_slow<false>(out, text);
-      } else {
-        append_escaped_plain_slow(out, text);
-      }
-      return;
+    if (size >= kEscapeBlockThreshold) {
+      append_escaped_blocks_slow<false>(out, text);
+    } else {
+      append_escaped_plain_slow(out, text);
     }
+    return;
   }
   std::size_t pos = 0;
   while (size - pos >= 16U) {
