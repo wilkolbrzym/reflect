@@ -2034,12 +2034,13 @@ class document {
     std::string text;
   };
   // Stable per-token decoded-string cache (references survive rehash).
-  // Entries live behind stable pointers in a lazily created vector so stored
-  // text addresses stay stable when the cache grows; decoded_table_ is an
-  // open-addressing index into it. Creating the cache lazily avoids startup
-  // allocations for documents without escaped strings, and a vector of unique
-  // pointers keeps default construction and moves allocation-free, unlike a
-  // deque whose move constructor allocates.
+  // The cache is constructed on the first escaped-string decode so parsing
+  // documents that never decode escapes allocates nothing for it. Entries
+  // live behind stable pointers so stored text addresses stay stable when the
+  // cache grows or its index rehashes; decoded_table_ is an open-addressing
+  // index into the entries. Keeping the pointer vector inside an optional
+  // also keeps document moves allocation-free, unlike a deque whose move
+  // constructor allocates.
   mutable std::optional<std::vector<std::unique_ptr<decoded_entry>>>
       decoded_cache_;
   mutable std::vector<std::uint32_t> decoded_table_;
@@ -3738,10 +3739,9 @@ inline std::string_view document::decode_token(
     if (!decoded_cache_) {
       decoded_cache_.emplace();
     }
-    std::vector<std::unique_ptr<decoded_entry>>& cache = *decoded_cache_;
-    cache.push_back(
-        std::make_unique<decoded_entry>(decoded_entry{item.begin,
-                                                     std::move(storage)}));
+    auto& cache = *decoded_cache_;
+    cache.push_back(std::make_unique<decoded_entry>(
+        decoded_entry{item.begin, std::move(storage)}));
     const std::uint32_t new_entry =
         static_cast<std::uint32_t>(cache.size());
     if (decoded_table_.empty()) {

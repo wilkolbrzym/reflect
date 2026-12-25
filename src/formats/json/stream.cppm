@@ -642,8 +642,8 @@ class stream_document {
  private:
   friend class document_stream;
 
-  stream_document(ondemand::document doc, std::size_t index, std::size_t offset,
-                  std::string_view full_source)
+  stream_document(ondemand::document&& doc, std::size_t index,
+                  std::size_t offset, std::string_view full_source)
       : document_(std::move(doc)),
         full_source_(full_source),
         index_(index),
@@ -829,7 +829,7 @@ class document_stream {
             parse_value_at(range.begin, range.end);
         if (item) {
           detail::commit_frame(state_, options_.format, range.end);
-          return std::optional<stream_document>{std::move(*item)};
+          return next_type{std::in_place, std::move(*item)};
         }
       }
     }
@@ -849,7 +849,7 @@ class document_stream {
       return fail_with(std::move(item.error()));
     }
     detail::commit_frame(state_, options_.format, range.end);
-    return std::optional<stream_document>{std::move(*item)};
+    return next_type{std::in_place, std::move(*item)};
   }
 
   bool at_end() const noexcept { return done_; }
