@@ -2704,3 +2704,105 @@ void expect_failure_at(
                    "expected newline after JSON value",
                    "allow_trailing framing fallback");
     }};
+
+// @test stream.tiny.matrix
+[[maybe_unused]] static const registrar test_stream_tiny_matrix{
+    "stream.tiny.matrix", [] {
+      const auto check_matrix = [](std::string_view input,
+                                   const stream_options& options,
+                                   std::initializer_list<std::string_view> slices,
+                                   std::string_view what) {
+        const stream_snapshot snapshot =
+            expect_ok(input, options, slices, what);
+        document_stream stream = parse_many(input, options);
+        std::size_t position = 0;
+        for (;;) {
+          auto next = stream.next();
+          if (!next) {
+            fail(std::string{what} + ": unexpected error");
+          }
+          if (!*next) {
+            break;
+          }
+          const stream_document& doc = **next;
+          check(doc.valid(), "tiny document valid");
+          check_eq(doc.source(), slices.begin()[position]);
+          check_eq(doc.offset(), snapshot.offsets[position]);
+          check_eq(doc.index(), position);
+          check_eq(doc.root().raw(), doc.source());
+          check_eq(doc.document().input(), doc.source());
+          ++position;
+        }
+        check_eq(position, slices.size());
+        check(stream.at_end(), "tiny stream at end");
+      };
+
+      stream_options ws;
+      check_matrix("{\"a\":1} [1,2] \"x\\ny\" 12.5e-3",
+                   ws, {"{\"a\":1}", "[1,2]", "\"x\\ny\"", "12.5e-3"},
+                   "tiny whitespace stream");
+
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+      check_matrix(" \n{\"a\":1} \t\n\n[1,2]\r\n42",
+                   newline, {"{\"a\":1}", "[1,2]", "42"},
+                   "tiny newline stream");
+
+      stream_options comma;
+      comma.format = stream_format::comma_delimited;
+      check_matrix("{\"a\":1} , [1,2] ,\"s\"",
+                   comma, {"{\"a\":1}", "[1,2]", "\"s\""},
+                   "tiny comma stream");
+
+      stream_options array;
+      array.format = stream_format::comma_delimited_array;
+      check_matrix("[ {\"a\":1}, [1,2], \"s\" ]",
+                   array, {"{\"a\":1}", "[1,2]", "\"s\""},
+                   "tiny array stream");
+
+      stream_options sequence;
+      sequence.format = stream_format::json_sequence;
+      check_matrix(" \x1e{\"a\":1}\n\x1e[1,2]\n\x1e" "42",
+                   sequence, {"{\"a\":1}", "[1,2]", "42"},
+                   "tiny sequence stream");
+
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      stream_options lenient_ws;
+      lenient_ws.value_options = lenient;
+      std::string invalid_utf8 = "\"";
+      invalid_utf8.push_back(static_cast<char>(0xFF));
+      invalid_utf8 += "\"";
+      check_matrix(invalid_utf8, lenient_ws, {invalid_utf8},
+                   "tiny lenient utf8 stream");
+
+      parse_options reject;
+      reject.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      stream_options duplicate;
+      duplicate.value_options = reject;
+      document_stream dup = parse_many("{\"a\":1,\"a\":2}", duplicate);
+      auto dup_next = dup.next();
+      check(!dup_next.has_value(), "tiny duplicate reject must fail");
+      expect_error(dup.error(), 7, error_code::duplicate_key, 1, 8, "/0",
+                   "duplicate object key", "tiny duplicate reject error");
+
+      parse_options shallow;
+      shallow.max_depth = 1;
+      stream_options depth;
+      depth.value_options = shallow;
+      document_stream nested = parse_many("[[1]]", depth);
+      auto depth_next = nested.next();
+      check(!depth_next.has_value(), "tiny max depth must fail");
+      expect_error(nested.error(), 1, error_code::max_depth, 1, 2, "/0",
+                   "maximum nesting depth exceeded", "tiny max depth error");
+
+      stream_options newline_bad;
+      newline_bad.format = stream_format::newline_delimited;
+      document_stream bad = parse_many("{\"s\":\"a\nb\"}\n", newline_bad);
+      auto bad_next = bad.next();
+      check(!bad_next.has_value(), "tiny newline inside string must fail");
+      expect_error(bad.error(), 7, error_code::syntax, 1, 8, "/0",
+                   "unexpected newline inside newline_delimited document",
+                   "tiny embedded newline error");
+    }};

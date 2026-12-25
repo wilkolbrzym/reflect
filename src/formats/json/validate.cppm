@@ -168,6 +168,12 @@ inline engine::result<void> validate_impl(
       options.duplicates != engine::format::duplicate_keys::reject) {
     engine::format::parse_options effective = options;
     effective.max_depth = engine::format::effective_max_depth(options);
+    if (input.size() <= scanner::detail::kTinyInputLimit) {
+      if (scanner::detail::validate_tiny(input, effective)) {
+        return engine::result<void>{};
+      }
+      return validate_slow(input, options);
+    }
     if (try_fast_validate(input, effective)) {
       return engine::result<void>{};
     }

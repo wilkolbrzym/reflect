@@ -1424,3 +1424,114 @@ void expect_validate_many_error(
           error_code::duplicate_key, 2, 8, "/1", "duplicate object key",
           "duplicate reject keeps line fast validation");
     }};
+
+// @test validate.tiny.differential
+[[maybe_unused]] static const registrar test_validate_tiny_differential{
+    "validate.tiny.differential", [] {
+      const auto same_error = [](const error& got, const error& expected,
+                                 std::string_view what) {
+        if (got.offset != expected.offset || got.code != expected.code ||
+            got.line != expected.line || got.column != expected.column ||
+            std::string_view{got.message} != expected.message ||
+            std::string_view{got.path} != expected.path) {
+          fail(std::string{what} + " error mismatch: got " +
+                   reflect::test::describe(got) + " expected " +
+                   reflect::test::describe(expected));
+        }
+      };
+      const auto same_tokens = [](const reflect::json::scanner::structural_index& left,
+                                  const reflect::json::scanner::structural_index& right,
+                                  std::string_view what) {
+        if (left.size() != right.size()) {
+          fail(std::string{what} + " token count mismatch: " +
+               std::to_string(left.size()) + " vs " +
+               std::to_string(right.size()));
+        }
+        for (std::size_t i = 0; i < left.size(); ++i) {
+          const auto& a = left.at(i);
+          const auto& b = right.at(i);
+          if (a.begin != b.begin || a.end != b.end ||
+              a.subtree_end != b.subtree_end || a.count != b.count ||
+              a.kind != b.kind) {
+            fail(std::string{what} + " token " + std::to_string(i) +
+                 " mismatch");
+          }
+        }
+      };
+
+      parse_options legacy;
+      legacy.allow_trailing = true;
+      const auto check_one = [&](std::string_view input,
+                                 std::string_view what) {
+        const auto def = reflect::json::scanner::build(input);
+        const auto ref = reflect::json::scanner::build(input, legacy);
+        const auto val = validate(input);
+        if (bool(def) != bool(val)) {
+          fail(std::string{what} + ": validate/build disagreement");
+        }
+        if (!def) {
+          same_error(val.error(), def.error(), what);
+        }
+        if (def && ref) {
+          same_tokens(*def, *ref, what);
+        }
+      };
+
+      const std::string_view alphabet = "{}[],:\"\\ 01-.eEtnfaxu";
+      std::string input;
+      check_one(input, "empty");
+      for (const char a : alphabet) {
+        input.assign(1, a);
+        check_one(input, "len1");
+        for (const char b : alphabet) {
+          input.assign(1, a);
+          input.push_back(b);
+          check_one(input, "len2");
+          for (const char c : alphabet) {
+            input.assign(1, a);
+            input.push_back(b);
+            input.push_back(c);
+            check_one(input, "len3");
+          }
+        }
+      }
+
+      const std::string_view docs[] = {
+          "null", "true", "false", "0", "-0", "12.5e-3",
+          "\"\"", "\"abc\"", "\"a\\\"b\"", "\"\\u00e9\"", "\"\\uD834\\uDD1E\"",
+          "[]", "{}", "[1,2,3]", "{\"a\":1,\"b\":[true,null]}",
+          "  {\"s\":\"x\\\\y\",\"n\":-1.5E+2,\"e\":[]}  ",
+      };
+      for (const std::string_view doc : docs) {
+        check_one(doc, "doc corpus");
+      }
+
+      std::string escaped = "\"";
+      for (int i = 0; i < 100; ++i) {
+        escaped += (i % 3 == 0) ? "\\n" : "a";
+      }
+      escaped += "\"";
+      check_one(escaped, "tiny boundary escape string");
+
+      parse_options no_utf8;
+      no_utf8.validate_utf8 = false;
+      std::string invalid_utf8 = "\"";
+      invalid_utf8.push_back(static_cast<char>(0xFF));
+      invalid_utf8 += "\"";
+      const auto lenient =
+          reflect::json::scanner::build(invalid_utf8, no_utf8);
+      const auto lenient_val = validate(invalid_utf8, no_utf8);
+      if (!lenient || !lenient_val) {
+        fail("lenient utf8 tiny validate/build disagreement");
+      }
+
+      parse_options shallow;
+      shallow.max_depth = 1;
+      const auto depth_err = validate("[[1]]", shallow);
+      const auto depth_ref =
+          reflect::json::scanner::build("[[1]]", shallow);
+      if (depth_err || depth_ref) {
+        fail("shallow tiny depth must fail");
+      }
+      same_error(depth_err.error(), depth_ref.error(), "shallow tiny depth");
+    }};
