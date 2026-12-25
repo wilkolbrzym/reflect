@@ -1332,3 +1332,95 @@ void expect_validate_many_error(
         }
       }
     }};
+
+// @test validate.many.line_boundaries
+[[maybe_unused]] static const registrar test_validate_many_line_boundaries{
+    "validate.many.line_boundaries", [] {
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+      check_eq(count_ok(validate_many("", newline), "empty stream"), 0U);
+      check_eq(count_ok(validate_many(" \t\r\n\n  ", newline),
+                        "blank lines"),
+               0U);
+      check_eq(count_ok(validate_many("  1  \r\n", newline),
+                        "padded single line"),
+               1U);
+      check_eq(count_ok(validate_many("\r\n\n  {\"a\":[1,2]}  \r\n2",
+                                      newline),
+                        "mixed line layout"),
+               2U);
+      check_eq(count_ok(validate_many("\"\\u00e9\"\r\n{\"s\":\"a\\\"b\"}",
+                                      newline),
+                        "escaped lines"),
+               2U);
+
+      expect_validate_many_error(
+          validate_many("1 2\n", newline), 2, error_code::syntax, 1, 3, "/1",
+          "expected newline after JSON value", "line fallback two scalars");
+      expect_validate_many_error(
+          validate_many("{\"a\":1} 2\n", newline), 8, error_code::syntax, 1, 9,
+          "/1", "expected newline after JSON value",
+          "line fallback trailing scalar");
+      expect_validate_many_error(
+          validate_many("1\n2 3\n", newline), 4, error_code::syntax, 2, 3,
+          "/2", "expected newline after JSON value",
+          "second line fallback trailing scalar");
+
+      const std::size_t targets[] = {63, 64, 65, 127, 128};
+      for (const std::size_t target : targets) {
+        std::string raw = "{\"s\":\"";
+        raw.append(target - raw.size(), 'a');
+        raw.push_back('\n');
+        raw += "\"}\n";
+        expect_validate_many_error(
+            validate_many(raw, newline), target, error_code::syntax, 1,
+            static_cast<std::uint32_t>(target + 1), "/0",
+            "unexpected newline inside newline_delimited document",
+            "line fallback raw newline in string");
+      }
+
+      const std::size_t pads[] = {55, 56, 57, 63, 64, 65, 70};
+      for (const std::size_t pad : pads) {
+        std::string line = "{\"k\":\"";
+        line.append(pad, 'a');
+        line += "\\\"q\\\\b\",\"a\":[1,2,{\"z\":true}]}";
+        line.push_back('\n');
+        check_eq(count_ok(validate_many(line, newline), "swar line"),
+                 1U);
+      }
+
+      std::string nested;
+      for (int index = 0; index < 64; ++index) {
+        const int depth = index % 8;
+        nested.append(static_cast<std::size_t>(depth), '[');
+        nested += std::to_string(index);
+        for (int level = 0; level < depth; ++level) {
+          nested.push_back(']');
+        }
+        nested.push_back('\n');
+      }
+      check_eq(count_ok(validate_many(nested, newline), "varied depth lines"),
+               64U);
+      check_eq(count_ok(validate_many(nested, newline), "reused depth stack"),
+               64U);
+
+      parse_options allow;
+      allow.allow_trailing = true;
+      stream_options trailing;
+      trailing.format = stream_format::newline_delimited;
+      trailing.value_options = allow;
+      expect_validate_many_error(
+          validate_many("1 2\n", trailing), 2, error_code::syntax, 1, 3, "/1",
+          "expected newline after JSON value",
+          "allow_trailing keeps framing precedence");
+
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      stream_options duplicate;
+      duplicate.format = stream_format::newline_delimited;
+      duplicate.value_options = reject;
+      expect_validate_many_error(
+          validate_many("{\"a\":1}\n{\"a\":1,\"a\":2}\n", duplicate), 15,
+          error_code::duplicate_key, 2, 8, "/1", "duplicate object key",
+          "duplicate reject keeps line fast validation");
+    }};
