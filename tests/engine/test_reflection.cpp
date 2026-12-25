@@ -2201,4 +2201,324 @@ void check_reflection_depth_error(const reflect::engine::error& problem) {
             "deep stringify throws deterministic length_error");
     }};
 
+
+struct reflection_direct_scalar_t {
+  int id = 0;
+  std::string name;
+  bool active = false;
+  double score = 0.0;
+};
+
+auto reflect_fields(const reflection_direct_scalar_t&) {
+  return std::tuple{
+      field{"id", &reflection_direct_scalar_t::id},
+      field{"name", &reflection_direct_scalar_t::name},
+      field{"active", &reflection_direct_scalar_t::active},
+      field{"score", &reflection_direct_scalar_t::score},
+  };
+}
+
+struct reflection_direct_nested_t {
+  std::vector<std::vector<int>> matrix;
+  std::array<reflection_direct_scalar_t, 2> records{};
+  std::map<std::string, int> ordered;
+  std::unordered_map<std::string, int> hashed;
+  std::optional<std::string> note;
+};
+
+auto reflect_fields(const reflection_direct_nested_t&) {
+  return std::tuple{
+      field{"matrix", &reflection_direct_nested_t::matrix},
+      field{"records", &reflection_direct_nested_t::records},
+      field{"ordered", &reflection_direct_nested_t::ordered},
+      field{"hashed", &reflection_direct_nested_t::hashed},
+      field{"note", &reflection_direct_nested_t::note},
+  };
+}
+
+struct reflection_direct_enum_t {
+  reflection_mode mode = reflection_mode::fast;
+  int count = 0;
+};
+
+auto reflect_fields(const reflection_direct_enum_t&) {
+  return std::tuple{
+      field{"mode", &reflection_direct_enum_t::mode},
+      field{"count", &reflection_direct_enum_t::count},
+  };
+}
+
+struct reflection_direct_numbers_t {
+  std::vector<int> numbers;
+};
+
+auto reflect_fields(const reflection_direct_numbers_t&) {
+  return std::tuple{
+      field{"numbers", &reflection_direct_numbers_t::numbers},
+  };
+}
+
+// @test reflection.audit.direct_build_hot_paths
+[[maybe_unused]] static const registrar test_reflection_direct_build_hot_paths{
+    "reflection.audit.direct_build_hot_paths", [] {
+      const std::vector<reflection_direct_scalar_t> records{
+          reflection_direct_scalar_t{1, "one", true, 1.5},
+          reflection_direct_scalar_t{2, "two", false, 2.25},
+      };
+      const document record_doc = reflect::engine::to_document(records);
+      check_eq(reflect::json::stringify(record_doc),
+               std::string{R"([{"id":1,"name":"one","active":true,"score":1.5},)"
+                           R"({"id":2,"name":"two","active":false,"score":2.25}])"});
+      check_eq(record_doc.node_count(), std::size_t{12});
+      check_eq(record_doc.root().size(), std::size_t{2});
+      const auto record_back =
+          reflect::engine::from_document<std::vector<
+              reflection_direct_scalar_t>>(record_doc);
+      check(record_back.has_value(), "scalar record roundtrip");
+      if (record_back) {
+        check_eq(record_back->size(), std::size_t{2});
+        check_eq(record_back->front().id, 1);
+        check_eq(record_back->front().name, std::string{"one"});
+        check_eq(record_back->front().active, true);
+        check_eq(record_back->front().score, 1.5);
+        check_eq(record_back->back().id, 2);
+        check_eq(record_back->back().name, std::string{"two"});
+      }
+
+      const std::vector<std::vector<int>> matrix{{1, 2}, {}, {3}};
+      check_eq(json_of(matrix), std::string{"[[1,2],[],[3]]"});
+      const auto matrix_doc = reflect::engine::to_document(matrix);
+      check_eq(reflect::json::stringify(matrix_doc),
+               std::string{"[[1,2],[],[3]]"});
+      const auto matrix_back =
+          reflect::engine::from_document<std::vector<std::vector<int>>>(
+              matrix_doc);
+      check(matrix_back.has_value(), "nested vector staging roundtrip");
+      if (matrix_back) {
+        check_eq(matrix_back->size(), std::size_t{3});
+        check_eq((*matrix_back)[0][1], 2);
+        check_eq((*matrix_back)[1].size(), std::size_t{0});
+        check_eq((*matrix_back)[2][0], 3);
+      }
+
+      reflection_direct_nested_t nested;
+      nested.matrix = {{4, 5}, {6}};
+      nested.records[0] = reflection_direct_scalar_t{3, "a", true, 0.5};
+      nested.records[1] = reflection_direct_scalar_t{4, "b", false, 0.25};
+      nested.ordered = {{"b", 2}, {"a", 1}};
+      nested.hashed = {{"y", 8}, {"x", 7}};
+      nested.note = std::string{"n"};
+      const document nested_doc = reflect::engine::to_document(nested);
+      const std::string nested_json = reflect::json::stringify(nested_doc);
+      check_eq(nested_json,
+               std::string{R"({"matrix":[[4,5],[6]],)"
+                           R"("records":[{"id":3,"name":"a","active":true,"score":0.5},)"
+                           R"({"id":4,"name":"b","active":false,"score":0.25}],)"
+                           R"("ordered":{"a":1,"b":2},)"
+                           R"("hashed":{"x":7,"y":8},"note":"n"})"});
+      const auto nested_back =
+          reflect::engine::from_document<reflection_direct_nested_t>(
+              nested_doc);
+      check(nested_back.has_value(), "nested containers roundtrip");
+      if (nested_back) {
+        check_eq(nested_back->matrix[0][1], 5);
+        check_eq(nested_back->records[1].name, std::string{"b"});
+        check_eq(nested_back->ordered.at("a"), 1);
+        check_eq(nested_back->hashed.at("y"), 8);
+        check(nested_back->note.has_value() &&
+                  *nested_back->note == std::string{"n"},
+              "optional field roundtrip");
+      }
+
+      const std::map<std::string, std::vector<int>> map_vectors{
+          {"b", {3}}, {"a", {1, 2}}};
+      check_eq(json_of(map_vectors),
+               std::string{R"({"a":[1,2],"b":[3]})"});
+      const std::map<std::string, reflection_direct_scalar_t> map_records{
+          {"z", reflection_direct_scalar_t{9, "z", false, 0.75}},
+          {"a", reflection_direct_scalar_t{1, "a", true, 1.25}},
+      };
+      const document map_records_doc =
+          reflect::engine::to_document(map_records);
+      check_eq(map_records_doc.root().key_at(0), std::string_view{"a"});
+      check_eq(map_records_doc.root().key_at(1), std::string_view{"z"});
+      check_eq(reflect::json::stringify(map_records_doc),
+               std::string{R"({"a":{"id":1,"name":"a","active":true,"score":1.25},)"
+                           R"("z":{"id":9,"name":"z","active":false,"score":0.75}})"});
+      const auto map_records_back =
+          reflect::engine::from_document<
+              std::map<std::string, reflection_direct_scalar_t>>(
+              map_records_doc);
+      check(map_records_back.has_value(), "map of records roundtrip");
+      if (map_records_back) {
+        check_eq(map_records_back->at("z").name, std::string{"z"});
+      }
+    }};
+
+// @test reflection.audit.direct_read_hot_paths
+[[maybe_unused]] static const registrar test_reflection_direct_read_hot_paths{
+    "reflection.audit.direct_read_hot_paths", [] {
+      builder raw;
+      const auto kept_name = raw.make_string("kept");
+      const auto first_id = raw.make_int64(4);
+      const auto unknown = raw.make_int64(1);
+      const auto second_id = raw.make_int64(7);
+      const auto active = raw.make_bool(true);
+      const auto score = raw.make_double(2.5);
+      const document duplicate_doc = raw.finish(raw.make_object({
+          {"name", kept_name},
+          {"id", first_id},
+          {"unknown", unknown},
+          {"id", second_id},
+          {"active", active},
+          {"score", score},
+      }));
+      const auto document_read =
+          reflect::engine::from_document<reflection_direct_scalar_t>(
+              duplicate_doc);
+      check(document_read.has_value(), "first duplicate field wins");
+      if (document_read) {
+        check_eq(document_read->id, 4);
+        check_eq(document_read->name, std::string{"kept"});
+        check_eq(document_read->active, true);
+        check_eq(document_read->score, 2.5);
+      }
+      const auto value_read =
+          reflect::engine::from_value<reflection_direct_scalar_t>(
+              duplicate_doc.root());
+      check(value_read.has_value(), "value extraction matches document");
+      if (value_read) {
+        check_eq(value_read->id, 4);
+        check_eq(value_read->name, std::string{"kept"});
+      }
+
+      const reflection_direct_enum_t enum_input{reflection_mode::safe, 3};
+      const document enum_doc = reflect::engine::to_document(enum_input);
+      check_eq(reflect::json::stringify(enum_doc),
+               std::string{R"({"mode":"safe","count":3})"});
+      const auto enum_back =
+          reflect::engine::from_document<reflection_direct_enum_t>(enum_doc);
+      check(enum_back.has_value(), "named enum roundtrip");
+      if (enum_back) {
+        check(enum_back->mode == reflection_mode::safe,
+              "named enum preserved");
+        check_eq(enum_back->count, 3);
+      }
+      const auto bad_enum = reflect::json::parse(
+          std::string_view{R"({"mode":"oops","count":1})"});
+      check(bad_enum.has_value(), "bad enum document parse");
+      if (bad_enum) {
+        const auto enum_failed =
+            reflect::engine::from_document<reflection_direct_enum_t>(
+                *bad_enum);
+        check(!enum_failed, "unknown enum name rejected");
+        if (!enum_failed) {
+          check_eq(enum_failed.error().code,
+                   reflect::engine::error_code::type_mismatch);
+          check_eq(enum_failed.error().message,
+                   std::string{"field 'mode': unknown enum value 'oops'"});
+          check_eq(enum_failed.error().path, std::string{"/mode"});
+        }
+      }
+
+      const auto bad_bool = reflect::json::parse(std::string_view{
+          R"({"id":1,"name":"n","active":1,"score":1.0})"});
+      check(bad_bool.has_value(), "bad bool document parse");
+      if (bad_bool) {
+        const auto failed =
+            reflect::engine::from_document<reflection_direct_scalar_t>(
+                *bad_bool);
+        check(!failed, "integer rejected for bool field");
+        if (!failed) {
+          check_eq(failed.error().code,
+                   reflect::engine::error_code::type_mismatch);
+          check_eq(failed.error().offset, std::size_t{0});
+          check_eq(failed.error().message,
+                   std::string{"field 'active': expected boolean"});
+          check_eq(failed.error().path, std::string{"/active"});
+        }
+      }
+
+      const auto bad_names = reflect::json::parse(std::string_view{
+          R"({"id":1,"name":5,"active":true,"score":1.0})"});
+      check(bad_names.has_value(), "bad string document parse");
+      if (bad_names) {
+        const auto failed =
+            reflect::engine::from_document<reflection_direct_scalar_t>(
+                *bad_names);
+        check(!failed, "integer rejected for string field");
+        if (!failed) {
+          check_eq(failed.error().message,
+                   std::string{"field 'name': expected string"});
+          check_eq(failed.error().path, std::string{"/name"});
+        }
+      }
+
+      const auto bad_number = reflect::json::parse(std::string_view{
+          R"({"id":1,"name":"n","active":true,"score":"x"})"});
+      check(bad_number.has_value(), "bad number document parse");
+      if (bad_number) {
+        const auto failed =
+            reflect::engine::from_document<reflection_direct_scalar_t>(
+                *bad_number);
+        check(!failed, "string rejected for number field");
+        if (!failed) {
+          check_eq(failed.error().message,
+                   std::string{"field 'score': expected number"});
+          check_eq(failed.error().path, std::string{"/score"});
+        }
+      }
+
+      const auto bad_integer = reflect::json::parse(std::string_view{
+          R"({"id":"x","name":"n","active":true,"score":1.0})"});
+      check(bad_integer.has_value(), "bad integer document parse");
+      if (bad_integer) {
+        const auto failed =
+            reflect::engine::from_document<reflection_direct_scalar_t>(
+                *bad_integer);
+        check(!failed, "string rejected for integer field");
+        if (!failed) {
+          check_eq(failed.error().code,
+                   reflect::engine::error_code::type_mismatch);
+          check_eq(failed.error().message,
+                   std::string{"field 'id': expected integer"});
+          check_eq(failed.error().path, std::string{"/id"});
+        }
+      }
+
+      const auto bad_vector = reflect::json::parse(std::string_view{
+          R"({"numbers":[1,"two",3]})"});
+      check(bad_vector.has_value(), "bad vector document parse");
+      if (bad_vector) {
+        const auto failed =
+            reflect::engine::from_document<reflection_direct_numbers_t>(
+                *bad_vector);
+        check(!failed, "wrong vector element rejected");
+        if (!failed) {
+          check_eq(failed.error().code,
+                   reflect::engine::error_code::type_mismatch);
+          check_eq(failed.error().offset, std::size_t{0});
+          check_eq(failed.error().message,
+                   std::string{"field 'numbers': expected integer"});
+          check_eq(failed.error().path, std::string{"/numbers/1"});
+        }
+      }
+
+      const auto missing_vector_item = reflect::json::parse(
+          std::string_view{R"({"numbers":[1,null]})"});
+      check(missing_vector_item.has_value(),
+            "null vector element document parse");
+      if (missing_vector_item) {
+        const auto failed =
+            reflect::engine::from_document<reflection_direct_numbers_t>(
+                *missing_vector_item);
+        check(!failed, "null vector element rejected");
+        if (!failed) {
+          check_eq(failed.error().message,
+                   std::string{"field 'numbers': expected integer"});
+          check_eq(failed.error().path, std::string{"/numbers/1"});
+        }
+      }
+    }};
+
 }  // namespace
