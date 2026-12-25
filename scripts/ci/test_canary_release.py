@@ -649,6 +649,22 @@ def main() -> int:
         green_checks() + [check("Analyze (python)", conclusion="skipped")]
     )
     check_result(not state.ok, "required skipped check blocks")
+    state = canary_release.evaluate_check_runs(
+        green_checks()
+        + [
+            check(
+                canary_release.RELEASE_JOB_CHECK_NAME,
+                status="in_progress",
+                conclusion=None,
+            )
+        ]
+    )
+    check_result(state.ok, "pending release job check run does not block")
+    state = canary_release.evaluate_check_runs(
+        green_checks()
+        + [check(canary_release.RELEASE_JOB_CHECK_NAME, conclusion="cancelled")]
+    )
+    check_result(state.ok, "cancelled release job check run does not block")
 
     # Idempotency: a second run for the same main SHA does not create again.
     api = configured_api()
