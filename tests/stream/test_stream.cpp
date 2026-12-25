@@ -2705,6 +2705,468 @@ void expect_failure_at(
                    "allow_trailing framing fallback");
     }};
 
+namespace {
+
+constexpr std::string_view small_record =
+    R"({"name":"John Doe","age":30,"active":true,"balance":12345.67})";
+constexpr std::string_view escaped_record =
+    R"({"msg":"line\nbreak","uni":"\u00e9","nul":"a\u0000b"})";
+constexpr stream_format small_formats[] = {
+    stream_format::whitespace_delimited,
+    stream_format::newline_delimited,
+    stream_format::comma_delimited,
+    stream_format::comma_delimited_array,
+    stream_format::json_sequence,
+};
+
+std::string frame_single(stream_format format, std::string_view record) {
+  switch (format) {
+    case stream_format::comma_delimited_array: {
+      std::string out{"["};
+      out += record;
+      out += "]";
+      return out;
+    }
+    case stream_format::json_sequence: {
+      std::string out;
+      out.push_back('\x1e');
+      out += record;
+      return out;
+    }
+    case stream_format::whitespace_delimited:
+    case stream_format::newline_delimited:
+    case stream_format::comma_delimited:
+      break;
+  }
+  return std::string{record};
+}
+
+std::string frame_many(stream_format format,
+                       std::initializer_list<std::string_view> records) {
+  std::string out;
+  std::size_t position = 0;
+  for (const std::string_view record : records) {
+    if (format == stream_format::comma_delimited_array) {
+      out.push_back(position == 0 ? '[' : ',');
+    } else if (format == stream_format::json_sequence) {
+      out.push_back('\x1e');
+    } else if (position != 0) {
+      if (format == stream_format::whitespace_delimited) {
+        out.push_back(' ');
+      } else if (format == stream_format::newline_delimited) {
+        out.push_back('\n');
+      } else {
+        out.push_back(',');
+      }
+    }
+    out += record;
+    ++position;
+  }
+  if (format == stream_format::comma_delimited_array) {
+    out.push_back(']');
+  }
+  if (format == stream_format::newline_delimited) {
+    out.push_back('\n');
+  }
+  return out;
+}
+
+void check_matches_direct_parse(const stream_document& doc,
+                                const parse_options& value_options,
+                                std::string_view what,
+                                std::source_location location =
+                                    std::source_location::current()) {
+  reflect::engine::result<reflect::json::ondemand::document> direct =
+      reflect::json::ondemand::parse(doc.source(), value_options);
+  if (!direct) {
+    fail(std::string{what} + ": direct ondemand parse failed", location);
+  }
+  check(doc.type() == direct->type(), what, location);
+  check_eq(doc.root().size(), direct->root().size());
+  check_eq(doc.document().raw(), direct->raw());
+  check_eq(doc.document().token_count(), direct->token_count());
+  reflect::engine::result<reflect::engine::document> dom =
+      reflect::json::parse(doc.source(), value_options);
+  if (!dom) {
+    fail(std::string{what} + ": direct DOM parse failed", location);
+  }
+  check(doc.type() == dom->root().type(), what, location);
+}
+
+void expect_rebased_document_error(std::string_view input,
+                                   stream_format format,
+                                   std::string_view bad_record,
+                                   std::size_t bad_index,
+                                   const parse_options& value_options,
+                                   std::string_view what,
+                                   std::source_location location =
+                                       std::source_location::current()) {
+  stream_options options;
+  options.format = format;
+  options.value_options = value_options;
+  document_stream stream = parse_many(input, options);
+  for (std::size_t index = 0; index < bad_index; ++index) {
+    auto next = stream.next();
+    if (!next || !*next) {
+      fail(std::string{what} + ": expected valid document", location);
+    }
+    check_matches_direct_parse(**next, value_options, what, location);
+  }
+  auto failed = stream.next();
+  if (failed) {
+    fail(std::string{what} + ": expected stream error", location);
+  }
+  const error* got = stream.error();
+  if (got == nullptr) {
+    fail(std::string{what} + ": missing latched error", location);
+  }
+  check(stream.failed() && stream.at_end(), what, location);
+  reflect::engine::result<reflect::json::ondemand::document> direct =
+      reflect::json::ondemand::parse(bad_record, value_options);
+  if (direct) {
+    fail(std::string{what} + ": direct parse unexpectedly succeeded",
+         location);
+  }
+  const std::size_t base = input.find(bad_record);
+  if (base == std::string_view::npos) {
+    fail(std::string{what} + ": bad record not found in input", location);
+  }
+  check_eq(got->offset, base + direct.error().offset);
+  check(got->code == direct.error().code, what, location);
+  check_eq(std::string_view{got->message},
+           std::string_view{direct.error().message});
+  std::string expected_path{"/"};
+  expected_path += std::to_string(bad_index);
+  if (!direct.error().path.empty()) {
+    if (direct.error().path.front() != '/') {
+      expected_path.push_back('/');
+    }
+    expected_path += direct.error().path;
+  }
+  check_eq(std::string_view{got->path}, std::string_view{expected_path});
+}
+
+void check_clean_sources(std::string_view input, stream_format format,
+                         const std::vector<std::string_view>& expected,
+                         const parse_options& value_options,
+                         std::string_view what,
+                         std::source_location location =
+                             std::source_location::current()) {
+  stream_options options;
+  options.format = format;
+  options.value_options = value_options;
+  document_stream stream = parse_many(input, options);
+  std::size_t count = 0;
+  for (;;) {
+    auto next = stream.next();
+    if (!next) {
+      fail(std::string{what} + ": unexpected stream error", location);
+    }
+    if (!*next) {
+      break;
+    }
+    if (count >= expected.size()) {
+      fail(std::string{what} + ": too many documents", location);
+    }
+    check_eq((*next)->source(), expected[count]);
+    check_eq((*next)->index(), count);
+    check_eq((*next)->offset(),
+             static_cast<std::size_t>(input.find(expected[count])));
+    check_matches_direct_parse(**next, value_options, what, location);
+    ++count;
+  }
+  check_eq(count, expected.size());
+  check(stream.at_end() && !stream.failed(), what, location);
+}
+
+}  // namespace
+
+// @test stream.small_record.framings
+[[maybe_unused]] static const registrar test_stream_small_record_framings{
+    "stream.small_record.framings", [] {
+      for (const stream_format format : small_formats) {
+        for (const std::string_view record : {small_record, escaped_record}) {
+          const std::string input = frame_single(format, record);
+          const std::size_t base =
+              format == stream_format::comma_delimited_array ||
+                      format == stream_format::json_sequence
+                  ? 1
+                  : 0;
+          document_stream stream = parse_many(input, format);
+          auto next = stream.next();
+          if (!next || !*next) {
+            fail("single framed record missing");
+          }
+          check_eq((*next)->source(), record);
+          check_eq((*next)->offset(), base);
+          check_eq((*next)->index(), std::size_t{0});
+          check_matches_direct_parse(**next, parse_options{}, "framing");
+          if (record.data() == small_record.data()) {
+            const auto root = (*next)->root();
+            check_eq(root.size(), std::size_t{4});
+            check_eq(root["name"].as_string(), std::string_view{"John Doe"});
+            check(root["balance"].as_double() == 12345.67, "balance value");
+          } else {
+            const auto root = (*next)->root();
+            check_eq(root["msg"].as_string(),
+                     std::string_view{"line\nbreak"});
+            check_eq(root["uni"].as_string(), std::string_view{"\xC3\xA9"});
+            check_eq(root["nul"].as_string(),
+                     std::string_view{"a\0b", std::size_t{3}});
+            auto nul = (*next)->get<std::string>("nul");
+            if (!nul) {
+              fail("nul string get failed");
+            }
+            check_eq(nul->size(), std::size_t{3});
+            check_eq(static_cast<unsigned char>((*nul)[1]), 0U);
+          }
+          auto end = stream.next();
+          check(end.has_value() && !end->has_value(), "single stream end");
+          check(stream.at_end() && !stream.failed(), "single stream clean");
+        }
+      }
+
+      // Decoded string cache survives document moves and later decodes.
+      const std::string cache_input =
+          frame_single(stream_format::whitespace_delimited, escaped_record);
+      document_stream cache_stream = parse_many(cache_input);
+      auto cache_next = cache_stream.next();
+      if (!cache_next || !*cache_next) {
+        fail("escaped single record missing");
+      }
+      const std::string_view before =
+          (*cache_next)->root()["msg"].as_string();
+      stream_document moved = std::move(**cache_next);
+      const std::string_view after = moved.root()["msg"].as_string();
+      check_eq(after, std::string_view{"line\nbreak"});
+      check(before.data() == after.data(),
+            "decoded view stable across move");
+      const std::string_view uni = moved.root()["uni"].as_string();
+      check_eq(uni, std::string_view{"\xC3\xA9"});
+      check(before.data() == moved.root()["msg"].as_string().data(),
+            "decoded view stable after more decodes");
+
+      const std::vector<std::string_view> records = {
+          small_record, escaped_record, "\"scalar\""};
+      for (const stream_format format : small_formats) {
+        const std::string input =
+            frame_many(format, {small_record, escaped_record, "\"scalar\""});
+        document_stream many = parse_many(input, format);
+        std::size_t index = 0;
+        for (;;) {
+          auto next = many.next();
+          if (!next) {
+            fail("multi framed stream error");
+          }
+          if (!*next) {
+            break;
+          }
+          if (index >= records.size()) {
+            fail("too many framed documents");
+          }
+          const std::string single_input =
+              frame_single(format, records[index]);
+          document_stream single = parse_many(single_input, format);
+          auto only = single.next();
+          if (!only || !*only) {
+            fail("single counterpart missing");
+          }
+          check_eq((*next)->source(), records[index]);
+          check_eq((*next)->source(), (*only)->source());
+          check_eq((*next)->index(), index);
+          check_eq((*only)->index(), std::size_t{0});
+          check_eq((*next)->document().raw(), (*only)->document().raw());
+          check_eq((*next)->root().size(), (*only)->root().size());
+          check_eq((*next)->offset(),
+                   static_cast<std::size_t>(input.find(records[index])));
+          auto single_end = single.next();
+          check(single_end.has_value() && !single_end->has_value(),
+                "single counterpart ended");
+          ++index;
+        }
+        check_eq(index, std::size_t{3});
+        auto many_end = many.next();
+        check(many_end.has_value() && !many_end->has_value(),
+              "multi framed stream ended");
+      }
+    }};
+
+// @test stream.small_record.differential
+[[maybe_unused]] static const registrar test_stream_small_record_differential{
+    "stream.small_record.differential", [] {
+      const parse_options defaults{};
+      check_clean_sources(
+          std::string{" \t"} + std::string{small_record} + "\r\n ",
+          stream_format::whitespace_delimited, {small_record}, defaults,
+          "padded whitespace");
+      check_clean_sources(
+          std::string{"\r\n  "} + std::string{small_record} + " \t\r\n",
+          stream_format::newline_delimited, {small_record}, defaults,
+          "CRLF padded newline");
+      check_clean_sources(
+          std::string{" \t"} + std::string{small_record} + " \t\r\n",
+          stream_format::comma_delimited, {small_record}, defaults,
+          "padded comma");
+      check_clean_sources(
+          std::string{" \t["} + std::string{small_record} + "] \r\n",
+          stream_format::comma_delimited_array, {small_record}, defaults,
+          "padded array");
+      check_clean_sources(
+          std::string{" \t\x1e "} + std::string{small_record} + " \r\n",
+          stream_format::json_sequence, {small_record}, defaults,
+          "padded sequence");
+      check_clean_sources(
+          std::string{small_record} + "\r\n" + std::string{escaped_record} +
+              "\r\n",
+          stream_format::newline_delimited, {small_record, escaped_record},
+          defaults, "CRLF records");
+
+      check_clean_sources("1 2", stream_format::whitespace_delimited,
+                          {"1", "2"}, defaults, "whitespace scalars");
+      check_clean_sources("1\n2\n", stream_format::newline_delimited,
+                          {"1", "2"}, defaults, "newline scalars");
+      check_clean_sources("1,2", stream_format::comma_delimited, {"1", "2"},
+                          defaults, "comma scalars");
+      check_clean_sources("[1,2]", stream_format::comma_delimited_array,
+                          {"1", "2"}, defaults, "array scalars");
+      check_clean_sources("\x1e" "1\x1e" "2",
+                          stream_format::json_sequence, {"1", "2"}, defaults,
+                          "sequence scalars");
+
+      for (const stream_format format : small_formats) {
+        const std::string empty;
+        const std::string whitespace = " \t\r\n";
+        if (format == stream_format::comma_delimited_array) {
+          for (const std::string& input : {empty, whitespace}) {
+            stream_options options;
+            options.format = format;
+            document_stream rejected = parse_many(input, options);
+            auto next = rejected.next();
+            check(!next.has_value(), "empty array stream must fail");
+            check(rejected.failed() && rejected.at_end(),
+                  "array failure state");
+            check_eq(rejected.error()->code, error_code::unexpected_eof);
+            check_eq(rejected.error()->offset, input.size());
+            check_eq(std::string_view{rejected.error()->path},
+                     std::string_view{"/0"});
+            check_eq(
+                std::string_view{rejected.error()->message},
+                std::string_view{"unexpected end of input, expected '['"});
+          }
+        } else {
+          check_clean_sources(empty, format, {}, defaults, "empty stream");
+          check_clean_sources(whitespace, format, {}, defaults,
+                              "whitespace-only stream");
+        }
+      }
+
+      const std::string malformed = "{\"a\":}";
+      const std::string truncated = "[1,2";
+      for (const stream_format format : small_formats) {
+        expect_rebased_document_error(frame_single(format, malformed), format,
+                                      malformed, 0, defaults,
+                                      "malformed single record");
+        if (format != stream_format::comma_delimited_array) {
+          expect_rebased_document_error(frame_single(format, truncated),
+                                        format, truncated, 0, defaults,
+                                        "truncated single record");
+        }
+        const std::string later_bad =
+            frame_many(format, {small_record, "\"ok\"", malformed});
+        expect_rebased_document_error(later_bad, format, malformed, 2,
+                                      defaults, "malformed later record");
+      }
+
+      std::string raw_nul = "{\"s\":\"a";
+      raw_nul.push_back('\0');
+      raw_nul += "b\"}";
+      for (const stream_format format : small_formats) {
+        expect_rebased_document_error(frame_single(format, raw_nul), format,
+                                      raw_nul, 0, defaults,
+                                      "raw NUL in string");
+      }
+
+      std::string bad_utf8 = "\"";
+      bad_utf8.push_back(static_cast<char>(0xFF));
+      bad_utf8.push_back('"');
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      for (const stream_format format : small_formats) {
+        expect_rebased_document_error(frame_single(format, bad_utf8), format,
+                                      bad_utf8, 0, defaults,
+                                      "invalid UTF-8 rejected");
+        check_clean_sources(frame_single(format, bad_utf8), format,
+                            {std::string_view{bad_utf8}}, lenient,
+                            "lenient UTF-8");
+      }
+
+      const std::string duplicate = "{\"a\":1,\"a\":2}";
+      parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      parse_options last_wins;
+      last_wins.duplicates =
+          reflect::engine::format::duplicate_keys::last_wins;
+      for (const stream_format format : small_formats) {
+        const std::string input = frame_single(format, duplicate);
+        expect_rebased_document_error(input, format, duplicate, 0, reject,
+                                      "duplicate rejected");
+        check_clean_sources(input, format, {std::string_view{duplicate}},
+                            first_wins, "duplicate first wins");
+        stream_options options;
+        options.format = format;
+        options.value_options = first_wins;
+        document_stream first = parse_many(input, options);
+        auto doc = first.next();
+        if (!doc || !*doc) {
+          fail("duplicate first-wins document missing");
+        }
+        check_eq((*doc)->get<int>("a").value_or(-1), 1);
+        check_clean_sources(input, format, {std::string_view{duplicate}},
+                            last_wins, "duplicate last wins");
+        options.value_options = last_wins;
+        document_stream last = parse_many(input, options);
+        auto last_doc = last.next();
+        if (!last_doc || !*last_doc) {
+          fail("duplicate last-wins document missing");
+        }
+        check_eq((*last_doc)->get<int>("a").value_or(-1), 2);
+      }
+
+      parse_options shallow_depth;
+      shallow_depth.max_depth = 2;
+      const std::string shallow_doc = "[1]";
+      const std::string deep_doc = "[[[1]]]";
+      for (const stream_format format : small_formats) {
+        check_clean_sources(frame_single(format, shallow_doc), format,
+                            {std::string_view{shallow_doc}}, shallow_depth,
+                            "depth accepted");
+        expect_rebased_document_error(frame_single(format, deep_doc), format,
+                                      deep_doc, 0, shallow_depth,
+                                      "depth rejected");
+      }
+
+      parse_options allow_trailing;
+      allow_trailing.allow_trailing = true;
+      check_clean_sources("1x", stream_format::whitespace_delimited, {"1x"},
+                          allow_trailing, "allow_trailing scalar");
+
+      std::string large_record = "{\"s\":\"";
+      large_record.append(1024, 'a');
+      large_record += "\"}";
+      for (const stream_format format : small_formats) {
+        check_clean_sources(frame_single(format, large_record), format,
+                            {std::string_view{large_record}}, defaults,
+                            "large single record");
+        check_clean_sources(frame_many(format, {large_record, small_record}),
+                            format,
+                            {std::string_view{large_record}, small_record},
+                            defaults, "large then small record");
+      }
+    }};
+
 // @test stream.tiny.matrix
 [[maybe_unused]] static const registrar test_stream_tiny_matrix{
     "stream.tiny.matrix", [] {

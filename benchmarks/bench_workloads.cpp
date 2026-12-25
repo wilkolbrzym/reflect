@@ -70,17 +70,18 @@ int main(int argc, char** argv) {
   }
   const std::string mode = opts.mode.empty() ? "validate" : opts.mode;
   if (mode != "validate" && mode != "validate_many" && mode != "stream" &&
-      mode != "patch") {
+      mode != "stream_single" && mode != "patch") {
     std::fprintf(stderr,
                  "error: unknown mode '%s' (expected validate, validate_many, "
-                 "stream, patch)\n",
+                 "stream, stream_single, patch)\n",
                  mode.c_str());
     return 1;
   }
 
   if (!opts.payload_set) {
-    if (mode == "validate_many" || mode == "stream") {
-      opts.payload = "ndjson";
+    if (mode == "validate_many" || mode == "stream" ||
+        mode == "stream_single") {
+      opts.payload = mode == "stream_single" ? "records" : "ndjson";
       opts.payload_set = true;
     } else if (mode == "patch") {
       opts.payload = "patch_target";
@@ -133,6 +134,9 @@ int main(int argc, char** argv) {
       "\"name\":\"added\",\"price\":1.0,\"quantity\":1,"
       "\"tags\":[\"new\"]}},"
       "{\"op\":\"remove\",\"path\":\"/items/1\"}]";
+  static constexpr std::string_view kSmallRecord =
+      "{\"name\":\"John Doe\",\"age\":30,\"active\":true,"
+      "\"balance\":12345.67}";
 
   for (const bench::run_case& run : plan) {
     const std::string& payload_name = run.payload;
@@ -145,13 +149,18 @@ int main(int argc, char** argv) {
     }
     bench::reset_peak_rss();
     const std::string payload =
-        bench::generate_payload(payload_name, run.bytes);
+        mode == "stream_single"
+            ? std::string{kSmallRecord}
+            : bench::generate_payload(payload_name, run.bytes);
     if (payload.empty()) {
       std::fprintf(stderr, "error: failed to generate payload '%s'\n",
                    payload_name.c_str());
       return 1;
     }
-    const int iterations = run.iterations;
+    const int iterations =
+        mode == "stream_single" && opts.iterations == 0 ? 20000 : run.iterations;
+    const int warmup =
+        mode == "stream_single" && opts.warmup == 3 ? 1000 : opts.warmup;
 
     if (mode == "validate") {
       bool ok = true;
@@ -225,6 +234,41 @@ int main(int argc, char** argv) {
       bench::print_result(make_result(opts, run.tier, "stream_ndjson",
                                       payload_name, payload.size(), iterations,
                                       metrics),
+                          opts);
+    } else if (mode == "stream_single") {
+      bool ok = true;
+      const bench::timing metrics = bench::measure(
+          [&]() -> std::uint64_t {
+            auto documents = reflect::json::parse_many(payload);
+            auto first = documents.next();
+            if (!first || !*first) {
+              ok = false;
+              return 0;
+            }
+            const std::string_view source = (*first)->source();
+            const auto root = (*first)->root();
+            std::uint64_t hash = fnv1a(source);
+            hash ^= static_cast<std::uint64_t>(root.size());
+            hash *= 1099511628211ULL;
+            hash ^= static_cast<std::uint64_t>(
+                root["name"].as_string().size());
+            auto end = documents.next();
+            if (!end || *end) {
+              ok = false;
+              return 0;
+            }
+            return hash;
+          },
+          iterations, warmup, payload.size(), opts.rounds);
+      if (!ok) {
+        std::fprintf(stderr,
+                     "error: stream_single failed for payload '%s'\n",
+                     payload_name.c_str());
+        return 1;
+      }
+      bench::print_result(make_result(opts, run.tier, "stream_single",
+                                      "small_record", payload.size(),
+                                      iterations, metrics),
                           opts);
     } else {
       bool ok = true;
