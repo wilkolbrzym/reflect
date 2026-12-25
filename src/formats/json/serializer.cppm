@@ -1031,6 +1031,43 @@ inline constexpr char digit_pairs[] =
     "6061626364656667686970717273747576777879"
     "8081828384858687888990919293949596979899";
 
+inline constexpr std::uint64_t decimal_powers[] = {
+    1ULL,
+    10ULL,
+    100ULL,
+    1000ULL,
+    10000ULL,
+    100000ULL,
+    1000000ULL,
+    10000000ULL,
+    100000000ULL,
+    1000000000ULL,
+    10000000000ULL,
+    100000000000ULL,
+    1000000000000ULL,
+    10000000000000ULL,
+    100000000000000ULL,
+    1000000000000000ULL,
+    10000000000000000ULL,
+    100000000000000000ULL,
+    1000000000000000000ULL,
+    10000000000000000000ULL,
+};
+
+// Returns the number of decimal digits in a non-negative integer.
+REFLECT_SERIALIZER_INLINE std::size_t decimal_digits(
+    std::uint64_t value) noexcept {
+  if (value < 10ULL) {
+    return 1U;
+  }
+  const std::uint32_t bits =
+      static_cast<std::uint32_t>(std::bit_width(value));
+  std::size_t digits =
+      static_cast<std::size_t>((bits * 1233U) >> 12U) + 1U;
+  digits -= static_cast<std::size_t>(value < decimal_powers[digits - 1U]);
+  return digits;
+}
+
 inline char* write_uint32_padded4(char* buffer,
                                   std::uint32_t value) noexcept {
   const std::uint32_t high = (value / 100U) * 2U;
@@ -1109,14 +1146,15 @@ inline char* write_uint64(char* buffer, std::uint64_t value) noexcept {
 
 REFLECT_SERIALIZER_INLINE void append_int64(output_buffer& out,
                                             std::int64_t number) {
-  char* const start = out.reserve_head(20U);
-  char* const finish = start + 20U;
-  char* cursor = finish;
   const bool negative = number < 0;
   std::uint64_t magnitude = negative
                                 ? static_cast<std::uint64_t>(-(number + 1)) +
                                       1ULL
                                 : static_cast<std::uint64_t>(number);
+  const std::size_t length =
+      decimal_digits(magnitude) + static_cast<std::size_t>(negative);
+  char* const start = out.reserve_head(length);
+  char* cursor = start + length;
   while (magnitude >= 100ULL) {
     const std::uint64_t quotient = magnitude / 100ULL;
     const std::uint32_t remainder =
@@ -1136,12 +1174,6 @@ REFLECT_SERIALIZER_INLINE void append_int64(output_buffer& out,
   }
   if (negative) {
     *--cursor = '-';
-  }
-  const std::size_t length = static_cast<std::size_t>(finish - cursor);
-  if (cursor != start) {
-    for (std::size_t index = 0; index < length; ++index) {
-      start[index] = cursor[index];
-    }
   }
   out.commit(start + length);
 }
