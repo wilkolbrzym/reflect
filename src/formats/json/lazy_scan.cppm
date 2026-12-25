@@ -17,8 +17,9 @@ import reflect.json.scanner;
 
 // Experimental stage1-only lazy scan path.
 //
-// This module is intentionally opt-in and does not change the public behavior
-// of reflect.json.scanner, reflect.json.ondemand, or reflect.json.validate.
+// This module is opt-in and exported by reflect.json for experimental use; it
+// does not change the public behavior of reflect.json.scanner,
+// reflect.json.ondemand, or reflect.json.validate.
 //
 // Contract summary:
 // - `lazy_document::scan` runs the SIMD stage-1 structural indexer only. It

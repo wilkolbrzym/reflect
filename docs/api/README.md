@@ -44,6 +44,8 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   canonical, prune, merge, fingerprint, shape.
 - [on-demand](json/ondemand.md): `reflect.json.ondemand` - lazy tape-backed
   document/value, owning document, checked access, pointer lookup, typed get.
+- [lazy scan](json/lazy_scan.md): `reflect.json.lazy_scan` - experimental
+  stage-1-only lazy open, incremental cursor events, and canonical fallback.
 - [stream](json/stream.md): `reflect.json.stream` - multi-document streams,
   stream formats, owning and typed streams.
 - [validate](json/validate.md): `reflect.json.validate` - `validate`,
@@ -77,6 +79,7 @@ The module-level compatibility entry point is
 | `reflect.json.scanner` | `import reflect.json.scanner;` | [json/scanner.md](json/scanner.md) |
 | `reflect.json.clean` | `import reflect.json.clean;` | [json/clean.md](json/clean.md) |
 | `reflect.json.ondemand` | `import reflect.json.ondemand;` | [json/ondemand.md](json/ondemand.md) |
+| `reflect.json.lazy_scan` | `import reflect.json.lazy_scan;` | [json/lazy_scan.md](json/lazy_scan.md) |
 | `reflect.json.lexer` | `import reflect.json.lexer;` | [json/lexer.md](json/lexer.md) |
 | `reflect.json.parser` | `import reflect.json.parser;` | [json/parser.md](json/parser.md) |
 | `reflect.json.serializer` | `import reflect.json.serializer;` | [json/serializer.md](json/serializer.md) |
