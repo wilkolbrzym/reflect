@@ -185,10 +185,55 @@ inline std::uint32_t mul_pow5_div_pow2(std::uint32_t value,
 
 inline void strip_trailing_zeros(std::uint64_t& mantissa,
                                  std::int32_t& exponent) noexcept {
-  while (mantissa % 10ULL == 0ULL) {
+  if (mantissa % 100000000ULL == 0ULL) {
+    mantissa /= 100000000ULL;
+    exponent += 8;
+  }
+  if (mantissa % 10000ULL == 0ULL) {
+    mantissa /= 10000ULL;
+    exponent += 4;
+  }
+  if (mantissa % 100ULL == 0ULL) {
+    mantissa /= 100ULL;
+    exponent += 2;
+  }
+  if (mantissa % 10ULL == 0ULL) {
     mantissa /= 10ULL;
     ++exponent;
   }
+}
+
+inline bool small_integer32(std::uint32_t ieee_mantissa,
+                            std::uint32_t ieee_exponent,
+                            decimal32& out) noexcept {
+  const std::uint32_t m2 = (1U << 23U) | ieee_mantissa;
+  const std::int32_t e2 =
+      static_cast<std::int32_t>(ieee_exponent) - 127 - 23;
+  if (e2 > 0 || e2 < -23) {
+    return false;
+  }
+  const unsigned shift = static_cast<unsigned>(-e2);
+  const std::uint32_t mask = (1U << shift) - 1U;
+  if ((m2 & mask) != 0U) {
+    return false;
+  }
+  std::uint32_t mantissa = m2 >> shift;
+  std::int32_t exponent = 0;
+  if (mantissa % 10000U == 0U) {
+    mantissa /= 10000U;
+    exponent += 4;
+  }
+  if (mantissa % 100U == 0U) {
+    mantissa /= 100U;
+    exponent += 2;
+  }
+  if (mantissa % 10U == 0U) {
+    mantissa /= 10U;
+    ++exponent;
+  }
+  out.mantissa = mantissa;
+  out.exponent = exponent;
+  return true;
 }
 
 inline bool small_integer64(std::uint64_t ieee_mantissa,
@@ -532,18 +577,104 @@ inline void fill_digits(char* out, std::uint64_t value,
   }
 }
 
-inline char* write_integer(char* out, uint128_t value) noexcept {
-  char scratch[40];
+inline void copy_bytes(char* out, const char* in,
+                       std::uint32_t length) noexcept {
+  if (length >= 16U) {
+    std::uint64_t first = 0U;
+    std::uint64_t second = 0U;
+    std::memcpy(&first, in, sizeof(first));
+    std::memcpy(&second, in + 8, sizeof(second));
+    std::memcpy(out, &first, sizeof(first));
+    std::memcpy(out + 8, &second, sizeof(second));
+    out += 16;
+    in += 16;
+    length -= 16U;
+  }
+  if (length >= 8U) {
+    std::uint64_t value = 0U;
+    std::memcpy(&value, in, sizeof(value));
+    std::memcpy(out, &value, sizeof(value));
+    out += 8;
+    in += 8;
+    length -= 8U;
+  }
+  if (length >= 4U) {
+    std::uint32_t value = 0U;
+    std::memcpy(&value, in, sizeof(value));
+    std::memcpy(out, &value, sizeof(value));
+    out += 4;
+    in += 4;
+    length -= 4U;
+  }
+  if (length >= 2U) {
+    std::uint16_t value = 0U;
+    std::memcpy(&value, in, sizeof(value));
+    std::memcpy(out, &value, sizeof(value));
+    out += 2;
+    in += 2;
+    length -= 2U;
+  }
+  if (length != 0U) {
+    *out = *in;
+  }
+}
+
+inline char* append_zeros(char* out, std::int32_t count) noexcept {
+  constexpr std::uint64_t zeros = 0x3030303030303030ULL;
+  std::memcpy(out, &zeros, sizeof(zeros));
+  return out + count;
+}
+
+inline char* write_uint64_digits(char* out, std::uint64_t value) noexcept {
+  char scratch[20];
   char* cursor = scratch + sizeof(scratch);
-  do {
-    const std::uint32_t digit = static_cast<std::uint32_t>(value % 10U);
-    value /= 10U;
-    *--cursor = static_cast<char>('0' + digit);
-  } while (value != 0U);
-  const std::size_t length =
-      static_cast<std::size_t>(scratch + sizeof(scratch) - cursor);
-  std::memcpy(out, cursor, length);
+  while (value >= 100ULL) {
+    const std::uint32_t remainder =
+        static_cast<std::uint32_t>(value % 100ULL);
+    value /= 100ULL;
+    cursor -= 2;
+    cursor[0] = digit_pairs[remainder * 2U];
+    cursor[1] = digit_pairs[remainder * 2U + 1U];
+  }
+  if (value >= 10ULL) {
+    const std::uint32_t pair =
+        static_cast<std::uint32_t>(value) * 2U;
+    cursor -= 2;
+    cursor[0] = digit_pairs[pair];
+    cursor[1] = digit_pairs[pair + 1U];
+  } else {
+    *--cursor = static_cast<char>('0' + static_cast<unsigned>(value));
+  }
+  const std::uint32_t length = static_cast<std::uint32_t>(
+      scratch + sizeof(scratch) - cursor);
+  copy_bytes(out, cursor, length);
   return out + length;
+}
+
+inline char* write_integer(char* out, uint128_t value) noexcept {
+  const std::uint64_t low = static_cast<std::uint64_t>(value);
+  if ((value >> 64U) == 0U) {
+    return write_uint64_digits(out, low);
+  }
+  constexpr std::uint64_t chunk = 1000000000000000000ULL;
+  const std::uint64_t high =
+      static_cast<std::uint64_t>(value / chunk);
+  const std::uint64_t tail = static_cast<std::uint64_t>(
+      value - static_cast<uint128_t>(high) * chunk);
+  char* cursor = write_uint64_digits(out, high);
+  char scratch[18];
+  char* tail_cursor = scratch + sizeof(scratch);
+  std::uint64_t remaining = tail;
+  for (std::uint32_t index = 0; index < 9U; ++index) {
+    const std::uint32_t digits =
+        static_cast<std::uint32_t>(remaining % 100ULL);
+    remaining /= 100ULL;
+    tail_cursor -= 2;
+    tail_cursor[0] = digit_pairs[digits * 2U];
+    tail_cursor[1] = digit_pairs[digits * 2U + 1U];
+  }
+  copy_bytes(cursor, scratch, 18U);
+  return cursor + 18U;
 }
 
 inline bool use_fixed_format(std::uint32_t length,
@@ -563,8 +694,6 @@ inline char* emit_shortest(char* out, bool negative, std::uint64_t mantissa,
   if (negative) {
     *out++ = '-';
   }
-  char digits[24];
-  fill_digits(digits, mantissa, length);
   if (use_fixed_format(length, exponent)) {
     if (exponent < 0) {
       const std::int32_t fractional = -exponent;
@@ -573,54 +702,58 @@ inline char* emit_shortest(char* out, bool negative, std::uint64_t mantissa,
         *out++ = '.';
         const std::int32_t zeros =
             fractional - static_cast<std::int32_t>(length);
-        for (std::int32_t index = 0; index < zeros; ++index) {
-          *out++ = '0';
+        if (zeros != 0) {
+          out = append_zeros(out, zeros);
         }
-        std::memcpy(out, digits, length);
-        out += length;
-      } else {
-        const std::uint32_t split = static_cast<std::uint32_t>(
-            static_cast<std::int32_t>(length) + exponent);
-        std::memcpy(out, digits, split);
-        out += split;
-        *out++ = '.';
-        std::memcpy(out, digits + split, length - split);
-        out += length - split;
+        fill_digits(out, mantissa, length);
+        return out + length;
       }
-    } else {
-      std::memcpy(out, digits, length);
-      out += length;
-      for (std::int32_t index = 0; index < exponent; ++index) {
-        *out++ = '0';
-      }
-    }
-  } else {
-    *out++ = digits[0];
-    if (length > 1U) {
+      char digits[24];
+      fill_digits(digits, mantissa, length);
+      const std::uint32_t split = static_cast<std::uint32_t>(
+          static_cast<std::int32_t>(length) + exponent);
+      copy_bytes(out, digits, split);
+      out += split;
       *out++ = '.';
-      std::memcpy(out, digits + 1U, length - 1U);
-      out += length - 1U;
+      copy_bytes(out, digits + split, length - split);
+      return out + (length - split);
     }
-    *out++ = 'e';
-    std::int32_t scientific_exponent =
-        exponent + static_cast<std::int32_t>(length) - 1;
-    if (scientific_exponent < 0) {
-      *out++ = '-';
-      scientific_exponent = -scientific_exponent;
-    } else {
-      *out++ = '+';
+    fill_digits(out, mantissa, length);
+    out += length;
+    if (exponent != 0) {
+      out = append_zeros(out, exponent);
     }
-    if (scientific_exponent >= 100) {
-      *out++ = static_cast<char>('0' + scientific_exponent / 100);
-      *out++ = static_cast<char>('0' + (scientific_exponent / 10) % 10);
-      *out++ = static_cast<char>('0' + scientific_exponent % 10);
-    } else if (scientific_exponent >= 10) {
-      *out++ = static_cast<char>('0' + scientific_exponent / 10);
-      *out++ = static_cast<char>('0' + scientific_exponent % 10);
-    } else {
-      *out++ = '0';
-      *out++ = static_cast<char>('0' + scientific_exponent);
-    }
+    return out;
+  }
+  fill_digits(out + 1U, mantissa, length);
+  const char leading = out[1];
+  if (length > 1U) {
+    out[0] = leading;
+    out[1] = '.';
+    out += length + 1U;
+  } else {
+    out[0] = leading;
+    out += 1;
+  }
+  *out++ = 'e';
+  std::int32_t scientific_exponent =
+      exponent + static_cast<std::int32_t>(length) - 1;
+  if (scientific_exponent < 0) {
+    *out++ = '-';
+    scientific_exponent = -scientific_exponent;
+  } else {
+    *out++ = '+';
+  }
+  if (scientific_exponent >= 100) {
+    *out++ = static_cast<char>('0' + scientific_exponent / 100);
+    *out++ = static_cast<char>('0' + (scientific_exponent / 10) % 10);
+    *out++ = static_cast<char>('0' + scientific_exponent % 10);
+  } else if (scientific_exponent >= 10) {
+    *out++ = static_cast<char>('0' + scientific_exponent / 10);
+    *out++ = static_cast<char>('0' + scientific_exponent % 10);
+  } else {
+    *out++ = '0';
+    *out++ = static_cast<char>('0' + scientific_exponent);
   }
   return out;
 }
@@ -643,11 +776,24 @@ inline char* write_double(char* out, double value) noexcept {
     return out;
   }
   decimal64 decimal;
-  if (!small_integer64(ieee_mantissa, ieee_exponent, decimal)) {
+  const bool integer_fast =
+      small_integer64(ieee_mantissa, ieee_exponent, decimal);
+  if (!integer_fast) {
     decimal = shortest_decimal64(ieee_mantissa, ieee_exponent);
   }
   const std::uint32_t length = decimal_length17(decimal.mantissa);
   if (use_fixed_format(length, decimal.exponent) && decimal.exponent >= 0) {
+    if (negative) {
+      *out++ = '-';
+    }
+    if (integer_fast) {
+      fill_digits(out, decimal.mantissa, length);
+      out += length;
+      if (decimal.exponent != 0) {
+        out = append_zeros(out, decimal.exponent);
+      }
+      return out;
+    }
     std::int32_t e2;
     std::uint64_t m2;
     if (ieee_exponent == 0U) {
@@ -663,9 +809,6 @@ inline char* write_double(char* out, double value) noexcept {
     } else {
       const unsigned shift = static_cast<unsigned>(-e2);
       exact = static_cast<uint128_t>(m2 >> shift);
-    }
-    if (negative) {
-      *out++ = '-';
     }
     return write_integer(out, exact);
   }
@@ -689,10 +832,26 @@ inline char* write_float(char* out, float value) noexcept {
     *out++ = '0';
     return out;
   }
-  const decimal32 decimal =
-      shortest_decimal32(ieee_mantissa, ieee_exponent);
+  decimal32 decimal;
+  const bool integer_fast =
+      small_integer32(ieee_mantissa, ieee_exponent, decimal);
+  if (!integer_fast) {
+    decimal = shortest_decimal32(ieee_mantissa, ieee_exponent);
+  }
   const std::uint32_t length = decimal_length9(decimal.mantissa);
   if (use_fixed_format(length, decimal.exponent) && decimal.exponent >= 0) {
+    if (negative) {
+      *out++ = '-';
+    }
+    if (integer_fast) {
+      fill_digits(out, static_cast<std::uint64_t>(decimal.mantissa),
+                  length);
+      out += length;
+      if (decimal.exponent != 0) {
+        out = append_zeros(out, decimal.exponent);
+      }
+      return out;
+    }
     std::int32_t e2;
     std::uint32_t m2;
     if (ieee_exponent == 0U) {
@@ -702,17 +861,15 @@ inline char* write_float(char* out, float value) noexcept {
       e2 = static_cast<std::int32_t>(ieee_exponent) - 127 - 23;
       m2 = (1U << 23U) | ieee_mantissa;
     }
-    uint128_t exact;
+    std::uint64_t exact;
     if (e2 >= 0) {
-      exact = static_cast<uint128_t>(m2) << static_cast<unsigned>(e2);
+      exact = static_cast<std::uint64_t>(m2)
+              << static_cast<unsigned>(e2);
     } else {
       const unsigned shift = static_cast<unsigned>(-e2);
-      exact = static_cast<uint128_t>(m2 >> shift);
+      exact = static_cast<std::uint64_t>(m2 >> shift);
     }
-    if (negative) {
-      *out++ = '-';
-    }
-    return write_integer(out, exact);
+    return write_uint64_digits(out, exact);
   }
   return emit_shortest(out, negative, static_cast<std::uint64_t>(decimal.mantissa),
                        length, decimal.exponent);
