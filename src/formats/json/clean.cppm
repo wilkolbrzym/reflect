@@ -9,10 +9,7 @@ module;
 #include <cstring>
 #include <deque>
 #include <expected>
-#include <map>
-#include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -1500,11 +1497,24 @@ enum class shape_kind : std::uint8_t {
   mixed,
 };
 
+inline constexpr std::uint32_t kNoShapeNode = 0xFFFFFFFFU;
+inline constexpr std::size_t kNoShapeField = static_cast<std::size_t>(-1);
+
+// Field keys are views into the parsed document text, which outlives shape
+// inference and output. Fields are kept sorted by unsigned UTF-8 bytes so
+// output ordering and required-key ordering need no separate containers.
+struct shape_field {
+  std::string_view key;
+  std::uint32_t value_node = kNoShapeNode;
+  bool required = false;
+  bool seen = false;
+};
+
 struct shape_node {
   shape_kind kind = shape_kind::null_value;
-  std::unique_ptr<shape_node> items;
-  std::map<std::string, shape_node, byte_less> fields;
-  std::set<std::string, byte_less> required;
+  std::uint32_t item_node = kNoShapeNode;
+  std::size_t required_count = 0;
+  std::vector<shape_field> fields;
 };
 
 inline shape_kind shape_kind_of(const engine::value& input) noexcept {
@@ -1527,115 +1537,218 @@ inline shape_kind shape_kind_of(const engine::value& input) noexcept {
   return shape_kind::mixed;
 }
 
-inline shape_node infer_shape(const engine::value& input);
-
-// Merges the shape of input into target directly, matching the join of
-// infer_shape(input) with target without constructing an intermediate tree.
-inline void merge_shape_into(shape_node& target, const engine::value& input) {
-  const shape_kind incoming = shape_kind_of(input);
-  if (target.kind != incoming) {
-    const bool widen =
-        (target.kind == shape_kind::integer &&
-         incoming == shape_kind::number) ||
-        (target.kind == shape_kind::number &&
-         incoming == shape_kind::integer);
-    target.kind = widen ? shape_kind::number : shape_kind::mixed;
-    target.items.reset();
-    target.fields.clear();
-    target.required.clear();
-    return;
-  }
-  if (target.kind == shape_kind::array) {
-    if (input.size() == 0) {
-      return;
-    }
-    if (target.items == nullptr) {
-      target.items = std::make_unique<shape_node>(infer_shape(input[0]));
-      for (std::size_t i = 1; i < input.size(); ++i) {
-        merge_shape_into(*target.items, input[i]);
-      }
-      return;
-    }
-    for (std::size_t i = 0; i < input.size(); ++i) {
-      merge_shape_into(*target.items, input[i]);
-    }
-    return;
-  }
-  if (target.kind == shape_kind::object) {
-    std::vector<std::string_view> right_keys;
-    const bool track_required = !target.required.empty();
-    if (track_required) {
-      right_keys.reserve(input.size());
-    }
-    for (std::size_t i = 0; i < input.size(); ++i) {
-      const std::string_view key = input.key_at(i);
-      if (track_required) {
-        right_keys.push_back(key);
-      }
-      auto it = target.fields.find(key);
-      if (it == target.fields.end()) {
-        target.fields.emplace(std::string{key}, infer_shape(input[i]));
-      } else {
-        merge_shape_into(it->second, input[i]);
-      }
-    }
-    if (!track_required) {
-      return;
-    }
-    std::sort(right_keys.begin(), right_keys.end(),
-              [](std::string_view left, std::string_view right) {
-                return byte_less::compare(left, right) < 0;
-              });
-    auto it = target.required.begin();
-    std::size_t position = 0;
-    while (it != target.required.end()) {
-      while (position < right_keys.size() &&
-             byte_less::compare(right_keys[position], *it) < 0) {
-        ++position;
-      }
-      if (position == right_keys.size() ||
-          byte_less::compare(*it, right_keys[position]) != 0) {
-        it = target.required.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  }
+inline bool shape_field_less(const shape_field& left,
+                             const shape_field& right) noexcept {
+  return byte_less::compare(left.key, right.key) < 0;
 }
 
-inline shape_node infer_shape(const engine::value& input) {
-  shape_node node;
-  node.kind = shape_kind_of(input);
-  switch (input.type()) {
-    case engine::kind::null_value:
-    case engine::kind::boolean:
-    case engine::kind::integer:
-    case engine::kind::floating:
-    case engine::kind::string:
-      return node;
-    case engine::kind::array: {
-      if (input.size() != 0) {
-        node.items = std::make_unique<shape_node>(infer_shape(input[0]));
-        for (std::size_t i = 1; i < input.size(); ++i) {
-          merge_shape_into(*node.items, input[i]);
+// Builds the merged shape tree in a flat node arena. Array items are a single
+// child node index and object fields are stored as a sorted flat vector with a
+// required flag per field, avoiding per-field map/set nodes and per-merged-
+// object scratch allocations.
+class shape_builder {
+ public:
+  std::uint32_t infer(const engine::value& input) {
+    const shape_kind kind = shape_kind_of(input);
+    const std::uint32_t node_index = add_node(kind);
+    switch (input.type()) {
+      case engine::kind::null_value:
+      case engine::kind::boolean:
+      case engine::kind::integer:
+      case engine::kind::floating:
+      case engine::kind::string:
+        return node_index;
+      case engine::kind::array: {
+        const std::size_t count = input.size();
+        if (count != 0) {
+          const std::uint32_t item = infer(input[0]);
+          nodes_[node_index].item_node = item;
+          for (std::size_t i = 1; i < count; ++i) {
+            merge_into(item, input[i]);
+          }
+        }
+        return node_index;
+      }
+      case engine::kind::object: {
+        const std::size_t count = input.size();
+        std::vector<shape_field> fields;
+        fields.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+          const std::string_view key = input.key_at(i);
+          const std::uint32_t value_node = infer(input[i]);
+          fields.push_back(shape_field{key, value_node, true, false});
+        }
+        if (fields.size() > 1) {
+          std::sort(fields.begin(), fields.end(), shape_field_less);
+        }
+        nodes_[node_index].fields = std::move(fields);
+        nodes_[node_index].required_count = count;
+        return node_index;
+      }
+    }
+    nodes_[node_index].kind = shape_kind::mixed;
+    return node_index;
+  }
+
+  void merge_into(std::uint32_t target_index, const engine::value& input) {
+    const shape_kind current = nodes_[target_index].kind;
+    if (current == shape_kind::mixed) {
+      return;
+    }
+    const shape_kind incoming = shape_kind_of(input);
+    if (current != incoming) {
+      const bool widen =
+          (current == shape_kind::integer &&
+           incoming == shape_kind::number) ||
+          (current == shape_kind::number &&
+           incoming == shape_kind::integer);
+      shape_node& target = nodes_[target_index];
+      target.kind = widen ? shape_kind::number : shape_kind::mixed;
+      target.item_node = kNoShapeNode;
+      target.fields.clear();
+      target.required_count = 0;
+      return;
+    }
+    if (current == shape_kind::array) {
+      const std::size_t count = input.size();
+      if (count == 0) {
+        return;
+      }
+      std::uint32_t item = nodes_[target_index].item_node;
+      if (item == kNoShapeNode) {
+        item = infer(input[0]);
+        nodes_[target_index].item_node = item;
+        for (std::size_t i = 1; i < count; ++i) {
+          merge_into(item, input[i]);
+        }
+        return;
+      }
+      for (std::size_t i = 0; i < count; ++i) {
+        merge_into(item, input[i]);
+      }
+      return;
+    }
+    if (current == shape_kind::object) {
+      merge_object(target_index, input);
+    }
+  }
+
+  const std::vector<shape_node>& nodes() const noexcept { return nodes_; }
+
+ private:
+  std::uint32_t add_node(shape_kind kind) {
+    const std::uint32_t index = static_cast<std::uint32_t>(nodes_.size());
+    nodes_.emplace_back();
+    nodes_.back().kind = kind;
+    return index;
+  }
+
+  std::size_t find_field(std::uint32_t node_index,
+                         std::string_view key) const noexcept {
+    const std::vector<shape_field>& fields = nodes_[node_index].fields;
+    const std::size_t count = fields.size();
+    if (count <= 16U) {
+      for (std::size_t i = 0; i < count; ++i) {
+        if (fields[i].key == key) {
+          return i;
         }
       }
-      return node;
+      return kNoShapeField;
     }
-    case engine::kind::object: {
-      for (std::size_t i = 0; i < input.size(); ++i) {
-        const std::string_view key = input.key_at(i);
-        node.fields.emplace(std::string{key}, infer_shape(input[i]));
-        node.required.emplace(key);
+    std::size_t low = 0;
+    std::size_t high = count;
+    while (low < high) {
+      const std::size_t middle = low + (high - low) / 2U;
+      const int order = byte_less::compare(fields[middle].key, key);
+      if (order == 0) {
+        return middle;
       }
-      return node;
+      if (order < 0) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
     }
+    return kNoShapeField;
   }
-  node.kind = shape_kind::mixed;
-  return node;
-}
 
-inline void append_shape(std::string& out, const shape_node& node) {
+  void merge_object(std::uint32_t node_index, const engine::value& input) {
+    const std::size_t count = input.size();
+    const bool track_required = nodes_[node_index].required_count != 0;
+    if (track_required) {
+      for (shape_field& field : nodes_[node_index].fields) {
+        if (field.required) {
+          field.seen = false;
+        }
+      }
+    }
+    std::vector<shape_field> pending;
+    for (std::size_t i = 0; i < count; ++i) {
+      const std::string_view key = input.key_at(i);
+      const std::size_t position = find_field(node_index, key);
+      if (position != kNoShapeField) {
+        const std::uint32_t value_node =
+            nodes_[node_index].fields[position].value_node;
+        merge_into(value_node, input[i]);
+        if (track_required) {
+          shape_field& field = nodes_[node_index].fields[position];
+          if (field.required) {
+            field.seen = true;
+          }
+        }
+      } else {
+        const std::uint32_t value_node = infer(input[i]);
+        pending.push_back(shape_field{key, value_node, false, false});
+      }
+    }
+    if (track_required) {
+      std::size_t remaining = nodes_[node_index].required_count;
+      for (shape_field& field : nodes_[node_index].fields) {
+        if (field.required && !field.seen) {
+          field.required = false;
+          --remaining;
+        }
+      }
+      nodes_[node_index].required_count = remaining;
+    }
+    if (pending.empty()) {
+      return;
+    }
+    if (pending.size() > 1U) {
+      std::sort(pending.begin(), pending.end(), shape_field_less);
+    }
+    const std::vector<shape_field>& existing = nodes_[node_index].fields;
+    std::vector<shape_field> merged;
+    merged.reserve(existing.size() + pending.size());
+    std::size_t left = 0;
+    std::size_t right = 0;
+    while (left < existing.size() && right < pending.size()) {
+      if (byte_less::compare(existing[left].key, pending[right].key) < 0) {
+        merged.push_back(existing[left]);
+        ++left;
+      } else {
+        merged.push_back(pending[right]);
+        ++right;
+      }
+    }
+    while (left < existing.size()) {
+      merged.push_back(existing[left]);
+      ++left;
+    }
+    while (right < pending.size()) {
+      merged.push_back(pending[right]);
+      ++right;
+    }
+    nodes_[node_index].fields = std::move(merged);
+  }
+
+  std::vector<shape_node> nodes_;
+};
+
+inline void append_shape(std::string& out,
+                         const std::vector<shape_node>& nodes,
+                         std::uint32_t node_index) {
+  const shape_node& node = nodes[node_index];
   out += "{\"type\":\"";
   switch (node.kind) {
     case shape_kind::null_value:
@@ -1664,30 +1777,35 @@ inline void append_shape(std::string& out, const shape_node& node) {
       break;
   }
   out += '"';
-  if (node.kind == shape_kind::array && node.items != nullptr) {
+  if (node.kind == shape_kind::array && node.item_node != kNoShapeNode) {
     out += ",\"items\":";
-    append_shape(out, *node.items);
+    append_shape(out, nodes, node.item_node);
   }
   if (node.kind == shape_kind::object) {
     out += ",\"fields\":{";
     bool first = true;
-    for (const auto& [key, field] : node.fields) {
+    for (const shape_field& field : node.fields) {
       if (!first) {
         out.push_back(',');
       }
       first = false;
-      append_canonical_string(out, key, false);
+      append_canonical_string(out, field.key, false);
       out.push_back(':');
-      append_shape(out, field);
+      append_shape(out, nodes, field.value_node);
     }
     out += "},\"required\":[";
     first = true;
-    for (const std::string& key : node.required) {
-      if (!first) {
-        out.push_back(',');
+    if (node.required_count != 0) {
+      for (const shape_field& field : node.fields) {
+        if (!field.required) {
+          continue;
+        }
+        if (!first) {
+          out.push_back(',');
+        }
+        first = false;
+        append_canonical_string(out, field.key, false);
       }
-      first = false;
-      append_canonical_string(out, key, false);
     }
     out += ']';
   }
@@ -2056,9 +2174,11 @@ inline engine::result<std::string> shape(std::string_view input) {
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};
   }
-  const detail::shape_node node = detail::infer_shape(parsed->root());
+  detail::shape_builder builder;
+  const std::uint32_t root = builder.infer(parsed->root());
   std::string out;
-  detail::append_shape(out, node);
+  out.reserve(256);
+  detail::append_shape(out, builder.nodes(), root);
   return out;
 }
 

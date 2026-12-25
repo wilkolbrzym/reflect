@@ -93,7 +93,8 @@ int main() {
 - `shape(input)`: deterministic structural JSON summary with scalar types
   `null`/`boolean`/`integer`/`number`/`string`, merged array `items`, sorted
   object `fields`, `required` intersection across merged objects, and `mixed`
-  for incompatible kinds.
+  for incompatible kinds. Input is parsed into the DOM first, so duplicate
+  object keys follow the default `last_wins` policy.
 
 `reflect::json` re-exports the option/result types (`pretty_options`,
 `canonical_options`, `prune_options`, `merge_options`, `conflict_policy`,
