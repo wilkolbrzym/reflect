@@ -1416,8 +1416,9 @@ void compare_witness_state(const reflectsan_rt_witness_state& abi,
   check((abi.violation_seen != 0U) == module.violation_seen, label);
   check(abi.report.entry_count == module.report.entries().size(), label);
   check(abi.report.dropped_count == module.report.dropped_count(), label);
-  const std::string expected = core::render_report_json(
-      module.report, mode_name(module.options.selected_mode), core::no_value);
+  const std::string expected = reflect::sanitize::core::render_report_json(
+      module.report, mode_name(module.options.selected_mode),
+      reflect::sanitize::core::no_value);
   char buffer[8192];
   int complete = 0;
   const size_t length = reflectsan_rt_report_render_fixed(
