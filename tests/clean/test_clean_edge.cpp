@@ -528,6 +528,165 @@ std::string hex64(std::uint64_t value) {
                std::string{R"({"0":3,"B":1,"_":4,"a":2})"});
     }};
 
+// @test clean.edge.canonical.keys_nul_utf8
+[[maybe_unused]] static const registrar test_clean_edge_canonical_keys_nul_utf8{
+    "clean.edge.canonical.keys_nul_utf8", [] {
+      check_eq(clean_ok(canonical(
+                   R"({"\u0000b":1,"\u0000a":2,"a":3,"\u0000":4,"":5})"),
+                   "nul key order"),
+               std::string{"{\"\":5,\"\\u0000\":4,\"\\u0000a\":2,"
+                           "\"\\u0000b\":1,\"a\":3}"});
+      check_eq(clean_ok(canonical(
+                   "{\"\\u00e9\":1,\"\xc3\xa9\":2,\"z\":3,"
+                   "\"\\u00e8\":4}"),
+                   "utf8 duplicate last wins"),
+               std::string{"{\"z\":3,\"\xc3\xa8\":4,\"\xc3\xa9\":2}"});
+      reflect::json::clean::canonical_options first;
+      first.duplicates = reflect::engine::format::duplicate_keys::first_wins;
+      check_eq(clean_ok(canonical(
+                   "{\"\\u00e9\":1,\"\xc3\xa9\":2,\"z\":3,"
+                   "\"\\u00e8\":4}", first),
+                   "utf8 duplicate first wins"),
+               std::string{"{\"z\":3,\"\xc3\xa8\":4,\"\xc3\xa9\":1}"});
+      check_eq(clean_ok(canonical(
+                   "{\"\\u00e9\":1,\"\xc3\xa9\":2}", first),
+                   "decoded utf8 duplicate"),
+               std::string{"{\"\xc3\xa9\":1}"});
+    }};
+
+// @test clean.edge.pretty.keys_nul_utf8_sorted
+[[maybe_unused]] static const registrar test_clean_edge_pretty_keys_nul_utf8{
+    "clean.edge.pretty.keys_nul_utf8_sorted", [] {
+      reflect::json::clean::pretty_options options;
+      options.sort_keys = true;
+      check_eq(clean_ok(pretty(
+                   R"({"\u0000b":1,"\u0000a":2,"a":3,"\u0000":4,"":5})",
+                   options),
+                   "nul sorted keys"),
+               std::string{"{\n  \"\": 5,\n  \"\\u0000\": 4,\n  "
+                           "\"\\u0000a\": 2,\n  \"\\u0000b\": 1,\n  "
+                           "\"a\": 3\n}"});
+      check_eq(clean_ok(pretty(
+                   "{\"\\u00e9\":1,\"b\":2,\"\xc3\xa9\":3,"
+                   "\"\\u00e8\":4}", options),
+                   "utf8 sorted keys keep lexemes"),
+               std::string{"{\n  \"b\": 2,\n  \"\\u00e8\": 4,\n  "
+                           "\"\\u00e9\": 1,\n  \"\xc3\xa9\": 3\n}"});
+      check_eq(clean_ok(pretty(
+                   R"({"\u0061":1,"a":2,"a":3,"\u0061":4})", options),
+                   "stable equal decoded keys"),
+               std::string{"{\n  \"\\u0061\": 1,\n  \"a\": 2,\n  "
+                           "\"a\": 3,\n  \"\\u0061\": 4\n}"});
+    }};
+
+// @test clean.edge.canonical.large_object
+[[maybe_unused]] static const registrar test_clean_edge_canonical_large_object{
+    "clean.edge.canonical.large_object", [] {
+      std::string input{"{"};
+      for (int i = 63; i >= 0; --i) {
+        if (i != 63) {
+          input.push_back(',');
+        }
+        input += "\"k";
+        input.push_back(static_cast<char>('0' + i / 10));
+        input.push_back(static_cast<char>('0' + i % 10));
+        input += "\":";
+        input += std::to_string(i);
+      }
+      input += R"(,"\u006b20":2000,"\u006b05":5000})";
+      std::string expected{"{"};
+      for (int i = 0; i < 64; ++i) {
+        if (i != 0) {
+          expected.push_back(',');
+        }
+        expected += "\"k";
+        expected.push_back(static_cast<char>('0' + i / 10));
+        expected.push_back(static_cast<char>('0' + i % 10));
+        expected += "\":";
+        if (i == 5) {
+          expected += "5000";
+        } else if (i == 20) {
+          expected += "2000";
+        } else {
+          expected += std::to_string(i);
+        }
+      }
+      expected.push_back('}');
+      check_eq(clean_ok(canonical(input), "large object last wins"),
+               expected);
+      reflect::json::clean::canonical_options first;
+      first.duplicates = reflect::engine::format::duplicate_keys::first_wins;
+      std::string expected_first{"{"};
+      for (int i = 0; i < 64; ++i) {
+        if (i != 0) {
+          expected_first.push_back(',');
+        }
+        expected_first += "\"k";
+        expected_first.push_back(static_cast<char>('0' + i / 10));
+        expected_first.push_back(static_cast<char>('0' + i % 10));
+        expected_first += "\":";
+        expected_first += std::to_string(i);
+      }
+      expected_first.push_back('}');
+      check_eq(clean_ok(canonical(input, first), "large object first wins"),
+               expected_first);
+      check_eq(clean_ok(canonical(expected, first), "large object idempotent"),
+               expected);
+      check_eq(clean_ok(canonical(expected), "large canonical idempotent"),
+               expected);
+    }};
+
+// @test clean.edge.canonical.deep_nested_objects
+[[maybe_unused]] static const registrar test_clean_edge_canonical_deep_nested{
+    "clean.edge.canonical.deep_nested_objects", [] {
+      constexpr int depth = 200;
+      std::string input{"null"};
+      for (int i = depth - 1; i >= 0; --i) {
+        input = "{\"b\":" + input + ",\"a\":" + std::to_string(i) + "}";
+      }
+      std::string expected{"null"};
+      for (int i = depth - 1; i >= 0; --i) {
+        expected =
+            "{\"a\":" + std::to_string(i) + ",\"b\":" + expected + "}";
+      }
+      check_eq(clean_ok(canonical(input), "deep canonical"), expected);
+      reflect::json::clean::pretty_options options;
+      options.sort_keys = true;
+      const std::string sorted = clean_ok(
+          pretty(input, options), "deep sorted pretty");
+      check_eq(clean_ok(canonical(sorted), "deep sorted canonical"), expected);
+      const std::string plain =
+          clean_ok(pretty(input), "deep plain pretty");
+      check_eq(clean_ok(canonical(plain), "deep canonical pretty"),
+               expected);
+    }};
+
+// @test clean.edge.canonical.pretty_sorted_equivalence
+[[maybe_unused]] static const registrar
+    test_clean_edge_canonical_pretty_sorted_equivalence{
+        "clean.edge.canonical.pretty_sorted_equivalence", [] {
+          const std::string samples[] = {
+              R"({"b":1,"a":{"d":2,"c":3},"b":4})",
+              R"({"\/":1,"/":2,"":3,"\u0000":4})",
+              "{\"\\u00e9\":1,\"z\":2,\"\\u00e8\":3,\"\xc3\xa9\":4}",
+              R"([{"b":[1,{"d":null,"c":true}],"a":"\u00e9"},[],{}])",
+          };
+          reflect::json::clean::pretty_options sorted_options;
+          sorted_options.sort_keys = true;
+          for (const std::string& sample : samples) {
+            const std::string canon =
+                clean_ok(canonical(sample), "sample canonical");
+            const std::string sorted = clean_ok(
+                pretty(sample, sorted_options), "sample sorted pretty");
+            check_eq(clean_ok(canonical(sorted), "sorted canonical"),
+                     canon);
+            const std::string plain = clean_ok(
+                pretty(sample), "sample plain pretty");
+            check_eq(clean_ok(canonical(plain), "plain canonical"),
+                     canon);
+          }
+        }};
+
 // @test clean.edge.canonical.whitespace_insensitive
 [[maybe_unused]] static const registrar test_clean_edge_canonical_space{
     "clean.edge.canonical.whitespace_insensitive", [] {

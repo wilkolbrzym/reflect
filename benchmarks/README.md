@@ -99,8 +99,8 @@ GCC/Clang result tables.
   `stringify`.
 - `reflect_bench_simd`: `classify_block`, `scan_plain_run`, `skip_whitespace`,
   and `parse_u64_digits` kernels from `reflect.simd`.
-- `reflect_bench_clean`: `clean::minify`, `pretty`, `canonical`, `prune`,
-  `merge`, `fingerprint`, and `shape`.
+- `reflect_bench_clean`: `clean::minify`, `pretty`, `pretty_sorted`,
+  `canonical`, `prune`, `merge`, `fingerprint`, and `shape`.
 - `reflect_bench_workloads`: `validate`, `validate_many`, `stream` (NDJSON
   document stream), `stream_single` (61-byte single-record `parse_many`
   latency), stream-format variants `stream_ws`, `stream_comma`,

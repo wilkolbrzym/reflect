@@ -186,11 +186,13 @@ int main(int argc, char** argv) {
 
   const std::string& mode = opts.mode;
   if (!mode.empty() && mode != "all" && mode != "minify" &&
-      mode != "pretty" && mode != "canonical" && mode != "prune" &&
+      mode != "pretty" && mode != "pretty_sorted" &&
+      mode != "canonical" && mode != "prune" &&
       mode != "merge" && mode != "fingerprint" && mode != "shape") {
     std::fprintf(stderr,
                  "error: unknown mode '%s' (expected minify, pretty, "
-                 "canonical, prune, merge, fingerprint, shape, all)\n",
+                 "pretty_sorted, canonical, prune, merge, fingerprint, "
+                 "shape, all)\n",
                  mode.c_str());
     return 1;
   }
@@ -289,6 +291,35 @@ int main(int argc, char** argv) {
     }
     bench::print_result(make_result(opts, run.tier, "clean_pretty", payload_name,
                                     payload.size(), iterations, metrics),
+                        opts);
+  }
+
+  if (mode_enabled(mode, "pretty_sorted")) {
+    reflect::json::clean::pretty_options pretty_sorted_options{};
+    pretty_sorted_options.sort_keys = true;
+    auto probe = reflect::json::clean::pretty(payload, pretty_sorted_options);
+    if (!probe || !check_text_equivalence("pretty_sorted", *probe)) {
+      return 1;
+    }
+    const bench::timing metrics = bench::measure(
+        [&]() -> std::uint64_t {
+          auto out =
+              reflect::json::clean::pretty(payload, pretty_sorted_options);
+          if (!out) {
+            clean_ok = false;
+            return 0;
+          }
+          return fnv1a(*out);
+        },
+        iterations, opts.warmup, payload.size(), opts.rounds);
+    if (!clean_ok) {
+      std::fprintf(stderr,
+                   "error: clean::pretty sorted failed during measurement\n");
+      return 1;
+    }
+    bench::print_result(make_result(opts, run.tier, "clean_pretty_sorted",
+                                    payload_name, payload.size(), iterations,
+                                    metrics),
                         opts);
   }
 
