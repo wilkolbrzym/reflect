@@ -783,10 +783,13 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
       expect_code(
           check_simd_block(simd_block_witness{10, 0, 4, 0x7, 0x1}),
           code::simd_mask_count_mismatch, "valid mask popcount mismatch");
-      expect_code(
-          check_simd_block(simd_block_witness{10, 0, 4, 0xF, 0x10}),
-          code::simd_mask_count_mismatch,
-          "observed mask outside valid region");
+      const auto observed =
+          check_simd_block(simd_block_witness{10, 0, 4, 0xF, 0x10});
+      expect_code(observed, code::simd_mask_count_mismatch,
+                  "observed mask outside valid region");
+      check_eq(observed.error().offset, std::size_t{0});
+      check_eq(observed.error().length, std::size_t{1});
+      check_eq(observed.error().limit, std::size_t{4});
     }};
 
 }  // namespace

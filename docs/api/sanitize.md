@@ -182,7 +182,11 @@ the token index to be below the token count; `check_ondemand_depth_walk`
 requires a non-empty token array, a token index in range, and depth not above
 the preceding token count. `check_simd_block` requires the block range inside
 the input, `block_length <= 64`, the valid-mask popcount equal to
-`block_length`, and observed mask bits inside the valid mask.
+`block_length`, and observed mask bits inside the valid mask. A valid-mask
+popcount mismatch reports the popcount in `offset`, `block_length` in `length`,
+and `64` in `limit`; observed mask bits outside the valid mask report the block
+offset in `offset`, the outside-bit popcount in `length`, and `block_length` in
+`limit`, both with `simd_mask_count_mismatch`.
 
 `check_stream_segment` validates ordered stream segment bounds inside the
 input. `check_stream_rebase` validates that a stream error base plus relative

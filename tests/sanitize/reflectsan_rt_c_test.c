@@ -1292,6 +1292,14 @@ static void test_witness(void) {
                                                          &diagnostic) == 1);
   CHECK(reflectsan_rt_witness_check_builder_mark_history(4U, 4U, 4U,
                                                          &diagnostic) == 1);
+  CHECK(reflectsan_rt_witness_check_builder_mark_history(0U, 1U, 1U,
+                                                         &diagnostic) == 0);
+  CHECK(diagnostic.code == 1042U);
+  CHECK(diagnostic.offset == 0U);
+  CHECK(diagnostic.length == 1U);
+  CHECK(diagnostic.limit == 1U);
+  CHECK(strcmp(diagnostic.detail,
+               "builder mark precedes previously closed range") == 0);
   CHECK(reflectsan_rt_witness_check_builder_mark_history(1U, 5U, 3U,
                                                          &diagnostic) == 0);
   CHECK(diagnostic.code == 1042U);
@@ -1353,24 +1361,24 @@ static void test_witness(void) {
   CHECK(state.report.entry_count == 0U);
 
   CHECK(reflectsan_rt_witness_builder_mark_history(
-            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+            &state, array_mark->site_id, 1U, 1U, 1U) == 1);
   CHECK(state.checks_checked == 1U);
   CHECK(state.violation_seen == 0U);
   CHECK(state.report.entry_count == 0U);
 
   CHECK(reflectsan_rt_witness_builder_mark_history(
-            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+            &state, array_mark->site_id, 1U, 1U, 1U) == 1);
   CHECK(reflectsan_rt_witness_builder_mark_history(
-            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+            &state, array_mark->site_id, 1U, 1U, 1U) == 1);
   CHECK(reflectsan_rt_witness_builder_mark_history(
-            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+            &state, array_mark->site_id, 1U, 1U, 1U) == 1);
 
   reflectsan_rt_diagnostic hook_diagnostic;
-  CHECK(reflectsan_rt_witness_check_builder_mark_history(0U, 1U, 1U,
+  CHECK(reflectsan_rt_witness_check_builder_mark_history(1U, 1U, 1U,
                                                          &hook_diagnostic) ==
         1);
   CHECK(reflectsan_rt_witness_builder_mark_history(
-            &state, array_mark->site_id, 0U, 1U, 1U) == 1);
+            &state, array_mark->site_id, 1U, 1U, 1U) == 1);
 
   CHECK(reflectsan_rt_witness_escape_decode(
             &state, decode_site->site_id, "\xC0\xAF", 2U) == 0);
