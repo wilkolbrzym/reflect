@@ -48,6 +48,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, performance:** Docs: Refresh performance snapshot for 2026-12-24 ([#195](https://github.com/wilkolbrzym/reflect/pull/195)).
 - **performance, serializer, tests:** Performance: Streamline serializer number and formatting hot paths ([#131](https://github.com/wilkolbrzym/reflect/pull/131)).
 - **json, performance, tests:** Performance: Streamline stream and validation hot paths ([#135](https://github.com/wilkolbrzym/reflect/pull/135)).
+- **json, parser, tests:** Performance: Streamline DOM parser hot paths ([#121](https://github.com/wilkolbrzym/reflect/pull/121)).
 
 ### Fixed
 
