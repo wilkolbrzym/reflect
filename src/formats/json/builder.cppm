@@ -273,6 +273,32 @@ class builder {
     top.reset_key();
   }
 
+  staged_node* prepare_ready_slot() {
+    if (stack_.empty()) {
+      root_.emplace();
+      return &*root_;
+    }
+    frame& top = stack_.back();
+    if (!top.object) {
+      top.items.emplace_back();
+      return &top.items.back();
+    }
+    if (top.action == pending_action::skip) {
+      top.reset_key();
+      return nullptr;
+    }
+    if (top.action == pending_action::replace) {
+      const std::size_t existing = top.existing;
+      top.reset_key();
+      top.items[existing] = staged_node{};
+      return &top.items[existing];
+    }
+    top.keys.push_back(std::move(top.pending_key));
+    top.items.emplace_back();
+    top.reset_key();
+    return &top.items.back();
+  }
+
   builder& open_container(bool object);
 
   builder& close_container(bool object);
@@ -284,8 +310,19 @@ class builder {
   bool convert_reflected(const T& input, std::size_t depth, staged_node& out,
                          engine::error& problem) const;
 
-  static std::uint32_t compile_node(engine::builder& out,
-                                    const staged_node& node);
+  struct build_stats {
+    std::size_t nodes = 0;
+    std::size_t text = 0;
+    std::size_t elements = 0;
+    std::size_t members = 0;
+  };
+
+  static void collect_stats(const staged_node& node, build_stats& stats);
+
+  static std::uint32_t compile_node(
+      engine::builder& out, const staged_node& node,
+      std::vector<std::uint32_t>& element_scratch,
+      std::vector<engine::builder::object_entry>& member_scratch);
 
   builder_options options_{};
   std::vector<frame> stack_;
@@ -368,16 +405,17 @@ inline builder& builder::key(std::string_view name) {
               "' received a value");
     return *this;
   }
-  std::string key_text{name};
+  std::string key_text;
   std::size_t found = frame::no_key;
   if (top.hash_index) {
+    key_text.assign(name);
     const auto found_it = top.index.find(key_text);
     if (found_it != top.index.end()) {
       found = found_it->second;
     }
   } else {
     for (std::size_t index = 0; index < top.keys.size(); ++index) {
-      if (top.keys[index] == name) {
+      if (std::string_view{top.keys[index]} == name) {
         found = index;
         break;
       }
@@ -387,7 +425,7 @@ inline builder& builder::key(std::string_view name) {
     switch (options_.duplicates) {
       case engine::format::duplicate_keys::reject:
         latch(engine::error_code::duplicate_key,
-              "duplicate object key '" + key_text + "'");
+              "duplicate object key '" + std::string{name} + "'");
         return *this;
       case engine::format::duplicate_keys::first_wins:
         top.action = pending_action::skip;
@@ -398,7 +436,11 @@ inline builder& builder::key(std::string_view name) {
         top.existing = found;
         break;
     }
-    top.pending_key = std::move(key_text);
+    if (top.hash_index) {
+      top.pending_key = std::move(key_text);
+    } else {
+      top.pending_key.assign(name);
+    }
     top.key_ready = true;
     return *this;
   }
@@ -408,10 +450,15 @@ inline builder& builder::key(std::string_view name) {
       top.index.emplace(top.keys[index], index);
     }
     top.hash_index = true;
+    if (key_text.empty()) {
+      key_text.assign(name);
+    }
   }
-  top.pending_key = std::move(key_text);
   if (top.hash_index) {
+    top.pending_key = std::move(key_text);
     top.index.emplace(top.pending_key, top.keys.size());
+  } else {
+    top.pending_key.assign(name);
   }
   top.key_ready = true;
   return *this;
@@ -481,9 +528,9 @@ inline builder& builder::null() {
   if (!ensure_value_slot()) {
     return *this;
   }
-  staged_node node;
-  node.type = engine::kind::null_value;
-  attach_ready(std::move(node));
+  if (staged_node* slot = prepare_ready_slot()) {
+    slot->type = engine::kind::null_value;
+  }
   return *this;
 }
 
@@ -494,10 +541,10 @@ inline builder& builder::boolean(bool input) {
   if (!ensure_value_slot()) {
     return *this;
   }
-  staged_node node;
-  node.type = engine::kind::boolean;
-  node.boolean = input;
-  attach_ready(std::move(node));
+  if (staged_node* slot = prepare_ready_slot()) {
+    slot->type = engine::kind::boolean;
+    slot->boolean = input;
+  }
   return *this;
 }
 
@@ -508,10 +555,10 @@ inline builder& builder::integer(std::int64_t input) {
   if (!ensure_value_slot()) {
     return *this;
   }
-  staged_node node;
-  node.type = engine::kind::integer;
-  node.integer = input;
-  attach_ready(std::move(node));
+  if (staged_node* slot = prepare_ready_slot()) {
+    slot->type = engine::kind::integer;
+    slot->integer = input;
+  }
   return *this;
 }
 
@@ -527,10 +574,10 @@ inline builder& builder::number(double input) {
           "number() requires a finite double value");
     return *this;
   }
-  staged_node node;
-  node.type = engine::kind::floating;
-  node.floating = input;
-  attach_ready(std::move(node));
+  if (staged_node* slot = prepare_ready_slot()) {
+    slot->type = engine::kind::floating;
+    slot->floating = input;
+  }
   return *this;
 }
 
@@ -541,10 +588,10 @@ inline builder& builder::string(std::string_view input) {
   if (!ensure_value_slot()) {
     return *this;
   }
-  staged_node node;
-  node.type = engine::kind::string;
-  node.text = std::string{input};
-  attach_ready(std::move(node));
+  if (staged_node* slot = prepare_ready_slot()) {
+    slot->type = engine::kind::string;
+    slot->text.assign(input);
+  }
   return *this;
 }
 
@@ -752,14 +799,13 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
     }
     out.type = engine::kind::object;
     bool ok = true;
-    std::vector<std::string_view> seen_names;
     engine::detail::for_each_field(
         input, [&](std::string_view name, const auto& item) {
           if (!ok) {
             return;
           }
-          for (const std::string_view existing : seen_names) {
-            if (existing == name) {
+          for (const std::string& existing : out.keys) {
+            if (std::string_view{existing} == name) {
               problem = make_error(
                   engine::error_code::duplicate_key,
                   "duplicate reflected field name '" + std::string{name} + "'");
@@ -767,7 +813,6 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
               return;
             }
           }
-          seen_names.push_back(name);
           staged_node child;
           if (!convert_reflected(item, depth + 1, child, problem)) {
             ok = false;
@@ -917,7 +962,7 @@ inline bool builder::convert_value(const engine::value& input,
       const bool reject =
           options_.duplicates == engine::format::duplicate_keys::reject;
       const bool use_index = input.size() > 8;
-      std::unordered_map<std::string, std::size_t> index_by_key;
+      std::unordered_map<std::string_view, std::size_t> index_by_key;
       if (use_index) {
         index_by_key.reserve(input.size());
       }
@@ -925,10 +970,8 @@ inline bool builder::convert_value(const engine::value& input,
         const std::string_view key_view = input.key_at(index);
         std::size_t existing = out.keys.size();
         bool duplicate = false;
-        std::string map_key;
         if (use_index) {
-          map_key.assign(key_view.data(), key_view.size());
-          const auto found = index_by_key.find(map_key);
+          const auto found = index_by_key.find(key_view);
           if (found != index_by_key.end()) {
             duplicate = true;
             existing = found->second;
@@ -961,7 +1004,7 @@ inline bool builder::convert_value(const engine::value& input,
           continue;
         }
         if (use_index) {
-          index_by_key.emplace(std::move(map_key), out.keys.size());
+          index_by_key.emplace(key_view, out.keys.size());
         }
         out.keys.emplace_back(key_view);
         out.members.push_back(std::move(child));
@@ -973,8 +1016,36 @@ inline bool builder::convert_value(const engine::value& input,
   return false;
 }
 
-inline std::uint32_t builder::compile_node(engine::builder& out,
-                                           const staged_node& node) {
+inline void builder::collect_stats(const staged_node& node, build_stats& stats) {
+  ++stats.nodes;
+  switch (node.type) {
+    case engine::kind::string:
+      stats.text += node.text.size();
+      break;
+    case engine::kind::array:
+      stats.elements += node.elements.size();
+      for (const staged_node& child : node.elements) {
+        collect_stats(child, stats);
+      }
+      break;
+    case engine::kind::object:
+      stats.members += node.members.size();
+      for (const std::string& key : node.keys) {
+        stats.text += key.size();
+      }
+      for (const staged_node& child : node.members) {
+        collect_stats(child, stats);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+inline std::uint32_t builder::compile_node(
+    engine::builder& out, const staged_node& node,
+    std::vector<std::uint32_t>& element_scratch,
+    std::vector<engine::builder::object_entry>& member_scratch) {
   switch (node.type) {
     case engine::kind::null_value:
       return out.make_null();
@@ -987,22 +1058,32 @@ inline std::uint32_t builder::compile_node(engine::builder& out,
     case engine::kind::string:
       return out.make_string(node.text);
     case engine::kind::array: {
-      std::vector<std::uint32_t> elements;
-      elements.reserve(node.elements.size());
+      const std::size_t mark = element_scratch.size();
+      element_scratch.reserve(mark + node.elements.size());
       for (const staged_node& child : node.elements) {
-        elements.push_back(compile_node(out, child));
+        element_scratch.push_back(
+            compile_node(out, child, element_scratch, member_scratch));
       }
-      return out.make_array(std::move(elements));
+      const std::size_t count = element_scratch.size() - mark;
+      const std::uint32_t index = out.make_array_from(
+          count == 0 ? nullptr : element_scratch.data() + mark, count);
+      element_scratch.resize(mark);
+      return index;
     }
     case engine::kind::object: {
-      std::vector<engine::builder::object_entry> entries;
-      entries.reserve(node.members.size());
+      const std::size_t mark = member_scratch.size();
+      member_scratch.reserve(mark + node.members.size());
       for (std::size_t index = 0; index < node.members.size(); ++index) {
-        const std::uint32_t child = compile_node(out, node.members[index]);
-        entries.push_back(
+        const std::uint32_t child = compile_node(
+            out, node.members[index], element_scratch, member_scratch);
+        member_scratch.push_back(
             engine::builder::object_entry{node.keys[index], child});
       }
-      return out.make_object(std::move(entries));
+      const std::size_t count = member_scratch.size() - mark;
+      const std::uint32_t index = out.make_object_from(
+          count == 0 ? nullptr : member_scratch.data() + mark, count);
+      member_scratch.resize(mark);
+      return index;
     }
   }
   return out.make_null();
@@ -1030,7 +1111,13 @@ inline engine::result<engine::document> builder::build() {
         "cannot build: document has no root value")};
   }
   engine::builder out;
-  const std::uint32_t root_index = compile_node(out, *root_);
+  build_stats stats;
+  collect_stats(*root_, stats);
+  out.reserve(stats.nodes + 1, stats.text, stats.elements, stats.members);
+  std::vector<std::uint32_t> element_scratch;
+  std::vector<engine::builder::object_entry> member_scratch;
+  const std::uint32_t root_index =
+      compile_node(out, *root_, element_scratch, member_scratch);
   engine::document doc = out.finish(root_index);
   clear();
   return doc;
