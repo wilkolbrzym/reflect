@@ -399,6 +399,32 @@ def main() -> int:
     check(patch_plan["scope"] == "core", "source scope")
     check(patch_plan["selection"] == "targeted", "source selection")
 
+    sanitize_plan = plan_for(base_manifest, ["src/sanitize/core.cppm"], BUILD_LABELS)
+    check(sanitize_plan["run_build"] is True, "sanitize module plan builds")
+    check(sanitize_plan["full"] is False, "sanitize module plan targeted")
+    check(
+        {"sanitize", "style", "architecture"} <= set(sanitize_plan["suites"]),
+        "sanitize module suites",
+    )
+    check(sanitize_plan["scope"] == "core", "sanitize module scope")
+    check(sanitize_plan["selection"] == "targeted", "sanitize module selection")
+
+    for path, scope in (
+        ("runtime/reflectsan_rt.cpp", "non-core"),
+        ("tools/reflectsan/reflectsan.cpp", "non-core"),
+        ("tools/CMakeLists.txt", "non-core"),
+        ("tests/sanitize/test_sanitize.cpp", "tests"),
+    ):
+        sanitize_plan = plan_for(base_manifest, [path], BUILD_LABELS)
+        check(sanitize_plan["run_build"] is True, f"sanitize targeted plan builds: {path}")
+        check(sanitize_plan["full"] is False, f"sanitize targeted plan stays targeted: {path}")
+        check(
+            {"sanitize", "style", "architecture"} <= set(sanitize_plan["suites"]),
+            f"sanitize targeted suites: {path}",
+        )
+        check(sanitize_plan["scope"] == scope, f"sanitize targeted scope: {path}")
+        check(sanitize_plan["selection"] == "targeted", f"sanitize targeted selection: {path}")
+
     ci_plan = plan_for(base_manifest, ["scripts/ci/ci_gate.py"], ["type: ci", "area: ci"])
     check(ci_plan["full"] is True, "CI change full suite")
     check(ci_plan["scope"] == "ci", "CI change scope")

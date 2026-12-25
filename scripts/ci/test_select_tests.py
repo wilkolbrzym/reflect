@@ -1716,6 +1716,11 @@ def main() -> int:
             [],
             "format module targeted core",
         ),
+        (["src/sanitize/core.cppm"], [], "sanitize module targeted core"),
+        (["runtime/reflectsan_rt.cpp"], [], "sanitize runtime targeted non-core"),
+        (["tools/reflectsan/reflectsan.cpp"], [], "sanitize tool targeted non-core"),
+        (["tools/CMakeLists.txt"], [], "sanitize tools targeted non-core"),
+        (["tests/sanitize/test_sanitize.cpp"], [], "sanitize test targeted tests"),
         (["scripts/tool.py"], ["needs fuzzing"], "tooling fuzzing non-build"),
         (["src/formats/json/parser.cppm"], ["do not merge"], "hold merge keeps budget"),
     ]
