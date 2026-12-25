@@ -84,7 +84,7 @@ The aliases `reflect::json::padded_string` and
   time. For `borrow(data, size)` the caller guarantees that
   `data[0 .. size + padding_bytes - 1]` are readable; a plain
   `std::string_view` does not in general provide that guarantee. Passing a
-  null pointer yields an empty view; `size` must be 0 with a null pointer.
+  null pointer yields an empty view regardless of `size`.
 - Padding bytes of a borrowed view are only guaranteed readable, not
   zero-valued; consumers must only rely on readability. The built-in padded
   types always provide zeros.
