@@ -159,7 +159,7 @@
       "normal": 5,
       "asan": 5,
       "ubsan": 5,
-      "reflectsan": 15,
+      "reflectsan": 10,
       "fuzz": 2,
       "stress": 15
     },
@@ -167,7 +167,7 @@
       "normal": 20,
       "asan": 20,
       "ubsan": 20,
-      "reflectsan": 70,
+      "reflectsan": 60,
       "fuzz": 10,
       "stress": 120
     },
@@ -184,7 +184,7 @@
         "normal": 5,
         "asan": 5,
         "ubsan": 5,
-        "reflectsan": 20,
+        "reflectsan": 15,
         "fuzz": 2,
         "stress": 20
       },
@@ -192,7 +192,7 @@
         "normal": 5,
         "asan": 10,
         "ubsan": 10,
-        "reflectsan": 25,
+        "reflectsan": 20,
         "fuzz": 2,
         "stress": 30
       },
@@ -200,7 +200,7 @@
         "normal": 10,
         "asan": 15,
         "ubsan": 15,
-        "reflectsan": 40,
+        "reflectsan": 30,
         "fuzz": 5,
         "stress": 45
       },
@@ -208,7 +208,7 @@
         "normal": 15,
         "asan": 15,
         "ubsan": 15,
-        "reflectsan": 50,
+        "reflectsan": 40,
         "fuzz": 5,
         "stress": 60
       },
@@ -216,7 +216,7 @@
         "normal": 10,
         "asan": 10,
         "ubsan": 10,
-        "reflectsan": 35,
+        "reflectsan": 25,
         "fuzz": 3,
         "stress": 30
       }
@@ -552,6 +552,38 @@
       "scope": "core"
     },
     {
+      "prefix": "runtime/",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "non-core"
+    },
+    {
+      "prefix": "tools/reflectsan/",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "non-core"
+    },
+    {
+      "exact": "tools/CMakeLists.txt",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "non-core"
+    },
+    {
+      "prefix": "src/sanitize/",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "core"
+    },
+    {
       "prefix": "src/",
       "build": true,
       "full": true,
@@ -803,6 +835,62 @@
       "build": true,
       "suites": [
         "conformance"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_sanitize.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_report_limits.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_runtime.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_shadow.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/test_witness.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/reflectsan_rt_c_test.c",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/sanitize/reflectsan_rt_parity.cpp",
+      "build": true,
+      "suites": [
+        "sanitize"
       ],
       "scope": "tests"
     },

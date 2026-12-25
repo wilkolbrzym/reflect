@@ -342,12 +342,12 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
                 "timeout-minutes: 40",
             ),
             encoding="utf-8",
         ),
-        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_sanitize)",
+        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
     )
     expect_error(
         "manifest self-test missing",
@@ -502,13 +502,55 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
                 "timeout-minutes: 90",
             ),
             encoding="utf-8",
         ),
         "ci.yml job sanitize timeout ceiling mismatch: "
-        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+    )
+    expect_error(
+        "reflectsan step timeout ceiling wiring",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml job sanitize timeout ceiling mismatch: "
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+    )
+    expect_error(
+        "reflectsan step budget wiring",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}",
+                "REFLECTSAN_BUDGET_MINUTES: 5",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml sanitize job ReflectSan wiring missing: "
+        "REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}",
+    )
+    expect_error(
+        "reflectsan step test command wiring",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                'ctest --test-dir build/reflectsan -L "^(${labels}|sanitize)$" --output-on-failure',
+                "ctest --test-dir build/reflectsan --output-on-failure",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml sanitize job ReflectSan wiring missing: "
+        'ctest --test-dir build/reflectsan -L "^(${labels}|sanitize)$" --output-on-failure',
     )
     expect_error(
         "ci job step budget wiring",
@@ -608,6 +650,77 @@ def main() -> int:
             encoding="utf-8",
         ),
         "ci.yml reflectsan job missing budget wiring: needs.plan.outputs.budget_reflectsan",
+    )
+    expect_error(
+        "reflectsan workflow timeout ceiling wiring",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+                "timeout-minutes: 90",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan.yml target job missing required item: "
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+    )
+    expect_error(
+        "reflectsan workflow step budget env",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}",
+                "REFLECTSAN_BUDGET_MINUTES: 60",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan.yml target job missing required item: "
+        "REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}",
+    )
+    expect_error(
+        "reflectsan workflow step timeout expression",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                'timeout --signal=TERM --kill-after=10 "${budget_seconds}"',
+                "timeout --signal=TERM --kill-after=10 3600",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan.yml target job missing required item: "
+        'timeout --signal=TERM --kill-after=10 "${budget_seconds}"',
+    )
+    expect_error(
+        "reflectsan workflow fuzzer mode",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace("-DREFLECT_BUILD_FUZZERS=ON", "-DREFLECT_BUILD_FUZZERS=OFF"),
+            encoding="utf-8",
+        ),
+        "reflectsan.yml target job missing required item: REFLECT_BUILD_FUZZERS=ON",
+    )
+    expect_error(
+        "reflectsan workflow artifact upload",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace("actions/upload-artifact@v7", "actions/upload-artifact@v0"),
+            encoding="utf-8",
+        ),
+        "reflectsan.yml target job missing required item: actions/upload-artifact@v7",
+    )
+    expect_error(
+        "reflectsan workflow gate isolation",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+            + "\n  reflectsan:\n    runs-on: ubuntu-24.04\n",
+            encoding="utf-8",
+        ),
+        "ci.yml must keep ReflectSan jobs in the opt-in workflow",
     )
 
     if failures:

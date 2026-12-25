@@ -138,4 +138,27 @@ if(TARGET reflectsan_rt)
       LABELS "unit;sanitize"
       TIMEOUT 120
   )
+
+  add_executable(
+    reflectsan_artifact_probe
+    sanitize/artifact_probe.cpp
+  )
+  target_link_libraries(reflectsan_artifact_probe PRIVATE reflect::reflect)
+  add_test(
+    NAME sanitize.artifacts.full
+    COMMAND reflectsan_artifact_probe
+      "${CMAKE_BINARY_DIR}/reflectsan-artifacts/full" full
+  )
+  add_test(
+    NAME sanitize.artifacts.fuzz
+    COMMAND reflectsan_artifact_probe
+      "${CMAKE_BINARY_DIR}/reflectsan-artifacts/fuzz" fuzz
+  )
+  set_tests_properties(
+    sanitize.artifacts.full
+    sanitize.artifacts.fuzz
+    PROPERTIES
+      LABELS "unit;sanitize"
+      TIMEOUT 120
+  )
 endif()
