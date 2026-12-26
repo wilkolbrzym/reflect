@@ -3470,7 +3470,7 @@ void expect_fast_slow_error_parity(std::string_view input,
         std::string decoded;
         text.reserve(length + 32);
         decoded.reserve(length);
-        text += "{\"k\"";
+        text += "{\"k";
         text += std::to_string(length);
         text += "\":\"";
         for (std::size_t i = 0; i < length; ++i) {
