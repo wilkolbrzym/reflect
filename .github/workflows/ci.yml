@@ -351,7 +351,7 @@ jobs:
     needs: [plan, style]
     if: needs.plan.outputs.run_build == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}
     strategy:
       fail-fast: false
       matrix:
@@ -455,6 +455,65 @@ jobs:
           set -e
           if [[ "${status}" -eq 124 || "${status}" -eq 137 ]]; then
             echo "::error::sanitizer test budget of ${budget_minutes} minutes was exceeded"
+          fi
+          exit "${status}"
+
+      # ReflectSan runs inside the sanitize matrix so the fail-closed gate
+      # keeps its trusted base-manifest job set; the job ceiling uses the
+      # ReflectSan timeout, which bounds the sanitizer budget in every row.
+      - name: Configure ReflectSan
+        shell: bash
+        run: |
+          compiler="g++-16"
+          cxx_flags=()
+          if [[ "${{ matrix.compiler }}" == "clang" ]]; then
+            compiler="clang++-23"
+          else
+            cxx_flags=("-DCMAKE_CXX_FLAGS=-fno-builtin-memcpy")
+          fi
+          cmake -S . -B build/reflectsan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER="${compiler}" \
+            "${cxx_flags[@]}" \
+            -DREFLECT_WARNINGS_AS_ERRORS=ON \
+            -DREFLECT_BUILD_TESTS=ON \
+            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_BENCHMARKS=OFF \
+            -DREFLECT_BUILD_TOOLS=ON \
+            -DREFLECTSAN_ENABLE=ON \
+            -DREFLECTSAN_WITNESS=ON \
+            -DREFLECTSAN_MODE=full
+
+      - name: Build ReflectSan targets
+        run: cmake --build build/reflectsan --parallel
+
+      - name: Run selected tests under ReflectSan
+        shell: bash
+        env:
+          PLAN_LABELS: ${{ needs.plan.outputs.labels }}
+          REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}
+        run: |
+          labels="${PLAN_LABELS}"
+          budget_minutes="${REFLECTSAN_BUDGET_MINUTES:-0}"
+          echo "Selected labels: ${labels}"
+          echo "ReflectSan test budget: ${budget_minutes} minutes"
+          if [[ "${budget_minutes}" -le 0 ]]; then
+            echo "ERROR: missing positive ReflectSan budget for a build job." >&2
+            exit 1
+          fi
+          budget_seconds=$((budget_minutes * 60))
+          set +e
+          if [[ "${labels}" == "__all__" ]]; then
+            timeout --signal=TERM --kill-after=10 "${budget_seconds}" \
+              ctest --test-dir build/reflectsan --output-on-failure
+          else
+            timeout --signal=TERM --kill-after=10 "${budget_seconds}" \
+              ctest --test-dir build/reflectsan -L "^(${labels}|sanitize)$" --output-on-failure
+          fi
+          status=$?
+          set -e
+          if [[ "${status}" -eq 124 || "${status}" -eq 137 ]]; then
+            echo "::error::ReflectSan test budget of ${budget_minutes} minutes was exceeded"
           fi
           exit "${status}"
 
