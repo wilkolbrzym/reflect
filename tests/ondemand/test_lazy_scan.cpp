@@ -2166,3 +2166,348 @@ static void check_equal_msg(const A& actual, const B& expected,
                           utf8_bad);
       }
     }};
+
+// @test lazy_scan.view_compact_snapshot_paths
+[[maybe_unused]] static const registrar
+    test_lazy_scan_view_compact_snapshot_paths{
+        "lazy_scan.view_compact_snapshot_paths", [] {
+          using reflect::json::lazy::view;
+
+          // Streaming iteration keeps compact child snapshots valid after the
+          // four-slot child index rotates and after cached iteration runs.
+          std::string streamed = "[";
+          for (int i = 0; i < 8; ++i) {
+            if (i != 0) {
+              streamed.push_back(',');
+            }
+            streamed += "{\"id\":" + std::to_string(i) + ",\"box\":{\"k\":\"b" +
+                        std::to_string(i) + "\",\"arr\":[" +
+                        std::to_string(i) + "," + std::to_string(i + 10) +
+                        "]},\"esc\\u0041ped\":" +
+                        (i % 2 == 0 ? "true" : "false") + "}";
+          }
+          streamed.push_back(']');
+          auto doc = lazy_document::scan(streamed);
+          if (!doc) {
+            fail("compact snapshot scan failed");
+          }
+          auto root = doc->root();
+          if (!root || !root->is_array()) {
+            fail("compact snapshot root must be an array");
+          }
+          std::vector<view> saved_records;
+          std::vector<view> saved_boxes;
+          int streamed_seen = 0;
+          auto stream_status = root->for_each_element([&](view record) {
+            auto id = record.find_field("id");
+            auto box = record.find_field("box");
+            auto escaped = record.find_field("escAped");
+            if (!id || !box || !escaped || !id->has_value() ||
+                !box->has_value() || !escaped->has_value()) {
+              fail("streamed nested lookup failed");
+              return;
+            }
+            const std::int64_t expected_id = streamed_seen;
+            if ((**id).as_int64() != expected_id) {
+              fail("streamed id mismatch");
+            }
+            if ((**escaped).as_bool() != (streamed_seen % 2 == 0)) {
+              fail("streamed escaped-key bool mismatch");
+            }
+            auto key_value = (**box).find_field("k");
+            auto items = (**box).find_field("arr");
+            if (!key_value || !items || !key_value->has_value() ||
+                !items->has_value()) {
+              fail("streamed nested container lookup failed");
+            }
+            const std::string expected_key = "b" + std::to_string(streamed_seen);
+            if ((**key_value).as_string() != expected_key) {
+              fail("streamed nested string mismatch");
+            }
+            auto first_item = (**items).at_index(0);
+            auto second_item = (**items).at_index(1);
+            if (!first_item || !second_item || !first_item->has_value() ||
+                !second_item->has_value() ||
+                (**first_item).as_int64() != expected_id ||
+                (**second_item).as_int64() != expected_id + 10) {
+              fail("streamed nested array lookup mismatch");
+            }
+            if (streamed_seen < 2) {
+              saved_records.push_back(record);
+              saved_boxes.push_back(**box);
+            }
+            ++streamed_seen;
+          });
+          if (!stream_status || streamed_seen != 8) {
+            fail("streamed iteration failed");
+          }
+          if (saved_records.size() != std::size_t{2} ||
+              saved_boxes.size() != std::size_t{2}) {
+            fail("streamed snapshots were not saved");
+          }
+          for (int i = 0; i < 2; ++i) {
+            auto id = saved_records[static_cast<std::size_t>(i)].find_field("id");
+            auto k = saved_boxes[static_cast<std::size_t>(i)].find_field("k");
+            if (!id || !k || !id->has_value() || !k->has_value() ||
+                (**id).as_int64() != static_cast<std::int64_t>(i) ||
+                (**k).as_string() != "b" + std::to_string(i)) {
+              fail("saved compact snapshot became invalid after eviction");
+            }
+          }
+          auto count = root->count_elements();
+          if (!count || *count != std::size_t{8}) {
+            fail("root count after streaming mismatch");
+          }
+          int cached_seen = 0;
+          auto cached_status = root->for_each_element([&](view record) {
+            auto id = record.find_field("id");
+            auto box = record.find_field("box");
+            if (!id || !box || !id->has_value() || !box->has_value()) {
+              fail("cached nested lookup failed");
+              return;
+            }
+            auto arr = (**box).find_field("arr");
+            if (!arr || !arr->has_value()) {
+              fail("cached nested array lookup failed");
+              return;
+            }
+            auto item = (**arr).at_index(1);
+            if (!item || !item->has_value() ||
+                (**id).as_int64() != static_cast<std::int64_t>(cached_seen) ||
+                (**item).as_int64() !=
+                    static_cast<std::int64_t>(cached_seen + 10)) {
+              fail("cached snapshot iteration mismatch");
+            }
+            ++cached_seen;
+          });
+          if (!cached_status || cached_seen != 8) {
+            fail("cached snapshot iteration failed");
+          }
+          if (!doc->validate().has_value()) {
+            fail("validate after compact snapshot cache use failed");
+          }
+
+          // Duplicate policies and escaped keys use the compact key span on
+          // both streaming and cached lookup paths.
+          const std::string duplicate_input =
+              "{\"a\":1,\"b\":{\"x\":2},\"a\":3,\"\\u0062\":{\"x\":4},"
+              "\"c\":[5,{\"d\":6}]}";
+          for (const duplicate_keys policy :
+               {duplicate_keys::last_wins, duplicate_keys::first_wins}) {
+            parse_options options;
+            options.duplicates = policy;
+            auto lazy = lazy_document::scan(duplicate_input, options);
+            if (!lazy) {
+              fail("duplicate compact key scan failed");
+            }
+            auto lazy_root = lazy->root();
+            if (!lazy_root) {
+              fail("duplicate compact key root failed");
+            }
+            for (int round = 0; round < 3; ++round) {
+              auto b = lazy_root->find_field("b");
+              if (!b || !b->has_value()) {
+                fail("duplicate escaped key lookup failed");
+              }
+              auto x = (**b).find_field("x");
+              const std::int64_t expected_x =
+                  policy == duplicate_keys::first_wins ? 2 : 4;
+              if (!x || !x->has_value() || (**x).as_int64() != expected_x) {
+                fail("duplicate escaped key value mismatch");
+              }
+              auto a = lazy_root->find_field("a");
+              if (!a || !a->has_value() ||
+                  (**a).as_int64() != (policy == duplicate_keys::first_wins
+                                           ? 1
+                                           : 3)) {
+                fail("duplicate policy lookup mismatch");
+              }
+            }
+            std::vector<std::pair<std::string, std::int64_t>> members;
+            auto walked = lazy_root->for_each_member(
+                [&](std::string_view key, view item) {
+                  members.emplace_back(
+                      std::string{key},
+                      item.is_scalar() ? item.as_int64() : std::int64_t{-1});
+                });
+            if (!walked || members.size() != std::size_t{5}) {
+              fail("duplicate compact key iteration failed");
+            }
+            check_equal_msg(members[0].first, std::string{"a"},
+                            "first member key");
+            check_equal_msg(members[1].first, std::string{"b"},
+                            "second member key");
+            check_equal_msg(members[2].first, std::string{"a"},
+                            "third member key");
+            check_equal_msg(members[3].first, std::string{"b"},
+                            "decoded escaped member key");
+            check_equal_msg(members[4].first, std::string{"c"},
+                            "last member key");
+          }
+
+          // Canonical-tape documents (duplicate rejection and trailing
+          // content) resume compact snapshots from the eager event tape.
+          parse_options reject;
+          reject.duplicates = duplicate_keys::reject;
+          const std::string canonical_input =
+              "{\"r\":{\"a\":1,\"arr\":[true,null]},\"t\":\"x\"}";
+          auto canonical_doc = lazy_document::scan(canonical_input, reject);
+          if (!canonical_doc) {
+            fail("canonical tape scan failed");
+          }
+          auto canonical_root = canonical_doc->root();
+          if (!canonical_root || !canonical_root->is_object()) {
+            fail("canonical tape root failed");
+          }
+          auto r = canonical_root->find_field("r");
+          if (!r || !r->has_value()) {
+            fail("canonical tape nested lookup failed");
+          }
+          auto canonical_copy = **r;
+          auto a = canonical_copy.find_field("a");
+          auto arr = canonical_copy.find_field("arr");
+          if (!a || !arr || !a->has_value() || !arr->has_value() ||
+              (**a).as_int64() != 1) {
+            fail("canonical tape snapshot lookup failed");
+          }
+          auto flag = (**arr).at_index(0);
+          auto null_item = (**arr).at_index(1);
+          if (!flag || !null_item || !flag->has_value() ||
+              !null_item->has_value() || (**flag).as_bool() != true ||
+              !(**null_item).is_null()) {
+            fail("canonical tape array snapshot mismatch");
+          }
+          auto canonical_count = (**arr).count_elements();
+          if (!canonical_count || *canonical_count != std::size_t{2}) {
+            fail("canonical tape array count mismatch");
+          }
+
+          parse_options trailing;
+          trailing.allow_trailing = true;
+          const std::string trailing_input = "{\"r\":[1,{\"a\":\"b\"}]} tail";
+          auto trailing_doc = lazy_document::scan(trailing_input, trailing);
+          if (!trailing_doc) {
+            fail("trailing tape scan failed");
+          }
+          auto trailing_root = trailing_doc->root();
+          if (!trailing_root) {
+            fail("trailing tape root failed");
+          }
+          auto trailing_r = trailing_root->find_field("r");
+          if (!trailing_r || !trailing_r->has_value()) {
+            fail("trailing tape nested lookup failed");
+          }
+          auto nested = (**trailing_r).at_index(1);
+          if (!nested || !nested->has_value()) {
+            fail("trailing tape nested array lookup failed");
+          }
+          auto nested_a = (**nested).find_field("a");
+          if (!nested_a || !nested_a->has_value() ||
+              (**nested_a).as_string() != "b") {
+            fail("trailing tape nested snapshot mismatch");
+          }
+
+          // A late error inside a compact child snapshot reports the exact
+          // canonical scanner error; first-wins stops before that error.
+          const std::string late = "[{\"a\":1,\"b\":\"\\q\"}]";
+          auto late_canonical = reflect::json::scanner::build(late);
+          if (late_canonical) {
+            fail("late error canonical must fail");
+          }
+          auto late_doc = lazy_document::scan(late);
+          if (!late_doc) {
+            fail("stage1 late error scan failed");
+          }
+          auto late_root = late_doc->root();
+          if (!late_root) {
+            fail("late error root failed");
+          }
+          auto late_record = late_root->at_index(0);
+          if (!late_record || !late_record->has_value()) {
+            fail("late error record lookup failed");
+          }
+          std::size_t late_members = 0;
+          auto late_iterated = (**late_record).for_each_member(
+              [&](std::string_view, view) { ++late_members; });
+          if (late_iterated) {
+            fail("late error iteration must surface");
+          }
+          expect_same_error(late_iterated.error(), late_canonical.error(),
+                            late);
+          check_equal_msg(late_members, std::size_t{1},
+                          "late error callback count");
+          auto late_lookup = (**late_record).find_field("a");
+          if (late_lookup) {
+            fail("last-wins late error must surface");
+          }
+          expect_same_error(late_lookup.error(), late_canonical.error(), late);
+          parse_options late_first;
+          late_first.duplicates = duplicate_keys::first_wins;
+          auto late_first_doc = lazy_document::scan(late, late_first);
+          if (!late_first_doc) {
+            fail("first-wins late scan failed");
+          }
+          auto late_first_root = late_first_doc->root();
+          if (!late_first_root) {
+            fail("first-wins late root failed");
+          }
+          auto first_record = late_first_root->at_index(0);
+          if (!first_record || !first_record->has_value()) {
+            fail("first-wins late record lookup failed");
+          }
+          auto first_a = (**first_record).find_field("a");
+          if (!first_a || !first_a->has_value() ||
+              (**first_a).as_int64() != 1) {
+            fail("first-wins late lookup must stop before error");
+          }
+
+          // Deep compact snapshots use overflow cursor frames safely.
+          std::string deep;
+          for (int i = 0; i < 12; ++i) {
+            deep += (i % 2 == 0) ? "{\"k\":" : "[";
+          }
+          const std::size_t deep_limit = deep.size();
+          deep += "42";
+          for (int i = 11; i >= 0; --i) {
+            deep += (i % 2 == 0) ? "}" : "]";
+          }
+          auto deep_doc = lazy_document::scan(deep);
+          if (!deep_doc) {
+            fail("deep compact scan failed");
+          }
+          auto deep_root = deep_doc->root();
+          if (!deep_root) {
+            fail("deep compact root failed");
+          }
+          auto deep_count = deep_root->count_elements();
+          if (!deep_count || *deep_count != std::size_t{1}) {
+            fail("deep compact root count failed");
+          }
+          view cursor_view = *deep_root;
+          for (int i = 0; i < 12; ++i) {
+            if (i % 2 == 0) {
+              auto next = cursor_view.find_field("k");
+              if (!next || !next->has_value()) {
+                fail("deep object snapshot lookup failed");
+                return;
+              }
+              cursor_view = **next;
+            } else {
+              auto next = cursor_view.at_index(0);
+              if (!next || !next->has_value()) {
+                fail("deep array snapshot lookup failed");
+                return;
+              }
+              cursor_view = **next;
+            }
+          }
+          if (!cursor_view.is_number() || cursor_view.as_int64() != 42) {
+            fail("deep compact snapshot leaf mismatch");
+          }
+          check_equal_msg(cursor_view.offset(),
+                          static_cast<std::size_t>(deep_limit),
+                          "deep compact leaf offset");
+          if (!deep_doc->validate().has_value()) {
+            fail("deep compact validate failed");
+          }
+        }};
