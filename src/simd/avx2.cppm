@@ -310,15 +310,16 @@ escape_block_mask_impl_avx2(const char* data) noexcept {
 
 export namespace reflect::simd::detail {
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(__clang__)
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-WTU-local-entity-exposure"
 #endif
-// In AVX2-enabled builds the whole caller is compiled for AVX2, so allow the
-// single-block kernel to inline and keep its lookup constants hoisted across
-// caller loops. In generic builds keep it out of line so non-AVX2 callers
-// never inline AVX2 intrinsics.
+// In Clang AVX2-enabled builds the whole caller is compiled for AVX2, so
+// allow the single-block kernel to inline and keep its lookup constants
+// hoisted across caller loops. Generic builds and compilers that reject
+// exposing TU-local intrinsic helpers from exported inline module functions
+// keep it out of line.
 [[gnu::always_inline]] inline REFLECT_SIMD_TARGET_AVX2 block_masks
 classify_block_avx2(
     const char* data) noexcept {
