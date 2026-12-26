@@ -146,7 +146,7 @@ inline result<lazy_document> format_ondemand_parse(
   return format_ondemand_parse(hook_only_tag{}, input, options);
 }
 
-inline result<broken_document> format_ondemand_parse(
+[[maybe_unused]] inline result<broken_document> format_ondemand_parse(
     const bad_document_tag&, std::string_view,
     reflect::engine::format::parse_options) {
   return broken_document{};
@@ -228,7 +228,7 @@ inline result<std::size_t> format_parse_many(
       error{0, "expected ok", error_code::syntax}};
 }
 
-inline result<std::size_t> format_parse_many(
+[[maybe_unused]] inline result<std::size_t> format_parse_many(
     const legacy_tag&, std::string_view,
     reflect::engine::format::parse_options,
     reflect::format::document_sink&) {
