@@ -204,6 +204,11 @@ class document {
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
+
+  result<bool> get_bool() const;
+  result<std::int64_t> get_int64() const;
+  result<double> get_double() const;
+  result<std::string_view> get_string() const;
 };
 ```
 
@@ -215,6 +220,9 @@ class document {
 - `operator[](key)` looks up a root object member; `operator[](index)` selects
   an array element or an object member by position. Missing keys, wrong kinds,
   and out-of-range indices return a null view.
+- `get_bool()`, `get_int64()`, `get_double()`, and `get_string()` forward to
+  the root value and follow the checked scalar accessor contract below. An
+  empty document root is null and fails with `type_mismatch`.
 - The integral overload excludes `bool` and `char` so `doc[0]` selects the
   positional overload unambiguously. Negative signed values convert to
   `std::size_t` and therefore miss.
@@ -259,6 +267,11 @@ class value {
   double as_double() const noexcept;
   std::string_view as_string() const noexcept;
 
+  result<bool> get_bool() const;
+  result<std::int64_t> get_int64() const;
+  result<double> get_double() const;
+  result<std::string_view> get_string() const;
+
   std::size_t size() const noexcept;
   bool empty() const noexcept;
   bool contains(std::string_view key) const noexcept;
@@ -301,6 +314,34 @@ Unchecked conversions:
   `0.0`.
 - `as_string()` returns a view into document text storage, or an empty view for
   other kinds.
+
+Checked scalar accessors:
+
+- `get_bool()`, `get_int64()`, `get_double()`, and `get_string()` return
+  `result<T>` with exact kind checks and no implicit coercion.
+- Kind mismatches return `type_mismatch` with an empty path and messages
+  `expected boolean`, `expected integer`, `expected number`, and
+  `expected string`. Null values, default-constructed handles, failed lookups,
+  and out-of-range handles classify as null and therefore return
+  `type_mismatch`.
+- `get_int64()` requires `kind::integer`. A floating node remains
+  `type_mismatch` even when its value is integral (`1.0`) or represents an
+  integer lexeme stored as double. Integer `-0` is stored as 0 and returned as
+  `0`.
+- `get_double()` accepts `kind::integer` or `kind::floating`. Integer storage
+  converts to double; floating storage is returned directly (including
+  `-0.0`, preserving its sign bit). Non-finite low-level values stored through
+  `builder::make_double` (infinity or NaN) return `number_out_of_range` with
+  message `number out of range`.
+- `get_string()` returns `result<std::string_view>` into document text storage;
+  the view remains valid while the owning document is alive. Parsed escape
+  sequences are already decoded in document storage, and the empty string
+  returns a valid empty view.
+- All failures have offset 0, line 0, column 0, and an empty path. No message
+  or path heuristics are applied.
+- `reflect::json::get_bool`, `get_int64`, `get_double`, and `get_string` are
+  source-compatible wrappers that delegate to these accessors; see
+  [json/reflect.md](../json/reflect.md#dom-parity-helpers).
 
 Structure:
 
