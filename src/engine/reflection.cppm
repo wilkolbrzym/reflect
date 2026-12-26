@@ -2092,18 +2092,19 @@ inline std::size_t lookup_inherited_field(
   }
 }
 
-template <class T>
-result<T> read_inherited_object(const value& input, std::size_t depth) {
-  if (!input.is_object()) {
-    return failure(error_code::type_mismatch, "expected object");
-  }
-  if (depth >= reflection_max_depth) {
-    return reflection_depth_failure();
-  }
-  using bare = bare_t<T>;
-  constexpr std::size_t field_count = inherited_layout_counts_v<bare>.fields;
+template <class T, std::size_t Count>
+struct inherited_object_state {
   T out{};
-  std::array<inherited_field_slot, field_count> slots{};
+  std::array<inherited_field_slot, Count> slots{};
+  std::array<std::size_t, Count> member_indices{};
+  value_access::container view{};
+  error problem;
+  std::size_t index = 0;
+};
+
+template <class T, std::size_t Count>
+void collect_inherited_slots(
+    T& out, std::array<inherited_field_slot, Count>& slots) {
   std::size_t slot_count = 0;
   (void)for_each_field_while(
       out, [&](std::string_view name, auto& member) -> bool {
@@ -2118,16 +2119,22 @@ result<T> read_inherited_object(const value& input, std::size_t depth) {
         slot.optional = is_optional_v<member_type>;
         return true;
       });
-  constexpr std::size_t no_member = static_cast<std::size_t>(-1);
-  std::array<std::size_t, field_count> member_indices;
-  member_indices.fill(no_member);
-  const std::size_t member_count = input.size();
-  const value_access::container view = value_access::object_children(input);
-  if constexpr (field_count > 0) {
+}
+
+template <class T, std::size_t Count>
+void map_inherited_members(
+    const value& input,
+    const std::array<inherited_field_slot, Count>& slots,
+    std::array<std::size_t, Count>& member_indices,
+    value_access::container& view) {
+  member_indices.fill(inherited_no_field);
+  if constexpr (Count > 0) {
+    const std::size_t member_count = input.size();
     if (member_count > 0) {
-      const inherited_field_metadata<field_count>& meta =
-          inherited_metadata_for<bare, field_count>(slots);
+      const inherited_field_metadata<Count>& meta =
+          inherited_metadata_for<bare_t<T>, Count>(slots);
       const bool names_match = inherited_names_match_metadata(meta, slots);
+      view = value_access::object_children(input);
       for (std::size_t member_index = 0; member_index < member_count;
            ++member_index) {
         const std::string_view key =
@@ -2135,49 +2142,75 @@ result<T> read_inherited_object(const value& input, std::size_t depth) {
         const std::size_t found =
             lookup_inherited_field(meta, slots, names_match, key);
         if (found != inherited_no_field &&
-            member_indices[found] == no_member) {
+            member_indices[found] == inherited_no_field) {
           member_indices[found] = member_index;
         }
       }
     }
   }
-  for (std::size_t index = 0; index < field_count; ++index) {
-    const inherited_field_slot& slot = slots[index];
-    const std::string_view name = slot.name;
-    for (std::size_t previous = 0; previous < index; ++previous) {
-      if (slots[previous].name == name) {
-        error current;
-        current.offset = 0;
-        current.code = error_code::duplicate_key;
-        current.message = "duplicate reflected field name '";
-        current.message.append(name.data(), name.size());
-        current.message += "'";
-        current.path = "/" + escape_token(name);
-        return std::unexpected<error>{std::move(current)};
-      }
+}
+
+inline bool has_earlier_inherited_name(
+    const inherited_field_slot* slots, std::size_t index) noexcept {
+  for (std::size_t previous = 0; previous < index; ++previous) {
+    if (slots[previous].name == slots[index].name) {
+      return true;
     }
-    const std::size_t member_index = member_indices[index];
-    if (member_index == no_member) {
+  }
+  return false;
+}
+
+inline void set_inherited_field_error(
+    error& problem, error_code code, std::string_view name) {
+  problem = error{};
+  problem.offset = 0;
+  problem.code = code;
+  problem.message = code == error_code::duplicate_key
+                        ? "duplicate reflected field name '"
+                        : "missing field '";
+  problem.message.append(name.data(), name.size());
+  problem.message += "'";
+  problem.path = "/" + escape_token(name);
+}
+
+template <class T>
+result<T> read_inherited_object(const value& input, std::size_t depth) {
+  if (!input.is_object()) {
+    return failure(error_code::type_mismatch, "expected object");
+  }
+  if (depth >= reflection_max_depth) {
+    return reflection_depth_failure();
+  }
+  using bare = bare_t<T>;
+  constexpr std::size_t field_count = inherited_layout_counts_v<bare>.fields;
+  std::unique_ptr<inherited_object_state<T, field_count>> state =
+      std::make_unique<inherited_object_state<T, field_count>>();
+  collect_inherited_slots<T>(state->out, state->slots);
+  map_inherited_members<T>(
+      input, state->slots, state->member_indices, state->view);
+  for (; state->index < field_count; ++state->index) {
+    const inherited_field_slot& slot = state->slots[state->index];
+    if (has_earlier_inherited_name(state->slots.data(), state->index)) {
+      set_inherited_field_error(
+          state->problem, error_code::duplicate_key, slot.name);
+      return std::unexpected<error>{std::move(state->problem)};
+    }
+    const std::size_t member_index = state->member_indices[state->index];
+    if (member_index == inherited_no_field) {
       if (!slot.optional) {
-        error current;
-        current.offset = 0;
-        current.code = error_code::missing_field;
-        current.message = "missing field '";
-        current.message.append(name.data(), name.size());
-        current.message += "'";
-        current.path = "/" + escape_token(name);
-        return std::unexpected<error>{std::move(current)};
+        set_inherited_field_error(
+            state->problem, error_code::missing_field, slot.name);
+        return std::unexpected<error>{std::move(state->problem)};
       }
       continue;
     }
-    const value member = value_access::object_child(view, member_index);
-    error problem;
-    if (!slot.reader(member, slot.destination, depth, problem)) {
-      wrap_reflected_field_error(problem, name);
-      return std::unexpected<error>{std::move(problem)};
+    const value member = value_access::object_child(state->view, member_index);
+    if (!slot.reader(member, slot.destination, depth, state->problem)) {
+      wrap_reflected_field_error(state->problem, slot.name);
+      return std::unexpected<error>{std::move(state->problem)};
     }
   }
-  return out;
+  return std::move(state->out);
 }
 
 template <class T>
