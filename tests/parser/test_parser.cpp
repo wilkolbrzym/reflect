@@ -1,3 +1,4 @@
+#include <atomic>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -3311,6 +3313,128 @@ void expect_fast_slow_error_parity(std::string_view input,
       unterminated += ",\n    \"tail";
       expect_error(unterminated, unterminated.size(), "unterminated string");
       expect_fast_slow_error_parity(unterminated, "unterminated string");
+    }};
+
+// @test parser.alloc_path.scalar_lazy_source_parity
+[[maybe_unused]] static const registrar test_parser_alloc_path_scalar{
+    "parser.alloc_path.scalar_lazy_source_parity", [] {
+      using reflect::engine::format::duplicate_keys;
+      using reflect::engine::format::parse_options;
+      const std::string_view scalars[] = {
+          "0", "42", "-7", "true", "false", "null", "\"x\"", "[]",
+          "{}", "[1,2,3]", "{\"a\":1}", "1.5", "-0.0", "1e2",
+          "9223372036854775808", "[1.5,-2.5,3e2]"};
+      for (const std::string_view input : scalars) {
+        auto fast = reflect::json::parse(input);
+        check(fast.has_value(), "tiny fast parse succeeds");
+        if (!fast) {
+          continue;
+        }
+        parse_options reject_options;
+        reject_options.duplicates = duplicate_keys::reject;
+        auto slow = reflect::json::parse(input, reject_options);
+        check(slow.has_value(), "tiny slow parse succeeds");
+        if (!slow) {
+          continue;
+        }
+        check_eq(fast->node_count(), slow->node_count());
+        check_eq(reflect::json::stringify(*fast),
+                 reflect::json::stringify(*slow));
+        check(fast->capacity() >= fast->node_count(),
+              "tiny capacity covers nodes");
+      }
+
+      const document big_integer = parse_ok("9223372036854775808");
+      check_eq(big_integer.root().as_double(), 9223372036854775808.0);
+      check(big_integer.root().is_double(),
+            "out-of-range scalar integer stored as double");
+      check_eq(parse_ok("1.5").root().as_double(), 1.5);
+      check_eq(parse_ok("-0.0").root().as_double(), -0.0);
+      check(parse_ok("\"plain\"").root().as_string() == "plain",
+            "scalar string content");
+
+      const std::string_view mixed =
+          "[\"\\n\",\"raw\",{\"\\u0061\":\"v\",\"b\":\"w\"}]";
+      const document decoded_first = parse_ok(mixed);
+      check_eq(decoded_first.root()[std::size_t{0}].as_string(),
+               std::string_view{"\n"});
+      check_eq(decoded_first.root()[std::size_t{1}].as_string(),
+               std::string_view{"raw"});
+      check_eq(decoded_first.root()[std::size_t{2}]["a"].as_string(),
+               std::string_view{"v"});
+      check_eq(decoded_first.root()[std::size_t{2}]["b"].as_string(),
+               std::string_view{"w"});
+
+      const std::string unpadded_backing =
+          "{\"a\":[1,true,\"xy\"],\"b\":null} \tGARBAGE";
+      const std::string_view unpadded{unpadded_backing.data(),
+                                      unpadded_backing.size() - 9U};
+      const document viewed = parse_ok(unpadded);
+      check_eq(viewed.root()["a"][std::size_t{0}].as_int64(),
+               std::int64_t{1});
+      check_eq(viewed.root()["a"][std::size_t{2}].as_string(),
+               std::string_view{"xy"});
+      check_eq(unpadded_backing.substr(unpadded.size()),
+               std::string_view{" \tGARBAGE"});
+
+      for (const std::string_view invalid :
+           {std::string_view{"tru"}, std::string_view{"01"},
+            std::string_view{"\"abc"}, std::string_view{"\"a\\q\""},
+            std::string_view{"[1,"}, std::string_view{"{"},
+            std::string_view{"\"\\uD800\""},
+            std::string_view{"{\"a\":\"\\uD800\"}"}}) {
+        expect_fast_slow_error_parity(invalid);
+      }
+      expect_error("/**/", 0, "expected value");
+      expect_error("", 0, "unexpected end of input");
+    }};
+
+// @test parser.alloc_path.concurrent_reuse
+[[maybe_unused]] static const registrar test_parser_alloc_path_concurrent{
+    "parser.alloc_path.concurrent_reuse", [] {
+      const std::string object_input =
+          "{\"id\":42,\"name\":\"caf\xC3\xA9\",\"values\":[1,2.5,"
+          "true,null,\"tail\"],\"nested\":{\"a\":1}}";
+      const std::string array_input = "[1,2,3,4,5,6,7,8,9,10]";
+      std::atomic<bool> ok{true};
+      std::vector<std::thread> workers;
+      std::vector<document> held(8);
+      for (std::size_t worker = 0; worker < 8; ++worker) {
+        workers.emplace_back([&ok, &held, &object_input, &array_input,
+                              worker] {
+          for (int round = 0; round < 120; ++round) {
+            auto parsed = reflect::json::parse(object_input);
+            auto numbers = reflect::json::parse(array_input);
+            auto scalar = reflect::json::parse("1e2");
+            auto broken = reflect::json::parse("{");
+            if (!parsed || !numbers || !scalar || broken.has_value() ||
+                parsed->root()["id"].as_int64() != 42 ||
+                parsed->root()["name"].as_string() != "caf\xC3\xA9" ||
+                parsed->root()["values"][std::size_t{1}].as_double() !=
+                    2.5 ||
+                numbers->root().size() != 10 ||
+                scalar->root().as_double() != 100.0) {
+              ok.store(false, std::memory_order_relaxed);
+              return;
+            }
+            if (round == 0) {
+              // Keep documents from each thread to destroy on another thread.
+              held[worker] = std::move(*parsed);
+            }
+          }
+        });
+      }
+      for (std::thread& worker : workers) {
+        worker.join();
+      }
+      check(ok.load(std::memory_order_relaxed),
+            "concurrent tiny parses stay consistent");
+      for (const document& doc : held) {
+        check_eq(doc.root()["id"].as_int64(), std::int64_t{42});
+      }
+      held.clear();
+      const document after = parse_ok(object_input);
+      check_eq(after.root()["nested"]["a"].as_int64(), std::int64_t{1});
     }};
 
 
