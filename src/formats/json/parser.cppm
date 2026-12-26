@@ -1050,16 +1050,30 @@ class fast_parser {
     text_reserve_ = size_ + size_ / 2 + 64;
     constexpr std::size_t kSmallInputLimit = 4096U;
     if (size_ > kSmallInputLimit) {
-      // Large inputs amortize the full prediction: avoid probing the whole
-      // payload just to classify container kinds and bind the source once.
-      builder_.reserve(size_ / 6 + 16, text_reserve_, size_ / 8 + 16,
-                       size_ / 12 + 16);
-      source_base_ = builder_.bind_source(input_);
-      source_bound_ = true;
       skip_ws();
       if (pos_ >= size_) {
         return false;
       }
+      // Classify large inputs with a bounded probe starting at the root value
+      // so number-only payloads do not reserve unused container storage while
+      // still avoiding a scan of the full payload. Reserve is a capacity hint;
+      // stores grow on demand for any structure beyond the probed prefix.
+      constexpr std::size_t kCapacityProbeLimit = 4096U;
+      const std::size_t remaining = size_ - pos_;
+      const std::size_t probe =
+          remaining < kCapacityProbeLimit ? remaining : kCapacityProbeLimit;
+      const char root_byte = data_[pos_];
+      const bool has_array =
+          root_byte == '[' ||
+          std::memchr(data_ + pos_, '[', probe) != nullptr;
+      const bool has_object =
+          root_byte == '{' ||
+          std::memchr(data_ + pos_, '{', probe) != nullptr;
+      builder_.reserve(size_ / 6 + 16, text_reserve_,
+                       has_array ? size_ / 8 + 16 : 0,
+                       has_object ? size_ / 12 + 16 : 0);
+      source_base_ = builder_.bind_source(input_);
+      source_bound_ = true;
     } else {
       skip_ws();
       if (pos_ >= size_) {
@@ -1153,15 +1167,18 @@ class fast_parser {
     return skip_ws_peek_slow(current);
   }
 
-  [[gnu::always_inline]] inline void ensure_source_bound() {
-    if (source_bound_) {
-      return;
-    }
+  [[gnu::noinline]] void bind_source_on_demand() noexcept {
     if (text_reserve_ != 0) {
       builder_.reserve(0, text_reserve_, 0, 0);
     }
     source_base_ = builder_.bind_source(input_);
     source_bound_ = true;
+  }
+
+  [[gnu::always_inline]] inline void ensure_source_bound() noexcept {
+    if (!source_bound_) {
+      bind_source_on_demand();
+    }
   }
 
   enum class string_event : std::uint8_t { continue_scan, done, fail };
