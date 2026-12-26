@@ -5,13 +5,18 @@ set(REFLECT_FUZZ_TARGETS
   fuzz_json_typed_builder
 )
 
+# libFuzzer needs SanitizerCoverage counters in both the harnesses and the
+# library code they exercise. Without fuzzer-no-link on compile steps the
+# runner reports "no interesting inputs were found" and cannot guide mutations.
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "REFLECT_BUILD_FUZZERS requires Clang with libFuzzer")
+endif()
+target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)
+
 foreach(target IN LISTS REFLECT_FUZZ_TARGETS)
   add_executable(${target} ${target}.cpp)
   target_link_libraries(${target} PRIVATE reflect::reflect)
   target_compile_features(${target} PRIVATE cxx_std_26)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_link_options(${target} PRIVATE -fsanitize=fuzzer,address,undefined)
-  else()
-    message(FATAL_ERROR "REFLECT_BUILD_FUZZERS requires Clang with libFuzzer")
-  endif()
+  target_compile_options(${target} PRIVATE -fsanitize=fuzzer-no-link)
+  target_link_options(${target} PRIVATE -fsanitize=fuzzer,address,undefined)
 endforeach()
