@@ -140,6 +140,27 @@ inline std::string_view decode_token(
   return std::string_view{output, length};
 }
 
+// Decodes a syntax-validated token into destination storage without a
+// temporary buffer.
+inline void decode_token_into(std::string& token, std::string_view raw,
+                              std::size_t decoded_size) {
+  const char* const data = raw.data();
+  const std::size_t length = raw.size();
+  token.resize_and_overwrite(
+      decoded_size, [data, length](char* output, std::size_t) {
+        std::size_t written = 0;
+        for (std::size_t i = 0; i < length; ++i) {
+          char character = data[i];
+          if (character == '~') {
+            ++i;
+            character = data[i] == '0' ? '~' : '/';
+          }
+          output[written++] = character;
+        }
+        return written;
+      });
+}
+
 }  // namespace detail
 
 // Validates pointer syntax and splits it into decoded reference tokens.
@@ -186,6 +207,7 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
   // Count tokens and validate all escapes in one pass before allocating, so
   // invalid pointers return without touching the token vector.
   std::size_t token_count = 1;
+  std::size_t escape_count = 0;
   for (std::size_t i = 1; i < pointer.size(); ++i) {
     const char character = pointer[i];
     if (character == '/') {
@@ -204,31 +226,26 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
       return detail::pointer_error(engine::error_code::invalid_pointer,
                                    "invalid pointer escape", pointer);
     }
+    ++escape_count;
   }
   token_sequence tokens;
   tokens.reserve(token_count);
+  if (token_count == 1) {
+    tokens.emplace_back();
+    detail::decode_token_into(
+        tokens.back(), pointer.substr(1),
+        pointer.size() - 1 - escape_count);
+    return tokens;
+  }
   std::size_t position = 1;
   for (;;) {
     const std::size_t slash = pointer.find('/', position);
     const std::size_t end =
         slash == std::string_view::npos ? pointer.size() : slash;
-    const char* raw = pointer.data() + position;
-    const std::size_t length = end - position;
     tokens.emplace_back();
-    std::string& token = tokens.back();
-    token.resize_and_overwrite(
-        length, [raw, length](char* output, std::size_t) {
-          std::size_t written = 0;
-          for (std::size_t i = 0; i < length; ++i) {
-            char character = raw[i];
-            if (character == '~') {
-              ++i;
-              character = raw[i] == '0' ? '~' : '/';
-            }
-            output[written++] = character;
-          }
-          return written;
-        });
+    detail::decode_token_into(tokens.back(),
+                              pointer.substr(position, end - position),
+                              end - position);
     if (slash == std::string_view::npos) {
       break;
     }
