@@ -133,6 +133,30 @@ inline std::string_view map_key_view(std::string_view key) noexcept {
   return key;
 }
 
+
+struct string_hash {
+  using is_transparent = void;
+
+  std::size_t operator()(std::string_view value) const noexcept {
+    std::size_t hash = 1469598103934665603ULL;
+    for (const char character : value) {
+      hash ^= static_cast<std::size_t>(
+          static_cast<unsigned char>(character));
+      hash *= 1099511628211ULL;
+    }
+    return hash;
+  }
+};
+
+struct string_equal {
+  using is_transparent = void;
+
+  bool operator()(std::string_view left,
+                  std::string_view right) const noexcept {
+    return left == right;
+  }
+};
+
 }  // namespace builder_detail
 
 // Options controlling deterministic construction of a JSON document.
@@ -153,8 +177,8 @@ struct builder_options {
 
 // Fluent, exception-free JSON construction API.
 //
-// Values are staged in an explicit frame stack and compiled to an
-// engine::document only by build() or str(). Structural misuse (keys outside
+// Values are emitted directly into engine document storage while an explicit
+// frame stack tracks open containers. Structural misuse (keys outside
 // objects, closing the wrong container, duplicate keys, exceeding max_depth,
 // non-finite numbers, values after the root value) latches the first error;
 // all subsequent chained operations become no-ops. Inspect state with
@@ -172,17 +196,6 @@ class builder {
     skip,
   };
 
-  struct staged_node {
-    engine::kind type = engine::kind::null_value;
-    bool boolean = false;
-    std::int64_t integer = 0;
-    double floating = 0.0;
-    std::string text;
-    std::vector<staged_node> elements;
-    std::vector<std::string> keys;
-    std::vector<staged_node> members;
-  };
-
   struct frame {
     static constexpr std::size_t no_key =
         std::numeric_limits<std::size_t>::max();
@@ -195,16 +208,21 @@ class builder {
     bool hash_index = false;
     pending_action action = pending_action::insert;
     std::size_t existing = 0;
-    std::string pending_key;
-    std::vector<std::string> keys;
-    std::unordered_map<std::string, std::size_t> index;
-    std::vector<staged_node> items;
+    std::size_t entry_mark = 0;
+    std::size_t element_mark = 0;
+    std::size_t key_mark = 0;
+    std::size_t pending_key = 0;
+    std::size_t pending_length = 0;
+    std::unordered_map<std::string, std::size_t, builder_detail::string_hash,
+                       builder_detail::string_equal>
+        index;
 
     void reset_key() noexcept {
       key_ready = false;
       action = pending_action::insert;
       existing = 0;
-      pending_key.clear();
+      pending_key = 0;
+      pending_length = 0;
     }
   };
 
@@ -224,6 +242,43 @@ class builder {
     if (!failed_) {
       error_ = std::move(problem);
       failed_ = true;
+    }
+  }
+
+  engine::builder& out() {
+    if (!out_) {
+      out_.emplace();
+    }
+    return *out_;
+  }
+
+  std::string_view key_view_at(std::size_t offset,
+                               std::size_t length) const noexcept {
+    if (length == 0) {
+      return {};
+    }
+    return std::string_view{key_bytes_.data() + offset, length};
+  }
+
+  std::size_t append_key_bytes(std::string_view name) {
+    const std::size_t offset = key_bytes_.size();
+    if (!name.empty()) {
+      key_bytes_.append(name.data(), name.size());
+    }
+    return offset;
+  }
+
+  bool skip_current_object_value() const noexcept {
+    if (stack_.empty()) {
+      return false;
+    }
+    const frame& top = stack_.back();
+    return top.object && top.action == pending_action::skip;
+  }
+
+  void reset_current_key() noexcept {
+    if (!stack_.empty()) {
+      stack_.back().reset_key();
     }
   }
 
@@ -249,54 +304,94 @@ class builder {
     return true;
   }
 
-  void attach_ready(staged_node node) {
-    if (stack_.empty()) {
-      root_ = std::move(node);
-      return;
+  std::size_t find_object_key(frame& top, std::string_view name) {
+    if (top.hash_index) {
+      const auto found = top.index.find(name);
+      return found == top.index.end() ? frame::no_key : found->second;
     }
-    frame& top = stack_.back();
-    if (!top.object) {
-      top.items.push_back(std::move(node));
-      return;
+    const std::size_t count = entries_.size() - top.entry_mark;
+    if (count >= frame::linear_key_limit) {
+      top.index.reserve(count + 1);
+      for (std::size_t index = top.entry_mark; index < entries_.size();
+           ++index) {
+        const engine::builder::range_entry& entry = entries_[index];
+        top.index.emplace(
+            std::string{key_view_at(entry.key_offset, entry.key_length)},
+            index);
+      }
+      top.hash_index = true;
+      const auto found = top.index.find(name);
+      return found == top.index.end() ? frame::no_key : found->second;
     }
-    if (top.action == pending_action::skip) {
-      top.reset_key();
-      return;
+    for (std::size_t index = top.entry_mark; index < entries_.size();
+         ++index) {
+      const engine::builder::range_entry& entry = entries_[index];
+      if (key_view_at(entry.key_offset, entry.key_length) == name) {
+        return index;
+      }
     }
-    if (top.action == pending_action::replace) {
-      top.items[top.existing] = std::move(node);
-      top.reset_key();
-      return;
-    }
-    top.keys.push_back(std::move(top.pending_key));
-    top.items.push_back(std::move(node));
-    top.reset_key();
+    return frame::no_key;
   }
 
-  staged_node* prepare_ready_slot() {
+  std::uint32_t finish_object(std::size_t entry_mark,
+                              std::size_t key_mark) {
+    const std::size_t count = entries_.size() - entry_mark;
+    if (count == 0) {
+      entries_.resize(entry_mark);
+      key_bytes_.resize(key_mark);
+      return out().make_object_from_ranges(nullptr, 0);
+    }
+    const std::string_view key_block{key_bytes_.data() + key_mark,
+                                     key_bytes_.size() - key_mark};
+    const std::uint32_t base = out().append_text(key_block);
+    for (std::size_t index = entry_mark; index < entries_.size(); ++index) {
+      engine::builder::range_entry& entry = entries_[index];
+      entry.key_offset = static_cast<std::uint32_t>(
+          base + (entry.key_offset - key_mark));
+    }
+    const std::uint32_t result = out().make_object_from_ranges(
+        entries_.data() + entry_mark, count);
+    entries_.resize(entry_mark);
+    key_bytes_.resize(key_mark);
+    return result;
+  }
+
+  std::uint32_t finish_array(std::size_t element_mark) {
+    const std::size_t count = elements_.size() - element_mark;
+    const std::uint32_t result = out().make_array_from(
+        count == 0 ? nullptr : elements_.data() + element_mark, count);
+    elements_.resize(element_mark);
+    return result;
+  }
+
+  void attach_value(std::uint32_t node) {
     if (stack_.empty()) {
-      root_.emplace();
-      return &*root_;
+      root_ = node;
+      return;
     }
     frame& top = stack_.back();
     if (!top.object) {
-      top.items.emplace_back();
-      return &top.items.back();
+      elements_.push_back(node);
+      return;
     }
     if (top.action == pending_action::skip) {
       top.reset_key();
-      return nullptr;
+      return;
     }
     if (top.action == pending_action::replace) {
-      const std::size_t existing = top.existing;
+      entries_[top.existing].value_index = node;
       top.reset_key();
-      top.items[existing] = staged_node{};
-      return &top.items[existing];
+      return;
     }
-    top.keys.push_back(std::move(top.pending_key));
-    top.items.emplace_back();
+    if (top.hash_index) {
+      top.index.emplace(std::string{key_view_at(top.pending_key,
+                                               top.pending_length)},
+                        entries_.size());
+    }
+    entries_.push_back(engine::builder::range_entry{
+        static_cast<std::uint32_t>(top.pending_key),
+        static_cast<std::uint32_t>(top.pending_length), node});
     top.reset_key();
-    return &top.items.back();
   }
 
   builder& open_container(bool object);
@@ -304,29 +399,19 @@ class builder {
   builder& close_container(bool object);
 
   bool convert_value(const engine::value& input, std::size_t depth,
-                     staged_node& out, engine::error& problem) const;
+                     std::uint32_t& out_index, engine::error& problem);
 
   template <class T>
-  bool convert_reflected(const T& input, std::size_t depth, staged_node& out,
-                         engine::error& problem) const;
-
-  struct build_stats {
-    std::size_t nodes = 0;
-    std::size_t text = 0;
-    std::size_t elements = 0;
-    std::size_t members = 0;
-  };
-
-  static void collect_stats(const staged_node& node, build_stats& stats);
-
-  static std::uint32_t compile_node(
-      engine::builder& out, const staged_node& node,
-      std::vector<std::uint32_t>& element_scratch,
-      std::vector<engine::builder::object_entry>& member_scratch);
+  bool convert_reflected(const T& input, std::size_t depth,
+                         std::uint32_t& out_index, engine::error& problem);
 
   builder_options options_{};
   std::vector<frame> stack_;
-  std::optional<staged_node> root_;
+  std::vector<engine::builder::range_entry> entries_;
+  std::vector<std::uint32_t> elements_;
+  std::string key_bytes_;
+  std::optional<std::uint32_t> root_;
+  std::optional<engine::builder> out_;
   engine::error error_{};
   bool failed_ = false;
 
@@ -359,8 +444,8 @@ class builder {
   template <class T>
   builder& value(const T& input);
 
-  // Embed an existing document or value. The data is copied into the staged
-  // tree, so the source may be destroyed immediately afterwards.
+  // Embed an existing document or value. The data is copied into document
+  // storage, so the source may be destroyed immediately afterwards.
   builder& value(const engine::value& input);
   builder& value(const engine::document& input) { return value(input.root()); }
 
@@ -401,26 +486,12 @@ inline builder& builder::key(std::string_view name) {
   frame& top = stack_.back();
   if (top.key_ready) {
     latch(engine::error_code::syntax,
-          "key() called before the previous key '" + top.pending_key +
+          "key() called before the previous key '" +
+              std::string{key_view_at(top.pending_key, top.pending_length)} +
               "' received a value");
     return *this;
   }
-  std::string key_text;
-  std::size_t found = frame::no_key;
-  if (top.hash_index) {
-    key_text.assign(name);
-    const auto found_it = top.index.find(key_text);
-    if (found_it != top.index.end()) {
-      found = found_it->second;
-    }
-  } else {
-    for (std::size_t index = 0; index < top.keys.size(); ++index) {
-      if (std::string_view{top.keys[index]} == name) {
-        found = index;
-        break;
-      }
-    }
-  }
+  const std::size_t found = find_object_key(top, name);
   if (found != frame::no_key) {
     switch (options_.duplicates) {
       case engine::format::duplicate_keys::reject:
@@ -436,30 +507,13 @@ inline builder& builder::key(std::string_view name) {
         top.existing = found;
         break;
     }
-    if (top.hash_index) {
-      top.pending_key = std::move(key_text);
-    } else {
-      top.pending_key.assign(name);
-    }
+    top.pending_key = entries_[found].key_offset;
+    top.pending_length = entries_[found].key_length;
     top.key_ready = true;
     return *this;
   }
-  if (!top.hash_index && top.keys.size() >= frame::linear_key_limit) {
-    top.index.reserve(top.keys.size() + 1);
-    for (std::size_t index = 0; index < top.keys.size(); ++index) {
-      top.index.emplace(top.keys[index], index);
-    }
-    top.hash_index = true;
-    if (key_text.empty()) {
-      key_text.assign(name);
-    }
-  }
-  if (top.hash_index) {
-    top.pending_key = std::move(key_text);
-    top.index.emplace(top.pending_key, top.keys.size());
-  } else {
-    top.pending_key.assign(name);
-  }
+  top.pending_key = append_key_bytes(name);
+  top.pending_length = name.size();
   top.key_ready = true;
   return *this;
 }
@@ -471,13 +525,17 @@ inline builder& builder::open_container(bool object) {
   if (!ensure_value_slot()) {
     return *this;
   }
-  if (stack_.size() >= std::min(options_.max_depth, engine::format::hard_max_depth)) {
+  if (stack_.size() >=
+      std::min(options_.max_depth, engine::format::hard_max_depth)) {
     latch(engine::error_code::max_depth, "maximum nesting depth exceeded");
     return *this;
   }
-  frame next;
-  next.object = object;
-  stack_.push_back(std::move(next));
+  stack_.emplace_back();
+  frame& top = stack_.back();
+  top.object = object;
+  top.entry_mark = entries_.size();
+  top.element_mark = elements_.size();
+  top.key_mark = key_bytes_.size();
   return *this;
 }
 
@@ -500,24 +558,20 @@ inline builder& builder::close_container(bool object) {
   }
   if (top.object && top.key_ready) {
     latch(engine::error_code::syntax,
-          "object key '" + top.pending_key + "' has no value");
+          "object key '" +
+              std::string{key_view_at(top.pending_key, top.pending_length)} +
+              "' has no value");
     return *this;
   }
   frame finished = std::move(top);
   stack_.pop_back();
-  staged_node node;
-  if (object) {
-    node.type = engine::kind::object;
-    node.keys = std::move(finished.keys);
-    node.members = std::move(finished.items);
-  } else {
-    node.type = engine::kind::array;
-    node.elements = std::move(finished.items);
-  }
   if (!ensure_value_slot()) {
     return *this;
   }
-  attach_ready(std::move(node));
+  const std::uint32_t node =
+      object ? finish_object(finished.entry_mark, finished.key_mark)
+             : finish_array(finished.element_mark);
+  attach_value(node);
   return *this;
 }
 
@@ -528,9 +582,11 @@ inline builder& builder::null() {
   if (!ensure_value_slot()) {
     return *this;
   }
-  if (staged_node* slot = prepare_ready_slot()) {
-    slot->type = engine::kind::null_value;
+  if (skip_current_object_value()) {
+    reset_current_key();
+    return *this;
   }
+  attach_value(out().make_null());
   return *this;
 }
 
@@ -541,10 +597,11 @@ inline builder& builder::boolean(bool input) {
   if (!ensure_value_slot()) {
     return *this;
   }
-  if (staged_node* slot = prepare_ready_slot()) {
-    slot->type = engine::kind::boolean;
-    slot->boolean = input;
+  if (skip_current_object_value()) {
+    reset_current_key();
+    return *this;
   }
+  attach_value(out().make_bool(input));
   return *this;
 }
 
@@ -555,10 +612,11 @@ inline builder& builder::integer(std::int64_t input) {
   if (!ensure_value_slot()) {
     return *this;
   }
-  if (staged_node* slot = prepare_ready_slot()) {
-    slot->type = engine::kind::integer;
-    slot->integer = input;
+  if (skip_current_object_value()) {
+    reset_current_key();
+    return *this;
   }
+  attach_value(out().make_int64(input));
   return *this;
 }
 
@@ -574,10 +632,11 @@ inline builder& builder::number(double input) {
           "number() requires a finite double value");
     return *this;
   }
-  if (staged_node* slot = prepare_ready_slot()) {
-    slot->type = engine::kind::floating;
-    slot->floating = input;
+  if (skip_current_object_value()) {
+    reset_current_key();
+    return *this;
   }
+  attach_value(out().make_double(input));
   return *this;
 }
 
@@ -588,10 +647,11 @@ inline builder& builder::string(std::string_view input) {
   if (!ensure_value_slot()) {
     return *this;
   }
-  if (staged_node* slot = prepare_ready_slot()) {
-    slot->type = engine::kind::string;
-    slot->text.assign(input);
+  if (skip_current_object_value()) {
+    reset_current_key();
+    return *this;
   }
+  attach_value(out().make_string(input));
   return *this;
 }
 
@@ -602,41 +662,37 @@ inline builder& builder::value(const engine::value& input) {
   if (!ensure_value_slot()) {
     return *this;
   }
-  staged_node node;
+  std::uint32_t node = 0;
   engine::error problem;
   if (!convert_value(input, stack_.size(), node, problem)) {
     latch(std::move(problem));
     return *this;
   }
-  attach_ready(std::move(node));
+  attach_value(node);
   return *this;
 }
 
 template <class T>
 inline bool builder::convert_reflected(const T& input, std::size_t depth,
-                                       staged_node& out,
-                                       engine::error& problem) const {
+                                       std::uint32_t& out_index,
+                                       engine::error& problem) {
   using bare = std::remove_cvref_t<T>;
   const std::size_t limit =
       std::min(options_.max_depth, engine::format::hard_max_depth);
   if constexpr (std::is_same_v<bare, bool>) {
-    out.type = engine::kind::boolean;
-    out.boolean = input;
+    out_index = out().make_bool(input);
     return true;
   } else if constexpr (std::is_integral_v<bare>) {
     if constexpr (std::is_signed_v<bare>) {
-      out.type = engine::kind::integer;
-      out.integer = static_cast<std::int64_t>(input);
+      out_index = out().make_int64(static_cast<std::int64_t>(input));
     } else {
       constexpr std::uint64_t signed_limit = static_cast<std::uint64_t>(
           std::numeric_limits<std::int64_t>::max());
       const std::uint64_t wide = static_cast<std::uint64_t>(input);
       if (wide > signed_limit) {
-        out.type = engine::kind::floating;
-        out.floating = static_cast<double>(wide);
+        out_index = out().make_double(static_cast<double>(wide));
       } else {
-        out.type = engine::kind::integer;
-        out.integer = static_cast<std::int64_t>(wide);
+        out_index = out().make_int64(static_cast<std::int64_t>(wide));
       }
     }
     return true;
@@ -647,13 +703,11 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
                            "value contains a non-finite number");
       return false;
     }
-    out.type = engine::kind::floating;
-    out.floating = value;
+    out_index = out().make_double(value);
     return true;
   } else if constexpr (std::is_same_v<bare, std::string> ||
                        std::is_same_v<bare, std::string_view>) {
-    out.type = engine::kind::string;
-    out.text = std::string{std::string_view{input}};
+    out_index = out().make_string(std::string_view{input});
     return true;
   } else if constexpr (std::is_enum_v<bare>) {
     if constexpr (builder_detail::has_reflect_enum<bare>) {
@@ -673,20 +727,19 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
                              "enum value is not listed in reflect_enum");
         return false;
       }
-      out.type = engine::kind::string;
-      out.text.assign(name.data(), name.size());
+      out_index = out().make_string(name);
       return true;
     } else {
       using underlying = std::underlying_type_t<bare>;
-      return convert_reflected(static_cast<underlying>(input), depth, out,
-                               problem);
+      return convert_reflected(static_cast<underlying>(input), depth,
+                               out_index, problem);
     }
   } else if constexpr (builder_detail::is_optional_v<bare>) {
     if (!input.has_value()) {
-      out.type = engine::kind::null_value;
+      out_index = out().make_null();
       return true;
     }
-    return convert_reflected(*input, depth, out, problem);
+    return convert_reflected(*input, depth, out_index, problem);
   } else if constexpr (builder_detail::is_vector_v<bare>) {
     if (depth >= limit) {
       problem = make_error(engine::error_code::max_depth,
@@ -695,24 +748,22 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
     }
     using element_type =
         typename builder_detail::vector_traits<bare>::value_type;
-    out.type = engine::kind::array;
-    out.elements.reserve(input.size());
+    const std::size_t mark = elements_.size();
+    elements_.reserve(mark + input.size());
     if constexpr (std::is_same_v<element_type, bool>) {
       for (const bool item : input) {
-        staged_node child;
-        child.type = engine::kind::boolean;
-        child.boolean = item;
-        out.elements.push_back(std::move(child));
+        elements_.push_back(out().make_bool(item));
       }
     } else {
       for (const auto& item : input) {
-        staged_node child;
+        std::uint32_t child = 0;
         if (!convert_reflected(item, depth + 1, child, problem)) {
           return false;
         }
-        out.elements.push_back(std::move(child));
+        elements_.push_back(child);
       }
     }
+    out_index = finish_array(mark);
     return true;
   } else if constexpr (builder_detail::is_fixed_sequence_v<bare>) {
     if (depth >= limit) {
@@ -720,8 +771,8 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
                            "maximum nesting depth exceeded");
       return false;
     }
-    out.type = engine::kind::array;
-    out.elements.reserve(std::tuple_size_v<bare>);
+    const std::size_t mark = elements_.size();
+    elements_.reserve(mark + std::tuple_size_v<bare>);
     bool ok = true;
     std::apply(
         [&](const auto&... element) {
@@ -729,17 +780,21 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
             if (!ok) {
               return;
             }
-            staged_node child;
+            std::uint32_t child = 0;
             if (!convert_reflected(item, depth + 1, child, problem)) {
               ok = false;
               return;
             }
-            out.elements.push_back(std::move(child));
+            elements_.push_back(child);
           };
           (add_element(element), ...);
         },
         input);
-    return ok;
+    if (!ok) {
+      return false;
+    }
+    out_index = finish_array(mark);
+    return true;
   } else if constexpr (builder_detail::is_map_v<bare>) {
     using traits = builder_detail::map_traits<bare>;
     using key_type = typename traits::key_type;
@@ -753,21 +808,25 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
                              "maximum nesting depth exceeded");
         return false;
       }
-      out.type = engine::kind::object;
-      out.keys.reserve(input.size());
-      out.members.reserve(input.size());
+      const std::size_t entry_mark = entries_.size();
+      const std::size_t key_mark = key_bytes_.size();
+      entries_.reserve(entry_mark + input.size());
       bool ok = true;
       auto add_entry = [&](const auto& entry) {
         if (!ok) {
           return;
         }
-        staged_node child;
+        std::uint32_t child = 0;
         if (!convert_reflected(entry.second, depth + 1, child, problem)) {
           ok = false;
           return;
         }
-        out.keys.emplace_back(builder_detail::map_key_view(entry.first));
-        out.members.push_back(std::move(child));
+        const std::string_view key =
+            builder_detail::map_key_view(entry.first);
+        const std::size_t offset = append_key_bytes(key);
+        entries_.push_back(engine::builder::range_entry{
+            static_cast<std::uint32_t>(offset),
+            static_cast<std::uint32_t>(key.size()), child});
       };
       if constexpr (traits::is_unordered) {
         std::vector<const typename bare::value_type*> ordered;
@@ -788,7 +847,11 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
           add_entry(entry);
         }
       }
-      return ok;
+      if (!ok) {
+        return false;
+      }
+      out_index = finish_object(entry_mark, key_mark);
+      return true;
     }
   } else if constexpr (builder_detail::reflectable<bare> ||
                        engine::has_reflect_bases_v<bare>) {
@@ -797,15 +860,18 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
                            "maximum nesting depth exceeded");
       return false;
     }
-    out.type = engine::kind::object;
+    const std::size_t entry_mark = entries_.size();
+    const std::size_t key_mark = key_bytes_.size();
     bool ok = true;
     engine::detail::for_each_field(
         input, [&](std::string_view name, const auto& item) {
           if (!ok) {
             return;
           }
-          for (const std::string& existing : out.keys) {
-            if (std::string_view{existing} == name) {
+          for (std::size_t index = entry_mark; index < entries_.size();
+               ++index) {
+            const engine::builder::range_entry& entry = entries_[index];
+            if (key_view_at(entry.key_offset, entry.key_length) == name) {
               problem = make_error(
                   engine::error_code::duplicate_key,
                   "duplicate reflected field name '" + std::string{name} + "'");
@@ -813,15 +879,21 @@ inline bool builder::convert_reflected(const T& input, std::size_t depth,
               return;
             }
           }
-          staged_node child;
+          std::uint32_t child = 0;
           if (!convert_reflected(item, depth + 1, child, problem)) {
             ok = false;
             return;
           }
-          out.keys.emplace_back(name);
-          out.members.push_back(std::move(child));
+          const std::size_t offset = append_key_bytes(name);
+          entries_.push_back(engine::builder::range_entry{
+              static_cast<std::uint32_t>(offset),
+              static_cast<std::uint32_t>(name.size()), child});
         });
-    return ok;
+    if (!ok) {
+      return false;
+    }
+    out_index = finish_object(entry_mark, key_mark);
+    return true;
   } else {
     static_assert(builder_detail::unsupported<bare>,
                   "type is not supported by builder::value");
@@ -878,7 +950,7 @@ builder& builder::value(const T& input) {
     if (!ensure_value_slot()) {
       return *this;
     }
-    staged_node node;
+    std::uint32_t node = 0;
     engine::error problem;
     try {
       if (!convert_reflected(input, stack_.size(), node, problem)) {
@@ -898,27 +970,26 @@ builder& builder::value(const T& input) {
             "value conversion failed with an unknown exception");
       return *this;
     }
-    attach_ready(std::move(node));
+    attach_value(node);
     return *this;
   }
 }
 
 inline bool builder::convert_value(const engine::value& input,
-                                   std::size_t depth, staged_node& out,
-                                   engine::error& problem) const {
+                                   std::size_t depth,
+                                   std::uint32_t& out_index,
+                                   engine::error& problem) {
   const std::size_t limit =
       std::min(options_.max_depth, engine::format::hard_max_depth);
   switch (input.type()) {
     case engine::kind::null_value:
-      out.type = engine::kind::null_value;
+      out_index = out().make_null();
       return true;
     case engine::kind::boolean:
-      out.type = engine::kind::boolean;
-      out.boolean = input.as_bool();
+      out_index = out().make_bool(input.as_bool());
       return true;
     case engine::kind::integer:
-      out.type = engine::kind::integer;
-      out.integer = input.as_int64();
+      out_index = out().make_int64(input.as_int64());
       return true;
     case engine::kind::floating:
       if (!std::isfinite(input.as_double())) {
@@ -926,12 +997,10 @@ inline bool builder::convert_value(const engine::value& input,
                              "value contains a non-finite number");
         return false;
       }
-      out.type = engine::kind::floating;
-      out.floating = input.as_double();
+      out_index = out().make_double(input.as_double());
       return true;
     case engine::kind::string:
-      out.type = engine::kind::string;
-      out.text = std::string{input.as_string()};
+      out_index = out().make_string(input.as_string());
       return true;
     case engine::kind::array: {
       if (depth >= limit) {
@@ -939,15 +1008,16 @@ inline bool builder::convert_value(const engine::value& input,
                              "maximum nesting depth exceeded");
         return false;
       }
-      out.type = engine::kind::array;
-      out.elements.reserve(input.size());
+      const std::size_t mark = elements_.size();
+      elements_.reserve(mark + input.size());
       for (std::size_t index = 0; index < input.size(); ++index) {
-        staged_node child;
+        std::uint32_t child = 0;
         if (!convert_value(input[index], depth + 1, child, problem)) {
           return false;
         }
-        out.elements.push_back(std::move(child));
+        elements_.push_back(child);
       }
+      out_index = finish_array(mark);
       return true;
     }
     case engine::kind::object: {
@@ -956,19 +1026,22 @@ inline bool builder::convert_value(const engine::value& input,
                              "maximum nesting depth exceeded");
         return false;
       }
-      out.type = engine::kind::object;
-      out.keys.reserve(input.size());
-      out.members.reserve(input.size());
+      const std::size_t entry_mark = entries_.size();
+      const std::size_t key_mark = key_bytes_.size();
+      entries_.reserve(entry_mark + input.size());
       const bool reject =
           options_.duplicates == engine::format::duplicate_keys::reject;
       const bool use_index = input.size() > 8;
-      std::unordered_map<std::string_view, std::size_t> index_by_key;
+      std::unordered_map<std::string_view, std::size_t,
+                         builder_detail::string_hash,
+                         builder_detail::string_equal>
+          index_by_key;
       if (use_index) {
         index_by_key.reserve(input.size());
       }
       for (std::size_t index = 0; index < input.size(); ++index) {
         const std::string_view key_view = input.key_at(index);
-        std::size_t existing = out.keys.size();
+        std::size_t existing = frame::no_key;
         bool duplicate = false;
         if (use_index) {
           const auto found = index_by_key.find(key_view);
@@ -977,8 +1050,10 @@ inline bool builder::convert_value(const engine::value& input,
             existing = found->second;
           }
         } else {
-          for (std::size_t member = 0; member < out.keys.size(); ++member) {
-            if (out.keys[member] == key_view) {
+          for (std::size_t member = entry_mark; member < entries_.size();
+               ++member) {
+            const engine::builder::range_entry& entry = entries_[member];
+            if (key_view_at(entry.key_offset, entry.key_length) == key_view) {
               duplicate = true;
               existing = member;
               break;
@@ -991,7 +1066,7 @@ inline bool builder::convert_value(const engine::value& input,
               "duplicate object key '" + std::string{key_view} + "'");
           return false;
         }
-        staged_node child;
+        std::uint32_t child = 0;
         if (!convert_value(input[index], depth + 1, child, problem)) {
           return false;
         }
@@ -1000,93 +1075,23 @@ inline bool builder::convert_value(const engine::value& input,
               engine::format::duplicate_keys::first_wins) {
             continue;
           }
-          out.members[existing] = std::move(child);
+          entries_[existing].value_index = child;
           continue;
         }
+        const std::size_t offset = append_key_bytes(key_view);
         if (use_index) {
-          index_by_key.emplace(key_view, out.keys.size());
+          index_by_key.emplace(key_view, entries_.size());
         }
-        out.keys.emplace_back(key_view);
-        out.members.push_back(std::move(child));
+        entries_.push_back(engine::builder::range_entry{
+            static_cast<std::uint32_t>(offset),
+            static_cast<std::uint32_t>(key_view.size()), child});
       }
+      out_index = finish_object(entry_mark, key_mark);
       return true;
     }
   }
   problem = make_error(engine::error_code::custom, "unsupported value kind");
   return false;
-}
-
-inline void builder::collect_stats(const staged_node& node, build_stats& stats) {
-  ++stats.nodes;
-  switch (node.type) {
-    case engine::kind::string:
-      stats.text += node.text.size();
-      break;
-    case engine::kind::array:
-      stats.elements += node.elements.size();
-      for (const staged_node& child : node.elements) {
-        collect_stats(child, stats);
-      }
-      break;
-    case engine::kind::object:
-      stats.members += node.members.size();
-      for (const std::string& key : node.keys) {
-        stats.text += key.size();
-      }
-      for (const staged_node& child : node.members) {
-        collect_stats(child, stats);
-      }
-      break;
-    default:
-      break;
-  }
-}
-
-inline std::uint32_t builder::compile_node(
-    engine::builder& out, const staged_node& node,
-    std::vector<std::uint32_t>& element_scratch,
-    std::vector<engine::builder::object_entry>& member_scratch) {
-  switch (node.type) {
-    case engine::kind::null_value:
-      return out.make_null();
-    case engine::kind::boolean:
-      return out.make_bool(node.boolean);
-    case engine::kind::integer:
-      return out.make_int64(node.integer);
-    case engine::kind::floating:
-      return out.make_double(node.floating);
-    case engine::kind::string:
-      return out.make_string(node.text);
-    case engine::kind::array: {
-      const std::size_t mark = element_scratch.size();
-      element_scratch.reserve(mark + node.elements.size());
-      for (const staged_node& child : node.elements) {
-        element_scratch.push_back(
-            compile_node(out, child, element_scratch, member_scratch));
-      }
-      const std::size_t count = element_scratch.size() - mark;
-      const std::uint32_t index = out.make_array_from(
-          count == 0 ? nullptr : element_scratch.data() + mark, count);
-      element_scratch.resize(mark);
-      return index;
-    }
-    case engine::kind::object: {
-      const std::size_t mark = member_scratch.size();
-      member_scratch.reserve(mark + node.members.size());
-      for (std::size_t index = 0; index < node.members.size(); ++index) {
-        const std::uint32_t child = compile_node(
-            out, node.members[index], element_scratch, member_scratch);
-        member_scratch.push_back(
-            engine::builder::object_entry{node.keys[index], child});
-      }
-      const std::size_t count = member_scratch.size() - mark;
-      const std::uint32_t index = out.make_object_from(
-          count == 0 ? nullptr : member_scratch.data() + mark, count);
-      member_scratch.resize(mark);
-      return index;
-    }
-  }
-  return out.make_null();
 }
 
 inline engine::result<engine::document> builder::build() {
@@ -1098,7 +1103,9 @@ inline engine::result<engine::document> builder::build() {
     if (top.object && top.key_ready) {
       return std::unexpected<engine::error>{make_error(
           engine::error_code::syntax,
-          "cannot build: key '" + top.pending_key + "' has no value")};
+          "cannot build: key '" +
+              std::string{key_view_at(top.pending_key, top.pending_length)} +
+              "' has no value")};
     }
     return std::unexpected<engine::error>{make_error(
         engine::error_code::syntax,
@@ -1110,15 +1117,7 @@ inline engine::result<engine::document> builder::build() {
         engine::error_code::syntax,
         "cannot build: document has no root value")};
   }
-  engine::builder out;
-  build_stats stats;
-  collect_stats(*root_, stats);
-  out.reserve(stats.nodes + 1, stats.text, stats.elements, stats.members);
-  std::vector<std::uint32_t> element_scratch;
-  std::vector<engine::builder::object_entry> member_scratch;
-  const std::uint32_t root_index =
-      compile_node(out, *root_, element_scratch, member_scratch);
-  engine::document doc = out.finish(root_index);
+  engine::document doc = out().finish(*root_);
   clear();
   return doc;
 }
@@ -1133,7 +1132,11 @@ inline engine::result<std::string> builder::str(const write_options& options) {
 
 inline void builder::clear() noexcept {
   stack_.clear();
+  entries_.clear();
+  elements_.clear();
+  key_bytes_.clear();
   root_.reset();
+  out_.reset();
   error_ = engine::error{};
   failed_ = false;
 }
