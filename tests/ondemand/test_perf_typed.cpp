@@ -1577,4 +1577,172 @@ auto reflect_fields(const perf_utf8_record_t&) {
       }
     }};
 
+
+// @test perf_typed.scalar_float_fast_path_differential
+[[maybe_unused]] static const registrar test_perf_typed_scalar_float_fast_path{
+    "perf_typed.scalar_float_fast_path_differential", [] {
+      auto double_bits = [](double value) {
+        return std::bit_cast<std::uint64_t>(value);
+      };
+      auto float_bits = [](float value) {
+        return std::bit_cast<std::uint32_t>(value);
+      };
+      std::uint64_t state = 0x243F6A8885A308D3ULL;
+      auto next = [&state]() {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return state;
+      };
+      std::size_t double_checked = 0;
+      std::size_t float_checked = 0;
+      auto check_double = [&](const std::string& lexeme) {
+        double expected = 0.0;
+        const auto [ptr, ec] = std::from_chars(
+            lexeme.data(), lexeme.data() + lexeme.size(), expected,
+            std::chars_format::general);
+        if (ec != std::errc{} || ptr != lexeme.data() + lexeme.size() ||
+            !std::isfinite(expected)) {
+          return;
+        }
+        const auto typed = reflect::json::parse<double>(lexeme);
+        check(typed.has_value(), "DOM scalar double: " + quote(lexeme));
+        if (typed) {
+          check_eq(double_bits(*typed), double_bits(expected));
+        }
+        const auto od = reflect::json::ondemand::parse<double>(lexeme);
+        check(od.has_value(), "on-demand scalar double: " + quote(lexeme));
+        if (od) {
+          check_eq(double_bits(*od), double_bits(expected));
+        }
+        ++double_checked;
+      };
+      auto check_float = [&](const std::string& lexeme) {
+        float expected = 0.0F;
+        const auto [ptr, ec] = std::from_chars(
+            lexeme.data(), lexeme.data() + lexeme.size(), expected,
+            std::chars_format::general);
+        if (ec != std::errc{} || ptr != lexeme.data() + lexeme.size() ||
+            !std::isfinite(expected)) {
+          return;
+        }
+        const auto typed = reflect::json::parse<float>(lexeme);
+        check(typed.has_value(), "DOM scalar float: " + quote(lexeme));
+        if (typed) {
+          check_eq(float_bits(*typed), float_bits(expected));
+        }
+        const auto od = reflect::json::ondemand::parse<float>(lexeme);
+        check(od.has_value(), "on-demand scalar float: " + quote(lexeme));
+        if (od) {
+          check_eq(float_bits(*od), float_bits(expected));
+        }
+        ++float_checked;
+      };
+
+      for (const std::string& lexeme :
+           std::vector<std::string>{"0", "-0", "-0.0", "1", "-1",
+                                    "0.0000000000000000001", "0.00123",
+                                    "1.5e22", "1e-22", "1e23",
+                                    "3.141592653589793", "2.2250738585072014e-308",
+                                    "1.7976931348623157e308", "5e-324",
+                                    "-4.9406564584124654e-324",
+                                    "1234567890123456789",
+                                    "9999999999999999999",
+                                    "12345678901234567890",
+                                    "1.234567890123456789012345",
+                                    "0." + std::string(40, '0') + "1"}) {
+        check_double(lexeme);
+      }
+      for (const std::string& lexeme :
+           std::vector<std::string>{"0", "-0", "-0.0", "1.5e-10",
+                                    "3.4028235e38", "1.1754944e-38",
+                                    "1.4012985e-45", "1.2345679e-20",
+                                    "9.9999999e37"}) {
+        check_float(lexeme);
+      }
+      // Scientific tokens exercise the single-integer-digit SWAR fast path,
+      // fraction tails, leading fractional zeros, and 19-digit boundaries.
+      for (int iteration = 0; iteration < 3000; ++iteration) {
+        const int significant = static_cast<int>(next() % 19U) + 1;
+        const int integer_digits =
+            static_cast<int>(next() % static_cast<std::uint64_t>(significant)) +
+            1;
+        std::string lexeme;
+        if ((next() & 1U) != 0U) {
+          lexeme.push_back('-');
+        }
+        for (int digit_index = 0; digit_index < significant; ++digit_index) {
+          if (digit_index == integer_digits) {
+            lexeme.push_back('.');
+          }
+          if (digit_index == 0) {
+            lexeme.push_back(
+                static_cast<char>('1' + static_cast<int>(next() % 9U)));
+          } else {
+            lexeme.push_back(
+                static_cast<char>('0' + static_cast<int>(next() % 10U)));
+          }
+        }
+        lexeme.push_back((next() & 1U) != 0U ? 'e' : 'E');
+        const int exponent = static_cast<int>(next() % 701U) - 350;
+        if (exponent < 0) {
+          lexeme.push_back('-');
+        } else if ((next() & 1U) != 0U) {
+          lexeme.push_back('+');
+        }
+        const int magnitude = exponent < 0 ? -exponent : exponent;
+        if ((next() % 4U) == 0U) {
+          lexeme += std::string(next() % 3U + 1U, '0');
+        }
+        lexeme += std::to_string(magnitude);
+        check_double(lexeme);
+      }
+      for (int iteration = 0; iteration < 1500; ++iteration) {
+        const std::uint32_t raw =
+            static_cast<std::uint32_t>(next()) & 0x7FFFFFFFU;
+        const float value = std::bit_cast<float>(raw);
+        if (!std::isfinite(value)) {
+          continue;
+        }
+        char buffer[32];
+        const auto converted = std::to_chars(buffer, buffer + sizeof(buffer),
+                                             value, std::chars_format::general);
+        if (converted.ec != std::errc{}) {
+          continue;
+        }
+        check_float(std::string(buffer, converted.ptr));
+      }
+      check_float("-0");
+      check_double("-0");
+      check_float("-0.0");
+      check_double("-0.0");
+      check(double_checked > 2000, "scalar double corpus size");
+      check(float_checked > 500, "scalar float corpus size");
+
+      const std::vector<std::string> rejected{
+          "", "-", "+1", "01", "00", "0.", ".5", "1.", "1e", "1e+", "1e-",
+          "1e2e3", "1.2.3", "--1", "1x", "1 2", "1e400", "-1e400",
+          "1e-400", "1.7976931348623159e308", "2.47e-324",
+          "1e100000000000000000000000000", "NaN", "inf", "1.5,"};
+      for (const std::string& token : rejected) {
+        const auto typed_double = reflect::json::parse<double>(token);
+        const auto typed_float = reflect::json::parse<float>(token);
+        const auto document = reflect::json::parse(token);
+        check(!typed_double.has_value(),
+              "invalid scalar double rejected: " + quote(token));
+        check(!typed_float.has_value(),
+              "invalid scalar float rejected: " + quote(token));
+        check(!document.has_value(),
+              "invalid scalar document rejected: " + quote(token));
+        if (!typed_double && !document) {
+          check_eq(typed_double.error().code, document.error().code);
+          check_eq(typed_double.error().offset, document.error().offset);
+          check_eq(typed_double.error().message, document.error().message);
+        }
+        if (!typed_float && !document) {
+          check_eq(typed_float.error().code, document.error().code);
+          check_eq(typed_float.error().offset, document.error().offset);
+          check_eq(typed_float.error().message, document.error().message);
+        }
+      }
+    }};
+
 }  // namespace
