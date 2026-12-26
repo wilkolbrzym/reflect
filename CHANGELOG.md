@@ -90,6 +90,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **simd, tests:** Guard SSE2 dispatch on 32-bit x86 ([#176](https://github.com/wilkolbrzym/reflect/pull/176)).
 - **ci, tests, tooling:** Exclude release job check run from main verification ([#231](https://github.com/wilkolbrzym/reflect/pull/231)).
 - **api, ci, docs, tests, tooling:** Own report entry text and validate C ABI enums ([#185](https://github.com/wilkolbrzym/reflect/pull/185)).
+- **build, ci, docs, tests, tooling:** Handle versioned GCC flags and run on-demand TSan tests ([#202](https://github.com/wilkolbrzym/reflect/pull/202)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
