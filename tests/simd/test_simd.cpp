@@ -1,4 +1,5 @@
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -1928,6 +1929,40 @@ std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
         check_eq(value, std::uint64_t{1234});
       }
 #endif
+    }};
+
+// @test simd.parse_u64.four_digit_lane_order
+[[maybe_unused]] static const registrar test_simd_parse_u64_four_digit_lane_order{
+    "simd.parse_u64.four_digit_lane_order", [] {
+      constexpr std::array<char, 4> ordered{
+          static_cast<char>(0x34), static_cast<char>(0x12),
+          static_cast<char>(0x78), static_cast<char>(0x56)};
+      check_eq(reflect::simd::detail::load_u32_le(ordered.data()),
+               std::uint32_t{0x56781234U});
+
+      // Verify the four-digit path's lane-order conversion matches a host
+      // word normalized to little endian, including the big-endian swap.
+      constexpr std::array<char, 4> digits{'1', '2', '3', '4'};
+      std::uint32_t host_word = 0;
+      std::memcpy(&host_word, digits.data(), sizeof(host_word));
+      if constexpr (std::endian::native == std::endian::big) {
+        host_word = std::byteswap(host_word);
+      }
+      check_eq(host_word, std::uint32_t{0x34333231U});
+      check_eq(reflect::simd::detail::load_u32_le(digits.data()), host_word);
+
+      struct four_digit_case {
+        std::string_view text;
+        std::uint64_t expected;
+      };
+      constexpr four_digit_case cases[] = {
+          {"1234", 1234ULL}, {"4321", 4321ULL}, {"1020", 1020ULL},
+          {"0102", 102ULL},  {"9009", 9009ULL}, {"1000", 1000ULL},
+          {"0001", 1ULL},    {"9876", 9876ULL}, {"6789", 6789ULL},
+          {"1112", 1112ULL}, {"2111", 2111ULL}, {"9090", 9090ULL}};
+      for (const four_digit_case& item : cases) {
+        check_parse_u64_case(item.text, true, item.expected);
+      }
     }};
 
 namespace {

@@ -734,8 +734,7 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
   // its 0x76 addition does, and invalid bytes cannot suppress another byte's
   // check bit.
   if (size == 4) {
-    std::uint32_t word = 0;
-    std::memcpy(&word, data, sizeof(word));
+    const std::uint32_t word = detail::load_u32_le(data);
     const std::uint32_t x = word ^ 0x30303030U;
     if (((x | (x + 0x76767676U)) & 0x80808080U) != 0U) {
       return false;
