@@ -3,6 +3,7 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <iterator>
 #include <memory>
@@ -105,6 +106,52 @@ inline std::uint64_t byte_match_mask(std::uint64_t word,
 
 inline std::size_t first_byte_offset(std::uint64_t mask) noexcept {
   return static_cast<std::size_t>(std::countr_zero(mask)) / 8U;
+}
+
+// Finds the next LF byte using four unrolled SWAR words per iteration. The
+// scalar tail never reads past the end of the input.
+inline std::size_t find_newline(const char* data, std::size_t pos,
+                                std::size_t size) noexcept {
+  constexpr std::uint64_t newline_pattern = repeat_byte('\n');
+  std::size_t i = pos;
+  while (i + 32U <= size) {
+    const std::uint64_t first =
+        byte_match_mask(load_u64(data + i), newline_pattern);
+    const std::uint64_t second =
+        byte_match_mask(load_u64(data + i + 8U), newline_pattern);
+    const std::uint64_t third =
+        byte_match_mask(load_u64(data + i + 16U), newline_pattern);
+    const std::uint64_t fourth =
+        byte_match_mask(load_u64(data + i + 24U), newline_pattern);
+    if ((first | second | third | fourth) != 0U) {
+      if (first != 0U) {
+        return i + first_byte_offset(first);
+      }
+      if (second != 0U) {
+        return i + 8U + first_byte_offset(second);
+      }
+      if (third != 0U) {
+        return i + 16U + first_byte_offset(third);
+      }
+      return i + 24U + first_byte_offset(fourth);
+    }
+    i += 32U;
+  }
+  while (i + 8U <= size) {
+    const std::uint64_t mask =
+        byte_match_mask(load_u64(data + i), newline_pattern);
+    if (mask != 0U) {
+      return i + first_byte_offset(mask);
+    }
+    i += 8U;
+  }
+  while (i < size) {
+    if (data[i] == '\n') {
+      return i;
+    }
+    ++i;
+  }
+  return size;
 }
 
 // Find the end of a quoted string; an unterminated string runs to the end of
@@ -415,8 +462,7 @@ inline line_status try_frame_newline_line(std::string_view input,
     }
   }
   while (cursor < size) {
-    const std::size_t newline = input.find('\n', cursor);
-    const std::size_t line_end = newline == std::string_view::npos ? size : newline;
+    const std::size_t line_end = find_newline(data, cursor, size);
     std::size_t begin = cursor;
     while (begin < line_end &&
            (data[begin] == ' ' || data[begin] == '\t' ||
@@ -434,11 +480,11 @@ inline line_status try_frame_newline_line(std::string_view input,
       out.end = end;
       return line_status::value;
     }
-    if (newline == std::string_view::npos) {
+    if (line_end == size) {
       cursor = size;
       break;
     }
-    cursor = newline + 1;
+    cursor = line_end + 1;
   }
   state.position = size;
   return line_status::end;
