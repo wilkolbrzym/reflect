@@ -803,6 +803,10 @@ inline constexpr bool field_names_unique_v = [] {
 }();
 
 template <class T>
+inline constexpr bool field_names_need_runtime_check_v =
+    !field_names_inspectable<bare_t<T>>;
+
+template <class T>
 constexpr bool inheritance_names_unique() {
   return field_names_unique_v<bare_t<T>>;
 }
@@ -1535,6 +1539,19 @@ inline void wrap_reflected_field_error(error& problem,
   problem.path = "/" + escape_token(name) + problem.path;
 }
 
+inline void set_reflection_field_error(
+    error& problem, error_code code, std::string_view name) {
+  problem = error{};
+  problem.offset = 0;
+  problem.code = code;
+  problem.message = code == error_code::duplicate_key
+                        ? "duplicate reflected field name '"
+                        : "missing field '";
+  problem.message.append(name.data(), name.size());
+  problem.message += "'";
+  problem.path = "/" + escape_token(name);
+}
+
 template <class T>
 bool read_scalar_value(const value& input, T& out, error& problem) {
   using bare = bare_t<T>;
@@ -1752,6 +1769,15 @@ bool read_object_fields_slim(
   const value_access::container view = value_access::object_children(input);
   for (std::size_t index = 0; index < field_count; ++index) {
     const object_field_slot& slot = state->slots[index];
+    if constexpr (field_names_need_runtime_check_v<T>) {
+      for (std::size_t previous = 0; previous < index; ++previous) {
+        if (state->slots[previous].name == slot.name) {
+          set_reflection_field_error(
+              problem, error_code::duplicate_key, slot.name);
+          return false;
+        }
+      }
+    }
     const std::size_t member_index = state->member_indices[index];
     if (member_index == no_member) {
       if (!slot.optional) {
@@ -1786,8 +1812,8 @@ bool read_object_fields_in_order_into(
   member_indices.fill(no_member);
   const std::size_t count = input.size();
   const value_access::container view = value_access::object_children(input);
+  const auto names = collect_field_names(descriptors);
   if (count > 0) {
-    const auto names = collect_field_names(descriptors);
     const bool names_match = field_names_match_metadata(meta, names);
     for (std::size_t member_index = 0; member_index < count; ++member_index) {
       const std::string_view key =
@@ -1811,6 +1837,16 @@ bool read_object_fields_in_order_into(
     const auto& descriptor = std::get<I>(descriptors);
     using descriptor_type = std::remove_cvref_t<decltype(descriptor)>;
     using member_type = field_member_t<T, descriptor_type>;
+    if constexpr (field_names_need_runtime_check_v<T> && I > 0) {
+      for (std::size_t previous = 0; previous < I; ++previous) {
+        if (names[previous] == descriptor.name) {
+          set_reflection_field_error(
+              problem, error_code::duplicate_key, descriptor.name);
+          ok = false;
+          return;
+        }
+      }
+    }
     const std::size_t member_index = member_indices[I];
     if (member_index == no_member) {
       if constexpr (!is_optional_v<member_type>) {
@@ -1919,6 +1955,7 @@ result<T> read_object_fields_legacy(const value& input, std::size_t depth) {
   const auto& descriptors = reflect_fields(out);
   error current;
   bool ok = true;
+  [[maybe_unused]] std::vector<std::string_view> seen_names;
   std::apply(
       [&](const auto&... descriptor) {
         auto convert_field = [&](const auto& item) {
@@ -1929,6 +1966,17 @@ result<T> read_object_fields_legacy(const value& input, std::size_t depth) {
               std::remove_cvref_t<decltype(out.*(item.member))>;
           static_assert(reflection_supported<member_type>(),
                         unsupported_field_message<T, member_type>());
+          if constexpr (field_names_need_runtime_check_v<T>) {
+            for (const std::string_view existing : seen_names) {
+              if (existing == item.name) {
+                set_reflection_field_error(
+                    current, error_code::duplicate_key, item.name);
+                ok = false;
+                return;
+              }
+            }
+            seen_names.push_back(item.name);
+          }
           const std::optional<value> found = input.find(item.name);
           if (!found) {
             if constexpr (!is_optional_v<member_type>) {
@@ -2160,19 +2208,6 @@ inline bool has_earlier_inherited_name(
   return false;
 }
 
-inline void set_inherited_field_error(
-    error& problem, error_code code, std::string_view name) {
-  problem = error{};
-  problem.offset = 0;
-  problem.code = code;
-  problem.message = code == error_code::duplicate_key
-                        ? "duplicate reflected field name '"
-                        : "missing field '";
-  problem.message.append(name.data(), name.size());
-  problem.message += "'";
-  problem.path = "/" + escape_token(name);
-}
-
 template <class T>
 result<T> read_inherited_object(const value& input, std::size_t depth) {
   if (!input.is_object()) {
@@ -2191,14 +2226,14 @@ result<T> read_inherited_object(const value& input, std::size_t depth) {
   for (; state->index < field_count; ++state->index) {
     const inherited_field_slot& slot = state->slots[state->index];
     if (has_earlier_inherited_name(state->slots.data(), state->index)) {
-      set_inherited_field_error(
+      set_reflection_field_error(
           state->problem, error_code::duplicate_key, slot.name);
       return std::unexpected<error>{std::move(state->problem)};
     }
     const std::size_t member_index = state->member_indices[state->index];
     if (member_index == inherited_no_field) {
       if (!slot.optional) {
-        set_inherited_field_error(
+        set_reflection_field_error(
             state->problem, error_code::missing_field, slot.name);
         return std::unexpected<error>{std::move(state->problem)};
       }

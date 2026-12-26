@@ -3422,4 +3422,62 @@ constexpr auto reflect_bases(const deep_inherited_node_t&) {
       }
     }};
 
+struct flat_rt_duplicate_t {
+  int first = 0;
+  int second = 0;
+};
+
+auto reflect_fields(const flat_rt_duplicate_t&) {
+  return std::tuple{
+      field{"same", &flat_rt_duplicate_t::first},
+      field{"same", &flat_rt_duplicate_t::second},
+  };
+}
+
+// @test inheritance.extraction.flat_runtime_duplicate
+[[maybe_unused]] static const registrar test_inheritance_flat_runtime_duplicate{
+    "inheritance.extraction.flat_runtime_duplicate", [] {
+      auto doc = reflect::json::parse(R"({"same":7})");
+      check(doc.has_value(), "flat duplicate input document parses");
+      if (!doc) {
+        return;
+      }
+      auto from_doc =
+          reflect::engine::from_document<flat_rt_duplicate_t>(*doc);
+      check(!from_doc.has_value(), "flat duplicate field names rejected");
+      if (!from_doc) {
+        check_eq(from_doc.error().code,
+                 reflect::engine::error_code::duplicate_key);
+        check_eq(from_doc.error().message,
+                 std::string{"duplicate reflected field name 'same'"});
+        check_eq(from_doc.error().path, std::string{"/same"});
+        check_eq(from_doc.error().offset, std::size_t{0});
+      }
+      auto from_value =
+          reflect::engine::from_value<flat_rt_duplicate_t>(doc->root());
+      check(!from_value.has_value(), "flat duplicate value rejected");
+      if (!from_value) {
+        check_eq(from_value.error().code,
+                 reflect::engine::error_code::duplicate_key);
+        check_eq(from_value.error().message,
+                 std::string{"duplicate reflected field name 'same'"});
+        check_eq(from_value.error().path, std::string{"/same"});
+      }
+
+      auto bad_doc = reflect::json::parse(R"({"same":"bad"})");
+      check(bad_doc.has_value(), "flat duplicate bad-type document parses");
+      if (bad_doc) {
+        auto bad =
+            reflect::engine::from_document<flat_rt_duplicate_t>(*bad_doc);
+        check(!bad.has_value(), "first field error precedes later duplicate");
+        if (!bad) {
+          check_eq(bad.error().code,
+                   reflect::engine::error_code::type_mismatch);
+          check_eq(bad.error().message,
+                   std::string{"field 'same': expected integer"});
+          check_eq(bad.error().path, std::string{"/same"});
+        }
+      }
+    }};
+
 }  // namespace
