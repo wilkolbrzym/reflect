@@ -623,12 +623,19 @@ struct direct_node {
   engine::kind kind = engine::kind::null_value;
   bool boolean = false;
   bool mutable_array = false;
+  bool mutable_object = false;
   bool dirty = false;
   std::uint32_t offset = 0;
   std::uint32_t length = 0;
   std::uint32_t capacity = 0;
   std::int64_t integer = 0;
   double floating = 0.0;
+};
+
+struct direct_member {
+  std::uint32_t key_offset = 0;
+  std::uint32_t key_length = 0;
+  std::uint32_t value = 0;
 };
 
 struct direct_path_step {
@@ -642,8 +649,10 @@ struct direct_document {
   engine::builder builder;
   std::vector<direct_node> nodes;
   std::vector<std::uint32_t> array_slots;
+  std::vector<direct_member> member_slots;
   std::uint32_t root = 0;
   bool has_mutable_arrays = false;
+  bool has_mutable_objects = false;
 
   direct_document() { nodes.emplace_back(); }
 
@@ -884,6 +893,184 @@ inline std::uint32_t direct_array_remove(direct_document& doc,
   return removed;
 }
 
+inline std::uint32_t direct_object_key_offset(
+    const direct_document& doc, const direct_node& object,
+    std::size_t index) noexcept {
+  if (object.mutable_object) {
+    return doc.member_slots[static_cast<std::size_t>(object.offset) + index]
+        .key_offset;
+  }
+  return doc.builder.member_key_offset(
+      static_cast<std::size_t>(object.offset) + index);
+}
+
+inline std::uint32_t direct_object_key_length(
+    const direct_document& doc, const direct_node& object,
+    std::size_t index) noexcept {
+  if (object.mutable_object) {
+    return doc.member_slots[static_cast<std::size_t>(object.offset) + index]
+        .key_length;
+  }
+  return doc.builder.member_key_length(
+      static_cast<std::size_t>(object.offset) + index);
+}
+
+inline std::uint32_t direct_object_value(
+    const direct_document& doc, const direct_node& object,
+    std::size_t index) noexcept {
+  if (object.mutable_object) {
+    return doc.member_slots[static_cast<std::size_t>(object.offset) + index]
+        .value;
+  }
+  return doc.builder.member_value_index(
+      static_cast<std::size_t>(object.offset) + index);
+}
+
+inline std::string_view direct_object_key(const direct_document& doc,
+                                          const direct_node& object,
+                                          std::size_t index) noexcept {
+  if (object.mutable_object) {
+    const direct_member& member =
+        doc.member_slots[static_cast<std::size_t>(object.offset) + index];
+    return doc.builder.text_view(member.key_offset, member.key_length);
+  }
+  return doc.builder.member_key(
+      static_cast<std::size_t>(object.offset) + index);
+}
+
+inline bool direct_object_key_equals(const direct_document& doc,
+                                     const direct_node& object,
+                                     std::size_t index,
+                                     std::string_view key) noexcept {
+  if (object.mutable_object) {
+    return direct_object_key(doc, object, index) == key;
+  }
+  return doc.builder.member_key_equals(
+      static_cast<std::size_t>(object.offset) + index, key.data(),
+      key.size());
+}
+
+// Moves an object's member range out of the append-only builder store into
+// mutable slots. The member keys stay in the immutable text arena; subsequent
+// add/remove/replace operations update the slot range in place.
+inline void direct_object_make_mutable(direct_document& doc,
+                                       std::uint32_t object_id) {
+  direct_node meta = doc.node(object_id);
+  if (meta.mutable_object) {
+    return;
+  }
+  const std::size_t count = static_cast<std::size_t>(meta.length);
+  const std::size_t source = static_cast<std::size_t>(meta.offset);
+  const std::size_t base = doc.member_slots.size();
+  doc.member_slots.resize(base + count);
+  for (std::size_t index = 0; index < count; ++index) {
+    const std::size_t member_index = source + index;
+    doc.member_slots[base + index] = direct_member{
+        doc.builder.member_key_offset(member_index),
+        doc.builder.member_key_length(member_index),
+        doc.builder.member_value_index(member_index)};
+  }
+  meta.mutable_object = true;
+  meta.dirty = true;
+  meta.offset = static_cast<std::uint32_t>(base);
+  meta.capacity = static_cast<std::uint32_t>(count);
+  doc.record(object_id, meta);
+  doc.has_mutable_objects = true;
+}
+
+inline void direct_object_reserve(direct_document& doc,
+                                  std::uint32_t object_id,
+                                  std::size_t required) {
+  direct_node meta = doc.node(object_id);
+  if (meta.mutable_object &&
+      required <= static_cast<std::size_t>(meta.capacity)) {
+    return;
+  }
+  const std::size_t count = static_cast<std::size_t>(meta.length);
+  std::size_t capacity = 0;
+  if (meta.mutable_object) {
+    capacity = static_cast<std::size_t>(meta.capacity) * 2;
+  } else {
+    capacity = count == 0 ? 4 : count * 2;
+  }
+  if (capacity < required) {
+    capacity = required;
+  }
+  if (capacity < 4) {
+    capacity = 4;
+  }
+  const std::size_t base = doc.member_slots.size();
+  doc.member_slots.resize(base + capacity);
+  if (meta.mutable_object) {
+    const std::size_t old_base = static_cast<std::size_t>(meta.offset);
+    for (std::size_t index = 0; index < count; ++index) {
+      doc.member_slots[base + index] = doc.member_slots[old_base + index];
+    }
+  } else {
+    const std::size_t source = static_cast<std::size_t>(meta.offset);
+    for (std::size_t index = 0; index < count; ++index) {
+      const std::size_t member_index = source + index;
+      doc.member_slots[base + index] = direct_member{
+          doc.builder.member_key_offset(member_index),
+          doc.builder.member_key_length(member_index),
+          doc.builder.member_value_index(member_index)};
+    }
+    meta.mutable_object = true;
+    meta.dirty = true;
+    doc.has_mutable_objects = true;
+  }
+  meta.offset = static_cast<std::uint32_t>(base);
+  meta.capacity = static_cast<std::uint32_t>(capacity);
+  doc.record(object_id, meta);
+}
+
+inline void direct_object_set_value(direct_document& doc,
+                                    std::uint32_t object_id,
+                                    std::size_t index,
+                                    std::uint32_t value_id) {
+  const direct_node meta = doc.node(object_id);
+  if (meta.mutable_object) {
+    doc.member_slots[static_cast<std::size_t>(meta.offset) + index].value =
+        value_id;
+  } else {
+    doc.builder.set_member_value_index(
+        static_cast<std::size_t>(meta.offset) + index, value_id);
+  }
+}
+
+inline void direct_object_push(direct_document& doc, std::uint32_t object_id,
+                               std::uint32_t key_offset,
+                               std::uint32_t key_length,
+                               std::uint32_t value_id) {
+  direct_node meta = doc.node(object_id);
+  const std::size_t count = static_cast<std::size_t>(meta.length);
+  if (!meta.mutable_object ||
+      count + 1 > static_cast<std::size_t>(meta.capacity)) {
+    direct_object_reserve(doc, object_id, count + 1);
+    meta = doc.node(object_id);
+  }
+  doc.member_slots[static_cast<std::size_t>(meta.offset) + count] =
+      direct_member{key_offset, key_length, value_id};
+  meta.length = static_cast<std::uint32_t>(count + 1);
+  doc.record(object_id, meta);
+}
+
+inline std::uint32_t direct_object_remove(direct_document& doc,
+                                          std::uint32_t object_id,
+                                          std::size_t index) {
+  direct_object_make_mutable(doc, object_id);
+  direct_node meta = doc.node(object_id);
+  const std::size_t count = static_cast<std::size_t>(meta.length);
+  const std::size_t base = static_cast<std::size_t>(meta.offset);
+  const std::uint32_t removed = doc.member_slots[base + index].value;
+  for (std::size_t slot = index + 1; slot < count; ++slot) {
+    doc.member_slots[base + slot - 1] = doc.member_slots[base + slot];
+  }
+  meta.length = static_cast<std::uint32_t>(count - 1);
+  doc.record(object_id, meta);
+  return removed;
+}
+
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
 inline void direct_check_node_kind(engine::kind kind) noexcept {
   reflect::sanitize::runtime::check_patch_node_witness(
@@ -1080,11 +1267,9 @@ inline std::uint32_t direct_clone_node(direct_document& doc,
       std::uint32_t key_length = 0;
       std::uint32_t child_id = 0;
       if (top.object) {
-        const std::size_t member_index =
-            static_cast<std::size_t>(top.source.offset) + index;
-        key_offset = doc.builder.member_key_offset(member_index);
-        key_length = doc.builder.member_key_length(member_index);
-        child_id = doc.builder.member_value_index(member_index);
+        key_offset = direct_object_key_offset(doc, top.source, index);
+        key_length = direct_object_key_length(doc, top.source, index);
+        child_id = direct_object_value(doc, top.source, index);
       } else {
         child_id = direct_array_element(doc, top.source, index);
       }
@@ -1191,6 +1376,7 @@ inline bool direct_leaf_equal(const direct_document& doc,
 struct direct_equal_frame {
   bool object = false;
   bool left_mutable_array = false;
+  bool left_mutable_object = false;
   engine::value right;
   std::uint32_t left_base = 0;
   std::uint32_t left_count = 0;
@@ -1215,6 +1401,7 @@ inline bool direct_equal_value(const direct_document& doc,
       frame.right = right;
       frame.left_base = left.offset;
       frame.left_count = left.length;
+      frame.left_mutable_object = left.mutable_object;
       frame.right_object.build(right);
       if (static_cast<std::size_t>(frame.left_count) !=
           frame.right_object.size()) {
@@ -1246,15 +1433,15 @@ inline bool direct_equal_value(const direct_document& doc,
       std::uint32_t child_left = 0;
       engine::value child_right;
       if (top.object) {
-        const std::size_t member_index =
-            static_cast<std::size_t>(top.left_base) + index;
-        const std::string_view key =
-            doc.builder.member_key(member_index);
+        const direct_node object_meta{
+            engine::kind::object, false, false, top.left_mutable_object,
+            false, top.left_base, top.left_count, 0, 0, 0.0};
+        const std::string_view key = direct_object_key(doc, object_meta, index);
         const canonical_member* other = top.right_object.find(key);
         if (other == nullptr) {
           return false;
         }
-        child_left = doc.builder.member_value_index(member_index);
+        child_left = direct_object_value(doc, object_meta, index);
         child_right = other->value;
       } else {
         child_left = direct_array_slot_at(
@@ -1277,13 +1464,9 @@ inline bool direct_find_member(const direct_document& doc,
                                std::string_view key,
                                std::size_t& out_index) {
   const direct_node object = doc.node(object_id);
-  const std::size_t count =
-      static_cast<std::size_t>(object.length);
+  const std::size_t count = static_cast<std::size_t>(object.length);
   for (std::size_t index = 0; index < count; ++index) {
-    const std::size_t member_index =
-        static_cast<std::size_t>(object.offset) + index;
-    if (doc.builder.member_key_equals(
-            member_index, key.data(), key.size())) {
+    if (direct_object_key_equals(doc, object, index, key)) {
       out_index = index;
       return true;
     }
@@ -1302,8 +1485,7 @@ inline engine::result<std::uint32_t> direct_resolve(
         return failure(engine::error_code::missing_key,
                        "missing key '" + token + "'", path.text);
       }
-      current = doc.builder.member_value_index(
-          static_cast<std::size_t>(node.offset) + index);
+      current = direct_object_value(doc, node, index);
     } else if (node.kind == engine::kind::array) {
       std::size_t index = 0;
       if (!parse_index(token, index)) {
@@ -1339,8 +1521,7 @@ inline std::optional<engine::error> direct_resolve_parent(
         return parse_failure(engine::error_code::missing_key,
                              "missing key '" + token + "'", path.text);
       }
-      current = doc.builder.member_value_index(
-          static_cast<std::size_t>(node.offset) + index);
+      current = direct_object_value(doc, node, index);
       chain.push(direct_path_step{
           current, static_cast<std::uint32_t>(index)});
     } else if (node.kind == engine::kind::array) {
@@ -1364,60 +1545,6 @@ inline std::optional<engine::error> direct_resolve_parent(
   return std::nullopt;
 }
 
-inline std::uint32_t direct_rebuild_object_without(
-    direct_document& doc, std::uint32_t object_id,
-    std::size_t remove_index) {
-  const direct_node source = doc.node(object_id);
-  const std::size_t mark = doc.builder.member_mark();
-  const std::size_t count =
-      static_cast<std::size_t>(source.length);
-  for (std::size_t index = 0; index < count; ++index) {
-    if (index == remove_index) {
-      continue;
-    }
-    const std::size_t member_index =
-        static_cast<std::size_t>(source.offset) + index;
-    const std::uint32_t key_offset =
-        doc.builder.member_key_offset(member_index);
-    const std::uint32_t key_length =
-        doc.builder.member_key_length(member_index);
-    const std::uint32_t value =
-        doc.builder.member_value_index(member_index);
-    doc.builder.push_member_range(key_offset, key_length, value);
-  }
-  const std::uint32_t id = doc.finish_object(mark);
-  direct_mark_dirty(doc, id);
-  return id;
-}
-
-inline std::uint32_t direct_rebuild_object_with_member(
-    direct_document& doc, std::uint32_t object_id,
-    std::string_view key, std::uint32_t value_id) {
-  const direct_node source = doc.node(object_id);
-  const std::uint32_t key_offset = doc.builder.append_text(key);
-  const std::uint32_t key_length =
-      static_cast<std::uint32_t>(key.size());
-  const std::size_t mark = doc.builder.member_mark();
-  const std::size_t count =
-      static_cast<std::size_t>(source.length);
-  for (std::size_t index = 0; index < count; ++index) {
-    const std::size_t member_index =
-        static_cast<std::size_t>(source.offset) + index;
-    const std::uint32_t existing_key_offset =
-        doc.builder.member_key_offset(member_index);
-    const std::uint32_t existing_key_length =
-        doc.builder.member_key_length(member_index);
-    const std::uint32_t existing_value =
-        doc.builder.member_value_index(member_index);
-    doc.builder.push_member_range(existing_key_offset,
-                                  existing_key_length, existing_value);
-  }
-  doc.builder.push_member_range(key_offset, key_length, value_id);
-  const std::uint32_t id = doc.finish_object(mark);
-  direct_mark_dirty(doc, id);
-  return id;
-}
-
 inline void direct_replace_in_ancestors(
     direct_document& doc, const direct_path_chain& chain,
     std::uint32_t new_node_id) {
@@ -1429,9 +1556,8 @@ inline void direct_replace_in_ancestors(
   const direct_path_step child_step = chain[chain.size() - 1];
   const direct_node parent = doc.node(parent_step.node_id);
   if (parent.kind == engine::kind::object) {
-    doc.builder.set_member_value_index(
-        static_cast<std::size_t>(parent.offset) + child_step.child_index,
-        new_node_id);
+    direct_object_set_value(doc, parent_step.node_id,
+                            child_step.child_index, new_node_id);
   } else if (parent.kind == engine::kind::array) {
     direct_array_set(doc, parent_step.node_id, child_step.child_index,
                      new_node_id);
@@ -1458,18 +1584,16 @@ inline std::optional<engine::error> direct_add_at(
   if (parent.kind == engine::kind::object) {
     std::size_t found = 0;
     if (direct_find_member(doc, parent_id, token, found)) {
-      doc.builder.set_member_value_index(
-          static_cast<std::size_t>(parent.offset) + found,
-          value_id);
+      direct_object_set_value(doc, parent_id, found, value_id);
       if (doc.node(value_id).dirty) {
         direct_mark_chain_dirty(doc, chain);
       }
       return std::nullopt;
     }
-    const std::uint32_t new_id =
-        direct_rebuild_object_with_member(doc, parent_id, token,
-                                          value_id);
-    direct_replace_in_ancestors(doc, chain, new_id);
+    const std::uint32_t key_offset = doc.builder.append_text(token);
+    direct_object_push(doc, parent_id, key_offset,
+                       static_cast<std::uint32_t>(token.size()), value_id);
+    direct_mark_chain_dirty(doc, chain);
     return std::nullopt;
   }
   if (parent.kind == engine::kind::array) {
@@ -1518,8 +1642,10 @@ inline std::optional<engine::error> direct_replace_at(
       return parse_failure(engine::error_code::missing_key,
                            "missing key '" + token + "'", path.text);
     }
-    doc.builder.set_member_value_index(
-        static_cast<std::size_t>(parent.offset) + found, value_id);
+    direct_object_set_value(doc, parent_id, found, value_id);
+    if (doc.node(value_id).dirty) {
+      direct_mark_chain_dirty(doc, chain);
+    }
     return std::nullopt;
   }
   if (parent.kind == engine::kind::array) {
@@ -1560,11 +1686,9 @@ inline engine::result<std::uint32_t> direct_remove_at(
       return failure(engine::error_code::missing_key,
                      "missing key '" + token + "'", path.text);
     }
-    const std::uint32_t removed = doc.builder.member_value_index(
-        static_cast<std::size_t>(parent.offset) + found);
-    const std::uint32_t new_id =
-        direct_rebuild_object_without(doc, parent_id, found);
-    direct_replace_in_ancestors(doc, chain, new_id);
+    const std::uint32_t removed = direct_object_value(doc, parent, found);
+    static_cast<void>(direct_object_remove(doc, parent_id, found));
+    direct_mark_chain_dirty(doc, chain);
     return removed;
   }
   if (parent.kind == engine::kind::array) {
@@ -1587,7 +1711,7 @@ inline engine::result<std::uint32_t> direct_remove_at(
 }
 
 inline void direct_finalize(direct_document& doc) {
-  if (!doc.has_mutable_arrays) {
+  if (!doc.has_mutable_arrays && !doc.has_mutable_objects) {
     return;
   }
   const direct_node root_meta = doc.node(doc.root);
@@ -1618,8 +1742,7 @@ inline void direct_finalize(direct_document& doc) {
       const std::size_t index =
           static_cast<std::size_t>(stack.back().next++);
       const std::uint32_t child_id =
-          object ? doc.builder.member_value_index(
-                       static_cast<std::size_t>(node.offset) + index)
+          object ? direct_object_value(doc, node, index)
                  : direct_array_element(doc, node, index);
       const direct_node child = doc.node(child_id);
       if (child.dirty &&
@@ -1631,14 +1754,31 @@ inline void direct_finalize(direct_document& doc) {
     }
     stack.pop_back();
     if (object) {
-      const std::size_t base = static_cast<std::size_t>(node.offset);
-      for (std::size_t index = 0; index < count; ++index) {
-        const std::uint32_t child_id =
-            doc.builder.member_value_index(base + index);
-        const std::uint32_t mapped =
-            child_id < remap.size() ? remap[child_id] : 0;
-        if (mapped != 0) {
-          doc.builder.set_member_value_index(base + index, mapped);
+      if (node.mutable_object) {
+        const std::size_t base = static_cast<std::size_t>(node.offset);
+        const std::size_t mark = doc.builder.member_mark();
+        for (std::size_t index = 0; index < count; ++index) {
+          const direct_member& member = doc.member_slots[base + index];
+          const std::uint32_t mapped =
+              member.value < remap.size() ? remap[member.value] : 0;
+          doc.builder.push_member_range(
+              member.key_offset, member.key_length,
+              mapped != 0 ? mapped : member.value);
+        }
+        const std::uint32_t new_id = doc.finish_object(mark);
+        if (node_id < remap.size()) {
+          remap[node_id] = new_id;
+        }
+      } else {
+        const std::size_t base = static_cast<std::size_t>(node.offset);
+        for (std::size_t index = 0; index < count; ++index) {
+          const std::uint32_t child_id =
+              doc.builder.member_value_index(base + index);
+          const std::uint32_t mapped =
+              child_id < remap.size() ? remap[child_id] : 0;
+          if (mapped != 0) {
+            doc.builder.set_member_value_index(base + index, mapped);
+          }
         }
       }
       continue;
