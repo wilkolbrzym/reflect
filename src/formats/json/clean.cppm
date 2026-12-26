@@ -1495,18 +1495,21 @@ class merge_writer {
       return true;
     }
     if (left.is_array() && right.is_array() && options_.concat_arrays) {
-      const std::string left_text = reflect::json::stringify(left);
-      const std::string right_text = reflect::json::stringify(right);
+      std::string scratch;
       out_.put('[');
-      if (left_text.size() > 2U) {
-        out_.write(left_text.data() + 1U, left_text.size() - 2U);
-      }
-      if (right_text.size() > 2U) {
-        if (left_text.size() > 2U) {
-          out_.put(',');
+      bool wrote = false;
+      const auto append_array = [&](const engine::value& array) {
+        reflect::json::stringify_to(scratch, array);
+        if (scratch.size() > 2U) {
+          if (wrote) {
+            out_.put(',');
+          }
+          out_.write(scratch.data() + 1U, scratch.size() - 2U);
+          wrote = true;
         }
-        out_.write(right_text.data() + 1U, right_text.size() - 2U);
-      }
+      };
+      append_array(left);
+      append_array(right);
       out_.put(']');
       return true;
     }
