@@ -1424,3 +1424,76 @@ void expect_validate_many_error(
           error_code::duplicate_key, 2, 8, "/1", "duplicate object key",
           "duplicate reject keeps line fast validation");
     }};
+
+// @test validate.tiny_fast_path
+[[maybe_unused]] static const registrar test_validate_tiny_fast_path{
+    "validate.tiny_fast_path", [] {
+      const auto same = [](std::string_view input,
+                           const parse_options& options,
+                           std::string_view what) {
+        const auto reference = reflect::json::scanner::build(input, options);
+        const auto result = validate(input, options);
+        if (reference.has_value() != result.has_value()) {
+          fail(std::string{what} + " validity mismatch");
+        }
+        if (reference) {
+          return;
+        }
+        const error& expected = reference.error();
+        const error& actual = result.error();
+        if (actual.offset != expected.offset || actual.code != expected.code ||
+            actual.line != expected.line ||
+            actual.column != expected.column ||
+            std::string_view{actual.message} != expected.message ||
+            std::string_view{actual.path} != expected.path) {
+          fail(std::string{what} + " diagnostic mismatch: got " +
+               reflect::test::describe(actual) + " expected " +
+               reflect::test::describe(expected));
+        }
+      };
+
+      std::string escaped = "{\"text\":\"";
+      escaped.append(360, 'a');
+      escaped += "\\\"quoted\\\"\\u20ac\\n\"}";
+      same(escaped, parse_options{}, "long tiny escaped string");
+      check(is_valid(escaped), "long tiny escaped string valid");
+
+      std::string boundary(511, ' ');
+      boundary.push_back('1');
+      same(boundary, parse_options{}, "tiny limit valid");
+      const std::string whitespace_only(512, ' ');
+      same(whitespace_only, parse_options{}, "tiny limit whitespace");
+
+      const std::string_view tiny_errors[] = {
+          "{\"k\":\"aaaa\\q\"}",
+          "{\"k\":[1,2,]}",
+          "{\"k\":\"raw\nnewline\"}",
+          "{\"k\":\"\\uD800\"}",
+          "{\"k\":\"\xC3\x28\"}",
+          "1true",
+          "{\"k\":01}",
+          "[[[[1]]]]",
+      };
+      parse_options shallow;
+      shallow.max_depth = 3;
+      for (const std::string_view input : tiny_errors) {
+        same(input, parse_options{}, "tiny invalid parity");
+        same(input, shallow, "tiny shallow parity");
+      }
+
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      std::string raw_byte = "\"";
+      raw_byte.push_back(static_cast<char>(0xFF));
+      raw_byte += "\"";
+      same(raw_byte, lenient, "tiny lenient utf8");
+
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+      const std::string lines =
+          "{\"message\":\"escaped \\\"quote\\\" and \\n line\"}\n"
+          "{\"text\":\"caf\xC3\xA9\"}\n"
+          "{\"value\":[1,-2.5e+3,true,false,null]}\n";
+      check_eq(count_ok(validate_many(lines, newline), "tiny lines"), 3U);
+      check(is_valid_many(lines, newline), "tiny lines valid");
+    }};

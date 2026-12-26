@@ -1,5 +1,6 @@
 module;
 
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +22,345 @@ import reflect.json.stream;
 
 export namespace reflect::json {
 namespace validate_detail {
+
+// Small documents are dominated by stage-1 scratch setup and event decoding
+// rather than SIMD classification. A compact direct validator handles complete
+// documents up to this size without touching the thread-local event buffers;
+// any uncertain or rejected input falls back to the scanner so diagnostics are
+// unchanged.
+inline constexpr std::size_t kTinyValidateLimit = 512;
+
+enum class tiny_status : std::uint8_t { fallback, valid, whitespace_only };
+
+class tiny_validator {
+ public:
+  tiny_validator(std::string_view input, bool validate_utf8,
+                 std::size_t max_depth) noexcept
+      : input_(input),
+        size_(input.size()),
+        data_(input.data()),
+        validate_utf8_(validate_utf8),
+        max_depth_(max_depth) {}
+
+  tiny_status run() noexcept {
+    skip_whitespace();
+    if (pos_ == size_) {
+      return tiny_status::whitespace_only;
+    }
+    if (!parse_value(1)) {
+      return tiny_status::fallback;
+    }
+    skip_whitespace();
+    return pos_ == size_ ? tiny_status::valid : tiny_status::fallback;
+  }
+
+ private:
+  void skip_whitespace() noexcept {
+    while (pos_ < size_) {
+      const char c = data_[pos_];
+      if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+        break;
+      }
+      ++pos_;
+    }
+  }
+
+  [[gnu::always_inline]] bool parse_value(std::size_t depth) noexcept {
+    if (pos_ >= size_) {
+      return false;
+    }
+    const char c = data_[pos_];
+    if (c == '{') {
+      return parse_object(depth);
+    }
+    if (c == '[') {
+      return parse_array(depth);
+    }
+    if (c == '"') {
+      return parse_string();
+    }
+    if (c == 't') {
+      return parse_literal("true");
+    }
+    if (c == 'f') {
+      return parse_literal("false");
+    }
+    if (c == 'n') {
+      return parse_literal("null");
+    }
+    if (c == '-' || scanner::detail::is_digit(c)) {
+      return parse_number();
+    }
+    return false;
+  }
+
+  bool parse_literal(std::string_view text) noexcept {
+    if (size_ - pos_ < text.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+      if (data_[pos_ + i] != text[i]) {
+        return false;
+      }
+    }
+    pos_ += text.size();
+    return at_scalar_boundary();
+  }
+
+  bool parse_number() noexcept {
+    if (pos_ < size_ && data_[pos_] == '-') {
+      ++pos_;
+    }
+    if (pos_ >= size_) {
+      return false;
+    }
+    const unsigned char first = static_cast<unsigned char>(data_[pos_]);
+    if (first == static_cast<unsigned char>('0')) {
+      ++pos_;
+      if (pos_ < size_ && scanner::detail::is_digit(data_[pos_])) {
+        return false;
+      }
+    } else if (first >= static_cast<unsigned char>('1') &&
+               first <= static_cast<unsigned char>('9')) {
+      ++pos_;
+      while (pos_ < size_ && scanner::detail::is_digit(data_[pos_])) {
+        ++pos_;
+      }
+    } else {
+      return false;
+    }
+    if (pos_ < size_ && data_[pos_] == '.') {
+      ++pos_;
+      if (pos_ >= size_ || !scanner::detail::is_digit(data_[pos_])) {
+        return false;
+      }
+      ++pos_;
+      while (pos_ < size_ && scanner::detail::is_digit(data_[pos_])) {
+        ++pos_;
+      }
+    }
+    if (pos_ < size_ && (data_[pos_] == 'e' || data_[pos_] == 'E')) {
+      ++pos_;
+      if (pos_ < size_ && (data_[pos_] == '+' || data_[pos_] == '-')) {
+        ++pos_;
+      }
+      if (pos_ >= size_ || !scanner::detail::is_digit(data_[pos_])) {
+        return false;
+      }
+      ++pos_;
+      while (pos_ < size_ && scanner::detail::is_digit(data_[pos_])) {
+        ++pos_;
+      }
+    }
+    return at_scalar_boundary();
+  }
+
+  bool at_scalar_boundary() const noexcept {
+    if (pos_ >= size_) {
+      return true;
+    }
+    const char c = data_[pos_];
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '{' ||
+           c == '}' || c == '[' || c == ']' || c == ',' || c == ':' ||
+           c == '"';
+  }
+
+  bool parse_string() noexcept {
+    ++pos_;
+    while (pos_ < size_) {
+      while (pos_ + 8 <= size_) {
+        const std::uint64_t word =
+            scanner::detail::load_u64_fast(data_ + pos_);
+        const std::uint64_t specials =
+            scanner::detail::string_special_high_bits(word);
+        const std::uint64_t diff = word ^ 0x2222222222222222ULL;
+        const std::uint64_t quotes =
+            (diff - 0x0101010101010101ULL) & ~diff & 0x8080808080808080ULL;
+        const std::uint64_t stop = specials | quotes;
+        if (stop == 0) {
+          pos_ += 8;
+          continue;
+        }
+        pos_ += static_cast<std::size_t>(std::countr_zero(stop)) / 8;
+        break;
+      }
+      if (pos_ >= size_) {
+        break;
+      }
+      const unsigned char c = static_cast<unsigned char>(data_[pos_]);
+      if (c == static_cast<unsigned char>('"')) {
+        ++pos_;
+        return true;
+      }
+      if (c == static_cast<unsigned char>('\\')) {
+        ++pos_;
+        if (pos_ >= size_) {
+          return false;
+        }
+        const unsigned char escaped =
+            static_cast<unsigned char>(data_[pos_++]);
+        if (escaped == static_cast<unsigned char>('u')) {
+          if (!parse_unicode_escape()) {
+            return false;
+          }
+          continue;
+        }
+        switch (escaped) {
+          case '"':
+          case '\\':
+          case '/':
+          case 'b':
+          case 'f':
+          case 'n':
+          case 'r':
+          case 't':
+            continue;
+          default:
+            return false;
+        }
+      }
+      if (c < 0x20U) {
+        return false;
+      }
+      if (c < 0x80U) {
+        ++pos_;
+        continue;
+      }
+      if (!validate_utf8_) {
+        ++pos_;
+        continue;
+      }
+      std::uint32_t codepoint = 0;
+      std::size_t length = 0;
+      if (!scanner::detail::decode_utf8(input_, pos_, codepoint, length)) {
+        return false;
+      }
+      pos_ += length;
+    }
+    return false;
+  }
+
+  bool parse_unicode_escape() noexcept {
+    if (size_ - pos_ < 4) {
+      return false;
+    }
+    std::uint32_t value = 0;
+    for (std::size_t i = 0; i < 4; ++i) {
+      const int digit = scanner::detail::hex_value(
+          static_cast<unsigned char>(data_[pos_ + i]));
+      if (digit < 0) {
+        return false;
+      }
+      value = (value << 4) | static_cast<std::uint32_t>(digit);
+    }
+    pos_ += 4;
+    if (value >= 0xDC00U && value <= 0xDFFFU) {
+      return false;
+    }
+    if (value < 0xD800U || value > 0xDBFFU) {
+      return true;
+    }
+    if (size_ - pos_ < 6 || data_[pos_] != '\\' || data_[pos_ + 1] != 'u') {
+      return false;
+    }
+    pos_ += 2;
+    std::uint32_t low = 0;
+    for (std::size_t i = 0; i < 4; ++i) {
+      const int digit = scanner::detail::hex_value(
+          static_cast<unsigned char>(data_[pos_ + i]));
+      if (digit < 0) {
+        return false;
+      }
+      low = (low << 4) | static_cast<std::uint32_t>(digit);
+    }
+    pos_ += 4;
+    return low >= 0xDC00U && low <= 0xDFFFU;
+  }
+
+  bool parse_array(std::size_t depth) noexcept {
+    if (depth > max_depth_) {
+      return false;
+    }
+    ++pos_;
+    skip_whitespace();
+    if (pos_ < size_ && data_[pos_] == ']') {
+      ++pos_;
+      return true;
+    }
+    for (;;) {
+      if (!parse_value(depth + 1)) {
+        return false;
+      }
+      skip_whitespace();
+      if (pos_ >= size_) {
+        return false;
+      }
+      const char c = data_[pos_];
+      if (c == ']') {
+        ++pos_;
+        return true;
+      }
+      if (c != ',') {
+        return false;
+      }
+      ++pos_;
+      skip_whitespace();
+      if (pos_ < size_ && data_[pos_] == ']') {
+        return false;
+      }
+    }
+  }
+
+  bool parse_object(std::size_t depth) noexcept {
+    if (depth > max_depth_) {
+      return false;
+    }
+    ++pos_;
+    skip_whitespace();
+    if (pos_ < size_ && data_[pos_] == '}') {
+      ++pos_;
+      return true;
+    }
+    for (;;) {
+      if (pos_ >= size_ || data_[pos_] != '"' || !parse_string()) {
+        return false;
+      }
+      skip_whitespace();
+      if (pos_ >= size_ || data_[pos_] != ':') {
+        return false;
+      }
+      ++pos_;
+      skip_whitespace();
+      if (!parse_value(depth + 1)) {
+        return false;
+      }
+      skip_whitespace();
+      if (pos_ >= size_) {
+        return false;
+      }
+      const char c = data_[pos_];
+      if (c == '}') {
+        ++pos_;
+        return true;
+      }
+      if (c != ',') {
+        return false;
+      }
+      ++pos_;
+      skip_whitespace();
+      if (pos_ < size_ && data_[pos_] == '}') {
+        return false;
+      }
+    }
+  }
+
+  std::string_view input_;
+  std::size_t size_;
+  const char* data_;
+  std::size_t pos_ = 0;
+  bool validate_utf8_;
+  std::size_t max_depth_;
+};
 
 // Validation-only mirror of the scanner fast stage 2. It reads the same
 // stage-1 events and grammar tables, performs the same depth, string, UTF-8,
@@ -168,6 +508,19 @@ inline engine::result<void> validate_impl(
       options.duplicates != engine::format::duplicate_keys::reject) {
     engine::format::parse_options effective = options;
     effective.max_depth = engine::format::effective_max_depth(options);
+    if (input.size() <= kTinyValidateLimit) {
+      const tiny_status tiny = tiny_validator{
+          input, options.validate_utf8, effective.max_depth}.run();
+      if (tiny == tiny_status::valid) {
+        return engine::result<void>{};
+      }
+      if (tiny == tiny_status::whitespace_only) {
+        engine::error error{input.size(), "unexpected end of input",
+                            engine::error_code::unexpected_eof};
+        engine::locate_error(input, error);
+        return std::unexpected<engine::error>{std::move(error)};
+      }
+    }
     if (try_fast_validate(input, effective)) {
       return engine::result<void>{};
     }
