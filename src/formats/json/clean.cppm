@@ -437,6 +437,119 @@ inline bool normalize_number(std::string_view lexeme, std::string& out) {
   return false;
 }
 
+// Range prerequisite for canonical number normalization. For a lexeme accepted
+// by scanner token_kind::number, normalize_number rejects only values that
+// overflow double (underflow is normalized to zero). The decimal order of the
+// first significant digit decides all non-boundary inputs without parsing or
+// formatting the value; values whose order is 308 and malformed lexemes defer
+// to the exact normalization path.
+inline bool number_in_range(std::string_view lexeme, std::string& scratch) {
+  const std::size_t size = lexeme.size();
+  std::size_t i = 0;
+  if (i < size && lexeme[i] == '-') {
+    ++i;
+  }
+  std::size_t integer_digits = 0;
+  std::size_t first_significant = static_cast<std::size_t>(-1);
+  std::size_t digit_position = 0;
+  while (i < size && decimal_digit(lexeme[i])) {
+    if (first_significant == static_cast<std::size_t>(-1) &&
+        lexeme[i] != '0') {
+      first_significant = digit_position;
+    }
+    ++digit_position;
+    ++integer_digits;
+    ++i;
+  }
+  if (i < size && lexeme[i] == '.') {
+    ++i;
+    const std::size_t fraction_begin = i;
+    while (i < size && decimal_digit(lexeme[i])) {
+      if (first_significant == static_cast<std::size_t>(-1) &&
+          lexeme[i] != '0') {
+        first_significant = digit_position;
+      }
+      ++digit_position;
+      ++i;
+    }
+    if (i == fraction_begin) {
+      scratch.clear();
+      return normalize_number(lexeme, scratch);
+    }
+  }
+  std::uint64_t exponent_magnitude = 0;
+  bool exponent_negative = false;
+  bool exponent_overflow = false;
+  if (i < size && (lexeme[i] == 'e' || lexeme[i] == 'E')) {
+    ++i;
+    if (i < size && (lexeme[i] == '+' || lexeme[i] == '-')) {
+      exponent_negative = lexeme[i] == '-';
+      ++i;
+    }
+    const std::size_t exponent_begin = i;
+    constexpr std::uint64_t max_magnitude =
+        static_cast<std::uint64_t>(-1);
+    while (i < size && decimal_digit(lexeme[i])) {
+      const std::uint64_t digit =
+          static_cast<std::uint64_t>(lexeme[i] - '0');
+      if (!exponent_overflow) {
+        if (exponent_magnitude >
+            (max_magnitude - digit) / std::uint64_t{10}) {
+          exponent_overflow = true;
+        } else {
+          exponent_magnitude = exponent_magnitude * 10U + digit;
+        }
+      }
+      ++i;
+    }
+    if (i == exponent_begin) {
+      scratch.clear();
+      return normalize_number(lexeme, scratch);
+    }
+  }
+  // Malformed lexemes defer to normalize_number so both helpers accept and
+  // reject exactly the same strings.
+  if (i != size || integer_digits == 0U) {
+    scratch.clear();
+    return normalize_number(lexeme, scratch);
+  }
+  if (first_significant == static_cast<std::size_t>(-1)) {
+    return true;
+  }
+  const std::int64_t base_order =
+      static_cast<std::int64_t>(integer_digits) - 1 -
+      static_cast<std::int64_t>(first_significant);
+  if (exponent_negative) {
+    // order = base_order - magnitude; overflow needs base_order >= 308.
+    if (base_order < 308) {
+      return true;
+    }
+    const std::uint64_t margin =
+        static_cast<std::uint64_t>(base_order - 308);
+    if (exponent_overflow || exponent_magnitude > margin) {
+      return true;
+    }
+    if (exponent_magnitude < margin) {
+      return false;
+    }
+    scratch.clear();
+    return normalize_number(lexeme, scratch);
+  }
+  // order = base_order + magnitude; staying in range needs base_order <= 308.
+  if (base_order > 308) {
+    return false;
+  }
+  const std::uint64_t margin = static_cast<std::uint64_t>(308 - base_order);
+  if (exponent_overflow || exponent_magnitude > margin) {
+    return false;
+  }
+  if (exponent_magnitude < margin) {
+    return true;
+  }
+  scratch.clear();
+  return normalize_number(lexeme, scratch);
+}
+
 inline bool validate_numbers(std::string_view input,
                              const scanner::structural_index& index,
                              engine::error& error) {
@@ -445,10 +558,9 @@ inline bool validate_numbers(std::string_view input,
     if (item.kind != scanner::token_kind::number) {
       continue;
     }
-    scratch.clear();
     const std::string_view lexeme = input.substr(
         item.begin, static_cast<std::size_t>(item.end - item.begin));
-    if (!normalize_number(lexeme, scratch)) {
+    if (!number_in_range(lexeme, scratch)) {
       error = engine::error{item.begin, "number out of range",
                             engine::error_code::number_out_of_range};
       engine::locate_error(input, error);
