@@ -2910,7 +2910,7 @@ void expect_builder_error(const builder& input, error_code code,
         check(b.failed(), "pending key close fails");
         check_eq(b.error().code, error_code::syntax);
         b.clear();
-        b.begin_array();
+        b.begin_array().end_array();
         check_eq(str_ok(b), std::string{"[]"});
       }
       {
