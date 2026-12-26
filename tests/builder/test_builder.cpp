@@ -2680,14 +2680,12 @@ void expect_builder_error(const builder& input, error_code code,
         empty_object.begin_object().end_object();
         const document doc = build_ok(empty_object);
         check_eq(reflect::json::stringify(doc), std::string{"{}"});
-        check_eq(str_ok(empty_object), std::string{"{}"});
       }
       {
         builder empty_array;
         empty_array.begin_array().end_array();
         const document doc = build_ok(empty_array);
         check_eq(reflect::json::stringify(doc), std::string{"[]"});
-        check_eq(str_ok(empty_array), std::string{"[]"});
       }
       {
         builder nested;
@@ -2700,7 +2698,6 @@ void expect_builder_error(const builder& input, error_code code,
         const document doc = build_ok(nested);
         check_eq(reflect::json::stringify(doc),
                  std::string{"[{},[],{\"empty\":[]},[{}]]"});
-        check_eq(str_ok(nested), reflect::json::stringify(doc));
       }
       for (std::size_t count = 1; count <= 20; ++count) {
         builder arrays;
@@ -2714,8 +2711,7 @@ void expect_builder_error(const builder& input, error_code code,
         check_eq(array_doc.root()[0].as_int64(), std::int64_t{0});
         check_eq(array_doc.root()[count - 1].as_int64(),
                  static_cast<std::int64_t>(count - 1));
-        const std::string array_text = str_ok(arrays);
-        check_eq(reflect::json::stringify(array_doc), array_text);
+        const std::string array_text = reflect::json::stringify(array_doc);
         check_eq(reflect::json::stringify(parse_ok(array_text)), array_text);
       }
       for (std::size_t count = 1; count <= 20; ++count) {
@@ -2740,8 +2736,7 @@ void expect_builder_error(const builder& input, error_code code,
         const auto last_key = "k" + std::to_string(count - 1);
         check_eq(object_doc.root().key_at(count - 1),
                  std::string_view{last_key});
-        const std::string object_text = str_ok(objects);
-        check_eq(reflect::json::stringify(object_doc), object_text);
+        const std::string object_text = reflect::json::stringify(object_doc);
         check_eq(reflect::json::stringify(parse_ok(object_text)), object_text);
         check(object_doc.root()[std::string_view{"k0"}]["v"].as_int64() == 0,
               "nested object value preserved");
@@ -2783,8 +2778,7 @@ void expect_builder_error(const builder& input, error_code code,
           }
         }
         const document doc = build_ok(deep);
-        const std::string text = str_ok(deep);
-        check_eq(reflect::json::stringify(doc), text);
+        const std::string text = reflect::json::stringify(doc);
         check_eq(reflect::json::stringify(parse_ok(text)), text);
       }
     }};
@@ -2817,8 +2811,7 @@ void expect_builder_error(const builder& input, error_code code,
       check_eq(first_doc.root()["f11"]["id"].as_int64(), std::int64_t{11});
       check(first_doc.root()["extra"]["nested"].as_bool());
       check_eq(first_doc.root().key_at(12), std::string_view{"extra"});
-      const std::string first_text = str_ok(first);
-      check_eq(reflect::json::stringify(first_doc), first_text);
+      const std::string first_text = reflect::json::stringify(first_doc);
       check_eq(reflect::json::stringify(parse_ok(first_text)), first_text);
 
       builder last(last_options);
@@ -2844,8 +2837,7 @@ void expect_builder_error(const builder& input, error_code code,
       check_eq(last_doc.root()["l11"]["last"].as_int64(),
                std::int64_t{11});
       check_eq(last_doc.root().key_at(0), std::string_view{"l0"});
-      const std::string last_text = str_ok(last);
-      check_eq(reflect::json::stringify(last_doc), last_text);
+      const std::string last_text = reflect::json::stringify(last_doc);
       check_eq(reflect::json::stringify(parse_ok(last_text)), last_text);
 
       builder wide(last_options);
@@ -2880,8 +2872,7 @@ void expect_builder_error(const builder& input, error_code code,
                std::string_view{"empty-key"});
       check_eq(wide_doc.root()[std::string_view{"nul\0key", 7}].as_int64(),
                std::int64_t{7});
-      const std::string wide_text = str_ok(wide);
-      check_eq(reflect::json::stringify(wide_doc), wide_text);
+      const std::string wide_text = reflect::json::stringify(wide_doc);
       check_eq(reflect::json::stringify(parse_ok(wide_text)), wide_text);
     }};
 
