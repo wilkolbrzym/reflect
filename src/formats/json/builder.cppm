@@ -262,7 +262,9 @@ class builder {
 
   std::size_t append_key_bytes(std::string_view name) {
     const std::size_t offset = key_bytes_.size();
-    key_bytes_.append(name.data(), name.size());
+    if (!name.empty()) {
+      key_bytes_.append(name.data(), name.size());
+    }
     return offset;
   }
 
