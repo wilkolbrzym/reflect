@@ -1048,20 +1048,34 @@ class fast_parser {
       return false;
     }
     text_reserve_ = size_ + size_ / 2 + 64;
-    skip_ws();
-    if (pos_ >= size_) {
-      return false;
-    }
-    const char root_byte = data_[pos_];
-    if (root_byte == '[' || root_byte == '{') {
-      const bool has_array =
-          root_byte == '[' || std::memchr(data_, '[', size_) != nullptr;
-      const bool has_object =
-          root_byte == '{' || std::memchr(data_, '{', size_) != nullptr;
-      const bool has_string = std::memchr(data_, '"', size_) != nullptr;
-      builder_.reserve(size_ / 6 + 16, has_string ? text_reserve_ : 0,
-                       has_array ? size_ / 8 + 16 : 0,
-                       has_object ? size_ / 12 + 16 : 0);
+    constexpr std::size_t kSmallInputLimit = 4096U;
+    if (size_ > kSmallInputLimit) {
+      // Large inputs amortize the full prediction: avoid probing the whole
+      // payload just to classify container kinds and bind the source once.
+      builder_.reserve(size_ / 6 + 16, text_reserve_, size_ / 8 + 16,
+                       size_ / 12 + 16);
+      source_base_ = builder_.bind_source(input_);
+      source_bound_ = true;
+      skip_ws();
+      if (pos_ >= size_) {
+        return false;
+      }
+    } else {
+      skip_ws();
+      if (pos_ >= size_) {
+        return false;
+      }
+      const char root_byte = data_[pos_];
+      if (root_byte == '[' || root_byte == '{') {
+        const bool has_array =
+            root_byte == '[' || std::memchr(data_, '[', size_) != nullptr;
+        const bool has_object =
+            root_byte == '{' || std::memchr(data_, '{', size_) != nullptr;
+        const bool has_string = std::memchr(data_, '"', size_) != nullptr;
+        builder_.reserve(size_ / 6 + 16, has_string ? text_reserve_ : 0,
+                         has_array ? size_ / 8 + 16 : 0,
+                         has_object ? size_ / 12 + 16 : 0);
+      }
     }
     std::uint32_t root = 0;
     if (!parse_value(root, 0)) {
