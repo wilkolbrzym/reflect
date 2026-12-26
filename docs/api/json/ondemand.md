@@ -99,6 +99,7 @@ class document {
   bool valid() const noexcept;         // tape has tokens
 
   value root() const noexcept;
+  void rewind() const noexcept; // deterministic no-op; tape is stateless
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
   value operator[](const char (&key)[N]) const noexcept;
@@ -109,6 +110,11 @@ class document {
   value operator[](I index) const noexcept;
 
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   bool contains(std::string_view key) const noexcept;
 
@@ -274,6 +280,11 @@ class value {
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I element_index) const noexcept;
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   std::string_view key_at(std::size_t member_index) const noexcept;
   std::optional<value> find(std::string_view key) const noexcept;
@@ -345,14 +356,17 @@ Value semantics:
   full scan. `operator[](key)` uses the same policy-aware lookup. Lookup
   indices are built lazily only for objects with at least eight members;
   smaller objects use a direct tape scan. Positional indexing
-  (`operator[](index)`, `key_at`) resolves the first four child positions by
-  direct subtree skipping without allocating a cache slot and lazily caches
-  later positions in bounded per-document slots with inline storage for the
-  first eight cached children. Cache entries hold only token indices and
-  hashes, and every probe rechecks key bytes and the duplicate policy, so
-  results and offsets match sequential traversal. Lazily populated lookup and
-  positional caches are synchronized for concurrent read-only access. Missing
-  keys, wrong kinds, and out-of-range indices return invalid handles.
+  (`operator[](index)`, `document::at`, `array_view::at`, `key_at`) lazily
+  caches child token positions in bounded per-document slots with seqlock
+  publication and inline storage for the first sixteen cached children. Root
+  array positions use a dedicated cache slot, and nested containers use
+  deterministic preferred slots, so repeated indexed access and rewinds read
+  cached positions without acquiring the cache lock. Cache entries hold only
+  token indices and hashes, and every probe rechecks key bytes and the
+  duplicate policy, so results and offsets match sequential traversal. Lazily
+  populated lookup and positional caches are synchronized for concurrent
+  read-only access. Missing keys, wrong kinds, and out-of-range indices return
+  invalid handles.
 - `lookup()` returns a stateful ordered/unordered `object_lookup` cursor over
   the object; see `class object_lookup`. The cursor methods are distinct from
   the stateless aliases above: they return checked results, never rescan
@@ -415,6 +429,11 @@ class array_view {
   std::size_t size() const noexcept;
   std::size_t count_elements() const noexcept;
   bool empty() const noexcept;
+  value at(std::size_t element_index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I element_index) const noexcept;
 };
 
 class object_view {
@@ -544,6 +563,7 @@ class owning_document {
   std::size_t size() const noexcept;
   bool empty() const noexcept;
   value root() const noexcept;
+  void rewind() const noexcept;
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
   value operator[](const char (&key)[N]) const noexcept;
@@ -553,6 +573,11 @@ class owning_document {
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   bool contains(std::string_view key) const noexcept;
   std::optional<value> find_field(std::string_view key) const noexcept;
