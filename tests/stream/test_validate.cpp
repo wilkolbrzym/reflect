@@ -1887,3 +1887,83 @@ void expect_validate_many_error(
       check_eq(count_ok(validate_many(lines, newline), "tiny lines"), 3U);
       check(is_valid_many(lines, newline), "tiny lines valid");
     }};
+
+// @test validate.many.line_scan_boundaries
+[[maybe_unused]] static const registrar test_validate_many_line_scan_boundaries{
+    "validate.many.line_scan_boundaries", [] {
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+
+      constexpr std::size_t blank_lengths[] = {
+          31U,  32U,  33U,  63U,  64U,  65U,  95U,  96U,  97U,
+          127U, 128U, 129U, 255U, 256U, 257U, 511U, 512U, 513U};
+      constexpr char cycle[] = {' ', '\t', '\r'};
+      for (const std::size_t length : blank_lengths) {
+        std::string whitespace;
+        whitespace.reserve(length);
+        for (std::size_t index = 0; index < length; ++index) {
+          whitespace.push_back(cycle[index % 3U]);
+        }
+        std::string input = whitespace;
+        input += "\n{\"k\":\"";
+        input.append(length, 'v');
+        input += "\"}\r\n";
+        input += whitespace;
+        input += "\n[true]";
+        input += "\n";
+        input += whitespace;
+        check_eq(count_ok(validate_many(input, newline), "blank scan lines"),
+                 2U);
+      }
+
+      for (const std::size_t pad :
+           {26U,  27U,  28U,  29U,  30U,  31U,  32U,  33U,  62U,  63U,
+            64U,  65U,  94U,  95U,  96U,  97U,  126U, 127U, 128U, 129U,
+            254U, 255U, 256U, 257U, 510U, 511U, 512U, 513U}) {
+        std::string content(pad, 'x');
+        content += "\\\"q\\\\b\\n\\u00e9";
+        std::string doc = "{\"k\":\"" + content + "\"}";
+        std::string input = doc + "\r\n" + doc + "\n";
+        check_eq(count_ok(validate_many(input, newline), "escaped scan docs"),
+                 2U);
+      }
+
+      for (const std::size_t pad :
+           {27U,  28U,  29U,  30U,  31U,  32U,  33U,  60U,  61U,  62U,
+            63U,  64U,  65U,  124U, 125U, 126U, 127U, 128U, 129U}) {
+        std::string raw(pad, 'u');
+        raw += "\xC3\xA9\xE2\x82\xAC";
+        const std::string doc = "{\"u\":\"" + raw + "\"}";
+        const std::string input = doc + "\n" + doc + "\r\n";
+        check_eq(count_ok(validate_many(input, newline), "utf8 scan docs"),
+                 2U);
+      }
+
+      for (const std::size_t target :
+           {30U,  31U,  32U,  33U,  34U,  62U,  63U,  64U,  65U,
+            66U,  94U,  95U,  96U,  97U,  98U,  126U, 127U, 128U,
+            129U, 130U, 158U, 159U, 160U, 161U, 162U}) {
+        std::string raw = "{\"s\":\"";
+        raw.append(target - raw.size(), 'a');
+        raw.push_back('\n');
+        raw += "\"}\n";
+        expect_validate_many_error(
+            validate_many(raw, newline), target, error_code::syntax, 1,
+            static_cast<std::uint32_t>(target + 1), "/0",
+            "unexpected newline inside newline_delimited document",
+            "validate raw lf scan boundary");
+      }
+
+      const std::string first_line = "1" + std::string(64U, ' ');
+      const std::string bad_literal = first_line + "\nbad\n";
+      expect_validate_many_error(validate_many(bad_literal, newline),
+                                 first_line.size() + 1U,
+                                 error_code::invalid_literal, 2, 1, "/1",
+                                 "invalid literal",
+                                 "invalid literal after long line");
+      const std::string long_string = "{\"s\":\"" + std::string(517U, 'z') +
+                                      "\"}";
+      check_eq(count_ok(validate_many(long_string + "\r\n", newline),
+                        "long single line"),
+               1U);
+    }};
