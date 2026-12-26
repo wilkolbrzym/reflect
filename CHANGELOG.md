@@ -70,6 +70,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, json, performance, tests:** Performance: Trim parse overhead and hot field access paths ([#245](https://github.com/wilkolbrzym/reflect/pull/245)).
 - **docs, json, performance, simd, tests, unicode:** Performance: Add SIMD UTF-8 validation kernel and scanner integration ([#218](https://github.com/wilkolbrzym/reflect/pull/218)).
 - **ci, docs, tests, tooling:** CI: Wire ReflectSan witness budgets and align sanitize plans ([#204](https://github.com/wilkolbrzym/reflect/pull/204)).
+- **build, json, performance, tests:** Performance: Add tiny-document fast paths and streamline streaming validation ([#299](https://github.com/wilkolbrzym/reflect/pull/299)).
 
 ### Fixed
 
