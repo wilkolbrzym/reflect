@@ -1068,7 +1068,7 @@ class fast_parser {
     options_.max_depth = engine::format::effective_max_depth(options);
   }
 
-  bool run(engine::document& out) {
+  bool run() {
     if (size_ > std::numeric_limits<std::uint32_t>::max() ||
         options_.duplicates == engine::format::duplicate_keys::reject) {
       return false;
@@ -1088,16 +1088,18 @@ class fast_parser {
                      container_root ? size_ / 8 + 16 : 0,
                      container_root ? size_ / 12 + 16 : 0);
     skip_ws();
-    std::uint32_t root = 0;
-    if (!parse_value(root, 0)) {
+    if (!parse_value(root_, 0)) {
       return false;
     }
     skip_ws();
     if (pos_ != size_ && !options_.allow_trailing) {
       return false;
     }
-    out = builder_.finish(root);
     return true;
+  }
+
+  engine::document finish() {
+    return builder_.finish(root_);
   }
  private:
   [[gnu::always_inline]] inline void ensure_source_bound() {
@@ -2007,6 +2009,7 @@ class fast_parser {
   const char* data_ = nullptr;
   std::size_t size_ = 0;
   std::size_t pos_ = 0;
+  std::uint32_t root_ = 0;
   std::uint32_t source_base_ = 0;
   bool source_bound_ = false;
   std::string scratch_;
@@ -2024,9 +2027,8 @@ engine::result<engine::document> parse(
     const engine::format::parse_options& options) {
   if (options.duplicates != engine::format::duplicate_keys::reject) {
     REFLECT_PARSER_INDETERMINATE detail::fast_parser state{input, options};
-    REFLECT_PARSER_INDETERMINATE engine::document document;
-    if (state.run(document)) {
-      return document;
+    if (state.run()) {
+      return state.finish();
     }
   }
   REFLECT_PARSER_INDETERMINATE detail::parser state{input, options};

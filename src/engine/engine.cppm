@@ -23,6 +23,15 @@ module;
 #include <utility>
 #include <vector>
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+// GCC 16 in C++26 mode zero-initializes automatic storage by default
+// (P2795R5). Builder node values assign every field that is read before the
+// node is stored, so opt out of the eager zero-fill on the release compiler.
+#define REFLECT_ENGINE_INDETERMINATE [[indeterminate]]
+#else
+#define REFLECT_ENGINE_INDETERMINATE
+#endif
+
 export module reflect.engine;
 
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -1305,8 +1314,8 @@ class document {
   friend struct detail::value_access;
 
   struct slice {
-    std::uint32_t offset = 0;
-    std::uint32_t length = 0;
+    std::uint32_t offset;
+    std::uint32_t length;
   };
 
   union payload {
@@ -1991,7 +2000,11 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 
 [[gnu::always_inline]] inline std::uint32_t builder::push(document::node node) {
   if (doc_.nodes_.empty()) {
-    doc_.nodes_.push_back(document::node{});
+    REFLECT_ENGINE_INDETERMINATE document::node placeholder;
+    placeholder.data.integer = 0;
+    placeholder.type = kind::null_value;
+    placeholder.flag = false;
+    doc_.nodes_.push_back(placeholder);
   }
   doc_.nodes_.push_back(node);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -2003,37 +2016,44 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_null() {
-  return push(document::node{});
+  REFLECT_ENGINE_INDETERMINATE document::node node;
+  node.data.integer = 0;
+  node.type = kind::null_value;
+  node.flag = false;
+  return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_bool(bool value) {
-  document::node node{};
+  REFLECT_ENGINE_INDETERMINATE document::node node;
+  node.data.integer = 0;
   node.type = kind::boolean;
   node.flag = value;
   return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_int64(std::int64_t value) {
-  document::node node{};
-  node.type = kind::integer;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.integer = value;
+  node.type = kind::integer;
+  node.flag = false;
   return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_double(double value) {
-  document::node node{};
-  node.type = kind::floating;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.floating = value;
+  node.type = kind::floating;
+  node.flag = false;
   return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_double_range(std::uint32_t offset,
                                                 std::uint32_t length) {
-  document::node node{};
-  node.type = kind::floating;
-  node.flag = true;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = length;
+  node.type = kind::floating;
+  node.flag = true;
   return push(node);
 }
 
@@ -2044,10 +2064,11 @@ inline std::uint32_t builder::make_string(std::string_view value) {
   const auto offset = static_cast<std::uint32_t>(doc_.text_.size());
   detail::append_arena_text(doc_.text_, value);
 
-  document::node node{};
-  node.type = kind::string;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(value.size());
+  node.type = kind::string;
+  node.flag = false;
   return push(node);
 }
 
@@ -2063,10 +2084,11 @@ inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
                           elements.end());
   }
 
-  document::node node{};
-  node.type = kind::array;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::array;
+  node.flag = false;
   return push(node);
 }
 
@@ -2109,10 +2131,11 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
     doc_.members_.push_back(member);
   }
 
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(members.size());
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2130,10 +2153,11 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
     doc_.elements_.insert(doc_.elements_.end(), elements, elements + count);
   }
 
-  document::node node{};
-  node.type = kind::array;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::array;
+  node.flag = false;
   return push(node);
 }
 
@@ -2179,10 +2203,11 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
     doc_.members_.push_back(member);
   }
 
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2197,10 +2222,11 @@ inline std::uint32_t builder::bind_source(std::string_view source) {
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_string_range(std::uint32_t offset,
                                                 std::uint32_t length) {
-  document::node node{};
-  node.type = kind::string;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = length;
+  node.type = kind::string;
+  node.flag = false;
   return push(node);
 }
 
@@ -2249,10 +2275,11 @@ inline std::string_view builder::text_view(std::uint32_t offset,
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.elements_.size() ? doc_.elements_.size() - mark : 0;
-  document::node node{};
-  node.type = kind::array;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::array;
+  node.flag = false;
   return push(node);
 }
 
@@ -2294,10 +2321,11 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.members_.size() ? doc_.members_.size() - mark : 0;
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2322,10 +2350,11 @@ inline std::uint32_t builder::make_object_from_ranges(
     entry.value_index = entries[i].value_index;
     doc_.members_.push_back(entry);
   }
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2432,7 +2461,11 @@ inline void builder::set_member_value_index(std::size_t index,
 
 inline document builder::finish(std::uint32_t root_index) {
   if (doc_.nodes_.empty()) {
-    doc_.nodes_.push_back(document::node{});
+    REFLECT_ENGINE_INDETERMINATE document::node placeholder;
+    placeholder.data.integer = 0;
+    placeholder.type = kind::null_value;
+    placeholder.flag = false;
+    doc_.nodes_.push_back(placeholder);
   }
   doc_.root_ = root_index < doc_.nodes_.size() ? root_index : 0;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
