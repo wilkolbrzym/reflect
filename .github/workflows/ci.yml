@@ -98,6 +98,9 @@ jobs:
       - name: Test Canary release script
         run: python3 scripts/ci/test_canary_release.py
 
+      - name: Test external compare script
+        run: python3 scripts/ci/test_run_external_compare.py
+
       - name: Test workflow budget validator
         run: python3 scripts/ci/test_workflow_budget.py
 
@@ -423,6 +426,35 @@ jobs:
 
       - name: Build
         run: cmake --build build/asan-ubsan --parallel
+
+      - name: Configure ThreadSanitizer
+        if: matrix.compiler == 'clang'
+        shell: bash
+        run: |
+          cmake -S . -B build/tsan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++-23 \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DREFLECT_BUILD_TESTS=ON \
+            -DREFLECT_BUILD_EXAMPLES=OFF \
+            -DREFLECT_BUILD_BENCHMARKS=OFF \
+            -DREFLECT_WARNINGS_AS_ERRORS=ON
+
+      - name: Build ThreadSanitizer tests
+        if: matrix.compiler == 'clang'
+        run: cmake --build build/tsan --target reflect_tests --parallel
+
+      - name: Run on-demand cache tests under ThreadSanitizer
+        if: matrix.compiler == 'clang'
+        shell: bash
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: |
+          timeout --signal=TERM --kill-after=10 300 \
+            ctest --test-dir build/tsan \
+            -R '^(ondemand\.cache\.concurrent_const_reads|ondemand\.lookup\.cache_parity|ondemand\.positional\.cache_parity|ondemand\.escaped_decode_cache_stability)$' \
+            --no-tests=error --output-on-failure
 
       - name: Run selected tests under sanitizers
         shell: bash

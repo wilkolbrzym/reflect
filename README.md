@@ -553,6 +553,7 @@ CI is smart about what it runs:
 - pushes to `main` run the full suite
 - GCC 16 and Clang 23 build Debug and Release with warnings as errors
 - GCC 16 and Clang 23 run ASan+UBSan sanitizers on selected tests
+- Clang 23 runs the on-demand cache regression tests under ThreadSanitizer
 - ARM64 NEON builds and runs selected tests natively on `ubuntu-24.04-arm`
 - four Clang libFuzzer targets cover DOM/clean, on-demand, stream/patch, and
   typed/builder/inheritance surfaces; the `Fuzz` workflow runs each target for

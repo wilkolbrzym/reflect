@@ -83,24 +83,59 @@ fi
 
 # The GCC 16 snapshot from ppa:ubuntu-toolchain-r/test can ICE while lowering
 # synthesized memcpy calls in benchmark TUs/scanner.cppm. This workaround is
-# GCC-specific and must not be passed to Clang.
+# GCC-specific and must not be passed to Clang. Match plain, versioned, and
+# target-prefixed GCC driver names such as g++, g++-16, and
+# x86_64-linux-gnu-g++-16 without matching clang++ or clang++-23.
+is_gcc_compiler_name() {
+  local name="$1"
+  [[ "$name" =~ ^(.+-)?(g\+\+|gcc)(-[0-9]+(\.[0-9]+)*)?$ ]]
+}
+
+default_c_compiler_name() {
+  local name="$1"
+  local prefix=""
+  local driver=""
+  local suffix=""
+  if [[ "$name" =~ ^(.*-)?(g\+\+|gcc)(-[0-9]+(\.[0-9]+)*)?$ ]]; then
+    prefix="${BASH_REMATCH[1]:-}"
+    driver="${BASH_REMATCH[2]}"
+    suffix="${BASH_REMATCH[3]:-}"
+    if [[ "$driver" == "g++" ]]; then
+      printf '%sgcc%s\n' "$prefix" "$suffix"
+    else
+      printf '%sg++%s\n' "$prefix" "$suffix"
+    fi
+    return 0
+  fi
+  if [[ "$name" =~ ^(.*-)?(clang\+\+|clang)(-[0-9]+(\.[0-9]+)*)?$ ]]; then
+    prefix="${BASH_REMATCH[1]:-}"
+    driver="${BASH_REMATCH[2]}"
+    suffix="${BASH_REMATCH[3]:-}"
+    if [[ "$driver" == "clang++" ]]; then
+      printf '%sclang%s\n' "$prefix" "$suffix"
+    else
+      printf '%sclang++%s\n' "$prefix" "$suffix"
+    fi
+    return 0
+  fi
+  return 1
+}
+
 COMPILER_NAME="$(basename "$CXX_COMPILER")"
 COMPILER_FLAGS=()
 C_COMPILER_FLAGS=()
-case "$COMPILER_NAME" in
-  *g++) COMPILER_FLAGS=(-DCMAKE_CXX_FLAGS=-fno-builtin-memcpy) ;;
-  *) ;;
-esac
+if is_gcc_compiler_name "$COMPILER_NAME"; then
+  COMPILER_FLAGS=(-DCMAKE_CXX_FLAGS=-fno-builtin-memcpy)
+fi
 if [[ -n "${C_COMPILER:-}" ]]; then
   C_COMPILER_FLAGS=(-DCMAKE_C_COMPILER="$C_COMPILER")
 else
-  case "$COMPILER_NAME" in
-    g++-16) C_COMPILER_CANDIDATE="gcc-16" ;;
-    clang++-23) C_COMPILER_CANDIDATE="clang-23" ;;
-    g++*) C_COMPILER_CANDIDATE="${COMPILER_NAME%++}" ;;
-    clang++*) C_COMPILER_CANDIDATE="${COMPILER_NAME%++}" ;;
-    *) C_COMPILER_CANDIDATE="" ;;
-  esac
+  C_COMPILER_CANDIDATE=""
+  if C_COMPILER_CANDIDATE="$(default_c_compiler_name "$COMPILER_NAME")"; then
+    :
+  else
+    C_COMPILER_CANDIDATE=""
+  fi
   if [[ -n "$C_COMPILER_CANDIDATE" ]] &&
      command -v "$C_COMPILER_CANDIDATE" >/dev/null 2>&1; then
     C_COMPILER_FLAGS=(-DCMAKE_C_COMPILER="$C_COMPILER_CANDIDATE")

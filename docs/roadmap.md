@@ -80,8 +80,8 @@ roadmap records what exists and what comes next.
       checks).
 - [x] Style, architecture, and repository conformance checks.
 - [x] Smart path-based test selection in CI.
-- [x] GCC 16 and Clang 23 Debug/Release CI, GCC/Clang ASan+UBSan, and native
-      ARM64 NEON tests.
+- [x] GCC 16 and Clang 23 Debug/Release CI, GCC/Clang ASan+UBSan, Clang
+      ThreadSanitizer cache regression tests, and native ARM64 NEON tests.
 - [x] Four Clang libFuzzer targets and long-running sanitizer stress loops.
 - [x] Benchmark harness with parse, typed, on-demand, and SIMD scenarios;
       native x86 GCC 16/Clang 23, Intel SDE AVX-512, QEMU CPU models, and
