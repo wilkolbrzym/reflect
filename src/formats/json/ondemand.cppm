@@ -991,7 +991,7 @@ class direct_reader {
         validate_utf8_{options.validate_utf8} {}
 
   template <class T>
-  bool read(T& out) {
+  [[gnu::always_inline]] inline bool read(T& out) {
     return parse_value(out) && pos_ == size_;
   }
 
@@ -1333,7 +1333,7 @@ class direct_reader {
 
 
 
-  [[gnu::always_inline]] inline bool match_key(std::string_view expected) noexcept {
+  [[gnu::noinline]] bool match_key_general(std::string_view expected) noexcept {
     if (pos_ >= size_ || data_[pos_] != '"') {
       return false;
     }
@@ -1352,43 +1352,63 @@ class direct_reader {
     return true;
   }
 
+  [[gnu::always_inline]] inline bool match_key(std::string_view expected) noexcept {
+    if (pos_ >= size_ || data_[pos_] != '"') {
+      return false;
+    }
+    const std::size_t length = expected.size();
+    if (size_ - pos_ < length + 2U) {
+      return false;
+    }
+    const char* const start = data_ + pos_ + 1;
+    for (std::size_t index = 0; index < length; ++index) {
+      const unsigned char byte =
+          static_cast<unsigned char>(expected[index]);
+      if (byte < 0x20U || byte >= 0x80U || byte == '"' || byte == '\\') {
+        return match_key_general(expected);
+      }
+      if (static_cast<unsigned char>(start[index]) != byte) {
+        return false;
+      }
+    }
+    if (start[length] != '"') {
+      return false;
+    }
+    pos_ += length + 2U;
+    return true;
+  }
+
+  template <std::size_t FieldIndex, std::size_t FieldCount, class T,
+            class Tuple>
+  [[gnu::always_inline]] inline bool parse_struct_field(
+      T& out, const Tuple& descriptors) {
+    if constexpr (FieldIndex >= FieldCount) {
+      return true;
+    } else {
+      if constexpr (FieldIndex != 0) {
+        if (pos_ >= size_ || data_[pos_] != ',') {
+          return false;
+        }
+        ++pos_;
+      }
+      const auto& descriptor = std::get<FieldIndex>(descriptors);
+      if (!match_key(descriptor.name) || !consume(':')) {
+        return false;
+      }
+      if (!parse_value(out.*(descriptor.member))) {
+        return false;
+      }
+      return parse_struct_field<FieldIndex + 1, FieldCount>(out, descriptors);
+    }
+  }
+
   template <class T, class Tuple, std::size_t... Index>
   [[gnu::always_inline]] inline bool parse_struct(T& out, const Tuple& descriptors,
                     std::index_sequence<Index...>) {
     if (!consume('{')) {
       return false;
     }
-    bool ok = true;
-    bool first = true;
-    auto parse_field = [&](auto constant) {
-      constexpr std::size_t FieldIndex = decltype(constant)::value;
-      if (!ok) {
-        return;
-      }
-        if (!first) {
-        if (pos_ >= size_ || data_[pos_] != ',') {
-          ok = false;
-          return;
-        }
-        ++pos_;
-          }
-      first = false;
-      const auto& descriptor = std::get<FieldIndex>(descriptors);
-      if (!match_key(descriptor.name)) {
-        ok = false;
-        return;
-      }
-      if (!consume(':')) {
-        ok = false;
-        return;
-      }
-      if (!parse_value(out.*(descriptor.member))) {
-        ok = false;
-        return;
-      }
-    };
-    for_each_index<sizeof...(Index)>(parse_field);
-    if (!ok) {
+    if (!parse_struct_field<0, sizeof...(Index)>(out, descriptors)) {
       return false;
     }
     if (pos_ >= size_ || data_[pos_] != '}') {
@@ -1398,48 +1418,37 @@ class direct_reader {
     return true;
   }
 
+  template <std::size_t ElementIndex, std::size_t ElementCount, class T>
+  [[gnu::always_inline]] inline bool parse_fixed_element(T& out) {
+    if constexpr (ElementIndex >= ElementCount) {
+      return true;
+    } else {
+      if constexpr (ElementIndex != 0) {
+        if (pos_ >= size_ || data_[pos_] != ',') {
+          return false;
+        }
+        ++pos_;
+      }
+      if (!parse_value(std::get<ElementIndex>(out))) {
+        return false;
+      }
+      return parse_fixed_element<ElementIndex + 1, ElementCount>(out);
+    }
+  }
+
   template <class T, std::size_t... Index>
   [[gnu::always_inline]] inline bool parse_fixed(T& out, std::index_sequence<Index...>) {
     if (!consume('[')) {
       return false;
     }
-    if constexpr (sizeof...(Index) == 0) {
-        if (pos_ >= size_ || data_[pos_] != ']') {
-        return false;
-      }
-      ++pos_;
-      return true;
-    } else {
-      bool ok = true;
-      bool first = true;
-      auto parse_element = [&](auto constant) {
-        constexpr std::size_t ElementIndex = decltype(constant)::value;
-        if (!ok) {
-          return;
-        }
-        if (!first) {
-                if (pos_ >= size_ || data_[pos_] != ',') {
-            ok = false;
-            return;
-          }
-          ++pos_;
-        }
-        first = false;
-        if (!parse_value(std::get<ElementIndex>(out))) {
-          ok = false;
-          return;
-        }
-      };
-      for_each_index<sizeof...(Index)>(parse_element);
-      if (!ok) {
-        return false;
-      }
-        if (pos_ >= size_ || data_[pos_] != ']') {
-        return false;
-      }
-      ++pos_;
-      return true;
+    if (!parse_fixed_element<0, sizeof...(Index)>(out)) {
+      return false;
     }
+    if (pos_ >= size_ || data_[pos_] != ']') {
+      return false;
+    }
+    ++pos_;
+    return true;
   }
 
   template <class T>
@@ -1522,11 +1531,10 @@ class direct_reader {
           return false;
         }
         std::string key{key_text};
-        if (out.find(key) != out.end()) {
+        const auto [entry, inserted] = out.try_emplace(std::move(key));
+        if (!inserted) {
           return false;
         }
-        const auto [entry, inserted] = out.try_emplace(std::move(key));
-        static_cast<void>(inserted);
         if (!parse_value(entry->second)) {
           return false;
         }
@@ -5095,9 +5103,7 @@ template <class T>
 bool direct_parse(std::string_view input,
                   const engine::format::parse_options& options, T& out) {
   direct_reader reader{input, options};
-  T candidate{};
-  if (reader.read(candidate)) {
-    out = std::move(candidate);
+  if (reader.read(out)) {
     return true;
   }
   engine::result<document> doc = document::parse(input, options);
