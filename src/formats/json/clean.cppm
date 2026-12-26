@@ -80,6 +80,37 @@ engine::result<std::string> shape(std::string_view input);
 
 namespace detail {
 
+// Small whitespace-only documents are rejected before any scanner or model
+// setup. The diagnostic matches the scanner's end-of-input error exactly.
+inline bool tiny_whitespace_only(std::string_view input) noexcept {
+  if (input.empty()) {
+    return true;
+  }
+  const char first = input.front();
+  if (first != ' ' && first != '\t' && first != '\n' && first != '\r') {
+    return false;
+  }
+  if (input.size() > 128U) {
+    return false;
+  }
+  for (const char byte : input) {
+    if (byte != ' ' && byte != '\t' && byte != '\n' && byte != '\r') {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> tiny_whitespace_error(
+    std::string_view input) {
+  engine::error error;
+  error.offset = input.size();
+  error.message = "unexpected end of input";
+  error.code = engine::error_code::unexpected_eof;
+  engine::locate_error(input, error);
+  return std::unexpected<engine::error>{std::move(error)};
+}
+
 inline constexpr char hex_digits[] = "0123456789abcdef";
 
 [[nodiscard]] inline std::unexpected<engine::error> failure(
@@ -1312,7 +1343,9 @@ class pretty_writer {
       : input_(input), index_(index), options_(options), out_(target_) {}
 
   std::string run() {
-    target_.reserve(input_.size() + input_.size() / 2 + 64);
+    if (input_.size() > 15U) {
+      target_.reserve(input_.size() + input_.size() / 2 + 64);
+    }
     emit(0, 0);
     if (options_.trailing_newline) {
       out_.put('\n');
@@ -1928,10 +1961,9 @@ inline void minify_block(minify_state& state, const char* data,
   }
 }
 
-inline std::string minify_validated(std::string_view input) {
-  std::string out(input.size(), '\0');
+inline std::size_t minify_into_buffer(std::string_view input, char* dst) {
   detail::minify_state state;
-  state.dst = out.data();
+  state.dst = dst;
   std::size_t position = 0;
   constexpr std::size_t kBatchBlocks = 8;
   constexpr std::size_t kBatchBytes = kBatchBlocks * 64;
@@ -1955,7 +1987,25 @@ inline std::string minify_validated(std::string_view input) {
     detail::minify_block(state, data + position, tail,
                          simd::classify_tail(data + position, tail));
   }
-  out.resize(state.written);
+  return state.written;
+}
+
+[[gnu::noinline]] inline std::string minify_validated_small(
+    std::string_view input) {
+  constexpr std::size_t kSmallOutputLimit = 512U;
+  char output[kSmallOutputLimit];
+  const std::size_t written = minify_into_buffer(input, output);
+  return std::string(output, written);
+}
+
+inline std::string minify_validated(std::string_view input) {
+  constexpr std::size_t kSmallOutputLimit = 512U;
+  if (input.size() <= kSmallOutputLimit) {
+    return minify_validated_small(input);
+  }
+  std::string out(input.size(), '\0');
+  const std::size_t written = minify_into_buffer(input, out.data());
+  out.resize(written);
   return out;
 }
 
@@ -2098,6 +2148,9 @@ inline std::string digest::hex() const {
 }
 
 inline engine::result<std::string> minify(std::string_view input) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<scanner::structural_index> index = scanner::build(input);
   if (!index) {
     return std::unexpected<engine::error>{std::move(index.error())};
@@ -2107,6 +2160,9 @@ inline engine::result<std::string> minify(std::string_view input) {
 
 inline engine::result<std::string> pretty(std::string_view input,
                                           const pretty_options& options) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<scanner::structural_index> index = scanner::build(input);
   if (!index) {
     return std::unexpected<engine::error>{std::move(index.error())};
@@ -2117,6 +2173,9 @@ inline engine::result<std::string> pretty(std::string_view input,
 
 inline engine::result<std::string> canonical(std::string_view input,
                                              const canonical_options& options) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::format::parse_options parse_options;
   parse_options.duplicates = options.duplicates;
   engine::result<scanner::structural_index> index =
@@ -2134,6 +2193,9 @@ inline engine::result<std::string> canonical(std::string_view input,
 
 inline engine::result<std::string> prune(std::string_view input,
                                          const prune_options& options) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<engine::document> parsed = parser::parse(input);
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};
@@ -2142,7 +2204,9 @@ inline engine::result<std::string> prune(std::string_view input,
     return reflect::json::stringify(*parsed);
   }
   std::string out;
-  out.reserve(input.size() + 64);
+  if (input.size() > 32U) {
+    out.reserve(input.size() + 64);
+  }
   detail::compact_buffer buffer{out};
   detail::prune_writer writer{options, buffer};
   if (!writer.emit(parsed->root())) {
@@ -2189,6 +2253,9 @@ inline engine::result<std::string> merge(std::string_view left,
 }
 
 inline engine::result<digest> fingerprint(std::string_view input) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<std::string> canonical_text = canonical(input);
   if (!canonical_text) {
     return std::unexpected<engine::error>{std::move(canonical_text.error())};
@@ -2202,6 +2269,9 @@ inline engine::result<digest> fingerprint(std::string_view input) {
 }
 
 inline engine::result<std::string> shape(std::string_view input) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<engine::document> parsed = parser::parse(input);
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};
