@@ -2511,3 +2511,149 @@ static void check_equal_msg(const A& actual, const B& expected,
             fail("deep compact validate failed");
           }
         }};
+
+template <class T>
+void expect_result_equal(const reflect::engine::result<T>& actual,
+                         const reflect::engine::result<T>& expected,
+                         const std::string& context,
+                         std::source_location location =
+                             std::source_location::current()) {
+  if (actual.has_value() != expected.has_value()) {
+    fail("status mismatch: " + context, location);
+    return;
+  }
+  if (actual.has_value()) {
+    if (!(*actual == *expected)) {
+      fail("value mismatch: " + context, location);
+    }
+    return;
+  }
+  expect_same_error(actual.error(), expected.error(), context, location);
+}
+
+// @test lazy_scan.view_numeric_getter_parity
+[[maybe_unused]] static const registrar test_lazy_scan_view_numeric_getter_parity{
+    "lazy_scan.view_numeric_getter_parity", [] {
+      using reflect::json::lazy::view;
+      const std::vector<std::string> values{
+          "0",
+          "-0",
+          "1",
+          "-1",
+          "127",
+          "128",
+          "-128",
+          "-129",
+          "255",
+          "256",
+          "-255",
+          "-256",
+          "32767",
+          "32768",
+          "-32768",
+          "-32769",
+          "65535",
+          "65536",
+          "-65535",
+          "-65536",
+          "2147483647",
+          "2147483648",
+          "-2147483648",
+          "-2147483649",
+          "4294967295",
+          "4294967296",
+          "-4294967295",
+          "-4294967296",
+          "9223372036854775807",
+          "9223372036854775808",
+          "-9223372036854775808",
+          "-9223372036854775809",
+          "18446744073709551615",
+          "18446744073709551616",
+          "1.0",
+          "1e2",
+          "-0.0",
+          "1.5e300",
+          "true",
+          "false",
+          "null",
+          "\"12\"",
+          "\"text\"",
+          "[1]",
+          "{\"a\":1}",
+      };
+      std::string input = "{";
+      for (std::size_t i = 0; i < values.size(); ++i) {
+        if (i != 0) {
+          input.push_back(',');
+        }
+        input += "\"v" + std::to_string(i) + "\":" + values[i];
+      }
+      input.push_back('}');
+
+      auto lazy = lazy_document::scan(input);
+      if (!lazy) {
+        fail("numeric getter lazy scan failed");
+        return;
+      }
+      auto root = lazy->root();
+      if (!root || !root->is_object()) {
+        fail("numeric getter root must be an object");
+        return;
+      }
+      auto eager = reflect::json::ondemand::parse(input);
+      if (!eager) {
+        fail("numeric getter ondemand parse failed");
+        return;
+      }
+      const auto eager_root = eager->root();
+      for (std::size_t i = 0; i < values.size(); ++i) {
+        const std::string key = "v" + std::to_string(i);
+        auto found = root->find_field(key);
+        if (!found || !found->has_value()) {
+          fail("numeric getter lookup failed for " + key);
+          continue;
+        }
+        const view& actual = **found;
+        const auto expected = eager_root.find_field(key);
+        if (!expected.has_value()) {
+          fail("numeric getter ondemand lookup failed for " + key);
+          continue;
+        }
+        const auto& reference = *expected;
+        const std::string context = key + " (" + values[i] + ")";
+        const auto a_int64 = actual.get_int64();
+        const auto e_int64 = reference.get_int64();
+        expect_result_equal(a_int64, e_int64, context + " get_int64");
+        const auto a_int32 = actual.get_int32();
+        const auto e_int32 = reference.get_int32();
+        expect_result_equal(a_int32, e_int32, context + " get_int32");
+        const auto a_int16 = actual.get_int16();
+        const auto e_int16 = reference.get_int16();
+        expect_result_equal(a_int16, e_int16, context + " get_int16");
+        const auto a_int8 = actual.get_int8();
+        const auto e_int8 = reference.get_int8();
+        expect_result_equal(a_int8, e_int8, context + " get_int8");
+        const auto a_uint64 = actual.get_uint64();
+        const auto e_uint64 = reference.get_uint64();
+        expect_result_equal(a_uint64, e_uint64, context + " get_uint64");
+        const auto a_uint32 = actual.get_uint32();
+        const auto e_uint32 = reference.get_uint32();
+        expect_result_equal(a_uint32, e_uint32, context + " get_uint32");
+        const auto a_uint16 = actual.get_uint16();
+        const auto e_uint16 = reference.get_uint16();
+        expect_result_equal(a_uint16, e_uint16, context + " get_uint16");
+        const auto a_uint8 = actual.get_uint8();
+        const auto e_uint8 = reference.get_uint8();
+        expect_result_equal(a_uint8, e_uint8, context + " get_uint8");
+        const auto a_double = actual.get_double();
+        const auto e_double = reference.get_double();
+        expect_result_equal(a_double, e_double, context + " get_double");
+        const auto a_bool = actual.get_bool();
+        const auto e_bool = reference.get_bool();
+        expect_result_equal(a_bool, e_bool, context + " get_bool");
+        const auto a_string = actual.get_string();
+        const auto e_string = reference.get_string();
+        expect_result_equal(a_string, e_string, context + " get_string");
+      }
+    }};
