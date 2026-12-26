@@ -127,6 +127,26 @@ Pointer rules (RFC 6901):
 - All pointer/typed lookup errors created from DOM values have offset 0,
   line 0, column 0, and the pointer string in `path`.
 
+## Pointer token helpers
+
+```cpp
+[[nodiscard]] inline std::string escape_pointer_token(std::string_view token);
+[[nodiscard]] inline std::optional<std::string> unescape_pointer_token(
+    std::string_view token);
+```
+
+- `escape_pointer_token` escapes one RFC 6901 reference token: `~` becomes
+  `~0` and `/` becomes `~1`; all other bytes are copied unchanged. The empty
+  token returns an empty string. Output is deterministic and allocation may
+  throw `std::bad_alloc`.
+- `unescape_pointer_token` decodes `~1` to `/` and `~0` to `~` left to right.
+  A `~` followed by any byte other than `0` or `1`, including a trailing `~`,
+  returns `std::nullopt`. Other bytes are copied unchanged, and the empty
+  token returns an empty string.
+- The two helpers are exact inverses for every token that contains no `~`
+  escape ambiguity: `unescape_pointer_token(escape_pointer_token(token))`
+  returns `token` for all byte strings.
+
 ## DOM parity helpers
 
 Project-original helpers with simdjson-like accessor naming. Each checked

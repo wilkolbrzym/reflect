@@ -118,6 +118,30 @@ inline constexpr std::string_view error_code_name(error_code code) noexcept {
   return "custom";
 }
 
+// True for codes produced while scanning, parsing, or validating malformed
+// input: syntax, unexpected_eof, invalid_literal, invalid_string,
+// invalid_escape, invalid_utf8, invalid_number, number_out_of_range,
+// max_depth, trailing_data, and duplicate_key. Access, conversion, patch,
+// conflict, custom, and unknown numeric values return false.
+inline constexpr bool is_syntax_error(error_code code) noexcept {
+  switch (code) {
+    case error_code::syntax:
+    case error_code::unexpected_eof:
+    case error_code::invalid_literal:
+    case error_code::invalid_string:
+    case error_code::invalid_escape:
+    case error_code::invalid_utf8:
+    case error_code::invalid_number:
+    case error_code::number_out_of_range:
+    case error_code::max_depth:
+    case error_code::trailing_data:
+    case error_code::duplicate_key:
+      return true;
+    default:
+      return false;
+  }
+}
+
 struct error {
   std::size_t offset = 0;
   std::string message;
@@ -163,9 +187,10 @@ inline void locate_error(std::string_view input, error& value) noexcept {
       column > column_limit ? column_limit : column);
 }
 
-// Render a compact diagnostic with line/column, byte offset, optional path,
-// and a caret line. Format-neutral: the engine only locates the reported byte.
-inline std::string format_error(std::string_view input, const error& value) {
+// Render a compact diagnostic header without a source snippet:
+// `line L, column C (byte B): message` when located, otherwise
+// `byte B: message`, followed by ` at <path>` when path is nonempty.
+inline std::string format_error(const error& value) {
   std::string out;
   if (value.line != 0) {
     out += "line ";
@@ -185,6 +210,13 @@ inline std::string format_error(std::string_view input, const error& value) {
     out += " at ";
     out += value.path;
   }
+  return out;
+}
+
+// Render a compact diagnostic with line/column, byte offset, optional path,
+// and a caret line. Format-neutral: the engine only locates the reported byte.
+inline std::string format_error(std::string_view input, const error& value) {
+  std::string out = format_error(value);
   const std::size_t offset =
       value.offset > input.size() ? input.size() : value.offset;
   std::size_t line_start = 0;
@@ -1154,6 +1186,8 @@ struct value_access;
 }  // namespace detail
 
 class value;
+class array_view;
+class object_view;
 
 class document {
  public:
@@ -1176,6 +1210,11 @@ class document {
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
+  std::string_view key_at(std::size_t index) const noexcept;
+  std::optional<value> find(std::string_view key) const noexcept;
+  array_view elements() const noexcept;
+  object_view members() const noexcept;
+  object_view items() const noexcept;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   // Out-of-line hook bridge: builds the flat DOM witness and submits it to
   // the active ReflectSan runtime with the supplied static site id.
@@ -1274,6 +1313,7 @@ class value {
   bool is_null() const noexcept;
   bool is_bool() const noexcept;
   bool is_int64() const noexcept;
+  bool is_integer() const noexcept { return is_int64(); }
   bool is_double() const noexcept;
   bool is_number() const noexcept;
   bool is_string() const noexcept;
@@ -1316,6 +1356,9 @@ class value {
   }
   std::string_view key_at(std::size_t index) const noexcept;
   std::optional<value> find(std::string_view key) const noexcept;
+  array_view elements() const noexcept;
+  object_view members() const noexcept;
+  object_view items() const noexcept;
 
  private:
   friend class document;
@@ -1344,6 +1387,97 @@ class value {
 
   const document* doc_ = nullptr;
   const document::node* node_ = nullptr;
+};
+
+// Member entry produced by object_view iteration.
+struct member_view {
+  std::string_view key;
+  reflect::engine::value value;
+};
+
+// Non-owning iteration view over an array value. For non-array values and
+// invalid handles the view is empty. Element handles refer to the same
+// document and depend on its lifetime.
+class array_view {
+ public:
+  class iterator {
+   public:
+    value operator*() const noexcept { return container_[index_]; }
+    iterator& operator++() noexcept {
+      ++index_;
+      return *this;
+    }
+    bool operator==(const iterator& other) const noexcept {
+      return index_ == other.index_;
+    }
+    bool operator!=(const iterator& other) const noexcept {
+      return !(*this == other);
+    }
+
+   private:
+    friend class array_view;
+    iterator(value container, std::size_t index) noexcept
+        : container_(container), index_(index) {}
+    value container_;
+    std::size_t index_ = 0;
+  };
+
+  array_view() noexcept = default;
+  iterator begin() const noexcept { return iterator{container_, 0}; }
+  iterator end() const noexcept { return iterator{container_, size_}; }
+  std::size_t size() const noexcept { return size_; }
+  bool empty() const noexcept { return size_ == 0; }
+
+ private:
+  friend class value;
+  array_view(value container, std::size_t size) noexcept
+      : container_(container), size_(size) {}
+  value container_;
+  std::size_t size_ = 0;
+};
+
+// Non-owning iteration view over an object value. For non-object values and
+// invalid handles the view is empty. Members are visited in stored order,
+// preserving duplicate keys in low-level documents.
+class object_view {
+ public:
+  class iterator {
+   public:
+    member_view operator*() const noexcept {
+      return member_view{container_.key_at(index_),
+                         container_[std::size_t{index_}]};
+    }
+    iterator& operator++() noexcept {
+      ++index_;
+      return *this;
+    }
+    bool operator==(const iterator& other) const noexcept {
+      return index_ == other.index_;
+    }
+    bool operator!=(const iterator& other) const noexcept {
+      return !(*this == other);
+    }
+
+   private:
+    friend class object_view;
+    iterator(value container, std::size_t index) noexcept
+        : container_(container), index_(index) {}
+    value container_;
+    std::size_t index_ = 0;
+  };
+
+  object_view() noexcept = default;
+  iterator begin() const noexcept { return iterator{container_, 0}; }
+  iterator end() const noexcept { return iterator{container_, size_}; }
+  std::size_t size() const noexcept { return size_; }
+  bool empty() const noexcept { return size_ == 0; }
+
+ private:
+  friend class value;
+  object_view(value container, std::size_t size) noexcept
+      : container_(container), size_(size) {}
+  value container_;
+  std::size_t size_ = 0;
 };
 
 namespace detail {
@@ -1802,6 +1936,24 @@ inline std::optional<value> value::find(std::string_view key) const noexcept {
   return std::nullopt;
 }
 
+inline array_view value::elements() const noexcept {
+  if (is_array()) {
+    return array_view{*this, size()};
+  }
+  return {};
+}
+
+inline object_view value::members() const noexcept {
+  if (is_object()) {
+    return object_view{*this, size()};
+  }
+  return {};
+}
+
+inline object_view value::items() const noexcept {
+  return members();
+}
+
 inline value document::root() const noexcept {
   if (nodes_.empty()) {
     return {};
@@ -1839,6 +1991,26 @@ inline value document::operator[](std::string_view key) const noexcept {
 
 inline value document::operator[](std::size_t index) const noexcept {
   return root()[index];
+}
+
+inline std::string_view document::key_at(std::size_t index) const noexcept {
+  return root().key_at(index);
+}
+
+inline std::optional<value> document::find(std::string_view key) const noexcept {
+  return root().find(key);
+}
+
+inline array_view document::elements() const noexcept {
+  return root().elements();
+}
+
+inline object_view document::members() const noexcept {
+  return root().members();
+}
+
+inline object_view document::items() const noexcept {
+  return root().items();
 }
 
 template <std::integral I>
