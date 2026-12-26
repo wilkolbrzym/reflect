@@ -951,10 +951,6 @@ struct fast_decimal_parse_result {
   if (p == end) {
     return result;
   }
-  // The SWAR digit probe only pays off on longer tokens: short decimal forms
-  // typically contain fewer than eight digits per run and would pay for a
-  // failed probe at each run boundary.
-  const bool use_swar = static_cast<std::size_t>(end - begin) >= 16U;
   bool negative = false;
   if (*p == '-') {
     negative = true;
@@ -963,86 +959,69 @@ struct fast_decimal_parse_result {
       return result;
     }
   }
-  if (*p < '0' || *p > '9') {
+  const char first = *p;
+  if (first < '0' || first > '9') {
     return result;
   }
   std::uint64_t mantissa = 0;
-  std::uint32_t significant = 0;
-  bool any_nonzero = false;
-  if (*p == '0') {
+  std::int64_t frac_digits = 0;
+  std::size_t total_digits = 0;
+  const char* digits_begin = nullptr;
+  if (first == '0') {
     ++p;
     if (p < end && *p >= '0' && *p <= '9') {
       return result;
     }
   } else {
-    while (p < end) {
-      if (use_swar && significant <= 11U &&
-          static_cast<std::size_t>(end - p) >= 8U) {
-        std::uint64_t chunk = 0;
-        if (decimal_all_digits8(decimal_load_u64_le(p), chunk)) {
-          mantissa = mantissa * 100000000ULL + chunk;
-          significant += 8U;
-          any_nonzero = true;
-          p += 8;
-          continue;
-        }
+    digits_begin = p;
+    while (static_cast<std::size_t>(end - p) >= 8U) {
+      std::uint64_t chunk = 0;
+      if (!decimal_all_digits8(decimal_load_u64_le(p), chunk)) {
+        break;
       }
-      while (p < end) {
-        const char current = *p;
-        if (current < '0' || current > '9') {
-          break;
-        }
-        if (significant == 19U) {
-          return result;
-        }
-        mantissa =
-            mantissa * 10U + static_cast<std::uint64_t>(current - '0');
-        ++significant;
-        any_nonzero = true;
-        ++p;
-      }
-      break;
+      mantissa = mantissa * 100000000ULL + chunk;
+      p += 8;
     }
+    while (p < end) {
+      const char current = *p;
+      if (current < '0' || current > '9') {
+        break;
+      }
+      mantissa = mantissa * 10U + static_cast<std::uint64_t>(current - '0');
+      ++p;
+    }
+    total_digits = static_cast<std::size_t>(p - digits_begin);
   }
-  std::int64_t fraction_digits = 0;
   if (p < end && *p == '.') {
     ++p;
     const char* const fraction_begin = p;
+    if (digits_begin == nullptr) {
+      digits_begin = fraction_begin;
+    }
+    while (static_cast<std::size_t>(end - p) >= 8U) {
+      std::uint64_t chunk = 0;
+      if (!decimal_all_digits8(decimal_load_u64_le(p), chunk)) {
+        break;
+      }
+      mantissa = mantissa * 100000000ULL + chunk;
+      p += 8;
+    }
     while (p < end) {
-      if (use_swar && any_nonzero && significant <= 11U &&
-          static_cast<std::size_t>(end - p) >= 8U) {
-        std::uint64_t chunk = 0;
-        if (decimal_all_digits8(decimal_load_u64_le(p), chunk)) {
-          mantissa = mantissa * 100000000ULL + chunk;
-          significant += 8U;
-          fraction_digits += 8;
-          p += 8;
-          continue;
-        }
+      const char current = *p;
+      if (current < '0' || current > '9') {
+        break;
       }
-      while (p < end) {
-        const char current = *p;
-        if (current < '0' || current > '9') {
-          break;
-        }
-        if (significant == 19U) {
-          return result;
-        }
-        ++p;
-        ++fraction_digits;
-        const unsigned digit = static_cast<unsigned>(current - '0');
-        if (any_nonzero || digit != 0U) {
-          mantissa = mantissa * 10U + static_cast<std::uint64_t>(digit);
-          ++significant;
-          any_nonzero = true;
-        }
-      }
-      break;
+      mantissa = mantissa * 10U + static_cast<std::uint64_t>(current - '0');
+      ++p;
     }
     if (p == fraction_begin) {
       return result;
     }
+    const char* const fraction_end = p;
+    frac_digits = static_cast<std::int64_t>(fraction_end - fraction_begin);
+    total_digits += static_cast<std::size_t>(frac_digits);
   }
+  const char* const mantissa_end = p;
   std::int64_t exponent = 0;
   bool exponent_saturated = false;
   if (p < end && (*p == 'e' || *p == 'E')) {
@@ -1074,7 +1053,26 @@ struct fast_decimal_parse_result {
     }
     exponent = exponent_negative ? -magnitude : magnitude;
   }
-  if (!any_nonzero) {
+  if (total_digits > 19U) {
+    std::size_t significant = 0;
+    bool seen_nonzero = false;
+    for (const char* q = digits_begin; q < mantissa_end; ++q) {
+      const char current = *q;
+      if (current == '.') {
+        continue;
+      }
+      if (current != '0') {
+        seen_nonzero = true;
+      }
+      if (seen_nonzero) {
+        ++significant;
+      }
+    }
+    if (significant > 19U) {
+      return result;
+    }
+  }
+  if (mantissa == 0) {
     result.ok = true;
     result.end = p;
     result.value = negative ? -0.0 : 0.0;
@@ -1083,7 +1081,7 @@ struct fast_decimal_parse_result {
   if (exponent_saturated) {
     return result;
   }
-  const std::int64_t power = exponent - fraction_digits;
+  const std::int64_t power = exponent - frac_digits;
   double value = 0.0;
   if (power >= -22 && power <= 22 &&
       mantissa <= (std::uint64_t{1} << 53U)) {
