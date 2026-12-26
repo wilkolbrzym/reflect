@@ -405,16 +405,16 @@ void expect_lazy_parity(std::string_view input, const parse_options& options,
         check(scanned->stage1_only(), "expected stage1-only path");
         expect_events_equal(drain(*scanned), reference_events(*eager), input);
       }
-      auto strict = lazy_document::scan(bytes({'"', 0xFF, '"'}));
+      const std::string strict_input = bytes({'"', 0xFF, '"'});
+      auto strict = lazy_document::scan(strict_input);
       if (!strict) {
         fail("lazy scan should accept stage1-valid input until traversal");
       }
       auto strict_error = strict->validate();
-      auto canonical = reflect::json::scanner::build(bytes({'"', 0xFF, '"'}));
+      auto canonical = reflect::json::scanner::build(strict_input);
       check(!canonical.has_value(), "canonical strict build must fail");
       check(!strict_error.has_value(), "strict lazy validate must fail");
-      expect_same_error(strict_error.error(), canonical.error(),
-                        bytes({'"', 0xFF, '"'}));
+      expect_same_error(strict_error.error(), canonical.error(), strict_input);
     }};
 
 // @test lazy_scan.invalid_errors_match_scanner
