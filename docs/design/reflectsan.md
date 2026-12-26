@@ -2,14 +2,17 @@
 
 Status: design proposal for issue #68 with implemented core, runtime, shadow,
 report, replay, and standalone `reflectsan_rt` C ABI layers, the opt-in
-`reflectsan` CLI, and opt-in witness hooks. This document separates the
-implemented `reflect.sanitize.core`, `reflect.sanitize.runtime`,
+`reflectsan` CLI, opt-in witness hooks, and an opt-in Clang 23 pass plugin
+prototype for scalar integer division/remainder, signed overflow, and shift
+exponent checks. This document
+separates the implemented `reflect.sanitize.core`, `reflect.sanitize.runtime`,
 `reflect.sanitize.shadow`, complete `reflectsan.report.v1` writer with
 allocation-free fatal output, deterministic shadow/quarantine slice, replay
-artifacts, standalone C ABI runtime library slice, CLI subcommands, and opt-in
-Reflect witness hooks from the compiler pass, automatic hook insertion, and
-full CI integration that remain proposed. Unless a section is explicitly
-marked "Implemented", the artifacts described here do not exist yet.
+artifacts, standalone C ABI runtime library slice, CLI subcommands, opt-in
+Reflect witness hooks, and the compiler pass prototype from the full compiler
+check inventory, GCC plugin, automatic hook insertion, and full CI integration
+that remain proposed. Unless a section is explicitly marked "Implemented", the
+artifacts described here do not exist yet.
 
 ## 1. Summary
 
@@ -413,6 +416,105 @@ A fixed SSA walk cap or fixed recursion cap is allowed only if hitting the
 cap returns unknown and emits the check. Rule order is fixed and documented;
 a certificate names the single deciding rule.
 
+### 8.1 Implemented prototype rule slice
+
+The optional Clang 23 new-pass-manager plugin in `tools/reflectsan_plugin`
+implements four scalar integer arithmetic check classes:
+
+- `ubsan_division_by_zero` (`sdiv`, `udiv`, `srem`, `urem` divisor nonzero)
+  and `ubsan_division_overflow` (signed `sdiv`/`srem` with
+  `dividend == INT_MIN && divisor == -1`);
+- `ubsan_signed_overflow` for scalar `add`, `sub`, and `mul` instructions with
+  the `nsw` flag, including unary negation lowered as `sub nsw 0, x`; unsigned
+  wrapping operations without `nsw` are deliberate and are not candidates;
+- `ubsan_shift_exponent` for scalar `shl`, `lshr`, and `ashr` when the
+  unsigned exponent is not below the operand bit width, which rejects both
+  negative and too-large counts with one unsigned comparison. Negative left
+  operands of signed left shifts are not instrumented in this slice because
+  scalar shift IR does not encode signedness; that check class remains open.
+
+Every candidate site starts `checked`; the plugin evaluates the rules below in
+this fixed order and stops at the first deciding rule. Only the three rules
+applicable to these integer checks can decide in this slice;
+`dominating-lifetime`, `nonnull`, `alignment`, `alias-not-lifetime`, and
+`witness-static` keep their documented names and order and return unknown.
+
+- `const-range`: for `ubsan_division_by_zero` the check operand is the
+  divisor; a `ConstantInt` divisor decides directly (zero is
+  `proven_violation`, nonzero is `elided`). For `ubsan_division_overflow`
+  both dividend and divisor must be `ConstantInt`; `INT_MIN / -1` is
+  `proven_violation`, every other constant pair is `elided`. For
+  `ubsan_signed_overflow` both operands must be `ConstantInt`; the operation is
+  evaluated at twice the operand width as a signed interval and is
+  `proven_violation` when the exact result is outside the signed width, else
+  `elided`. For `ubsan_shift_exponent` the exponent must be `ConstantInt`; a
+  value at least the operand width is `proven_violation`, otherwise `elided`.
+- `known-bits`: `llvm::computeKnownBits(value, DataLayout)` is evaluated with
+  no assumption cache, profile data, or context instruction. For division by
+  zero, any known-one divisor bit proves nonzero (`elided`). For signed
+  overflow, the check is `elided` when the divisor is a constant other than
+  `-1`, the dividend is a constant other than `INT_MIN`, the divisor has any
+  known-zero bit (ruling out all-ones `-1`), or the dividend has its sign bit
+  known zero or any non-sign bit known one (ruling out `INT_MIN`). The
+  prototype `ubsan_signed_overflow` rule converts each operand's known bits
+  into an exact signed interval: a known nonnegative or known negative value
+  ranges from its known-one bits to the negation of its known-zero mask, and a
+  value with unknown sign ranges from those known-one bits plus the sign bit
+  to the inverse known-zero mask without the sign bit. The interval is
+  propagated through `add`/`sub`/`mul` at twice the operand width and elides
+  the check when both bounds fit the signed width. For `ubsan_shift_exponent`,
+  the maximum unsigned value consistent with the known bits (`~Known.Zero`)
+  must be below the operand width to elide the check.
+- `dominating-bounds`: an `llvm.assume` operand or conditional branch
+  condition must imply `v != bad` at the use for `bad` equal to `0` (divisor),
+  `-1` (divisor), or `INT_MIN` (dividend). Exact supported patterns are
+  `icmp ne v, bad` on the true path, `icmp eq v, bad` on the false path,
+  `sgt`/`slt`/`ugt`/`ult` against zero on the true path when `bad` is zero,
+  `and` on the true path, and `or` on the false path, with a fixed recursion
+  depth cap of 8 that maps to unknown. Operand matching is exact SSA equality,
+  or non-volatile non-atomic loads from the same pointer with no instruction
+  that may write memory between the guard and the use along a unique
+  single-successor chain. The guard block suffix after the guard load must not
+  write, each intermediate block must be the single successor of the previous
+  block that dominates the use with no writes, the chain is capped at 16
+  blocks, and the use block prefix before the use must not write. A conditional
+  branch guard is accepted only when the guarded target has that branch block
+  as its single predecessor and dominates the use block. `llvm.assume` calls
+  are treated as non-writing. For `ubsan_signed_overflow` and
+  `ubsan_shift_exponent`, the same dominance and operand-matching rules collect
+  signed range facts from `slt`/`sle`/`sgt`/`sge` on the true or false path and
+  from unsigned `ult`/`ule`/`uge`/`ugt` when the constant threshold has a clear
+  sign bit, with `and` on the true path and `or` on the false path intersecting
+  facts and the dual paths intersecting only facts proven by both sides. Each
+  dominated operand starts from its full signed type range (or its exact value
+  when constant) and is narrowed by the collected facts; `ubsan_signed_overflow`
+  is elided when the resulting interval operation fits the signed width, and
+  `ubsan_shift_exponent` is elided when the exponent interval is inside
+  `[0, width - 1]`.
+
+`proven_violation` emits an unconditional trap before the operation and moves
+the operation to an unreachable continuation; `checked` emits a guard in fixed
+order (division by zero before signed overflow) that calls the fatal runtime
+handler; `elided` emits no runtime call. Signed overflow guards call
+`llvm.sadd.with.overflow`, `llvm.ssub.with.overflow`, or
+`llvm.smul.with.overflow` and test the overflow result; shift exponent guards
+test `exponent >= bitwidth` unsigned. The pass runs at the pipeline start
+extension point so proof decisions see source-order IR before optimization;
+the manifest records the resulting decisions. Site tuples are
+`(file, line, column, function, check_class)` plus an ordinal assigned in
+sorted tuple order and deterministic candidate order. The file, line, and
+column come from the instruction debug location when present and otherwise
+from the module source filename with line and column zero; the function is
+the IR symbol name. The path is used exactly as emitted by the compiler, so
+repository-relative site identities require a relative compile path or
+`-fdebug-prefix-map`. A folded 32-bit `site_id` or 64-bit `site_key` collision
+between distinct tuples is a fatal compile error that lists both tuples,
+matching the manifest validation contract in section 4.2. The prototype does
+not yet resolve cross-TU inlining to the original debug scope, does not cover
+vector integer division, and does not allocate numeric `core::code` values;
+the arithmetic code range and report-runtime handler integration remain
+follow-up work.
+
 ## 9. Runtime, reporting, ordering, and error model
 
 ### 9.1 Modes
@@ -640,17 +742,44 @@ identity parity including shadow state, report state/rendering, replay
 metadata and artifacts, and diagnostics, and hook fixtures with unchanged
 outputs.
 
-Remaining proposed: Clang and GCC compiler passes, automatic hook insertion,
-DOM/tape C ABI witness spans, CI jobs, fuzzer integration, and the full
-benchmark matrix against ASan, UBSan, and ASan+UBSan. No normal build target
-depends on ReflectSan instrumentation or changes behavior.
+Implemented compiler pass prototype (optional, `REFLECTSAN_PLUGIN=clang`,
+default `OFF`): `tools/reflectsan_plugin/reflectsan_pass.cpp` builds a Clang 23
+new-pass-manager module plugin and `tools/reflectsan_plugin/runtime` provides
+the fatal handler stub. The plugin emits a sorted
+`reflectsan.manifest.v1` site/certificate table matching the existing
+manifest fields, embeds the canonical JSON in an internal constant global
+`__reflectsan_plugin_manifest`, and can write the same bytes to a path through
+`-mllvm -reflectsan-manifest=<path>` or `REFLECTSAN_PLUGIN_MANIFEST=<path>`.
+Checked sites call `__reflectsan_division_by_zero`,
+`__reflectsan_division_overflow`, `__reflectsan_signed_overflow`, or
+`__reflectsan_shift_exponent` with the `site_id`; the prototype runtime
+writes deterministic
+`{"schema":"reflectsan.plugin.report.v1","check_class":"...","site_id":N}` to
+stderr and exits with code 2. Self-test `sanitize.plugin.check` runs only when
+`REFLECTSAN_PLUGIN=clang` and `REFLECT_BUILD_TESTS=ON`; it verifies proof
+statuses and rules for division, signed overflow, and shift exponent sites,
+IR call counts, byte-identical repeated IR and manifest output, no-debug
+location fallback, runtime reports, deterministic checksums for normal and
+optimized builds, and site-key recomputation. See section 8.1 for the exact
+prototype contract.
 
-Host feasibility check: `/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and
-`PassBuilder.h` are not installed; only the Clang 23 compiler and shared
-libraries are present. GCC 16 has no `plugin/include` or `gcc-plugin.h`
-headers. The compiler pass MVP is therefore not buildable or testable on this
-host, and the witness-only configuration remains the supported baseline until
-development headers are available.
+Remaining proposed: full Clang check inventory beyond scalar integer
+arithmetic, signed shift-base checks, vector integer checks, automatic witness
+hook insertion, DOM/tape C ABI witness spans, GCC 16 plugin, runtime report or
+replay integration for pass-emitted sites, arithmetic `core::code` numeric
+assignment, CI jobs, fuzzer integration, and the full benchmark matrix against
+ASan, UBSan, and ASan+UBSan. No normal build target depends on ReflectSan
+instrumentation or changes behavior.
+
+Host feasibility check: `llvm-23-dev` from the configured apt.llvm.org
+repository installs LLVM 23 headers at `/usr/include/llvm-23`, CMake package
+configuration at `/usr/lib/llvm-23/lib/cmake/llvm`, and the new-pass-manager
+plugin header at `llvm/Plugins/PassPlugin.h` (moved from
+`llvm/Passes/PassPlugin.h` in LLVM 23). The plugin prototype builds as a
+`MODULE` linked against the LLVM shared library and loads into `clang++-23`
+with `-fpass-plugin=<path>`; `-fpass-plugin` also works at `-O0` because the
+pass is registered as a pipeline-start extension. GCC 16 still has no
+`plugin/include` or `gcc-plugin.h` headers, so GCC builds remain witness-only.
 
 ## 11. CLI and build modes
 
@@ -665,9 +794,32 @@ UBSan in the same target):
 | `REFLECTSAN_QUARANTINE_BYTES` | size, default `1048576` | Compiled default FIFO quarantine capacity |
 | `REFLECTSAN_REPORT_LIMIT` | count, default `256` | Compiled default deterministic report entry cap |
 
-A `REFLECTSAN_PLUGIN` option selecting `clang` or `gcc` is proposed for the
-compiler pass and is not defined in CMake until plugin development headers
-are available.
+| `REFLECTSAN_PLUGIN` | `OFF` (default), `clang` | Build the optional Clang 23 pass plugin prototype (`reflectsan_plugin`) and its prototype runtime (`reflectsan_plugin_rt`) |
+
+`REFLECTSAN_PLUGIN=clang` requires LLVM 23 development headers and
+`clang++-23`; CMake locates LLVM through `find_package(LLVM 23 CONFIG REQUIRED)`
+and fails with a clear message if the compiler is missing. It does not enable
+witness hooks or change the `reflect` target. Build and test from a separate
+build directory:
+
+```sh
+cmake -S . -B build/reflectsan-plugin -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-23 \
+  -DREFLECT_WARNINGS_AS_ERRORS=ON -DREFLECT_BUILD_TESTS=ON \
+  -DREFLECT_BUILD_EXAMPLES=OFF -DREFLECT_BUILD_BENCHMARKS=OFF \
+  -DREFLECT_BUILD_TOOLS=OFF -DREFLECTSAN_PLUGIN=clang
+cmake --build build/reflectsan-plugin --target reflectsan_plugin reflectsan_plugin_rt
+ctest --test-dir build/reflectsan-plugin -R sanitize.plugin.check --output-on-failure
+```
+
+A translation unit is compiled with
+`-fpass-plugin=<build>/tools/reflectsan_plugin/libreflectsan_plugin.so` (the
+pass is added at the pipeline start extension point), and linked against the
+prototype runtime library; the runtime is built without the plugin. The
+prototype only instruments scalar integer arithmetic checks with
+fatal handlers and a deterministic site manifest; it does not replace ASan or
+UBSan and is not enabled by any default target. `reflectsan compile` still
+does not inject plugin flags.
 
 `reflectsan inspect`, `manifest`, `compile`, `run`, and `help` subcommands are
 implemented in `tools/reflectsan` and build with `REFLECT_BUILD_TOOLS=ON`
@@ -703,11 +855,12 @@ Compiler constraints:
   separate from ReflectSan flags and does not change normal build files. The
   GCC plugin is optional; until it exists, GCC ReflectSan builds provide
   witness checks and runtime APIs only.
-- Host feasibility check: this host has no `/usr/lib/llvm-23/include`,
-  `LLVMConfig.cmake`, or `PassBuilder.h`, and GCC 16 has no plugin headers
-  (`plugin/include` or `gcc-plugin.h`). The compiler pass plugin is not
-  buildable here; witness-only builds remain the supported baseline and the
-  pass MVP stays proposed until development headers are installed.
+- Host feasibility check: LLVM 23 development headers are installable from
+  the configured apt.llvm.org repository (`llvm-23-dev`); the prototype pass
+  builds against `/usr/lib/llvm-23/lib/cmake/llvm` and `llvm/Plugins/PassPlugin.h`.
+  GCC 16 still has no plugin headers (`plugin/include` or `gcc-plugin.h`), so
+  GCC builds remain witness-only. The full check inventory and automatic hook
+  insertion remain proposed; the prototype slice is documented in section 8.1.
 - AVX2 and target attributes: checks around vector accesses cover the whole
   vector byte range or are split per element, and checks must not force
   scalarization or change codegen output. Runtime code is compiled for the
@@ -882,11 +1035,15 @@ target; its acceptance is correctness and bounded, reported overhead.
 
 ## 15. Staged milestones
 
-Status: Phase 0 is complete. Phase 2's opt-in witness hooks, replay artifacts,
-and CLI and part of Phase 4 (witness-overhead measurements and the benchmark
-protocol) are implemented as opt-in slices; the Phase 1 compiler pass, Phase 3
-plugin/fuzz integration, and the full Phase 4 ASan/UBSan comparison matrix
-remain open.
+Status: Phase 0 is complete. Phase 1 has an opt-in Clang 23 pass prototype
+slice for scalar integer division/remainder, signed overflow, and shift
+exponent checks with deterministic proof rules, site manifest, and
+self-tests; the full check inventory remains open.
+Phase 2's opt-in witness hooks, replay artifacts, and CLI and part of Phase 4
+(witness-overhead measurements and the benchmark protocol) are implemented as
+opt-in slices; the full Phase 1 check inventory and automatic hook insertion,
+Phase 3 plugin/fuzz integration (including the GCC plugin), and the full
+Phase 4 ASan/UBSan comparison matrix remain open.
 
 Phase 0 (this change): design specification, threat model, deterministic
 guarantee contract, prototype witness validators, deterministic report
@@ -985,6 +1142,14 @@ required.
 - `src/sanitize/sanitize.cppm`: implemented prototype validators and report
   writer.
 - `tests/sanitize/test_sanitize.cpp`: prototype tests.
+- `tools/reflectsan_plugin/reflectsan_pass.cpp`: optional Clang 23
+  new-pass-manager prototype for scalar integer division/remainder, signed
+  overflow, and shift exponent checks, deterministic proof rules, site
+  certificates, and manifest embedding.
+- `tools/reflectsan_plugin/runtime/reflectsan_plugin_rt.cpp`: fatal prototype
+  handlers for pass-emitted sites.
+- `tools/reflectsan_plugin/tests/check_plugin.py`: optional plugin self-test
+  (proof statuses, IR, determinism, runtime reports, site hashes).
 - `scripts/ci/style_check.py`, `scripts/ci/conformance_check.py`: repository
   style and conformance gates.
 - `.github/workflows/ci.yml`, `.github/workflows/fuzz.yml`,

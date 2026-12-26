@@ -4,13 +4,16 @@ Status: committed measurement protocol. No ReflectSan speed claim is made
 until this protocol is run and raw logs, output checksums, and normalized
 tables are committed alongside the implementation.
 
-Compiler pass status: the host currently provides Clang 23 without LLVM 23
-development headers (`/usr/lib/llvm-23/include`, `LLVMConfig.cmake`, and
-`PassBuilder.h` are absent) and GCC 16 without plugin headers
-(`gcc-plugin.h` and `plugin/include` are absent). ReflectSan `fast` and `full`
-measurements in this protocol therefore refer to witness builds until a
-compiler pass plugin is buildable; no automated instrumentation speed claim
-is made.
+Compiler pass status: LLVM 23 development headers (`llvm-23-dev`,
+`/usr/include/llvm-23`, `/usr/lib/llvm-23/lib/cmake/llvm`, and
+`llvm/Plugins/PassPlugin.h`) are available on the host and the optional
+Clang 23 pass prototype for scalar integer division/remainder, signed overflow,
+and shift exponent checks builds and loads with `-fpass-plugin`. The prototype
+covers only that arithmetic slice with fatal handlers and is not yet fused
+with memory, lifetime, or witness instrumentation, and GCC 16 still has no
+plugin headers. ReflectSan `fast` and `full` measurements in this protocol
+therefore refer to witness builds; no automated instrumentation speed claim is
+made.
 
 ## Purpose and scope
 
@@ -104,6 +107,117 @@ and report the median wall time and median size.
 Publish all results, including slower workloads and `full` regressions.
 Reject unmeasured claims.
 
+## Measurement attempt (2026-12-24, revision 6cdfb94)
+
+No new overhead numbers were recorded for this revision. The planned matrix
+was normal Release versus `REFLECTSAN_ENABLE=ON`, `REFLECTSAN_WITNESS=ON`,
+`REFLECTSAN_MODE=full` Release, both with GCC 16, the repository warning and
+`-fno-builtin-memcpy` flags, `-O3 -DNDEBUG -march=native`, and checksum-checked
+`records` runs of `reflect_bench_parse`, `reflect_bench_ondemand`,
+`reflect_bench_clean`, `reflect_bench_typed`, and `reflect_bench_workloads`.
+Both build directories (`/var/tmp/reflect-build/refsan-core-gcc` and
+`/var/tmp/reflect-build/refsan-witness-gcc`) were queued through the
+repository build helper with `--parallel 2`, but the two shared build slots
+remained occupied by unrelated long-running builds for more than 25 minutes
+and the matrix builds did not start within the run window. No partial run or
+borrowed build directory was used, so the historical tables below remain the
+only committed witness-only measurements and must not be attributed to
+`6cdfb94`. The Clang pass prototype self-test did complete on this host with
+Clang 23.1.8 and LLVM 23 headers; pass-instrumented throughput and compile
+time overhead were not measured because no benchmark drivers were built.
+
+Host record for a future run on this machine: 4 vCPU Intel Xeon CPU @ 2.20GHz
+(2 cores, 2 threads per core), 31 GiB RAM, Linux 6.18.67+ x86_64, GCC 16.0.1
+20260315 (experimental), Clang 23.1.8, CMake 4.4.3, Ninja; build directories
+and flags as listed above. Benchmarks must run serially under
+`/var/tmp/reflect-night-bench.sh` with fixed `REFLECT_ISA=avx2` and identical
+payloads and iterations for both configurations, and outputs must match.
+
+## Witness-only overhead measurement (2026-12-25, revision cfda1b1)
+
+Scope: this run measures the current `REFLECTSAN_ENABLE=ON`,
+`REFLECTSAN_WITNESS=ON`, `REFLECTSAN_MODE=full` hook overhead against the
+normal Release build of the same revision on this host, using the writer-priority
+benchmark helper `/var/tmp/reflect-night-bench.sh`. The compiler pass is not
+applied to either build, so this remains a witness-only measurement and is not
+the full protocol comparison against ASan and UBSan. The source tree revision
+for library and benchmark files is `cfda1b1`; the accompanying change only
+adds plugin, test, and documentation files, so the built binaries match that
+revision's `src/` and `benchmarks/` sources.
+
+Host and toolchain: 4 vCPU Intel(R) Xeon(R) CPU @ 2.20GHz (2 cores, 2 threads
+per core), 31 GiB RAM, Linux 6.18.67+ x86_64, GCC 16.0.1 20260315
+(experimental), CMake 4.4.3, Ninja. Build directories:
+`/var/tmp/reflect-w9-refsan/build/normal` and
+`/var/tmp/reflect-w9-refsan/build/witness`. Both configurations were
+configured and built with:
+
+```sh
+cmake -S /var/tmp/reflect-w9-refsan -B <build> -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-16 \
+  -DCMAKE_CXX_COMPILER=g++-16 \
+  -DCMAKE_CXX_FLAGS="-fno-builtin-memcpy" \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -march=native" \
+  -DREFLECT_WARNINGS_AS_ERRORS=ON -DREFLECT_BUILD_TESTS=OFF \
+  -DREFLECT_BUILD_EXAMPLES=OFF -DREFLECT_BUILD_TOOLS=OFF \
+  -DREFLECT_BUILD_BENCHMARKS=ON
+```
+
+The witness build added `-DREFLECTSAN_ENABLE=ON -DREFLECTSAN_WITNESS=ON
+-DREFLECTSAN_MODE=full`. Both builds ran under the repository build helper
+with `cmake --build <build> --target reflect_bench_parse
+reflect_bench_ondemand reflect_bench_patch reflect_bench_workloads --parallel 2`.
+Measurements ran serially under the exclusive repository benchmark helper with
+`REFLECT_ISA=avx2` and `nice -n 10`. A Python driver invoked each workload three
+times per configuration in alternating order (`normal,witness`, then
+`witness,normal`, then `normal,witness`), with the same arguments for both
+configurations:
+
+```sh
+python3 /var/tmp/reflect-w9-refsan-bench.py
+# invoked through the exclusive benchmark helper:
+/var/tmp/reflect-night-bench.sh 'python3 /var/tmp/reflect-w9-refsan-bench.py'
+```
+
+Each invocation used `--json --iterations 200 --warmup 20 --rounds 1
+--isa avx2` and one of these workload argument sets:
+
+```sh
+reflect_bench_parse --payload records --mode dom_parse --bytes 65536
+reflect_bench_parse --payload records --mode dom_stringify --bytes 65536
+reflect_bench_ondemand --payload records --mode ondemand_parse --bytes 65536
+reflect_bench_ondemand --payload records --mode ondemand_traverse --bytes 65536
+reflect_bench_patch --payload patch_target --mode apply_patch --bytes 65536
+reflect_bench_workloads --payload records --mode validate --bytes 65536
+```
+
+All normal and witness checksums matched within each workload and every run
+reported `"checksum_stable":true`. Results are medians of the three per-run
+medians (shared host with concurrent builds, so latency dispersion was
+visible and ratios are indicative, not a CI gate):
+
+| Driver | Workload | Normal median ns/op | Witness median ns/op | Witness / normal | Checksum (both) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `reflect_bench_parse` | `dom_parse` | 176433.0 | 380615.0 | 2.16x | 6968 |
+| `reflect_bench_parse` | `dom_stringify` | 168618.0 | 206676.0 | 1.23x | 65477 |
+| `reflect_bench_ondemand` | `ondemand_parse` | 169184.5 | 302532.5 | 1.79x | 11611 |
+| `reflect_bench_ondemand` | `ondemand_traverse` | 321102.5 | 438420.5 | 1.37x | 6368567 |
+| `reflect_bench_patch` | `apply_patch` | 1031864.0 | 1338754.5 | 1.30x | 11434452400113878149 |
+| `reflect_bench_workloads` | `validate` | 208245.5 | 224473.5 | 1.08x | 65579 |
+
+Per-run medians in ns/op (normal reps then witness reps): `dom_parse`
+176050 / 176615.5 / 176433 and 383360 / 380615 / 378963; `dom_stringify`
+166947 / 168618 / 169232 and 206643 / 208800 / 206676; `ondemand_parse`
+169947.5 / 169184.5 / 168842.5 and 306805 / 302532.5 / 293509;
+`ondemand_traverse` 319027 / 321102.5 / 365460.5 and 438330 / 438972.5 /
+438420.5; `apply_patch` 959817.5 / 1547659.5 / 1031864 and 1338754.5 /
+1157951.5 / 1758470; `validate` 249526 / 208245.5 / 150081 and 224473.5 /
+244120.5 / 147629. Raw JSON lines are in
+`/var/tmp/reflect-w9-refsan-bench-raw.jsonl` on the measurement host and the
+normalized summary is in `/var/tmp/reflect-w9-refsan-bench-summary.json`.
+These numbers measure the witness hook build only; the fused pass remains an
+arithmetic prototype and does not participate in these binaries.
+
 ## Witness-only overhead measurement (2026-12-24, revision d935e13)
 
 Scope: this run measures the current `REFLECTSAN_ENABLE=ON`,
@@ -180,5 +294,8 @@ workloads at 20 iterations and warmup 3. Its results were:
 | `reflect_bench_parse` | `dom_stringify` | 91155.0 | 110951.5 | 1.22x | 65477 |
 
 The earlier host/build record and raw log path remain
-`/tmp/reflect-build/design-reflectsan-bench.log`.
+`/tmp/reflect-build/design-reflectsan-bench.log`. These historical sections
+remain at revision `d935e13` on the Azure host recorded there; they are not
+remeasured at `6cdfb94` because the shared build slots were unavailable in
+this run.
 
