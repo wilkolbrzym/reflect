@@ -2189,3 +2189,369 @@ std::string utf8_bytes(std::initializer_list<unsigned char> values) {
         check(!orphan_checker.check_eof(), "orphan continuation rejected");
       }
     }};
+
+// @test simd.parse_u64.packed_16_digits
+[[maybe_unused]] static const registrar test_simd_parse_u64_packed_16_digits{
+    "simd.parse_u64.packed_16_digits", [] {
+      const auto reference = [](std::string_view text,
+                                std::uint64_t& parsed) noexcept {
+        if (text.empty() || text.size() > 19U) {
+          return false;
+        }
+        std::uint64_t value = 0;
+        for (const char c : text) {
+          if (c < '0' || c > '9') {
+            return false;
+          }
+          value = value * 10U +
+                  static_cast<std::uint64_t>(static_cast<unsigned char>(c) -
+                                              static_cast<unsigned char>('0'));
+        }
+        parsed = value;
+        return true;
+      };
+
+      constexpr std::string_view valid[] = {
+          "0000000000000000", "0000000000000001", "0000000000009999",
+          "0000000000010000", "0000000100000000", "1000000000000000",
+          "1234567890123456", "9999999999999998", "9999999999999999",
+          "00000000000000000", "00000000000000001", "00000000000000010",
+          "01234567890123456", "12345678901234567", "99999999999999999",
+          "000000000000000001", "000000000000000010", "123456789012345678",
+          "999999999999999999", "0000000000000000001",
+          "1000000000000000000", "1234567890123456789",
+          "9223372036854775807", "9223372036854775808",
+          "9999999999999999999"};
+      for (const std::string_view text : valid) {
+        std::uint64_t expected = 0;
+        check(reference(text, expected), "reference accepts valid text");
+        check_parse_u64_case(text, true, expected);
+      }
+
+      constexpr std::string_view invalid[] = {
+          "", "1234567890123456x", "x1234567890123456",
+          "-1234567890123456", "+1234567890123456",
+          " 123456789012345", "123456789012345 ", "123456789012345.6",
+          "1234567890123456\n", "18446744073709551615",
+          "18446744073709551616", "99999999999999999999"};
+      for (const std::string_view text : invalid) {
+        check_parse_u64_case(text, false, 0);
+      }
+
+      constexpr char bad_chars[] = {
+          '/', ':', ';', 'a', 'Z', ' ', '+', '-', '.', '\0',
+          static_cast<char>(0x80), static_cast<char>(0xFF)};
+      for (std::size_t position = 0; position < 16U; ++position) {
+        for (const char bad : bad_chars) {
+          std::string text = "1234567890123456";
+          text[position] = bad;
+          check_parse_u64_case(text, false, 0);
+        }
+      }
+
+      check_parse_i64_case("0001234567890123456", true,
+                           1234567890123456LL);
+      check_parse_i64_case("-0001234567890123456", true,
+                           -1234567890123456LL);
+      check_parse_i64_case("-0000000000000000", true, 0);
+      check_parse_i64_case("-0000000000000001", true, -1);
+      check_parse_i64_case("-9223372036854775808", true,
+                           std::numeric_limits<std::int64_t>::min());
+      check_parse_i64_case("-9223372036854775809", false, 0);
+      check_parse_i64_case("9223372036854775807", true,
+                           std::numeric_limits<std::int64_t>::max());
+      check_parse_i64_case("9223372036854775808", false, 0);
+      check_parse_i64_case("-1000000000000000000", true,
+                           -1000000000000000000LL);
+      check_parse_i64_case("9999999999999999999", false, 0);
+
+#if defined(__SSE2__)
+      const std::string sixteen = "1234567890123456";
+      std::uint64_t packed = 0xDEADBEEFULL;
+      check(reflect::simd::detail::parse_u64_digits_16_sse2(
+                sixteen.data(), packed),
+            "packed sixteen digit parse");
+      check_eq(packed, std::uint64_t{1234567890123456ULL});
+      const std::string zeros16(16U, '0');
+      check(reflect::simd::detail::parse_u64_digits_16_sse2(
+                zeros16.data(), packed),
+            "packed all-zero parse");
+      check_eq(packed, std::uint64_t{0});
+      const std::string nines16(16U, '9');
+      check(reflect::simd::detail::parse_u64_digits_16_sse2(
+                nines16.data(), packed),
+            "packed all-nine parse");
+      check_eq(packed, std::uint64_t{9999999999999999ULL});
+      const std::string ones16(16U, '1');
+      check(reflect::simd::detail::parse_u64_digits_16_sse2(
+                ones16.data(), packed),
+            "packed all-one parse");
+      check_eq(packed, std::uint64_t{1111111111111111ULL});
+      for (std::size_t position = 0; position < 16U; ++position) {
+        for (const char bad : bad_chars) {
+          std::string text = sixteen;
+          text[position] = bad;
+          std::uint64_t untouched = 0x5A5A5A5A5A5A5A5AULL;
+          check(!reflect::simd::detail::parse_u64_digits_16_sse2(
+                    text.data(), untouched),
+                "packed rejects non-digit");
+          check_eq(untouched, std::uint64_t{0x5A5A5A5A5A5A5A5AULL});
+        }
+      }
+#if defined(__unix__) || defined(__APPLE__)
+      for (const char* text :
+           {"0000000000000001", "9999999999999999",
+            "1234567890123456"}) {
+        const std::string_view view{text};
+        page_guard_buffer guarded16(view);
+        if (!guarded16.valid()) {
+          continue;
+        }
+        std::uint64_t value = 0;
+        check(reflect::simd::detail::parse_u64_digits_16_sse2(
+                  guarded16.data(), value),
+              "page-guarded packed parse");
+        std::uint64_t expected = 0;
+        check(reference(view, expected), "reference page value");
+        check_eq(value, expected);
+      }
+#endif
+#endif
+    }};
+
+// @test simd.avx2.classify_boundaries
+[[maybe_unused]] static const registrar test_simd_avx2_classify_boundaries{
+    "simd.avx2.classify_boundaries", [] {
+      override_scope scope;
+      constexpr std::array<std::size_t, 16> positions{
+          0U, 1U, 7U, 8U, 15U, 16U, 17U, 23U, 24U, 31U, 32U, 33U, 47U,
+          48U, 49U, 63U};
+      constexpr std::array<unsigned char, 16> specials{
+          0x00U, 0x1AU, 0x1FU, 0x20U, static_cast<unsigned char>('\t'),
+          static_cast<unsigned char>('\n'),
+          static_cast<unsigned char>('\r'),
+          static_cast<unsigned char>(','),
+          static_cast<unsigned char>(':'),
+          static_cast<unsigned char>('{'),
+          static_cast<unsigned char>('}'),
+          static_cast<unsigned char>('"'),
+          static_cast<unsigned char>('\\'),
+          static_cast<unsigned char>('0'),
+          static_cast<unsigned char>('9'),
+          static_cast<unsigned char>(0xFFU)};
+      for (isa candidate : kAllIsas) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (const unsigned char byte : specials) {
+          for (const std::size_t position : positions) {
+            std::string block(64U, 'a');
+            block[position] = static_cast<char>(byte);
+            const block_masks expected = reference_prefix(block.data(), 64U);
+            check_masks(classify_block(block.data()), expected,
+                        "boundary byte classification");
+            check_masks(direct_classify(candidate, block.data()), expected,
+                        "boundary byte direct classification");
+          }
+        }
+        std::string mixed = special_mix_block();
+        for (const std::size_t position : positions) {
+          mixed[position] = static_cast<char>(0x1AU);
+          const block_masks expected = reference_prefix(mixed.data(), 64U);
+          check_masks(classify_block(mixed.data()), expected,
+                      "control false positive boundary");
+        }
+      }
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
+    defined(_M_IX86)
+      if (is_isa_supported(isa::avx2)) {
+        check(set_isa_override(isa::avx2), "select avx2 for block batch");
+        std::vector<std::string> blocks;
+        for (std::uint64_t seed = 0; seed < 5U; ++seed) {
+          blocks.push_back(random_block(seed * 977ULL + 31ULL));
+        }
+        std::string batch(blocks.size() * 64U, '\0');
+        for (std::size_t index = 0; index < blocks.size(); ++index) {
+          std::memcpy(batch.data() + index * 64U, blocks[index].data(), 64U);
+        }
+        std::vector<block_masks> output(blocks.size());
+        reflect::simd::classify_blocks(batch.data(), blocks.size(),
+                                       output.data());
+        for (std::size_t index = 0; index < blocks.size(); ++index) {
+          const block_masks expected =
+              reference_prefix(blocks[index].data(), 64U);
+          check_masks(output[index], expected, "avx2 block batch");
+          check_masks(
+              reflect::simd::detail::classify_block_avx2(
+                  blocks[index].data()),
+              expected, "avx2 direct block batch");
+        }
+        reflect::simd::classify_blocks(batch.data(), 0U, nullptr);
+      }
+#endif
+    }};
+
+// @test simd.avx2.whitespace_512_boundaries
+[[maybe_unused]] static const registrar test_simd_avx2_whitespace_512_boundaries{
+    "simd.avx2.whitespace_512_boundaries", [] {
+      override_scope scope;
+      const auto reference_ws = [](std::string_view text,
+                                   std::size_t pos) noexcept {
+        while (pos < text.size()) {
+          const char ch = text[pos];
+          if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+            break;
+          }
+          ++pos;
+        }
+        return pos;
+      };
+      constexpr std::array<char, 4> cycle{' ', '\t', '\n', '\r'};
+      constexpr std::size_t lengths[] = {
+          511U, 512U, 513U, 544U, 575U, 576U, 577U,
+          767U, 768U, 769U, 1023U, 1024U, 1025U, 1535U, 1536U, 2048U};
+      constexpr std::size_t stops[] = {
+          0U,   1U,   31U,  32U,  33U,  255U, 256U, 257U,
+          510U, 511U, 512U, 513U, 514U, 543U, 544U, 545U,
+          575U, 576U, 577U, 1023U, 1024U};
+      for (isa candidate : {isa::swar, isa::sse2, isa::avx2}) {
+        if (!is_isa_supported(candidate)) {
+          continue;
+        }
+        check(set_isa_override(candidate), "set supported isa");
+        for (const std::size_t length : lengths) {
+          std::string whitespace(length, ' ');
+          for (std::size_t index = 0; index < whitespace.size(); ++index) {
+            whitespace[index] = cycle[index % cycle.size()];
+          }
+          guarded_buffer all(whitespace, 16U, 16U);
+          const std::string_view all_view{all.data(), all.size()};
+          check_eq(skip_whitespace(all_view, 0U), length);
+          check_eq(skip_whitespace(all_view, 1U), length);
+          check_eq(skip_whitespace(all_view, length), length);
+          check_eq(skip_whitespace(all_view, length + 9U), length);
+          check(all.guards_intact(), "long whitespace guards");
+          for (const std::size_t cut : stops) {
+            if (cut >= length) {
+              continue;
+            }
+            std::string stopped = whitespace;
+            stopped[cut] = 'x';
+            guarded_buffer cut_buffer(stopped, 16U, 16U);
+            const std::string_view cut_view{cut_buffer.data(),
+                                            cut_buffer.size()};
+            check_eq(skip_whitespace(cut_view, 0U),
+                     reference_ws(cut_view, 0U));
+            check_eq(skip_whitespace(cut_view, 1U),
+                     reference_ws(cut_view, 1U));
+            check(cut_buffer.guards_intact(), "stopped whitespace guards");
+          }
+          std::string last_stopped = whitespace;
+          last_stopped[length - 1U] = 'y';
+          const std::string_view last_view{last_stopped};
+          check_eq(skip_whitespace(last_view, 0U),
+                   reference_ws(last_view, 0U));
+        }
+      }
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || \
+    defined(_M_IX86)
+      if (is_isa_supported(isa::avx2)) {
+        check(set_isa_override(isa::avx2), "select avx2 whitespace");
+        for (const std::size_t length : {512U, 1024U, 1536U, 2048U}) {
+          std::string all(length, '\t');
+          check_eq(reflect::simd::detail::skip_whitespace_avx2(all, 0U),
+                   length);
+          std::string stopped(length, ' ');
+          stopped[length - 1U] = 'q';
+          check_eq(reflect::simd::detail::skip_whitespace_avx2(stopped, 0U),
+                   length - 1U);
+          std::string late(length, '\r');
+          if (length > 513U) {
+            late[513U] = 'q';
+            check_eq(reflect::simd::detail::skip_whitespace_avx2(late, 0U),
+                     std::size_t{513U});
+          }
+        }
+      }
+#endif
+    }};
+
+// @test simd.sse2_avx2.equivalence
+[[maybe_unused]] static const registrar test_simd_sse2_avx2_equivalence{
+    "simd.sse2_avx2.equivalence", [] {
+      override_scope scope;
+      if (!is_isa_supported(isa::sse2) || !is_isa_supported(isa::avx2)) {
+        return;
+      }
+      std::vector<std::string> blocks;
+      blocks.push_back(special_mix_block());
+      for (std::uint64_t seed = 0; seed < 12U; ++seed) {
+        blocks.push_back(random_block(seed * 131ULL + 17ULL));
+      }
+      for (const unsigned int byte :
+           {0x00U, 0x01U, 0x1AU, 0x1FU, 0x20U, 0x22U, 0x5CU, 0x7FU, 0x80U,
+            0xFFU}) {
+        std::string block(64U, 'a');
+        for (const std::size_t position :
+             {0U, 15U, 16U, 31U, 32U, 47U, 48U, 63U}) {
+          block[position] =
+              static_cast<char>(static_cast<unsigned char>(byte));
+        }
+        blocks.push_back(block);
+      }
+      for (const std::string& block : blocks) {
+        check(set_isa_override(isa::sse2), "select sse2");
+        const block_masks sse = classify_block(block.data());
+        const block_masks sse_direct = direct_classify(isa::sse2, block.data());
+        check(set_isa_override(isa::avx2), "select avx2");
+        const block_masks avx = classify_block(block.data());
+        const block_masks avx_direct = direct_classify(isa::avx2, block.data());
+        const block_masks expected = reference_prefix(block.data(), 64U);
+        check_masks(sse, expected, "sse2 classify equivalence");
+        check_masks(sse_direct, expected, "sse2 direct equivalence");
+        check_masks(avx, expected, "avx2 classify equivalence");
+        check_masks(avx_direct, expected, "avx2 direct equivalence");
+        check_masks(sse, avx, "classify sse2/avx2 parity");
+      }
+
+      const auto reference_ws = [](std::string_view text,
+                                   std::size_t pos) noexcept {
+        if (pos >= text.size()) {
+          return text.size();
+        }
+        while (pos < text.size()) {
+          const char ch = text[pos];
+          if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+            break;
+          }
+          ++pos;
+        }
+        return pos;
+      };
+      constexpr std::array<char, 4> cycle{' ', '\t', '\n', '\r'};
+      for (const std::size_t length :
+           {0U, 1U, 7U, 8U, 31U, 32U, 33U, 63U, 64U, 65U, 127U, 128U,
+            129U, 255U, 256U, 257U, 511U, 512U, 513U, 514U, 768U, 1024U,
+            1025U}) {
+        std::string whitespace(length, ' ');
+        for (std::size_t index = 0; index < whitespace.size(); ++index) {
+          whitespace[index] = cycle[index % cycle.size()];
+        }
+        std::string stopped = whitespace;
+        if (!stopped.empty()) {
+          stopped[stopped.size() / 2U] = 'x';
+        }
+        for (const std::string& input : {whitespace, stopped}) {
+          const std::string_view view{input};
+          check(set_isa_override(isa::sse2), "select sse2 whitespace");
+          const std::size_t sse = skip_whitespace(view, 0U);
+          check(set_isa_override(isa::avx2), "select avx2 whitespace");
+          const std::size_t avx = skip_whitespace(view, 0U);
+          check_eq(sse, reference_ws(view, 0U));
+          check_eq(avx, sse);
+          check_eq(skip_whitespace(view, 1U), reference_ws(view, 1U));
+        }
+      }
+    }};
