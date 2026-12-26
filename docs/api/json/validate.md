@@ -32,9 +32,12 @@ bool is_valid_many(std::string_view input, stream::stream_format format,
 - `validate(input, options)` validates one complete JSON text through the
   scanner grammar and validation rules. Inputs within the fast-path limits
   (at most 64 MiB, no `allow_trailing`, and no duplicate-key rejection) are
-  accepted without building a structural tape; any fast-path rejection falls
-  back to `scanner::structural_index::build(input, options)` so diagnostics are
-  exact. On failure the returned error carries the absolute byte `offset`,
+  accepted without building a structural tape; documents up to 512 bytes use a
+  compact direct validator that avoids the thread-local stage buffers, and
+  whitespace-only input reports the scanner end-of-input diagnostic directly.
+  Any fast-path rejection falls back to
+  `scanner::structural_index::build(input, options)` so diagnostics are exact.
+  On failure the returned error carries the absolute byte `offset`,
   1-based located `line`/`column`, scanner diagnostic `message`, and `code`;
   `path` is empty. On success returns `result<void>` with no value.
 - Because validation is scanner-based, number range is not checked: inputs such
@@ -110,6 +113,7 @@ engine::result<std::string> shape(std::string_view input);
 
 All functions use local state and return new values; concurrent calls are
 safe. Validation uses tape-free thread-local scratch storage for common
-accepted inputs; fallback validation and per-document on-demand parsing for
-`validate_many` allocate a structural tape. Malformed input does not throw;
-allocation failures can propagate as `std::bad_alloc`.
+accepted inputs, while the small-document direct path needs no shared scratch;
+fallback validation and per-document on-demand parsing for `validate_many`
+allocate a structural tape. Malformed input does not throw; allocation
+failures can propagate as `std::bad_alloc`.
