@@ -142,8 +142,16 @@ REFLECT_SERIALIZER_INLINE void copy_bytes(char* destination,
 // common indentation path avoids a library memset call.
 REFLECT_SERIALIZER_INLINE void fill_spaces(char* destination,
                                            std::size_t count) noexcept {
+  constexpr std::uint64_t space_word = 0x2020202020202020ULL;
   if (count > 16U) {
-    std::memset(destination, ' ', count);
+    std::size_t pos = 0;
+    while (count - pos >= 8U) {
+      std::memcpy(destination + pos, &space_word, sizeof(space_word));
+      pos += 8U;
+    }
+    if (pos < count) {
+      std::memcpy(destination + count - 8U, &space_word, sizeof(space_word));
+    }
     return;
   }
   if (count >= 8U) {
