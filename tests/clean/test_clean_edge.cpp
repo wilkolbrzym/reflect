@@ -2629,7 +2629,7 @@ std::string hex64(std::uint64_t value) {
           {R"({"a":01})", error_code::syntax, ""},
           {R"({"a":"\q"})", error_code::invalid_escape, ""},
           {"{\"a\":\"unterminated}", error_code::unexpected_eof, ""},
-          {R"({"a":1})extra", error_code::syntax, ""},
+          {R"({"a":1} extra)", error_code::syntax, ""},
       };
       for (const malformed_case& item : cases) {
         const auto compact = shape(item.input);
