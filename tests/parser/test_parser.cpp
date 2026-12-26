@@ -3499,4 +3499,133 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
       }
     }};
 
+
+// @test parser.structural_failure_fast_path_parity
+[[maybe_unused]] static const registrar test_parser_structural_failure_parity{
+    "parser.structural_failure_fast_path_parity", [] {
+      const auto compare_failure = [](std::string_view input,
+                                      std::string_view what) {
+        reflect::engine::format::parse_options slow_options;
+        slow_options.duplicates = reflect::engine::format::duplicate_keys::reject;
+        const auto fast = reflect::json::parse(input);
+        const auto slow = reflect::json::parse(input, slow_options);
+        if (fast) {
+          fail(std::string{what} + ": expected fast parse failure");
+        }
+        if (slow) {
+          fail(std::string{what} + ": expected slow parse failure");
+        }
+        const auto& left = fast.error();
+        const auto& right = slow.error();
+        if (left.offset != right.offset || left.code != right.code ||
+            left.line != right.line || left.column != right.column ||
+            std::string_view{left.message} != right.message ||
+            std::string_view{left.path} != right.path) {
+          fail(std::string{what} + ": diagnostic mismatch fast vs slow");
+        }
+        check(left.offset <= input.size(),
+              std::string{what} + ": error offset within input");
+        check(left.line >= 1U, std::string{what} + ": line is one based");
+        check(left.column >= 1U, std::string{what} + ": column is one based");
+      };
+
+      const std::string_view structural[] = {
+          "[", "[1", "[1,", "[1,]", "[,1]", "[1 2]", "[1,,2]",
+          "[[[1]]", "[[1],", "[1]]", "[1 2,3]", "[true false]",
+          "{", "{\"a\"", "{\"a\":", "{\"a\":1", "{\"a\":1,",
+          "{\"a\" 1}", "{\"a\":1 \"b\":2}", "{\"a\":1,}", "{a:1}",
+          "{\"a\":1}}", "{\"a\":[]", "{\"a\":{\"b\":1}",
+          "{\"a\":[1,2}", "{\"a\":1,\"b\":}", "{\"a\":,}",
+          "\"unterminated", "\"bad\\q\"", "\"bad\nnewline\"",
+          "\"\\u12\"", "\"\\uD800\"", "\"\\uDC00\"", "\"a\" \"b\"",
+          "tru", "fals", "nul", "truex", "falsex", "nullx",
+          "True", "FALSE", "NULL", "1x", "1.2.3", "01", "-01",
+          "-", "1.", "1e", "1e+", "1e-", ".5", "+1", "0x1",
+          "1 2", "[1]x", "{}[]", "true false", "null,", "]", "}",
+          ",", ":", "\"a\"x", "[]]", "{} }", "  [1,]  ",
+      };
+      for (const std::string_view input : structural) {
+        compare_failure(input, "structural failure corpus");
+      }
+
+      const std::string_view literals[] = {
+          "t", "tr", "tru", "trux", "true1", "true ", "f", "fa",
+          "fal", "fals", "falsx", "false1", "n", "nu", "nul",
+          "nulx", "null1", "nullx", "truee", "falsee", "nulll",
+          "t ", "f ", "n ",
+      };
+      for (const std::string_view input : literals) {
+        compare_failure(input, "literal failure corpus");
+      }
+
+      const std::string_view trailing[] = {
+          "0 x", "1 x", "null x", "true x", "false x", "\"a\" x",
+          "[] x", "{} x", "1 2", "[1] 2", "{\"a\":1} 2",
+          "1\n2", "null null", "true false", "[] []", "{} {}",
+          "\"a\" \"b\"", "0\t0", "[1,2,3]x", "{\"a\":1}x",
+      };
+      for (const std::string_view input : trailing) {
+        compare_failure(input, "trailing data failure corpus");
+      }
+
+      const std::string base =
+          "{\"name\":\"value\",\"list\":[1,2,3],\"nested\":{\"ok\":true}}";
+      for (std::size_t length = 0; length <= base.size(); ++length) {
+        const std::string_view prefix{base.data(), length};
+        const auto parsed = reflect::json::parse(prefix);
+        if (length == base.size()) {
+          check(parsed.has_value(), "complete base document parses");
+        } else if (!parsed) {
+          compare_failure(prefix, "truncated base document prefix");
+        }
+      }
+
+      const std::string spaced =
+          "  {  \"a\" : [ 1 , 2 , 3 ] , \"b\" : { \"c\" : true }  }  ";
+      for (std::size_t cut = 1; cut < spaced.size(); cut += 3) {
+        const std::string_view prefix{spaced.data(), spaced.size() - cut};
+        if (!reflect::json::parse(prefix)) {
+          compare_failure(prefix, "spaced document truncation");
+        }
+      }
+
+      const std::string long_array =
+          "[" + std::string(600, ' ') + "1," + std::string(600, ' ') + "]";
+      compare_failure(long_array, "long array structural failure");
+      const std::string long_object =
+          "{\"key\":\"" + std::string(400, 'v') + "\",\"bad\":}";
+      compare_failure(long_object, "long object structural failure");
+      const std::string deep_ok = "[[[[1]]]]";
+      check(reflect::json::parse(deep_ok).has_value(), "nested depth parses");
+      const std::string deep_bad = "[[[[1]]]";
+      compare_failure(deep_bad, "nested depth truncated");
+
+      reflect::engine::format::parse_options shallow;
+      shallow.max_depth = 2U;
+      const auto shallow_bad = reflect::json::parse("[[[1]]]", shallow);
+      check(!shallow_bad.has_value(), "shallow depth rejected");
+      const auto shallow_ok = reflect::json::parse("[[1]]", shallow);
+      check(shallow_ok.has_value(), "shallow depth accepted");
+      const auto trailing_ok = reflect::json::parse("1 trailing", [] {
+        reflect::engine::format::parse_options options;
+        options.allow_trailing = true;
+        return options;
+      }());
+      check(trailing_ok.has_value(), "allow trailing option parses");
+      if (trailing_ok) {
+        check_eq(trailing_ok->root().as_int64(), std::int64_t{1});
+      }
+
+      const std::string_view valid[] = {
+          "null", "true", "false", "0", "-0", "42", "-42", "1.5",
+          "1e10", "\"\"", "\"text\"", "[]", "[1,2,3]",
+          "{}", "{\"a\":1,\"b\":[true,false,null]}",
+          " \t\r\n {\"x\":\"\\u20ac\"} \n",
+      };
+      for (const std::string_view input : valid) {
+        const auto parsed = reflect::json::parse(input);
+        check(parsed.has_value(), "valid input remains accepted");
+      }
+    }};
+
 }  // namespace

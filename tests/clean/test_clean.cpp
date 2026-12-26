@@ -1024,4 +1024,164 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
             "shape output is valid JSON");
     }};
 
+
+// @test clean.small_documents.operations_boundaries
+[[maybe_unused]] static const registrar test_clean_small_document_boundaries{
+    "clean.small_documents.operations_boundaries", [] {
+      const std::size_t whitespace_lengths[] = {
+          0U,   1U,   2U,   7U,   15U,  31U,  63U,  64U,  127U,
+          128U, 129U, 130U, 255U, 257U, 511U, 512U, 513U, 600U,
+      };
+      for (const std::size_t length : whitespace_lengths) {
+        std::string input(length, ' ');
+        if (length > 1U) {
+          input[0] = '\t';
+          input[length / 2U] = '\n';
+          input.back() = '\r';
+        }
+        expect_error(minify(input), length, error_code::unexpected_eof,
+                     "unexpected end of input", "whitespace minify");
+        expect_error(pretty(input), length, error_code::unexpected_eof,
+                     "unexpected end of input", "whitespace pretty");
+        expect_error(canonical(input), length, error_code::unexpected_eof,
+                     "unexpected end of input", "whitespace canonical");
+        expect_error(prune(input), length, error_code::unexpected_eof,
+                     "unexpected end of input", "whitespace prune");
+        expect_error(shape(input), length, error_code::unexpected_eof,
+                     "unexpected end of input", "whitespace shape");
+      }
+
+      const std::string tiny_document =
+          R"({"a":1,"b":[true,false,null],"c":"text"})";
+      for (std::size_t extra = 0U; extra <= 24U; ++extra) {
+        const std::size_t leading = extra / 2U;
+        std::string padded(leading, ' ');
+        padded += tiny_document;
+        padded.append(extra - leading, ' ');
+        check_eq(clean_ok(minify(padded), "padded minify"), tiny_document);
+        const std::string pretty_text = clean_ok(pretty(padded), "padded pretty");
+        check(reflect::json::parse(pretty_text).has_value(),
+              "padded pretty output parses");
+        const std::string canonical_text =
+            clean_ok(canonical(padded), "padded canonical");
+        check(reflect::json::parse(canonical_text).has_value(),
+              "padded canonical output parses");
+        const std::string shape_text = clean_ok(shape(padded), "padded shape");
+        check(reflect::json::parse(shape_text).has_value(),
+              "padded shape output parses");
+      }
+
+      const std::size_t boundary_lengths[] = {510U, 511U, 512U, 513U, 514U};
+      for (const std::size_t total : boundary_lengths) {
+        const std::string_view core = R"({"a":1})";
+        std::string padded(total - core.size(), ' ');
+        padded += core;
+        check_eq(clean_ok(minify(padded), "boundary minify"),
+                 std::string{core});
+        check_eq(clean_ok(canonical(padded), "boundary canonical"),
+                 std::string{core});
+        check_eq(clean_ok(prune(padded), "boundary prune"),
+                 std::string{core});
+        check_eq(clean_ok(shape(padded), "boundary shape"),
+                 std::string{
+                     R"({"type":"object","fields":{"a":{"type":"integer"}},"required":["a"]})"});
+        check_eq(clean_ok(pretty(padded), "boundary pretty"),
+                 std::string{"{\n  \"a\": 1\n}"});
+        const std::string pretty_newline = clean_ok(
+            pretty(padded, [] {
+              reflect::json::clean::pretty_options options;
+              options.trailing_newline = true;
+              options.indent = 4U;
+              return options;
+            }()),
+            "boundary pretty newline");
+        check_eq(pretty_newline, std::string{"{\n    \"a\": 1\n}\n"});
+      }
+
+      const std::string_view minify_cases[][2] = {
+          {" [ ] ", "[]"},
+          {" { } ", "{}"},
+          {"\n[1, 2, 3]\t", "[1,2,3]"},
+          {"  true  ", "true"},
+          {" false ", "false"},
+          {" null ", "null"},
+          {R"( "text" )", R"("text")"},
+          {R"( { "k" : "a\nb\t\"q\"" } )", R"({"k":"a\nb\t\"q\""})"},
+          {R"( [ { } , [ ] , true ] )", "[{},[],true]"},
+      };
+      for (const auto& entry : minify_cases) {
+        check_eq(clean_ok(minify(entry[0]), "small minify table"),
+                 std::string{entry[1]});
+        const std::string pretty_text =
+            clean_ok(pretty(entry[0]), "small pretty table");
+        check(reflect::json::parse(pretty_text).has_value(),
+              "small pretty table parses");
+        const std::string canonical_text =
+            clean_ok(canonical(entry[0]), "small canonical table");
+        check(reflect::json::parse(canonical_text).has_value(),
+              "small canonical table parses");
+        const std::string prune_text =
+            clean_ok(prune(entry[0]), "small prune table");
+        check(reflect::json::parse(prune_text).has_value(),
+              "small prune table parses");
+      }
+
+      check_eq(clean_ok(prune(R"({"a":null,"b":[],"c":{},"d":1})"),
+                        "small prune"),
+               std::string{R"({"d":1})"});
+      check_eq(clean_ok(prune(R"([null,[],{},1,[null],{"a":null}])"),
+                        "small prune array"),
+               std::string{"[1]"} );
+      check_eq(clean_ok(canonical(R"({"b":1,"a":2})"), "small canonical order"),
+               std::string{R"({"a":2,"b":1})"});
+      reflect::json::clean::canonical_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      check_eq(clean_ok(canonical(R"({"a":1,"a":2})", first_wins),
+                        "small canonical first wins"),
+               std::string{R"({"a":1})"});
+      check_eq(clean_ok(canonical(R"({"a":1,"a":2})"),
+                        "small canonical last wins"),
+               std::string{R"({"a":2})"});
+
+      reflect::json::clean::pretty_options sorted;
+      sorted.sort_keys = true;
+      sorted.trailing_newline = true;
+      check_eq(clean_ok(pretty(R"({"b":1,"a":2})", sorted),
+                        "small pretty sorted"),
+               std::string{"{\n  \"a\": 2,\n  \"b\": 1\n}\n"});
+      reflect::json::clean::prune_options keep_nulls;
+      keep_nulls.remove_nulls = false;
+      check_eq(clean_ok(prune(R"({"a":null,"b":[]})", keep_nulls),
+                        "small prune keep nulls"),
+               std::string{R"({"a":null})"});
+
+      std::string large_input(600, ' ');
+      large_input += R"({"data":[1,2,3],"nested":{"flag":true}})";
+      large_input.append(600, '\t');
+      check_eq(clean_ok(minify(large_input), "large whitespace minify"),
+               std::string{R"({"data":[1,2,3],"nested":{"flag":true}})"});
+      check(reflect::json::parse(clean_ok(pretty(large_input), "large pretty"))
+                .has_value(),
+            "large pretty parses");
+      check(reflect::json::parse(clean_ok(canonical(large_input),
+                                          "large canonical"))
+                .has_value(),
+            "large canonical parses");
+      check(reflect::json::parse(clean_ok(shape(large_input), "large shape"))
+                .has_value(),
+            "large shape parses");
+
+      expect_error(minify("[1,]"), 3, error_code::syntax,
+                   "trailing comma in array", "small bad trailing comma");
+      expect_error(pretty(R"({"a" 1})"), 5, error_code::syntax,
+                   "expected ':' after object key", "small bad colon");
+      expect_error(canonical("1 2"), 2, error_code::trailing_data,
+                   "trailing data after JSON value", "small bad trailing");
+      expect_error(prune("tru"), 0, error_code::invalid_literal,
+                   "invalid literal", "small bad literal prune");
+      expect_error(shape("\"abc"), 0, error_code::invalid_string,
+                   "unterminated string", "small bad string shape");
+    }};
+
 }  // namespace

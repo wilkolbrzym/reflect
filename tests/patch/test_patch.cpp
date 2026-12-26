@@ -2798,4 +2798,167 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
                    "failed mutable object patch leaves target untouched");
     }};
 
+
+// @test patch.apply.object_edit_reuse_contracts
+[[maybe_unused]] static const registrar test_patch_object_edit_reuse_contracts{
+    "patch.apply.object_edit_reuse_contracts", [] {
+      const document target =
+          parse_ok(R"({"a":1,"b":2,"c":3,"nested":{"x":10,"y":20}})");
+      const std::string target_before = render(target);
+      auto applied = apply_patch(
+          target,
+          R"([{"op":"add","path":"/d","value":4},)"
+          R"({"op":"replace","path":"/b","value":20},)"
+          R"({"op":"remove","path":"/a"},)"
+          R"({"op":"add","path":"/e","value":5},)"
+          R"({"op":"replace","path":"/nested/x","value":11},)"
+          R"({"op":"add","path":"/nested/z","value":30},)"
+          R"({"op":"test","path":"/b","value":20},)"
+          R"({"op":"test","path":"/nested","value":{"x":11,"y":20,"z":30}}])");
+      check(applied.has_value(), "object reuse edits apply");
+      if (applied) {
+        expect_equal(
+            render(*applied),
+            std::string{
+                R"({"b":20,"c":3,"nested":{"x":11,"y":20,"z":30},"d":4,"e":5})"},
+            "object reuse edits preserve order and append new keys");
+      }
+      expect_equal(render(target), target_before,
+                   "object reuse edits leave source unchanged");
+
+      expect_apply_render(
+          R"({"k1":1,"k2":2,"k3":3})",
+          R"([{"op":"add","path":"/k2","value":9},)"
+          R"({"op":"remove","path":"/k1"},)"
+          R"({"op":"add","path":"/k4","value":4},)"
+          R"({"op":"replace","path":"/k3","value":30}])",
+          R"({"k2":9,"k3":30,"k4":4})",
+          "replace keeps slot and add-new appends");
+      expect_apply_render(R"({})", R"([{"op":"add","path":"/a","value":1},)"
+                                    R"({"op":"remove","path":"/a"}])",
+                          R"({})", "empty object add then remove");
+      expect_apply_render(
+          R"({"a/b":1,"m~n":2,"":3})",
+          R"([{"op":"replace","path":"/a~1b","value":10},)"
+          R"({"op":"remove","path":"/m~0n"},)"
+          R"({"op":"add","path":"/new~1key","value":4}])",
+          R"({"a/b":10,"":3,"new/key":4})",
+          "escaped object keys reuse slots");
+
+      const document nested = parse_ok(
+          R"({"o":{"x":1,"y":2,"arr":[3,4]},"p":{"k":5},"r":6})");
+      const std::string nested_before = render(nested);
+      auto nested_applied = apply_patch(
+          nested,
+          R"([{"op":"add","path":"/o/z","value":9},)"
+          R"({"op":"remove","path":"/o/x"},)"
+          R"({"op":"replace","path":"/o/y","value":20},)"
+          R"({"op":"add","path":"/o/arr/-","value":5},)"
+          R"({"op":"copy","from":"/o","path":"/copy"},)"
+          R"({"op":"move","from":"/p","path":"/moved"},)"
+          R"({"op":"remove","path":"/o/arr/0"},)"
+          R"({"op":"add","path":"/o/new","value":7},)"
+          R"({"op":"test","path":"/copy/path","value":null}])");
+      if (nested_applied) {
+        check(false, "invalid test path unexpectedly applied");
+      }
+      auto nested_ok = apply_patch(
+          nested,
+          R"([{"op":"add","path":"/o/z","value":9},)"
+          R"({"op":"remove","path":"/o/x"},)"
+          R"({"op":"replace","path":"/o/y","value":20},)"
+          R"({"op":"add","path":"/o/arr/-","value":5},)"
+          R"({"op":"copy","from":"/o","path":"/copy"},)"
+          R"({"op":"move","from":"/p","path":"/moved"},)"
+          R"({"op":"remove","path":"/o/arr/0"},)"
+          R"({"op":"add","path":"/o/new","value":7},)"
+          R"({"op":"test","path":"/copy","value":{"y":20,"arr":[3,4,5],"z":9}})");
+      check(nested_ok.has_value(), "nested object copy/move edits apply");
+      if (nested_ok) {
+        expect_equal(
+            render(*nested_ok),
+            std::string{
+                R"({"o":{"y":20,"arr":[4,5],"z":9,"new":7},"r":6,"copy":{"y":20,"arr":[3,4,5],"z":9},"moved":{"k":5}})"},
+            "nested object copy and move ordering");
+      }
+      expect_equal(render(nested), nested_before,
+                   "nested object edits leave source unchanged");
+
+      const document repeated_target = parse_ok(
+          R"({"a":1,"b":2,"c":3,"d":4,"e":5,"f":6})");
+      const std::string repeated_before = render(repeated_target);
+      auto repeated = apply_patch(
+          repeated_target,
+          R"([{"op":"replace","path":"/b","value":20},)"
+          R"({"op":"add","path":"/g","value":7},)"
+          R"({"op":"remove","path":"/a"},)"
+          R"({"op":"add","path":"/h","value":8},)"
+          R"({"op":"replace","path":"/c","value":30},)"
+          R"({"op":"remove","path":"/d"},)"
+          R"({"op":"test","path":"/e","value":5}])");
+      check(repeated.has_value(), "mixed object edits apply");
+      if (repeated) {
+        expect_equal(
+            render(*repeated),
+            std::string{R"({"b":20,"c":30,"e":5,"f":6,"g":7,"h":8})"},
+            "mixed object edit result order");
+        check(repeated->node_count() <= repeated_target.node_count() + 8,
+              "object reuse finalizes one mutable object node");
+      }
+      expect_equal(render(repeated_target), repeated_before,
+                   "mixed object edits leave source unchanged");
+
+      const document atomic =
+          parse_ok(R"({"keep":{"k":1},"obj":{"a":1,"b":[2,3]}})");
+      const std::string atomic_before = render(atomic);
+      auto failed_test = apply_patch(
+          atomic,
+          R"([{"op":"add","path":"/obj/c","value":4},)"
+          R"({"op":"remove","path":"/obj/a"},)"
+          R"({"op":"test","path":"/obj","value":{"b":[2,3]}}])");
+      expect_apply_result_failure(
+          failed_test, error_code::conflict, "/obj",
+          "test failed: values are not equal",
+          "object mutations before failed test");
+      expect_equal(render(atomic), atomic_before,
+                   "failed test after object edits leaves target untouched");
+      auto failed_range = apply_patch(
+          atomic,
+          R"([{"op":"add","path":"/obj/c","value":4},)"
+          R"({"op":"replace","path":"/obj/b/1","value":9},)"
+          R"({"op":"remove","path":"/obj/b/5"}])");
+      expect_apply_result_failure(
+          failed_range, error_code::out_of_range, "/obj/b/5",
+          "array index out of range",
+          "object and array edits before out of range");
+      expect_equal(render(atomic), atomic_before,
+                   "failed range after object edits leaves target untouched");
+      auto failed_missing = apply_patch(
+          atomic,
+          R"([{"op":"remove","path":"/obj/a"},)"
+          R"({"op":"remove","path":"/obj/missing"}])");
+      expect_apply_result_failure(
+          failed_missing, error_code::missing_key, "/obj/missing",
+          "missing key 'missing'",
+          "object mutations before missing key");
+      expect_equal(render(atomic), atomic_before,
+                   "failed missing key leaves target untouched");
+
+      const document empty_obj = parse_ok("{}");
+      auto child_added = apply_patch(
+          empty_obj,
+          R"([{"op":"add","path":"/child","value":{"arr":[1,2]}},)"
+          R"({"op":"add","path":"/child/arr/-","value":3},)"
+          R"({"op":"replace","path":"/child/arr/0","value":9},)"
+          R"({"op":"remove","path":"/child/arr/1"}])");
+      check(child_added.has_value(), "object value nested edits apply");
+      if (child_added) {
+        expect_equal(render(*child_added),
+                     std::string{R"({"child":{"arr":[9,3]}})"},
+                     "object value nested array edits result");
+      }
+      expect_equal(render(empty_obj), std::string{"{}"},
+                   "empty object source remains unchanged");
+    }};
+
 }  // namespace

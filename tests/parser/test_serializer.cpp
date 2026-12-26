@@ -2265,4 +2265,141 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
       expect_eq_text(int_reused, int_expected, "int64 digit edge buffer reuse");
     }};
 
+
+// @test serializer.small_documents.reuse_boundaries
+[[maybe_unused]] static const registrar test_serializer_small_document_reuse{
+    "serializer.small_documents.reuse_boundaries", [] {
+      const std::string documents[] = {
+          "null",
+          "true",
+          "false",
+          "0",
+          "-0",
+          "42",
+          "-42",
+          "1.5",
+          "-2.25e3",
+          R"json("")json",
+          R"json("short text")json",
+          R"json("escaped \" quote \\ slash \n tab \t")json",
+          "\"caf\xC3\xA9\"",
+          "[]",
+          "{}",
+          "[1,2,3]",
+          R"json({"a":1,"b":[true,false,null]})json",
+          R"json({"matrix":[[1,2],[3,4]],"empty":[[]]})json",
+          R"json({"s":"a\nb","n":-12.5,"b":false})json",
+      };
+      const std::size_t stale_sizes[] = {
+          0U,    1U,    15U,   16U,   31U,   32U,   63U,   64U,
+          127U,  128U,  511U,  512U,  513U,  1024U, 16383U, 16384U,
+      };
+      for (const std::string& text : documents) {
+        const document doc = parse_ok(text);
+        const std::string compact = reflect::json::stringify(doc);
+        check_eq(reflect::json::stringify(doc.root()), compact);
+        for (const std::size_t stale : stale_sizes) {
+          std::string out;
+          if (stale != 0U) {
+            out.assign(stale, 'z');
+          }
+          reflect::json::stringify_to(out, doc);
+          check(out == compact, "document small buffer reuse");
+          check(out.size() == compact.size(),
+                "document small buffer clears stale suffix");
+          if (stale != 0U) {
+            out.assign(stale, 'y');
+          }
+          reflect::json::stringify_to(out, doc.root());
+          check(out == compact, "value small buffer reuse");
+          check(out.size() == compact.size(),
+                "value small buffer clears stale suffix");
+        }
+        expect_roundtrip(compact);
+      }
+
+      reflect::json::write_options pretty;
+      pretty.pretty = true;
+      pretty.indent = 2;
+      pretty.trailing_newline = true;
+      reflect::json::write_options sorted;
+      sorted.sort_keys = true;
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      reflect::json::write_options combined;
+      combined.pretty = true;
+      combined.indent = 4;
+      combined.sort_keys = true;
+      combined.escape_non_ascii = true;
+      combined.trailing_newline = true;
+      const reflect::json::write_options* option_sets[] = {
+          &pretty, &sorted, &ascii, &combined};
+      const std::string option_documents[] = {
+          "[]",
+          "{}",
+          R"json("caf\u00e9")json",
+          R"json({"b":2,"a":1})json",
+          R"json({"z":[true,false],"a":{"y":"x","x":null}})json",
+          R"json({"escaped":"line\nbreak\tand \"quote\"","n":-3.5})json",
+      };
+      for (const std::string& text : option_documents) {
+        const document doc = parse_ok(text);
+        for (const reflect::json::write_options* options : option_sets) {
+          const std::string expected =
+              reflect::json::stringify(doc, *options);
+          for (const std::size_t stale : {0U, 15U, 32U, 512U, 4096U}) {
+            std::string out;
+            if (stale != 0U) {
+              out.assign(stale, 'q');
+            }
+            reflect::json::stringify_to(out, doc, *options);
+            check(out == expected, "options small buffer reuse");
+            check(reflect::json::parse(out).has_value(),
+                  "options output parses");
+          }
+        }
+      }
+
+      const auto make_zero_array = [](std::size_t count) {
+        std::string text = "[";
+        for (std::size_t index = 0; index < count; ++index) {
+          if (index != 0U) {
+            text.push_back(',');
+          }
+          text.push_back('0');
+        }
+        text.push_back(']');
+        return text;
+      };
+      const std::string below_reserve = make_zero_array(1359);
+      const std::string above_reserve = make_zero_array(1361);
+      for (const std::string* text : {&below_reserve, &above_reserve}) {
+        const document doc = parse_ok(*text);
+        const std::string expected = reflect::json::stringify(doc);
+        check(expected == *text, "zero array bytes");
+        std::string out(20000, 's');
+        reflect::json::stringify_to(out, doc);
+        check(out == expected, "reserve boundary document reuse");
+        out.assign(32, 't');
+        reflect::json::stringify_to(out, doc.root());
+        check(out == expected, "reserve boundary value reuse");
+      }
+
+      const std::string escaped_input = R"json("a\"b\\c\n\tend")json";
+      const document escaped_doc = parse_ok(escaped_input);
+      check_eq(reflect::json::stringify(escaped_doc),
+               std::string{escaped_input});
+      std::string escaped_out(500, 'x');
+      reflect::json::stringify_to(escaped_out, escaped_doc);
+      check_eq(escaped_out, std::string{escaped_input});
+      const std::string unicode_input = "\"\xC3\xA9\xE2\x82\xAC\"";
+      check_eq(reflect::json::stringify(parse_ok(unicode_input)),
+               unicode_input);
+      check_eq(reflect::json::stringify(parse_ok(unicode_input), ascii),
+               std::string{"\"\\u00e9\\u20ac\""});
+      std::string ascii_out(64, 'x');
+      reflect::json::stringify_to(ascii_out, parse_ok(unicode_input), ascii);
+      check_eq(ascii_out, std::string{"\"\\u00e9\\u20ac\""});
+    }};
+
 }  // namespace

@@ -1674,3 +1674,290 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
       check(!is_valid_many(lines, newline), "tiny line matrix invalid flag");
     }};
 
+
+// @test validate.tiny_path.matrix_regressions
+[[maybe_unused]] static const registrar test_validate_tiny_path_matrix{
+    "validate.tiny_path.matrix_regressions", [] {
+      const auto parity = [](std::string_view input,
+                             const parse_options& options,
+                             std::string_view what) {
+        const auto reference = reflect::json::scanner::build(input, options);
+        const auto result = validate(input, options);
+        if (reference.has_value() != result.has_value()) {
+          fail(std::string{what} + " validity mismatch");
+        }
+        check(is_valid(input, options) == reference.has_value(),
+              std::string{what} + " is_valid parity");
+        if (reference) {
+          return;
+        }
+        const error& expected = reference.error();
+        const error& actual = result.error();
+        if (actual.offset != expected.offset || actual.code != expected.code ||
+            actual.line != expected.line ||
+            actual.column != expected.column ||
+            std::string_view{actual.message} != expected.message ||
+            std::string_view{actual.path} != expected.path) {
+          fail(std::string{what} + " diagnostic mismatch: got " +
+               reflect::test::describe(actual) + " expected " +
+               reflect::test::describe(expected));
+        }
+      };
+
+      const std::string_view valid_small[] = {
+          "null",
+          "true",
+          "false",
+          "0",
+          "-0",
+          "0.0",
+          "-0.0",
+          "1",
+          "-1",
+          "1.5",
+          "-1.5",
+          "1e0",
+          "1E+0",
+          "1e-0",
+          "1.5e2",
+          "-1.5e-2",
+          "[]",
+          "{}",
+          "[1]",
+          "[1,2,3]",
+          R"(["a","b","c"])",
+          R"({"a":1})",
+          R"({"a":1,"b":2,"c":3})",
+          R"({"nested":{"x":[true,false,null]}})",
+          R"("\u0041")",
+          R"("\u20ac")",
+          R"("\uD83D\uDE00")",
+          R"("a\"b\\c\/d\b\f\n\r\t")",
+          R"("\u0000")",
+          " \t\r\n[1, 2]\n\t ",
+          R"({"k":"v"})",
+          R"([{"a":1},{"b":2}])",
+          R"({"a":[1,2,3],"b":{"c":true}})",
+      };
+      for (const std::string_view input : valid_small) {
+        parity(input, parse_options{}, "valid small input");
+        check(validate(input).has_value(), "valid small validate success");
+        check(is_valid(input), "valid small is_valid true");
+        stream_options newline;
+        newline.format = stream_format::newline_delimited;
+        const std::string line = std::string{input} + "\n";
+        check_eq(count_ok(validate_many(line, newline), "valid small line"),
+                 1U);
+      }
+
+      const std::string_view invalid_small[] = {
+          "",
+          " ",
+          "\t\r\n",
+          "[",
+          "]",
+          "{",
+          "}",
+          "[1",
+          "[1,",
+          "[1,]",
+          "[,1]",
+          "[1 2]",
+          "[1,,2]",
+          "[1]]",
+          "{\"a\"",
+          "{\"a\":",
+          "{\"a\":1",
+          "{\"a\":1,",
+          "{\"a\":}",
+          "{\"a\" 1}",
+          "{\"a\":1,}",
+          "{a:1}",
+          "\"abc",
+          "\"bad\\q\"",
+          "\"a\nb\"",
+          "\"\\u12\"",
+          "\"\\uD800\"",
+          "\"\\uDC00\"",
+          "tru",
+          "fals",
+          "nul",
+          "truex",
+          "falsex",
+          "nullx",
+          "1x",
+          "1.",
+          "1e",
+          "1e+",
+          "-",
+          ".5",
+          "+1",
+          "01",
+          "1.2.3",
+          "0x1",
+          "1 2",
+          "[1]x",
+          "{}x",
+          "[] []",
+          "{}{}",
+      };
+      for (const std::string_view input : invalid_small) {
+        parity(input, parse_options{}, "invalid small default");
+        parity(input, parse_options{}, "invalid small repeat");
+        parse_options shallow;
+        shallow.max_depth = 2;
+        parity(input, shallow, "invalid small shallow");
+        parse_options trailing;
+        trailing.allow_trailing = true;
+        parity(input, trailing, "invalid small trailing allowed");
+        parse_options duplicates;
+        duplicates.duplicates = duplicate_keys::reject;
+        parity(input, duplicates, "invalid small duplicates reject");
+      }
+
+      const std::string base_doc =
+          "{\"text\":\"abcdefghijklmnopqrstuvwxyz\",\"list\":[1,2,true,null],"
+          "\"nested\":{\"flag\":false}}";
+      for (std::size_t pad = 0U; pad <= 120U; pad += 4U) {
+        std::string input(pad / 2U, ' ');
+        input += base_doc;
+        input.append(pad - pad / 2U, '\t');
+        parity(input, parse_options{}, "padded small document");
+        if (input.size() <= 512U) {
+          check(validate(input).has_value(), "padded small valid");
+        }
+        if (input.size() >= 8U) {
+          std::string truncated = input;
+          truncated.resize(truncated.size() - 3U);
+          parity(truncated, parse_options{}, "padded small truncated");
+        }
+      }
+
+      for (std::size_t total = 508U; total <= 520U; ++total) {
+        const std::string_view core = "[1,2,3]";
+        std::string padded(total - core.size(), ' ');
+        padded += core;
+        parity(padded, parse_options{}, "512 boundary padded array");
+        std::string object(total - 7U, ' ');
+        object = "{\"k\":" + object.substr(0, object.size() - 4U) + "1}";
+        object.resize(total, ' ');
+        parity(object, parse_options{}, "512 boundary padded object");
+      }
+
+      const std::size_t ws_sizes[] = {0U, 1U, 2U, 3U, 7U, 15U, 31U, 32U,
+                                      63U, 64U, 127U, 128U, 129U, 130U,
+                                      255U, 256U, 511U, 512U, 513U};
+      for (const std::size_t size : ws_sizes) {
+        std::string spaces(size, ' ');
+        if (size > 2U) {
+          spaces[0] = '\t';
+          spaces[size / 2U] = '\n';
+          spaces.back() = '\r';
+        }
+        parity(spaces, parse_options{}, "whitespace only size");
+        const auto result = validate(spaces);
+        check(!result.has_value(), "whitespace only rejected");
+        if (!result) {
+          check_eq(result.error().offset, size);
+          check_eq(result.error().code, error_code::unexpected_eof);
+          check_eq(std::string_view{result.error().message},
+                   std::string_view{"unexpected end of input"});
+        }
+      }
+
+      const std::string escaped =
+          "{\"k\":\"line\\nbreak\\tand \\\"quote\\\" \\u20ac\","
+          "\"arr\":[true,false,null,1,-2.5e+3]}";
+      for (std::size_t length = 0U; length <= escaped.size(); ++length) {
+        parity(std::string_view{escaped}.substr(0, length), parse_options{},
+               "escaped prefix boundary");
+      }
+      const std::string invalid_utf8 = [] {
+        std::string text = "{\"k\":\"";
+        text.push_back(static_cast<char>(0xFF));
+        text += "\"}";
+        return text;
+      }();
+      parity(invalid_utf8, parse_options{}, "invalid utf8 strict matrix");
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      parity(invalid_utf8, lenient, "invalid utf8 lenient matrix");
+      check(validate(invalid_utf8, lenient).has_value(),
+            "invalid utf8 lenient accepted");
+
+      const std::string deep_ok = "[[[1]]]";
+      parse_options depth3;
+      depth3.max_depth = 3;
+      parse_options depth2;
+      depth2.max_depth = 2;
+      parity(deep_ok, depth3, "depth exact matrix");
+      check(validate(deep_ok, depth3).has_value(), "depth exact accepted");
+      parity(deep_ok, depth2, "depth exceeded matrix");
+      check(!validate(deep_ok, depth2).has_value(),
+            "depth exceeded rejected");
+      const std::string deep_malformed = "[[[1]]";
+      parity(deep_malformed, depth3, "deep malformed matrix");
+
+      parse_options reject_dup;
+      reject_dup.duplicates = duplicate_keys::reject;
+      const std::string duplicate_doc = "{\"a\":1,\"a\":2}";
+      parity(duplicate_doc, reject_dup, "duplicate reject matrix");
+      check(!validate(duplicate_doc, reject_dup).has_value(),
+            "duplicate reject rejected");
+      const auto duplicate_error = validate(duplicate_doc, reject_dup);
+      if (!duplicate_error) {
+        check_eq(duplicate_error.error().code, error_code::duplicate_key);
+      }
+      parity(R"({"a":1,"b":2})", reject_dup, "unique duplicate matrix");
+      check(validate(R"({"a":1,"b":2})", reject_dup).has_value(),
+            "unique with reject accepted");
+
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+      const std::string crlf_lines =
+          "{\"a\":1}\r\n  {\"b\":[1,2]}\r\n\t{\"c\":true}\r\n{\"d\":4}";
+      check_eq(count_ok(validate_many(crlf_lines, newline), "crlf lines"), 4U);
+      check(is_valid_many(crlf_lines, newline), "crlf lines valid");
+      const std::string malformed_last =
+          "{\"a\":1}\n{\"b\":2}\n{\"bad\":}\n{\"d\":4}\n";
+      const auto many_error = validate_many(malformed_last, newline);
+      check(!many_error.has_value(), "malformed line rejected");
+      if (!many_error) {
+        check_eq(many_error.error().line, std::uint32_t{3U});
+        check_eq(std::string_view{many_error.error().path},
+                 std::string_view{"/2"});
+      }
+      stream_options comma;
+      comma.format = stream_format::comma_delimited_array;
+      check_eq(count_ok(validate_many("[1,2,3]", comma), "comma doc"), 1U);
+      check_eq(count_ok(validate_many("{\"a\":1},{\"b\":2}", comma),
+                        "comma stream"),
+               2U);
+      stream_options sequence;
+      sequence.format = stream_format::json_sequence;
+      const std::string sequence_text =
+          "\x1e" "{\"a\":1}\n" "\x1e" "[1,2]\n" "\x1e" "true\n";
+      check_eq(count_ok(validate_many(sequence_text, sequence), "rs stream"),
+               3U);
+      check(is_valid_many(sequence_text, sequence), "rs stream valid");
+
+      for (int index = 0; index < 24; ++index) {
+        std::string line = "{\"i\":";
+        line += std::to_string(index);
+        line += ",\"text\":\"";
+        line.append(static_cast<std::size_t>((index * 29) % 220), 'a');
+        line += "\"}\n";
+        const auto single = validate(std::string_view{line}.substr(
+            0, line.size() - 1U));
+        check(single.has_value(), "matrix single line valid");
+        check_eq(count_ok(validate_many(line, newline), "matrix many line"),
+                 1U);
+        stream_options trailing;
+        trailing.format = stream_format::newline_delimited;
+        parse_options allow;
+        allow.allow_trailing = true;
+        trailing.value_options = allow;
+        check(is_valid_many(line, trailing), "matrix allow trailing line");
+      }
+    }};
+
