@@ -737,7 +737,8 @@
       "exact": "tests/ondemand/test_dom_api.cpp",
       "build": true,
       "suites": [
-        "dom_api"
+        "dom_api",
+        "ondemand"
       ],
       "scope": "tests"
     },
