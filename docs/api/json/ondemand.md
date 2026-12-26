@@ -99,6 +99,7 @@ class document {
   bool valid() const noexcept;         // tape has tokens
 
   value root() const noexcept;
+  void rewind() const noexcept; // deterministic no-op; tape is stateless
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
   value operator[](const char (&key)[N]) const noexcept;
@@ -109,6 +110,11 @@ class document {
   value operator[](I index) const noexcept;
 
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   bool contains(std::string_view key) const noexcept;
 
@@ -274,6 +280,11 @@ class value {
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I element_index) const noexcept;
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   std::string_view key_at(std::size_t member_index) const noexcept;
   std::optional<value> find(std::string_view key) const noexcept;
@@ -415,6 +426,11 @@ class array_view {
   std::size_t size() const noexcept;
   std::size_t count_elements() const noexcept;
   bool empty() const noexcept;
+  value at(std::size_t element_index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I element_index) const noexcept;
 };
 
 class object_view {
@@ -544,6 +560,7 @@ class owning_document {
   std::size_t size() const noexcept;
   bool empty() const noexcept;
   value root() const noexcept;
+  void rewind() const noexcept;
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
   value operator[](const char (&key)[N]) const noexcept;
@@ -553,6 +570,11 @@ class owning_document {
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   bool contains(std::string_view key) const noexcept;
   std::optional<value> find_field(std::string_view key) const noexcept;

@@ -1791,6 +1791,9 @@ class document {
   bool valid() const noexcept { return token_count_ != 0; }
 
   value root() const noexcept;
+  // Tape-backed documents are immutable and stateless, so rewind() is a
+  // deterministic no-op provided for single-pass cursor interface parity.
+  void rewind() const noexcept {}
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
   value operator[](const char (&key)[N]) const noexcept;
@@ -1801,6 +1804,11 @@ class document {
   value operator[](I index) const noexcept;
 
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   bool contains(std::string_view key) const noexcept;
 
@@ -2173,6 +2181,13 @@ class value {
     return (*this)[static_cast<std::size_t>(element_index)];
   }
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept {
+    return at(static_cast<std::size_t>(index));
+  }
   value at_pointer(std::string_view pointer) const noexcept {
     return at(pointer);
   }
@@ -2383,13 +2398,29 @@ class array_view {
   std::size_t size() const noexcept { return count_; }
   std::size_t count_elements() const noexcept { return count_; }
   bool empty() const noexcept { return count_ == 0; }
+  // Positional access by element index. Resolves through the owning
+  // document's bounded positional cache, so repeated at() calls and rewinds
+  // reuse cached child token positions instead of rescanning from the start.
+  value at(std::size_t element_index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I element_index) const noexcept {
+    return at(static_cast<std::size_t>(element_index));
+  }
 
  private:
   friend class value;
-  array_view(const document* doc, const scanner::token* first,
-             const scanner::token* end, std::uint32_t count) noexcept
-      : doc_(doc), first_(first), end_(end), count_(count) {}
+  array_view(const document* doc, const scanner::token* array_token,
+             const scanner::token* first, const scanner::token* end,
+             std::uint32_t count) noexcept
+      : doc_(doc),
+        array_token_(array_token),
+        first_(first),
+        end_(end),
+        count_(count) {}
   const document* doc_ = nullptr;
+  const scanner::token* array_token_ = nullptr;
   const scanner::token* first_ = nullptr;
   const scanner::token* end_ = nullptr;
   std::uint32_t count_ = 0;
@@ -2542,6 +2573,7 @@ class owning_document {
   std::size_t size() const noexcept { return storage_.size(); }
   bool empty() const noexcept { return storage_.empty(); }
   value root() const noexcept { return document_.root(); }
+  void rewind() const noexcept {}
   value operator[](std::string_view key) const noexcept {
     return document_[key];
   }
@@ -2560,6 +2592,15 @@ class owning_document {
   }
   value at(std::string_view pointer) const noexcept {
     return document_.at(pointer);
+  }
+  value at(std::size_t index) const noexcept {
+    return document_.at(index);
+  }
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept {
+    return document_.at(static_cast<std::size_t>(index));
   }
   value at_pointer(std::string_view pointer) const noexcept {
     return document_.at(pointer);
@@ -3237,6 +3278,10 @@ inline value value::operator[](std::string_view key) const noexcept {
   return find_key_scan<0>(key.data(), key.size());
 }
 
+inline value value::at(std::size_t element_index) const noexcept {
+  return (*this)[element_index];
+}
+
 inline value value::operator[](std::size_t element_index) const noexcept {
   const scanner::token* item = token();
   if (item == nullptr || item->kind != scanner::token_kind::array ||
@@ -3384,7 +3429,8 @@ inline array_view value::elements() const noexcept {
     return array_view{};
   }
   const scanner::token* const base = doc_->tokens_;
-  return array_view(doc_, item + 1, base + item->subtree_end, item->count);
+  return array_view(doc_, item, item + 1, base + item->subtree_end,
+                    item->count);
 }
 
 inline object_view value::members() const noexcept {
@@ -3397,6 +3443,14 @@ inline object_view value::members() const noexcept {
 }
 
 inline object_view value::items() const noexcept { return members(); }
+
+inline value array_view::at(std::size_t element_index) const noexcept {
+  if (doc_ == nullptr || array_token_ == nullptr ||
+      element_index >= count_) {
+    return {};
+  }
+  return value(doc_, array_token_)[element_index];
+}
 
 inline value array_view::iterator::operator*() const noexcept {
   if (doc_ == nullptr || current_ == nullptr) {
@@ -4124,6 +4178,17 @@ value document::operator[](I index) const noexcept {
 
 inline value document::at(std::string_view pointer) const noexcept {
   return root().at(pointer);
+}
+
+inline value document::at(std::size_t index) const noexcept {
+  return root()[index];
+}
+
+template <std::integral I>
+  requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+           !std::same_as<std::remove_cv_t<I>, char>)
+value document::at(I index) const noexcept {
+  return (*this)[static_cast<std::size_t>(index)];
 }
 
 inline value document::at_pointer(std::string_view pointer) const noexcept {
