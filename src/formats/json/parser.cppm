@@ -203,6 +203,7 @@ class parser {
       error_.code = engine::error_code::custom;
       return error_result();
     }
+    char root_char = 0;
     {
       std::size_t cursor = 0;
       std::size_t opened = 0;
@@ -214,6 +215,9 @@ class parser {
         }
         if (cursor >= input_.size()) {
           break;
+        }
+        if (root_char == 0) {
+          root_char = input_[cursor];
         }
         if (input_[cursor] != '[' && input_[cursor] != '{') {
           break;
@@ -229,12 +233,14 @@ class parser {
       }
     }
     const std::size_t input_size = input_.size();
-    const std::size_t text_reserve =
-        input_size + input_size / 2 + 64;
-    builder_.reserve(input_size / 6 + 16, text_reserve, input_size / 8 + 16,
-                     input_size / 12 + 16);
+    const bool container_root = root_char == '[' || root_char == '{';
+    const std::size_t node_reserve =
+        container_root ? input_size / 6 + 16
+                       : (root_char == 0 ? 0 : 2);
+    builder_.reserve(node_reserve, 0,
+                     container_root ? input_size / 8 + 16 : 0,
+                     container_root ? input_size / 12 + 16 : 0);
     key_arena_.reserve(64);
-    source_base_ = builder_.bind_source(input_);
     skip_whitespace();
     std::uint32_t root = 0;
     if (!parse_value(root, 0)) {
@@ -265,6 +271,24 @@ class parser {
   std::unexpected<engine::error> error_result() {
     engine::locate_error(input_, error_);
     return std::unexpected<engine::error>{std::move(error_)};
+  }
+
+  // Copies the source arena only when a raw string, object key, or lazy
+  // double range actually needs input-backed offsets. Purely numeric and
+  // literal documents never allocate the text arena. The guard stays inline
+  // at each token site so bound documents pay only a predictable flag test;
+  // the cold helper keeps the arena setup out of the parser hot loops.
+  [[gnu::always_inline]] inline void ensure_source_bound() {
+    if (!source_bound_) {
+      bind_source_slow();
+    }
+  }
+
+  [[gnu::noinline]] void bind_source_slow() {
+    const std::size_t input_size = input_.size();
+    builder_.reserve(0, input_size + input_size / 2 + 64, 0, 0);
+    source_base_ = builder_.bind_source(input_);
+    source_bound_ = true;
   }
 
   bool fail(std::size_t offset, const char* message) {
@@ -448,6 +472,7 @@ class parser {
     if (!engine::detail::validate_double_token(raw)) {
       return fail(offset, "number out of range");
     }
+    ensure_source_bound();
     out = builder_.make_double_range(
         static_cast<std::uint32_t>(source_base_ + offset),
         static_cast<std::uint32_t>(raw.size()));
@@ -462,6 +487,7 @@ class parser {
       return fail(start, "number out of range");
     }
     pos_ = end;
+    ensure_source_bound();
     out = builder_.make_double_range(
         static_cast<std::uint32_t>(source_base_ + start),
         static_cast<std::uint32_t>(end - start));
@@ -540,6 +566,7 @@ class parser {
     if (lead_exp >= -300 && lead_exp <= 300) {
       const std::size_t token_end = static_cast<std::size_t>(p - bytes);
       pos_ = token_end;
+      ensure_source_bound();
       out = builder_.make_double_range(
           static_cast<std::uint32_t>(source_base_ + start),
           static_cast<std::uint32_t>(token_end - start));
@@ -656,6 +683,7 @@ class parser {
                                                  stop - start});
       }
 #endif
+      ensure_source_bound();
       out = builder_.make_string_range(
           static_cast<std::uint32_t>(source_base_ + start),
           static_cast<std::uint32_t>(stop - start));
@@ -873,6 +901,7 @@ class parser {
 
       std::uint32_t key_text_offset = 0;
       if (key_from_input) {
+        ensure_source_bound();
         key_text_offset =
             static_cast<std::uint32_t>(source_base_ + key_offset);
       } else {
@@ -1005,6 +1034,7 @@ class parser {
   engine::format::parse_options options_{};
   std::size_t pos_ = 0;
   std::uint32_t source_base_ = 0;
+  bool source_bound_ = false;
   std::string scratch_;
   std::string key_arena_;
   std::vector<pending_member> pending_;
@@ -1033,10 +1063,20 @@ class fast_parser {
         options_.duplicates == engine::format::duplicate_keys::reject) {
       return false;
     }
-    const std::size_t text_reserve = size_ + size_ / 2 + 64;
-    builder_.reserve(size_ / 6 + 16, text_reserve, size_ / 8 + 16,
-                     size_ / 12 + 16);
-    source_base_ = builder_.bind_source(input_);
+    char root_char = 0;
+    for (std::size_t index = 0; index < size_; ++index) {
+      const char byte = data_[index];
+      if (byte != ' ' && byte != '\t' && byte != '\n' && byte != '\r') {
+        root_char = byte;
+        break;
+      }
+    }
+    const bool container_root = root_char == '[' || root_char == '{';
+    const std::size_t node_reserve =
+        container_root ? size_ / 6 + 16 : (root_char == 0 ? 0 : 2);
+    builder_.reserve(node_reserve, 0,
+                     container_root ? size_ / 8 + 16 : 0,
+                     container_root ? size_ / 12 + 16 : 0);
     skip_ws();
     std::uint32_t root = 0;
     if (!parse_value(root, 0)) {
@@ -1050,6 +1090,18 @@ class fast_parser {
     return true;
   }
  private:
+  [[gnu::always_inline]] inline void ensure_source_bound() {
+    if (!source_bound_) {
+      bind_source_slow();
+    }
+  }
+
+  [[gnu::noinline]] void bind_source_slow() {
+    builder_.reserve(0, size_ + size_ / 2 + 64, 0, 0);
+    source_base_ = builder_.bind_source(input_);
+    source_bound_ = true;
+  }
+
   void skip_ws() noexcept {
     if (pos_ >= size_) {
       return;
@@ -1490,6 +1542,7 @@ class fast_parser {
     const std::size_t offset = static_cast<std::size_t>(start - data_);
     const std::size_t length = static_cast<std::size_t>(stop - start);
     pos_ = static_cast<std::size_t>(stop - data_);
+    ensure_source_bound();
     out = builder_.make_double_range(
         static_cast<std::uint32_t>(source_base_ + offset),
         static_cast<std::uint32_t>(length));
@@ -1754,6 +1807,7 @@ class fast_parser {
               data_ + key_quote + 1U, key_stop - key_quote - 1U});
         }
 #endif
+        ensure_source_bound();
         key_offset =
             static_cast<std::uint32_t>(source_base_ + key_quote + 1U);
         key_length =
@@ -1912,6 +1966,7 @@ class fast_parser {
                 data_ + quote_pos + 1U, stop - quote_pos - 1U});
           }
 #endif
+          ensure_source_bound();
           out = builder_.make_string_range(
               static_cast<std::uint32_t>(source_base_ + quote_pos + 1U),
               static_cast<std::uint32_t>(stop - quote_pos - 1U));
@@ -1943,6 +1998,7 @@ class fast_parser {
   std::size_t size_ = 0;
   std::size_t pos_ = 0;
   std::uint32_t source_base_ = 0;
+  bool source_bound_ = false;
   std::string scratch_;
   std::string key_arena_;
   std::vector<pending_member> pending_;
