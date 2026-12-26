@@ -525,6 +525,44 @@ skip_whitespace_avx2(
   }
   const char* const data = text.data();
   const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
+  while (size - pos >= 512) {
+    __m256i all_low = whitespace_match_vec_avx2(data + pos, ws_table);
+    all_low = _mm256_and_si256(
+        all_low, whitespace_match_vec_avx2(data + pos + 32, ws_table));
+    all_low = _mm256_and_si256(
+        all_low, whitespace_match_vec_avx2(data + pos + 64, ws_table));
+    all_low = _mm256_and_si256(
+        all_low, whitespace_match_vec_avx2(data + pos + 96, ws_table));
+    all_low = _mm256_and_si256(
+        all_low, whitespace_match_vec_avx2(data + pos + 128, ws_table));
+    all_low = _mm256_and_si256(
+        all_low, whitespace_match_vec_avx2(data + pos + 160, ws_table));
+    all_low = _mm256_and_si256(
+        all_low, whitespace_match_vec_avx2(data + pos + 192, ws_table));
+    all_low = _mm256_and_si256(
+        all_low, whitespace_match_vec_avx2(data + pos + 224, ws_table));
+    __m256i all_high = whitespace_match_vec_avx2(data + pos + 256, ws_table);
+    all_high = _mm256_and_si256(
+        all_high, whitespace_match_vec_avx2(data + pos + 288, ws_table));
+    all_high = _mm256_and_si256(
+        all_high, whitespace_match_vec_avx2(data + pos + 320, ws_table));
+    all_high = _mm256_and_si256(
+        all_high, whitespace_match_vec_avx2(data + pos + 352, ws_table));
+    all_high = _mm256_and_si256(
+        all_high, whitespace_match_vec_avx2(data + pos + 384, ws_table));
+    all_high = _mm256_and_si256(
+        all_high, whitespace_match_vec_avx2(data + pos + 416, ws_table));
+    all_high = _mm256_and_si256(
+        all_high, whitespace_match_vec_avx2(data + pos + 448, ws_table));
+    all_high = _mm256_and_si256(
+        all_high, whitespace_match_vec_avx2(data + pos + 480, ws_table));
+    const __m256i all_ws = _mm256_and_si256(all_low, all_high);
+    if (static_cast<std::uint32_t>(_mm256_movemask_epi8(all_ws)) !=
+        0xFFFFFFFFU) {
+      break;
+    }
+    pos += 512;
+  }
   while (size - pos >= 256) {
     const __m256i ws0 = whitespace_match_vec_avx2(data + pos, ws_table);
     const __m256i ws1 = whitespace_match_vec_avx2(data + pos + 32, ws_table);
