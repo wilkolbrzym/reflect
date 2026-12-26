@@ -2393,13 +2393,30 @@ void write_typed_into(std::string& out, const T& input) {
 
 export namespace reflect::json {
 
+namespace detail {
+
+// The staged output buffer flushes in capacity-sized chunks. Reserving only
+// once the node-based estimate exceeds one chunk avoids forcing a heap
+// allocation for tiny documents that fit in the string's inline storage and
+// avoids an extra reserve-then-grow step for small values.
+inline void reserve_document_output(std::string& out,
+                                    const engine::document& doc) {
+  const std::size_t estimate =
+      doc.node_count() * std::size_t{12} + std::size_t{64};
+  if (estimate > output_buffer::kCapacity) {
+    out.reserve(estimate);
+  }
+}
+
+}  // namespace detail
+
 std::string stringify(const engine::document& doc,
                       const write_options& options = {}) {
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   doc.sanitize_dom(reflect::sanitize::runtime::site_serializer_stringify);
 #endif
   std::string out;
-  out.reserve(doc.node_count() * std::size_t{12} + std::size_t{64});
+  detail::reserve_document_output(out, doc);
   detail::stringify_into(out, doc.root(), options);
   return out;
 }
@@ -2407,7 +2424,6 @@ std::string stringify(const engine::document& doc,
 std::string stringify(const engine::value& root,
                       const write_options& options = {}) {
   std::string out;
-  out.reserve(std::size_t{32});
   detail::stringify_into(out, root, options);
   return out;
 }
@@ -2418,14 +2434,13 @@ void stringify_to(std::string& out, const engine::document& doc,
   doc.sanitize_dom(reflect::sanitize::runtime::site_serializer_stringify);
 #endif
   out.clear();
-  out.reserve(doc.node_count() * std::size_t{12} + std::size_t{64});
+  detail::reserve_document_output(out, doc);
   detail::stringify_into(out, doc.root(), options);
 }
 
 void stringify_to(std::string& out, const engine::value& root,
                   const write_options& options = {}) {
   out.clear();
-  out.reserve(std::size_t{32});
   detail::stringify_into(out, root, options);
 }
 
