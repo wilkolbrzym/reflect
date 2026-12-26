@@ -113,6 +113,48 @@ auto reflect_fields(const perf_big_record_t&) {
   };
 }
 
+struct perf_map_record_t {
+  std::map<std::string, int> values;
+  std::string name;
+  std::optional<int> limit;
+};
+
+auto reflect_fields(const perf_map_record_t&) {
+  return std::tuple{
+      reflect::engine::field{"values", &perf_map_record_t::values},
+      reflect::engine::field{"name", &perf_map_record_t::name},
+      reflect::engine::field{"limit", &perf_map_record_t::limit},
+  };
+}
+
+struct perf_inherited_base_t {
+  int base_value = 0;
+  std::string base_label;
+};
+
+auto reflect_fields(const perf_inherited_base_t&) {
+  return std::tuple{
+      reflect::engine::field{"base_value", &perf_inherited_base_t::base_value},
+      reflect::engine::field{"base_label", &perf_inherited_base_t::base_label},
+  };
+}
+
+struct perf_inherited_t : perf_inherited_base_t {
+  std::vector<int> items;
+  bool enabled = false;
+};
+
+auto reflect_fields(const perf_inherited_t&) {
+  return std::tuple{
+      reflect::engine::field{"items", &perf_inherited_t::items},
+      reflect::engine::field{"enabled", &perf_inherited_t::enabled},
+  };
+}
+
+auto reflect_bases(const perf_inherited_t&) {
+  return std::tuple{reflect::engine::base<perf_inherited_base_t>{}};
+}
+
 struct error_fingerprint {
   std::size_t offset = 0;
   error_code code = error_code::syntax;
@@ -1574,6 +1616,146 @@ auto reflect_fields(const perf_utf8_record_t&) {
           check_eq(typed.error().offset, document.error().offset);
           check_eq(typed.error().message, document.error().message);
         }
+      }
+    }};
+
+// @test perf_typed.latency_path_differential
+[[maybe_unused]] static const registrar test_perf_typed_latency_differential{
+    "perf_typed.latency_path_differential", [] {
+      auto check_type = []<class T>(const std::vector<std::string>& inputs,
+                               const std::string& label) {
+        for (const std::string& input : inputs) {
+          for (const duplicate_keys policy :
+               {duplicate_keys::last_wins, duplicate_keys::first_wins,
+                duplicate_keys::reject}) {
+            parse_options options;
+            options.duplicates = policy;
+            const std::string context =
+                label + " policy=" + std::to_string(static_cast<int>(policy)) +
+                " input=" + quote(input);
+            const auto dom_typed = reflect::json::parse<T>(input, options);
+            const auto dom_doc = reflect::json::parse(input, options);
+            if (!dom_doc) {
+              check(!dom_typed.has_value(), context + " DOM outcome");
+              if (!dom_typed) {
+                expect_same_error(fingerprint(dom_typed.error()),
+                                  fingerprint(dom_doc.error()), context);
+              }
+            } else {
+              const auto dom_legacy =
+                  reflect::engine::from_document<T>(*dom_doc);
+              check(dom_typed.has_value() == dom_legacy.has_value(),
+                    context + " DOM legacy outcome");
+              if (dom_typed && dom_legacy) {
+                check_eq(reflect::json::stringify(*dom_typed),
+                         reflect::json::stringify(*dom_legacy));
+              } else if (!dom_typed && !dom_legacy) {
+                expect_same_error(fingerprint(dom_typed.error()),
+                                  fingerprint(dom_legacy.error()), context);
+              }
+            }
+            const auto od_typed =
+                reflect::json::ondemand::parse<T>(input, options);
+            const auto od_doc = reflect::json::ondemand::parse(input, options);
+            if (!od_doc) {
+              check(!od_typed.has_value(), context + " OD outcome");
+              if (!od_typed) {
+                expect_same_error(fingerprint(od_typed.error()),
+                                  fingerprint(od_doc.error()), context);
+              }
+            } else {
+              const auto od_legacy =
+                  od_doc->root().template get<T>();
+              check(od_typed.has_value() == od_legacy.has_value(),
+                    context + " OD legacy outcome");
+              if (od_typed && od_legacy) {
+                check_eq(reflect::json::stringify(*od_typed),
+                         reflect::json::stringify(*od_legacy));
+              } else if (!od_typed && !od_legacy) {
+                expect_same_error(fingerprint(od_typed.error()),
+                                  fingerprint(od_legacy.error()), context);
+              }
+            }
+          }
+        }
+      };
+
+      check_type.template operator()<perf_address_t>(
+          {
+              R"json({"city":"Krakow","zip":42})json",
+              R"json({"zip":42,"city":"Krakow"})json",
+              R"json({"city":"\u004b","zip":-0,"extra":null})json",
+              "{ \"city\" : \"A\" , \"zip\" : 1 }",
+              R"json({"city":"A"})json",
+              R"json({"city":"A","zip":"bad"})json",
+              R"json({"city":"A","zip":2147483648})json",
+              R"json({"city":"A","zip":1,"city":"B"})json",
+              R"json({"city":"a\u0000b","zip":1})json",
+              R"json({"city":"A","zip":1,)json",
+          },
+          "address");
+
+      check_type.template operator()<perf_person_t>(
+          {
+              R"json({"name":"Ada\nLovelace","age":36,"score":98.5,"active":true,"scores":[100,95,97],"nickname":null,"address":{"city":"London","zip":12345}})json",
+              R"json({"address":{"zip":9,"city":"Y"},"scores":[],"active":false,"score":-0.0,"age":0,"name":"caf\u00e9","extra":[true,null]})json",
+              "{ \"name\" : \"P\" , \"age\" : 1 , \"score\" : 1e-5 , "
+              "\"active\" : true , \"scores\" : [ 1 , 2 ] , "
+              "\"address\" : { \"city\" : \"Z\" , \"zip\" : 3 } }",
+              R"json({"name":"Ada","age":1,"score":1.5,"active":true,"scores":[],"address":{"city":"X"}})json",
+              R"json({"name":"Ada","age":1,"score":1e400,"active":true,"scores":[],"address":{"city":"X","zip":1}})json",
+              R"json({"name":"Ada","age":1,"score":1e-400,"active":true,"scores":[],"address":{"city":"X","zip":1}})json",
+              R"json({"name":"Ada","age":1,"score":1.5,"active":true,"scores":[],"address":{"city":"X","zip":1},"address":{"city":"Y","zip":2}})json",
+              R"json({"name":"Ada","age":1,"score":1.5,"active":true,"scores":["x"],"address":{"city":"X","zip":1}})json",
+          },
+          "person");
+
+      check_type.template operator()<perf_map_record_t>(
+          {
+              R"json({"values":{"a":1,"b":2},"name":"m","limit":3})json",
+              R"json({"limit":null,"name":"m","values":{}})json",
+              R"json({"values":{"a":1},"name":"m"})json",
+              R"json({"values":{"a":1,"a":2},"name":"m"})json",
+              R"json({"values":{"\u0061":1},"name":"m"})json",
+              R"json({"values":{"a":"bad"},"name":"m"})json",
+              R"json({"values":[],"name":"m"})json",
+              R"json({"name":"m","values":{"a":1},"extra":true})json",
+          },
+          "map");
+
+      check_type.template operator()<perf_inherited_t>(
+          {
+              R"json({"base_value":7,"base_label":"root","items":[1,2],"enabled":true})json",
+              R"json({"enabled":false,"items":[],"base_label":"root","base_value":7})json",
+              R"json({"base_value":7,"items":[1],"enabled":true})json",
+              R"json({"base_value":7,"base_label":"root","items":[1],"enabled":true,"extra":0})json",
+              R"json({"base_value":7,"base_label":"root","items":[1],"enabled":true,"base_value":8})json",
+          },
+          "inherited");
+
+      parse_options shallow;
+      shallow.max_depth = 0;
+      const std::string nested =
+          R"json({"city":"A","zip":1})json";
+      const auto deep_dom = reflect::json::parse<perf_address_t>(nested, shallow);
+      const auto deep_od =
+          reflect::json::ondemand::parse<perf_address_t>(nested, shallow);
+      check(!deep_dom.has_value(), "typed DOM shallow depth rejected");
+      check(!deep_od.has_value(), "typed OD shallow depth rejected");
+
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      const std::string bad_utf8 =
+          "{\"city\":\"" + std::string("\xC0\xAF") + "\",\"zip\":1}";
+      const auto lenient_dom =
+          reflect::json::parse<perf_address_t>(bad_utf8, lenient);
+      const auto lenient_od =
+          reflect::json::ondemand::parse<perf_address_t>(bad_utf8, lenient);
+      check(lenient_dom.has_value(), "lenient UTF-8 DOM success");
+      check(lenient_od.has_value(), "lenient UTF-8 OD success");
+      if (lenient_dom && lenient_od) {
+        check_eq(lenient_dom->city, lenient_od->city);
+        check_eq(lenient_dom->city, std::string{"\xC0\xAF"});
       }
     }};
 
