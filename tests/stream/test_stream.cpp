@@ -3167,6 +3167,86 @@ void check_clean_sources(std::string_view input, stream_format format,
       }
     }};
 
+// @test stream.fast_path.move_and_framing
+[[maybe_unused]] static const registrar test_stream_fast_path_move_and_framing{
+    "stream.fast_path.move_and_framing", [] {
+      const parse_options defaults{};
+      for (const stream_format format : small_formats) {
+        std::string input;
+        switch (format) {
+          case stream_format::whitespace_delimited:
+            input = " \t" + std::string{small_record} + " \r\n\t" +
+                    std::string{escaped_record} + " \t ";
+            break;
+          case stream_format::newline_delimited:
+            input = "\r\n  " + std::string{small_record} + " \t\r\n\t" +
+                    std::string{escaped_record} + "\r\n";
+            break;
+          case stream_format::comma_delimited:
+            input = " \t" + std::string{small_record} + " ,\r\n " +
+                    std::string{escaped_record} + " \t ";
+            break;
+          case stream_format::comma_delimited_array:
+            input = " \t[ " + std::string{small_record} + " ,\r\n " +
+                    std::string{escaped_record} + " ] \r\n";
+            break;
+          case stream_format::json_sequence:
+            input = " \t\x1e " + std::string{small_record} +
+                    "\r\n\x1e " + std::string{escaped_record} + " \r\n";
+            break;
+        }
+        stream_options options;
+        options.format = format;
+        options.value_options = defaults;
+        document_stream stream = parse_many(input, options);
+        auto first = stream.next();
+        if (!first || !*first) {
+          fail("fast path first document missing");
+        }
+        stream_document moved = std::move(**first);
+        check_eq(moved.index(), std::size_t{0});
+        check_eq(moved.source(), small_record);
+        check_eq(moved.offset(), input.find(small_record));
+        check_eq(stream.position(), moved.offset() + moved.source().size());
+        document_stream migrated = std::move(stream);
+        auto second = migrated.next();
+        if (!second || !*second) {
+          fail("fast path second document missing");
+        }
+        check_eq((*second)->index(), std::size_t{1});
+        check_eq((*second)->source(), escaped_record);
+        check_eq((*second)->offset(), input.find(escaped_record));
+        check_eq(migrated.position(),
+                 (*second)->offset() + (*second)->source().size());
+        check_eq(moved.source(), small_record);
+        auto end = migrated.next();
+        if (!end || *end) {
+          fail("fast path stream did not end cleanly");
+        }
+        check(migrated.at_end() && !migrated.failed(),
+              "fast path end state");
+      }
+
+      stream_options rejected;
+      rejected.format = stream_format::comma_delimited_array;
+      document_stream trailing = parse_many("[1,]", rejected);
+      auto first = trailing.next();
+      if (!first || !*first) {
+        fail("array first element missing");
+      }
+      auto second = trailing.next();
+      check(!second.has_value(), "array trailing comma must fail");
+      expect_error(trailing.error(), 3, error_code::syntax, 1, 4, "/1",
+                   "trailing comma in comma_delimited_array stream",
+                   "fast path array trailing comma");
+      document_stream after_error = parse_many("1 2", rejected);
+      auto bad = after_error.next();
+      check(!bad.has_value(), "missing array start must fail");
+      expect_error(after_error.error(), 0, error_code::syntax, 1, 1, "/0",
+                   "expected '[' at start of comma_delimited_array stream",
+                   "fast path array start");
+    }};
+
 // @test stream.tiny.matrix
 [[maybe_unused]] static const registrar test_stream_tiny_matrix{
     "stream.tiny.matrix", [] {
