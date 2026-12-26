@@ -225,11 +225,27 @@ inline constexpr const char* builder_element_limit_message =
 inline constexpr const char* builder_member_limit_message =
     "document members exceed 32-bit storage limit";
 
+[[gnu::noinline, gnu::cold]] inline void throw_builder_limit(
+    const char* message) {
+  throw std::length_error(message);
+}
+
 inline void check_builder_storage(std::size_t current, std::size_t add,
                                   const char* message) {
-  if (add > max_document_storage ||
-      current > max_document_storage - add) {
-    throw std::length_error(message);
+  if (__builtin_expect(add > max_document_storage ||
+                           current > max_document_storage - add,
+                       0)) {
+    throw_builder_limit(message);
+  }
+}
+
+// Hot append paths only need to reject growth past the uint32_t storage
+// ceiling; keep the cold throw out of line so parser and patch inner loops
+// stay compact.
+[[gnu::always_inline]] inline void check_builder_growth(
+    std::size_t current, const char* message) {
+  if (__builtin_expect(current >= max_document_storage, 0)) {
+    throw_builder_limit(message);
   }
 }
 
@@ -1906,8 +1922,6 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   if (doc_.nodes_.empty()) {
     doc_.nodes_.push_back(document::node{});
   }
-  detail::check_builder_storage(doc_.nodes_.size(), 1,
-                                detail::builder_node_limit_message);
   doc_.nodes_.push_back(node);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   reflect::sanitize::runtime::check_builder_node_index_witness(
@@ -1953,8 +1967,6 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 }
 
 inline std::uint32_t builder::make_string(std::string_view value) {
-  detail::check_builder_storage(doc_.text_.size(), value.size(),
-                                detail::builder_text_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.text_.size(), value.size());
 #endif
@@ -2120,8 +2132,6 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
 }
 
 inline std::uint32_t builder::bind_source(std::string_view source) {
-  detail::check_builder_storage(doc_.text_.size(), source.size(),
-                                detail::builder_text_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.text_.size(), source.size());
 #endif
@@ -2140,8 +2150,6 @@ inline std::uint32_t builder::bind_source(std::string_view source) {
 }
 
 inline std::uint32_t builder::append_text(std::string_view text) {
-  detail::check_builder_storage(doc_.text_.size(), text.size(),
-                                detail::builder_text_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.text_.size(), text.size());
 #endif
@@ -2169,8 +2177,6 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 [[gnu::always_inline]] inline void builder::push_element(std::uint32_t index) {
-  detail::check_builder_storage(doc_.elements_.size(), 1,
-                                detail::builder_element_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.elements_.size(), 1);
 #endif
@@ -2182,7 +2188,8 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_array_since(std::size_t mark) {
-  if (mark > detail::max_document_storage) {
+  if (mark > detail::max_document_storage ||
+      doc_.elements_.size() > detail::max_document_storage) {
     throw std::length_error(detail::builder_element_limit_message);
   }
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -2205,8 +2212,6 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 inline void builder::push_member(std::string_view key, std::uint32_t value) {
   detail::check_builder_storage(doc_.text_.size(), key.size(),
                                 detail::builder_text_limit_message);
-  detail::check_builder_storage(doc_.members_.size(), 1,
-                                detail::builder_member_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.text_.size(), key.size());
   sanitize_size(doc_.members_.size(), 1);
@@ -2223,8 +2228,6 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
 [[gnu::always_inline]] inline void builder::push_member_range(std::uint32_t key_offset,
                                        std::uint32_t key_length,
                                        std::uint32_t value) {
-  detail::check_builder_storage(doc_.members_.size(), 1,
-                                detail::builder_member_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.members_.size(), 1);
 #endif
@@ -2236,8 +2239,12 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_object_since(std::size_t mark) {
-  if (mark > detail::max_document_storage) {
+  if (mark > detail::max_document_storage ||
+      doc_.members_.size() > detail::max_document_storage) {
     throw std::length_error(detail::builder_member_limit_message);
+  }
+  if (doc_.text_.size() > detail::max_document_storage) {
+    throw std::length_error(detail::builder_text_limit_message);
   }
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_mark(mark, doc_.members_.size(), false);
@@ -2384,6 +2391,14 @@ inline void builder::set_member_value_index(std::size_t index,
 }
 
 inline document builder::finish(std::uint32_t root_index) {
+  detail::check_builder_storage(doc_.nodes_.size(), 0,
+                                detail::builder_node_limit_message);
+  detail::check_builder_storage(doc_.text_.size(), 0,
+                                detail::builder_text_limit_message);
+  detail::check_builder_storage(doc_.elements_.size(), 0,
+                                detail::builder_element_limit_message);
+  detail::check_builder_storage(doc_.members_.size(), 0,
+                                detail::builder_member_limit_message);
   if (doc_.nodes_.empty()) {
     doc_.nodes_.push_back(document::node{});
   }
