@@ -326,6 +326,28 @@ struct isa_override_scope {
       }
     }};
 
+// @test serializer.small_document.buffer_paths
+[[maybe_unused]] static const registrar test_serializer_small_document_buffer_paths{
+    "serializer.small_document.buffer_paths", [] {
+      expect_stringify("[]", "[]");
+      expect_stringify("{}", "{}");
+      expect_stringify("[1,2,3,4,5]", "[1,2,3,4,5]");
+      expect_stringify(R"json("hello world")json", R"json("hello world")json");
+      const std::string tiny_object =
+          R"json({"id":42,"name":"alice","active":true})json";
+      expect_stringify(tiny_object, tiny_object);
+      const document doc = parse_ok(tiny_object);
+      std::string out;
+      reflect::json::stringify_to(out, doc);
+      check_eq(out, tiny_object);
+      out.assign(512, 'x');
+      reflect::json::stringify_to(out, doc);
+      check_eq(out, tiny_object);
+      out.assign(512, 'x');
+      reflect::json::stringify_to(out, doc.root());
+      check_eq(out, tiny_object);
+    }};
+
 // @test serializer.scalar.simple_doubles
 [[maybe_unused]] static const registrar test_serializer_scalar_simple_doubles{
     "serializer.scalar.simple_doubles", [] {
