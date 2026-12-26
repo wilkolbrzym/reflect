@@ -3312,7 +3312,9 @@ void expect_builder_error(const builder& input, error_code code,
 // @test builder.regression.staged_entries_and_key_reuse
 [[maybe_unused]] static const registrar test_builder_staged_entries_reuse{
     "builder.regression.staged_entries_and_key_reuse", [] {
-      builder b;
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+      builder b(last_options);
       b.begin_object();
       for (int i = 0; i < 20; ++i) {
         const std::string key = "k" + std::to_string(i);
@@ -3341,7 +3343,7 @@ void expect_builder_error(const builder& input, error_code code,
                std::string_view{"replaced"});
       check(reparsed.root()[std::string_view{"nul\0key", 7}].as_bool());
 
-      builder nested;
+      builder nested(last_options);
       nested.begin_object();
       for (int i = 0; i < 12; ++i) {
         const std::string key = "outer" + std::to_string(i);
