@@ -356,14 +356,17 @@ Value semantics:
   full scan. `operator[](key)` uses the same policy-aware lookup. Lookup
   indices are built lazily only for objects with at least eight members;
   smaller objects use a direct tape scan. Positional indexing
-  (`operator[](index)`, `key_at`) resolves the first four child positions by
-  direct subtree skipping without allocating a cache slot and lazily caches
-  later positions in bounded per-document slots with inline storage for the
-  first eight cached children. Cache entries hold only token indices and
-  hashes, and every probe rechecks key bytes and the duplicate policy, so
-  results and offsets match sequential traversal. Lazily populated lookup and
-  positional caches are synchronized for concurrent read-only access. Missing
-  keys, wrong kinds, and out-of-range indices return invalid handles.
+  (`operator[](index)`, `document::at`, `array_view::at`, `key_at`) lazily
+  caches child token positions in bounded per-document slots with seqlock
+  publication and inline storage for the first sixteen cached children. Root
+  array positions use a dedicated cache slot, and nested containers use
+  deterministic preferred slots, so repeated indexed access and rewinds read
+  cached positions without acquiring the cache lock. Cache entries hold only
+  token indices and hashes, and every probe rechecks key bytes and the
+  duplicate policy, so results and offsets match sequential traversal. Lazily
+  populated lookup and positional caches are synchronized for concurrent
+  read-only access. Missing keys, wrong kinds, and out-of-range indices return
+  invalid handles.
 - `lookup()` returns a stateful ordered/unordered `object_lookup` cursor over
   the object; see `class object_lookup`. The cursor methods are distinct from
   the stateless aliases above: they return checked results, never rescan
