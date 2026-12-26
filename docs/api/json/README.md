@@ -63,7 +63,8 @@ After `import reflect.json;` (or `import reflect;`), these names in namespace
   functions `parse` and `parse<T>`; `to_document`/`from_document`/`from_value`;
   checked `get`/`get_path`/`find_path`; DOM parity helpers `get_array`,
   `get_object`, `get_bool`, `get_int64`, `get_double`, `get_string`, and
-  `count_elements`.
+  `count_elements`; pointer token helpers `escape_pointer_token`,
+  `unescape_pointer_token`, `build_pointer`, and `parse_pointer_tokens`.
 - From `reflect.json.serializer` (also export-imported by
   `reflect.json.reflect`): `write_options`, `stringify`, and `stringify_to`.
 - From `reflect.json.stream`: aliases `stream_format`, `stream_options`,
