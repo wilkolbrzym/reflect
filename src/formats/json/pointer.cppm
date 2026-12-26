@@ -151,35 +151,51 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
     return detail::pointer_error(engine::error_code::invalid_pointer,
                                  "pointer must start with '/'", pointer);
   }
+  std::size_t token_count = 1;
+  for (std::size_t i = 1; i < pointer.size(); ++i) {
+    token_count += static_cast<std::size_t>(pointer[i] == '/');
+  }
   token_sequence tokens;
+  tokens.reserve(token_count);
   std::size_t position = 1;
   for (;;) {
     const std::size_t slash = pointer.find('/', position);
     const std::size_t end =
         slash == std::string_view::npos ? pointer.size() : slash;
-    std::string decoded;
-    decoded.reserve(end - position);
-    for (std::size_t i = position; i < end; ++i) {
-      const char character = pointer[i];
-      if (character != '~') {
-        decoded.push_back(character);
-        continue;
-      }
-      if (i + 1 >= end) {
-        return detail::pointer_error(engine::error_code::invalid_pointer,
-                                     "invalid pointer escape", pointer);
-      }
-      const char escape = pointer[++i];
-      if (escape == '0') {
-        decoded.push_back('~');
-      } else if (escape == '1') {
-        decoded.push_back('/');
-      } else {
-        return detail::pointer_error(engine::error_code::invalid_pointer,
-                                     "invalid pointer escape", pointer);
-      }
+    const char* raw = pointer.data() + position;
+    const std::size_t length = end - position;
+    tokens.emplace_back();
+    bool invalid_escape = false;
+    std::string& token = tokens.back();
+    token.resize_and_overwrite(
+        length, [raw, length, &invalid_escape](char* output, std::size_t) {
+          std::size_t written = 0;
+          for (std::size_t i = 0; i < length; ++i) {
+            const char character = raw[i];
+            if (character != '~') {
+              output[written++] = character;
+              continue;
+            }
+            if (i + 1 >= length) {
+              invalid_escape = true;
+              return written;
+            }
+            const char escape = raw[++i];
+            if (escape == '0') {
+              output[written++] = '~';
+            } else if (escape == '1') {
+              output[written++] = '/';
+            } else {
+              invalid_escape = true;
+              return written;
+            }
+          }
+          return written;
+        });
+    if (invalid_escape) {
+      return detail::pointer_error(engine::error_code::invalid_pointer,
+                                   "invalid pointer escape", pointer);
     }
-    tokens.push_back(std::move(decoded));
     if (slash == std::string_view::npos) {
       break;
     }
@@ -200,19 +216,27 @@ inline std::string format(const token_sequence& tokens) {
     }
   }
   std::string out;
-  out.reserve(size);
-  for (const std::string& token : tokens) {
-    out.push_back('/');
-    for (const char character : token) {
-      if (character == '~') {
-        out += "~0";
-      } else if (character == '/') {
-        out += "~1";
-      } else {
-        out.push_back(character);
+  out.resize_and_overwrite(size, [&tokens](char* data, std::size_t) {
+    char* cursor = data;
+    for (const std::string& token : tokens) {
+      *cursor++ = '/';
+      const char* source = token.data();
+      const char* const end = source + token.size();
+      while (source != end) {
+        const char character = *source++;
+        if (character == '~') {
+          *cursor++ = '~';
+          *cursor++ = '0';
+        } else if (character == '/') {
+          *cursor++ = '~';
+          *cursor++ = '1';
+        } else {
+          *cursor++ = character;
+        }
       }
     }
-  }
+    return static_cast<std::size_t>(cursor - data);
+  });
   return out;
 }
 

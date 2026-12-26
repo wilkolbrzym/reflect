@@ -1216,4 +1216,206 @@ void expect_reference_match(const document& doc, std::string_view pointer,
       expect_reference_match(wide_doc, "/key256", "wide object missing");
     }};
 
+
+token_sequence reference_parse_tokens(std::string_view pointer,
+                                      bool& ok,
+                                      std::string& error_message) {
+  ok = true;
+  error_message.clear();
+  if (pointer.empty()) {
+    return {};
+  }
+  if (pointer.front() != '/') {
+    ok = false;
+    error_message = "pointer must start with '/'";
+    return {};
+  }
+  token_sequence tokens;
+  std::size_t position = 1;
+  for (;;) {
+    const std::size_t slash = pointer.find('/', position);
+    const std::size_t end =
+        slash == std::string_view::npos ? pointer.size() : slash;
+    std::string token;
+    for (std::size_t i = position; i < end; ++i) {
+      const char character = pointer[i];
+      if (character != '~') {
+        token.push_back(character);
+        continue;
+      }
+      if (i + 1 >= end) {
+        ok = false;
+        error_message = "invalid pointer escape";
+        return {};
+      }
+      const char escape = pointer[++i];
+      if (escape == '0') {
+        token.push_back('~');
+      } else if (escape == '1') {
+        token.push_back('/');
+      } else {
+        ok = false;
+        error_message = "invalid pointer escape";
+        return {};
+      }
+    }
+    tokens.push_back(std::move(token));
+    if (slash == std::string_view::npos) {
+      break;
+    }
+    position = slash + 1;
+  }
+  return tokens;
+}
+
+std::string reference_format_tokens(const token_sequence& tokens) {
+  std::string out;
+  for (const std::string& token : tokens) {
+    out.push_back('/');
+    for (const char character : token) {
+      if (character == '~') {
+        out += "~0";
+      } else if (character == '/') {
+        out += "~1";
+      } else {
+        out.push_back(character);
+      }
+    }
+  }
+  return out;
+}
+
+void expect_parse_reference(std::string_view pointer) {
+  bool reference_ok = true;
+  std::string reference_error;
+  const token_sequence expected =
+      reference_parse_tokens(pointer, reference_ok, reference_error);
+  auto actual = parse(pointer);
+  if (actual.has_value() != reference_ok) {
+    fail("parse/reference success mismatch for " + quote(pointer));
+  }
+  if (!actual) {
+    expect_pointer_error(actual, error_code::invalid_pointer, reference_error,
+                         pointer, "parse reference error " + quote(pointer));
+    return;
+  }
+  expect_tokens(*actual, expected, "parse reference " + quote(pointer));
+  check(format(*actual) == pointer,
+        "format(parse(pointer)) reference roundtrip");
+}
+
+// @test api.pointer.parse_format_storage_edges
+[[maybe_unused]] static const registrar test_pointer_parse_format_edges{
+    "api.pointer.parse_format_storage_edges", [] {
+      // Token pool covers empty tokens, escapes, UTF-8, embedded NUL, and
+      // long tokens. Pairs exercise the reserve-and-decode parse path,
+      // format escaping, and the independent reference implementation.
+      std::string long_escaped;
+      for (int i = 0; i < 300; ++i) {
+        long_escaped += (i % 2 == 0) ? "a/" : "~b";
+      }
+      std::string all_bytes;
+      for (int byte = 1; byte < 256; ++byte) {
+        all_bytes.push_back(static_cast<char>(byte));
+      }
+      const token_sequence pool = {
+          "",
+          "a",
+          "0",
+          "01",
+          "-",
+          "~",
+          "/",
+          "~0",
+          "~1",
+          "~01",
+          "a~1b~0c",
+          "é",
+          std::string{"x\0y", 3},
+          long_escaped,
+          all_bytes,
+      };
+      for (const std::string& first : pool) {
+        for (const std::string& second : pool) {
+          const token_sequence tokens = {first, second};
+          const std::string expected = reference_format_tokens(tokens);
+          check(format(tokens) == expected,
+                "format matches reference for token pair");
+          const std::string pointer = format(tokens);
+          expect_parse_reference(pointer);
+          const token_sequence decoded = parse_pointer_ok(pointer);
+          expect_tokens(decoded, tokens, "pair roundtrip");
+        }
+      }
+
+      const std::string raw_pointers[] = {
+          "",
+          "/",
+          "//",
+          "///",
+          "a",
+          "a/b",
+          "~0",
+          "/~",
+          "/~2",
+          "/~a",
+          "/a~",
+          "/a~2/b",
+          "/~~0",
+          "/~01~2",
+          "/a~1b~0c/~01/x~0",
+          std::string{"//a\0~1/~2", 9},
+      };
+      for (const std::string& pointer : raw_pointers) {
+        expect_parse_reference(pointer);
+      }
+
+      // Wide pointers exercise reserved token-vector parsing and formatting.
+      token_sequence wide;
+      for (std::size_t index = 0; index < 40; ++index) {
+        wide.push_back(index % 4 == 0 ? "" : "k" + std::to_string(index));
+      }
+      const std::string wide_pointer = format(wide);
+      expect_tokens(parse_pointer_ok(wide_pointer), wide,
+                    "wide token roundtrip");
+      check(format(parse_pointer_ok(wide_pointer)) == wide_pointer,
+            "wide pointer roundtrip");
+
+      std::string late_invalid = wide_pointer + "/~2";
+      expect_pointer_error(parse(late_invalid), error_code::invalid_pointer,
+                           "invalid pointer escape", late_invalid,
+                           "late invalid escape parse");
+
+      reflect::engine::builder builder;
+      std::uint32_t node = builder.make_int64(77);
+      for (std::size_t level = 0; level < 40; ++level) {
+        node = builder.make_object({{"k", node}});
+      }
+      const document deep_doc = builder.finish(node);
+      for (const std::size_t depth : {31U, 32U, 33U, 40U}) {
+        const std::string pointer =
+            format(token_sequence(depth, "k"));
+        expect_reference_match(deep_doc, pointer,
+                               "deep pointer reference");
+        check(resolve(deep_doc, pointer).has_value(),
+              "deep pointer resolve");
+      }
+      const std::string missing_deep =
+          format(token_sequence(40, "k")) + "/missing";
+      expect_reference_match(deep_doc, missing_deep,
+                             "deep pointer missing key");
+      expect_pointer_error(resolve(deep_doc, missing_deep),
+                           error_code::missing_key,
+                           "missing key 'missing'", missing_deep,
+                           "deep pointer missing error");
+      const std::string invalid_deep =
+          "/missing" + format(token_sequence(40, "k")) + "/~2";
+      expect_reference_match(deep_doc, invalid_deep,
+                             "deep pointer invalid escape");
+      expect_pointer_error(resolve(deep_doc, invalid_deep),
+                           error_code::invalid_pointer,
+                           "invalid pointer escape", invalid_deep,
+                           "deep pointer validation order");
+    }};
+
 }  // namespace
