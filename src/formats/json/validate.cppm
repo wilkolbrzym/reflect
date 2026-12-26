@@ -41,7 +41,7 @@ tiny_status try_tiny_validate(std::string_view input, bool validate_utf8,
 // and scalar checks, and omits only structural tape construction. A false
 // return falls back to scanner::build so exact diagnostics are unchanged;
 // accepted inputs are therefore identical to the scanner's fast path.
-inline bool validate_fast_stage2(
+[[gnu::always_inline]] inline bool validate_fast_stage2(
     std::string_view input, const engine::format::parse_options& options,
     const std::uint32_t* events, std::size_t event_count,
     const std::uint32_t* closes, std::size_t close_count) noexcept {
@@ -136,7 +136,7 @@ inline bool validate_fast_stage2(
   return depth == 0 && state == scanner::detail::kRootDone;
 }
 
-inline bool try_fast_validate(
+[[gnu::noinline]] inline bool try_fast_validate(
     std::string_view input, const engine::format::parse_options& options) {
   static thread_local std::vector<std::uint32_t> event_storage;
   static thread_local std::vector<std::uint32_t> close_storage;
@@ -212,6 +212,33 @@ inline engine::result<void> validate_slow(
   return engine::result<void>{};
 }
 
+// Out-of-line direct-document path for inputs up to kTinyValidateLimit.
+// Keeping this separate preserves the single-document fast path code shape.
+engine::result<void> validate_tiny_document(
+    std::string_view input, const engine::format::parse_options& options) {
+  if (input.size() <= scanner::detail::kMaxFastInput &&
+      !options.allow_trailing &&
+      options.duplicates != engine::format::duplicate_keys::reject) {
+    engine::format::parse_options effective = options;
+    effective.max_depth = engine::format::effective_max_depth(options);
+    const tiny_status tiny =
+        try_tiny_validate(input, options.validate_utf8, effective.max_depth);
+    if (tiny == tiny_status::valid) {
+      return engine::result<void>{};
+    }
+    if (tiny == tiny_status::whitespace_only) {
+      engine::error error{input.size(), "unexpected end of input",
+                          engine::error_code::unexpected_eof};
+      engine::locate_error(input, error);
+      return std::unexpected<engine::error>{std::move(error)};
+    }
+    // The direct validator already rejected or could not classify the input;
+    // scanner::build runs its own fast pass and fallback diagnostics.
+    return validate_slow(input, options);
+  }
+  return validate_slow(input, options);
+}
+
 inline engine::result<void> validate_impl(
     std::string_view input, const engine::format::parse_options& options) {
   if (input.size() <= scanner::detail::kMaxFastInput &&
@@ -219,22 +246,6 @@ inline engine::result<void> validate_impl(
       options.duplicates != engine::format::duplicate_keys::reject) {
     engine::format::parse_options effective = options;
     effective.max_depth = engine::format::effective_max_depth(options);
-    if (input.size() <= kTinyValidateLimit) {
-      const tiny_status tiny =
-          try_tiny_validate(input, options.validate_utf8, effective.max_depth);
-      if (tiny == tiny_status::valid) {
-        return engine::result<void>{};
-      }
-      if (tiny == tiny_status::whitespace_only) {
-        engine::error error{input.size(), "unexpected end of input",
-                            engine::error_code::unexpected_eof};
-        engine::locate_error(input, error);
-        return std::unexpected<engine::error>{std::move(error)};
-      }
-      // The direct validator already rejected or could not classify the
-      // input; scanner::build runs its own fast pass and fallback diagnostics.
-      return validate_slow(input, options);
-    }
     if (try_fast_validate(input, effective)) {
       return engine::result<void>{};
     }
@@ -597,6 +608,9 @@ using digest = clean::digest;
 inline engine::result<void> validate(
     std::string_view input,
     const engine::format::parse_options& options = {}) {
+  if (input.size() <= validate_detail::kTinyValidateLimit) {
+    return validate_detail::validate_tiny_document(input, options);
+  }
   return validate_detail::validate_impl(input, options);
 }
 
