@@ -4,6 +4,7 @@ module;
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 
@@ -43,19 +44,6 @@ inline constexpr std::array<std::uint8_t, 256> make_hex_table() {
 
 inline constexpr std::array<std::uint8_t, 256> hex_table = make_hex_table();
 
-inline constexpr std::array<std::uint8_t, 256> make_digit_table() {
-  std::array<std::uint8_t, 256> table{};
-  table.fill(0xFFU);
-  for (std::uint32_t digit = 0; digit < 10; ++digit) {
-    table[static_cast<std::size_t>('0' + digit)] =
-        static_cast<std::uint8_t>(digit);
-  }
-  return table;
-}
-
-inline constexpr std::array<std::uint8_t, 256> digit_table =
-    make_digit_table();
-
 inline constexpr std::array<std::uint8_t, 256> make_escape_table() {
   std::array<std::uint8_t, 256> table{};
   table[static_cast<std::size_t>('"')] = static_cast<std::uint8_t>('"');
@@ -73,34 +61,39 @@ inline constexpr std::array<std::uint8_t, 256> make_escape_table() {
 inline constexpr std::array<std::uint8_t, 256> escape_table =
     make_escape_table();
 
-struct utf8_info {
-  std::uint8_t length;
-  std::uint8_t second_min;
-  std::uint8_t second_max;
-};
+// Packed as (length << 16) | (second_min << 8) | second_max so one 32-bit
+// table load yields the sequence length and both continuation bounds.
+inline constexpr std::uint32_t utf8_entry(std::uint8_t length,
+                                          std::uint8_t second_min,
+                                          std::uint8_t second_max) {
+  return (static_cast<std::uint32_t>(length) << 16U) |
+         (static_cast<std::uint32_t>(second_min) << 8U) |
+         static_cast<std::uint32_t>(second_max);
+}
 
-inline constexpr std::array<utf8_info, 256> make_utf8_table() {
-  std::array<utf8_info, 256> table{};
+inline constexpr std::array<std::uint32_t, 256> make_utf8_table() {
+  std::array<std::uint32_t, 256> table{};
   for (std::size_t byte = 0xC2; byte <= 0xDF; ++byte) {
-    table[byte] = utf8_info{2, 0x80, 0xBF};
+    table[byte] = utf8_entry(2, 0x80, 0xBF);
   }
-  table[0xE0] = utf8_info{3, 0xA0, 0xBF};
+  table[0xE0] = utf8_entry(3, 0xA0, 0xBF);
   for (std::size_t byte = 0xE1; byte <= 0xEC; ++byte) {
-    table[byte] = utf8_info{3, 0x80, 0xBF};
+    table[byte] = utf8_entry(3, 0x80, 0xBF);
   }
-  table[0xED] = utf8_info{3, 0x80, 0x9F};
+  table[0xED] = utf8_entry(3, 0x80, 0x9F);
   for (std::size_t byte = 0xEE; byte <= 0xEF; ++byte) {
-    table[byte] = utf8_info{3, 0x80, 0xBF};
+    table[byte] = utf8_entry(3, 0x80, 0xBF);
   }
-  table[0xF0] = utf8_info{4, 0x90, 0xBF};
+  table[0xF0] = utf8_entry(4, 0x90, 0xBF);
   for (std::size_t byte = 0xF1; byte <= 0xF3; ++byte) {
-    table[byte] = utf8_info{4, 0x80, 0xBF};
+    table[byte] = utf8_entry(4, 0x80, 0xBF);
   }
-  table[0xF4] = utf8_info{4, 0x80, 0x8F};
+  table[0xF4] = utf8_entry(4, 0x80, 0x8F);
   return table;
 }
 
-inline constexpr std::array<utf8_info, 256> utf8_table = make_utf8_table();
+inline constexpr std::array<std::uint32_t, 256> utf8_table =
+    make_utf8_table();
 
 inline constexpr std::array<std::uint8_t, 256> make_plain_table() {
   std::array<std::uint8_t, 256> table{};
@@ -115,7 +108,7 @@ inline constexpr std::array<std::uint8_t, 256> make_plain_table() {
 inline constexpr std::array<std::uint8_t, 256> plain_table = make_plain_table();
 
 inline bool is_digit(unsigned char value) noexcept {
-  return digit_table[value] != 0xFFU;
+  return static_cast<unsigned>(value - '0') <= 9U;
 }
 
 inline engine::error_code code_for(std::string_view message) noexcept {
@@ -147,6 +140,36 @@ inline void set_error(engine::error& err, std::size_t offset,
   err.code = code_for(message);
   err.line = 0;
   err.column = 0;
+}
+
+// Cold error reporting stays out of line so token scanners keep only the
+// successful path in their inlined bodies.
+[[gnu::noinline]] inline bool fail_token(std::string_view input,
+                                         engine::error& err,
+                                         std::size_t offset,
+                                         const char* message) {
+  set_error(err, offset, message);
+  engine::locate_error(input, err);
+  return false;
+}
+
+[[gnu::noinline]] inline bool fail_string(std::string& out,
+                                          std::size_t original_size,
+                                          std::string_view input,
+                                          engine::error& err,
+                                          std::size_t offset,
+                                          const char* message) {
+  out.resize(original_size);
+  return fail_token(input, err, offset, message);
+}
+
+inline std::uint32_t load_u32_le(const char* data) noexcept {
+  std::uint32_t value = 0;
+  std::memcpy(&value, data, sizeof(value));
+  if constexpr (std::endian::native == std::endian::big) {
+    value = std::byteswap(value);
+  }
+  return value;
 }
 
 // Bit 7 of every byte that is a quote, backslash, control byte, or non-ASCII
@@ -197,16 +220,32 @@ inline std::size_t scan_plain_run(std::string_view text,
   return reflect::simd::scan_plain_run(text, index);
 }
 
-// Scans a run of ASCII digits starting at index. Long runs use the digit mask
-// from the active SIMD classifier; short runs and tails use a range check.
-inline std::size_t scan_digit_run(std::string_view text,
-                                  std::size_t index) noexcept {
+// High bit in every byte of a word that is not an ASCII digit. The mask is
+// exact for the first non-digit lane regardless of carries from later lanes.
+inline std::uint64_t non_digit_word_mask(std::uint64_t word) noexcept {
+  const std::uint64_t x = word ^ 0x3030303030303030ULL;
+  return (x | (x + 0x7676767676767676ULL)) & 0x8080808080808080ULL;
+}
+
+// Scans a run of ASCII digits starting at index. The first 32 bytes and the
+// final tail use word-at-a-time SWAR; long runs use the digit mask from the
+// active SIMD classifier.
+[[gnu::noinline]] std::size_t scan_digit_run(std::string_view text,
+                                              std::size_t index) noexcept {
   const std::size_t size = text.size();
   if (index >= size) {
     return size;
   }
   const char* const data = text.data();
   const std::size_t scalar_limit = size - index < 32 ? size : index + 32;
+  while (scalar_limit - index >= 8U) {
+    const std::uint64_t mask =
+        non_digit_word_mask(reflect::simd::detail::load_u64_le(data + index));
+    if (mask != 0) {
+      return index + (static_cast<std::size_t>(std::countr_zero(mask)) >> 3U);
+    }
+    index += 8U;
+  }
   while (index < scalar_limit) {
     const unsigned char byte = static_cast<unsigned char>(data[index]);
     if (byte < 0x30U || byte > 0x39U) {
@@ -227,6 +266,14 @@ inline std::size_t scan_digit_run(std::string_view text,
     }
     index += 64;
   }
+  while (size - index >= 8U) {
+    const std::uint64_t mask =
+        non_digit_word_mask(reflect::simd::detail::load_u64_le(data + index));
+    if (mask != 0) {
+      return index + (static_cast<std::size_t>(std::countr_zero(mask)) >> 3U);
+    }
+    index += 8U;
+  }
   while (index < size) {
     const unsigned char byte = static_cast<unsigned char>(data[index]);
     if (byte < 0x30U || byte > 0x39U) {
@@ -235,6 +282,22 @@ inline std::size_t scan_digit_run(std::string_view text,
     ++index;
   }
   return index;
+}
+
+// Handles the common short digit run with one speculative word load so the
+// out-of-line long-run scanner is only entered for runs of 8+ digits.
+inline std::size_t scan_digit_run_fast(std::string_view text,
+                                       std::size_t index) noexcept {
+  const std::size_t size = text.size();
+  if (index < size && size - index >= 8U) {
+    const std::uint64_t mask = non_digit_word_mask(
+        reflect::simd::detail::load_u64_le(text.data() + index));
+    if (mask != 0) {
+      return index + (static_cast<std::size_t>(std::countr_zero(mask)) >> 3U);
+    }
+    return scan_digit_run(text, index + 8U);
+  }
+  return scan_digit_run(text, index);
 }
 
 // Parses exactly four hexadecimal digits at index. On failure sets bad_offset
@@ -375,7 +438,8 @@ inline void cursor::skip_whitespace() noexcept {
     ++index;
     ++steps;
   }
-  if (index < size && steps >= 16) {
+  if (index < size && steps >= 16 &&
+      detail::whitespace_table[static_cast<unsigned char>(data[index])] != 0U) {
     index = reflect::simd::skip_whitespace(input, index);
   }
   pos = index;
@@ -393,13 +457,11 @@ inline bool cursor::consume_literal(std::string_view literal) noexcept {
   const char* const source = input.data() + pos;
   const char* const expected = literal.data();
   if (length == 4U) {
-    if ((source[0] != expected[0]) | (source[1] != expected[1]) |
-        (source[2] != expected[2]) | (source[3] != expected[3])) {
+    if (detail::load_u32_le(source) != detail::load_u32_le(expected)) {
       return false;
     }
   } else if (length == 5U) {
-    if ((source[0] != expected[0]) | (source[1] != expected[1]) |
-        (source[2] != expected[2]) | (source[3] != expected[3]) |
+    if ((detail::load_u32_le(source) != detail::load_u32_le(expected)) |
         (source[4] != expected[4])) {
       return false;
     }
@@ -427,10 +489,8 @@ inline bool cursor::scan_string(std::string& out, engine::error& err) {
   const std::size_t original_out_size = out.size();
   const auto fail = [this, &out, original_out_size, &err](
                         std::size_t offset, const char* message) {
-    out.resize(original_out_size);
-    detail::set_error(err, offset, message);
-    engine::locate_error(input, err);
-    return false;
+    return detail::fail_string(out, original_out_size, input, err, offset,
+                               message);
   };
 
   // Unescaped bytes (plain ASCII and validated UTF-8) are copied verbatim.
@@ -518,18 +578,20 @@ inline bool cursor::scan_string(std::string& out, engine::error& err) {
     while (index < size &&
            static_cast<unsigned char>(data[index]) >= 0x80U) {
       const unsigned char lead = static_cast<unsigned char>(data[index]);
-      const detail::utf8_info info = detail::utf8_table[lead];
-      if (info.length == 0U) {
+      const std::uint32_t info = detail::utf8_table[lead];
+      const std::size_t length = static_cast<std::size_t>(info >> 16U);
+      if (length == 0U) {
         return fail(index, "invalid UTF-8");
       }
-      const std::size_t length = info.length;
       if (length > size - index) {
         return fail(size, "unterminated string");
       }
       const unsigned char second =
           static_cast<unsigned char>(data[index + 1]);
-      if (static_cast<unsigned>(second - info.second_min) >
-          static_cast<unsigned>(info.second_max - info.second_min)) {
+      const unsigned second_min = (info >> 8U) & 0xFFU;
+      const unsigned second_max = info & 0xFFU;
+      if (static_cast<unsigned>(second - second_min) >
+          second_max - second_min) {
         return fail(index + 1, "invalid UTF-8");
       }
       if (length > 2U) {
@@ -562,9 +624,7 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
   }
 
   if (index >= size) {
-    detail::set_error(err, index, "invalid number");
-    engine::locate_error(input, err);
-    return false;
+    return detail::fail_token(input, err, index, "invalid number");
   }
 
   const unsigned char first = static_cast<unsigned char>(data[index]);
@@ -572,26 +632,21 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
     ++index;
     if (index < size &&
         detail::is_digit(static_cast<unsigned char>(data[index]))) {
-      detail::set_error(err, index, "leading zero in number");
-      engine::locate_error(input, err);
-      return false;
+      return detail::fail_token(input, err, index, "leading zero in number");
     }
   } else if (detail::is_digit(first)) {
-    index = detail::scan_digit_run(input, index + 1);
+    index = detail::scan_digit_run_fast(input, index + 1);
   } else {
-    detail::set_error(err, index, "invalid number");
-    engine::locate_error(input, err);
-    return false;
+    return detail::fail_token(input, err, index, "invalid number");
   }
 
   if (index < size && data[index] == '.') {
     ++index;
     const std::size_t fraction_start = index;
-    index = detail::scan_digit_run(input, index);
+    index = detail::scan_digit_run_fast(input, index);
     if (index == fraction_start) {
-      detail::set_error(err, index, "expected digit in fraction");
-      engine::locate_error(input, err);
-      return false;
+      return detail::fail_token(input, err, index,
+                                "expected digit in fraction");
     }
   }
 
@@ -601,11 +656,10 @@ inline bool cursor::scan_number(std::string_view& raw, engine::error& err) {
       ++index;
     }
     const std::size_t exponent_start = index;
-    index = detail::scan_digit_run(input, index);
+    index = detail::scan_digit_run_fast(input, index);
     if (index == exponent_start) {
-      detail::set_error(err, index, "expected digit in exponent");
-      engine::locate_error(input, err);
-      return false;
+      return detail::fail_token(input, err, index,
+                                "expected digit in exponent");
     }
   }
 
