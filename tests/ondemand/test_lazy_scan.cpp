@@ -2657,3 +2657,601 @@ void expect_result_equal(const reflect::engine::result<T>& actual,
         expect_result_equal(a_string, e_string, context + " get_string");
       }
     }};
+
+// @test lazy_scan.utf8_strict_and_lenient_matrix
+[[maybe_unused]] static const registrar test_lazy_scan_utf8_matrix{
+    "lazy_scan.utf8_strict_and_lenient_matrix", [] {
+      const std::vector<std::string> corpus{
+          bytes({'"', 0xFF, '"'}),
+          bytes({'"', 0xC3, '"'}),
+          bytes({'"', 0xC3, 0x28, '"'}),
+          bytes({'"', 0xE2, 0x82, '"'}),
+          bytes({'"', 0xE2, 0x28, 0xA1, '"'}),
+          bytes({'"', 0xED, 0xA0, 0x80, '"'}),
+          bytes({'"', 0xF0, 0x9F, 0x98, '"'}),
+          bytes({'"', 0xF4, 0x90, 0x80, 0x80, '"'}),
+          bytes({'"', 0x80, '"'}),
+          bytes({'"', 0xBF, '"'}),
+          bytes({'"', 0xC0, 0xAF, '"'}),
+          bytes({'"', 0xE0, 0x80, 0xAF, '"'}),
+          bytes({'"', 0xC3, 0xA9, '"'}),
+          bytes({'"', 0xE2, 0x82, 0xAC, '"'}),
+          bytes({'"', 0xF0, 0x9F, 0x98, 0x80, '"'}),
+          bytes({'{', '"', 'k', '"', ':', '"', 0xFF, '"', '}'}),
+          bytes({'{', '"', 'k', '"', ':', '"', 0xC3, '"', '}'}),
+          bytes({'{', '"', 0xFF, '"', ':', '1', '}'}),
+          bytes({'[', '"', 0xE2, 0x82, '"', ',', '1', ']'}),
+          bytes({'[', '1', ',', '"', 0xF4, 0x90, 0x80, 0x80, '"', ']'}),
+          bytes({'[', '"', 0xC3, 0xA9, '"', ',', '"', 0xFF, '"', ']'}),
+          bytes({'{', '"', 'a', '"', ':', '"', 'o', 'k', '"', ',',
+                 '"', 'b', '"', ':', '"', 0xFF, '"', '}'}),
+          bytes({'{', '"', 'a', '"', ':', '"', 0xFF, '"', ',',
+                 '"', 'b', '"', ':', '1', '}'}),
+          bytes({'{', '"', 'a', '"', ':', '[', '"', 'x', '"', ',',
+                 '"', 0xC3, '"', ']', '}'}),
+          bytes({'"', 'p', 'r', 'e', 'f', 'i', 'x', ' ', 0xFF, ' ', 's',
+                 'u', 'f', 'f', 'i', 'x', '"'}),
+          bytes({'"', 'a', '\\', '"', 'b', 0xFF, 'c', '"'}),
+          bytes({'"', 0xC3, 0xA9, 0xFF, 0xC3, 0xA9, '"'}),
+          bytes({'"', 0xFF, 0xFE, '"'}),
+          bytes({'{', '"', 'k', '"', ':', '"', '\\', 'n', 0xFF, '"', '}'}),
+      };
+      parse_options strict;
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      for (const std::string& input : corpus) {
+        expect_lazy_parity(input, strict);
+        expect_lazy_parity(input, lenient);
+        const auto canonical = reflect::json::scanner::build(input, strict);
+        auto scanned = lazy_document::scan(input, strict);
+        if (canonical) {
+          if (!scanned) {
+            fail("strict lazy scan failed for valid input " + quote(input));
+          }
+          check(scanned->stage1_only(), "valid strict uses stage1");
+          auto validated = scanned->validate();
+          check(validated.has_value(), "strict validate succeeds");
+          const std::vector<event> actual = drain(*scanned);
+          expect_events_equal(actual, reference_events(*canonical), input);
+        } else {
+          if (!scanned) {
+            fail("strict lazy scan should defer failure for " + quote(input));
+          }
+          check(scanned->stage1_only(), "invalid utf8 stays stage1");
+          auto validated = scanned->validate();
+          check(!validated.has_value(), "strict validate reports error");
+          if (!validated) {
+            expect_same_error(validated.error(), canonical.error(), input);
+          }
+        }
+        const auto lenient_canonical =
+            reflect::json::scanner::build(input, lenient);
+        if (!lenient_canonical) {
+          fail("lenient canonical failed for " + quote(input));
+        }
+        auto lenient_scan = lazy_document::scan(input, lenient);
+        if (!lenient_scan) {
+          fail("lenient lazy scan failed for " + quote(input));
+        }
+        check(lenient_scan->stage1_only(), "lenient uses stage1");
+        auto lenient_validated = lenient_scan->validate();
+        check(lenient_validated.has_value(), "lenient validate succeeds");
+        expect_events_equal(drain(*lenient_scan),
+                            reference_events(*lenient_canonical), input);
+      }
+    }};
+
+// @test lazy_scan.utf8_prefix_and_error_timing
+[[maybe_unused]] static const registrar test_lazy_scan_utf8_prefix_timing{
+    "lazy_scan.utf8_prefix_and_error_timing", [] {
+      const std::string input = bytes(
+          {'{', '"', 'o', 'k', '"', ':', '1', ',', '"', 'l', 'i', 's', 't',
+           '"', ':', '[', '"', 'a', '"', ',', '"', 'b', '"', ']', ',',
+           '"', 'b', 'a', 'd', '"', ':', '"', 0xFF, '"', '}'});
+      auto canonical = reflect::json::scanner::build(input);
+      check(!canonical.has_value(), "canonical rejects invalid utf8");
+      auto scanned = lazy_document::scan(input);
+      if (!scanned) {
+        fail("lazy scan must defer invalid utf8");
+      }
+      check(scanned->stage1_only(), "deferred input uses stage1");
+      auto walker = scanned->walk();
+      std::vector<event> prefix;
+      for (int step = 0; step < 6; ++step) {
+        event item{};
+        const cursor_status status = walker.next(item);
+        if (status != cursor_status::event) {
+          fail("prefix step should emit event");
+        }
+        check(!walker.has_error(), "prefix cursor has no error yet");
+        prefix.push_back(item);
+      }
+      check_eq(prefix.size(), std::size_t{6});
+      event item{};
+      bool saw_error = false;
+      for (;;) {
+        const cursor_status status = walker.next(item);
+        if (status == cursor_status::error) {
+          saw_error = true;
+          break;
+        }
+        if (status == cursor_status::end) {
+          break;
+        }
+        prefix.push_back(item);
+      }
+      check(saw_error, "invalid utf8 must fail during traversal");
+      if (!canonical) {
+        expect_same_error(walker.error(), canonical.error(), input);
+      }
+      check(walker.has_error(), "cursor error state set");
+      event ignored{};
+      check(walker.next(ignored) == cursor_status::error,
+            "cursor error is sticky");
+      if (!canonical) {
+        expect_same_error(walker.error(), canonical.error(), input);
+      }
+      const std::string malformed_escape =
+          "{\"a\":1,\"b\":[true,false],\"c\":\"bad\\q\"}";
+      auto escape_canonical =
+          reflect::json::scanner::build(malformed_escape);
+      check(!escape_canonical.has_value(), "malformed escape rejected");
+      auto escape_scan = lazy_document::scan(malformed_escape);
+      if (!escape_scan) {
+        fail("lazy scan must defer escape validation");
+      }
+      check(escape_scan->stage1_only(), "escape input uses stage1");
+      auto escape_validated = escape_scan->validate();
+      check(!escape_validated.has_value(), "escape validate fails");
+      if (!escape_validated && !escape_canonical) {
+        expect_same_error(escape_validated.error(),
+                          escape_canonical.error(), malformed_escape);
+      }
+      auto escape_walker = escape_scan->walk();
+      bool escaped_error = false;
+      for (;;) {
+        event current{};
+        const cursor_status status = escape_walker.next(current);
+        if (status == cursor_status::error) {
+          escaped_error = true;
+          break;
+        }
+        if (status == cursor_status::end) {
+          break;
+        }
+      }
+      check(escaped_error, "cursor reports escape error on traversal");
+      if (!escape_canonical) {
+        expect_same_error(escape_walker.error(),
+                          escape_canonical.error(), malformed_escape);
+      }
+      check(escape_walker.fell_back(),
+            "escape failure triggers canonical fallback");
+    }};
+
+// @test lazy_scan.escaped_validation_matrix
+[[maybe_unused]] static const registrar test_lazy_scan_escaped_matrix{
+    "lazy_scan.escaped_validation_matrix", [] {
+      const std::vector<std::string> corpus{
+          R"("plain")",
+          R"("a\nb")",
+          R"("a\tb\rc\bd\fe")",
+          R"("quote\"slash\\solidus\/")",
+          R"("\u0041\u00e9\u20ac")",
+          R"("\uD83D\uDE00")",
+          R"("\uDBFF\uDFFF")",
+          R"("\u0000")",
+          R"("\q")",
+          R"("\")",
+          R"("\u")",
+          R"("\u0")",
+          R"("\u00")",
+          R"("\u000")",
+          R"("\u00G1")",
+          R"("\uD800")",
+          R"("\uDBFF")",
+          R"("\uDC00")",
+          R"("\uDFFF")",
+          R"("\uD800\u0041")",
+          R"("\uD800x")",
+          R"("\uD800\uD800")",
+          R"("\uD800\uDC00")",
+          R"("\uDC00\uD800")",
+          R"("a\")",
+          R"("a\\")",
+          R"("a\\\")",
+          R"("a\\\\")",
+          R"("unterminated)",
+          R"("control: )" "\x01" R"(")",
+          R"("backspace: )" "\x08" R"(")",
+          R"("\u0020\u007e")",
+          R"("\u2028\u2029")",
+          R"("line1
+line2")",
+          std::string{"\""} + std::string(120, 'x') + "\\n" +
+              std::string(64, 'y') + "\"",
+          std::string{"\""} + std::string(63, 'x') + "\\uD83D\\uDE00" +
+              std::string(65, 'y') + "\"",
+          std::string{"\""} + std::string(128, 'x') + "\\\\" +
+              std::string(128, 'y') + "\"",
+          bytes({'"', 'a', 0x01, 'b', '"'}),
+          bytes({'"', 'a', 0x1F, 'b', '"'}),
+          bytes({'{', '"', 'k', '"', ':', '"', 'v', '"', ',', '"',
+                 'e', '"', ':', '"', '\\', 'q', '"', '}'}),
+          bytes({'{', '"', 'k', '"', ':', '"', '\\', 'u', 'D', '8', '0', '0',
+                 '"', '}'}),
+          bytes({'{', '"', 'e', 's', 'c', '\\', 'u', '0', '0', '6', '1',
+                 '"', ':', '1', '}'}),
+          bytes({'[', '"', 'a', '\\', 'u', '0', '0', '4', '1', '"', ',',
+                 '"', 'b', '\\', 'q', '"', ']'}),
+      };
+      parse_options strict;
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      for (const std::string& input : corpus) {
+        expect_lazy_parity(input, strict);
+        expect_lazy_parity(input, lenient);
+        const auto canonical = reflect::json::scanner::build(input, strict);
+        auto scanned = lazy_document::scan(input, strict);
+        if (canonical) {
+          check(scanned.has_value(), "valid escape scan succeeds");
+          if (scanned) {
+            check(scanned->validate().has_value(),
+                  "valid escape validate succeeds");
+            expect_events_equal(drain(*scanned), reference_events(*canonical),
+                                input);
+          }
+        } else if (scanned) {
+          auto failed = scanned->validate();
+          check(!failed.has_value(), "invalid escape validate fails");
+          if (!failed) {
+            expect_same_error(failed.error(), canonical.error(), input);
+          }
+        }
+      }
+      const std::string boundary =
+          "{\"k\":\"" + std::string(250, 'a') + "\\uD800" +
+          std::string(250, 'b') + "\"}";
+      auto boundary_canonical = reflect::json::scanner::build(boundary);
+      auto boundary_scan = lazy_document::scan(boundary);
+      check(!boundary_canonical.has_value(),
+            "boundary surrogate canonical fails");
+      check(boundary_scan.has_value(), "boundary surrogate lazy scan defers");
+      if (boundary_scan) {
+        check(boundary_scan->stage1_only(), "boundary uses stage1");
+        auto boundary_error = boundary_scan->validate();
+        check(!boundary_error.has_value(), "boundary validate fails");
+        if (!boundary_error && !boundary_canonical) {
+          expect_same_error(boundary_error.error(),
+                            boundary_canonical.error(), boundary);
+        }
+      }
+    }};
+
+// @test lazy_scan.utf8_long_string_blocks
+[[maybe_unused]] static const registrar test_lazy_scan_utf8_blocks{
+    "lazy_scan.utf8_long_string_blocks", [] {
+      const std::size_t offsets[] = {0,   1,   7,   8,    9,    31,  32,
+                                     62,  63,  64,  65,   95,   96,  127,
+                                     128, 129, 255, 256,  257,  511, 512};
+      const std::vector<std::string> bad_sequences{
+          bytes({0xFF}),
+          bytes({0xC3}),
+          bytes({0xC3, 0x28}),
+          bytes({0xE2, 0x82}),
+          bytes({0xE2, 0x28, 0xA1}),
+          bytes({0xED, 0xA0, 0x80}),
+          bytes({0xF4, 0x90, 0x80, 0x80}),
+          bytes({0xC0, 0xAF}),
+      };
+      parse_options strict;
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      for (const std::size_t offset : offsets) {
+        for (const std::string& bad : bad_sequences) {
+          std::string input{"\""};
+          input.append(offset, 'a');
+          input += bad;
+          input.append(64, 'b');
+          input += "\"";
+          expect_lazy_parity(input, strict);
+          expect_lazy_parity(input, lenient);
+          auto canonical = reflect::json::scanner::build(input, strict);
+          check(!canonical.has_value(), "bad sequence canonical fails");
+          auto scanned = lazy_document::scan(input, strict);
+          if (!scanned) {
+            fail("invalid utf8 lazy scan should defer");
+          }
+          check(scanned->stage1_only(), "bad sequence stays stage1");
+          auto error_result = scanned->validate();
+          check(!error_result.has_value(), "bad sequence validate fails");
+          if (!error_result && !canonical) {
+            expect_same_error(error_result.error(), canonical.error(), input);
+          }
+          auto walker = scanned->walk();
+          event item{};
+          bool saw_error = false;
+          for (;;) {
+            const cursor_status status = walker.next(item);
+            if (status == cursor_status::error) {
+              saw_error = true;
+              break;
+            }
+            if (status == cursor_status::end) {
+              break;
+            }
+          }
+          check(saw_error, "bad sequence cursor error");
+          if (!canonical) {
+            expect_same_error(walker.error(), canonical.error(), input);
+          }
+          check(walker.fell_back(), "bad sequence fallback");
+        }
+        std::string valid{"\""};
+        valid.append(offset, 'a');
+        valid += bytes({0xE2, 0x82, 0xAC});
+        valid.append(32, 'c');
+        valid += bytes({0xF0, 0x9F, 0x98, 0x80});
+        valid.push_back('"');
+        expect_lazy_parity(valid, strict);
+        expect_lazy_parity(valid, lenient);
+        auto valid_scan = lazy_document::scan(valid, strict);
+        check(valid_scan.has_value(), "valid utf8 scan succeeds");
+        if (valid_scan) {
+          check(valid_scan->validate().has_value(),
+                "valid utf8 validate succeeds");
+          check(valid_scan->stage1_only(), "valid utf8 stage1");
+          const auto events = drain(*valid_scan);
+          check_eq(events.size(), std::size_t{1});
+          if (!events.empty()) {
+            check_eq(events[0].kind,
+                     reflect::json::scanner::token_kind::string);
+            check_eq(events[0].begin, std::uint32_t{0});
+            check_eq(events[0].end,
+                     static_cast<std::uint32_t>(valid.size()));
+          }
+        }
+      }
+    }};
+
+// @test lazy_scan.options_and_view_matrix
+[[maybe_unused]] static const registrar test_lazy_scan_options_view_matrix{
+    "lazy_scan.options_and_view_matrix", [] {
+      const std::vector<std::string> corpus{
+          "null",
+          "true",
+          "123",
+          "-0.5e+2",
+          "\"plain\"",
+          "\"a\\nb\\u00e9\"",
+          bytes({'"', 0xFF, '"'}),
+          bytes({'"', 0xC3, 0xA9, '"'}),
+          "[]",
+          "{}",
+          "[1,2,3]",
+          "{\"a\":1,\"b\":[true,null]}",
+          "{\"a\":1,\"a\":2}",
+          "{\"a\":1,\"\\u0061\":2}",
+          bytes({'{', '"', 'k', '"', ':', '"', 0xFF, '"', '}'}),
+          bytes({'{', '"', 0xFF, '"', ':', '1', '}'}),
+          bytes({'{', '"', 'k', '"', ':', '"', '\\', 'q', '"', '}'}),
+          "{\"a\":1,}",
+          "[1,]",
+          "\"\\uD800\"",
+          "\"unterminated",
+      };
+      for (const std::size_t max_depth : {std::size_t{0}, std::size_t{1},
+                                          std::size_t{512}}) {
+        for (const bool allow_trailing : {false, true}) {
+          for (const bool validate_utf8 : {true, false}) {
+            for (const duplicate_keys duplicates :
+                 {duplicate_keys::last_wins, duplicate_keys::first_wins,
+                  duplicate_keys::reject}) {
+              parse_options options;
+              options.max_depth = max_depth;
+              options.allow_trailing = allow_trailing;
+              options.validate_utf8 = validate_utf8;
+              options.duplicates = duplicates;
+              for (const std::string& input : corpus) {
+                expect_lazy_parity(input, options);
+              }
+            }
+          }
+        }
+      }
+      const std::string utf8_doc =
+          bytes({'{', '"', 'k', '"', ':', '"', 'v', 0xFF, '"', ',',
+                 '"', 'n', '"', ':', '[', '1', ',', '2', ']', '}'});
+      parse_options strict;
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      auto strict_doc = lazy_document::scan(utf8_doc, strict);
+      auto lenient_doc = lazy_document::scan(utf8_doc, lenient);
+      if (!strict_doc || !lenient_doc) {
+        fail("utf8 view documents must scan");
+      }
+      check(strict_doc->stage1_only(), "strict utf8 doc stage1");
+      check(lenient_doc->stage1_only(), "lenient utf8 doc stage1");
+      auto strict_root = strict_doc->root();
+      auto lenient_root = lenient_doc->root();
+      auto strict_count = strict_root->count_elements();
+      auto lenient_count = lenient_root->count_elements();
+      check(!strict_count.has_value(),
+            "strict view rejects invalid utf8 string");
+      check(lenient_count.has_value() && *lenient_count == 2,
+            "lenient view counts fields");
+      if (!strict_count) {
+        auto canonical = reflect::json::scanner::build(utf8_doc, strict);
+        check(!canonical.has_value(), "strict canonical rejects utf8 doc");
+        if (!canonical) {
+          expect_same_error(strict_count.error(), canonical.error(), utf8_doc);
+        }
+      }
+      auto strict_field = strict_root->find_field("k");
+      check(!strict_field.has_value(),
+            "strict field access surfaces utf8 error");
+      if (!strict_field) {
+        auto canonical = reflect::json::scanner::build(utf8_doc, strict);
+        if (!canonical) {
+          expect_same_error(strict_field.error(), canonical.error(),
+                            utf8_doc);
+        }
+      }
+      const std::string escaped_key = bytes(
+          {'{', '"', 'k', '\\', 'u', '0', '0', 'e', '9', '"', ':',
+           '"', '\\', 'u', 'D', '8', '3', 'D', '\\', 'u', 'D', 'E', '0', '0',
+           '"', '}'});
+      auto key_doc = lazy_document::scan(escaped_key, strict);
+      if (!key_doc) {
+        fail("escaped key document scans");
+      }
+      auto key_root = key_doc->root();
+      auto key_view = key_root->find_field(bytes({'k', 0xC3, 0xA9}));
+      if (!key_view || !key_view->has_value()) {
+        fail("escaped utf8 key lookup fails");
+      }
+      const std::string key_value = std::string{(*key_view)->as_string()};
+      check_eq(key_value, bytes({0xF0, 0x9F, 0x98, 0x80}));
+      const std::string raw_key =
+          bytes({'{', '"', 'k', 0xC3, 0xA9, '"', ':', '1', '}'});
+      auto raw_doc = lazy_document::scan(raw_key, strict);
+      if (!raw_doc) {
+        fail("raw key document scans");
+      }
+      auto raw_root = raw_doc->root();
+      auto raw_view = raw_root->find_field(bytes({'k', 0xC3, 0xA9}));
+      check(raw_view.has_value() && raw_view->has_value(),
+            "raw utf8 key lookup succeeds");
+      if (raw_view && raw_view->has_value()) {
+        check((*raw_view)->as_int64() == 1, "raw utf8 field value");
+      }
+      const std::string gated = bytes({'"', 0xFF, '"'});
+      parse_options gated_options;
+      gated_options.allow_trailing = true;
+      auto gated_doc = lazy_document::scan(gated, gated_options);
+      check(!gated_doc.has_value(),
+            "eager-gated invalid utf8 fails at scan");
+      parse_options reject_options;
+      reject_options.duplicates = duplicate_keys::reject;
+      const std::string duplicate_doc = "{\"a\":1,\"a\":2}";
+      auto reject_scan = lazy_document::scan(duplicate_doc, reject_options);
+      check(!reject_scan.has_value(),
+            "eager-gated duplicate rejects at scan");
+    }};
+
+// @test lazy_scan.stage1_storage_accounting
+[[maybe_unused]] static const registrar test_lazy_scan_stage1_accounting{
+    "lazy_scan.stage1_storage_accounting", [] {
+      const std::vector<std::string> inputs{
+          "null",
+          "[1,2,3]",
+          "{\"a\":1,\"b\":[true,false,null],\"c\":\"x\"}",
+          "{\"k\":\"\\u00e9\",\"nested\":{\"q\":\"v\"}}",
+          bytes({'"', 0xC3, 0xA9, '"'}),
+          bytes({'"', 0xFF, '"'}),
+          bytes({'{', '"', 'a', '"', ':', '"', '\\', 'q', '"', '}'}),
+          "[[[[[1]]]]]",
+          "{\"empty\":[],\"object\":{}}",
+          "[\"a\\nb\",\"c\\\\d\",\"e\\\"f\"]",
+      };
+      for (const std::string& input : inputs) {
+        auto scanned = lazy_document::scan(input);
+        if (!scanned) {
+          fail("storage probe scan failed for " + quote(input));
+        }
+        check(scanned->stage1_only(), "storage probe stage1 only");
+        check_eq(scanned->stage1_event_count(),
+                 scanned->stage1_events().size());
+        check_eq(scanned->stage1_close_count(),
+                 scanned->stage1_closes().size());
+        if (!input.empty()) {
+          check(scanned->stage1_event_count() > 0,
+                "nonempty input records events");
+        }
+        const std::size_t event_count = scanned->stage1_event_count();
+        const std::size_t close_count = scanned->stage1_close_count();
+        auto walker = scanned->walk();
+        check(!walker.canonical_tape(),
+              "stage1 cursor starts without canonical tape");
+        check(!walker.fell_back(), "fresh stage1 cursor not fallen back");
+        std::vector<event> events;
+        for (;;) {
+          event current{};
+          const cursor_status status = walker.next(current);
+          if (status == cursor_status::end) {
+            break;
+          }
+          if (status == cursor_status::error) {
+            fail("storage probe traversal failed");
+          }
+          events.push_back(current);
+        }
+        check_eq(walker.emitted(), events.size());
+        if (event_count == 0) {
+          check(events.empty(), "empty event storage drains empty");
+        }
+        auto second_walker = scanned->walk();
+        std::vector<event> second_events;
+        for (;;) {
+          event item{};
+          const cursor_status status = second_walker.next(item);
+          if (status == cursor_status::end) {
+            break;
+          }
+          if (status == cursor_status::error) {
+            fail("second cursor traversal failed");
+          }
+          second_events.push_back(item);
+        }
+        check_eq(second_events.size(), events.size());
+        for (std::size_t i = 0; i < events.size(); ++i) {
+          check_eq(second_events[i].begin, events[i].begin);
+          check_eq(second_events[i].end, events[i].end);
+          check_eq(second_events[i].kind, events[i].kind);
+          check_eq(second_events[i].is_key, events[i].is_key);
+        }
+        check_eq(scanned->stage1_event_count(), event_count);
+        check_eq(scanned->stage1_close_count(), close_count);
+      }
+      const std::string valid = "{\"a\":1,\"b\":[2,3]}";
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      auto eager = lazy_document::scan(valid, trailing);
+      if (!eager) {
+        fail("trailing-gated scan failed");
+      }
+      check(!eager->stage1_only(), "trailing gate uses canonical tape");
+      check_eq(eager->stage1_event_count(), std::size_t{0});
+      check_eq(eager->stage1_close_count(), std::size_t{0});
+      check(eager->stage1_events().empty(), "gated events empty");
+      check(eager->stage1_closes().empty(), "gated closes empty");
+      auto eager_walker = eager->walk();
+      check(eager_walker.canonical_tape(),
+            "gated cursor starts on canonical tape");
+      auto eager_events = drain(*eager);
+      auto canonical = reflect::json::scanner::build(valid);
+      if (!canonical) {
+        fail("canonical control build failed");
+      }
+      expect_events_equal(eager_events, reference_events(*canonical), valid);
+      parse_options reject_duplicates;
+      reject_duplicates.duplicates = duplicate_keys::reject;
+      const std::string duplicate_doc = "{\"k\":1,\"k\":2}";
+      auto rejected = lazy_document::scan(duplicate_doc, reject_duplicates);
+      check(!rejected.has_value(), "reject duplicate gated scan errors");
+      const std::string valid_duplicate = "{\"k\":1,\"k\":2}";
+      parse_options last_wins;
+      auto lazy_duplicate = lazy_document::scan(valid_duplicate, last_wins);
+      if (!lazy_duplicate) {
+        fail("last wins duplicate scan failed");
+      }
+      check(lazy_duplicate->stage1_only(), "last wins stays stage1");
+      auto duplicate_events = drain(*lazy_duplicate);
+      auto duplicate_canonical = reflect::json::scanner::build(valid_duplicate);
+      if (!duplicate_canonical) {
+        fail("duplicate canonical build failed");
+      }
+      expect_events_equal(duplicate_events,
+                          reference_events(*duplicate_canonical),
+                          valid_duplicate);
+    }};
