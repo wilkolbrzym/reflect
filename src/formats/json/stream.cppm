@@ -388,6 +388,138 @@ enum class line_status : std::uint8_t {
   fallback,
 };
 
+// Direct framing fast path for every format except newline_delimited (which
+// has its own line candidate below). It performs exactly the same boundary
+// scan and state transition as the corresponding frame_* function, returning
+// a candidate slice on success. Any malformed or partial input falls back to
+// frame_next so framing errors, offsets, and diagnostic precedence stay
+// identical. In comma_delimited_array mode, the one state transition made
+// before scanning a value (consuming the leading '[') is applied exactly as
+// frame_array applies it, so a fallback starts from the same cursor.
+inline line_status try_frame_fast(std::string_view input, stream_format format,
+                                  frame_state& state, boundary& out) noexcept {
+  const std::size_t size = input.size();
+  switch (format) {
+    case stream_format::whitespace_delimited: {
+      std::size_t pos = state.position;
+      if (state.next_index > 0) {
+        if (pos >= size) {
+          state.position = pos;
+          return line_status::end;
+        }
+        if (!is_whitespace(input[pos])) {
+          return line_status::fallback;
+        }
+      }
+      pos = skip_whitespace(input, pos);
+      if (pos >= size) {
+        state.position = pos;
+        return line_status::end;
+      }
+      boundary range{};
+      if (!scan_value(input, pos, range)) {
+        return line_status::fallback;
+      }
+      out = range;
+      return line_status::value;
+    }
+    case stream_format::comma_delimited: {
+      std::size_t pos = skip_whitespace(input, state.position);
+      if (pos >= size) {
+        state.position = pos;
+        return line_status::end;
+      }
+      if (state.next_index > 0) {
+        if (input[pos] != ',') {
+          return line_status::fallback;
+        }
+        ++pos;
+        pos = skip_whitespace(input, pos);
+        if (pos >= size) {
+          return line_status::fallback;
+        }
+      }
+      boundary range{};
+      if (!scan_value(input, pos, range)) {
+        return line_status::fallback;
+      }
+      out = range;
+      return line_status::value;
+    }
+    case stream_format::comma_delimited_array: {
+      if (!state.started) {
+        const std::size_t start = skip_whitespace(input, 0);
+        if (start >= size || input[start] != '[') {
+          return line_status::fallback;
+        }
+        state.started = true;
+        state.position = start + 1;
+      }
+      std::size_t pos = skip_whitespace(input, state.position);
+      if (pos >= size) {
+        return line_status::fallback;
+      }
+      if (state.array_need_comma) {
+        if (input[pos] == ']') {
+          ++pos;
+          const std::size_t trailing = skip_whitespace(input, pos);
+          if (trailing < size) {
+            return line_status::fallback;
+          }
+          state.position = trailing;
+          return line_status::end;
+        }
+        if (input[pos] != ',') {
+          return line_status::fallback;
+        }
+        ++pos;
+        pos = skip_whitespace(input, pos);
+        if (pos >= size || input[pos] == ']') {
+          return line_status::fallback;
+        }
+      } else if (input[pos] == ']') {
+        ++pos;
+        const std::size_t trailing = skip_whitespace(input, pos);
+        if (trailing < size) {
+          return line_status::fallback;
+        }
+        state.position = trailing;
+        return line_status::end;
+      }
+      boundary range{};
+      if (!scan_value(input, pos, range)) {
+        return line_status::fallback;
+      }
+      out = range;
+      return line_status::value;
+    }
+    case stream_format::json_sequence: {
+      std::size_t pos = skip_whitespace(input, state.position);
+      if (pos >= size) {
+        state.position = pos;
+        return line_status::end;
+      }
+      if (input[pos] != record_separator) {
+        return line_status::fallback;
+      }
+      ++pos;
+      pos = skip_whitespace(input, pos);
+      if (pos >= size) {
+        return line_status::fallback;
+      }
+      boundary range{};
+      if (!scan_value(input, pos, range)) {
+        return line_status::fallback;
+      }
+      out = range;
+      return line_status::value;
+    }
+    case stream_format::newline_delimited:
+      return line_status::fallback;
+  }
+  return line_status::fallback;
+}
+
 // Fast newline-delimited framing for callers that validate or parse the
 // returned slice. A valid newline-delimited document contains no LF byte, so
 // its exact framing boundary is the trimmed content of one line. Returning a
@@ -639,15 +771,17 @@ class stream_document {
     return get<T>();
   }
 
- private:
-  friend class document_stream;
-
-  stream_document(ondemand::document doc, std::size_t index, std::size_t offset,
-                  std::string_view full_source)
+  // Internal constructor used by document_stream to place a parsed document
+  // directly into the yielded optional without an intermediate move.
+  stream_document(ondemand::document&& doc, std::size_t index,
+                  std::size_t offset, std::string_view full_source)
       : document_(std::move(doc)),
         full_source_(full_source),
         index_(index),
         offset_(offset) {}
+
+ private:
+  friend class document_stream;
 
   template <class T>
   engine::result<T> rebase(engine::result<T> value) const {
@@ -813,11 +947,11 @@ class document_stream {
     if (done_) {
       return std::optional<stream_document>{};
     }
+    detail::boundary range{};
     if (options_.format == stream_format::newline_delimited &&
         !options_.value_options.allow_trailing &&
         options_.value_options.duplicates !=
             engine::format::duplicate_keys::reject) {
-      detail::boundary range{};
       const detail::line_status status =
           detail::try_frame_newline_line(input_, state_, range);
       if (status == detail::line_status::end) {
@@ -825,12 +959,24 @@ class document_stream {
         return std::optional<stream_document>{};
       }
       if (status == detail::line_status::value) {
-        engine::result<stream_document> item =
-            parse_value_at(range.begin, range.end);
-        if (item) {
-          detail::commit_frame(state_, options_.format, range.end);
-          return std::optional<stream_document>{std::move(*item)};
+        engine::result<ondemand::document> parsed = parse_slice(range);
+        if (parsed) {
+          return yield(std::move(parsed), range);
         }
+      }
+    } else {
+      const detail::line_status fast = detail::try_frame_fast(
+          input_, options_.format, state_, range);
+      if (fast == detail::line_status::end) {
+        done_ = true;
+        return std::optional<stream_document>{};
+      }
+      if (fast == detail::line_status::value) {
+        engine::result<ondemand::document> parsed = parse_slice(range);
+        if (!parsed) {
+          return fail_range(std::move(parsed.error()), range);
+        }
+        return yield(std::move(parsed), range);
       }
     }
     engine::result<std::optional<detail::boundary>> framed =
@@ -842,14 +988,12 @@ class document_stream {
       done_ = true;
       return std::optional<stream_document>{};
     }
-    const detail::boundary range = **framed;
-    engine::result<stream_document> item =
-        parse_value_at(range.begin, range.end);
-    if (!item) {
-      return fail_with(std::move(item.error()));
+    range = **framed;
+    engine::result<ondemand::document> parsed = parse_slice(range);
+    if (!parsed) {
+      return fail_range(std::move(parsed.error()), range);
     }
-    detail::commit_frame(state_, options_.format, range.end);
-    return std::optional<stream_document>{std::move(*item)};
+    return yield(std::move(parsed), range);
   }
 
   bool at_end() const noexcept { return done_; }
@@ -880,23 +1024,29 @@ class document_stream {
     return std::unexpected<engine::error>{*error_};
   }
 
-  engine::result<stream_document> parse_value_at(std::size_t begin,
-                                                 std::size_t end) {
+  engine::result<ondemand::document> parse_slice(
+      detail::boundary range) {
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
     reflect::sanitize::runtime::check_stream_segment_witness(
-        input_.size(), begin, end,
+        input_.size(), range.begin, range.end,
         reflect::sanitize::runtime::site_stream_segment_bounds);
 #endif
-    const std::string_view slice = input_.substr(begin, end - begin);
-    engine::result<ondemand::document> parsed =
-        ondemand::document::parse(slice, options_.value_options);
-    if (!parsed) {
-      engine::error problem = std::move(parsed.error());
-      detail::rebase_error(problem, begin, state_.next_index, input_);
-      return std::unexpected<engine::error>{std::move(problem)};
-    }
-    return stream_document{std::move(*parsed), state_.next_index, begin,
-                           input_};
+    return ondemand::document::parse(
+        input_.substr(range.begin, range.end - range.begin),
+        options_.value_options);
+  }
+
+  next_type fail_range(engine::error problem, detail::boundary range) {
+    detail::rebase_error(problem, range.begin, state_.next_index, input_);
+    return fail_with(std::move(problem));
+  }
+
+  next_type yield(engine::result<ondemand::document>&& parsed,
+                  detail::boundary range) {
+    const std::size_t index = state_.next_index;
+    detail::commit_frame(state_, options_.format, range.end);
+    return next_type{std::in_place, std::in_place, std::move(*parsed), index,
+                     range.begin, input_};
   }
 
   std::string_view input_;

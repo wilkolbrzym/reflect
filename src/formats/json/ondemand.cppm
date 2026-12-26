@@ -9,11 +9,11 @@ module;
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <expected>
 #include <new>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -991,7 +991,7 @@ class direct_reader {
         validate_utf8_{options.validate_utf8} {}
 
   template <class T>
-  bool read(T& out) {
+  [[gnu::always_inline]] inline bool read(T& out) {
     return parse_value(out) && pos_ == size_;
   }
 
@@ -1333,7 +1333,7 @@ class direct_reader {
 
 
 
-  [[gnu::always_inline]] inline bool match_key(std::string_view expected) noexcept {
+  [[gnu::noinline]] bool match_key_general(std::string_view expected) noexcept {
     if (pos_ >= size_ || data_[pos_] != '"') {
       return false;
     }
@@ -1352,43 +1352,63 @@ class direct_reader {
     return true;
   }
 
+  [[gnu::always_inline]] inline bool match_key(std::string_view expected) noexcept {
+    if (pos_ >= size_ || data_[pos_] != '"') {
+      return false;
+    }
+    const std::size_t length = expected.size();
+    if (size_ - pos_ < length + 2U) {
+      return false;
+    }
+    const char* const start = data_ + pos_ + 1;
+    for (std::size_t index = 0; index < length; ++index) {
+      const unsigned char byte =
+          static_cast<unsigned char>(expected[index]);
+      if (byte < 0x20U || byte >= 0x80U || byte == '"' || byte == '\\') {
+        return match_key_general(expected);
+      }
+      if (static_cast<unsigned char>(start[index]) != byte) {
+        return false;
+      }
+    }
+    if (start[length] != '"') {
+      return false;
+    }
+    pos_ += length + 2U;
+    return true;
+  }
+
+  template <std::size_t FieldIndex, std::size_t FieldCount, class T,
+            class Tuple>
+  [[gnu::always_inline]] inline bool parse_struct_field(
+      T& out, const Tuple& descriptors) {
+    if constexpr (FieldIndex >= FieldCount) {
+      return true;
+    } else {
+      if constexpr (FieldIndex != 0) {
+        if (pos_ >= size_ || data_[pos_] != ',') {
+          return false;
+        }
+        ++pos_;
+      }
+      const auto& descriptor = std::get<FieldIndex>(descriptors);
+      if (!match_key(descriptor.name) || !consume(':')) {
+        return false;
+      }
+      if (!parse_value(out.*(descriptor.member))) {
+        return false;
+      }
+      return parse_struct_field<FieldIndex + 1, FieldCount>(out, descriptors);
+    }
+  }
+
   template <class T, class Tuple, std::size_t... Index>
   [[gnu::always_inline]] inline bool parse_struct(T& out, const Tuple& descriptors,
                     std::index_sequence<Index...>) {
     if (!consume('{')) {
       return false;
     }
-    bool ok = true;
-    bool first = true;
-    auto parse_field = [&](auto constant) {
-      constexpr std::size_t FieldIndex = decltype(constant)::value;
-      if (!ok) {
-        return;
-      }
-        if (!first) {
-        if (pos_ >= size_ || data_[pos_] != ',') {
-          ok = false;
-          return;
-        }
-        ++pos_;
-          }
-      first = false;
-      const auto& descriptor = std::get<FieldIndex>(descriptors);
-      if (!match_key(descriptor.name)) {
-        ok = false;
-        return;
-      }
-      if (!consume(':')) {
-        ok = false;
-        return;
-      }
-      if (!parse_value(out.*(descriptor.member))) {
-        ok = false;
-        return;
-      }
-    };
-    for_each_index<sizeof...(Index)>(parse_field);
-    if (!ok) {
+    if (!parse_struct_field<0, sizeof...(Index)>(out, descriptors)) {
       return false;
     }
     if (pos_ >= size_ || data_[pos_] != '}') {
@@ -1398,48 +1418,37 @@ class direct_reader {
     return true;
   }
 
+  template <std::size_t ElementIndex, std::size_t ElementCount, class T>
+  [[gnu::always_inline]] inline bool parse_fixed_element(T& out) {
+    if constexpr (ElementIndex >= ElementCount) {
+      return true;
+    } else {
+      if constexpr (ElementIndex != 0) {
+        if (pos_ >= size_ || data_[pos_] != ',') {
+          return false;
+        }
+        ++pos_;
+      }
+      if (!parse_value(std::get<ElementIndex>(out))) {
+        return false;
+      }
+      return parse_fixed_element<ElementIndex + 1, ElementCount>(out);
+    }
+  }
+
   template <class T, std::size_t... Index>
   [[gnu::always_inline]] inline bool parse_fixed(T& out, std::index_sequence<Index...>) {
     if (!consume('[')) {
       return false;
     }
-    if constexpr (sizeof...(Index) == 0) {
-        if (pos_ >= size_ || data_[pos_] != ']') {
-        return false;
-      }
-      ++pos_;
-      return true;
-    } else {
-      bool ok = true;
-      bool first = true;
-      auto parse_element = [&](auto constant) {
-        constexpr std::size_t ElementIndex = decltype(constant)::value;
-        if (!ok) {
-          return;
-        }
-        if (!first) {
-                if (pos_ >= size_ || data_[pos_] != ',') {
-            ok = false;
-            return;
-          }
-          ++pos_;
-        }
-        first = false;
-        if (!parse_value(std::get<ElementIndex>(out))) {
-          ok = false;
-          return;
-        }
-      };
-      for_each_index<sizeof...(Index)>(parse_element);
-      if (!ok) {
-        return false;
-      }
-        if (pos_ >= size_ || data_[pos_] != ']') {
-        return false;
-      }
-      ++pos_;
-      return true;
+    if (!parse_fixed_element<0, sizeof...(Index)>(out)) {
+      return false;
     }
+    if (pos_ >= size_ || data_[pos_] != ']') {
+      return false;
+    }
+    ++pos_;
+    return true;
   }
 
   template <class T>
@@ -1522,11 +1531,10 @@ class direct_reader {
           return false;
         }
         std::string key{key_text};
-        if (out.find(key) != out.end()) {
+        const auto [entry, inserted] = out.try_emplace(std::move(key));
+        if (!inserted) {
           return false;
         }
-        const auto [entry, inserted] = out.try_emplace(std::move(key));
-        static_cast<void>(inserted);
         if (!parse_value(entry->second)) {
           return false;
         }
@@ -2012,9 +2020,15 @@ class document {
     std::string text;
   };
   // Stable per-token decoded-string cache (references survive rehash).
-  // Entries live in a deque so stored text addresses stay stable when the
-  // cache grows; decoded_table_ is an open-addressing index into it.
-  mutable std::deque<decoded_entry> decoded_cache_;
+  // The cache is constructed on the first escaped-string decode so parsing
+  // documents that never decode escapes allocates nothing for it. Entries
+  // live behind stable pointers so stored text addresses stay stable when the
+  // cache grows or its index rehashes; decoded_table_ is an open-addressing
+  // index into the entries. Keeping the pointer vector inside an optional
+  // also keeps document moves allocation-free, unlike a deque whose move
+  // constructor allocates.
+  mutable std::optional<std::vector<std::unique_ptr<decoded_entry>>>
+      decoded_cache_;
   mutable std::vector<std::uint32_t> decoded_table_;
   engine::format::duplicate_keys duplicate_policy_ =
       engine::format::duplicate_keys::last_wins;
@@ -3684,9 +3698,10 @@ inline std::string_view document::decode_token(
       if (entry == 0) {
         break;
       }
-      if (decoded_cache_[static_cast<std::size_t>(entry - 1)].begin ==
-          item.begin) {
-        return decoded_cache_[static_cast<std::size_t>(entry - 1)].text;
+      if (decoded_cache_ &&
+          (*decoded_cache_)[static_cast<std::size_t>(entry - 1)]->begin ==
+              item.begin) {
+        return (*decoded_cache_)[static_cast<std::size_t>(entry - 1)]->text;
       }
       slot = (slot + 1) & mask;
     }
@@ -3705,18 +3720,23 @@ inline std::string_view document::decode_token(
                                 storage, error, validate_utf8_)) {
       return {};
     }
-    decoded_cache_.push_back(decoded_entry{item.begin, std::move(storage)});
+    if (!decoded_cache_) {
+      decoded_cache_.emplace();
+    }
+    auto& cache = *decoded_cache_;
+    cache.push_back(std::make_unique<decoded_entry>(
+        decoded_entry{item.begin, std::move(storage)}));
     const std::uint32_t new_entry =
-        static_cast<std::uint32_t>(decoded_cache_.size());
+        static_cast<std::uint32_t>(cache.size());
     if (decoded_table_.empty()) {
       decoded_table_.assign(16, 0);
-    } else if (decoded_cache_.size() * 2U > decoded_table_.size()) {
+    } else if (cache.size() * 2U > decoded_table_.size()) {
       std::vector<std::uint32_t> grown(decoded_table_.size() * 2U, 0);
       const std::size_t grown_mask = grown.size() - 1;
       for (std::uint32_t i = 1; i < new_entry; ++i) {
         std::size_t slot =
             (static_cast<std::uint64_t>(
-                 decoded_cache_[static_cast<std::size_t>(i - 1)].begin) *
+                 cache[static_cast<std::size_t>(i - 1)]->begin) *
              0x9E3779B97F4A7C15ULL) >>
             32 & grown_mask;
         while (grown[slot] != 0) {
@@ -3737,11 +3757,11 @@ inline std::string_view document::decode_token(
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
     if (validate_utf8_) {
       reflect::sanitize::runtime::check_utf8_witness(
-          decoded_cache_.back().text,
+          cache.back()->text,
           reflect::sanitize::runtime::site_ondemand_decode_token);
     }
 #endif
-    return decoded_cache_.back().text;
+    return cache.back()->text;
   } catch (const std::bad_alloc&) {
     return {};
   }
@@ -5083,9 +5103,7 @@ template <class T>
 bool direct_parse(std::string_view input,
                   const engine::format::parse_options& options, T& out) {
   direct_reader reader{input, options};
-  T candidate{};
-  if (reader.read(candidate)) {
-    out = std::move(candidate);
+  if (reader.read(out)) {
     return true;
   }
   engine::result<document> doc = document::parse(input, options);
