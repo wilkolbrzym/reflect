@@ -109,11 +109,10 @@ the highest (`critical`, `high`, `medium`, `low`, `backlog`), conflicting
 ### Adaptive test and sanitizer budgets
 
 `select_tests.py` derives deterministic budgets in minutes for normal build
-tests, ASan, UBSan, planned ReflectSan, fuzz PR runs, and stress loops.
+tests, ASan, UBSan, ReflectSan, fuzz PR runs, and stress loops.
 Budgets are caps, not test-selection cuts: a job timeout fails the step and
 makes `CI gate` red; it never skips required tests or converts failure to
-success. A zero budget means no build or test job runs. ReflectSan budgets are
-emitted before its CI job exists so later wiring needs no planner change.
+success. A zero budget means no build or test job runs.
 
 | Scope and selection | Normal | ASan | UBSan | ReflectSan | Fuzz PR per target | Stress |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -161,7 +160,12 @@ flat `budget_*` keys, `budget_reasons`, `job_timeout_minutes` JSON, and flat
 20 minutes for setup, install, configure, and build. The `plan` job writes the
 chosen budgets and reasons to the step summary; the test, sanitize, and arm64
 jobs use the emitted timeouts, including a step-level `timeout` that annotates
-and fails a budget breach. The fail-closed `CI gate` verifies the executed
+and fails a budget breach. The sanitize job also configures and builds a
+Release ReflectSan witness configuration for each compiler and runs the
+selected suite plus the sanitize suite under `budget_reflectsan`; its job
+timeout ceiling uses `job_timeout_reflectsan`, which bounds
+`job_timeout_sanitize` for every budget row and priority bonus. The fail-closed
+`CI gate` verifies the executed
 scope, selection, budget row, per-kind budgets, and job timeout ceilings
 against the trusted manifest budget model; missing, malformed, stale, or
 mismatched metadata fails the gate.
@@ -179,8 +183,7 @@ validates `budget_stress` and `job_timeout_stress`; its `duration_minutes`
 input defaults to 60 with a 120-minute maximum, and the job timeout ceiling is
 always the selected budget plus the manifest setup allowance. Stress accepts
 exit code 124 only when the loop reaches its own budget deadline; early timeout
-signals and test failures are red. ReflectSan budget wiring remains pending
-until a ReflectSan CI job exists (tracked in #153). `scripts/ci/test_workflow_budget.py` covers
+signals and test failures are red. `scripts/ci/test_workflow_budget.py` covers
 the parser, validation, dispatch overrides, manifest drift, and CLI paths.
 
 #### Budget calibration
@@ -230,9 +233,11 @@ Calibration rules:
   minutes (3x a pass), the ceiling is 120 minutes matching the manual maximum,
   the priority bonus adds 30 minutes within the ceiling, and manual dispatches
   keep the 60-minute default and 120-minute maximum.
-- ReflectSan floor, ceiling, rows, and priority bonus remain at their initial
-  conservative values because no ReflectSan CI job or measured timings exist
-  yet; recalibration is tracked in #153.
+- ReflectSan witness builds run in the sanitize matrix under
+  `budget_reflectsan`, with the sanitize job ceiling covering
+  `job_timeout_reflectsan`. The floor, ceiling, rows, and priority bonus keep
+  their initial conservative values pending the first measured ReflectSan CI
+  timings; calibration follow-up is tracked in #203.
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. The `Auto-label pull requests`
@@ -250,7 +255,8 @@ CI workflows:
 
 - `.github/workflows/ci.yml`: label-aware plan, label guidance, style and
   architecture checks, GCC 16 and Clang 23 builds, selected or full test suite
-  with adaptive budgets and timeout ceilings, and the required `CI gate` job.
+  with adaptive budgets and timeout ceilings, ReflectSan witness builds and
+  sanitize tests in the sanitize matrix, and the required `CI gate` job.
   The gate runs `scripts/ci/ci_gate.py`, which reads the trusted base-branch
   `.github/ci_manifest.json`, recomputes the required plan from live labels and
   changed files, verifies the exact pull request head, completed job results,
