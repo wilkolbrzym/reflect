@@ -409,6 +409,7 @@ inline char* fill_digits_right(char* end, std::uint64_t value) noexcept {
 }
 
 inline std::uint32_t strip_trailing_zeros(std::uint64_t& value) noexcept;
+inline std::uint32_t decimal_length_u64(std::uint64_t value) noexcept;
 
 struct formatted_decimal {
   const char* first;
@@ -489,9 +490,9 @@ inline formatted_decimal format_decimal_digits(std::uint64_t value,
 #else
   std::uint64_t remaining = value;
   const std::uint32_t trailing = strip_trailing_zeros(remaining);
-  char* const end = buffer + 24;
-  const char* const first = fill_digits_right(end, remaining);
-  return {first, static_cast<std::uint32_t>(end - first), trailing};
+  const std::uint32_t length = decimal_length_u64(remaining);
+  fill_digits_right(buffer + length, remaining);
+  return {buffer, length, trailing};
 #endif
 }
 
