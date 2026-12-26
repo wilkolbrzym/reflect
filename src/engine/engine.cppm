@@ -16,6 +16,7 @@ module;
 #include <new>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -212,6 +213,25 @@ template <class T>
 using result = std::expected<T, error>;
 
 namespace detail {
+
+inline constexpr std::size_t max_document_storage =
+    std::numeric_limits<std::uint32_t>::max();
+inline constexpr const char* builder_node_limit_message =
+    "document nodes exceed 32-bit storage limit";
+inline constexpr const char* builder_text_limit_message =
+    "document text exceeds 32-bit storage limit";
+inline constexpr const char* builder_element_limit_message =
+    "document elements exceed 32-bit storage limit";
+inline constexpr const char* builder_member_limit_message =
+    "document members exceed 32-bit storage limit";
+
+inline void check_builder_storage(std::size_t current, std::size_t add,
+                                  const char* message) {
+  if (add > max_document_storage ||
+      current > max_document_storage - add) {
+    throw std::length_error(message);
+  }
+}
 
 // Free lists for document storage. Repeated parses of similar documents reuse
 // the same blocks instead of returning pages to the system on every document
@@ -2002,6 +2022,18 @@ inline document builder::release_document() {
 
 inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
                              std::size_t elements, std::size_t members) {
+  if (nodes > detail::max_document_storage) {
+    throw std::length_error(detail::builder_node_limit_message);
+  }
+  if (text_bytes > detail::max_document_storage) {
+    throw std::length_error(detail::builder_text_limit_message);
+  }
+  if (elements > detail::max_document_storage) {
+    throw std::length_error(detail::builder_element_limit_message);
+  }
+  if (members > detail::max_document_storage) {
+    throw std::length_error(detail::builder_member_limit_message);
+  }
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(0, nodes);
   sanitize_size(0, text_bytes);
@@ -2026,6 +2058,8 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   if (doc_.nodes_.empty()) {
     doc_.nodes_.push_back(document::node{});
   }
+  detail::check_builder_storage(doc_.nodes_.size(), 1,
+                                detail::builder_node_limit_message);
   doc_.nodes_.push_back(node);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   reflect::sanitize::runtime::check_builder_node_index_witness(
@@ -2071,6 +2105,8 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 }
 
 inline std::uint32_t builder::make_string(std::string_view value) {
+  detail::check_builder_storage(doc_.text_.size(), value.size(),
+                                detail::builder_text_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.text_.size(), value.size());
 #endif
@@ -2085,6 +2121,8 @@ inline std::uint32_t builder::make_string(std::string_view value) {
 }
 
 inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
+  detail::check_builder_storage(doc_.elements_.size(), elements.size(),
+                                detail::builder_element_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.elements_.size(), elements.size());
 #endif
@@ -2104,6 +2142,8 @@ inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
 }
 
 inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
+  detail::check_builder_storage(doc_.members_.size(), members.size(),
+                                detail::builder_member_limit_message);
   const auto offset = static_cast<std::uint32_t>(doc_.members_.size());
   const char* const text_begin =
       doc_.text_.empty() ? nullptr : doc_.text_.data();
@@ -2112,10 +2152,14 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
   std::size_t key_bytes = 0;
   bool aliased = false;
   for (const auto& entry : members) {
+    detail::check_builder_storage(key_bytes, entry.key.size(),
+                                  detail::builder_text_limit_message);
     key_bytes += entry.key.size();
     aliased = aliased ||
               detail::aliases_text(entry.key, text_begin, text_end);
   }
+  detail::check_builder_storage(doc_.text_.size(), key_bytes,
+                                detail::builder_text_limit_message);
   std::vector<std::string> staged_keys;
   if (aliased) {
     staged_keys.reserve(members.size());
@@ -2154,6 +2198,8 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
   if (elements == nullptr) {
     count = 0;
   }
+  detail::check_builder_storage(doc_.elements_.size(), count,
+                                detail::builder_element_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.elements_.size(), count);
 #endif
@@ -2175,6 +2221,8 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
   if (members == nullptr) {
     count = 0;
   }
+  detail::check_builder_storage(doc_.members_.size(), count,
+                                detail::builder_member_limit_message);
   const auto offset = static_cast<std::uint32_t>(doc_.members_.size());
   const char* const text_begin =
       doc_.text_.empty() ? nullptr : doc_.text_.data();
@@ -2183,10 +2231,14 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
   std::size_t key_bytes = 0;
   bool aliased = false;
   for (std::size_t i = 0; i < count; ++i) {
+    detail::check_builder_storage(key_bytes, members[i].key.size(),
+                                  detail::builder_text_limit_message);
     key_bytes += members[i].key.size();
     aliased = aliased ||
               detail::aliases_text(members[i].key, text_begin, text_end);
   }
+  detail::check_builder_storage(doc_.text_.size(), key_bytes,
+                                detail::builder_text_limit_message);
   std::vector<std::string> staged_keys;
   if (aliased) {
     staged_keys.reserve(count);
@@ -2220,6 +2272,8 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
 }
 
 inline std::uint32_t builder::bind_source(std::string_view source) {
+  detail::check_builder_storage(doc_.text_.size(), source.size(),
+                                detail::builder_text_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.text_.size(), source.size());
 #endif
@@ -2247,6 +2301,8 @@ inline std::uint32_t builder::bind_source_external(std::string_view source) {
 }
 
 inline std::uint32_t builder::append_text(std::string_view text) {
+  detail::check_builder_storage(doc_.text_.size(), text.size(),
+                                detail::builder_text_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.text_.size(), text.size());
 #endif
@@ -2270,6 +2326,8 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 [[gnu::always_inline]] inline void builder::push_element(std::uint32_t index) {
+  detail::check_builder_storage(doc_.elements_.size(), 1,
+                                detail::builder_element_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.elements_.size(), 1);
 #endif
@@ -2281,6 +2339,9 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_array_since(std::size_t mark) {
+  if (mark > detail::max_document_storage) {
+    throw std::length_error(detail::builder_element_limit_message);
+  }
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_mark(mark, doc_.elements_.size(), true);
 #endif
@@ -2299,6 +2360,10 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 inline void builder::push_member(std::string_view key, std::uint32_t value) {
+  detail::check_builder_storage(doc_.text_.size(), key.size(),
+                                detail::builder_text_limit_message);
+  detail::check_builder_storage(doc_.members_.size(), 1,
+                                detail::builder_member_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.text_.size(), key.size());
   sanitize_size(doc_.members_.size(), 1);
@@ -2315,6 +2380,8 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
 [[gnu::always_inline]] inline void builder::push_member_range(std::uint32_t key_offset,
                                        std::uint32_t key_length,
                                        std::uint32_t value) {
+  detail::check_builder_storage(doc_.members_.size(), 1,
+                                detail::builder_member_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.members_.size(), 1);
 #endif
@@ -2326,6 +2393,9 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_object_since(std::size_t mark) {
+  if (mark > detail::max_document_storage) {
+    throw std::length_error(detail::builder_member_limit_message);
+  }
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_mark(mark, doc_.members_.size(), false);
 #endif
@@ -2348,6 +2418,8 @@ inline std::uint32_t builder::make_object_from_ranges(
   if (entries == nullptr) {
     count = 0;
   }
+  detail::check_builder_storage(doc_.members_.size(), count,
+                                detail::builder_member_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.members_.size(), count);
 #endif
