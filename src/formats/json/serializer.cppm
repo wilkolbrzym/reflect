@@ -3,7 +3,6 @@ module;
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <charconv>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
@@ -27,6 +26,7 @@ export module reflect.json.serializer;
 import reflect.engine;
 import reflect.engine.reflection;
 import reflect.simd;
+import reflect.json.float_format;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
 import reflect.sanitize.runtime;
 #endif
@@ -49,9 +49,15 @@ namespace reflect::json::detail {
 #define REFLECT_SERIALIZER_INLINE inline __attribute__((always_inline))
 #define REFLECT_SERIALIZER_NOINLINE \
   __attribute__((noinline, aligned(64)))
+#if defined(__GNUC__) && !defined(__clang__)
+#define REFLECT_SERIALIZER_FLATTEN __attribute__((flatten))
+#else
+#define REFLECT_SERIALIZER_FLATTEN
+#endif
 #else
 #define REFLECT_SERIALIZER_INLINE inline
 #define REFLECT_SERIALIZER_NOINLINE
+#define REFLECT_SERIALIZER_FLATTEN
 #endif
 
 inline constexpr char hex_digits[] = "0123456789abcdef";
@@ -1146,152 +1152,136 @@ REFLECT_SERIALIZER_INLINE void append_int64(output_buffer& out,
   out.commit(start + length);
 }
 
-// Formats exact integers in [100000, 2^53) directly, matching the fixed or
-// trailing-zero-stripped scientific spelling std::to_chars(general) chooses.
-// The out-of-line path keeps the common small-decimal fast path compact.
-REFLECT_SERIALIZER_NOINLINE bool append_double_exact_integer(
-    output_buffer& out, double magnitude, bool negative) {
-  constexpr double exact_integer_limit = 9007199254740992.0;  // 2^53
-  if (!(magnitude < exact_integer_limit)) {
-    return false;
-  }
-  const double truncated =
-      static_cast<double>(static_cast<std::int64_t>(magnitude));
-  if (truncated != magnitude) {
-    return false;
-  }
-  char fixed[24];
-  char* const fixed_end =
-      write_uint64(fixed, static_cast<std::uint64_t>(truncated));
-  const std::size_t length = static_cast<std::size_t>(fixed_end - fixed);
-  std::size_t trailing = 0;
-  while (trailing + 1U < length && fixed[length - 1U - trailing] == '0') {
-    ++trailing;
-  }
-  const std::size_t significant = length - trailing;
-  const std::size_t exponent = length - 1U;
-  std::size_t exponent_digits = 0;
-  for (std::size_t digits = exponent;; digits /= 10U) {
-    ++exponent_digits;
-    if (digits < 10U) {
-      break;
-    }
-  }
-  if (exponent_digits < 2U) {
-    exponent_digits = 2U;
-  }
-  const std::size_t scientific_length =
-      significant + (significant > 1U ? 1U : 0U) + 2U + exponent_digits;
-  if (scientific_length == length) {
-    return false;
-  }
-  const bool scientific = scientific_length < length;
-  const std::size_t body_length = scientific ? scientific_length : length;
-  char* const start = out.reserve_head(body_length + (negative ? 1U : 0U));
+// Writes a signed unsigned integer in [0, 100000).
+REFLECT_SERIALIZER_INLINE void append_small_integer(output_buffer& out,
+                                                    bool negative,
+                                                    std::uint32_t value) {
+  char* const start = out.reserve_head(8U);
   char* cursor = start;
   if (negative) {
     *cursor++ = '-';
   }
-  if (scientific) {
-    *cursor++ = fixed[0];
-    if (significant > 1U) {
-      *cursor++ = '.';
-      for (std::size_t index = 1; index < significant; ++index) {
-        *cursor++ = fixed[index];
-      }
+  cursor = write_uint32(cursor, value);
+  out.commit(cursor);
+}
+
+// Writes a signed fixed decimal with two fractional digits, trimming a
+// trailing fractional zero so the spelling stays shortest.
+REFLECT_SERIALIZER_INLINE void append_hundredths(output_buffer& out,
+                                                 bool negative,
+                                                 std::uint32_t hundredths) {
+  char* const start = out.reserve_head(16U);
+  char* cursor = start;
+  if (negative) {
+    *cursor++ = '-';
+  }
+  cursor = write_uint32(cursor, hundredths / 100U);
+  const std::uint32_t fraction = hundredths % 100U;
+  if (fraction != 0U) {
+    *cursor++ = '.';
+    if (fraction % 10U == 0U) {
+      *cursor++ = static_cast<char>('0' + fraction / 10U);
+    } else {
+      const std::uint32_t pair = fraction * 2U;
+      *cursor++ = digit_pairs[pair];
+      *cursor++ = digit_pairs[pair + 1U];
     }
-    *cursor++ = 'e';
-    *cursor++ = '+';
-    char exponent_buffer[8];
-    char* const exponent_end = exponent_buffer + sizeof(exponent_buffer);
-    char* exponent_cursor = exponent_end;
-    std::size_t value = exponent;
-    do {
-      *--exponent_cursor = static_cast<char>('0' + value % 10U);
-      value /= 10U;
-    } while (value != 0U);
-    if (exponent_end - exponent_cursor < 2) {
-      *--exponent_cursor = '0';
-    }
-    while (exponent_cursor != exponent_end) {
-      *cursor++ = *exponent_cursor++;
-    }
-  } else {
-    copy_bytes(cursor, fixed, length);
-    cursor += length;
   }
   out.commit(cursor);
+}
+
+// Formats common small decimal values without the general shortest conversion
+// routine. Every candidate is verified to round exactly to the input value,
+// and the caller restricts the magnitude below 100000, where the fixed decimal
+// spelling matches the one std::to_chars(general) chooses. Returns false when
+// the general routine is required.
+REFLECT_SERIALIZER_INLINE bool append_double_small(output_buffer& out,
+                                                   double number,
+                                                   double magnitude) {
+  const bool negative = std::signbit(number);
+  if (magnitude < 0.005) {
+    if (magnitude != 0.0) {
+      return false;
+    }
+    append_small_integer(out, negative, 0U);
+    return true;
+  }
+  const std::uint32_t truncated = static_cast<std::uint32_t>(magnitude);
+  if (static_cast<double>(truncated) == magnitude) {
+    append_small_integer(out, negative, truncated);
+    return true;
+  }
+  const std::uint32_t hundredths =
+      static_cast<std::uint32_t>(magnitude * 100.0 + 0.5);
+  if (static_cast<double>(hundredths) / 100.0 != magnitude) {
+    return false;
+  }
+  append_hundredths(out, negative, hundredths);
   return true;
 }
 
-// Formats the common small decimal values without the general shortest
-// conversion routine. Every candidate is verified to round exactly to the
-// input double, and the value is range-limited so the fixed decimal spelling
-// is the same one std::to_chars(general) chooses. Larger exact integers use
-// the out-of-line helper above. Returns false when the general routine is
-// required.
-REFLECT_SERIALIZER_INLINE bool append_double_small(output_buffer& out,
-                                                   double number) {
+REFLECT_SERIALIZER_INLINE bool append_float_small(output_buffer& out,
+                                                  float number) {
   const bool negative = std::signbit(number);
-  const double magnitude = negative ? -number : number;
-  if (magnitude < 100000.0) {
-    const double truncated =
-        static_cast<double>(static_cast<std::int64_t>(magnitude));
-    if (truncated == magnitude) {
-      char* const start = out.reserve_head(16U);
-      char* cursor = start;
-      if (negative) {
-        *cursor++ = '-';
-      }
-      cursor = write_uint32(cursor, static_cast<std::uint32_t>(magnitude));
-      out.commit(cursor);
-      return true;
-    }
-    const std::int64_t hundredths =
-        static_cast<std::int64_t>(magnitude * 100.0 + 0.5);
-    if (static_cast<double>(hundredths) / 100.0 != magnitude) {
+  const float magnitude = negative ? -number : number;
+  if (!(magnitude < 100000.0F)) {
+    return false;
+  }
+  if (magnitude < 0.005F) {
+    if (magnitude != 0.0F) {
       return false;
     }
-    char* const start = out.reserve_head(16U);
-    char* cursor = start;
-    if (negative) {
-      *cursor++ = '-';
-    }
-    cursor = write_uint32(cursor, static_cast<std::uint32_t>(hundredths / 100));
-    const std::uint32_t fraction =
-        static_cast<std::uint32_t>(hundredths % 100);
-    if (fraction != 0U) {
-      *cursor++ = '.';
-      if (fraction % 10U == 0U) {
-        *cursor++ = static_cast<char>('0' + fraction / 10U);
-      } else {
-        const std::uint32_t pair = fraction * 2U;
-        *cursor++ = digit_pairs[pair];
-        *cursor++ = digit_pairs[pair + 1U];
-      }
-    }
-    out.commit(cursor);
+    append_small_integer(out, negative, 0U);
     return true;
   }
-  return append_double_exact_integer(out, magnitude, negative);
+  const std::uint32_t truncated = static_cast<std::uint32_t>(magnitude);
+  if (static_cast<float>(truncated) == magnitude) {
+    append_small_integer(out, negative, truncated);
+    return true;
+  }
+  const std::uint32_t hundredths =
+      static_cast<std::uint32_t>(magnitude * 100.0F + 0.5F);
+  if (static_cast<float>(hundredths) / 100.0F != magnitude) {
+    return false;
+  }
+  append_hundredths(out, negative, hundredths);
+  return true;
+}
+
+// Out-of-line general conversion keeps each serializer call site compact and
+// gives the shortest formatter a single call site to inline its helpers into.
+REFLECT_SERIALIZER_NOINLINE REFLECT_SERIALIZER_FLATTEN void append_double_full(
+    output_buffer& out, double number) {
+  char* const start = out.reserve_head(32U);
+  char* const end = write_double_decimal(start, number);
+  out.commit(end);
 }
 
 REFLECT_SERIALIZER_INLINE void append_double(output_buffer& out,
                                              double number) {
+  const double magnitude = std::fabs(number);
+  if (magnitude < 100000.0) {
+    if (append_double_small(out, number, magnitude)) {
+      return;
+    }
+  } else if (!(magnitude < std::numeric_limits<double>::infinity())) {
+    out.write_bytes("null", 4U);
+    return;
+  }
+  append_double_full(out, number);
+}
+
+REFLECT_SERIALIZER_INLINE REFLECT_SERIALIZER_FLATTEN void append_float(output_buffer& out, float number) {
   if (!std::isfinite(number)) {
     out.write_bytes("null", 4U);
     return;
   }
-  if (append_double_small(out, number)) {
+  if (append_float_small(out, number)) {
     return;
   }
-  char* const start = out.reserve_head(64U);
-  const auto [ptr, ec] = std::to_chars(start, out.limit(), number);
-  if (ec == std::errc{}) {
-    out.commit(ptr);
-  } else {
-    out.write_bytes("null", 4U);
-  }
+  char* const start = out.reserve_head(32U);
+  char* const end = write_float_decimal(start, number);
+  out.commit(end);
 }
 
 template <bool Pretty, bool EscapeNonAscii>
@@ -2097,11 +2087,17 @@ class typed_serializer {
         append_double(out_, static_cast<double>(input));
       }
     } else if constexpr (std::is_floating_point_v<bare>) {
-      const double narrowed = static_cast<double>(input);
-      if (!std::isfinite(narrowed)) {
-        out_.write_bytes("null", 4U);
+      if constexpr (std::is_same_v<bare, float>) {
+        append_float(out_, input);
+      } else if constexpr (std::is_same_v<bare, double>) {
+        append_double(out_, input);
       } else {
-        append_double(out_, narrowed);
+        const double narrowed = static_cast<double>(input);
+        if (!std::isfinite(narrowed)) {
+          out_.write_bytes("null", 4U);
+        } else {
+          append_double(out_, narrowed);
+        }
       }
     } else if constexpr (std::is_same_v<bare, std::string> ||
                          std::is_same_v<bare, std::string_view>) {

@@ -2,6 +2,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -2002,6 +2004,529 @@ auto reflect_fields(const serializer_test_tree&) {
       expected.append(20000U, ' ');
       expected += "\"a\": \"b\"\n}";
       check_eq(reflect::json::stringify(large_doc, wide), expected);
+    }};
+
+template <class T>
+std::string reference_shortest_number(T value) {
+  char buffer[64];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  if (result.ec != std::errc{}) {
+    fail("std::to_chars failed while producing a reference number");
+  }
+  return std::string(buffer, result.ptr);
+}
+
+template <class T>
+void check_shortest_number(T value) {
+  const std::string text = reflect::json::stringify(value);
+  check_eq(text, reference_shortest_number(value));
+  T parsed{};
+  const auto result =
+      std::from_chars(text.data(), text.data() + text.size(), parsed);
+  check(result.ec == std::errc{}, "formatted number parses back");
+  check(result.ptr == text.data() + text.size(),
+        "formatted number consumes the full input");
+  check(std::memcmp(&value, &parsed, sizeof(T)) == 0,
+        "formatted number round-trips bitwise");
+}
+
+std::uint64_t next_splitmix64(std::uint64_t& state) {
+  state += 0x9E3779B97F4A7C15ULL;
+  std::uint64_t value = state;
+  value = (value ^ (value >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+  value = (value ^ (value >> 27U)) * 0x94D049BB133111EBULL;
+  return value ^ (value >> 31U);
+}
+
+// @test serializer.number.shortest_golden_bytes
+[[maybe_unused]] static const registrar test_serializer_number_shortest_golden{
+    "serializer.number.shortest_golden_bytes", [] {
+      const auto expect_double = [](double value, std::string_view expected) {
+        check_eq(reflect::json::stringify(value), std::string{expected});
+        check_eq(reference_shortest_number(value), std::string{expected});
+      };
+      const auto expect_float = [](float value, std::string_view expected) {
+        check_eq(reflect::json::stringify(value), std::string{expected});
+        check_eq(reference_shortest_number(value), std::string{expected});
+      };
+
+      expect_double(0.0, "0");
+      expect_double(-0.0, "-0");
+      expect_double(1.0, "1");
+      expect_double(-2.0, "-2");
+      expect_double(0.1, "0.1");
+      expect_double(1.5, "1.5");
+      expect_double(0.0001, "1e-04");
+      expect_double(0.00012, "0.00012");
+      expect_double(0.00001, "1e-05");
+      expect_double(10000.0, "10000");
+      expect_double(100000.0, "1e+05");
+      expect_double(120000.0, "120000");
+      expect_double(1200000.0, "1200000");
+      expect_double(12000000.0, "1.2e+07");
+      expect_double(1e15, "1e+15");
+      expect_double(1e16, "1e+16");
+      expect_double(1e20, "1e+20");
+      expect_double(1.234567890123456e-100, "1.234567890123456e-100");
+      expect_double(-9.87654321e50, "-9.87654321e+50");
+      expect_double(5e-324, "5e-324");
+      expect_double(2.2250738585072014e-308, "2.2250738585072014e-308");
+      expect_double(1.7976931348623157e308, "1.7976931348623157e+308");
+      expect_double(1.0000000000000001e18, "1000000000000000128");
+      expect_double(1.2345678901234567e19, "12345678901234567168");
+      expect_double(1234567890123456.0, "1234567890123456");
+
+      expect_float(0.0F, "0");
+      expect_float(-0.0F, "-0");
+      expect_float(1.5F, "1.5");
+      expect_float(0.1F, "0.1");
+      expect_float(0.0001F, "1e-04");
+      expect_float(0.00012F, "0.00012");
+      expect_float(100000.0F, "1e+05");
+      expect_float(120000.0F, "120000");
+      expect_float(1200000.0F, "1200000");
+      expect_float(12000000.0F, "1.2e+07");
+      expect_float(16777216.0F, "16777216");
+      expect_float(3.40282347e38F, "3.4028235e+38");
+      expect_float(1.17549435e-38F, "1.1754944e-38");
+      expect_float(1.40129846e-45F, "1e-45");
+    }};
+
+// @test serializer.number.boundary_roundtrips
+[[maybe_unused]] static const registrar test_serializer_number_boundary_roundtrips{
+    "serializer.number.boundary_roundtrips", [] {
+      const double doubles[] = {
+          0.0,
+          -0.0,
+          1.0,
+          -1.0,
+          std::numeric_limits<double>::denorm_min(),
+          -std::numeric_limits<double>::denorm_min(),
+          std::numeric_limits<double>::min(),
+          -std::numeric_limits<double>::min(),
+          std::numeric_limits<double>::max(),
+          -std::numeric_limits<double>::max(),
+          1e-4,
+          1.2e-4,
+          1e4,
+          1e5,
+          1.2e5,
+          1.2e6,
+          1.2e7,
+          std::nextafter(1.0, 0.0),
+          std::nextafter(1.0, 2.0),
+          std::nextafter(10.0, 0.0),
+          std::nextafter(10.0, 11.0),
+          std::nextafter(1e16, 0.0),
+          std::nextafter(1e16, 2e16),
+          9007199254740992.0,
+          9007199254740994.0,
+          1.0000000000000001e18,
+          1.2345678901234567e19,
+          999999999999999.9,
+      };
+      for (const double value : doubles) {
+        check_shortest_number(value);
+      }
+      const float floats[] = {
+          0.0F,
+          -0.0F,
+          1.0F,
+          -1.0F,
+          std::numeric_limits<float>::denorm_min(),
+          -std::numeric_limits<float>::denorm_min(),
+          std::numeric_limits<float>::min(),
+          -std::numeric_limits<float>::min(),
+          std::numeric_limits<float>::max(),
+          -std::numeric_limits<float>::max(),
+          1e-4F,
+          1.2e-4F,
+          1e4F,
+          1e5F,
+          1.2e5F,
+          1.2e6F,
+          1.2e7F,
+          std::nextafter(1.0F, 0.0F),
+          std::nextafter(1.0F, 2.0F),
+          std::nextafter(1e5F, 0.0F),
+          std::nextafter(1e5F, 2e5F),
+          16777215.0F,
+          16777216.0F,
+          33554432.0F,
+      };
+      for (const float value : floats) {
+        check_shortest_number(value);
+      }
+    }};
+
+// @test serializer.number.differential_corpus
+[[maybe_unused]] static const registrar test_serializer_number_differential_corpus{
+    "serializer.number.differential_corpus", [] {
+      std::uint64_t state = 0x123456789ABCDEF0ULL;
+      std::size_t checked = 0;
+      for (std::size_t index = 0; index < 250000U; ++index) {
+        const std::uint64_t bits = next_splitmix64(state);
+        double value = 0.0;
+        std::memcpy(&value, &bits, sizeof(value));
+        if (std::isfinite(value)) {
+          check_shortest_number(value);
+          ++checked;
+        }
+      }
+      for (std::size_t index = 0; index < 250000U; ++index) {
+        const std::uint32_t bits =
+            static_cast<std::uint32_t>(next_splitmix64(state));
+        float value = 0.0F;
+        std::memcpy(&value, &bits, sizeof(value));
+        if (std::isfinite(value)) {
+          check_shortest_number(value);
+          ++checked;
+        }
+      }
+      // Structured coverage of every float exponent with mantissa edges.
+      for (std::uint32_t exponent = 0U; exponent < 255U; ++exponent) {
+        const std::uint32_t mantissas[] = {
+            0U, 1U, 2U, 0x3FFFFFU, 0x7FFFFEU, 0x7FFFFFU};
+        for (const std::uint32_t mantissa : mantissas) {
+          const std::uint32_t bits = (exponent << 23U) | mantissa;
+          float value = 0.0F;
+          std::memcpy(&value, &bits, sizeof(value));
+          check_shortest_number(value);
+          ++checked;
+        }
+      }
+      // Structured coverage of every double exponent with mantissa edges.
+      for (std::uint32_t exponent = 0U; exponent < 2047U; exponent += 3U) {
+        const std::uint64_t mantissas[] = {
+            0ULL, 1ULL, 2ULL, (1ULL << 51U), (1ULL << 52U) - 2ULL,
+            (1ULL << 52U) - 1ULL};
+        for (const std::uint64_t mantissa : mantissas) {
+          const std::uint64_t bits =
+              (static_cast<std::uint64_t>(exponent) << 52U) | mantissa;
+          double value = 0.0;
+          std::memcpy(&value, &bits, sizeof(value));
+          check_shortest_number(value);
+          ++checked;
+        }
+      }
+      check(checked > 500000U, "differential corpus exercised enough values");
+    }};
+
+// @test serializer.number.typed_containers_and_non_finite
+[[maybe_unused]] static const registrar test_serializer_number_typed_containers{
+    "serializer.number.typed_containers_and_non_finite", [] {
+      const std::vector<float> floats{0.1F, -0.0F, 1.17549435e-38F,
+                                      3.40282347e38F};
+      check_eq(reflect::json::stringify(floats),
+               std::string{"[0.1,-0,1.1754944e-38,3.4028235e+38]"});
+      std::string reused = "stale";
+      reflect::json::stringify_to(reused, floats);
+      check_eq(reused,
+               std::string{"[0.1,-0,1.1754944e-38,3.4028235e+38]"});
+
+      const std::vector<double> doubles{0.1, -0.0, 5e-324, 1e20};
+      check_eq(reflect::json::stringify(doubles),
+               std::string{"[0.1,-0,5e-324,1e+20]"});
+
+      const std::vector<float> non_finite{
+          std::numeric_limits<float>::quiet_NaN(),
+          std::numeric_limits<float>::infinity(),
+          -std::numeric_limits<float>::infinity()};
+      check_eq(reflect::json::stringify(non_finite),
+               std::string{"[null,null,null]"});
+      check_eq(reflect::json::stringify(
+                   std::numeric_limits<float>::quiet_NaN()),
+               std::string{"null"});
+
+      // DOM serialization still formats stored doubles with binary64 rules.
+      const document doc = parse_ok("[0.1,1e20,5e-324]");
+      check_eq(reflect::json::stringify(doc),
+               std::string{"[0.1,1e+20,5e-324]"});
+    }};
+
+// @test serializer.number.plain_format_thresholds
+[[maybe_unused]] static const registrar test_serializer_number_plain_thresholds{
+    "serializer.number.plain_format_thresholds", [] {
+      const struct {
+        double value;
+        const char* text;
+      } cases[] = {
+          {1e-5, "1e-05"},        {1.2e-5, "1.2e-05"},
+          {1.234e-4, "0.0001234"}, {1e-3, "0.001"},
+          {1e4, "10000"},          {1.2e4, "12000"},
+          {1e5, "1e+05"},          {1.2e5, "120000"},
+          {1e6, "1e+06"},          {1.2e6, "1200000"},
+          {1e7, "1e+07"},          {1.2e7, "1.2e+07"},
+          {123456.0, "123456"},    {1234567.0, "1234567"},
+          {999999.0, "999999"},    {1000000.0, "1e+06"},
+          {9.99999e5, "999999"},   {1e15, "1e+15"},
+          {1.2e15, "1.2e+15"},     {1e16, "1e+16"},
+          {1.2e16, "1.2e+16"},     {1e-100, "1e-100"},
+          {1e100, "1e+100"},       {1.25e-10, "1.25e-10"},
+          {-1.25e-10, "-1.25e-10"}, {1.25e10, "1.25e+10"},
+          {-1.25e10, "-1.25e+10"}, {123.456, "123.456"},
+          {-123.456, "-123.456"},  {1.0 / 3.0, "0.3333333333333333"},
+      };
+      for (const auto& item : cases) {
+        check_eq(reflect::json::stringify(item.value), std::string{item.text});
+      }
+      const struct {
+        float value;
+        const char* text;
+      } float_cases[] = {
+          {1e-5F, "1e-05"},      {1.234e-4F, "0.0001234"},
+          {1e4F, "10000"},       {1e5F, "1e+05"},
+          {1.2e5F, "120000"},    {1.2e6F, "1200000"},
+          {1e7F, "1e+07"},       {1.2e7F, "1.2e+07"},
+          {123.0F, "123"},       {123.5F, "123.5"},
+          {-123.5F, "-123.5"},   {1e-45F, "1e-45"},
+          {1e-38F, "1e-38"},     {1e38F, "1e+38"},
+          {-1e38F, "-1e+38"},    {0.33333334F, "0.33333334"},
+      };
+      for (const auto& item : float_cases) {
+        check_eq(reflect::json::stringify(item.value), std::string{item.text});
+      }
+    }};
+
+template <class T>
+char* format_decimal_primitive(char* out, T value) {
+  static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>,
+                "primitive formatter supports float and double only");
+  if constexpr (std::is_same_v<T, float>) {
+    return reflect::json::detail::write_float_decimal(out, value);
+  } else {
+    return reflect::json::detail::write_double_decimal(out, value);
+  }
+}
+
+template <class T>
+void check_decimal_primitive(T value, std::string_view expected) {
+  char buffer[64];
+  std::memset(buffer, 0x7F, sizeof(buffer));
+  char* const end = format_decimal_primitive(buffer, value);
+  const std::size_t length = static_cast<std::size_t>(end - buffer);
+  check(length <= 32U, "primitive output stays within the 32-byte contract");
+  check_eq(std::string(buffer, end), std::string{expected});
+  for (std::size_t index = length; index < sizeof(buffer); ++index) {
+    check(static_cast<unsigned char>(buffer[index]) == 0x7FU,
+          "primitive does not write past the returned pointer");
+  }
+}
+
+template <class T>
+void check_decimal_primitive_non_finite(T value) {
+  char buffer[64];
+  std::memset(buffer, 0x5A, sizeof(buffer));
+  char* const end = format_decimal_primitive(buffer, value);
+  check(end == buffer, "non-finite primitive returns the input pointer");
+  for (const char byte : buffer) {
+    check(static_cast<unsigned char>(byte) == 0x5AU,
+          "non-finite primitive leaves the buffer untouched");
+  }
+}
+
+// @test serializer.float_format.primitives
+[[maybe_unused]] static const registrar test_serializer_float_format_primitives{
+    "serializer.float_format.primitives", [] {
+      check_decimal_primitive(0.0F, "0");
+      check_decimal_primitive(-0.0F, "-0");
+      check_decimal_primitive(0.1F, "0.1");
+      check_decimal_primitive(1e-5F, "1e-05");
+      check_decimal_primitive(1.2e-4F, "0.00012");
+      check_decimal_primitive(1.2e5F, "120000");
+      check_decimal_primitive(1.2e7F, "1.2e+07");
+      check_decimal_primitive(16777216.0F, "16777216");
+      check_decimal_primitive(std::numeric_limits<float>::min(),
+                              "1.1754944e-38");
+      check_decimal_primitive(std::numeric_limits<float>::max(),
+                              "3.4028235e+38");
+      check_decimal_primitive(std::numeric_limits<float>::denorm_min(),
+                              "1e-45");
+      check_decimal_primitive(0.0, "0");
+      check_decimal_primitive(-0.0, "-0");
+      check_decimal_primitive(0.1, "0.1");
+      check_decimal_primitive(1e-5, "1e-05");
+      check_decimal_primitive(1.2e-4, "0.00012");
+      check_decimal_primitive(1.2e5, "120000");
+      check_decimal_primitive(1.2e7, "1.2e+07");
+      check_decimal_primitive(1e100, "1e+100");
+      check_decimal_primitive(1e-100, "1e-100");
+      check_decimal_primitive(std::numeric_limits<double>::min(),
+                              "2.2250738585072014e-308");
+      check_decimal_primitive(std::numeric_limits<double>::max(),
+                              "1.7976931348623157e+308");
+      check_decimal_primitive(std::numeric_limits<double>::denorm_min(),
+                              "5e-324");
+      check_decimal_primitive_non_finite(
+          std::numeric_limits<float>::infinity());
+      check_decimal_primitive_non_finite(
+          -std::numeric_limits<float>::infinity());
+      check_decimal_primitive_non_finite(
+          std::numeric_limits<float>::quiet_NaN());
+      check_decimal_primitive_non_finite(
+          std::numeric_limits<double>::infinity());
+      check_decimal_primitive_non_finite(
+          -std::numeric_limits<double>::infinity());
+      check_decimal_primitive_non_finite(
+          std::numeric_limits<double>::quiet_NaN());
+    }};
+
+// @test serializer.float_format.structured_sweep
+[[maybe_unused]] static const registrar test_serializer_float_format_sweep{
+    "serializer.float_format.structured_sweep", [] {
+      std::size_t checked = 0;
+      for (std::uint32_t exponent = 1U; exponent < 255U; ++exponent) {
+        const std::uint32_t mantissas[] = {0U, 1U, 0x3FFFFFU, 0x7FFFFEU,
+                                           0x7FFFFFU};
+        for (const std::uint32_t mantissa : mantissas) {
+          const std::uint32_t bits = (exponent << 23U) | mantissa;
+          float value = 0.0F;
+          std::memcpy(&value, &bits, sizeof(value));
+          char buffer[32];
+          char* const end = format_decimal_primitive(buffer, value);
+          const std::string text(buffer, end);
+          check_eq(text, reference_shortest_number(value));
+          float parsed = 0.0F;
+          const auto parsed_result =
+              std::from_chars(text.data(), text.data() + text.size(), parsed);
+          check(parsed_result.ec == std::errc{}, "float sweep parses back");
+          check(std::memcmp(&value, &parsed, sizeof(value)) == 0,
+                "float sweep round-trips bitwise");
+          ++checked;
+        }
+      }
+      for (std::uint32_t exponent = 1U; exponent < 2047U; exponent += 17U) {
+        const std::uint64_t mantissas[] = {
+            0ULL, 1ULL, (1ULL << 51U), (1ULL << 52U) - 2ULL,
+            (1ULL << 52U) - 1ULL};
+        for (const std::uint64_t mantissa : mantissas) {
+          const std::uint64_t bits =
+              (static_cast<std::uint64_t>(exponent) << 52U) | mantissa;
+          double value = 0.0;
+          std::memcpy(&value, &bits, sizeof(value));
+          char buffer[32];
+          char* const end = format_decimal_primitive(buffer, value);
+          const std::string text(buffer, end);
+          check_eq(text, reference_shortest_number(value));
+          double parsed = 0.0;
+          const auto parsed_result =
+              std::from_chars(text.data(), text.data() + text.size(), parsed);
+          check(parsed_result.ec == std::errc{}, "double sweep parses back");
+          check(std::memcmp(&value, &parsed, sizeof(value)) == 0,
+                "double sweep round-trips bitwise");
+          ++checked;
+        }
+      }
+      check(checked > 1500U, "structured primitive sweep covered enough values");
+    }};
+
+struct serializer_float_payload {
+  float fraction = 0.1F;
+  float integral = 120000.0F;
+  float scientific = 1.2e7F;
+  double double_integral = 120000.0;
+  double double_scientific = 1.2e20;
+  double negative_zero = -0.0;
+  long double extended = 1.5L;
+};
+
+auto reflect_fields(const serializer_float_payload&) {
+  return std::tuple{
+      field{"fraction", &serializer_float_payload::fraction},
+      field{"integral", &serializer_float_payload::integral},
+      field{"scientific", &serializer_float_payload::scientific},
+      field{"double_integral", &serializer_float_payload::double_integral},
+      field{"double_scientific", &serializer_float_payload::double_scientific},
+      field{"negative_zero", &serializer_float_payload::negative_zero},
+      field{"extended", &serializer_float_payload::extended},
+  };
+}
+
+struct serializer_non_finite_payload {
+  float narrow = 0.0F;
+  double wide = 0.0;
+  long double extended = 0.0L;
+};
+
+auto reflect_fields(const serializer_non_finite_payload&) {
+  return std::tuple{
+      field{"narrow", &serializer_non_finite_payload::narrow},
+      field{"wide", &serializer_non_finite_payload::wide},
+      field{"extended", &serializer_non_finite_payload::extended},
+  };
+}
+
+// @test serializer.number.typed_float_structs
+[[maybe_unused]] static const registrar test_serializer_number_typed_structs{
+    "serializer.number.typed_float_structs", [] {
+      serializer_float_payload payload;
+      const std::string expected =
+          "{\"fraction\":0.1,\"integral\":120000,\"scientific\":1.2e+07,"
+          "\"double_integral\":120000,\"double_scientific\":1.2e+20,"
+          "\"negative_zero\":-0,\"extended\":1.5}";
+      check_eq(reflect::json::stringify(payload), expected);
+      std::string reused = "stale";
+      reflect::json::stringify_to(reused, payload);
+      check_eq(reused, expected);
+
+      serializer_non_finite_payload non_finite;
+      non_finite.narrow = std::numeric_limits<float>::quiet_NaN();
+      non_finite.wide = std::numeric_limits<double>::infinity();
+      non_finite.extended = -std::numeric_limits<long double>::infinity();
+      check_eq(reflect::json::stringify(non_finite),
+               std::string{"{\"narrow\":null,\"wide\":null,"
+                           "\"extended\":null}"});
+      check_eq(reflect::json::stringify(
+                   std::numeric_limits<long double>::quiet_NaN()),
+               std::string{"null"});
+    }};
+
+// @test serializer.float_format.parser_roundtrip
+[[maybe_unused]] static const registrar test_serializer_float_format_roundtrip{
+    "serializer.float_format.parser_roundtrip", [] {
+      const double doubles[] = {0.1,    1.5,      -1.25,  0.00012,
+                                123.456, 120000.0, 1.2e7, 1e20,
+                                1e-5,   2.5e-7,  -1.2e20, 99999.5,
+                                99999.99, 0.004,
+                                std::numeric_limits<double>::denorm_min(),
+                                std::numeric_limits<double>::max()};
+      for (const double value : doubles) {
+        const std::string text = reflect::json::stringify(value);
+        auto parsed = reflect::json::parse(text);
+        check(parsed.has_value(), "formatted double parses as JSON");
+        check_eq(reflect::json::stringify(*parsed), text);
+        std::string reused = "stale";
+        reflect::json::stringify_to(reused, value);
+        check_eq(reused, text);
+      }
+      const float floats[] = {0.1F, 1.5F, -123.5F, 123.5F, 120000.0F, 1.2e7F,
+                               99999.99F, 0.004F,
+                               std::numeric_limits<float>::denorm_min(),
+                               std::numeric_limits<float>::max()};
+      for (const float value : floats) {
+        const std::string text = reflect::json::stringify(value);
+        auto parsed = reflect::json::parse(text);
+        check(parsed.has_value(), "formatted float parses as JSON");
+        check_eq(reflect::json::stringify(*parsed), text);
+        std::string reused = "stale";
+        reflect::json::stringify_to(reused, value);
+        check_eq(reused, text);
+      }
+      const struct {
+        double value;
+        const char* error;
+      } invalid[] = {
+          {std::numeric_limits<double>::quiet_NaN(), "null"},
+          {std::numeric_limits<double>::infinity(), "null"},
+          {-std::numeric_limits<double>::infinity(), "null"},
+      };
+      for (const auto& item : invalid) {
+        check_eq(reflect::json::stringify(item.value),
+                 std::string{item.error});
+        std::string reused = "stale";
+        reflect::json::stringify_to(reused, item.value);
+        check_eq(reused, std::string{item.error});
+      }
     }};
 
 }  // namespace
