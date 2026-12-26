@@ -437,12 +437,12 @@ inline bool normalize_number(std::string_view lexeme, std::string& out) {
   return false;
 }
 
-// Range prerequisite for canonical number normalization. scanner token_kind::
-// number already guarantees JSON grammar, and normalize_number rejects only
-// values that overflow double (underflow is normalized to zero). The decimal
-// order of the first significant digit decides all non-boundary inputs without
-// parsing or formatting the value; only values whose order is 308 need the
-// exact normalization path.
+// Range prerequisite for canonical number normalization. For a lexeme accepted
+// by scanner token_kind::number, normalize_number rejects only values that
+// overflow double (underflow is normalized to zero). The decimal order of the
+// first significant digit decides all non-boundary inputs without parsing or
+// formatting the value; values whose order is 308 and malformed lexemes defer
+// to the exact normalization path.
 inline bool number_in_range(std::string_view lexeme, std::string& scratch) {
   const std::size_t size = lexeme.size();
   std::size_t i = 0;
@@ -461,10 +461,9 @@ inline bool number_in_range(std::string_view lexeme, std::string& scratch) {
     ++integer_digits;
     ++i;
   }
-  bool fractional = false;
   if (i < size && lexeme[i] == '.') {
-    fractional = true;
     ++i;
+    const std::size_t fraction_begin = i;
     while (i < size && decimal_digit(lexeme[i])) {
       if (first_significant == static_cast<std::size_t>(-1) &&
           lexeme[i] != '0') {
@@ -473,50 +472,79 @@ inline bool number_in_range(std::string_view lexeme, std::string& scratch) {
       ++digit_position;
       ++i;
     }
+    if (i == fraction_begin) {
+      scratch.clear();
+      return normalize_number(lexeme, scratch);
+    }
   }
-  std::int64_t exponent = 0;
+  std::uint64_t exponent_magnitude = 0;
+  bool exponent_negative = false;
+  bool exponent_overflow = false;
   if (i < size && (lexeme[i] == 'e' || lexeme[i] == 'E')) {
-    fractional = true;
     ++i;
-    bool negative = false;
     if (i < size && (lexeme[i] == '+' || lexeme[i] == '-')) {
-      negative = lexeme[i] == '-';
+      exponent_negative = lexeme[i] == '-';
       ++i;
     }
-    constexpr std::int64_t cap = 1000000000;
+    const std::size_t exponent_begin = i;
+    constexpr std::uint64_t max_magnitude =
+        static_cast<std::uint64_t>(-1);
     while (i < size && decimal_digit(lexeme[i])) {
-      if (exponent < cap) {
-        exponent = exponent * 10 +
-                   static_cast<std::int64_t>(lexeme[i] - '0');
+      const std::uint64_t digit =
+          static_cast<std::uint64_t>(lexeme[i] - '0');
+      if (!exponent_overflow) {
+        if (exponent_magnitude >
+            (max_magnitude - digit) / std::uint64_t{10}) {
+          exponent_overflow = true;
+        } else {
+          exponent_magnitude = exponent_magnitude * 10U + digit;
+        }
       }
       ++i;
     }
-    if (negative) {
-      exponent = -exponent;
+    if (i == exponent_begin) {
+      scratch.clear();
+      return normalize_number(lexeme, scratch);
     }
   }
-  if (!fractional) {
-    // Up to 18 digits fit int64; up to 308 digits stay below DBL_MAX.
-    if (integer_digits <= 308) {
-      return true;
-    }
-    if (integer_digits > 309) {
-      return false;
-    }
+  // Malformed lexemes defer to normalize_number so both helpers accept and
+  // reject exactly the same strings.
+  if (i != size || integer_digits == 0U) {
     scratch.clear();
     return normalize_number(lexeme, scratch);
   }
   if (first_significant == static_cast<std::size_t>(-1)) {
     return true;
   }
-  const std::int64_t order =
+  const std::int64_t base_order =
       static_cast<std::int64_t>(integer_digits) - 1 -
-      static_cast<std::int64_t>(first_significant) + exponent;
-  if (order < 308) {
-    return true;
+      static_cast<std::int64_t>(first_significant);
+  if (exponent_negative) {
+    // order = base_order - magnitude; overflow needs base_order >= 308.
+    if (base_order < 308) {
+      return true;
+    }
+    const std::uint64_t margin =
+        static_cast<std::uint64_t>(base_order - 308);
+    if (exponent_overflow || exponent_magnitude > margin) {
+      return true;
+    }
+    if (exponent_magnitude < margin) {
+      return false;
+    }
+    scratch.clear();
+    return normalize_number(lexeme, scratch);
   }
-  if (order > 308) {
+  // order = base_order + magnitude; staying in range needs base_order <= 308.
+  if (base_order > 308) {
     return false;
+  }
+  const std::uint64_t margin = static_cast<std::uint64_t>(308 - base_order);
+  if (exponent_overflow || exponent_magnitude > margin) {
+    return false;
+  }
+  if (exponent_magnitude < margin) {
+    return true;
   }
   scratch.clear();
   return normalize_number(lexeme, scratch);

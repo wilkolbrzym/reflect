@@ -1804,6 +1804,250 @@ std::string hex64(std::uint64_t value) {
       }
     }};
 
+// @test clean.edge.number_range_differential
+[[maybe_unused]] static const registrar test_clean_edge_number_range_parity{
+    "clean.edge.number_range_differential", [] {
+      std::string scratch;
+      const auto check_parity = [&](std::string_view text,
+                                    std::string_view what) {
+        std::string normalized;
+        const bool expected =
+            reflect::json::clean::detail::normalize_number(text, normalized);
+        scratch.clear();
+        const bool actual =
+            reflect::json::clean::detail::number_in_range(text, scratch);
+        if (actual != expected) {
+          fail(std::string{what} + " parity mismatch for " + quote(text) +
+               ": number_in_range=" + (actual ? "true" : "false") +
+               " normalize_number=" + (expected ? "true" : "false"));
+        }
+      };
+
+      const char alphabet[] = {'\0', '0', '1', '9', '-',
+                               '+',  '.', 'e', 'E', 'x', ' '};
+      constexpr std::size_t alphabet_size =
+          sizeof(alphabet) / sizeof(alphabet[0]);
+      for (std::size_t length = 0; length <= 4; ++length) {
+        std::size_t total = 1;
+        for (std::size_t i = 0; i < length; ++i) {
+          total *= alphabet_size;
+        }
+        for (std::size_t combination = 0; combination < total;
+             ++combination) {
+          std::string text(length, '\0');
+          std::size_t value = combination;
+          for (std::size_t position = 0; position < length; ++position) {
+            text[position] = alphabet[value % alphabet_size];
+            value /= alphabet_size;
+          }
+          check_parity(text, "exhaustive short");
+        }
+      }
+
+      std::string long_zero_prefix = std::string(400, '0') + "1";
+      std::string long_zero_integer(400, '0');
+      std::string long_zero_fraction = "0." + std::string(400, '0') + "1";
+      std::string long_zero_exponent =
+          "1e" + std::string(400, '0') + "1";
+      const std::string malformed[] = {
+          std::string{},
+          std::string{"-"},
+          std::string{"+"},
+          std::string{"."},
+          std::string{"e"},
+          std::string{"E"},
+          std::string{"1."},
+          std::string{".1"},
+          std::string{"1e"},
+          std::string{"1e+"},
+          std::string{"1e-"},
+          std::string{"1e++2"},
+          std::string{"--1"},
+          std::string{"01"},
+          std::string{"0001"},
+          std::string{"1x"},
+          std::string{"1.2x"},
+          std::string{"1e2x"},
+          std::string{" 1"},
+          std::string{"1 "},
+          std::string{"1.2.3"},
+          std::string{"0x10p2"},
+          std::string{"1e2.3"},
+          std::string{"1d2"},
+          std::string{"inf"},
+          std::string{"nan"},
+          std::string{"-inf"},
+          std::string{"+1"},
+          std::string{"1\0", 2},
+          std::string{"1.0\0", 4},
+          std::string{"1e2\0", 4},
+          std::string{"\0", 1},
+          std::string{"\0" "1", 2},
+          long_zero_prefix,
+          long_zero_integer,
+          long_zero_fraction,
+          long_zero_exponent,
+      };
+      for (const std::string& text : malformed) {
+        check_parity(text, "malformed");
+      }
+
+      std::vector<std::string> mantissas = {
+          "0",
+          "-0",
+          "1",
+          "-1",
+          "9",
+          "10",
+          "99",
+          "123",
+          "1.0",
+          "-0.0",
+          "1.50",
+          "0.0001",
+          "123.4500",
+          "0.000000000000000000000000000001",
+          "9223372036854775807",
+          "-9223372036854775808",
+          "9223372036854775808",
+          "1.7976931348623157",
+          "-1.7976931348623157",
+          "5",
+          "1.0000000000000002",
+          "0.30000000000000004",
+      };
+      mantissas.push_back(std::string(307, '9'));
+      mantissas.push_back("-" + std::string(307, '9'));
+      mantissas.push_back("1" + std::string(307, '0'));
+      mantissas.push_back("1" + std::string(308, '0'));
+      mantissas.push_back("9" + std::string(308, '9'));
+      mantissas.push_back("-9" + std::string(308, '9'));
+      mantissas.push_back("1" + std::string(309, '0'));
+      mantissas.push_back("17976931348623157" + std::string(292, '0'));
+      mantissas.push_back("17976931348623158" + std::string(292, '0'));
+      mantissas.push_back("17976931348623159" + std::string(292, '0'));
+      mantissas.push_back("0." + std::string(400, '0') + "1");
+      const std::string exponents[] = {
+          "",
+          "e0",
+          "e+0",
+          "e-0",
+          "E0",
+          "e1",
+          "e-1",
+          "e2",
+          "e-2",
+          "e307",
+          "e-307",
+          "e308",
+          "e-308",
+          "e309",
+          "e-309",
+          "e324",
+          "e-324",
+          "e400",
+          "e500",
+          "e999999999999999999999999999999999999999",
+          "e-999999999999999999999999999999999999999",
+          "e000000000000000000000000000000000000000001",
+          "e-0000000000000000000000000000000000000000001",
+          "E+0000000000000000000000000000000000000000001",
+      };
+      for (const std::string& mantissa : mantissas) {
+        for (const std::string& exponent : exponents) {
+          const std::string candidate = mantissa + exponent;
+          check_parity(candidate, "valid");
+          std::string normalized;
+          const bool expected = reflect::json::clean::detail::normalize_number(
+              candidate, normalized);
+          auto canon = canonical(candidate);
+          if (expected) {
+            check(canon.has_value(),
+                  "canonical accepts in-range " + quote(candidate));
+            if (canon) {
+              check_eq(*canon, normalized);
+            }
+            auto fp = fingerprint(candidate);
+            check(fp.has_value(),
+                  "fingerprint accepts in-range " + quote(candidate));
+            if (fp) {
+              check_eq(fp->value, fnv1a64(normalized));
+            }
+          } else {
+            check(!canon.has_value(),
+                  "canonical rejects out-of-range " + quote(candidate));
+            if (!canon) {
+              check_eq(canon.error().code,
+                       error_code::number_out_of_range);
+              check_eq(canon.error().offset, std::size_t{0});
+              check_eq(canon.error().message,
+                       std::string{"number out of range"});
+            }
+            auto fp = fingerprint(candidate);
+            check(!fp.has_value(),
+                  "fingerprint rejects out-of-range " + quote(candidate));
+            if (!fp) {
+              check_eq(fp.error().code,
+                       error_code::number_out_of_range);
+            }
+          }
+        }
+      }
+
+      const std::string embedded_nul{"1\0", 2};
+      check(!canonical(embedded_nul).has_value(),
+            "canonical rejects numeric NUL");
+      check(!fingerprint(embedded_nul).has_value(),
+            "fingerprint rejects numeric NUL");
+      check(!shape(embedded_nul).has_value(),
+            "shape rejects numeric NUL");
+      const std::string trailing_nul{"1.5\0later", 9};
+      check(!canonical(trailing_nul).has_value(),
+            "canonical rejects trailing NUL");
+      check(!fingerprint(trailing_nul).has_value(),
+            "fingerprint rejects trailing NUL");
+      check(!shape(trailing_nul).has_value(),
+            "shape rejects trailing NUL");
+
+      reflect::engine::format::parse_options trailing;
+      trailing.allow_trailing = true;
+      const std::string prefixed[] = {
+          "1.5tail", "-0xyz", "1e2x", "1e+400xyz", "1e-400xyz",
+          "1e400tail", "0tail", "1.2.3tail", "9223372036854775808x",
+          std::string{"1.5\0tail", 8},
+      };
+      for (const std::string& input : prefixed) {
+        auto index = reflect::json::scanner::build(input, trailing);
+        check(index.has_value(),
+              "prefix number scanner accepts " + quote(input));
+        if (!index) {
+          continue;
+        }
+        check_eq(index->size(), std::size_t{1});
+        if (index->size() != 1) {
+          continue;
+        }
+        const auto& token = index->at(0);
+        check_eq(token.kind, reflect::json::scanner::token_kind::number);
+        const std::string_view lexeme = std::string_view{input}.substr(
+            token.begin,
+            static_cast<std::size_t>(token.end - token.begin));
+        check_parity(lexeme, "prefix");
+        std::string normalized;
+        const bool expected =
+            reflect::json::clean::detail::normalize_number(lexeme, normalized);
+        auto canon = canonical(lexeme);
+        if (expected) {
+          check(canon.has_value(), "prefix lexeme accepted");
+          if (canon) {
+            check_eq(*canon, normalized);
+          }
+        } else {
+          check(!canon.has_value(), "prefix lexeme rejected");
+        }
+      }
+    }};
+
 // @test clean.edge.small_shape_errors_differential
 [[maybe_unused]] static const registrar test_clean_edge_small_shape_errors{
     "clean.edge.small_shape_errors_differential", [] {
