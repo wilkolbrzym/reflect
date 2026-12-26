@@ -9,6 +9,10 @@ module;
 #include <limits>
 #include <string_view>
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 export module reflect.simd;
 
 export import :common;
@@ -463,6 +467,48 @@ inline std::uint64_t prefix_mask(std::size_t count) noexcept {
   return (std::uint64_t{1} << count) - 1;
 }
 
+#if defined(__SSE2__)
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-WTU-local-entity-exposure"
+#endif
+// Parses exactly 16 decimal digits from data using one SSE2 load. Byte lane 0
+// is the most significant digit. Returns false for any non-digit byte and
+// leaves value untouched on failure. Kept inline so callers with a constant
+// digit count can fold the final combine and keep the vector constants hoisted
+// out of parsing loops.
+inline bool parse_u64_digits_16_sse2(const char* data,
+                                     std::uint64_t& value) noexcept {
+  const __m128i raw = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data));
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i digits = _mm_sub_epi8(raw, _mm_set1_epi8('0'));
+  const __m128i bad = _mm_subs_epu8(digits, _mm_set1_epi8(9));
+  if (static_cast<unsigned int>(
+          _mm_movemask_epi8(_mm_cmpeq_epi8(bad, zero))) != 0xFFFFU) {
+    return false;
+  }
+  const __m128i weights10 = _mm_setr_epi16(10, 1, 10, 1, 10, 1, 10, 1);
+  const __m128i ones = _mm_setr_epi16(1, 1, 1, 1, 1, 1, 1, 1);
+  const __m128i pairs_lo = _mm_madd_epi16(
+      _mm_mullo_epi16(_mm_unpacklo_epi8(digits, zero), weights10), ones);
+  const __m128i pairs_hi = _mm_madd_epi16(
+      _mm_mullo_epi16(_mm_unpackhi_epi8(digits, zero), weights10), ones);
+  const __m128i pairs = _mm_packs_epi32(pairs_lo, pairs_hi);
+  const __m128i groups = _mm_madd_epi16(
+      pairs, _mm_setr_epi16(100, 1, 100, 1, 100, 1, 100, 1));
+  const __m128i quads = _mm_packs_epi32(groups, groups);
+  const __m128i reduced = _mm_madd_epi16(
+      quads, _mm_setr_epi16(10000, 1, 10000, 1, 10000, 1, 10000, 1));
+  const std::uint64_t packed =
+      static_cast<std::uint64_t>(_mm_cvtsi128_si64(reduced));
+  value = (packed & 0xFFFFFFFFULL) * 100000000ULL + (packed >> 32);
+  return true;
+}
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+#endif
+
 inline bool all_digits8(std::uint64_t word, std::uint64_t& value) noexcept {
   // The word bytes are in little-endian lane order: data[0] is the least
   // significant byte. Callers load through detail::load_u64_le.
@@ -639,6 +685,26 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
   if (size == 0 || size > 19) {
     return false;
   }
+#if defined(__SSE2__)
+  if (size >= 16) {
+    const std::size_t head_len = size - 16;
+    std::uint64_t head = 0;
+    for (std::size_t index = 0; index < head_len; ++index) {
+      const unsigned char digit =
+          static_cast<unsigned char>(data[index] - '0');
+      if (digit > 9U) {
+        return false;
+      }
+      head = head * 10U + digit;
+    }
+    std::uint64_t tail = 0;
+    if (!detail::parse_u64_digits_16_sse2(data + head_len, tail)) {
+      return false;
+    }
+    out = head == 0 ? tail : head * 10000000000000000ULL + tail;
+    return true;
+  }
+#endif
   std::uint64_t value = 0;
   std::size_t index = 0;
   const std::size_t leading = size % 8 == 0 ? 0 : size % 8;
