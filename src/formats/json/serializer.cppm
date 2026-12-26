@@ -54,10 +54,16 @@ namespace reflect::json::detail {
 #else
 #define REFLECT_SERIALIZER_FLATTEN
 #endif
+// C++26 compilers may zero-fill automatic variables that contain
+// uninitialized bytes. The output buffer writes bytes through its cursor
+// before flushing only the written range, so it never reads uninitialized
+// storage; opting out avoids clearing the full buffer on every call.
+#define REFLECT_SERIALIZER_UNINITIALIZED __attribute__((uninitialized))
 #else
 #define REFLECT_SERIALIZER_INLINE inline
 #define REFLECT_SERIALIZER_NOINLINE
 #define REFLECT_SERIALIZER_FLATTEN
+#define REFLECT_SERIALIZER_UNINITIALIZED
 #endif
 
 inline constexpr char hex_digits[] = "0123456789abcdef";
@@ -175,7 +181,7 @@ class output_buffer {
  public:
   static constexpr std::size_t kCapacity = 16384;
 
-  explicit output_buffer(std::string& target) noexcept
+  REFLECT_SERIALIZER_INLINE explicit output_buffer(std::string& target) noexcept
       : target_(target),
         cursor_(storage_),
         limit_(storage_ + kCapacity) {}
@@ -769,13 +775,60 @@ REFLECT_SERIALIZER_INLINE bool short_has_escape(const char* data,
 }
 
 // Tests a string of nine to sixteen bytes using two overlapping 8-byte loads.
-REFLECT_SERIALIZER_NOINLINE bool medium_has_escape(const char* data,
-                                                   std::size_t size) noexcept {
+REFLECT_SERIALIZER_INLINE bool medium_has_escape(const char* data,
+                                                  std::size_t size) noexcept {
   std::uint64_t head = 0;
   std::uint64_t tail = 0;
   std::memcpy(&head, data, 8U);
   std::memcpy(&tail, data + size - 8U, 8U);
   return (escape_mask(head) | escape_mask(tail)) != 0U;
+}
+
+// Tests a string of seventeen to thirty-two bytes using in-bounds overlapping
+// head and tail 16-byte windows.
+REFLECT_SERIALIZER_INLINE bool medium32_has_escape(
+    const char* data, std::size_t size) noexcept {
+  std::uint64_t words[4] = {};
+  std::memcpy(&words[0], data, 8U);
+  std::memcpy(&words[1], data + 8U, 8U);
+  std::memcpy(&words[2], data + size - 16U, 8U);
+  std::memcpy(&words[3], data + size - 8U, 8U);
+  return (escape_mask(words[0]) | escape_mask(words[1]) |
+          escape_mask(words[2]) | escape_mask(words[3])) != 0U;
+}
+
+// Returns true when `text` needs no escaping under default options.
+REFLECT_SERIALIZER_INLINE bool plain_text_is_clean(const char* data,
+                                                   std::size_t size) noexcept {
+  if (size <= 8U) {
+    return !short_has_escape(data, size);
+  }
+  if (size <= 16U) {
+    return !medium_has_escape(data, size);
+  }
+  if (size <= 32U) {
+    return !medium32_has_escape(data, size);
+  }
+  std::size_t pos = 0;
+  while (size - pos >= 16U) {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    std::memcpy(&first, data + pos, 8U);
+    std::memcpy(&second, data + pos + 8U, 8U);
+    if ((escape_mask(first) | escape_mask(second)) != 0U) {
+      return false;
+    }
+    pos += 16U;
+  }
+  if (size - pos >= 8U) {
+    std::uint64_t word = 0;
+    std::memcpy(&word, data + pos, 8U);
+    if (escape_mask(word) != 0U) {
+      return false;
+    }
+    pos += 8U;
+  }
+  return pos == size || !short_has_escape(data + pos, size - pos);
 }
 
 REFLECT_SERIALIZER_INLINE void write_quoted_short(output_buffer& out,
@@ -855,6 +908,26 @@ REFLECT_SERIALIZER_INLINE void append_escaped_plain(output_buffer& out,
       return;
     }
     write_quoted_short(out, data, size);
+    return;
+  }
+  if (size <= 16U) {
+    if (medium_has_escape(data, size)) {
+      append_escaped_plain_slow(out, text);
+      return;
+    }
+    write_quoted_clean(out, data, size);
+    return;
+  }
+  if (size <= 32U) {
+    if (medium32_has_escape(data, size)) {
+      append_escaped_plain_slow(out, text);
+      return;
+    }
+    write_quoted_clean(out, data, size);
+    return;
+  }
+  if (size <= 64U && plain_text_is_clean(data, size)) {
+    write_quoted_clean(out, data, size);
     return;
   }
   append_escaped_plain_wide(out, text);
@@ -981,13 +1054,20 @@ REFLECT_SERIALIZER_INLINE void append_escaped_key(output_buffer& out,
   if constexpr (!EscapeNonAscii) {
     const char* const data = text.data();
     const std::size_t size = text.size();
-    if (size <= 8U && !short_has_escape(data, size)) {
-      char* const start = out.reserve_head(size + 3U);
-      start[0] = '"';
-      copy_short_bytes(start + 1U, data, size);
-      start[size + 1U] = '"';
-      start[size + 2U] = ':';
-      out.commit(start + size + 3U);
+    if (size <= 16U) {
+      const bool clean = size <= 8U ? !short_has_escape(data, size)
+                                    : !medium_has_escape(data, size);
+      if (clean) {
+        char* const start = out.reserve_head(size + 3U);
+        start[0] = '"';
+        copy_bytes(start + 1U, data, size);
+        start[size + 1U] = '"';
+        start[size + 2U] = ':';
+        out.commit(start + size + 3U);
+        return;
+      }
+      append_escaped_plain_slow(out, text);
+      out.put(':');
       return;
     }
     append_escaped_plain(out, text);
@@ -1003,14 +1083,21 @@ REFLECT_SERIALIZER_INLINE void append_escaped_key_pretty(
   if constexpr (!EscapeNonAscii) {
     const char* const data = text.data();
     const std::size_t size = text.size();
-    if (size <= 8U && !short_has_escape(data, size)) {
-      char* const start = out.reserve_head(size + 4U);
-      start[0] = '"';
-      copy_short_bytes(start + 1U, data, size);
-      start[size + 1U] = '"';
-      start[size + 2U] = ':';
-      start[size + 3U] = ' ';
-      out.commit(start + size + 4U);
+    if (size <= 16U) {
+      const bool clean = size <= 8U ? !short_has_escape(data, size)
+                                    : !medium_has_escape(data, size);
+      if (clean) {
+        char* const start = out.reserve_head(size + 4U);
+        start[0] = '"';
+        copy_bytes(start + 1U, data, size);
+        start[size + 1U] = '"';
+        start[size + 2U] = ':';
+        start[size + 3U] = ' ';
+        out.commit(start + size + 4U);
+        return;
+      }
+      append_escaped_plain_slow(out, text);
+      out.write_bytes(": ", 2U);
       return;
     }
     append_escaped_plain(out, text);
@@ -1085,20 +1172,9 @@ inline char* write_uint32_padded4(char* buffer,
   return buffer + 4;
 }
 
-inline char* write_uint32(char* buffer, std::uint32_t value) noexcept {
-  if (value >= 100000000U) {
-    const std::uint32_t top = value / 100000000U;
-    value %= 100000000U;
-    buffer = write_uint32(buffer, top);
-    buffer = write_uint32_padded4(buffer, value / 10000U);
-    return write_uint32_padded4(buffer, value % 10000U);
-  }
-  if (value >= 10000U) {
-    const std::uint32_t high = value / 10000U;
-    const std::uint32_t low = value % 10000U;
-    buffer = write_uint32(buffer, high);
-    return write_uint32_padded4(buffer, low);
-  }
+// Writes one to four decimal digits in forward order without recursion.
+inline char* write_uint32_le4(
+    char* buffer, std::uint32_t value) noexcept {
   if (value >= 100U) {
     const std::uint32_t high = value / 100U;
     const std::uint32_t low = value % 100U;
@@ -1125,13 +1201,32 @@ inline char* write_uint32(char* buffer, std::uint32_t value) noexcept {
   return buffer;
 }
 
-inline char* write_uint32_padded8(char* buffer,
-                                  std::uint32_t value) noexcept {
+inline char* write_uint32(
+    char* buffer, std::uint32_t value) noexcept {
+  if (value < 10000U) {
+    return write_uint32_le4(buffer, value);
+  }
+  if (value < 100000000U) {
+    const std::uint32_t high = value / 10000U;
+    const std::uint32_t low = value % 10000U;
+    buffer = write_uint32_le4(buffer, high);
+    return write_uint32_padded4(buffer, low);
+  }
+  const std::uint32_t top = value / 100000000U;
+  const std::uint32_t rest = value % 100000000U;
+  buffer = write_uint32_le4(buffer, top);
+  buffer = write_uint32_padded4(buffer, rest / 10000U);
+  return write_uint32_padded4(buffer, rest % 10000U);
+}
+
+inline char* write_uint32_padded8(
+    char* buffer, std::uint32_t value) noexcept {
   buffer = write_uint32_padded4(buffer, value / 10000U);
   return write_uint32_padded4(buffer, value % 10000U);
 }
 
-inline char* write_uint64(char* buffer, std::uint64_t value) noexcept {
+inline char* write_uint64(
+    char* buffer, std::uint64_t value) noexcept {
   constexpr std::uint64_t base = 100000000ULL;
   if (value < base) {
     return write_uint32(buffer, static_cast<std::uint32_t>(value));
@@ -1654,6 +1749,7 @@ class serializer {
 template <bool Pretty, bool EscapeNonAscii>
 void stringify_value_into(std::string& out, const engine::value& root,
                           const write_options& options) {
+  REFLECT_SERIALIZER_UNINITIALIZED
   serializer<Pretty, EscapeNonAscii> writer{out, options};
   writer.write(root);
   writer.terminate(options.trailing_newline);
@@ -2092,7 +2188,8 @@ void validate_enum_tables(const T& input) {
 
 class typed_serializer {
  public:
-  explicit typed_serializer(output_buffer& out) noexcept : out_(out) {}
+  REFLECT_SERIALIZER_INLINE explicit typed_serializer(output_buffer& out) noexcept
+      : out_(out) {}
 
   template <class T>
   void write(const T& input) {
@@ -2377,12 +2474,71 @@ bool view_aliases_output(const T& input, const std::string& out) noexcept {
   }
 }
 
+REFLECT_SERIALIZER_INLINE void append_int64_direct(std::string& out,
+                                                   std::int64_t number) {
+  char buffer[24];
+  char* cursor = buffer;
+  const bool negative = number < 0;
+  if (negative) {
+    *cursor++ = '-';
+  }
+  const std::uint64_t magnitude =
+      negative ? static_cast<std::uint64_t>(-(number + 1)) + 1ULL
+               : static_cast<std::uint64_t>(number);
+  cursor = write_uint64(cursor, magnitude);
+  out.append(buffer, static_cast<std::size_t>(cursor - buffer));
+}
+
+REFLECT_SERIALIZER_INLINE void append_clean_string_direct(
+    std::string& out, std::string_view text) {
+  const std::size_t size = text.size();
+  out.reserve(out.size() + size + 2U);
+  out.push_back('"');
+  if (size != 0U) {
+    out.append(text.data(), size);
+  }
+  out.push_back('"');
+}
+
 template <class T>
-void write_typed_into(std::string& out, const T& input) {
+REFLECT_SERIALIZER_NOINLINE void write_typed_buffered_into(
+    std::string& out, const T& input) {
+  REFLECT_SERIALIZER_UNINITIALIZED
   output_buffer buffer(out);
   typed_serializer writer(buffer);
   writer.write(input);
   buffer.flush();
+}
+
+template <class T>
+REFLECT_SERIALIZER_INLINE void write_typed_into(std::string& out,
+                                               const T& input) {
+  using bare = typed_bare_t<T>;
+  if constexpr (std::is_same_v<bare, bool>) {
+    if (input) {
+      out.append("true", 4U);
+    } else {
+      out.append("false", 5U);
+    }
+    return;
+  } else if constexpr (std::is_integral_v<bare>) {
+    if constexpr (std::is_signed_v<bare>) {
+      append_int64_direct(out, static_cast<std::int64_t>(input));
+      return;
+    } else if (input <= static_cast<bare>(
+                           std::numeric_limits<std::int64_t>::max())) {
+      append_int64_direct(out, static_cast<std::int64_t>(input));
+      return;
+    }
+  } else if constexpr (std::is_same_v<bare, std::string> ||
+                       std::is_same_v<bare, std::string_view>) {
+    const std::string_view text{input};
+    if (plain_text_is_clean(text.data(), text.size())) {
+      append_clean_string_direct(out, text);
+      return;
+    }
+  }
+  write_typed_buffered_into(out, input);
 }
 
 }  // namespace reflect::json::detail
