@@ -1577,4 +1577,112 @@ auto reflect_fields(const perf_utf8_record_t&) {
       }
     }};
 
+// @test perf_typed.scalar_parse_fast_path_contract
+[[maybe_unused]] static const registrar test_perf_typed_scalar_fast_path_contract{
+    "perf_typed.scalar_parse_fast_path_contract", [] {
+      auto double_bits = [](double value) {
+        return std::bit_cast<std::uint64_t>(value);
+      };
+      auto float_bits = [](float value) {
+        return std::bit_cast<std::uint32_t>(value);
+      };
+      const std::vector<std::string> fast_tokens{
+          "0",          "-0",         "0.0",        "-0.0",
+          "1",          "-1",         "1.5",        "-1.5",
+          "0.1",        "0.2",        "0.3",        "3.141592653589793",
+          "1234567890123456",         "12345678901234567",
+          "9007199254740992",         "9007199254740993",
+          "1.7976931348623157e308",   "2.2250738585072014e-308",
+          "5e-324",     "1e-323",     "0.00000000000000000001",
+          "1.25e2",     "-1.25e2",    "1e-22",      "1e22",
+          "1e-23",      "1e23",
+          "0.0000000000000000000000000000000000000001",
+      };
+      for (const std::string& token : fast_tokens) {
+        double expected = 0.0;
+        const auto [ptr, ec] = std::from_chars(
+            token.data(), token.data() + token.size(), expected,
+            std::chars_format::general);
+        check(ec == std::errc{} && ptr == token.data() + token.size(),
+              "from_chars reference for " + quote(token));
+        const auto parsed = reflect::json::parse<double>(token);
+        const auto dom = reflect::json::parse(token);
+        check(parsed.has_value(), "scalar double parse " + quote(token));
+        check(dom.has_value(), "DOM double parse " + quote(token));
+        if (parsed) {
+          check_eq(double_bits(*parsed), double_bits(expected));
+        }
+        if (dom && token != "-0") {
+          check_eq(double_bits(dom->root().as_double()),
+                   double_bits(expected));
+        }
+        const float narrowed = static_cast<float>(expected);
+        if (std::isfinite(narrowed)) {
+          const auto parsed_float = reflect::json::parse<float>(token);
+          check(parsed_float.has_value(),
+                "scalar float parse " + quote(token));
+          if (parsed_float) {
+            check_eq(float_bits(*parsed_float), float_bits(narrowed));
+          }
+        }
+      }
+
+      const std::string long_fraction =
+          "0." + std::string(40, '0') + "123456789012345678901";
+      double long_expected = 0.0;
+      const auto [long_ptr, long_ec] = std::from_chars(
+          long_fraction.data(), long_fraction.data() + long_fraction.size(),
+          long_expected, std::chars_format::general);
+      check(long_ec == std::errc{} &&
+                long_ptr == long_fraction.data() + long_fraction.size(),
+            "from_chars long fraction");
+      const auto long_parsed = reflect::json::parse<double>(long_fraction);
+      const auto long_dom = reflect::json::parse(long_fraction);
+      check(long_parsed.has_value(), "long fraction scalar parse");
+      check(long_dom.has_value(), "long fraction DOM parse");
+      if (long_parsed) {
+        check_eq(double_bits(*long_parsed), double_bits(long_expected));
+      }
+      if (long_dom) {
+        check_eq(double_bits(long_dom->root().as_double()),
+                 double_bits(long_expected));
+      }
+
+      check_eq(must_parse_dom<double>(" 1.5 "), 1.5);
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      check_eq(must_parse_dom<double>("1.5 trailing", trailing), 1.5);
+      const auto strict_trailing = reflect::json::parse<double>("1.5 trailing");
+      const auto document_trailing = reflect::json::parse("1.5 trailing");
+      check(!strict_trailing.has_value(), "strict trailing rejected");
+      check(!document_trailing.has_value(), "strict trailing DOM rejected");
+      if (!strict_trailing && !document_trailing) {
+        check_eq(strict_trailing.error().code,
+                 document_trailing.error().code);
+      }
+
+      const auto float_overflow = reflect::json::parse<float>("1e39");
+      check(!float_overflow.has_value(), "float overflow rejected");
+      if (!float_overflow) {
+        check_eq(float_overflow.error().code,
+                 error_code::number_out_of_range);
+      }
+      const auto float_underflow = reflect::json::parse<float>("5e-324");
+      check(float_underflow.has_value(), "float underflow to zero parse");
+      if (float_underflow) {
+        check_eq(float_bits(*float_underflow), std::uint32_t{0});
+      }
+
+      const auto neg_zero_double = reflect::json::parse<double>("-0.0");
+      check(neg_zero_double.has_value(), "negative zero double parse");
+      if (neg_zero_double) {
+        check(std::signbit(*neg_zero_double), "double negative zero sign");
+      }
+      const auto neg_zero_float = reflect::json::parse<float>("-0.0");
+      check(neg_zero_float.has_value(), "negative zero float parse");
+      if (neg_zero_float) {
+        check(std::signbit(*neg_zero_float), "float negative zero sign");
+      }
+    }};
+
 }  // namespace
