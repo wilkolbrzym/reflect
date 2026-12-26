@@ -429,9 +429,11 @@ runtime_options witness_collect_options() {
       check_eq(reuse_state.report.entries()[0].error.offset, std::size_t{0});
       check_eq(reuse_state.report.entries()[0].error.length, std::size_t{1});
       check_eq(reuse_state.report.entries()[0].error.limit, std::size_t{1});
-      check_eq(reuse_state.report.entries()[0].error.detail,
-               std::string_view{
+      check_eq(reuse_state.report.entries()[0].detail,
+               std::string{
                    "builder mark precedes previously closed range"});
+      check(reuse_state.report.entries()[0].error.detail.empty(),
+            "builder mark entry error detail view cleared");
       check_eq(reuse_state.report.entries()[0].site_id,
                reflect::sanitize::runtime::
                    site_engine_builder_make_array_since);
