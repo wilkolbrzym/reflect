@@ -10,6 +10,7 @@ module;
 #include <expected>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -601,8 +602,8 @@ consteval std::string_view inheritance_type_key() noexcept {
   return __PRETTY_FUNCTION__;
 }
 
-constexpr bool reflection_type_seen(const std::vector<const void*>& seen,
-                                    const void* tag) noexcept {
+template <class Seen>
+constexpr bool reflection_type_seen(const Seen& seen, const void* tag) noexcept {
   for (const void* item : seen) {
     if (item == tag) {
       return true;
@@ -611,7 +612,8 @@ constexpr bool reflection_type_seen(const std::vector<const void*>& seen,
   return false;
 }
 
-constexpr bool reflection_type_seen(const std::vector<std::string_view>& seen,
+template <class Seen>
+constexpr bool reflection_type_seen(const Seen& seen,
                                     std::string_view tag) noexcept {
   for (const std::string_view item : seen) {
     if (item == tag) {
@@ -620,6 +622,101 @@ constexpr bool reflection_type_seen(const std::vector<std::string_view>& seen,
   }
   return false;
 }
+
+// Allocation-free visited set sized from the compile-time base traversal.
+template <std::size_t Capacity>
+struct fixed_type_tags {
+  std::array<const void*, Capacity == 0 ? 1 : Capacity> values{};
+  std::size_t size = 0;
+
+  void push_back(const void* tag) {
+    if (size >= Capacity) {
+      throw std::length_error("reflection base traversal overflow");
+    }
+    values[size++] = tag;
+  }
+
+  const void* const* begin() const noexcept { return values.data(); }
+  const void* const* end() const noexcept { return values.data() + size; }
+};
+
+struct inherited_layout_counts {
+  std::size_t fields = 0;
+  std::size_t base_visits = 0;
+};
+
+template <class T, class... Ancestors>
+consteval void compute_inherited_layout_counts(
+    inherited_layout_counts& counts,
+    std::vector<std::string_view>& visited);
+
+template <class Derived, class Descriptor, class... Ancestors>
+consteval void compute_inherited_base_counts(
+    inherited_layout_counts& counts, std::vector<std::string_view>& visited) {
+  if constexpr (base_descriptor_type<Descriptor>) {
+    using base_type = bare_t<base_type_t<Descriptor>>;
+    const std::string_view tag = inheritance_type_key<base_type>();
+    if (reflection_type_seen(visited, tag)) {
+      return;
+    }
+    visited.push_back(tag);
+    ++counts.base_visits;
+    compute_inherited_layout_counts<base_type, Ancestors..., bare_t<Derived>>(
+        counts, visited);
+  } else {
+    static_cast<void>(counts);
+    static_cast<void>(visited);
+  }
+}
+
+template <class Derived, class Bases, class... Ancestors, std::size_t... Index>
+consteval void compute_inherited_bases_counts(
+    inherited_layout_counts& counts, std::vector<std::string_view>& visited,
+    std::index_sequence<Index...>) {
+  (compute_inherited_base_counts<Derived,
+                                 std::tuple_element_t<Index, Bases>,
+                                 Ancestors...>(counts, visited),
+   ...);
+}
+
+template <class T, class... Ancestors>
+consteval void compute_inherited_layout_counts(
+    inherited_layout_counts& counts, std::vector<std::string_view>& visited) {
+  using bare = bare_t<T>;
+  if constexpr ((std::is_same_v<bare, bare_t<Ancestors>> || ...)) {
+    // Cyclic hierarchies are diagnosed by the traversal static_assert.
+    return;
+  } else {
+    if constexpr (has_bases<bare>) {
+      using bases_type = std::remove_cvref_t<
+          decltype(reflect_bases(std::declval<const bare&>()))>;
+      if constexpr (tuple_like_type<bases_type>) {
+        compute_inherited_bases_counts<bare, bases_type, Ancestors...>(
+            counts, visited,
+            std::make_index_sequence<std::tuple_size_v<bases_type>>{});
+      }
+    }
+    if constexpr (reflectable<bare>) {
+      using descriptors_type = std::remove_cvref_t<
+          decltype(reflect_fields(std::declval<const bare&>()))>;
+      if constexpr (tuple_like_type<descriptors_type>) {
+        counts.fields += std::tuple_size_v<descriptors_type>;
+      }
+    }
+  }
+}
+
+template <class T>
+consteval inherited_layout_counts compute_inherited_layout_counts_for() {
+  inherited_layout_counts counts;
+  std::vector<std::string_view> visited;
+  compute_inherited_layout_counts<bare_t<T>>(counts, visited);
+  return counts;
+}
+
+template <class T>
+inline constexpr inherited_layout_counts inherited_layout_counts_v =
+    compute_inherited_layout_counts_for<bare_t<T>>();
 
 template <class T, class... Ancestors>
 constexpr void collect_inheritance_field_names(
@@ -710,15 +807,13 @@ constexpr bool inheritance_names_unique() {
   return field_names_unique_v<bare_t<T>>;
 }
 
-template <class T, class... Ancestors, class Fn>
-bool for_each_field_step(T& object, std::vector<const void*>& visited,
-                         Fn& fn);
+template <class T, class... Ancestors, class Visited, class Fn>
+bool for_each_field_step(T& object, Visited& visited, Fn& fn);
 
-template <class T, class... Ancestors, class Bases, class Fn,
+template <class T, class... Ancestors, class Bases, class Visited, class Fn,
           std::size_t... Index>
-bool for_each_base_fields(T& object, const Bases& bases,
-                          std::vector<const void*>& visited, Fn& fn,
-                          std::index_sequence<Index...>) {
+bool for_each_base_fields(T& object, const Bases& bases, Visited& visited,
+                          Fn& fn, std::index_sequence<Index...>) {
   static_cast<void>(bases);
   bool ok = true;
   [[maybe_unused]] auto visit_one = [&]<std::size_t I>() {
@@ -763,9 +858,8 @@ bool for_each_base_fields(T& object, const Bases& bases,
   return ok;
 }
 
-template <class T, class... Ancestors, class Fn>
-bool for_each_field_step(T& object, std::vector<const void*>& visited,
-                         Fn& fn) {
+template <class T, class... Ancestors, class Visited, class Fn>
+bool for_each_field_step(T& object, Visited& visited, Fn& fn) {
   using bare = bare_t<T>;
   if constexpr ((std::is_same_v<bare, bare_t<Ancestors>> || ...)) {
     static_assert(
@@ -833,7 +927,7 @@ void for_each_field(T& object, Fn&& fn) {
       "reflect.engine.reflection: duplicate serialized field name across "
       "inherited and own reflected fields; every field name must be unique "
       "across the base hierarchy and the derived type");
-  std::vector<const void*> visited;
+  fixed_type_tags<inherited_layout_counts_v<bare>.base_visits> visited;
   auto callback = [&fn](std::string_view name, auto& member) -> bool {
     fn(name, member);
     return true;
@@ -849,7 +943,7 @@ bool for_each_field_while(T& object, Fn&& fn) {
       "reflect.engine.reflection: duplicate serialized field name across "
       "inherited and own reflected fields; every field name must be unique "
       "across the base hierarchy and the derived type");
-  std::vector<const void*> visited;
+  fixed_type_tags<inherited_layout_counts_v<bare>.base_visits> visited;
   return for_each_field_step<T>(object, visited, fn);
 }
 
@@ -1704,6 +1798,132 @@ result<T> read_object_fields_legacy(const value& input, std::size_t depth) {
   return out;
 }
 
+using inherited_member_reader =
+    bool (*)(const value&, void*, std::size_t, error&);
+
+struct inherited_field_slot {
+  std::string_view name;
+  void* destination = nullptr;
+  inherited_member_reader reader = nullptr;
+  bool optional = false;
+};
+
+template <class Member>
+bool read_inherited_member(const value& input, void* destination,
+                           std::size_t depth, error& problem) {
+  using member_type = std::remove_cvref_t<Member>;
+  member_type& member = *static_cast<member_type*>(destination);
+  if constexpr (is_reflected_scalar_v<member_type>) {
+    return read_scalar_value(input, member, problem);
+  } else {
+    result<member_type> parsed = read_node<member_type>(input, depth + 1);
+    if (!parsed) {
+      problem = std::move(parsed.error());
+      return false;
+    }
+    member = std::move(*parsed);
+    return true;
+  }
+}
+
+template <std::size_t Count>
+struct inherited_field_metadata {
+  std::array<std::int32_t, 256> unique_first{};
+  std::array<std::uint64_t, Count> name_shapes{};
+};
+
+template <std::size_t Count>
+inherited_field_metadata<Count> build_inherited_field_metadata(
+    const std::array<inherited_field_slot, Count>& slots) {
+  inherited_field_metadata<Count> meta;
+  meta.unique_first.fill(-1);
+  for (std::size_t i = 0; i < Count; ++i) {
+    const std::string_view name = slots[i].name;
+    meta.name_shapes[i] = field_name_shape(name);
+    if (name.empty()) {
+      continue;
+    }
+    const unsigned char first = static_cast<unsigned char>(name.front());
+    const std::int32_t slot = meta.unique_first[first];
+    if (slot == -1) {
+      meta.unique_first[first] = static_cast<std::int32_t>(i);
+    } else if (slot >= 0) {
+      meta.unique_first[first] = -2;
+    }
+  }
+  return meta;
+}
+
+template <class T, std::size_t Count>
+const inherited_field_metadata<Count>& inherited_metadata_for(
+    const std::array<inherited_field_slot, Count>& slots) {
+  static const inherited_field_metadata<Count> meta =
+      build_inherited_field_metadata<Count>(slots);
+  return meta;
+}
+
+template <std::size_t Count>
+inline bool inherited_names_match_metadata(
+    const inherited_field_metadata<Count>& meta,
+    const std::array<inherited_field_slot, Count>& slots) noexcept {
+  for (std::size_t i = 0; i < Count; ++i) {
+    if (field_name_shape(slots[i].name) != meta.name_shapes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline constexpr std::size_t inherited_no_field =
+    static_cast<std::size_t>(-1);
+
+template <std::size_t Count>
+inline std::size_t lookup_inherited_field(
+    const inherited_field_metadata<Count>& meta,
+    const std::array<inherited_field_slot, Count>& slots, bool names_match,
+    std::string_view key) noexcept {
+  if constexpr (Count == 0) {
+    static_cast<void>(meta);
+    static_cast<void>(slots);
+    static_cast<void>(names_match);
+    static_cast<void>(key);
+    return inherited_no_field;
+  } else {
+    if (key.empty()) {
+      for (std::size_t i = 0; i < Count; ++i) {
+        if (slots[i].name.empty()) {
+          return i;
+        }
+      }
+      return inherited_no_field;
+    }
+    const std::int32_t hint =
+        meta.unique_first[static_cast<unsigned char>(key.front())];
+    if (names_match && hint != -2) {
+      if (hint < 0 || static_cast<std::size_t>(hint) >= Count) {
+        return inherited_no_field;
+      }
+      const std::size_t index = static_cast<std::size_t>(hint);
+      const std::string_view name = slots[index].name;
+      if (name.size() == key.size() && !name.empty() &&
+          name.front() == key.front() &&
+          bytes_equal(name.data(), key.data(), key.size())) {
+        return index;
+      }
+      return inherited_no_field;
+    }
+    for (std::size_t i = 0; i < Count; ++i) {
+      const std::string_view name = slots[i].name;
+      if (name.size() == key.size() && !name.empty() &&
+          name.front() == key.front() &&
+          bytes_equal(name.data(), key.data(), key.size())) {
+        return i;
+      }
+    }
+    return inherited_no_field;
+  }
+}
+
 template <class T>
 result<T> read_inherited_object(const value& input, std::size_t depth) {
   if (!input.is_object()) {
@@ -1712,58 +1932,82 @@ result<T> read_inherited_object(const value& input, std::size_t depth) {
   if (depth >= reflection_max_depth) {
     return reflection_depth_failure();
   }
+  using bare = bare_t<T>;
+  constexpr std::size_t field_count = inherited_layout_counts_v<bare>.fields;
   T out{};
-  error current;
-  std::vector<std::string_view> declared_names;
-  const bool finished = for_each_field_while(
+  std::array<inherited_field_slot, field_count> slots{};
+  std::size_t slot_count = 0;
+  (void)for_each_field_while(
       out, [&](std::string_view name, auto& member) -> bool {
-        for (const std::string_view existing : declared_names) {
-          if (existing == name) {
-            current = error{};
-            current.offset = 0;
-            current.code = error_code::duplicate_key;
-            current.message = "duplicate reflected field name '";
-            current.message.append(name.data(), name.size());
-            current.message += "'";
-            current.path = "/" + escape_token(name);
-            return false;
-          }
-        }
-        declared_names.push_back(name);
         using member_type = std::remove_cvref_t<decltype(member)>;
         static_assert(reflection_supported<member_type>(),
                       unsupported_field_message<bare_t<T>, member_type>());
-        const std::optional<value> found = input.find(name);
-        if (!found.has_value()) {
-          if constexpr (!is_optional_v<member_type>) {
-            current = error{};
-            current.offset = 0;
-            current.code = error_code::missing_field;
-            current.message = "missing field '";
-            current.message.append(name.data(), name.size());
-            current.message += "'";
-            current.path = "/" + escape_token(name);
-            return false;
-          }
-          return true;
-        }
-        result<member_type> parsed = read_node<member_type>(*found, depth + 1);
-        if (!parsed) {
-          error problem = std::move(parsed.error());
-          std::string detail_message = std::move(problem.message);
-          current = std::move(problem);
-          current.message = "field '";
-          current.message.append(name.data(), name.size());
-          current.message += "': ";
-          current.message += detail_message;
-          current.path = "/" + escape_token(name) + current.path;
-          return false;
-        }
-        member = std::move(*parsed);
+        inherited_field_slot& slot = slots[slot_count];
+        ++slot_count;
+        slot.name = name;
+        slot.destination = static_cast<void*>(std::addressof(member));
+        slot.reader = &read_inherited_member<member_type>;
+        slot.optional = is_optional_v<member_type>;
         return true;
       });
-  if (!finished) {
-    return std::unexpected<error>{std::move(current)};
+  constexpr std::size_t no_member = static_cast<std::size_t>(-1);
+  std::array<std::size_t, field_count> member_indices;
+  member_indices.fill(no_member);
+  const std::size_t member_count = input.size();
+  const value_access::container view = value_access::object_children(input);
+  if constexpr (field_count > 0) {
+    if (member_count > 0) {
+      const inherited_field_metadata<field_count>& meta =
+          inherited_metadata_for<bare, field_count>(slots);
+      const bool names_match = inherited_names_match_metadata(meta, slots);
+      for (std::size_t member_index = 0; member_index < member_count;
+           ++member_index) {
+        const std::string_view key =
+            value_access::object_key(view, member_index);
+        const std::size_t found =
+            lookup_inherited_field(meta, slots, names_match, key);
+        if (found != inherited_no_field &&
+            member_indices[found] == no_member) {
+          member_indices[found] = member_index;
+        }
+      }
+    }
+  }
+  for (std::size_t index = 0; index < field_count; ++index) {
+    const inherited_field_slot& slot = slots[index];
+    const std::string_view name = slot.name;
+    for (std::size_t previous = 0; previous < index; ++previous) {
+      if (slots[previous].name == name) {
+        error current;
+        current.offset = 0;
+        current.code = error_code::duplicate_key;
+        current.message = "duplicate reflected field name '";
+        current.message.append(name.data(), name.size());
+        current.message += "'";
+        current.path = "/" + escape_token(name);
+        return std::unexpected<error>{std::move(current)};
+      }
+    }
+    const std::size_t member_index = member_indices[index];
+    if (member_index == no_member) {
+      if (!slot.optional) {
+        error current;
+        current.offset = 0;
+        current.code = error_code::missing_field;
+        current.message = "missing field '";
+        current.message.append(name.data(), name.size());
+        current.message += "'";
+        current.path = "/" + escape_token(name);
+        return std::unexpected<error>{std::move(current)};
+      }
+      continue;
+    }
+    const value member = value_access::object_child(view, member_index);
+    error problem;
+    if (!slot.reader(member, slot.destination, depth, problem)) {
+      wrap_reflected_field_error(problem, name);
+      return std::unexpected<error>{std::move(problem)};
+    }
   }
   return out;
 }
