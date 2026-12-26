@@ -65,7 +65,7 @@ class tiny_validator {
     }
   }
 
-  [[gnu::always_inline]] bool parse_value(std::size_t depth) noexcept {
+  [[gnu::always_inline]] inline bool parse_value(std::size_t depth) noexcept {
     if (pos_ >= size_) {
       return false;
     }
@@ -490,6 +490,15 @@ inline void release_fast_storage(std::vector<std::uint32_t>& storage) {
   }
 }
 
+struct line_storage_guard {
+  std::vector<std::uint32_t>& line_events;
+  std::vector<std::uint32_t>& line_closes;
+  ~line_storage_guard() {
+    release_fast_storage(line_events);
+    release_fast_storage(line_closes);
+  }
+};
+
 inline bool try_fast_validate(
     std::string_view input, const engine::format::parse_options& options) {
   static thread_local std::vector<std::uint32_t> event_storage;
@@ -592,12 +601,7 @@ inline engine::result<std::size_t> validate_many(
   }
   static thread_local std::vector<std::uint32_t> line_events;
   static thread_local std::vector<std::uint32_t> line_closes;
-  struct line_storage_guard {
-    ~line_storage_guard() {
-      validate_detail::release_fast_storage(line_events);
-      validate_detail::release_fast_storage(line_closes);
-    }
-  } guard{};
+  validate_detail::line_storage_guard guard{line_events, line_closes};
   for (;;) {
     if (line_fast) {
       stream::detail::boundary range{};
