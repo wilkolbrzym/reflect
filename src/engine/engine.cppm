@@ -1848,9 +1848,7 @@ value document::operator[](I index) const noexcept {
   return (*this)[static_cast<std::size_t>(index)];
 }
 
-inline builder::builder() {
-  doc_.nodes_.push_back(document::node{});
-}
+inline builder::builder() = default;
 
 inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
                              std::size_t elements, std::size_t members) {
