@@ -106,6 +106,60 @@ render diagnostics with `reflect::engine::format_error(input, error)`.
 that implements these hooks and exercises parse, stringify, typed roundtrips,
 option forwarding, offsets, and concept rejection.
 
+## Unified public facade and opt-in hooks
+
+The unified cross-format public API lives in `reflect.format`
+(`src/format/format.cppm`, exported by `reflect`). Its generic entry points
+are `parse`, `parse_typed`, `parse_ondemand`, `parse_ondemand_typed`,
+`stringify`, `stringify_typed`, `validate`, `is_valid`, `parse_many`, and
+`format_name`, all keyed by an explicit format tag type.
+`format_traits<Format>` and the concepts `format_frontend`,
+`native_validate_format`, `stream_format`, `ondemand_format`,
+`ondemand_typed_format`, and `ondemand_document` expose the supported
+capabilities at compile time. `stream_framing` and `stream_options` define the
+format-neutral framing contract for `parse_many`. There is no runtime format
+detection.
+
+The three hooks in this guide are the mandatory opt-in. A format can add
+these optional hooks in its namespace to unlock more generic entry points:
+
+```cpp
+reflect::engine::result<void> format_validate(
+    const Tag&, std::string_view, reflect::engine::format::parse_options);
+
+reflect::engine::result<std::size_t> format_parse_many(
+    const Tag&, std::string_view,
+    const reflect::format::stream_options&,
+    reflect::format::document_sink&);
+
+reflect::engine::result<Document> format_ondemand_parse(
+    const Tag&, std::string_view,
+    reflect::engine::format::parse_options);
+
+template <class T>
+reflect::engine::result<T> format_ondemand_parse_typed(
+    const Tag&, std::string_view,
+    reflect::engine::format::parse_options);
+
+constexpr bool format_supports_ondemand(const Tag&) noexcept;
+```
+
+The mandatory hooks already provide `parse`, `parse_typed`, `stringify`,
+`stringify_typed`, parse-backed `validate`/`is_valid`, and `format_name`.
+`format_validate` replaces the parse fallback for `validate<Format>`;
+`format_parse_many` enables `parse_many<Format>` and sets the `stream`
+capability, receiving the selected `stream_framing` and `value_options` and
+failing deterministically for unsupported or unknown framing values;
+`format_ondemand_parse` (with `format_supports_ondemand` returning true) sets
+the `ondemand` capability and returns a lazy document satisfying
+`ondemand_document`; the optional `format_ondemand_parse_typed<T>` hook enables
+`parse_ondemand_typed<T, Format>`. `reflect.json.format` is the reference
+adapter; see `docs/api/format-api.md` for the exact contract and JSON parity
+notes. Format modules need not import `reflect.format` unless they implement
+`format_parse_many` or on-demand hooks (which name
+`reflect::format::document_sink`, `reflect::format::stream_options`,
+`reflect::format::stream_framing`, or `reflect::format::ondemand_document`).
+
 ## Module layout for a new format
 
 Use one directory per format, for example `ini`:
@@ -221,6 +275,7 @@ export import reflect.simd;
 export import reflect.engine;
 export import reflect.engine.reflection;
 export import reflect.engine.format;
+export import reflect.format;
 export import reflect.ini;
 export import reflect.json;
 ```
