@@ -168,9 +168,13 @@ runtime_options witness_collect_options() {
         text_builder.append_text("abc");
         check(text_builder.text_view(10, 1).empty(),
               "out-of-range text view keeps fallback");
+        // Builder construction and text append also run pooled-allocation,
+        // size, and text-range witnesses in addition to the six fixtures.
         constexpr std::size_t expected_entries = 7;
+        constexpr std::size_t expected_checks = 10;
 #else
         constexpr std::size_t expected_entries = 6;
+        constexpr std::size_t expected_checks = 6;
 #endif
 
         const auto& state = active_runtime();
@@ -178,7 +182,7 @@ runtime_options witness_collect_options() {
         check_eq(state.violations_seen,
                  static_cast<std::uint64_t>(expected_entries));
         check_eq(state.checks_checked,
-                 static_cast<std::uint64_t>(expected_entries));
+                 static_cast<std::uint64_t>(expected_checks));
         check_eq(state.report.entries().size(), expected_entries);
         check(state.report.entries()[0].error.code_id ==
                   code::dom_child_index_out_of_range,

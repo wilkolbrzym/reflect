@@ -411,6 +411,24 @@ def main() -> int:
     )
     check(manifest_plan["full"] is True, "manifest change full suite")
 
+    sanitize_plan = plan_for(
+        base_manifest,
+        ["src/sanitize/core.cppm", "tests/sanitize/test_sanitize.cpp"],
+        ["type: ci", "area: ci"],
+    )
+    check(sanitize_plan["full"] is False, "sanitize path plan is targeted")
+    check(sanitize_plan["run_build"] is True, "sanitize path plan builds")
+    check({"sanitize", "style", "architecture"} <= set(sanitize_plan["suites"]), "sanitize suites")
+    check(sanitize_plan["scope"] == "core", "sanitize target scope")
+    sanitize_budget = budget_for_plan(base_manifest, sanitize_plan)
+    check(sanitize_budget["budget_row"] == "core-targeted", "sanitize budget row")
+    sanitize_gate = evaluate(
+        base_manifest,
+        changed=["src/sanitize/core.cppm", "tests/sanitize/test_sanitize.cpp"],
+        labels=["type: ci", "area: ci"],
+    )
+    check(sanitize_gate["ok"] is True, f"sanitize targeted gate: {sanitize_gate['reasons']!r}")
+
     docs_with_area = plan_for(base_manifest, ["docs/usage.md"], ["type: docs", "area: parser"])
     check(docs_with_area["run_build"] is True, "area label adds build")
     check({"lexer", "parser", "style", "architecture"} <= set(docs_with_area["suites"]), "area label suites")
