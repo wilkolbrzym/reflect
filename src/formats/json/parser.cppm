@@ -1147,7 +1147,7 @@ class fast_parser {
     }
   }
 
-  bool run(engine::document& out) {
+  bool run() {
     if (size_ > std::numeric_limits<std::uint32_t>::max() ||
         options_.duplicates == engine::format::duplicate_keys::reject) {
       return false;
@@ -1202,20 +1202,22 @@ class fast_parser {
                          has_object ? size_ / 12 + 16 : 0);
       }
     }
-    std::uint32_t root = 0;
-    if (!parse_value(root, 0)) {
+    if (!parse_value(root_, 0)) {
       return false;
     }
     skip_ws();
     if (pos_ != size_ && !options_.allow_trailing) {
       return false;
     }
-    out = builder_.finish(root);
     return true;
   }
 
   engine::document release_document() {
     return builder_.release_document();
+  }
+
+  engine::document finish() {
+    return builder_.finish(root_);
   }
 
  private:
@@ -2131,6 +2133,7 @@ class fast_parser {
   const char* data_ = nullptr;
   std::size_t size_ = 0;
   std::size_t pos_ = 0;
+  std::uint32_t root_ = 0;
   std::uint32_t source_base_ = 0;
   bool borrowed_source_ = false;
   std::string& scratch_;
@@ -2439,9 +2442,8 @@ inline engine::result<engine::document> parse_document(
   if (options.duplicates != engine::format::duplicate_keys::reject) {
     REFLECT_PARSER_INDETERMINATE fast_parser state{
         input, options, ws, borrow_source, reuse};
-    REFLECT_PARSER_INDETERMINATE engine::document document;
-    if (state.run(document)) {
-      return document;
+    if (state.run()) {
+      return state.finish();
     }
     ws.reset();
     if (reuse != nullptr) {
