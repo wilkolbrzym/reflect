@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -2138,6 +2139,55 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       }
       check(ok.load(std::memory_order_relaxed),
             "large block concurrent reuse completed");
+    }};
+
+// @test engine.builder.storage_limit_guards
+[[maybe_unused]] static const registrar test_engine_builder_storage_limits{
+    "engine.builder.storage_limit_guards", [] {
+      constexpr std::size_t limit =
+          static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+      auto expect_limit = [](auto&& call, std::string_view message) {
+        bool threw = false;
+        try {
+          call();
+        } catch (const std::length_error& problem) {
+          threw = true;
+          check_eq(std::string_view{problem.what()}, message);
+        } catch (...) {
+          check(false, "unexpected exception type for builder limit");
+        }
+        check(threw, "builder storage limit throws length_error");
+      };
+      builder b;
+      expect_limit([&] { b.reserve(limit + 1, 0, 0, 0); },
+                   "document nodes exceed 32-bit storage limit");
+      expect_limit([&] { b.reserve(0, limit + 1, 0, 0); },
+                   "document text exceeds 32-bit storage limit");
+      expect_limit([&] { b.reserve(0, 0, limit + 1, 0); },
+                   "document elements exceed 32-bit storage limit");
+      expect_limit([&] { b.reserve(0, 0, 0, limit + 1); },
+                   "document members exceed 32-bit storage limit");
+
+      std::uint32_t dummy_element = 0;
+      expect_limit(
+          [&] { b.make_array_from(&dummy_element, limit + 1); },
+          "document elements exceed 32-bit storage limit");
+      builder::object_entry dummy_entry{"key", 0};
+      expect_limit(
+          [&] { b.make_object_from(&dummy_entry, limit + 1); },
+          "document members exceed 32-bit storage limit");
+      builder::range_entry dummy_range{};
+      expect_limit(
+          [&] { b.make_object_from_ranges(&dummy_range, limit + 1); },
+          "document members exceed 32-bit storage limit");
+      check(b.make_array_from(nullptr, limit + 1) != 0,
+            "null element pointer still treats count as zero");
+      check(b.make_object_from(nullptr, limit + 1) != 0,
+            "null member pointer still treats count as zero");
+
+      const auto root = b.make_object({{"ok", b.make_int64(7)}});
+      document doc = b.finish(root);
+      check_eq(doc.root()["ok"].as_int64(), std::int64_t{7});
     }};
 
 }  // namespace
