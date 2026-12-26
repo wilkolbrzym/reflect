@@ -468,6 +468,10 @@ inline std::uint64_t prefix_mask(std::size_t count) noexcept {
 }
 
 #if defined(__SSE2__)
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-WTU-local-entity-exposure"
+#endif
 // Parses exactly 16 decimal digits from data using one SSE2 load. Byte lane 0
 // is the most significant digit. Returns false for any non-digit byte and
 // leaves value untouched on failure. Kept inline so callers with a constant
@@ -500,6 +504,9 @@ inline bool parse_u64_digits_16_sse2(const char* data,
   value = (packed & 0xFFFFFFFFULL) * 100000000ULL + (packed >> 32);
   return true;
 }
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 #endif
 
 inline bool all_digits8(std::uint64_t word, std::uint64_t& value) noexcept {
