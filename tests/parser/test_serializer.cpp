@@ -2,6 +2,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -660,6 +662,26 @@ void expect_direct_equivalence(const T& value) {
   newline.trailing_newline = true;
   check_eq(reflect::json::stringify(value, newline),
            legacy_stringify(value, newline));
+
+  for (std::size_t indent = 0; indent <= 8; ++indent) {
+    for (const bool sorted_keys : {false, true}) {
+      for (const bool escape_ascii : {false, true}) {
+        for (const bool trailing : {false, true}) {
+          reflect::json::write_options matrix;
+          matrix.pretty = true;
+          matrix.indent = indent;
+          matrix.sort_keys = sorted_keys;
+          matrix.escape_non_ascii = escape_ascii;
+          matrix.trailing_newline = trailing;
+          const std::string expected_matrix = legacy_stringify(value, matrix);
+          check_eq(reflect::json::stringify(value, matrix), expected_matrix);
+          std::string reused_matrix = "stale output must be replaced";
+          reflect::json::stringify_to(reused_matrix, value, matrix);
+          check_eq(reused_matrix, expected_matrix);
+        }
+      }
+    }
+  }
 }
 
 serializer_test_payload make_payload() {
@@ -740,6 +762,204 @@ serializer_test_payload make_payload() {
       raw.push_back('\0');
       raw.push_back('\x1F');
       expect_direct_equivalence(raw);
+    }};
+
+// @test serializer.typed.leaf_direct_exactness
+[[maybe_unused]] static const registrar test_serializer_typed_leaf_direct_exactness{
+    "serializer.typed.leaf_direct_exactness", [] {
+      constexpr std::int64_t signed_values[] = {
+          0,
+          1,
+          -1,
+          9,
+          10,
+          99,
+          100,
+          999,
+          1000,
+          9999,
+          10000,
+          12345,
+          99999,
+          100000,
+          123456789,
+          99999999,
+          100000000,
+          1234567890,
+          4294967295LL,
+          std::numeric_limits<std::int64_t>::max(),
+          std::numeric_limits<std::int64_t>::min(),
+      };
+      for (const std::int64_t value : signed_values) {
+        const std::string expected = std::to_string(value);
+        check_eq(reflect::json::stringify(value), expected);
+        check_eq(reflect::json::stringify(value),
+                 legacy_stringify_default(value));
+        std::string reused(512U, 'z');
+        reflect::json::stringify_to(reused, value);
+        check_eq(reused, expected);
+      }
+      constexpr std::uint64_t unsigned_values[] = {
+          0U,
+          1U,
+          12345U,
+          99999999U,
+          100000000U,
+          4294967295U,
+          static_cast<std::uint64_t>(
+              std::numeric_limits<std::int64_t>::max()),
+          std::numeric_limits<std::uint64_t>::max(),
+      };
+      for (const std::uint64_t value : unsigned_values) {
+        const std::string expected = legacy_stringify_default(value);
+        check_eq(reflect::json::stringify(value), expected);
+        std::string reused(512U, 'z');
+        reflect::json::stringify_to(reused, value);
+        check_eq(reused, expected);
+        if (value <= static_cast<std::uint64_t>(
+                         std::numeric_limits<std::int64_t>::max())) {
+          check_eq(expected, std::to_string(value));
+        }
+      }
+      check_eq(reflect::json::stringify(std::int32_t{-42}),
+               std::string{"-42"});
+      check_eq(reflect::json::stringify(std::uint32_t{12345}),
+               std::string{"12345"});
+      check_eq(reflect::json::stringify(true), std::string{"true"});
+      check_eq(reflect::json::stringify(false), std::string{"false"});
+
+      constexpr std::size_t clean_lengths[] = {
+          0U,   1U,   7U,   8U,   9U,   15U,  16U,  17U,  31U,
+          32U,  33U,  63U,  64U,  65U,  66U,  127U, 512U, 513U};
+      for (const std::size_t length : clean_lengths) {
+        std::string text(length, 'a');
+        if (length >= 2U) {
+          text[0] = 'A';
+          text[length - 1U] = 'z';
+        }
+        const std::string expected = "\"" + text + "\"";
+        check_eq(reflect::json::stringify(text), expected);
+        check_eq(reflect::json::stringify(std::string_view{text}), expected);
+        std::string reused(30000U, 'q');
+        reflect::json::stringify_to(reused, text);
+        check_eq(reused, expected);
+        reused.assign(30000U, 'x');
+        reflect::json::stringify_to(reused, std::string_view{text});
+        check_eq(reused, expected);
+      }
+
+      std::string special = "prefix-\x01-\"-\x5c-\xC3\xA9-";
+      special += std::string(48U, 'q');
+      special.push_back('\0');
+      special += "tail";
+      const std::string plain_expected = reference_escape(special, false);
+      const std::string ascii_expected = reference_escape(special, true);
+      check_eq(reflect::json::stringify(special), plain_expected);
+      check_eq(reflect::json::stringify(std::string_view{special}),
+               plain_expected);
+      std::string reused(30000U, 's');
+      reflect::json::stringify_to(reused, special);
+      check_eq(reused, plain_expected);
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      check_eq(reflect::json::stringify(special, ascii), ascii_expected);
+      reused.assign(30000U, 's');
+      reflect::json::stringify_to(reused, special, ascii);
+      check_eq(reused, ascii_expected);
+
+      std::string self = "clean-string-";
+      self += std::string(70U, 'm');
+      const std::string self_expected = legacy_stringify_default(self);
+      reflect::json::stringify_to(self, self);
+      check_eq(self, self_expected);
+    }};
+
+struct serializer_test_inherited_base {
+  int id = 0;
+  std::string tag;
+};
+
+auto reflect_fields(const serializer_test_inherited_base&) {
+  return std::tuple{
+      field{"id", &serializer_test_inherited_base::id},
+      field{"tag", &serializer_test_inherited_base::tag},
+  };
+}
+
+struct serializer_test_inherited : serializer_test_inherited_base {
+  std::string note;
+  int count = 0;
+};
+
+auto reflect_fields(const serializer_test_inherited&) {
+  return std::tuple{
+      field{"note", &serializer_test_inherited::note},
+      field{"count", &serializer_test_inherited::count},
+  };
+}
+
+auto reflect_bases(const serializer_test_inherited&) {
+  return std::tuple{
+      reflect::engine::base<serializer_test_inherited_base>{}};
+}
+
+struct serializer_test_inherited_holder {
+  serializer_test_inherited item;
+  bool active = false;
+};
+
+auto reflect_fields(const serializer_test_inherited_holder&) {
+  return std::tuple{
+      field{"item", &serializer_test_inherited_holder::item},
+      field{"active", &serializer_test_inherited_holder::active},
+  };
+}
+
+// @test serializer.typed.inherited_reflection_fallback
+[[maybe_unused]] static const registrar test_serializer_typed_inherited_fallback{
+    "serializer.typed.inherited_reflection_fallback", [] {
+      serializer_test_inherited value;
+      value.id = 7;
+      value.tag = "base";
+      value.note = std::string(64U, 'n');
+      value.count = -3;
+      const std::string expected =
+          R"({"id":7,"tag":"base","note":")" + std::string(64U, 'n') +
+          R"(","count":-3})";
+      check_eq(reflect::json::stringify(value), expected);
+      check_eq(reflect::json::stringify(value),
+               legacy_stringify_default(value));
+      std::string reused(5000U, 'r');
+      reflect::json::stringify_to(reused, value);
+      check_eq(reused, expected);
+
+      reflect::json::write_options pretty;
+      pretty.pretty = true;
+      pretty.indent = 4U;
+      pretty.sort_keys = true;
+      check_eq(reflect::json::stringify(value, pretty),
+               legacy_stringify(value, pretty));
+
+      serializer_test_inherited_holder holder;
+      holder.item = value;
+      holder.active = true;
+      const std::string expected_holder = legacy_stringify_default(holder);
+      check_eq(reflect::json::stringify(holder), expected_holder);
+      reused.assign(5000U, 'h');
+      reflect::json::stringify_to(reused, holder);
+      check_eq(reused, expected_holder);
+
+      constexpr double precision_values[] = {
+          0.1, 1.0 / 3.0, 1e-7, 1e20, -0.0, 12.5};
+      for (const double precision_value : precision_values) {
+        const std::string expected_precision =
+            legacy_stringify_default(precision_value);
+        check_eq(reflect::json::stringify(precision_value),
+                 expected_precision);
+        reused.assign(256U, 'p');
+        reflect::json::stringify_to(reused, precision_value);
+        check_eq(reused, expected_precision);
+      }
     }};
 
 // @test serializer.typed.enum_error_preserves_output
@@ -2003,5 +2223,891 @@ auto reflect_fields(const serializer_test_tree&) {
       expected += "\"a\": \"b\"\n}";
       check_eq(reflect::json::stringify(large_doc, wide), expected);
     }};
+
+template <class T>
+std::string reference_shortest_number(T value) {
+  char buffer[64];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  if (result.ec != std::errc{}) {
+    fail("std::to_chars failed while producing a reference number");
+  }
+  return std::string(buffer, result.ptr);
+}
+
+template <class T>
+void check_shortest_number(T value) {
+  const std::string text = reflect::json::stringify(value);
+  check_eq(text, reference_shortest_number(value));
+  T parsed{};
+  const auto result =
+      std::from_chars(text.data(), text.data() + text.size(), parsed);
+  check(result.ec == std::errc{}, "formatted number parses back");
+  check(result.ptr == text.data() + text.size(),
+        "formatted number consumes the full input");
+  check(std::memcmp(&value, &parsed, sizeof(T)) == 0,
+        "formatted number round-trips bitwise");
+}
+
+std::uint64_t next_splitmix64(std::uint64_t& state) {
+  state += 0x9E3779B97F4A7C15ULL;
+  std::uint64_t value = state;
+  value = (value ^ (value >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+  value = (value ^ (value >> 27U)) * 0x94D049BB133111EBULL;
+  return value ^ (value >> 31U);
+}
+
+// @test serializer.number.shortest_golden_bytes
+[[maybe_unused]] static const registrar test_serializer_number_shortest_golden{
+    "serializer.number.shortest_golden_bytes", [] {
+      const auto expect_double = [](double value, std::string_view expected) {
+        check_eq(reflect::json::stringify(value), std::string{expected});
+        check_eq(reference_shortest_number(value), std::string{expected});
+      };
+      const auto expect_float = [](float value, std::string_view expected) {
+        check_eq(reflect::json::stringify(value), std::string{expected});
+        check_eq(reference_shortest_number(value), std::string{expected});
+      };
+
+      expect_double(0.0, "0");
+      expect_double(-0.0, "-0");
+      expect_double(1.0, "1");
+      expect_double(-2.0, "-2");
+      expect_double(0.1, "0.1");
+      expect_double(1.5, "1.5");
+      expect_double(0.0001, "1e-04");
+      expect_double(0.00012, "0.00012");
+      expect_double(0.00001, "1e-05");
+      expect_double(10000.0, "10000");
+      expect_double(100000.0, "1e+05");
+      expect_double(120000.0, "120000");
+      expect_double(1200000.0, "1200000");
+      expect_double(12000000.0, "1.2e+07");
+      expect_double(1e15, "1e+15");
+      expect_double(1e16, "1e+16");
+      expect_double(1e20, "1e+20");
+      expect_double(1.234567890123456e-100, "1.234567890123456e-100");
+      expect_double(-9.87654321e50, "-9.87654321e+50");
+      expect_double(5e-324, "5e-324");
+      expect_double(2.2250738585072014e-308, "2.2250738585072014e-308");
+      expect_double(1.7976931348623157e308, "1.7976931348623157e+308");
+      expect_double(1.0000000000000001e18, "1000000000000000128");
+      expect_double(1.2345678901234567e19, "12345678901234567168");
+      expect_double(1234567890123456.0, "1234567890123456");
+
+      expect_float(0.0F, "0");
+      expect_float(-0.0F, "-0");
+      expect_float(1.5F, "1.5");
+      expect_float(0.1F, "0.1");
+      expect_float(0.0001F, "1e-04");
+      expect_float(0.00012F, "0.00012");
+      expect_float(100000.0F, "1e+05");
+      expect_float(120000.0F, "120000");
+      expect_float(1200000.0F, "1200000");
+      expect_float(12000000.0F, "1.2e+07");
+      expect_float(16777216.0F, "16777216");
+      expect_float(3.40282347e38F, "3.4028235e+38");
+      expect_float(1.17549435e-38F, "1.1754944e-38");
+      expect_float(1.40129846e-45F, "1e-45");
+    }};
+
+// @test serializer.number.boundary_roundtrips
+[[maybe_unused]] static const registrar test_serializer_number_boundary_roundtrips{
+    "serializer.number.boundary_roundtrips", [] {
+      const double doubles[] = {
+          0.0,
+          -0.0,
+          1.0,
+          -1.0,
+          std::numeric_limits<double>::denorm_min(),
+          -std::numeric_limits<double>::denorm_min(),
+          std::numeric_limits<double>::min(),
+          -std::numeric_limits<double>::min(),
+          std::numeric_limits<double>::max(),
+          -std::numeric_limits<double>::max(),
+          1e-4,
+          1.2e-4,
+          1e4,
+          1e5,
+          1.2e5,
+          1.2e6,
+          1.2e7,
+          std::nextafter(1.0, 0.0),
+          std::nextafter(1.0, 2.0),
+          std::nextafter(10.0, 0.0),
+          std::nextafter(10.0, 11.0),
+          std::nextafter(1e16, 0.0),
+          std::nextafter(1e16, 2e16),
+          9007199254740992.0,
+          9007199254740994.0,
+          1.0000000000000001e18,
+          1.2345678901234567e19,
+          999999999999999.9,
+      };
+      for (const double value : doubles) {
+        check_shortest_number(value);
+      }
+      const float floats[] = {
+          0.0F,
+          -0.0F,
+          1.0F,
+          -1.0F,
+          std::numeric_limits<float>::denorm_min(),
+          -std::numeric_limits<float>::denorm_min(),
+          std::numeric_limits<float>::min(),
+          -std::numeric_limits<float>::min(),
+          std::numeric_limits<float>::max(),
+          -std::numeric_limits<float>::max(),
+          1e-4F,
+          1.2e-4F,
+          1e4F,
+          1e5F,
+          1.2e5F,
+          1.2e6F,
+          1.2e7F,
+          std::nextafter(1.0F, 0.0F),
+          std::nextafter(1.0F, 2.0F),
+          std::nextafter(1e5F, 0.0F),
+          std::nextafter(1e5F, 2e5F),
+          16777215.0F,
+          16777216.0F,
+          33554432.0F,
+      };
+      for (const float value : floats) {
+        check_shortest_number(value);
+      }
+    }};
+
+// @test serializer.number.differential_corpus
+[[maybe_unused]] static const registrar test_serializer_number_differential_corpus{
+    "serializer.number.differential_corpus", [] {
+      std::uint64_t state = 0x123456789ABCDEF0ULL;
+      std::size_t checked = 0;
+      for (std::size_t index = 0; index < 250000U; ++index) {
+        const std::uint64_t bits = next_splitmix64(state);
+        double value = 0.0;
+        std::memcpy(&value, &bits, sizeof(value));
+        if (std::isfinite(value)) {
+          check_shortest_number(value);
+          ++checked;
+        }
+      }
+      for (std::size_t index = 0; index < 250000U; ++index) {
+        const std::uint32_t bits =
+            static_cast<std::uint32_t>(next_splitmix64(state));
+        float value = 0.0F;
+        std::memcpy(&value, &bits, sizeof(value));
+        if (std::isfinite(value)) {
+          check_shortest_number(value);
+          ++checked;
+        }
+      }
+      // Structured coverage of every float exponent with mantissa edges.
+      for (std::uint32_t exponent = 0U; exponent < 255U; ++exponent) {
+        const std::uint32_t mantissas[] = {
+            0U, 1U, 2U, 0x3FFFFFU, 0x7FFFFEU, 0x7FFFFFU};
+        for (const std::uint32_t mantissa : mantissas) {
+          const std::uint32_t bits = (exponent << 23U) | mantissa;
+          float value = 0.0F;
+          std::memcpy(&value, &bits, sizeof(value));
+          check_shortest_number(value);
+          ++checked;
+        }
+      }
+      // Structured coverage of every double exponent with mantissa edges.
+      for (std::uint32_t exponent = 0U; exponent < 2047U; exponent += 3U) {
+        const std::uint64_t mantissas[] = {
+            0ULL, 1ULL, 2ULL, (1ULL << 51U), (1ULL << 52U) - 2ULL,
+            (1ULL << 52U) - 1ULL};
+        for (const std::uint64_t mantissa : mantissas) {
+          const std::uint64_t bits =
+              (static_cast<std::uint64_t>(exponent) << 52U) | mantissa;
+          double value = 0.0;
+          std::memcpy(&value, &bits, sizeof(value));
+          check_shortest_number(value);
+          ++checked;
+        }
+      }
+      check(checked > 500000U, "differential corpus exercised enough values");
+    }};
+
+// @test serializer.number.typed_containers_and_non_finite
+[[maybe_unused]] static const registrar test_serializer_number_typed_containers{
+    "serializer.number.typed_containers_and_non_finite", [] {
+      const std::vector<float> floats{0.1F, -0.0F, 1.17549435e-38F,
+                                      3.40282347e38F};
+      check_eq(reflect::json::stringify(floats),
+               std::string{"[0.1,-0,1.1754944e-38,3.4028235e+38]"});
+      std::string reused = "stale";
+      reflect::json::stringify_to(reused, floats);
+      check_eq(reused,
+               std::string{"[0.1,-0,1.1754944e-38,3.4028235e+38]"});
+
+      const std::vector<double> doubles{0.1, -0.0, 5e-324, 1e20};
+      check_eq(reflect::json::stringify(doubles),
+               std::string{"[0.1,-0,5e-324,1e+20]"});
+
+      const std::vector<float> non_finite{
+          std::numeric_limits<float>::quiet_NaN(),
+          std::numeric_limits<float>::infinity(),
+          -std::numeric_limits<float>::infinity()};
+      check_eq(reflect::json::stringify(non_finite),
+               std::string{"[null,null,null]"});
+      check_eq(reflect::json::stringify(
+                   std::numeric_limits<float>::quiet_NaN()),
+               std::string{"null"});
+
+      // DOM serialization still formats stored doubles with binary64 rules.
+      const document doc = parse_ok("[0.1,1e20,5e-324]");
+      check_eq(reflect::json::stringify(doc),
+               std::string{"[0.1,1e+20,5e-324]"});
+    }};
+
+// @test serializer.number.plain_format_thresholds
+[[maybe_unused]] static const registrar test_serializer_number_plain_thresholds{
+    "serializer.number.plain_format_thresholds", [] {
+      const struct {
+        double value;
+        const char* text;
+      } cases[] = {
+          {1e-5, "1e-05"},        {1.2e-5, "1.2e-05"},
+          {1.234e-4, "0.0001234"}, {1e-3, "0.001"},
+          {1e4, "10000"},          {1.2e4, "12000"},
+          {1e5, "1e+05"},          {1.2e5, "120000"},
+          {1e6, "1e+06"},          {1.2e6, "1200000"},
+          {1e7, "1e+07"},          {1.2e7, "1.2e+07"},
+          {123456.0, "123456"},    {1234567.0, "1234567"},
+          {999999.0, "999999"},    {1000000.0, "1e+06"},
+          {9.99999e5, "999999"},   {1e15, "1e+15"},
+          {1.2e15, "1.2e+15"},     {1e16, "1e+16"},
+          {1.2e16, "1.2e+16"},     {1e-100, "1e-100"},
+          {1e100, "1e+100"},       {1.25e-10, "1.25e-10"},
+          {-1.25e-10, "-1.25e-10"}, {1.25e10, "1.25e+10"},
+          {-1.25e10, "-1.25e+10"}, {123.456, "123.456"},
+          {-123.456, "-123.456"},  {1.0 / 3.0, "0.3333333333333333"},
+      };
+      for (const auto& item : cases) {
+        check_eq(reflect::json::stringify(item.value), std::string{item.text});
+      }
+      const struct {
+        float value;
+        const char* text;
+      } float_cases[] = {
+          {1e-5F, "1e-05"},      {1.234e-4F, "0.0001234"},
+          {1e4F, "10000"},       {1e5F, "1e+05"},
+          {1.2e5F, "120000"},    {1.2e6F, "1200000"},
+          {1e7F, "1e+07"},       {1.2e7F, "1.2e+07"},
+          {123.0F, "123"},       {123.5F, "123.5"},
+          {-123.5F, "-123.5"},   {1e-45F, "1e-45"},
+          {1e-38F, "1e-38"},     {1e38F, "1e+38"},
+          {-1e38F, "-1e+38"},    {0.33333334F, "0.33333334"},
+      };
+      for (const auto& item : float_cases) {
+        check_eq(reflect::json::stringify(item.value), std::string{item.text});
+      }
+    }};
+
+template <class T>
+char* format_decimal_primitive(char* out, T value) {
+  static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>,
+                "primitive formatter supports float and double only");
+  if constexpr (std::is_same_v<T, float>) {
+    return reflect::json::detail::write_float_decimal(out, value);
+  } else {
+    return reflect::json::detail::write_double_decimal(out, value);
+  }
+}
+
+template <class T>
+void check_decimal_primitive(T value, std::string_view expected) {
+  char buffer[64];
+  std::memset(buffer, 0x7F, sizeof(buffer));
+  char* const end = format_decimal_primitive(buffer, value);
+  const std::size_t length = static_cast<std::size_t>(end - buffer);
+  check(length <= 32U, "primitive output stays within the 32-byte contract");
+  check_eq(std::string(buffer, end), std::string{expected});
+  for (std::size_t index = length; index < sizeof(buffer); ++index) {
+    check(static_cast<unsigned char>(buffer[index]) == 0x7FU,
+          "primitive does not write past the returned pointer");
+  }
+}
+
+template <class T>
+void check_decimal_primitive_non_finite(T value) {
+  char buffer[64];
+  std::memset(buffer, 0x5A, sizeof(buffer));
+  char* const end = format_decimal_primitive(buffer, value);
+  check(end == buffer, "non-finite primitive returns the input pointer");
+  for (const char byte : buffer) {
+    check(static_cast<unsigned char>(byte) == 0x5AU,
+          "non-finite primitive leaves the buffer untouched");
+  }
+}
+
+// @test serializer.float_format.primitives
+[[maybe_unused]] static const registrar test_serializer_float_format_primitives{
+    "serializer.float_format.primitives", [] {
+      check_decimal_primitive(0.0F, "0");
+      check_decimal_primitive(-0.0F, "-0");
+      check_decimal_primitive(0.1F, "0.1");
+      check_decimal_primitive(1e-5F, "1e-05");
+      check_decimal_primitive(1.2e-4F, "0.00012");
+      check_decimal_primitive(1.2e5F, "120000");
+      check_decimal_primitive(1.2e7F, "1.2e+07");
+      check_decimal_primitive(16777216.0F, "16777216");
+      check_decimal_primitive(std::numeric_limits<float>::min(),
+                              "1.1754944e-38");
+      check_decimal_primitive(std::numeric_limits<float>::max(),
+                              "3.4028235e+38");
+      check_decimal_primitive(std::numeric_limits<float>::denorm_min(),
+                              "1e-45");
+      check_decimal_primitive(0.0, "0");
+      check_decimal_primitive(-0.0, "-0");
+      check_decimal_primitive(0.1, "0.1");
+      check_decimal_primitive(1e-5, "1e-05");
+      check_decimal_primitive(1.2e-4, "0.00012");
+      check_decimal_primitive(1.2e5, "120000");
+      check_decimal_primitive(1.2e7, "1.2e+07");
+      check_decimal_primitive(1e100, "1e+100");
+      check_decimal_primitive(1e-100, "1e-100");
+      check_decimal_primitive(std::numeric_limits<double>::min(),
+                              "2.2250738585072014e-308");
+      check_decimal_primitive(std::numeric_limits<double>::max(),
+                              "1.7976931348623157e+308");
+      check_decimal_primitive(std::numeric_limits<double>::denorm_min(),
+                              "5e-324");
+      check_decimal_primitive_non_finite(
+          std::numeric_limits<float>::infinity());
+      check_decimal_primitive_non_finite(
+          -std::numeric_limits<float>::infinity());
+      check_decimal_primitive_non_finite(
+          std::numeric_limits<float>::quiet_NaN());
+      check_decimal_primitive_non_finite(
+          std::numeric_limits<double>::infinity());
+      check_decimal_primitive_non_finite(
+          -std::numeric_limits<double>::infinity());
+      check_decimal_primitive_non_finite(
+          std::numeric_limits<double>::quiet_NaN());
+    }};
+
+// @test serializer.float_format.structured_sweep
+[[maybe_unused]] static const registrar test_serializer_float_format_sweep{
+    "serializer.float_format.structured_sweep", [] {
+      std::size_t checked = 0;
+      for (std::uint32_t exponent = 1U; exponent < 255U; ++exponent) {
+        const std::uint32_t mantissas[] = {0U, 1U, 0x3FFFFFU, 0x7FFFFEU,
+                                           0x7FFFFFU};
+        for (const std::uint32_t mantissa : mantissas) {
+          const std::uint32_t bits = (exponent << 23U) | mantissa;
+          float value = 0.0F;
+          std::memcpy(&value, &bits, sizeof(value));
+          char buffer[32];
+          char* const end = format_decimal_primitive(buffer, value);
+          const std::string text(buffer, end);
+          check_eq(text, reference_shortest_number(value));
+          float parsed = 0.0F;
+          const auto parsed_result =
+              std::from_chars(text.data(), text.data() + text.size(), parsed);
+          check(parsed_result.ec == std::errc{}, "float sweep parses back");
+          check(std::memcmp(&value, &parsed, sizeof(value)) == 0,
+                "float sweep round-trips bitwise");
+          ++checked;
+        }
+      }
+      for (std::uint32_t exponent = 1U; exponent < 2047U; exponent += 17U) {
+        const std::uint64_t mantissas[] = {
+            0ULL, 1ULL, (1ULL << 51U), (1ULL << 52U) - 2ULL,
+            (1ULL << 52U) - 1ULL};
+        for (const std::uint64_t mantissa : mantissas) {
+          const std::uint64_t bits =
+              (static_cast<std::uint64_t>(exponent) << 52U) | mantissa;
+          double value = 0.0;
+          std::memcpy(&value, &bits, sizeof(value));
+          char buffer[32];
+          char* const end = format_decimal_primitive(buffer, value);
+          const std::string text(buffer, end);
+          check_eq(text, reference_shortest_number(value));
+          double parsed = 0.0;
+          const auto parsed_result =
+              std::from_chars(text.data(), text.data() + text.size(), parsed);
+          check(parsed_result.ec == std::errc{}, "double sweep parses back");
+          check(std::memcmp(&value, &parsed, sizeof(value)) == 0,
+                "double sweep round-trips bitwise");
+          ++checked;
+        }
+      }
+      check(checked > 1500U, "structured primitive sweep covered enough values");
+    }};
+
+struct serializer_float_payload {
+  float fraction = 0.1F;
+  float integral = 120000.0F;
+  float scientific = 1.2e7F;
+  double double_integral = 120000.0;
+  double double_scientific = 1.2e20;
+  double negative_zero = -0.0;
+  long double extended = 1.5L;
+};
+
+auto reflect_fields(const serializer_float_payload&) {
+  return std::tuple{
+      field{"fraction", &serializer_float_payload::fraction},
+      field{"integral", &serializer_float_payload::integral},
+      field{"scientific", &serializer_float_payload::scientific},
+      field{"double_integral", &serializer_float_payload::double_integral},
+      field{"double_scientific", &serializer_float_payload::double_scientific},
+      field{"negative_zero", &serializer_float_payload::negative_zero},
+      field{"extended", &serializer_float_payload::extended},
+  };
+}
+
+struct serializer_non_finite_payload {
+  float narrow = 0.0F;
+  double wide = 0.0;
+  long double extended = 0.0L;
+};
+
+auto reflect_fields(const serializer_non_finite_payload&) {
+  return std::tuple{
+      field{"narrow", &serializer_non_finite_payload::narrow},
+      field{"wide", &serializer_non_finite_payload::wide},
+      field{"extended", &serializer_non_finite_payload::extended},
+  };
+}
+
+// @test serializer.number.typed_float_structs
+[[maybe_unused]] static const registrar test_serializer_number_typed_structs{
+    "serializer.number.typed_float_structs", [] {
+      serializer_float_payload payload;
+      const std::string expected =
+          "{\"fraction\":0.1,\"integral\":120000,\"scientific\":1.2e+07,"
+          "\"double_integral\":120000,\"double_scientific\":1.2e+20,"
+          "\"negative_zero\":-0,\"extended\":1.5}";
+      check_eq(reflect::json::stringify(payload), expected);
+      std::string reused = "stale";
+      reflect::json::stringify_to(reused, payload);
+      check_eq(reused, expected);
+
+      serializer_non_finite_payload non_finite;
+      non_finite.narrow = std::numeric_limits<float>::quiet_NaN();
+      non_finite.wide = std::numeric_limits<double>::infinity();
+      non_finite.extended = -std::numeric_limits<long double>::infinity();
+      check_eq(reflect::json::stringify(non_finite),
+               std::string{"{\"narrow\":null,\"wide\":null,"
+                           "\"extended\":null}"});
+      check_eq(reflect::json::stringify(
+                   std::numeric_limits<long double>::quiet_NaN()),
+               std::string{"null"});
+    }};
+
+// @test serializer.float_format.parser_roundtrip
+[[maybe_unused]] static const registrar test_serializer_float_format_roundtrip{
+    "serializer.float_format.parser_roundtrip", [] {
+      const double doubles[] = {0.1,    1.5,      -1.25,  0.00012,
+                                123.456, 120000.0, 1.2e7, 1e20,
+                                1e-5,   2.5e-7,  -1.2e20, 99999.5,
+                                99999.99, 0.004,
+                                std::numeric_limits<double>::denorm_min(),
+                                std::numeric_limits<double>::max()};
+      for (const double value : doubles) {
+        const std::string text = reflect::json::stringify(value);
+        auto parsed = reflect::json::parse(text);
+        check(parsed.has_value(), "formatted double parses as JSON");
+        check_eq(reflect::json::stringify(*parsed), text);
+        std::string reused = "stale";
+        reflect::json::stringify_to(reused, value);
+        check_eq(reused, text);
+      }
+      const float floats[] = {0.1F, 1.5F, -123.5F, 123.5F, 120000.0F, 1.2e7F,
+                               99999.99F, 0.004F,
+                               std::numeric_limits<float>::denorm_min(),
+                               std::numeric_limits<float>::max()};
+      for (const float value : floats) {
+        const std::string text = reflect::json::stringify(value);
+        auto parsed = reflect::json::parse(text);
+        check(parsed.has_value(), "formatted float parses as JSON");
+        check_eq(reflect::json::stringify(*parsed), text);
+        std::string reused = "stale";
+        reflect::json::stringify_to(reused, value);
+        check_eq(reused, text);
+      }
+      const struct {
+        double value;
+        const char* error;
+      } invalid[] = {
+          {std::numeric_limits<double>::quiet_NaN(), "null"},
+          {std::numeric_limits<double>::infinity(), "null"},
+          {-std::numeric_limits<double>::infinity(), "null"},
+      };
+      for (const auto& item : invalid) {
+        check_eq(reflect::json::stringify(item.value),
+                 std::string{item.error});
+        std::string reused = "stale";
+        reflect::json::stringify_to(reused, item.value);
+        check_eq(reused, std::string{item.error});
+      }
+    }};
+
+// @test serializer.buffer.small_document_reuse_exact
+[[maybe_unused]] static const registrar test_serializer_buffer_small_document_reuse_exact{
+    "serializer.buffer.small_document_reuse_exact", [] {
+      const std::string stale(20000U, 'z');
+      const std::string small_doc =
+          R"({"id":12345,"name":"Alice Smith","active":true})";
+      const std::string expected_small =
+          R"({"id":12345,"name":"Alice Smith","active":true})";
+      check_eq(reflect::json::stringify(parse_ok(small_doc)), expected_small);
+      check_eq(reflect::json::stringify(parse_ok(small_doc).root()),
+               expected_small);
+      std::string reused = stale;
+      reflect::json::stringify_to(reused, parse_ok(small_doc));
+      check_eq(reused, expected_small);
+      reflect::json::stringify_to(reused, parse_ok(small_doc).root());
+      check_eq(reused, expected_small);
+
+      constexpr std::size_t lengths[] = {0U,  1U,  7U,    8U,    9U,
+                                         15U, 16U, 17U,   63U,   64U,
+                                         65U, 127U, 128U, 129U, 16384U,
+                                         20000U};
+      constexpr unsigned char specials[] = {0x22U, 0x5CU, 0x0AU, 0x1FU};
+      for (const std::size_t length : lengths) {
+        std::string text(length, 's');
+        for (std::size_t position = 0; position < length;
+             position += 97U) {
+          text[position] = static_cast<char>(
+              specials[(position / 97U + length) % 4U]);
+        }
+        const std::string expected = reference_escape(text, false);
+        const document text_doc = make_string_document(text);
+        check_eq(reflect::json::stringify(text_doc), expected);
+        check_eq(reflect::json::stringify(text_doc.root()), expected);
+        check_eq(reflect::json::stringify(text), expected);
+        reused = stale;
+        reflect::json::stringify_to(reused, text_doc);
+        check_eq(reused, expected);
+        reused = stale;
+        reflect::json::stringify_to(reused, text);
+        check_eq(reused, expected);
+      }
+    }};
+
+// @test serializer.buffer.small_document_latency_edges
+[[maybe_unused]] static const registrar test_serializer_buffer_small_document_latency_edges{
+    "serializer.buffer.small_document_latency_edges", [] {
+      constexpr std::pair<std::string_view, std::string_view> scalar_cases[] = {
+          {"{}", "{}"},
+          {"[]", "[]"},
+          {"null", "null"},
+          {"true", "true"},
+          {"false", "false"},
+          {"0", "0"},
+          {"-0", "0"},
+          {"1", "1"},
+          {"-1", "-1"},
+          {"12.5", "12.5"},
+          {"-0.0", "-0"},
+          {"9223372036854775807", "9223372036854775807"},
+          {"-9223372036854775808", "-9223372036854775808"},
+          {"\"\"", "\"\""},
+          {"\"\\u0000\"", "\"\\u0000\""},
+      };
+      for (const auto& [input, expected] : scalar_cases) {
+        expect_stringify(input, expected);
+      }
+
+      expect_direct_equivalence(serializer_test_empty{});
+      expect_direct_equivalence(true);
+      expect_direct_equivalence(false);
+      expect_direct_equivalence(std::int64_t{0});
+      expect_direct_equivalence(std::int64_t{-1});
+      expect_direct_equivalence(std::numeric_limits<std::int64_t>::min());
+      expect_direct_equivalence(std::numeric_limits<std::int64_t>::max());
+      expect_direct_equivalence(0.0);
+      expect_direct_equivalence(-0.0);
+      expect_direct_equivalence(12.5);
+      expect_direct_equivalence(std::string{});
+      expect_direct_equivalence(std::vector<int>{});
+      expect_direct_equivalence(std::vector<bool>{});
+      expect_direct_equivalence(std::map<std::string, int>{});
+      expect_direct_equivalence(std::optional<int>{});
+      expect_direct_equivalence(std::optional<int>{0});
+      expect_direct_equivalence(std::pair<int, bool>{0, false});
+      expect_direct_equivalence(std::array<double, 2>{{-0.0, 12.5}});
+
+      std::string edge_text;
+      edge_text.push_back('A');
+      edge_text.push_back('\0');
+      edge_text.push_back('"');
+      edge_text.push_back('\\');
+      edge_text.push_back('\n');
+      edge_text.push_back(static_cast<char>(0xC5));
+      edge_text.push_back(static_cast<char>(0xBC));
+      edge_text.push_back(static_cast<char>(0xF0));
+      edge_text.push_back(static_cast<char>(0x9F));
+      edge_text.push_back(static_cast<char>(0x98));
+      edge_text.push_back(static_cast<char>(0x80));
+      serializer_test_inner edge_inner;
+      edge_inner.text = edge_text;
+      edge_inner.count = -1;
+      expect_direct_equivalence(edge_inner);
+
+      constexpr std::size_t lengths[] = {
+          0U,     1U,     7U,     8U,     9U,     15U,    16U,    17U,
+          31U,    32U,    33U,    61U,    62U,    63U,    64U,    65U,
+          66U,    127U,   128U,   129U,   16381U, 16382U, 16383U, 16384U,
+          16385U, 20000U};
+      constexpr unsigned char specials[] = {
+          0x00U, 0x22U, 0x5CU, 0x0AU, 0x01U, 0xC5U, 0xBCU};
+      reflect::json::write_options ascii_options;
+      ascii_options.escape_non_ascii = true;
+      std::string reused(20000U, 'z');
+      for (const std::size_t length : lengths) {
+        std::string text(length, 's');
+        if (length != 0U) {
+          text[0] = static_cast<char>(
+              specials[(length / 7U) % (sizeof(specials) / sizeof(specials[0]))]);
+          text[length - 1U] = static_cast<char>(
+              specials[(length / 3U) % (sizeof(specials) / sizeof(specials[0]))]);
+        }
+        if (length >= 9U) {
+          const std::size_t middle = length / 2U;
+          text[middle - 1U] = static_cast<char>(0x22U);
+          text[middle] = static_cast<char>(0x5CU);
+          text[middle + 1U] = static_cast<char>(0x0AU);
+        }
+        if (length >= 16U) {
+          text[7U] = static_cast<char>(0x00U);
+          text[8U] = static_cast<char>(0xC5U);
+          text[9U] = static_cast<char>(0xBCU);
+          text[12U] = static_cast<char>(0xF0U);
+          text[13U] = static_cast<char>(0x9FU);
+          text[14U] = static_cast<char>(0x98U);
+          text[15U] = static_cast<char>(0x80U);
+        }
+        const std::string expected_plain = reference_escape(text, false);
+        const std::string expected_ascii = reference_escape(text, true);
+        const document text_doc = make_string_document(text);
+        check_eq(reflect::json::stringify(text_doc), expected_plain);
+        check_eq(reflect::json::stringify(text_doc.root()), expected_plain);
+        check_eq(reflect::json::stringify(text), expected_plain);
+        check_eq(reflect::json::stringify(text_doc, ascii_options),
+                 expected_ascii);
+        check_eq(reflect::json::stringify(text, ascii_options),
+                 expected_ascii);
+        reused.assign(20000U, 'z');
+        reflect::json::stringify_to(reused, text_doc);
+        check_eq(reused, expected_plain);
+        reused.assign(20000U, 'z');
+        reflect::json::stringify_to(reused, text_doc.root());
+        check_eq(reused, expected_plain);
+        reused.assign(20000U, 'z');
+        reflect::json::stringify_to(reused, text);
+        check_eq(reused, expected_plain);
+        reused.assign(20000U, 'z');
+        reflect::json::stringify_to(reused, text_doc, ascii_options);
+        check_eq(reused, expected_ascii);
+        reused.assign(20000U, 'z');
+        reflect::json::stringify_to(reused, text, ascii_options);
+        check_eq(reused, expected_ascii);
+      }
+
+      reused.assign(20000U, 'z');
+      const document small_doc =
+          parse_ok(R"({"id":12345,"name":"Alice Smith","active":true})");
+      const std::string small_expected =
+          R"({"id":12345,"name":"Alice Smith","active":true})";
+      for (int repeat = 0; repeat < 3; ++repeat) {
+        reflect::json::stringify_to(reused, small_doc);
+        check_eq(reused, small_expected);
+        reflect::json::stringify_to(reused, small_doc.root());
+        check_eq(reused, small_expected);
+        const std::string large_text(17000U, 'q');
+        const document large_doc = make_string_document(large_text);
+        const std::string large_expected = reference_escape(large_text, false);
+        reflect::json::stringify_to(reused, large_doc);
+        check_eq(reused, large_expected);
+        reflect::json::stringify_to(reused, small_doc);
+        check_eq(reused, small_expected);
+      }
+    }};
+
+
+// @test serializer.pretty.options_golden_matrix
+[[maybe_unused]] static const registrar
+    test_serializer_pretty_options_golden_matrix{
+        "serializer.pretty.options_golden_matrix", [] {
+          const document doc = parse_ok(
+              R"json({"z":[1,{"b":"x","a":"y"}],"a":{},"e":[],"u":"A\u0000\"\\\t\u017c"})json");
+          const std::string unicode_text("A\0\"\\\t\xC5\xBC", 7U);
+          const std::string root_unsorted[] = {"z", "a", "e", "u"};
+          const std::string root_sorted[] = {"a", "e", "u", "z"};
+          const auto expected_for = [&](std::size_t indent, bool sorted,
+                                        bool escape_ascii, bool newline) {
+            const std::string pad(indent, ' ');
+            const std::string pad2 = pad + pad;
+            const std::string pad3 = pad2 + pad;
+            const std::string u = reference_escape(unicode_text, escape_ascii);
+            std::string out = "{\n";
+            bool first = true;
+            const auto emit_key = [&](std::string_view key) {
+              if (!first) {
+                out += ",\n";
+              }
+              first = false;
+              out += pad;
+              out += reference_escape(key, escape_ascii);
+              out += ": ";
+            };
+            const auto& order = sorted ? root_sorted : root_unsorted;
+            for (std::size_t index = 0; index < 4U; ++index) {
+              const std::string& key = order[index];
+              emit_key(key);
+              if (key == "z") {
+                out += "[\n";
+                out += pad2;
+                out += "1,\n";
+                out += pad2;
+                out += "{\n";
+                const auto emit_nested = [&](std::string_view nested_key,
+                                             std::string_view nested_value,
+                                             bool last) {
+                  out += pad3;
+                  out += reference_escape(nested_key, escape_ascii);
+                  out += ": ";
+                  out += reference_escape(nested_value, escape_ascii);
+                  out += last ? "\n" : ",\n";
+                };
+                if (sorted) {
+                  emit_nested("a", "y", false);
+                  emit_nested("b", "x", true);
+                } else {
+                  emit_nested("b", "x", false);
+                  emit_nested("a", "y", true);
+                }
+                out += pad2;
+                out += "}\n";
+                out += pad;
+                out += "]";
+              } else if (key == "a") {
+                out += "{}";
+              } else if (key == "e") {
+                out += "[]";
+              } else {
+                out += u;
+              }
+            }
+            out += "\n}";
+            if (newline) {
+              out += "\n";
+            }
+            return out;
+          };
+          std::string reused(20000U, 'q');
+          for (std::size_t indent = 0; indent <= 8; ++indent) {
+            for (const bool sorted : {false, true}) {
+              for (const bool escape_ascii : {false, true}) {
+                for (const bool newline : {false, true}) {
+                  reflect::json::write_options options;
+                  options.pretty = true;
+                  options.indent = indent;
+                  options.sort_keys = sorted;
+                  options.escape_non_ascii = escape_ascii;
+                  options.trailing_newline = newline;
+                  const std::string expected =
+                      expected_for(indent, sorted, escape_ascii, newline);
+                  check_eq(reflect::json::stringify(doc, options), expected);
+                  check_eq(reflect::json::stringify(doc.root(), options),
+                           expected);
+                  reused.assign(20000U, 'q');
+                  reflect::json::stringify_to(reused, doc, options);
+                  check_eq(reused, expected);
+                  reused.assign(20000U, 'q');
+                  reflect::json::stringify_to(reused, doc.root(), options);
+                  check_eq(reused, expected);
+                  std::string stale = "stale";
+                  reflect::json::stringify_to(stale, doc, options);
+                  check_eq(stale, expected);
+                }
+              }
+            }
+          }
+        }};
+
+// @test serializer.pretty.duplicate_members_sorted
+[[maybe_unused]] static const registrar
+    test_serializer_pretty_duplicate_members_sorted{
+        "serializer.pretty.duplicate_members_sorted", [] {
+          builder b;
+          std::vector<builder::object_entry> entries;
+          entries.push_back(
+              builder::object_entry{"b", b.make_int64(1)});
+          entries.push_back(
+              builder::object_entry{"a", b.make_int64(2)});
+          entries.push_back(
+              builder::object_entry{"b", b.make_int64(3)});
+          entries.push_back(
+              builder::object_entry{"a", b.make_int64(4)});
+          const document doc = b.finish(b.make_object(std::move(entries)));
+          check_eq(reflect::json::stringify(doc),
+                   std::string{R"json({"b":1,"a":2,"b":3,"a":4})json"});
+          reflect::json::write_options pretty;
+          pretty.pretty = true;
+          pretty.indent = 2;
+          check_eq(reflect::json::stringify(doc, pretty),
+                   std::string{"{\n  \"b\": 1,\n  \"a\": 2,\n"
+                               "  \"b\": 3,\n  \"a\": 4\n}"});
+          pretty.sort_keys = true;
+          check_eq(reflect::json::stringify(doc, pretty),
+                   std::string{"{\n  \"a\": 2,\n  \"a\": 4,\n"
+                               "  \"b\": 1,\n  \"b\": 3\n}"});
+          pretty.indent = 0;
+          pretty.trailing_newline = true;
+          check_eq(reflect::json::stringify(doc, pretty),
+                   std::string{"{\n\"a\": 2,\n\"a\": 4,\n"
+                               "\"b\": 1,\n\"b\": 3\n}\n"});
+          std::string reused = "stale output";
+          reflect::json::stringify_to(reused, doc, pretty);
+          check_eq(reused, std::string{"{\n\"a\": 2,\n\"a\": 4,\n"
+                                       "\"b\": 1,\n\"b\": 3\n}\n"});
+        }};
+
+// @test serializer.typed.pretty_stringify_to_alias
+[[maybe_unused]] static const registrar
+    test_serializer_typed_pretty_stringify_to_alias{
+        "serializer.typed.pretty_stringify_to_alias", [] {
+          reflect::json::write_options pretty;
+          pretty.pretty = true;
+          pretty.indent = 4;
+          pretty.trailing_newline = true;
+          {
+            serializer_test_alias_holder holder{
+                "hello", 1, {"a", "b"}, std::string("note")};
+            const std::string expected = legacy_stringify(holder, pretty);
+            reflect::json::stringify_to(holder.name, holder, pretty);
+            check_eq(holder.name, expected);
+            check_eq(holder.count, 1);
+            check_eq(holder.tags.size(), std::size_t{2});
+            check_eq(*holder.note, std::string{"note"});
+          }
+          {
+            std::vector<std::string> values{"alpha", "beta"};
+            const std::string expected = legacy_stringify(values, pretty);
+            reflect::json::stringify_to(values[0], values, pretty);
+            check_eq(values[0], expected);
+            check_eq(values[1], std::string{"beta"});
+          }
+          {
+            std::optional<std::string> item = std::string("hello");
+            const std::string expected = legacy_stringify(item, pretty);
+            reflect::json::stringify_to(*item, item, pretty);
+            check_eq(*item, expected);
+          }
+          {
+            std::array<std::string, 2> items{"left", "right"};
+            const std::string expected = legacy_stringify(items, pretty);
+            reflect::json::stringify_to(items[1], items, pretty);
+            check_eq(items[1], expected);
+            check_eq(items[0], std::string{"left"});
+          }
+        }};
 
 }  // namespace

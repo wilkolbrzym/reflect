@@ -22,6 +22,7 @@ existing links and as a module coverage map.
   - [json/parser.md](api/json/parser.md) - `reflect.json.parser`
   - [json/lexer.md](api/json/lexer.md) - `reflect.json.lexer`
   - [json/serializer.md](api/json/serializer.md) - `reflect.json.serializer`
+  - [json/float_format.md](api/json/float_format.md) - `reflect.json.float_format`
   - [json/reflect.md](api/json/reflect.md) - `reflect.json.reflect`
   - [json/clean.md](api/json/clean.md) - `reflect.json.clean`
   - [json/ondemand.md](api/json/ondemand.md) - `reflect.json.ondemand`
@@ -59,6 +60,7 @@ imported directly.
 | `reflect.json.lexer` | [json/lexer.md](api/json/lexer.md) |
 | `reflect.json.parser` | [json/parser.md](api/json/parser.md) |
 | `reflect.json.serializer` | [json/serializer.md](api/json/serializer.md) |
+| `reflect.json.float_format` | [json/float_format.md](api/json/float_format.md) |
 | `reflect.json.reflect` | [json/reflect.md](api/json/reflect.md) |
 | `reflect.json.builder` | [json/builder.md](api/json/builder.md) |
 | `reflect.json.io` | [json/io.md](api/json/io.md) |
