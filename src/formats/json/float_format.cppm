@@ -620,8 +620,25 @@ inline void copy_bytes(char* out, const char* in,
 }
 
 inline char* append_zeros(char* out, std::int32_t count) noexcept {
-  constexpr std::uint64_t zeros = 0x3030303030303030ULL;
-  std::memcpy(out, &zeros, sizeof(zeros));
+  switch (count) {
+    case 5:
+      out[4] = '0';
+      [[fallthrough]];
+    case 4:
+      out[3] = '0';
+      [[fallthrough]];
+    case 3:
+      out[2] = '0';
+      [[fallthrough]];
+    case 2:
+      out[1] = '0';
+      [[fallthrough]];
+    case 1:
+      out[0] = '0';
+      break;
+    default:
+      break;
+  }
   return out + count;
 }
 
@@ -708,15 +725,14 @@ inline char* emit_shortest(char* out, bool negative, std::uint64_t mantissa,
         fill_digits(out, mantissa, length);
         return out + length;
       }
-      char digits[24];
-      fill_digits(digits, mantissa, length);
+      fill_digits(out + 1U, mantissa, length);
       const std::uint32_t split = static_cast<std::uint32_t>(
           static_cast<std::int32_t>(length) + exponent);
-      copy_bytes(out, digits, split);
-      out += split;
-      *out++ = '.';
-      copy_bytes(out, digits + split, length - split);
-      return out + (length - split);
+      for (std::uint32_t index = 0; index < split; ++index) {
+        out[index] = out[index + 1U];
+      }
+      out[split] = '.';
+      return out + length + 1U;
     }
     fill_digits(out, mantissa, length);
     out += length;
@@ -725,14 +741,13 @@ inline char* emit_shortest(char* out, bool negative, std::uint64_t mantissa,
     }
     return out;
   }
-  fill_digits(out + 1U, mantissa, length);
-  const char leading = out[1];
   if (length > 1U) {
-    out[0] = leading;
+    fill_digits(out + 1U, mantissa, length);
+    out[0] = out[1];
     out[1] = '.';
     out += length + 1U;
   } else {
-    out[0] = leading;
+    fill_digits(out, mantissa, 1U);
     out += 1;
   }
   *out++ = 'e';
