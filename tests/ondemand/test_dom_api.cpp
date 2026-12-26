@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 import reflect;
 import reflect.test.harness;
@@ -462,6 +463,310 @@ void expect_failure(const reflect::engine::result<T>& result,
       auto max_result = reflect::json::get_double(max_doc);
       check(max_result.has_value() && *max_result == max,
             "get_double finite max succeeds");
+    }};
+
+// @test ondemand.pointer_queries_parity
+[[maybe_unused]] static const registrar test_ondemand_pointer_queries_parity{
+    "ondemand.pointer_queries_parity", [] {
+      namespace od = reflect::json::ondemand;
+      const std::string input =
+          R"json({"foo":["bar","baz"],"":0,"a/b":1,"c%d":2,"e^f":3,)json"
+          R"json("g|h":4,"i\\j":5,"k\"l":6," ":7,"m~n":8,)json"
+          R"json("arr":[10,20],"obj":{"0":"zero","01":"leading","-":"dash"},)json"
+          R"json("\u00e9":"caf\u00e9","a\u0000b":42,"\uD83D\uDE00":4,)json"
+          R"json("s":"text","n":null,"obj2":{}})json";
+      const document dom = parse_ok(input);
+      auto parsed = od::parse(input);
+      if (!parsed) {
+        fail("expected on-demand parse success for pointer parity input");
+      }
+      const od::document& doc = *parsed;
+
+      auto expect_int = [&](std::string_view pointer, std::int64_t expected,
+                            std::string_view what) {
+        auto resolved = od::resolve(doc, pointer);
+        if (!resolved) {
+          fail(std::string{what} + ": resolve failed for " +
+               quote(pointer) + ": " + describe(resolved.error()));
+        }
+        if (!resolved->is_int64() || resolved->as_int64() != expected) {
+          fail(std::string{what} + ": wrong integer for " + quote(pointer));
+        }
+        auto found = od::find(doc, pointer);
+        check(found.has_value() && found->is_int64() &&
+                  found->as_int64() == expected,
+              std::string{what} + ": find matches resolve");
+        check(od::contains(doc, pointer),
+              std::string{what} + ": contains returns true");
+        auto value_resolved = od::resolve(doc.root(), pointer);
+        check(value_resolved.has_value() &&
+                  value_resolved->is_int64() &&
+                  value_resolved->as_int64() == expected,
+              std::string{what} + ": value resolve overload");
+        check(od::find(doc.root(), pointer).has_value(),
+              std::string{what} + ": value find overload");
+        check(od::contains(doc.root(), pointer),
+              std::string{what} + ": value contains overload");
+      };
+      auto expect_string = [&](std::string_view pointer,
+                               std::string_view expected,
+                               std::string_view what) {
+        auto resolved = od::resolve(doc, pointer);
+        if (!resolved) {
+          fail(std::string{what} + ": resolve failed for " +
+               quote(pointer) + ": " + describe(resolved.error()));
+        }
+        if (!resolved->is_string() || resolved->as_string() != expected) {
+          fail(std::string{what} + ": wrong string for " + quote(pointer));
+        }
+        check(od::contains(doc.root(), pointer),
+              std::string{what} + ": contains string");
+      };
+
+      // Root and empty pointer.
+      auto root = od::resolve(doc, "");
+      check(root.has_value() && root->is_object() && root->size() == 18,
+            "empty pointer resolves on-demand root");
+      check(od::find(doc, "").has_value(), "find empty pointer");
+      check(od::contains(doc, ""), "contains empty pointer");
+      check(od::resolve(doc.root(), "").has_value(),
+            "root value empty pointer");
+      const od::document empty_doc;
+      check(!od::find(empty_doc, "").has_value(),
+            "invalid document find returns nullopt");
+      check(!od::contains(empty_doc, ""),
+            "invalid document contains false");
+
+      // RFC 6901 examples.
+      expect_string("/foo/0", "bar", "RFC /foo/0");
+      expect_string("/foo/1", "baz", "RFC /foo/1");
+      expect_int("/", 0, "RFC empty key");
+      expect_int("/a~1b", 1, "RFC escaped slash");
+      expect_int("/m~0n", 8, "RFC escaped tilde");
+      expect_string("/obj/0", "zero", "object numeric key zero string");
+      expect_string("/obj/01", "leading", "object leading-zero key");
+      expect_string("/obj/-", "dash", "object dash key");
+      expect_int("/arr/0", 10, "array first");
+      expect_int("/arr/1", 20, "array last");
+      expect_string("/s", "text", "string scalar");
+      auto null_value = od::resolve(doc, "/n");
+      check(null_value.has_value() && null_value->valid() &&
+                null_value->is_null(),
+            "null target resolves to valid null handle");
+      check(od::find(doc, "/n").has_value(),
+            "find null target is engaged");
+      check(od::contains(doc, "/n"), "contains null target");
+      check(od::resolve(doc, "/obj2").has_value() &&
+                od::resolve(doc, "/obj2")->is_object() &&
+                od::resolve(doc, "/obj2")->size() == 0,
+            "empty object target");
+
+      // UTF-8 keys, embedded NUL, and escaped tokens.
+      const std::string e_acute{"\xC3\xA9"};
+      expect_string("/" + e_acute, "caf\xC3\xA9", "UTF-8 object key");
+      const std::string emoji{"\xF0\x9F\x98\x80"};
+      expect_int("/" + emoji, 4, "UTF-8 surrogate key");
+      const std::string nul_pointer{"/a\0b", 4};
+      expect_int(nul_pointer, 42, "embedded NUL key");
+
+      // Exact error parity with reflect.json.pointer and zero location.
+      auto expect_parity_error = [&](std::string_view pointer,
+                                     error_code expected_code,
+                                     std::string_view expected_message) {
+        const auto od_result = od::resolve(doc, pointer);
+        check(!od_result.has_value(),
+              "ondemand resolve should fail " + quote(pointer));
+        if (!od_result) {
+          const auto& got = od_result.error();
+          if (got.code != expected_code ||
+              std::string_view{got.message} != expected_message ||
+              std::string_view{got.path} != pointer || got.offset != 0 ||
+              got.line != 0 || got.column != 0) {
+            fail("ondemand error mismatch for " + quote(pointer) +
+                 ": code " +
+                 std::to_string(static_cast<unsigned int>(got.code)) +
+                 " message " + quote(got.message) + " path " +
+                 quote(got.path) + " offset " +
+                 std::to_string(got.offset) + " line " +
+                 std::to_string(got.line) + " column " +
+                 std::to_string(got.column));
+          }
+        }
+        const auto dom_result = reflect::json::pointer::resolve(dom, pointer);
+        check(!dom_result.has_value(),
+              "pointer resolve should fail " + quote(pointer));
+        if (!dom_result) {
+          const auto& expected = dom_result.error();
+          const auto& got = od_result.error();
+          check_eq(static_cast<unsigned int>(got.code),
+                   static_cast<unsigned int>(expected.code));
+          check_eq(std::string_view{got.message},
+                   std::string_view{expected.message});
+          check_eq(std::string_view{got.path},
+                   std::string_view{expected.path});
+          check_eq(got.offset, expected.offset);
+          check_eq(got.line, expected.line);
+          check_eq(got.column, expected.column);
+        }
+        check(!od::find(doc, pointer).has_value(),
+              "ondemand find failure returns nullopt");
+        check(!od::contains(doc, pointer),
+              "ondemand contains failure returns false");
+        check(!od::find(doc.root(), pointer).has_value(),
+              "ondemand root find failure returns nullopt");
+        check(!od::contains(doc.root(), pointer),
+              "ondemand root contains failure returns false");
+      };
+
+      expect_parity_error("/missing", error_code::missing_key,
+                          "missing key 'missing'");
+      expect_parity_error("/obj/missing", error_code::missing_key,
+                          "missing key 'missing'");
+      expect_parity_error("/obj/", error_code::missing_key,
+                          "missing key ''");
+      expect_parity_error("/a~1b/deeper", error_code::type_mismatch,
+                          "pointer step into scalar value");
+      expect_parity_error("/arr/2", error_code::out_of_range,
+                          "array index out of range");
+      expect_parity_error("/arr/01", error_code::invalid_pointer,
+                          "invalid array index in pointer");
+      expect_parity_error("/arr/-", error_code::invalid_pointer,
+                          "invalid array index in pointer");
+      expect_parity_error("/arr/+1", error_code::invalid_pointer,
+                          "invalid array index in pointer");
+      expect_parity_error("/arr/", error_code::invalid_pointer,
+                          "invalid array index in pointer");
+      expect_parity_error("/arr/999999999999999999999999999999",
+                          error_code::invalid_pointer,
+                          "invalid array index in pointer");
+      expect_parity_error("/foo/0/x", error_code::type_mismatch,
+                          "pointer step into scalar value");
+      expect_parity_error("/s/deeper", error_code::type_mismatch,
+                          "pointer step into scalar value");
+      expect_parity_error("/n/deeper", error_code::type_mismatch,
+                          "pointer step into scalar value");
+      expect_parity_error("a/0", error_code::invalid_pointer,
+                          "pointer must start with '/'");
+      expect_parity_error("/missing/a~2", error_code::invalid_pointer,
+                          "invalid pointer escape");
+      expect_parity_error("/foo/99/a~2", error_code::invalid_pointer,
+                          "invalid pointer escape");
+      expect_parity_error("/s/deeper/a~2", error_code::invalid_pointer,
+                          "invalid pointer escape");
+      expect_parity_error("/a~1b/~", error_code::invalid_pointer,
+                          "invalid pointer escape");
+      expect_parity_error("/~2", error_code::invalid_pointer,
+                          "invalid pointer escape");
+
+      const std::string missing_nul{"/a\0c", 4};
+      std::string missing_nul_message = "missing key '";
+      missing_nul_message.append("a\0c", 3);
+      missing_nul_message += "'";
+      expect_parity_error(missing_nul, error_code::missing_key,
+                          missing_nul_message);
+
+      // Invalid root parity (missing_key, "invalid root value", raw path).
+      const od::document invalid_doc;
+      for (const std::string& pointer :
+           {std::string{}, std::string{"/a"}, std::string{"/~2"},
+            std::string{"bad"}}) {
+        auto od_result = od::resolve(invalid_doc, pointer);
+        check(!od_result.has_value(), "invalid root ondemand fails");
+        if (!od_result) {
+          const auto& got = od_result.error();
+          check_eq(static_cast<unsigned int>(got.code),
+                   static_cast<unsigned int>(error_code::missing_key));
+          check_eq(std::string_view{got.message},
+                   std::string_view{"invalid root value"});
+          check_eq(std::string_view{got.path}, pointer);
+          check_eq(got.offset, std::size_t{0});
+          check_eq(got.line, std::uint32_t{0});
+          check_eq(got.column, std::uint32_t{0});
+        }
+        const document empty_dom;
+        const auto dom_result =
+            reflect::json::pointer::resolve(empty_dom, pointer);
+        check(!dom_result.has_value(), "invalid root DOM fails");
+        if (!dom_result && !od_result) {
+          check_eq(std::string_view{od_result.error().message},
+                   std::string_view{dom_result.error().message});
+          check_eq(std::string_view{od_result.error().path},
+                   std::string_view{dom_result.error().path});
+        }
+        check(!od::find(invalid_doc, pointer).has_value(),
+              "invalid root find fails");
+        check(!od::contains(invalid_doc, pointer),
+              "invalid root contains fails");
+      }
+
+      // Scalar roots.
+      const std::string null_text = "null";
+      auto null_doc = od::parse(null_text);
+      check(null_doc.has_value(), "parse null root");
+      if (null_doc) {
+        check(od::resolve(*null_doc, "").has_value() &&
+                  od::resolve(*null_doc, "")->is_null(),
+              "null root empty pointer");
+        const auto null_error = od::resolve(*null_doc, "/0");
+        check(!null_error.has_value(), "null root pointer fails");
+        if (!null_error) {
+          check_eq(null_error.error().code, error_code::type_mismatch);
+          check_eq(null_error.error().message,
+                   std::string{"pointer step into scalar value"});
+          check_eq(null_error.error().path, std::string{"/0"});
+        }
+      }
+      const std::string true_text = "true";
+      auto true_doc = od::parse(true_text);
+      check(true_doc.has_value(), "parse bool root");
+      if (true_doc) {
+        check(od::resolve(*true_doc, "").has_value() &&
+                  od::resolve(*true_doc, "")->is_bool(),
+              "bool root empty pointer");
+        const auto bool_error = od::resolve(*true_doc, "/0");
+        check(!bool_error.has_value(), "bool root pointer fails");
+        if (!bool_error) {
+          check_eq(bool_error.error().code, error_code::type_mismatch);
+          check_eq(bool_error.error().message,
+                   std::string{"pointer step into scalar value"});
+          check_eq(bool_error.error().path, std::string{"/0"});
+        }
+      }
+
+      // Duplicate-key policies.
+      const std::string duplicate_input = R"({"a":1,"b":2,"a":3})";
+      auto duplicate_last = od::parse(duplicate_input);
+      check(duplicate_last.has_value(), "duplicate last_wins parse");
+      if (duplicate_last) {
+        auto got = od::resolve(*duplicate_last, "/a");
+        check(got.has_value() && got->is_int64() &&
+                  got->as_int64() == 3,
+              "last_wins resolves last duplicate");
+      }
+      reflect::engine::format::parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto duplicate_first = od::parse(duplicate_input, first_wins);
+      check(duplicate_first.has_value(), "duplicate first_wins parse");
+      if (duplicate_first) {
+        auto got = od::resolve(*duplicate_first, "/a");
+        check(got.has_value() && got->is_int64() &&
+                  got->as_int64() == 1,
+              "first_wins resolves first duplicate");
+      }
+
+      // Owning document overloads.
+      auto owning = od::parse_owning(std::string{input});
+      check(owning.has_value(), "owning parse for pointer queries");
+      if (owning) {
+        auto got = od::resolve(*owning, "/foo/1");
+        check(got.has_value() && got->is_string() &&
+                  got->as_string() == "baz",
+              "owning resolve");
+        check(od::find(*owning, "/foo/1").has_value(), "owning find");
+        check(od::contains(*owning, "/foo/1"), "owning contains");
+        check(!od::contains(*owning, "/missing"), "owning contains miss");
+      }
     }};
 
 }  // namespace
