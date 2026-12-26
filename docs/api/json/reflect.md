@@ -127,6 +127,67 @@ Pointer rules (RFC 6901):
 - All pointer/typed lookup errors created from DOM values have offset 0,
   line 0, column 0, and the pointer string in `path`.
 
+## Pointer token helpers
+
+```cpp
+[[nodiscard]] inline std::string escape_pointer_token(std::string_view token);
+[[nodiscard]] inline std::optional<std::string> unescape_pointer_token(
+    std::string_view token);
+
+template <class Tokens>
+  requires std::ranges::contiguous_range<Tokens> &&
+           std::convertible_to<std::ranges::range_value_t<Tokens>,
+                               std::string_view>
+[[nodiscard]] inline std::string build_pointer(const Tokens& tokens);
+[[nodiscard]] inline std::string build_pointer(
+    std::initializer_list<std::string_view> tokens);
+
+[[nodiscard]] inline engine::result<std::vector<std::string>>
+parse_pointer_tokens(std::string_view pointer);
+```
+
+- `escape_pointer_token` escapes one RFC 6901 reference token: `~` becomes
+  `~0` and `/` becomes `~1`; all other bytes are copied unchanged. The empty
+  token returns an empty string. Embedded NUL bytes and UTF-8 byte sequences
+  are preserved without validation. Output is deterministic and allocation may
+  throw `std::bad_alloc`.
+- `unescape_pointer_token` decodes `~1` to `/` and `~0` to `~` left to right,
+  so `~01` decodes to `~1`. A `~` followed by any byte other than `0` or `1`,
+  including a trailing `~`, returns `std::nullopt`. Other bytes, including
+  embedded NUL and UTF-8, are copied unchanged, and the empty token returns an
+  empty string.
+- `escape_pointer_token` and `unescape_pointer_token` are exact inverses for
+  every byte string: `unescape_pointer_token(escape_pointer_token(token))`
+  always equals `token`.
+- `build_pointer` joins a sequence of reference tokens. It accepts any
+  contiguous range whose elements convert to `std::string_view` (including
+  `std::vector<std::string>`, `std::vector<std::string_view>`, `std::span`,
+  and arrays) or an initializer list of `std::string_view`. Each token is
+  escaped with `escape_pointer_token` and prefixed with `/`. An empty token
+  sequence produces `""`; every nonempty token sequence produces a nonempty
+  pointer starting with `/`. A single empty token produces `"/"`. Tokens may
+  contain embedded NUL and UTF-8 bytes; all other bytes are preserved.
+- `parse_pointer_tokens` splits a valid RFC 6901 pointer into decoded reference
+  tokens. `""` yields an empty token vector. A nonempty pointer must start with
+  `/`; otherwise the call returns `invalid_pointer`, message
+  `pointer must start with '/'`, with the raw pointer in `path`. All `~`
+  escapes are pre-validated across the whole pointer before splitting; a
+  trailing `~` or `~` followed by any byte other than `0` or `1` returns
+  `invalid_pointer`, message `invalid pointer escape`, with the raw pointer in
+  `path`. Errors have offset/line/column 0.
+- Splitting preserves empty tokens: `"/"` yields one empty token, `"/a/"`
+  yields `"a"` and an empty token, and `"//"` yields two empty tokens. Escapes
+  decode left to right (`~1` to `/`, `~0` to `~`, `~01` to `~1`), and other
+  bytes, including embedded NUL and UTF-8, are copied unchanged.
+- `parse_pointer_tokens` validates pointer syntax only. It does not classify
+  numeric-looking tokens as array indices or object keys and performs no
+  numeric parsing or range checks; token meaning is resolved only during
+  lookup (`find_path`/`get_path`).
+- Round-trip properties: for every token sequence, `parse_pointer_tokens` of
+  `build_pointer(tokens)` returns the same token sequence; for every valid
+  pointer, `build_pointer` of `parse_pointer_tokens(pointer)` returns the same
+  pointer bytes.
+
 ## DOM parity helpers
 
 Project-original helpers with simdjson-like accessor naming. Each checked
@@ -160,6 +221,12 @@ std::size_t count_elements(const engine::document&) noexcept;
   `expected array`, `expected object`, `expected boolean`, `expected integer`,
   `expected number`, `expected string`. Default/missing/out-of-range handles
   are null, so checked container helpers report `type_mismatch` on them.
+- The scalar helpers `get_bool`, `get_int64`, `get_double`, and `get_string`
+  delegate to `engine::value::get_bool`, `get_int64`, `get_double`, and
+  `get_string`; their document overloads delegate to the matching
+  `engine::document` forwarding accessors. See
+  [core/engine.md](../core/engine.md#class-value) for the full checked scalar
+  contract.
 - `get_int64` requires `kind::integer`; integers stored as double are
   `type_mismatch`.
 - `get_double` accepts any number (integer or floating) and returns its double
