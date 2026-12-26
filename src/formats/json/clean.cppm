@@ -2158,6 +2158,226 @@ inline constexpr std::size_t kSmallShapeMembersLimit = 16U;
 inline constexpr std::size_t kSmallShapeDepthLimit = 32U;
 inline constexpr std::uint16_t kNoSmallShapeField = 0xFFFFU;
 
+// Deterministic eligibility gate for the small-shape token-tape path. A
+// single lightweight pass confirms that the document contains object
+// structure (an object brace outside a string) and has balanced containers
+// without dangling commas, missing keys, or missing values. Lexical details
+// and number ranges are not accepted here: candidates still go through the
+// scanner and builder, which validate them and fall back to the parser on any
+// mismatch. Inputs rejected by this gate go directly to the parser, so
+// primitive arrays/scalars take the lean parser path and malformed documents
+// are diagnosed once with the parser's exact errors. When a dangling comma
+// follows only simple tokens, the parser's exact diagnostic is known and is
+// returned directly without reparsing.
+inline bool small_shape_object_candidate(std::string_view input,
+                                         engine::error* direct_error,
+                                         bool* direct_error_set) noexcept {
+  const std::size_t size = input.size();
+  if (std::memchr(input.data(), '{', size) == nullptr) {
+    return false;
+  }
+  enum class state : std::uint8_t {
+    value,
+    value_or_end,
+    key_or_end,
+    key,
+    colon,
+    comma_or_end,
+  };
+  char containers[kSmallShapeDepthLimit + 1U];
+  std::size_t depth = 0;
+  bool saw_object = false;
+  bool simple = true;
+  std::size_t pos = 0;
+  state next = state::value;
+  const auto skip_whitespace = [&]() noexcept {
+    while (pos < size) {
+      const char c = input[pos];
+      if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+        ++pos;
+      } else {
+        break;
+      }
+    }
+  };
+  const auto skip_string = [&]() noexcept -> bool {
+    ++pos;
+    while (pos < size) {
+      const char c = input[pos++];
+      if (c == '"') {
+        return true;
+      }
+      if (c == '\\') {
+        simple = false;
+        if (pos >= size) {
+          return false;
+        }
+        ++pos;
+      } else if (static_cast<unsigned char>(c) < 0x20U) {
+        return false;
+      } else if (static_cast<unsigned char>(c) >= 0x80U) {
+        simple = false;
+      }
+    }
+    return false;
+  };
+  const auto fail_dangling = [&](const char* message) noexcept {
+    if (simple && direct_error != nullptr && direct_error_set != nullptr) {
+      *direct_error = engine::error{pos, message, engine::error_code::syntax};
+      engine::locate_error(input, *direct_error);
+      *direct_error_set = true;
+    }
+    return false;
+  };
+  const auto consume_scalar = [&]() noexcept -> bool {
+    const char c = input[pos];
+    if (c == 't' || c == 'f' || c == 'n') {
+      const std::string_view literal = c == 't'   ? std::string_view{"true"}
+                                       : c == 'f' ? std::string_view{"false"}
+                                                  : std::string_view{"null"};
+      if (size - pos < literal.size() ||
+          input.substr(pos, literal.size()) != literal) {
+        return false;
+      }
+      pos += literal.size();
+      return true;
+    }
+    if (c != '-' && (c < '0' || c > '9')) {
+      return false;
+    }
+    const std::size_t start = pos;
+    if (input[pos] == '-') {
+      ++pos;
+    }
+    const std::size_t digits_start = pos;
+    bool integer_digits = true;
+    while (pos < size) {
+      const char d = input[pos];
+      if ((d >= '0' && d <= '9') || d == '.' || d == 'e' || d == 'E' ||
+          d == '+' || d == '-') {
+        if (d < '0' || d > '9') {
+          integer_digits = false;
+        }
+        ++pos;
+      } else {
+        break;
+      }
+    }
+    if (pos == start) {
+      return false;
+    }
+    if (pos == digits_start) {
+      return false;
+    }
+    const std::size_t digits = pos - digits_start;
+    if (!integer_digits || digits > 18U ||
+        (digits > 1U && input[digits_start] == '0')) {
+      simple = false;
+    }
+    if (pos < size) {
+      const char d = input[pos];
+      if (d != ' ' && d != '\t' && d != '\n' && d != '\r' && d != ',' &&
+          d != ']' && d != '}') {
+        return false;
+      }
+    }
+    return true;
+  };
+  while (true) {
+    skip_whitespace();
+    if (depth == 0 && next == state::comma_or_end) {
+      return saw_object && pos == size;
+    }
+    if (pos >= size) {
+      return false;
+    }
+    const char c = input[pos];
+    switch (next) {
+      case state::value:
+      case state::value_or_end:
+        if (c == ']' && next == state::value_or_end) {
+          if (depth == 0 || containers[depth - 1U] != '[') {
+            return false;
+          }
+          ++pos;
+          --depth;
+          next = state::comma_or_end;
+          break;
+        }
+        if (c == ']' && next == state::value) {
+          return depth != 0 && containers[depth - 1U] == '['
+                     ? fail_dangling("expected value")
+                     : false;
+        }
+        if (c == '"') {
+          if (!skip_string()) {
+            return false;
+          }
+          next = state::comma_or_end;
+        } else if (c == '[' || c == '{') {
+          if (depth > kSmallShapeDepthLimit) {
+            return false;
+          }
+          if (c == '{') {
+            saw_object = true;
+          }
+          containers[depth++] = c;
+          ++pos;
+          next = c == '[' ? state::value_or_end : state::key_or_end;
+        } else if (consume_scalar()) {
+          next = state::comma_or_end;
+        } else {
+          return false;
+        }
+        break;
+      case state::key_or_end:
+      case state::key:
+        if (c == '}' && next == state::key_or_end) {
+          if (depth == 0 || containers[depth - 1U] != '{') {
+            return false;
+          }
+          ++pos;
+          --depth;
+          next = state::comma_or_end;
+          break;
+        }
+        if (c == '}' && next == state::key) {
+          return depth != 0 && containers[depth - 1U] == '{'
+                     ? fail_dangling("expected string key")
+                     : false;
+        }
+        if (c != '"' || !skip_string()) {
+          return false;
+        }
+        next = state::colon;
+        break;
+      case state::colon:
+        if (c != ':') {
+          return false;
+        }
+        ++pos;
+        next = state::value;
+        break;
+      case state::comma_or_end:
+        if (c == ',') {
+          ++pos;
+          next = containers[depth - 1U] == '[' ? state::value : state::key;
+        } else if (c == ']' && containers[depth - 1U] == '[') {
+          ++pos;
+          --depth;
+          next = state::comma_or_end;
+        } else if (c == '}' && containers[depth - 1U] == '{') {
+          ++pos;
+          --depth;
+          next = state::comma_or_end;
+        } else {
+          return false;
+        }
+        break;
+    }
+  }
+}
+
 struct small_shape_node {
   shape_kind kind = shape_kind::null_value;
   std::uint16_t first_field = kNoSmallShapeField;
@@ -2764,7 +2984,11 @@ inline engine::result<digest> fingerprint(std::string_view input) {
 }
 
 inline engine::result<std::string> shape(std::string_view input) {
-  if (input.size() <= detail::kSmallShapeInputLimit) {
+  engine::error direct_error;
+  bool direct_error_set = false;
+  if (input.size() <= detail::kSmallShapeInputLimit &&
+      detail::small_shape_object_candidate(input, &direct_error,
+                                           &direct_error_set)) {
     engine::result<scanner::structural_index> index = scanner::build(input);
     if (index) {
       std::string out;
@@ -2772,6 +2996,9 @@ inline engine::result<std::string> shape(std::string_view input) {
         return out;
       }
     }
+  }
+  if (direct_error_set) {
+    return std::unexpected<engine::error>{std::move(direct_error)};
   }
   engine::result<engine::document> parsed = parser::parse(input);
   if (!parsed) {

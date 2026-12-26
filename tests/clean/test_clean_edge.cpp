@@ -1804,4 +1804,39 @@ std::string hex64(std::uint64_t value) {
       }
     }};
 
+// @test clean.edge.small_shape_errors_differential
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_errors{
+    "clean.edge.small_shape_errors_differential", [] {
+      const std::string padding(2048, ' ');
+      const std::string samples[] = {
+          R"({"a":1,"b":[1,2,3,],"c":{"d":true}})",
+          R"({"a" 1})",
+          R"({"a":})",
+          R"({"a":1,})",
+          R"({"a":1} trailing)",
+          R"({"a":1e999})",
+          R"({"a":"\q"})",
+          R"({"a":[1,2})",
+          R"({"a":{"b":1})",
+          R"({"a":nul})",
+      };
+      for (const std::string& sample : samples) {
+        const auto compact = shape(sample);
+        const auto padded = shape(padding + sample);
+        check(!compact.has_value(), "compact malformed shape fails");
+        check(!padded.has_value(), "padded malformed shape fails");
+        if (!compact && !padded) {
+          check_eq(compact.error().message, padded.error().message);
+          check_eq(compact.error().code, padded.error().code);
+          check_eq(padded.error().offset,
+                   compact.error().offset + padding.size());
+          check_eq(padded.error().line, compact.error().line);
+          check_eq(
+              padded.error().column,
+              compact.error().column +
+                  static_cast<std::uint32_t>(padding.size()));
+        }
+      }
+    }};
+
 }  // namespace
