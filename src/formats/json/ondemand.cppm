@@ -341,11 +341,9 @@ inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
   return false;
 }
 
-// Unsigned decimal parse used by number_type()/get_uint64(). Rejects signs,
-// fractions, exponents, and magnitudes above UINT64_MAX.
-// Short decimal integer fast path for validated number tokens. Uses the SIMD
-// digit core; 19-digit magnitudes are delegated to parse_i64_fast so range
-// limits stay exact.
+// Short decimal integer parse for validated number tokens. Handles the full
+// signed 64-bit range with an inline digit loop so hot on-demand reads do not
+// cross the module boundary for the SIMD digit core.
 [[gnu::always_inline]] inline bool parse_i64_ascii_short(
     const char* data, std::size_t size, std::int64_t& out) noexcept {
   if (size == 0) {
@@ -361,7 +359,7 @@ inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
     }
   }
   const std::size_t digits = size - index;
-  if (digits > 18) {
+  if (digits > 19) {
     return false;
   }
   if (digits <= 4) {
@@ -379,11 +377,43 @@ inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
     return true;
   }
   std::uint64_t value = 0;
-  if (!reflect::simd::parse_u64_digits(data + index, digits, value)) {
-    return false;
+  if (digits <= 18) {
+    for (std::size_t i = index; i < size; ++i) {
+      const unsigned char digit =
+          static_cast<unsigned char>(data[i] - '0');
+      if (digit > 9U) {
+        return false;
+      }
+      value = value * 10U + digit;
+    }
+  } else {
+    constexpr std::uint64_t positive_limit =
+        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    constexpr std::uint64_t negative_limit = positive_limit + 1ULL;
+    const std::uint64_t limit = negative ? negative_limit : positive_limit;
+    for (std::size_t i = index; i < size; ++i) {
+      const unsigned char digit =
+          static_cast<unsigned char>(data[i] - '0');
+      if (digit > 9U) {
+        return false;
+      }
+      if (value > (limit - digit) / 10U) {
+        return false;
+      }
+      value = value * 10U + digit;
+    }
   }
-  out = negative ? -static_cast<std::int64_t>(value)
-                 : static_cast<std::int64_t>(value);
+  if (negative) {
+    if (value == static_cast<std::uint64_t>(
+                     std::numeric_limits<std::int64_t>::max()) +
+                     1ULL) {
+      out = std::numeric_limits<std::int64_t>::min();
+    } else {
+      out = -static_cast<std::int64_t>(value);
+    }
+  } else {
+    out = static_cast<std::int64_t>(value);
+  }
   return true;
 }
 
@@ -392,22 +422,15 @@ inline bool parse_u64_lexeme(std::string_view lexeme,
   if (lexeme.empty() || lexeme.size() > 20) {
     return false;
   }
-  if (lexeme.size() <= 19) {
-    std::uint64_t value = 0;
-    if (!reflect::simd::parse_u64_digits(lexeme.data(), lexeme.size(),
-                                         value)) {
-      return false;
-    }
-    out = value;
-    return true;
-  }
   std::uint64_t value = 0;
+  const bool check_overflow = lexeme.size() > 19;
   for (const char c : lexeme) {
     if (c < '0' || c > '9') {
       return false;
     }
     const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
-    if (value > (std::numeric_limits<std::uint64_t>::max() - digit) / 10) {
+    if (check_overflow &&
+        value > (std::numeric_limits<std::uint64_t>::max() - digit) / 10) {
       return false;
     }
     value = value * 10 + digit;
@@ -422,8 +445,7 @@ inline std::optional<number_type> classify_number_lexeme(
     return std::nullopt;
   }
   std::int64_t signed_value = 0;
-  if (reflect::simd::parse_i64_fast(lexeme.data(), lexeme.size(),
-                                    signed_value)) {
+  if (parse_i64_ascii_short(lexeme.data(), lexeme.size(), signed_value)) {
     return number_type::signed_integer;
   }
   if (has_fraction_or_exponent(lexeme)) {
@@ -883,7 +905,7 @@ inline bool fast_decimal_to_double(std::string_view text,
 [[gnu::noinline]] inline double parse_double_lexeme_slow(
     std::string_view lexeme) noexcept {
   std::int64_t integer = 0;
-  if (reflect::simd::parse_i64_fast(lexeme.data(), lexeme.size(), integer)) {
+  if (parse_i64_ascii_short(lexeme.data(), lexeme.size(), integer)) {
     if (integer == 0 && lexeme.front() == '-') {
       return -0.0;
     }
@@ -2013,8 +2035,10 @@ class document {
   };
   // Stable per-token decoded-string cache (references survive rehash).
   // Entries live in a deque so stored text addresses stay stable when the
-  // cache grows; decoded_table_ is an open-addressing index into it.
-  mutable std::deque<decoded_entry> decoded_cache_;
+  // cache grows; decoded_table_ is an open-addressing index into it. The
+  // deque is created lazily so documents without escaped strings avoid its
+  // startup allocations.
+  mutable std::optional<std::deque<decoded_entry>> decoded_cache_;
   mutable std::vector<std::uint32_t> decoded_table_;
   engine::format::duplicate_keys duplicate_policy_ =
       engine::format::duplicate_keys::last_wins;
@@ -2748,8 +2772,7 @@ inline engine::kind value::type() const noexcept {
     case scanner::token_kind::number: {
       const std::string_view text = doc_->slice(*item);
       std::int64_t parsed = 0;
-      if (!detail::parse_i64_ascii_short(text.data(), text.size(), parsed) &&
-          !reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
+      if (!detail::parse_i64_ascii_short(text.data(), text.size(), parsed)) {
         return engine::kind::floating;
       }
       return engine::kind::integer;
@@ -2902,8 +2925,7 @@ inline std::int64_t value::as_int64() const noexcept {
   }
   const std::string_view text = doc_->slice(*item);
   std::int64_t parsed = 0;
-  if (!detail::parse_i64_ascii_short(text.data(), text.size(), parsed) &&
-      !reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
+  if (!detail::parse_i64_ascii_short(text.data(), text.size(), parsed)) {
     return 0;
   }
   return parsed;
@@ -2919,8 +2941,13 @@ inline double value::as_double() const noexcept {
 
 inline std::string_view value::as_string() const noexcept {
   const scanner::token* item = token();
-  if (item == nullptr || !token_is_string(*item)) {
+  if (item == nullptr || doc_ == nullptr || !token_is_string(*item)) {
     return {};
+  }
+  if (item->kind == scanner::token_kind::string) {
+    return std::string_view{
+        doc_->input_.data() + item->begin + 1,
+        static_cast<std::size_t>(item->end - item->begin - 2)};
   }
   return doc_->string_content(*item);
 }
@@ -2945,7 +2972,7 @@ inline engine::result<std::int64_t> value::get_int64() const {
   }
   const std::string_view text = doc_->slice(*item);
   std::int64_t parsed = 0;
-  if (reflect::simd::parse_i64_fast(text.data(), text.size(), parsed)) {
+  if (detail::parse_i64_ascii_short(text.data(), text.size(), parsed)) {
     return parsed;
   }
   if (detail::has_fraction_or_exponent(text)) {
@@ -3137,7 +3164,7 @@ template <std::size_t FixedSize>
   if (item + 1 > stop) {
     return {};
   }
-  {
+  if (item->count >= document::lookup_cache_min_members) {
     value cached;
     if (doc_->lookup_cached(*item,
                             static_cast<std::uint32_t>(item - tokens),
@@ -3155,10 +3182,7 @@ template <std::size_t FixedSize>
     expected_words = detail::load_fixed_key<FixedSize>(key_data);
   }
   value matched;
-  while (cursor < stop) {
-    if (cursor + 1 >= stop) {
-      return {};
-    }
+  while (cursor + 1 < stop) {
     const scanner::token& key_token = cursor[0];
     const scanner::token& value_token = cursor[1];
     bool matches = false;
@@ -3675,7 +3699,8 @@ inline std::string_view document::decode_token(
   const cache_guard guard{decode_cache_lock_};
   const std::size_t mask =
       decoded_table_.empty() ? 0 : decoded_table_.size() - 1;
-  if (!decoded_table_.empty()) {
+  if (!decoded_table_.empty() && decoded_cache_) {
+    const std::deque<decoded_entry>& cache = *decoded_cache_;
     std::size_t slot =
         (static_cast<std::uint64_t>(item.begin) * 0x9E3779B97F4A7C15ULL) >>
         32 & mask;
@@ -3684,9 +3709,10 @@ inline std::string_view document::decode_token(
       if (entry == 0) {
         break;
       }
-      if (decoded_cache_[static_cast<std::size_t>(entry - 1)].begin ==
-          item.begin) {
-        return decoded_cache_[static_cast<std::size_t>(entry - 1)].text;
+      const decoded_entry& cached =
+          cache[static_cast<std::size_t>(entry - 1)];
+      if (cached.begin == item.begin) {
+        return cached.text;
       }
       slot = (slot + 1) & mask;
     }
@@ -3705,18 +3731,22 @@ inline std::string_view document::decode_token(
                                 storage, error, validate_utf8_)) {
       return {};
     }
-    decoded_cache_.push_back(decoded_entry{item.begin, std::move(storage)});
+    if (!decoded_cache_) {
+      decoded_cache_.emplace();
+    }
+    std::deque<decoded_entry>& cache = *decoded_cache_;
+    cache.push_back(decoded_entry{item.begin, std::move(storage)});
     const std::uint32_t new_entry =
-        static_cast<std::uint32_t>(decoded_cache_.size());
+        static_cast<std::uint32_t>(cache.size());
     if (decoded_table_.empty()) {
       decoded_table_.assign(16, 0);
-    } else if (decoded_cache_.size() * 2U > decoded_table_.size()) {
+    } else if (cache.size() * 2U > decoded_table_.size()) {
       std::vector<std::uint32_t> grown(decoded_table_.size() * 2U, 0);
       const std::size_t grown_mask = grown.size() - 1;
       for (std::uint32_t i = 1; i < new_entry; ++i) {
         std::size_t slot =
             (static_cast<std::uint64_t>(
-                 decoded_cache_[static_cast<std::size_t>(i - 1)].begin) *
+                 cache[static_cast<std::size_t>(i - 1)].begin) *
              0x9E3779B97F4A7C15ULL) >>
             32 & grown_mask;
         while (grown[slot] != 0) {
@@ -3737,11 +3767,11 @@ inline std::string_view document::decode_token(
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
     if (validate_utf8_) {
       reflect::sanitize::runtime::check_utf8_witness(
-          decoded_cache_.back().text,
+          cache.back().text,
           reflect::sanitize::runtime::site_ondemand_decode_token);
     }
 #endif
-    return decoded_cache_.back().text;
+    return cache.back().text;
   } catch (const std::bad_alloc&) {
     return {};
   }
@@ -4420,8 +4450,7 @@ inline bool read_scalar_token_fast(const read_context& ctx,
       return true;
     } else {
       std::int64_t raw = 0;
-      if (!parse_i64_ascii_short(text.data(), text.size(), raw) &&
-          !reflect::simd::parse_i64_fast(text.data(), text.size(), raw)) {
+      if (!parse_i64_ascii_short(text.data(), text.size(), raw)) {
         return false;
       }
       if (raw < static_cast<std::int64_t>(std::numeric_limits<bare>::min()) ||
@@ -4788,8 +4817,7 @@ engine::result<T> read_token_ctx(const read_context& ctx,
       return static_cast<T>(raw);
     } else {
       std::int64_t raw = 0;
-      if (!parse_i64_ascii_short(text.data(), text.size(), raw) &&
-          !reflect::simd::parse_i64_fast(text.data(), text.size(), raw)) {
+      if (!parse_i64_ascii_short(text.data(), text.size(), raw)) {
         if (has_fraction_or_exponent(text)) {
           return fail_token<T>(ctx.doc, token,
                                engine::error_code::type_mismatch,
