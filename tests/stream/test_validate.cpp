@@ -1497,3 +1497,180 @@ void expect_validate_many_error(
       check_eq(count_ok(validate_many(lines, newline), "tiny lines"), 3U);
       check(is_valid_many(lines, newline), "tiny lines valid");
     }};
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected) {
+  if (!(actual == expected)) {
+    reflect::test::fail("expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected,
+                    std::string_view message) {
+  if (!(actual == expected)) {
+    reflect::test::fail(std::string{message} + ": expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+// @test validate.tiny_fast_path.boundaries
+[[maybe_unused]] static const registrar test_validate_tiny_fast_path_boundaries{
+    "validate.tiny_fast_path.boundaries", [] {
+      const auto same = [](std::string_view input,
+                           const parse_options& options,
+                           std::string_view what) {
+        const auto reference = reflect::json::scanner::build(input, options);
+        const auto result = validate(input, options);
+        if (reference.has_value() != result.has_value()) {
+          fail(std::string{what} + " validity mismatch");
+        }
+        check(is_valid(input, options) == reference.has_value(),
+              std::string{what} + " is_valid parity");
+        if (reference) {
+          return;
+        }
+        const error& expected = reference.error();
+        const error& actual = result.error();
+        if (actual.offset != expected.offset || actual.code != expected.code ||
+            actual.line != expected.line ||
+            actual.column != expected.column ||
+            std::string_view{actual.message} != expected.message ||
+            std::string_view{actual.path} != expected.path) {
+          fail(std::string{what} + " diagnostic mismatch: got " +
+               reflect::test::describe(actual) + " expected " +
+               reflect::test::describe(expected));
+        }
+      };
+
+      for (std::size_t total = 508; total <= 516; ++total) {
+        const std::size_t padding = total - 1;
+        const std::size_t leading = padding / 2;
+        std::string scalar(leading, ' ');
+        scalar += "1";
+        scalar.append(padding - leading, ' ');
+        same(scalar, parse_options{}, "padded scalar boundary");
+        std::string whitespace(total, ' ');
+        whitespace[0] = '\t';
+        whitespace[total / 2] = '\n';
+        whitespace.back() = '\r';
+        same(whitespace, parse_options{}, "whitespace-only boundary");
+        std::string array = "[";
+        array.append(total - 2, ' ');
+        array += "0]";
+        same(array, parse_options{}, "padded array boundary");
+        std::string object = "{\"k\":";
+        object.append(total - object.size() - 1, ' ');
+        object += "1}";
+        same(object, parse_options{}, "padded object boundary");
+      }
+
+      const std::string base =
+          "{\"text\":\"abcdefghijklmnopqrstuvwxyz\\n\\u20ac\",\"list\":[1,2,true,null]}";
+      for (std::size_t extra = 0; extra <= 24; ++extra) {
+        std::string valid = base;
+        valid.insert(valid.size() - 1,
+                     ",\"pad\":\"" + std::string(extra, 'p') + "\"");
+        while (valid.size() < 511) {
+          valid.push_back(' ');
+        }
+        while (valid.size() > 513) {
+          valid.pop_back();
+        }
+        same(valid, parse_options{}, "tiny escape boundary valid");
+        if (!valid.empty()) {
+          std::string truncated = valid.substr(0, valid.size() - 1);
+          same(truncated, parse_options{}, "tiny escape boundary truncated");
+        }
+      }
+
+      const std::string number_tokens[] = {
+          "0", "-0", "0.0", "-0.0", "1e0", "1E+0", "1e-0",
+          "1.5e2", "-1.5e-2", "0.00000000000000000001", "1e308", "5e-324",
+          "01", "-", "1.", ".5", "1e", "1e+", "1e-", "1e9999", "-1e9999",
+          "++1", "--1", "1.2.3", "1e2e3", "0x1", "truex", "nul", "fals",
+      };
+      for (const std::string& token : number_tokens) {
+        same(token, parse_options{}, "tiny number token");
+        parse_options shallow;
+        shallow.max_depth = 2;
+        same(token, shallow, "tiny number token shallow");
+      }
+
+      const std::string escape_base = "{\"k\":\"";
+      for (std::size_t tail_len = 0; tail_len <= 6; ++tail_len) {
+        std::string invalid = escape_base;
+        invalid.append(500, 'a');
+        invalid += "\\q";
+        invalid.append(tail_len, 'b');
+        invalid += "\"}";
+        same(invalid, parse_options{}, "late invalid escape near tiny limit");
+        if (invalid.size() > 512) {
+          same(invalid, parse_options{}, "late invalid escape beyond tiny");
+        }
+      }
+      {
+        std::string raw = "{\"k\":\"";
+        raw.append(480, 'a');
+        raw.push_back(static_cast<char>(0xC3));
+        raw += "\"}";
+        same(raw, parse_options{}, "late raw utf8 strict");
+        parse_options lenient;
+        lenient.validate_utf8 = false;
+        same(raw, lenient, "late raw utf8 lenient");
+        std::string surrogate = "{\"k\":\"\\uD800\"}";
+        same(surrogate, parse_options{}, "surrogate strict");
+        same(surrogate, lenient, "surrogate lenient");
+        std::string nul_escape = "{\"k\":\"\\u0000\"}";
+        same(nul_escape, parse_options{}, "nul escape");
+      }
+
+      const std::string trailing_doc = "{\"a\":1} trailing";
+      parse_options allow;
+      allow.allow_trailing = true;
+      same(trailing_doc, allow, "tiny allow trailing");
+      same(trailing_doc, parse_options{}, "tiny strict trailing");
+      const std::string deeply_nested = "[[[1]]]";
+      parse_options depth_ok;
+      depth_ok.max_depth = 3;
+      parse_options depth_fail;
+      depth_fail.max_depth = 2;
+      same(deeply_nested, depth_ok, "tiny depth exact");
+      same(deeply_nested, depth_fail, "tiny depth exceeded");
+
+      parse_options duplicates;
+      duplicates.duplicates = duplicate_keys::reject;
+      same("{\"a\":1,\"a\":2}", duplicates, "tiny duplicate reject");
+      same("{\"a\":1,\"b\":2}", duplicates, "tiny unique object");
+      same("{\"a\":{\"b\":1,\"b\":2}}", duplicates,
+           "tiny nested duplicate reject");
+
+      const std::string boundary_doc =
+          "{\"a\":[1,2,3],\"b\":\"" + std::string(300, 'x') + "\"}";
+      for (std::size_t length = 0; length <= boundary_doc.size(); ++length) {
+        same(std::string_view{boundary_doc}.substr(0, length),
+             parse_options{}, "tiny prefix boundary");
+      }
+
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+      std::string lines;
+      for (int i = 0; i < 12; ++i) {
+        lines += "{\"i\":";
+        lines += std::to_string(i);
+        lines += ",\"pad\":\"";
+        lines += std::string(static_cast<std::size_t>(i * 37 % 180), 'q');
+        lines += "\"}\n";
+      }
+      expect_eq_text(count_ok(validate_many(lines, newline), "tiny line matrix"),
+               12U);
+      check(is_valid_many(lines, newline), "tiny line matrix valid");
+      lines += "{\"bad\":}\n";
+      check(!validate_many(lines, newline).has_value(),
+            "tiny line matrix malformed line rejected");
+      check(!is_valid_many(lines, newline), "tiny line matrix invalid flag");
+    }};
+

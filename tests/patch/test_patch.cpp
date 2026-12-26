@@ -2484,4 +2484,169 @@ void expect_diff_structure(const document& patch_document,
                    "failed mutable array patch leaves target untouched");
     }};
 
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected) {
+  if (!(actual == expected)) {
+    reflect::test::fail("expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected,
+                    std::string_view message) {
+  if (!(actual == expected)) {
+    reflect::test::fail(std::string{message} + ": expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+// @test patch.apply.array_reuse_atomicity_regressions
+[[maybe_unused]] static const registrar test_patch_array_reuse_atomicity{
+    "patch.apply.array_reuse_atomicity_regressions", [] {
+      const document array_target = parse_ok("[0,1,2,3]");
+      const std::string array_before = render(array_target);
+      auto inserted = apply_patch(
+          array_target,
+          R"([{"op":"add","path":"/1","value":10},)"
+          R"({"op":"add","path":"/1","value":11},)"
+          R"({"op":"add","path":"/-","value":4},)"
+          R"({"op":"replace","path":"/3","value":99},)"
+          R"({"op":"remove","path":"/0"},)"
+          R"({"op":"add","path":"/0","value":12},)"
+          R"({"op":"test","path":"/2","value":10}])");
+      check(inserted.has_value(), "ordered array insert/replace/remove applies");
+      if (inserted) {
+        expect_equal(render(*inserted), std::string{"[12,11,10,99,2,3,4]"},
+                     "ordered array insert/replace/remove result");
+        check(inserted->node_count() <= array_target.node_count() + 9,
+              "array reuse finalizes one mutable array node");
+      }
+      expect_equal(render(array_target), array_before,
+                   "ordered array patch leaves source untouched");
+
+      const document move_target = parse_ok("[10,20,30,40]");
+      auto moved = apply_patch(
+          move_target,
+          R"([{"op":"move","from":"/0","path":"/2"},)"
+          R"({"op":"copy","from":"/3","path":"/0"},)"
+          R"({"op":"test","path":"/0","value":40},)"
+          R"({"op":"test","path":"/4","value":40}])");
+      check(moved.has_value(), "in-array move and copy apply");
+      if (moved) {
+        expect_equal(render(*moved), std::string{"[40,20,30,10,40]"},
+                     "in-array move and copy ordering");
+      }
+      expect_equal(render(move_target), std::string{"[10,20,30,40]"},
+                   "move target remains unchanged");
+
+      const document nested_target = parse_ok(
+          R"({"keep":{"k":1,"nested":[1]},"arr":[[1,2],[3]],"tail":true})");
+      const std::string nested_before = render(nested_target);
+      auto nested = apply_patch(
+          nested_target,
+          R"([{"op":"replace","path":"/arr/0/1","value":9},)"
+          R"({"op":"add","path":"/arr/1/-","value":4},)"
+          R"({"op":"remove","path":"/arr/0/0"}])");
+      check(nested.has_value(), "nested array edits apply");
+      if (nested) {
+        expect_equal(
+            render(*nested),
+            std::string{
+                R"({"keep":{"k":1,"nested":[1]},"arr":[[9],[3,4]],"tail":true})"},
+            "nested array edit preserves untouched branches");
+      }
+      expect_equal(render(nested_target), nested_before,
+                   "nested array patch leaves source untouched");
+
+      const document empty_target = parse_ok("[]");
+      auto empty_roundtrip = apply_patch(
+          empty_target,
+          R"([{"op":"add","path":"/-","value":1},)"
+          R"({"op":"add","path":"/0","value":0},)"
+          R"({"op":"remove","path":"/1"}])");
+      check(empty_roundtrip.has_value(), "empty array add/remove applies");
+      if (empty_roundtrip) {
+        expect_equal(render(*empty_roundtrip), std::string{"[0]"},
+                     "empty array add/remove result");
+      }
+      expect_equal(render(empty_target), std::string{"[]"},
+                   "empty array target remains unchanged");
+
+      const document deep_target = parse_ok("[[1],[2,3]]");
+      auto deep = apply_patch(
+          deep_target,
+          R"([{"op":"replace","path":"/0/0","value":9},)"
+          R"({"op":"add","path":"/1/-","value":4},)"
+          R"({"op":"remove","path":"/0/0"}])");
+      check(deep.has_value(), "nested root array edits apply");
+      if (deep) {
+        expect_equal(render(*deep), std::string{"[[],[2,3,4]]"},
+                     "nested root array edits result");
+      }
+      expect_equal(render(deep_target), std::string{"[[1],[2,3]]"},
+                   "nested root array target unchanged");
+
+      const document conflict_target = parse_ok(R"({"a":[1,2],"b":[3]})");
+      const std::string conflict_before = render(conflict_target);
+      auto failed_test = apply_patch(
+          conflict_target,
+          R"([{"op":"replace","path":"/a/0","value":5},)"
+          R"({"op":"add","path":"/a/0","value":4},)"
+          R"({"op":"test","path":"/a","value":[1,2]}])");
+      expect_apply_result_failure(
+          failed_test, error_code::conflict, "/a",
+          "test failed: values are not equal",
+          "array mutations before failed test");
+      expect_equal(render(conflict_target), conflict_before,
+                   "failed test after array mutations leaves target untouched");
+
+      auto failed_range = apply_patch(
+          conflict_target,
+          R"([{"op":"replace","path":"/a/0","value":8},)"
+          R"({"op":"add","path":"/b/-","value":9},)"
+          R"({"op":"remove","path":"/b/5"}])");
+      expect_apply_result_failure(
+          failed_range, error_code::out_of_range, "/b/5",
+          "array index out of range",
+          "array mutations before out of range removal");
+      expect_equal(render(conflict_target), conflict_before,
+                   "failed removal after array mutations leaves target untouched");
+
+      auto failed_nested_test = apply_patch(
+          conflict_target,
+          R"([{"op":"add","path":"/a/-","value":7},)"
+          R"({"op":"remove","path":"/b/0"},)"
+          R"({"op":"test","path":"/a","value":[1,2]}])");
+      expect_apply_result_failure(
+          failed_nested_test, error_code::conflict, "/a",
+          "test failed: values are not equal",
+          "nested array mutations before failed test");
+      expect_equal(render(conflict_target), conflict_before,
+                   "nested failed test leaves all branches untouched");
+
+      const document object_target =
+          parse_ok(R"({"first":[1],"second":{"items":[2]},"flag":false})");
+      auto object_edits = apply_patch(
+          object_target,
+          R"([{"op":"replace","path":"/first/0","value":3},)"
+          R"({"op":"add","path":"/second/items/-","value":4},)"
+          R"({"op":"remove","path":"/second/items/0"},)"
+          R"({"op":"test","path":"/flag","value":false}])");
+      check(object_edits.has_value(), "object branch array edits apply");
+      if (object_edits) {
+        expect_equal(
+            render(*object_edits),
+            std::string{R"({"first":[3],"second":{"items":[4]},"flag":false})"},
+            "object branch array edit result");
+      }
+      expect_equal(
+          render(object_target),
+          std::string{R"({"first":[1],"second":{"items":[2]},"flag":false})"},
+          "object branch array edit target unchanged");
+    }};
+
 }  // namespace

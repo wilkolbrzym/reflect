@@ -2086,4 +2086,183 @@ auto reflect_fields(const serializer_test_tree&) {
       check_eq(reflect::json::stringify(large_doc, wide), expected);
     }};
 
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected) {
+  if (!(actual == expected)) {
+    reflect::test::fail("expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected,
+                    std::string_view message) {
+  if (!(actual == expected)) {
+    reflect::test::fail(std::string{message} + ": expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+// @test serializer.small_documents.buffer_and_int_edges
+[[maybe_unused]] static const registrar test_serializer_small_document_edges{
+    "serializer.small_documents.buffer_and_int_edges", [] {
+      const std::string small_documents[] = {
+          "[]",
+          "{}",
+          "0",
+          "-0",
+          "null",
+          "true",
+          "false",
+          R"json("")json",
+          R"json("abc")json",
+          R"json("quote\" slash\\ newline\n tab\t ctrl\u0001")json",
+          R"json({"id":42,"name":"alice","active":true})json",
+          "[1,2,3,4,5]",
+          R"json({"matrix":[[1,2],[3,4]],"empty":[[]]})json",
+          "[0,1,-1,0.1,-0.0,1e20,5e-324]",
+          "\"caf\xC3\xA9\"",
+          R"json({"a":{"b":{"c":[true,false,null]}}})json",
+      };
+      const std::size_t stale_sizes[] = {0, 8, 64, 512, 20000};
+      for (const std::string& text : small_documents) {
+        const document doc = parse_ok(text);
+        const std::string expected = reflect::json::stringify(doc);
+        for (const std::size_t stale_size : stale_sizes) {
+          std::string reused;
+          if (stale_size != 0) {
+            reused.assign(stale_size, 'x');
+          }
+          reflect::json::stringify_to(reused, doc);
+          expect_eq_text(reused, expected,
+                   "document stringify_to buffer path size " +
+                       std::to_string(stale_size));
+          expect_eq_text(reused.size(), expected.size(),
+                   "document stringify_to clears stale capacity");
+          if (stale_size != 0) {
+            reused.assign(stale_size, 'y');
+          }
+          reflect::json::stringify_to(reused, doc.root());
+          expect_eq_text(reused, expected,
+                   "value stringify_to buffer path size " +
+                       std::to_string(stale_size));
+        }
+        expect_roundtrip(expected);
+      }
+
+      reflect::json::write_options pretty;
+      pretty.pretty = true;
+      pretty.indent = 2;
+      pretty.trailing_newline = true;
+      reflect::json::write_options sorted;
+      sorted.sort_keys = true;
+      reflect::json::write_options ascii;
+      ascii.escape_non_ascii = true;
+      reflect::json::write_options combined;
+      combined.pretty = true;
+      combined.indent = 4;
+      combined.sort_keys = true;
+      combined.escape_non_ascii = true;
+      combined.trailing_newline = true;
+      const reflect::json::write_options* option_sets[] = {
+          &pretty, &sorted, &ascii, &combined};
+      const std::string option_documents[] = {
+          "[]",
+          R"json({"b":[1,2],"a":{"z":"caf\u00e9","y":true}})json",
+          R"json("short \" text")json",
+      };
+      for (const std::string& text : option_documents) {
+        const document doc = parse_ok(text);
+        for (const reflect::json::write_options* options : option_sets) {
+          const std::string expected =
+              reflect::json::stringify(doc, *options);
+          for (const std::size_t stale_size : stale_sizes) {
+            std::string reused;
+            if (stale_size != 0) {
+              reused.assign(stale_size, 'q');
+            }
+            reflect::json::stringify_to(reused, doc, *options);
+            expect_eq_text(reused, expected,
+                     "options stringify_to buffer path");
+            check(reflect::json::parse(reused).has_value(),
+                  "options stringify_to output does not parse");
+          }
+        }
+      }
+
+      std::string small_array = "[";
+      for (int i = 0; i < 800; ++i) {
+        if (i != 0) {
+          small_array.push_back(',');
+        }
+        small_array.push_back('0');
+      }
+      small_array.push_back(']');
+      std::string large_array = "[";
+      for (int i = 0; i < 1500; ++i) {
+        if (i != 0) {
+          large_array.push_back(',');
+        }
+        large_array.push_back('0');
+      }
+      large_array.push_back(']');
+      for (const std::string* text : {&small_array, &large_array}) {
+        const document doc = parse_ok(*text);
+        const std::string expected = reflect::json::stringify(doc);
+        expect_eq_text(expected, *text, "array roundtrip bytes");
+        std::string reused(32768, 's');
+        reflect::json::stringify_to(reused, doc);
+        expect_eq_text(reused, expected, "array reserve path document stringify_to");
+        reused.assign(16, 't');
+        reflect::json::stringify_to(reused, doc.root());
+        expect_eq_text(reused, expected, "array reserve path value stringify_to");
+      }
+
+      const std::vector<std::int64_t> int_values{
+          0,
+          1,
+          -1,
+          9,
+          10,
+          99,
+          100,
+          999,
+          1000,
+          9999,
+          10000,
+          999999999,
+          1000000000,
+          9999999999,
+          10000000000,
+          std::numeric_limits<std::int64_t>::max(),
+          std::numeric_limits<std::int64_t>::min(),
+      };
+      builder int_builder;
+      std::vector<std::uint32_t> int_ids;
+      int_ids.reserve(int_values.size());
+      for (const std::int64_t number : int_values) {
+        int_ids.push_back(int_builder.make_int64(number));
+      }
+      const document int_doc =
+          int_builder.finish(int_builder.make_array(int_ids));
+      std::string int_expected = "[";
+      for (std::size_t index = 0; index < int_values.size(); ++index) {
+        if (index != 0) {
+          int_expected.push_back(',');
+        }
+        int_expected += std::to_string(int_values[index]);
+      }
+      int_expected.push_back(']');
+      expect_eq_text(reflect::json::stringify(int_doc), int_expected,
+               "int64 digit edge document bytes");
+      expect_eq_text(reflect::json::stringify(int_doc.root()), int_expected,
+               "int64 digit edge value bytes");
+      std::string int_reused(4096, 'z');
+      reflect::json::stringify_to(int_reused, int_doc);
+      expect_eq_text(int_reused, int_expected, "int64 digit edge buffer reuse");
+    }};
+
 }  // namespace

@@ -1101,4 +1101,186 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
             "token path set with long escaped token");
     }};
 
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected) {
+  if (!(actual == expected)) {
+    reflect::test::fail("expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected,
+                    std::string_view message) {
+  if (!(actual == expected)) {
+    reflect::test::fail(std::string{message} + ": expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+// @test api.pointer.recovered_query_error_parity
+[[maybe_unused]] static const registrar test_pointer_recovered_query_parity{
+    "api.pointer.recovered_query_error_parity", [] {
+      const document doc = parse_ok(
+          R"json({"a":[1,2],"s":"text","obj":{"x/y":7,"~key":8,"":9,)json"
+          R"json("a\u0000b":10},"mix":{"arr":[{"k":"v"}],"flag":true}})json");
+      const document values = parse_ok(
+          R"json({"v":42,"arr":[3,4],"obj":{"k":5},"nil":null})json");
+      const value replacement = values.root()["v"];
+      const std::string original_text = reflect::json::stringify(doc);
+      const auto same_error = [](const error& left, const error& right,
+                                 std::string_view what) {
+        if (left.code != right.code ||
+            std::string_view{left.message} != right.message ||
+            std::string_view{left.path} != right.path ||
+            left.offset != right.offset || left.line != right.line ||
+            left.column != right.column) {
+          fail(std::string{what} + ": pointer error parity mismatch");
+        }
+      };
+      const auto same_value = [](const value& left, const value& right,
+                                 auto&& self) -> bool {
+        if (left.type() != right.type()) {
+          return false;
+        }
+        switch (left.type()) {
+          case reflect::engine::kind::null_value:
+            return true;
+          case reflect::engine::kind::boolean:
+            return left.as_bool() == right.as_bool();
+          case reflect::engine::kind::integer:
+            return left.as_int64() == right.as_int64();
+          case reflect::engine::kind::floating:
+            return left.as_double() == right.as_double();
+          case reflect::engine::kind::string:
+            return left.as_string() == right.as_string();
+          case reflect::engine::kind::array:
+            if (left.size() != right.size()) {
+              return false;
+            }
+            for (std::size_t i = 0; i < left.size(); ++i) {
+              if (!self(left[i], right[i], self)) {
+                return false;
+              }
+            }
+            return true;
+          case reflect::engine::kind::object:
+            if (left.size() != right.size()) {
+              return false;
+            }
+            for (std::size_t i = 0; i < left.size(); ++i) {
+              if (left.key_at(i) != right.key_at(i) ||
+                  !self(left[i], right[i], self)) {
+                return false;
+              }
+            }
+            return true;
+        }
+        return false;
+      };
+      const std::string valid_pointers[] = {
+          "",          "/a",          "/a/0",      "/a/1",
+          "/s",        "/obj",        "/obj/",     "/obj/x~1y",
+          "/obj/~0key", "/mix",       "/mix/arr",  "/mix/arr/0",
+          "/mix/arr/0/k", "/mix/flag",
+      };
+      for (const std::string& pointer : valid_pointers) {
+        const token_sequence tokens = parse_pointer_ok(pointer);
+        expect_eq_text(format(tokens), pointer, "format roundtrip");
+        auto doc_resolved = resolve(doc, pointer);
+        auto root_resolved = resolve(doc.root(), pointer);
+        check(doc_resolved.has_value() == root_resolved.has_value(),
+              "resolve success parity: " + pointer);
+        if (doc_resolved && root_resolved) {
+          check(same_value(*doc_resolved, *root_resolved, same_value),
+                "resolve value parity: " + pointer);
+        }
+        check(find(doc, pointer).has_value() ==
+                  find(doc.root(), pointer).has_value(),
+              "find success parity: " + pointer);
+        check(contains(doc, pointer) == contains(doc.root(), pointer),
+              "contains parity: " + pointer);
+        auto doc_set = set(doc, pointer, replacement);
+        auto token_set = set(doc, tokens, replacement);
+        check(doc_set.has_value() == token_set.has_value(),
+              "set success parity: " + pointer);
+        if (doc_set && token_set) {
+          expect_eq_text(reflect::json::stringify(*doc_set),
+                         reflect::json::stringify(*token_set),
+                         "set document parity: " + pointer);
+        }
+        auto value_set = set(doc.root(), pointer, replacement);
+        auto value_token_set = set(doc.root(), tokens, replacement);
+        check(value_set.has_value() && value_token_set.has_value(),
+              "value set parity: " + pointer);
+        if (value_set && value_token_set) {
+          expect_eq_text(reflect::json::stringify(*value_set),
+                         reflect::json::stringify(*value_token_set),
+                         "value set byte parity: " + pointer);
+        }
+      }
+      const std::string failing_pointers[] = {
+          "/missing", "/a/2", "/a/01", "/a/-", "/a/0/x",
+          "/s/deeper", "/obj/missing", "/mix/arr/0/k/deep",
+          "/mix/arr/1", "/mix/flag/x",
+      };
+      for (const std::string& pointer : failing_pointers) {
+        const token_sequence tokens = parse_pointer_ok(pointer);
+        auto doc_error = resolve(doc, pointer);
+        auto root_error = resolve(doc.root(), pointer);
+        check(!doc_error && !root_error, "failing resolve: " + pointer);
+        if (!doc_error && !root_error) {
+          same_error(doc_error.error(), root_error.error(),
+                     "resolve error parity: " + pointer);
+        }
+        auto doc_set = set(doc, pointer, replacement);
+        auto token_set = set(doc, tokens, replacement);
+        check(!doc_set && !token_set, "failing set: " + pointer);
+        if (!doc_set && !token_set) {
+          same_error(doc_set.error(), token_set.error(),
+                     "set error parity: " + pointer);
+        }
+        check(!find(doc, pointer).has_value() &&
+                  !find(doc.root(), pointer).has_value(),
+              "failing find parity: " + pointer);
+        check(!contains(doc, pointer) &&
+                  !contains(doc.root(), pointer),
+              "failing contains parity: " + pointer);
+      }
+      expect_eq_text(reflect::json::stringify(doc), original_text,
+               "query and set preserve source document");
+      const std::string nul_key{"a\0b", 3};
+      const token_sequence special_tokens{std::string{}, "a/b", "m~n", nul_key};
+      const std::string special_pointer = format(special_tokens);
+      expect_tokens(parse_pointer_ok(special_pointer), special_tokens,
+                    "special token roundtrip");
+      expect_pointer_error(set(doc, token_sequence{"obj", "a/b"}, replacement),
+                           error_code::missing_key, "missing key 'a/b'",
+                           "/obj/a~1b", "token set missing escaped key");
+      expect_pointer_error(set(doc, token_sequence{"a", "00"}, replacement),
+                           error_code::invalid_pointer,
+                           "invalid array index in pointer", "/a/00",
+                           "token set leading zero index");
+      std::string missing_nul_message = "missing key '";
+      missing_nul_message.append("a\0c", 3);
+      missing_nul_message += "'";
+      expect_pointer_error(
+          set(doc, std::string_view{"/obj/a\0c", 8}, replacement),
+          error_code::missing_key, missing_nul_message,
+          std::string_view{"/obj/a\0c", 8},
+          "string set missing NUL key path");
+      const value invalid_value;
+      expect_pointer_error(set(doc, token_sequence{"s"}, invalid_value),
+                           error_code::type_mismatch,
+                           "invalid replacement value", "/s",
+                           "token set invalid replacement");
+      expect_pointer_error(set(doc, "", invalid_value),
+                           error_code::type_mismatch,
+                           "invalid replacement value", "",
+                           "token set invalid root replacement");
+    }};
+
 }  // namespace

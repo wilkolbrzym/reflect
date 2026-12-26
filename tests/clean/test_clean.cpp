@@ -904,4 +904,124 @@ std::string hex64(std::uint64_t value) {
       }
     }};
 
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected) {
+  if (!(actual == expected)) {
+    reflect::test::fail("expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+template <class Actual, class Expected>
+void expect_eq_text(const Actual& actual, const Expected& expected,
+                    std::string_view message) {
+  if (!(actual == expected)) {
+    reflect::test::fail(std::string{message} + ": expected equality, actual " +
+                        reflect::test::describe(actual) + ", expected " +
+                        reflect::test::describe(expected));
+  }
+}
+
+// @test clean.shape.ordering_and_widening_regressions
+[[maybe_unused]] static const registrar test_clean_shape_ordering_widening{
+    "clean.shape.ordering_and_widening_regressions", [] {
+      const std::string first = clean_ok(
+          shape(R"({"z":1,"a":2,"m":3})"), "field order first");
+      const std::string second = clean_ok(
+          shape(R"({"m":3,"z":1,"a":2})"), "field order second");
+      expect_eq_text(first, second, "object field order is insertion independent");
+      expect_eq_text(
+          first,
+          std::string{
+              R"({"type":"object","fields":{"a":{"type":"integer"},"m":{"type":"integer"},"z":{"type":"integer"}},"required":["a","m","z"]})"},
+          "object fields sorted bytewise");
+
+      expect_eq_text(
+          clean_ok(
+              shape(R"([{"z":1,"a":2},{"a":3,"m":4,"z":5}])"),
+              "required intersection"),
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"m":{"type":"integer"},"z":{"type":"integer"}},"required":["a","z"]}})"},
+          "array required intersection keeps sorted common fields");
+
+      expect_eq_text(
+          clean_ok(
+              shape(R"([{"a":1,"b":2},{"a":2.5,"b":3},{"a":4,"b":5.5}])"),
+              "all fields widen"),
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"]}})"},
+          "integer to number widen keeps required fields");
+
+      expect_eq_text(
+          clean_ok(
+              shape(R"([{"a":1},{"a":2.5},{"a":"x"}])"),
+              "field widens then mixes"),
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"mixed"}},"required":["a"]}})"},
+          "number then string widens field to mixed");
+
+      expect_eq_text(
+          clean_ok(
+              shape(R"([{"n":1},{"n":true},{"n":null}])"),
+              "field mixed null bool"),
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"n":{"type":"mixed"}},"required":["n"]}})"},
+          "integer then boolean/null widens field to mixed");
+
+      expect_eq_text(
+          clean_ok(
+              shape(R"([[],[{"b":1,"a":2}],[{"a":3,"c":4}]])"),
+              "nested empty array merge"),
+          std::string{
+              R"({"type":"array","items":{"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"}},"required":["a"]}}})"},
+          "nested empty array merge produces sorted fields");
+
+      expect_eq_text(
+          clean_ok(
+              shape(R"([{"m":{"z":1,"b":2}},{"m":{"a":3,"y":4,"b":5}}])"),
+              "nested object sorted insertion"),
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"m":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"}},"required":["b"]}},"required":["m"]}})"},
+          "nested object merge sorts newly inserted fields");
+
+      expect_eq_text(
+          clean_ok(
+              shape(R"([{"a":[]},{"a":{}}])"),
+              "array object mixed"),
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"mixed"}},"required":["a"]}})"},
+          "array and object field shape mixes");
+      expect_eq_text(
+          clean_ok(shape(R"([{},{"a":1},{}])"), "empty records"),
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"}},"required":[]}})"},
+          "empty objects clear required fields");
+      expect_eq_text(
+          clean_ok(shape(R"([{"a":[1]},{"a":[2.5]}])"), "array widen"),
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"array","items":{"type":"number"}}},"required":["a"]}})"},
+          "array item integer to number widen");
+
+      expect_eq_text(
+          clean_ok(
+              shape(R"([{"x":{"k":1,"z":2}},{"x":{"z":3,"k":4}},{"x":{"k":5,"a":6}}])"),
+              "nested reorder"),
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"x":{"type":"object","fields":{"a":{"type":"integer"},"k":{"type":"integer"},"z":{"type":"integer"}},"required":["k"]}},"required":["x"]}})"},
+          "reordered nested objects preserve sorted fields and required");
+
+      const std::string repeated =
+          clean_ok(shape(R"([{"a":1,"b":{"c":[1,2.5]}},{"b":{"c":[3]},"a":4}])"),
+                   "repeated merge");
+      expect_eq_text(
+          repeated,
+          std::string{
+              R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"object","fields":{"c":{"type":"array","items":{"type":"number"}}},"required":["c"]}},"required":["a","b"]}})"},
+          "nested merge result deterministic");
+      check(reflect::json::parse(repeated).has_value(),
+            "shape output is valid JSON");
+    }};
+
 }  // namespace
