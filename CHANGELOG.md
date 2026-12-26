@@ -89,6 +89,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, reflection, tests:** Harden reflection traversal and file IO ([#169](https://github.com/wilkolbrzym/reflect/pull/169)).
 - **simd, tests:** Guard SSE2 dispatch on 32-bit x86 ([#176](https://github.com/wilkolbrzym/reflect/pull/176)).
 - **ci, tests, tooling:** Exclude release job check run from main verification ([#231](https://github.com/wilkolbrzym/reflect/pull/231)).
+- **api, ci, docs, tests, tooling:** Own report entry text and validate C ABI enums ([#185](https://github.com/wilkolbrzym/reflect/pull/185)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
