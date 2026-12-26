@@ -91,6 +91,16 @@ if(reflect_test_count EQUAL 0)
   message(FATAL_ERROR "no REFLECT test markers were discovered")
 endif()
 
+# Differential scanner tests process millions of generated inputs and can
+# take several minutes under ASan+UBSan with concurrent CTest workers. Give
+# them a timeout budget that covers sanitizer overhead while preserving full
+# coverage.
+set(
+  reflect_extended_timeout_tests
+  scanner.fuzz_differential_matrix
+  scanner.fast_path_block_boundary_differential
+)
+
 set(seen_names "")
 foreach(test_name IN LISTS reflect_test_names)
   list(FIND seen_names "${test_name}" existing_index)
@@ -104,11 +114,15 @@ foreach(test_name IN LISTS reflect_test_names)
     NAME "${test_name}"
     COMMAND reflect_tests --run "${test_name}"
   )
+  set(test_timeout 120)
+  if(test_name IN_LIST reflect_extended_timeout_tests)
+    set(test_timeout 600)
+  endif()
   set_tests_properties(
     "${test_name}"
     PROPERTIES
       LABELS "unit;${suite_name}"
-      TIMEOUT 120
+      TIMEOUT ${test_timeout}
   )
 endforeach()
 
