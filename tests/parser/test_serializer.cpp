@@ -2937,7 +2937,7 @@ auto reflect_fields(const serializer_non_finite_payload&) {
         "serializer.pretty.options_golden_matrix", [] {
           const document doc = parse_ok(
               R"json({"z":[1,{"b":"x","a":"y"}],"a":{},"e":[],"u":"A\u0000\"\\\t\u017c"})json");
-          const std::string unicode_text = "A\0\"\\\t\xC5\xBC";
+          const std::string unicode_text("A\0\"\\\t\xC5\xBC", 7U);
           const std::string root_unsorted[] = {"z", "a", "e", "u"};
           const std::string root_sorted[] = {"a", "e", "u", "z"};
           const auto expected_for = [&](std::size_t indent, bool sorted,
