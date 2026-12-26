@@ -2738,8 +2738,7 @@ void expect_builder_error(const builder& input, error_code code,
                  std::string_view{last_key});
         const std::string object_text = reflect::json::stringify(object_doc);
         check_eq(reflect::json::stringify(parse_ok(object_text)), object_text);
-        check(object_doc.root()[std::string_view{"k0"}]["v"].as_int64() == 0,
-              "nested object value preserved");
+        check(object_doc.root()[std::string_view{"k0"}]["v"].as_int64() == 0);
       }
       {
         builder reused;
@@ -2882,7 +2881,7 @@ void expect_builder_error(const builder& input, error_code code,
       {
         builder b;
         b.end_object();
-        check(b.failed(), "end_object at root fails");
+        check(b.failed());
         check_eq(b.error().code, error_code::type_mismatch);
         b.clear();
         b.begin_array().integer(1).end_array();
@@ -2892,13 +2891,13 @@ void expect_builder_error(const builder& input, error_code code,
       {
         builder b;
         b.end_array();
-        check(b.failed(), "end_array at root fails");
+        check(b.failed());
         check_eq(b.error().code, error_code::type_mismatch);
       }
       {
         builder b;
         b.begin_array().end_object();
-        check(b.failed(), "mismatched close fails");
+        check(b.failed());
         check_eq(b.error().code, error_code::type_mismatch);
         b.clear();
         b.begin_object().key("a").integer(1).end_object();
@@ -2907,7 +2906,7 @@ void expect_builder_error(const builder& input, error_code code,
       {
         builder b;
         b.begin_object().key("a").end_object();
-        check(b.failed(), "pending key close fails");
+        check(b.failed());
         check_eq(b.error().code, error_code::syntax);
         b.clear();
         b.begin_array().end_array();
@@ -2916,7 +2915,7 @@ void expect_builder_error(const builder& input, error_code code,
       {
         builder b;
         b.begin_object().integer(1);
-        check(b.failed(), "object value without key fails");
+        check(b.failed());
         check_eq(b.error().code, error_code::syntax);
         b.clear();
         b.null();
@@ -2926,7 +2925,7 @@ void expect_builder_error(const builder& input, error_code code,
         builder b;
         b.begin_object().key("a").integer(1).end_object();
         b.integer(2);
-        check(b.failed(), "second root value fails");
+        check(b.failed());
         check_eq(b.error().code, error_code::trailing_data);
         b.clear();
         b.begin_object();
@@ -2963,7 +2962,7 @@ void expect_builder_error(const builder& input, error_code code,
           b.key(key).begin_object().key("v").integer(i).end_object();
         }
         b.end_array();
-        check(b.failed(), "close array for object fails");
+        check(b.failed());
         check_eq(b.error().code, error_code::type_mismatch);
       }
       {
@@ -2971,7 +2970,7 @@ void expect_builder_error(const builder& input, error_code code,
         shallow.max_depth = 2;
         builder b(shallow);
         b.begin_array().begin_array().begin_array();
-        check(b.failed(), "depth limit fails");
+        check(b.failed());
         check_eq(b.error().code, error_code::max_depth);
         b.clear();
         b.begin_array().begin_object().end_object().end_array();
