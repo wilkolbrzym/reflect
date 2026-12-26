@@ -575,6 +575,8 @@ const code_name_entry code_names[] = {
     {2003U, "shadow_unmapped_access"},
     {2004U, "shadow_provenance_mismatch"},
     {2005U, "shadow_overlapping_allocation"},
+    {2006U, "shadow_invalid_region"},
+    {2007U, "shadow_invalid_provenance_kind"},
     {3000U, "shadow_use_after_free"},
     {3001U, "shadow_double_free"},
     {3002U, "shadow_invalid_free"},
@@ -845,28 +847,87 @@ void report_append_optional_u32(Sink& out, std::uint32_t value) noexcept {
   report_append_unsigned(out, static_cast<std::uint64_t>(value));
 }
 
+std::size_t report_utf8_sequence_length(std::string_view text,
+                                        std::size_t index) noexcept {
+  const unsigned char lead = static_cast<unsigned char>(text[index]);
+  std::size_t length = 0;
+  std::uint32_t codepoint = 0;
+  std::uint32_t minimum = 0;
+  if ((lead & 0xE0U) == 0xC0U) {
+    length = 2;
+    minimum = 0x80U;
+    codepoint = static_cast<std::uint32_t>(lead & 0x1FU);
+  } else if ((lead & 0xF0U) == 0xE0U) {
+    length = 3;
+    minimum = 0x800U;
+    codepoint = static_cast<std::uint32_t>(lead & 0x0FU);
+  } else if ((lead & 0xF8U) == 0xF0U) {
+    length = 4;
+    minimum = 0x10000U;
+    codepoint = static_cast<std::uint32_t>(lead & 0x07U);
+  } else {
+    return 0;
+  }
+  if (text.size() - index < length) {
+    return 0;
+  }
+  for (std::size_t offset = 1; offset < length; ++offset) {
+    const unsigned char byte =
+        static_cast<unsigned char>(text[index + offset]);
+    if ((byte & 0xC0U) != 0x80U) {
+      return 0;
+    }
+    codepoint =
+        (codepoint << 6U) | (static_cast<std::uint32_t>(byte) & 0x3FU);
+  }
+  if (codepoint < minimum || codepoint > 0x10FFFFU ||
+      (codepoint >= 0xD800U && codepoint <= 0xDFFFU)) {
+    return 0;
+  }
+  return length;
+}
+
 template <typename Sink>
 void report_append_escaped(Sink& out, std::string_view text) noexcept {
   constexpr char hex[] = "0123456789abcdef";
   out.push_back('"');
-  for (const char character : text) {
-    const unsigned char byte = static_cast<unsigned char>(character);
+  std::size_t index = 0;
+  while (index < text.size()) {
+    const unsigned char byte = static_cast<unsigned char>(text[index]);
     if (byte == '"') {
       out.append("\\\"");
+      ++index;
     } else if (byte == '\\') {
       out.append("\\\\");
+      ++index;
     } else if (byte == '\n') {
       out.append("\\n");
+      ++index;
     } else if (byte == '\r') {
       out.append("\\r");
+      ++index;
     } else if (byte == '\t') {
       out.append("\\t");
-    } else if (byte < 0x20U || byte >= 0x7FU) {
+      ++index;
+    } else if (byte < 0x20U || byte == 0x7FU) {
       out.append("\\u00");
       out.push_back(hex[(byte >> 4U) & 0x0FU]);
       out.push_back(hex[byte & 0x0FU]);
+      ++index;
+    } else if (byte < 0x80U) {
+      out.push_back(static_cast<char>(byte));
+      ++index;
     } else {
-      out.push_back(character);
+      const std::size_t length = report_utf8_sequence_length(text, index);
+      if (length != 0U) {
+        out.append(text.substr(index, length));
+        index += length;
+      } else {
+        out.append("\\u00");
+        out.push_back(hex[(byte >> 4U) & 0x0FU]);
+        out.push_back(hex[byte & 0x0FU]);
+        ++index;
+      }
     }
   }
   out.push_back('"');
@@ -2390,6 +2451,17 @@ int reflectsan_rt_shadow_append_provenance(
   if (state == nullptr || out_node == nullptr) {
     return 0;
   }
+  if (kind < static_cast<int>(REFLECTSAN_RT_PROVENANCE_ALLOC) ||
+      kind > static_cast<int>(REFLECTSAN_RT_PROVENANCE_COPY)) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(
+            REFLECTSAN_RT_CODE_SHADOW_INVALID_PROVENANCE_KIND),
+        shadow_no_value, shadow_no_value, shadow_no_value,
+        static_cast<std::size_t>(REFLECTSAN_RT_PROVENANCE_COPY) + 1U,
+        "provenance kind is out of range");
+    return 0;
+  }
   if (state->provenance_count >= shadow_provenance_capacity) {
     set_shadow_diagnostic(
         error,
@@ -2443,6 +2515,16 @@ const reflectsan_rt_allocation_record* reflectsan_rt_shadow_allocate(
     reflectsan_rt_diagnostic* error) {
   clear_shadow_diagnostic(error);
   if (state == nullptr) {
+    return nullptr;
+  }
+  if (region < static_cast<int>(REFLECTSAN_RT_REGION_HEAP) ||
+      region > static_cast<int>(REFLECTSAN_RT_REGION_RETURN_SLOT)) {
+    set_shadow_diagnostic(
+        error,
+        static_cast<uint16_t>(REFLECTSAN_RT_CODE_SHADOW_INVALID_REGION),
+        shadow_no_value, shadow_no_value, shadow_no_value,
+        static_cast<std::size_t>(REFLECTSAN_RT_REGION_RETURN_SLOT) + 1U,
+        "allocation region is out of range");
     return nullptr;
   }
   if (base == 0U) {
@@ -3399,7 +3481,7 @@ size_t reflectsan_rt_replay_canonical_options(
   if (complete != nullptr) {
     *complete = 0;
   }
-  if (options == nullptr) {
+  if (options == nullptr || !valid_mode(options->mode)) {
     return 0U;
   }
   report_fixed_sink sink{};
@@ -3418,7 +3500,7 @@ size_t reflectsan_rt_replay_command(const reflectsan_rt_options* options,
   if (complete != nullptr) {
     *complete = 0;
   }
-  if (options == nullptr) {
+  if (options == nullptr || !valid_mode(options->mode)) {
     return 0U;
   }
   report_fixed_sink sink{};
@@ -3436,6 +3518,7 @@ int reflectsan_rt_replay_sha256(const reflectsan_rt_options* options,
                                char* out_sha256, size_t out_capacity) {
   if (options == nullptr || out_sha256 == nullptr ||
       out_capacity < REFLECTSAN_RT_REPLAY_SHA256_CAPACITY ||
+      !valid_mode(options->mode) ||
       (input == nullptr && input_size != 0U)) {
     return 0;
   }
@@ -3450,7 +3533,8 @@ size_t reflectsan_rt_replay_render_meta_fixed(
   if (complete != nullptr) {
     *complete = 0;
   }
-  if (options == nullptr || report == nullptr || sha256 == nullptr) {
+  if (options == nullptr || report == nullptr || sha256 == nullptr ||
+      !valid_mode(options->mode)) {
     return 0U;
   }
   report_fixed_sink sink{};
@@ -3470,7 +3554,7 @@ int reflectsan_rt_replay_write_meta_json(
     const char* sha256, reflectsan_rt_report_write_function write,
     void* context) {
   if (options == nullptr || report == nullptr || sha256 == nullptr ||
-      write == nullptr) {
+      write == nullptr || !valid_mode(options->mode)) {
     return 0;
   }
   report_stream_sink<4096> sink{};
@@ -3495,6 +3579,11 @@ int reflectsan_rt_replay_write_artifact(
       (input == nullptr && input_size != 0U)) {
     set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
                      "invalid argument");
+    return 0;
+  }
+  if (!valid_mode(options->mode)) {
+    set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
+                     "invalid mode");
     return 0;
   }
   if (std::memchr(options->artifact_dir, '\0',
