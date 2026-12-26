@@ -19,6 +19,7 @@ function(reflect_add_benchmark name source)
 endfunction()
 
 reflect_add_benchmark(reflect_bench_parse bench_parse.cpp)
+reflect_add_benchmark(reflect_bench_small_parse bench_small_parse.cpp)
 reflect_add_benchmark(reflect_bench_ondemand bench_ondemand.cpp)
 reflect_add_benchmark(reflect_bench_simd bench_simd.cpp)
 reflect_add_benchmark(reflect_bench_typed bench_typed.cpp)
