@@ -2633,4 +2633,139 @@ void expect_diff_structure(const document& patch_document,
                    "failed mutable object patch leaves target untouched");
     }};
 
+
+// @test patch.apply.object_copy_snapshot_contracts
+[[maybe_unused]] static const registrar test_patch_object_copy_snapshot_contracts{
+    "patch.apply.object_copy_snapshot_contracts", [] {
+      const document simple = parse_ok(R"({"o":{"x":1,"y":2,"arr":[3,4]}})");
+      auto simple_applied = apply_patch(
+          simple,
+          R"([{"op":"copy","from":"/o","path":"/copy"},)"
+          R"({"op":"add","path":"/o/z","value":9},)"
+          R"({"op":"remove","path":"/o/arr/0"}])");
+      check(simple_applied.has_value(),
+            "copied mutable object applies: " +
+                (simple_applied ? std::string{}
+                                : describe(simple_applied.error())));
+      if (simple_applied) {
+        expect_equal(
+            render(*simple_applied),
+            std::string{
+                R"({"o":{"x":1,"y":2,"arr":[4],"z":9},"copy":{"x":1,"y":2,"arr":[3,4]}})"},
+            "copy snapshots mutable object before later source edits");
+      }
+
+      const document nested = parse_ok(
+          R"({"o":{"x":1,"y":2,"arr":[3,4]},"p":{"k":5},"r":6})");
+      const std::string nested_before = render(nested);
+      auto nested_ok = apply_patch(
+          nested,
+          R"([{"op":"add","path":"/o/z","value":9},)"
+          R"({"op":"remove","path":"/o/x"},)"
+          R"({"op":"replace","path":"/o/y","value":20},)"
+          R"({"op":"add","path":"/o/arr/-","value":5},)"
+          R"({"op":"copy","from":"/o","path":"/copy"},)"
+          R"({"op":"move","from":"/p","path":"/moved"},)"
+          R"({"op":"remove","path":"/o/arr/0"},)"
+          R"({"op":"add","path":"/o/new","value":7},)"
+          R"({"op":"test","path":"/copy","value":{"y":20,"arr":[3,4,5],"z":9}}])");
+      check(nested_ok.has_value(),
+            "nested object copy/move edits apply: " +
+                (nested_ok ? std::string{}
+                           : describe(nested_ok.error())));
+      if (nested_ok) {
+        expect_equal(
+            render(*nested_ok),
+            std::string{
+                R"({"o":{"y":20,"arr":[4,5],"z":9,"new":7},"r":6,"copy":{"y":20,"arr":[3,4,5],"z":9},"moved":{"k":5}})"},
+            "nested object copy and move ordering");
+      }
+      expect_equal(render(nested), nested_before,
+                   "nested object copy edits leave source unchanged");
+
+      const document copy_source = parse_ok(
+          R"({"o":{"x":1,"arr":[2,3],"sub":{"a":1}}})");
+      auto copy_edited = apply_patch(
+          copy_source,
+          R"([{"op":"add","path":"/o/z","value":9},)"
+          R"({"op":"add","path":"/o/sub/b","value":2},)"
+          R"({"op":"copy","from":"/o","path":"/copy"},)"
+          R"({"op":"replace","path":"/copy/x","value":10},)"
+          R"({"op":"add","path":"/copy/arr/-","value":4},)"
+          R"({"op":"add","path":"/copy/sub/c","value":3},)"
+          R"({"op":"remove","path":"/o/arr/0"},)"
+          R"({"op":"add","path":"/o/new","value":7}])");
+      check(copy_edited.has_value(),
+            "copy independence applies: " +
+                (copy_edited ? std::string{}
+                             : describe(copy_edited.error())));
+      if (copy_edited) {
+        expect_equal(
+            render(*copy_edited),
+            std::string{
+                R"({"o":{"x":1,"arr":[3],"sub":{"a":1,"b":2},"z":9,"new":7},"copy":{"x":10,"arr":[2,3,4],"sub":{"a":1,"b":2,"c":3},"z":9}})"},
+            "copy and source mutate independently");
+      }
+
+      const document move_source =
+          parse_ok(R"({"a":{"x":1,"y":[2,3]},"b":2})");
+      auto move_edited = apply_patch(
+          move_source,
+          R"([{"op":"add","path":"/a/z","value":4},)"
+          R"({"op":"move","from":"/a","path":"/moved"},)"
+          R"({"op":"replace","path":"/moved/x","value":9},)"
+          R"({"op":"add","path":"/moved/y/-","value":4}])");
+      check(move_edited.has_value(),
+            "move mutable object applies: " +
+                (move_edited ? std::string{}
+                             : describe(move_edited.error())));
+      if (move_edited) {
+        expect_equal(
+            render(*move_edited),
+            std::string{
+                R"({"b":2,"moved":{"x":9,"y":[2,3,4],"z":4}})"},
+            "moved mutable object edits result");
+      }
+
+      const document array_copy_source =
+          parse_ok(R"({"arr":[1,2,{"k":3}]})");
+      auto array_copy = apply_patch(
+          array_copy_source,
+          R"([{"op":"add","path":"/arr/-","value":4},)"
+          R"({"op":"copy","from":"/arr","path":"/copy"},)"
+          R"({"op":"remove","path":"/arr/0"},)"
+          R"({"op":"add","path":"/copy/-","value":5}])");
+      check(array_copy.has_value(),
+            "copy mutable array applies: " +
+                (array_copy ? std::string{}
+                            : describe(array_copy.error())));
+      if (array_copy) {
+        expect_equal(
+            render(*array_copy),
+            std::string{
+                R"({"arr":[2,{"k":3},4],"copy":[1,2,{"k":3},4,5]})"},
+            "copied mutable array stays independent");
+      }
+
+      const document remap_source =
+          parse_ok(R"({"list":[{"o":{"x":1}}]})");
+      auto remap_edited = apply_patch(
+          remap_source,
+          R"([{"op":"add","path":"/list/0/o/y","value":2},)"
+          R"({"op":"copy","from":"/list/0/o","path":"/copy"},)"
+          R"({"op":"remove","path":"/list/0/o/x"},)"
+          R"({"op":"add","path":"/list/0/o/z","value":3}])");
+      check(remap_edited.has_value(),
+            "nested mutable object remap applies: " +
+                (remap_edited ? std::string{}
+                              : describe(remap_edited.error())));
+      if (remap_edited) {
+        expect_equal(
+            render(*remap_edited),
+            std::string{
+                R"({"list":[{"o":{"y":2,"z":3}}],"copy":{"x":1,"y":2}})"},
+            "nested mutable object copy and remap result");
+      }
+    }};
+
 }  // namespace
