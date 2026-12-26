@@ -30,6 +30,15 @@ module;
 #define REFLECT_SCANNER_NO_VECTORIZE
 #endif
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+// GCC 16 in C++26 mode zero-initializes automatic storage by default
+// (P2795R5). classify_blocks writes every entry of batch[0..count) before
+// process_block reads it, so opt out of the eager zero-fill.
+#define REFLECT_SCANNER_INDETERMINATE [[indeterminate]]
+#else
+#define REFLECT_SCANNER_INDETERMINATE
+#endif
+
 export module reflect.json.scanner;
 
 import reflect.engine;
@@ -1685,7 +1694,7 @@ class stage1_indexer {
 
   bool run() {
     constexpr std::size_t kBatchBlocks = 32;
-    simd::block_masks batch[kBatchBlocks];
+    REFLECT_SCANNER_INDETERMINATE simd::block_masks batch[kBatchBlocks];
     std::size_t pos = 0;
     while (size_ - pos >= 64) {
       const std::size_t blocks = (size_ - pos) / 64;

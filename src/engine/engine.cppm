@@ -23,6 +23,15 @@ module;
 #include <utility>
 #include <vector>
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+// GCC 16 in C++26 mode zero-initializes automatic storage by default
+// (P2795R5). Builder node values assign every field that is read before the
+// node is stored, so opt out of the eager zero-fill on the release compiler.
+#define REFLECT_ENGINE_INDETERMINATE [[indeterminate]]
+#else
+#define REFLECT_ENGINE_INDETERMINATE
+#endif
+
 export module reflect.engine;
 
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -221,7 +230,10 @@ namespace detail {
 // class are kept in an exact-size cache of the most recent large allocations:
 // each large document owns at most one node, element, member, and text buffer,
 // so a repeated parse of the same document reuses its buffers without
-// reallocating or page-faulting them again. A large request with no exact
+// reallocating or page-faulting them again. Small classes up to
+// pool_thread_cache_classes are cached per thread first so repeated parses
+// and buffer teardown avoid the shared spinlock; thread exit flushes those
+// blocks back to the process-wide pool. A large request with no exact
 // cached block releases stale cached blocks before allocating fresh storage, so
 // cached memory stays bounded by one large document and the cache budget.
 inline constexpr std::size_t pool_min_bytes = 16;
@@ -231,6 +243,13 @@ inline constexpr std::size_t pool_max_class_bytes =
     pool_min_bytes << (pool_class_count - 1);
 inline constexpr std::size_t pool_large_slots = 8;
 inline constexpr std::size_t pool_large_budget_bytes = std::size_t{2} << 30;
+// Small-block free lists up to this many classes are cached per thread before
+// falling back to the process-wide pool. Two blocks per class bound the
+// per-thread cache to about 16 KiB while covering every buffer of a small
+// document, so repeated parses and buffer teardown avoid the shared spinlock.
+inline constexpr std::size_t pool_thread_cache_classes = 9;
+static_assert(pool_thread_cache_classes <= pool_class_count,
+              "thread cache classes must stay within the size-class table");
 
 struct large_pool_block {
   void* pointer = nullptr;
@@ -274,16 +293,102 @@ inline void unlock_pool(pool_state* state) noexcept {
   state->lock.clear(std::memory_order_release);
 }
 
+struct pool_cache {
+  void* heads[pool_thread_cache_classes] = {};
+  std::uint8_t counts[pool_thread_cache_classes] = {};
+};
+
+struct thread_pool_slot {
+  pool_cache* cache;
+  bool dead;
+};
+
+inline thread_pool_slot& thread_pool_cache_slot() noexcept {
+  static thread_local thread_pool_slot slot{nullptr, false};
+  return slot;
+}
+
+// Moves cached blocks back to the process-wide pool (or releases the excess)
+// when a thread exits.
+inline void release_pool_cache(pool_cache* cache) noexcept {
+  pool_state* const state = document_pool();
+  void* overflow[pool_thread_cache_classes * pool_blocks_per_class];
+  std::size_t overflow_count = 0;
+  if (state != nullptr) {
+    lock_pool(state);
+  }
+  for (std::size_t index = 0; index < pool_thread_cache_classes; ++index) {
+    void* block = cache->heads[index];
+    cache->heads[index] = nullptr;
+    cache->counts[index] = 0;
+    while (block != nullptr) {
+      void* const next = *static_cast<void**>(block);
+      if (state != nullptr && state->counts[index] < pool_blocks_per_class) {
+        *static_cast<void**>(block) = state->heads[index];
+        state->heads[index] = block;
+        ++state->counts[index];
+      } else {
+        overflow[overflow_count++] = block;
+      }
+      block = next;
+    }
+  }
+  if (state != nullptr) {
+    unlock_pool(state);
+  }
+  for (std::size_t index = 0; index < overflow_count; ++index) {
+    std::free(overflow[index]);
+  }
+}
+
+struct pool_cache_guard {
+  pool_cache_guard() noexcept = default;
+  ~pool_cache_guard() noexcept {
+    thread_pool_slot& slot = thread_pool_cache_slot();
+    pool_cache* const cache = slot.cache;
+    slot.cache = nullptr;
+    slot.dead = true;
+    if (cache != nullptr) {
+      release_pool_cache(cache);
+      delete cache;
+    }
+  }
+};
+
+inline void register_pool_cache_guard() noexcept {
+  thread_local pool_cache_guard guard;
+  static_cast<void>(guard);
+}
+
+inline pool_cache* thread_pool_cache() noexcept {
+  thread_pool_slot& slot = thread_pool_cache_slot();
+  if (slot.cache != nullptr) {
+    return slot.cache;
+  }
+  if (slot.dead) {
+    return nullptr;
+  }
+  pool_cache* const cache = new (std::nothrow) pool_cache();
+  if (cache == nullptr) {
+    return nullptr;
+  }
+  slot.cache = cache;
+  register_pool_cache_guard();
+  return cache;
+}
+
 // Returns the power-of-two size class index, or pool_class_count when the
 // request is larger than the largest pooled class.
 inline std::size_t pool_size_class(std::size_t bytes) noexcept {
-  std::size_t size = pool_min_bytes;
-  std::size_t index = 0;
-  while (size < bytes && index + 1 < pool_class_count) {
-    size <<= 1;
-    ++index;
+  if (bytes <= pool_min_bytes) {
+    return 0;
   }
-  return size >= bytes ? index : pool_class_count;
+  const std::size_t bits =
+      static_cast<std::size_t>(std::bit_width(bytes - 1U));
+  if (bits > 4U + (pool_class_count - 1U)) {
+    return pool_class_count;
+  }
+  return bits - 4U;
 }
 
 inline std::size_t pool_class_bytes(std::size_t index) noexcept {
@@ -420,6 +525,16 @@ class pooled_allocator {
           bytes, size_class, pool_min_bytes, pool_class_count,
           reflect::sanitize::runtime::site_engine_builder_pool_class);
 #endif
+      if (size_class < pool_thread_cache_classes) {
+        if (pool_cache* const cache = thread_pool_cache();
+            cache != nullptr) {
+          if (void* const block = cache->heads[size_class]) {
+            cache->heads[size_class] = *static_cast<void**>(block);
+            --cache->counts[size_class];
+            return static_cast<T*>(block);
+          }
+        }
+      }
       lock_pool(state);
       void* block = state->heads[size_class];
       if (block != nullptr) {
@@ -465,8 +580,19 @@ class pooled_allocator {
     const std::size_t bytes = count * sizeof(T);
     pool_state* const state = document_pool();
     if (bytes <= pool_max_class_bytes) {
+      const std::size_t size_class = pool_size_class(bytes);
+      if (state != nullptr && size_class < pool_thread_cache_classes) {
+        if (pool_cache* const cache = thread_pool_cache();
+            cache != nullptr &&
+            cache->counts[size_class] < pool_blocks_per_class) {
+          *reinterpret_cast<void**>(pointer) =
+              cache->heads[size_class];
+          cache->heads[size_class] = pointer;
+          ++cache->counts[size_class];
+          return;
+        }
+      }
       if (state != nullptr) {
-        const std::size_t size_class = pool_size_class(bytes);
         lock_pool(state);
         if (state->counts[size_class] < pool_blocks_per_class) {
           *reinterpret_cast<void**>(pointer) = state->heads[size_class];
@@ -1188,8 +1314,8 @@ class document {
   friend struct detail::value_access;
 
   struct slice {
-    std::uint32_t offset = 0;
-    std::uint32_t length = 0;
+    std::uint32_t offset;
+    std::uint32_t length;
   };
 
   union payload {
@@ -1848,9 +1974,7 @@ value document::operator[](I index) const noexcept {
   return (*this)[static_cast<std::size_t>(index)];
 }
 
-inline builder::builder() {
-  doc_.nodes_.push_back(document::node{});
-}
+inline builder::builder() {}
 
 inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
                              std::size_t elements, std::size_t members) {
@@ -1876,7 +2000,11 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 
 [[gnu::always_inline]] inline std::uint32_t builder::push(document::node node) {
   if (doc_.nodes_.empty()) {
-    doc_.nodes_.push_back(document::node{});
+    REFLECT_ENGINE_INDETERMINATE document::node placeholder;
+    placeholder.data.integer = 0;
+    placeholder.type = kind::null_value;
+    placeholder.flag = false;
+    doc_.nodes_.push_back(placeholder);
   }
   doc_.nodes_.push_back(node);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -1888,37 +2016,44 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_null() {
-  return push(document::node{});
+  REFLECT_ENGINE_INDETERMINATE document::node node;
+  node.data.integer = 0;
+  node.type = kind::null_value;
+  node.flag = false;
+  return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_bool(bool value) {
-  document::node node{};
+  REFLECT_ENGINE_INDETERMINATE document::node node;
+  node.data.integer = 0;
   node.type = kind::boolean;
   node.flag = value;
   return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_int64(std::int64_t value) {
-  document::node node{};
-  node.type = kind::integer;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.integer = value;
+  node.type = kind::integer;
+  node.flag = false;
   return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_double(double value) {
-  document::node node{};
-  node.type = kind::floating;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.floating = value;
+  node.type = kind::floating;
+  node.flag = false;
   return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_double_range(std::uint32_t offset,
                                                 std::uint32_t length) {
-  document::node node{};
-  node.type = kind::floating;
-  node.flag = true;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = length;
+  node.type = kind::floating;
+  node.flag = true;
   return push(node);
 }
 
@@ -1929,10 +2064,11 @@ inline std::uint32_t builder::make_string(std::string_view value) {
   const auto offset = static_cast<std::uint32_t>(doc_.text_.size());
   detail::append_arena_text(doc_.text_, value);
 
-  document::node node{};
-  node.type = kind::string;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(value.size());
+  node.type = kind::string;
+  node.flag = false;
   return push(node);
 }
 
@@ -1948,10 +2084,11 @@ inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
                           elements.end());
   }
 
-  document::node node{};
-  node.type = kind::array;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::array;
+  node.flag = false;
   return push(node);
 }
 
@@ -1994,10 +2131,11 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
     doc_.members_.push_back(member);
   }
 
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(members.size());
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2015,10 +2153,11 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
     doc_.elements_.insert(doc_.elements_.end(), elements, elements + count);
   }
 
-  document::node node{};
-  node.type = kind::array;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::array;
+  node.flag = false;
   return push(node);
 }
 
@@ -2064,10 +2203,11 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
     doc_.members_.push_back(member);
   }
 
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2082,10 +2222,11 @@ inline std::uint32_t builder::bind_source(std::string_view source) {
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_string_range(std::uint32_t offset,
                                                 std::uint32_t length) {
-  document::node node{};
-  node.type = kind::string;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = length;
+  node.type = kind::string;
+  node.flag = false;
   return push(node);
 }
 
@@ -2134,10 +2275,11 @@ inline std::string_view builder::text_view(std::uint32_t offset,
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.elements_.size() ? doc_.elements_.size() - mark : 0;
-  document::node node{};
-  node.type = kind::array;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::array;
+  node.flag = false;
   return push(node);
 }
 
@@ -2179,10 +2321,11 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.members_.size() ? doc_.members_.size() - mark : 0;
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2207,10 +2350,11 @@ inline std::uint32_t builder::make_object_from_ranges(
     entry.value_index = entries[i].value_index;
     doc_.members_.push_back(entry);
   }
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2317,7 +2461,11 @@ inline void builder::set_member_value_index(std::size_t index,
 
 inline document builder::finish(std::uint32_t root_index) {
   if (doc_.nodes_.empty()) {
-    doc_.nodes_.push_back(document::node{});
+    REFLECT_ENGINE_INDETERMINATE document::node placeholder;
+    placeholder.data.integer = 0;
+    placeholder.type = kind::null_value;
+    placeholder.flag = false;
+    doc_.nodes_.push_back(placeholder);
   }
   doc_.root_ = root_index < doc_.nodes_.size() ? root_index : 0;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
