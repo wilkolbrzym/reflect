@@ -41,6 +41,10 @@ struct write_options {
   bool trailing_newline = false;
 };
 
+// Upper bound for pretty-printing indentation per depth level. Larger values
+// are rejected before serialization so indentation arithmetic cannot wrap.
+inline constexpr std::size_t max_pretty_indent = 65536U;
+
 }  // namespace reflect::json
 
 namespace reflect::json::detail {
@@ -246,6 +250,14 @@ class output_buffer {
   REFLECT_SERIALIZER_INLINE void put_separator_indent(std::size_t count,
                                                        bool comma) {
     const std::size_t prefix = comma ? 2U : 1U;
+    if (count > kCapacity - prefix) {
+      if (comma) {
+        put(',');
+      }
+      put('\n');
+      put_spaces(count);
+      return;
+    }
     const std::size_t required = count + prefix;
     std::size_t available = static_cast<std::size_t>(limit_ - cursor_);
     if (required > available) {
@@ -1597,6 +1609,10 @@ class serializer {
   }
 
   void newline_indent(std::size_t depth, bool comma = false) {
+    if (indent_ != 0U &&
+        depth > std::numeric_limits<std::size_t>::max() / indent_) {
+      throw std::length_error{"indentation size overflow"};
+    }
     out_.put_separator_indent(depth * indent_, comma);
   }
 
@@ -1863,9 +1879,17 @@ class serializer {
   bool sort_keys_;
 };
 
+inline void validate_write_options(const write_options& options) {
+  if (options.pretty && options.indent > max_pretty_indent) {
+    throw std::invalid_argument{
+        "write_options::indent exceeds maximum supported value"};
+  }
+}
+
 template <bool Pretty, bool EscapeNonAscii>
 void stringify_value_into(std::string& out, const engine::value& root,
                           const write_options& options) {
+  validate_write_options(options);
   REFLECT_SERIALIZER_UNINITIALIZED
   serializer<Pretty, EscapeNonAscii> writer{out, options};
   writer.write(root);
@@ -1874,6 +1898,7 @@ void stringify_value_into(std::string& out, const engine::value& root,
 
 void stringify_into(std::string& out, const engine::value& root,
                     const write_options& options) {
+  validate_write_options(options);
   if (options.pretty) {
     if (options.escape_non_ascii) {
       stringify_value_into<true, true>(out, root, options);
@@ -2802,6 +2827,7 @@ void stringify_to(std::string& out, const engine::document& doc,
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   doc.sanitize_dom(reflect::sanitize::runtime::site_serializer_stringify);
 #endif
+  detail::validate_write_options(options);
   if (detail::borrowed_source_aliases_output(
           out, engine::detail::value_access::borrowed_source(doc))) {
     std::string serialized;
@@ -2817,6 +2843,7 @@ void stringify_to(std::string& out, const engine::document& doc,
 
 void stringify_to(std::string& out, const engine::value& root,
                   const write_options& options = {}) {
+  detail::validate_write_options(options);
   if (detail::borrowed_source_aliases_output(
           out, engine::detail::value_access::borrowed_source(root))) {
     std::string serialized;

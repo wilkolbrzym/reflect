@@ -4177,4 +4177,51 @@ auto reflect_fields(const serializer_wide_entry&) {
           }
         }};
 
+// @test serializer.pretty.indent_limit
+[[maybe_unused]] static const registrar test_serializer_pretty_indent_limit{
+    "serializer.pretty.indent_limit", [] {
+      const document doc = parse_ok("[1,2]");
+      reflect::json::write_options options;
+      options.pretty = true;
+      options.indent = reflect::json::max_pretty_indent;
+      const std::string pad(reflect::json::max_pretty_indent, ' ');
+      check_eq(reflect::json::stringify(doc, options),
+               "[\n" + pad + "1,\n" + pad + "2\n]");
+      check_eq(reflect::json::stringify(doc.root(), options),
+               "[\n" + pad + "1,\n" + pad + "2\n]");
+
+      options.indent = reflect::json::max_pretty_indent + 1U;
+      bool rejected = false;
+      try {
+        (void)reflect::json::stringify(doc, options);
+      } catch (const std::invalid_argument& error) {
+        rejected =
+            std::string_view{error.what()} ==
+            "write_options::indent exceeds maximum supported value";
+      }
+      check(rejected, "stringify rejects indent above maximum");
+
+      options.indent = std::numeric_limits<std::size_t>::max();
+      rejected = false;
+      try {
+        (void)reflect::json::stringify(doc.root(), options);
+      } catch (const std::invalid_argument&) {
+        rejected = true;
+      }
+      check(rejected, "stringify rejects size_t-max indent");
+
+      std::string out = "preserved";
+      rejected = false;
+      try {
+        reflect::json::stringify_to(out, doc, options);
+      } catch (const std::invalid_argument&) {
+        rejected = true;
+      }
+      check(rejected, "stringify_to rejects oversized indent");
+      check_eq(out, std::string{"preserved"});
+
+      options.pretty = false;
+      check_eq(reflect::json::stringify(doc, options), "[1,2]");
+    }};
+
 }  // namespace

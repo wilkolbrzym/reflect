@@ -2211,6 +2211,11 @@ inline engine::result<std::string> minify(std::string_view input) {
 
 inline engine::result<std::string> pretty(std::string_view input,
                                           const pretty_options& options) {
+  if (options.indent > max_pretty_indent) {
+    return std::unexpected<engine::error>{engine::error{
+        0, "indent exceeds maximum supported value",
+        engine::error_code::out_of_range, 0, 0}};
+  }
   if (detail::tiny_whitespace_only(input)) {
     return detail::tiny_whitespace_error(input);
   }
