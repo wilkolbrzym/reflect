@@ -437,6 +437,91 @@ inline bool normalize_number(std::string_view lexeme, std::string& out) {
   return false;
 }
 
+// Range prerequisite for canonical number normalization. scanner token_kind::
+// number already guarantees JSON grammar, and normalize_number rejects only
+// values that overflow double (underflow is normalized to zero). The decimal
+// order of the first significant digit decides all non-boundary inputs without
+// parsing or formatting the value; only values whose order is 308 need the
+// exact normalization path.
+inline bool number_in_range(std::string_view lexeme, std::string& scratch) {
+  const std::size_t size = lexeme.size();
+  std::size_t i = 0;
+  if (i < size && lexeme[i] == '-') {
+    ++i;
+  }
+  std::size_t integer_digits = 0;
+  std::size_t first_significant = static_cast<std::size_t>(-1);
+  std::size_t digit_position = 0;
+  while (i < size && decimal_digit(lexeme[i])) {
+    if (first_significant == static_cast<std::size_t>(-1) &&
+        lexeme[i] != '0') {
+      first_significant = digit_position;
+    }
+    ++digit_position;
+    ++integer_digits;
+    ++i;
+  }
+  bool fractional = false;
+  if (i < size && lexeme[i] == '.') {
+    fractional = true;
+    ++i;
+    while (i < size && decimal_digit(lexeme[i])) {
+      if (first_significant == static_cast<std::size_t>(-1) &&
+          lexeme[i] != '0') {
+        first_significant = digit_position;
+      }
+      ++digit_position;
+      ++i;
+    }
+  }
+  std::int64_t exponent = 0;
+  if (i < size && (lexeme[i] == 'e' || lexeme[i] == 'E')) {
+    fractional = true;
+    ++i;
+    bool negative = false;
+    if (i < size && (lexeme[i] == '+' || lexeme[i] == '-')) {
+      negative = lexeme[i] == '-';
+      ++i;
+    }
+    constexpr std::int64_t cap = 1000000000;
+    while (i < size && decimal_digit(lexeme[i])) {
+      if (exponent < cap) {
+        exponent = exponent * 10 +
+                   static_cast<std::int64_t>(lexeme[i] - '0');
+      }
+      ++i;
+    }
+    if (negative) {
+      exponent = -exponent;
+    }
+  }
+  if (!fractional) {
+    // Up to 18 digits fit int64; up to 308 digits stay below DBL_MAX.
+    if (integer_digits <= 308) {
+      return true;
+    }
+    if (integer_digits > 309) {
+      return false;
+    }
+    scratch.clear();
+    return normalize_number(lexeme, scratch);
+  }
+  if (first_significant == static_cast<std::size_t>(-1)) {
+    return true;
+  }
+  const std::int64_t order =
+      static_cast<std::int64_t>(integer_digits) - 1 -
+      static_cast<std::int64_t>(first_significant) + exponent;
+  if (order < 308) {
+    return true;
+  }
+  if (order > 308) {
+    return false;
+  }
+  scratch.clear();
+  return normalize_number(lexeme, scratch);
+}
+
 inline bool validate_numbers(std::string_view input,
                              const scanner::structural_index& index,
                              engine::error& error) {
@@ -445,10 +530,9 @@ inline bool validate_numbers(std::string_view input,
     if (item.kind != scanner::token_kind::number) {
       continue;
     }
-    scratch.clear();
     const std::string_view lexeme = input.substr(
         item.begin, static_cast<std::size_t>(item.end - item.begin));
-    if (!normalize_number(lexeme, scratch)) {
+    if (!number_in_range(lexeme, scratch)) {
       error = engine::error{item.begin, "number out of range",
                             engine::error_code::number_out_of_range};
       engine::locate_error(input, error);
