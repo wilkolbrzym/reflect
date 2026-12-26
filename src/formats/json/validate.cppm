@@ -27,11 +27,222 @@ namespace validate_detail {
 // rather than SIMD classification. A compact direct validator handles complete
 // documents up to this size without touching the thread-local event buffers;
 // any uncertain or rejected input falls back to the scanner so diagnostics are
-// unchanged.
+// unchanged. The direct validator is kept out of line so the single-document
+// fast path preserves its baseline code shape.
 inline constexpr std::size_t kTinyValidateLimit = 512;
 
 enum class tiny_status : std::uint8_t { fallback, valid, whitespace_only };
 
+tiny_status try_tiny_validate(std::string_view input, bool validate_utf8,
+                              std::size_t max_depth) noexcept;
+
+// Validation-only mirror of the scanner fast stage 2. It reads the same
+// stage-1 events and grammar tables, performs the same depth, string, UTF-8,
+// and scalar checks, and omits only structural tape construction. A false
+// return falls back to scanner::build so exact diagnostics are unchanged;
+// accepted inputs are therefore identical to the scanner's fast path.
+inline bool validate_fast_stage2(
+    std::string_view input, const engine::format::parse_options& options,
+    const std::uint32_t* events, std::size_t event_count,
+    const std::uint32_t* closes, std::size_t close_count) noexcept {
+  const char* const data = input.data();
+  const std::size_t size = input.size();
+  const std::size_t max_depth = options.max_depth;
+  const std::uint32_t validation_mask =
+      options.validate_utf8
+          ? (scanner::detail::kEscapedFlag | scanner::detail::kNonAsciiFlag)
+          : scanner::detail::kEscapedFlag;
+  static thread_local std::uint32_t state_stack[engine::format::hard_max_depth + 2];
+  std::size_t depth = 0;
+  std::uint32_t state = scanner::detail::kRootExpect;
+  const std::uint32_t event_limit = static_cast<std::uint32_t>(event_count);
+  std::uint32_t i = 0;
+  std::uint32_t close_cursor = 0;
+  while (i < event_limit) {
+    const std::uint32_t entry = events[i];
+    const std::uint32_t pos = entry & scanner::detail::kPositionMask;
+    const char c = data[pos];
+    if (c == '"') {
+      if (close_cursor >= close_count) {
+        return false;
+      }
+      const std::uint32_t close_pos = closes[close_cursor++];
+      if (close_pos <= pos) {
+        return false;
+      }
+      ++i;
+      const std::uint32_t action = scanner::detail::kStringAction.values[state];
+      if (action == scanner::detail::kActionInvalid) {
+        return false;
+      }
+      state = action & 0xFFU;
+      if ((entry & validation_mask) != 0) {
+        const std::string_view body{
+            data + pos + 1,
+            static_cast<std::size_t>(close_pos - pos - 1)};
+        if (!scanner::detail::validate_string_body_fast(
+                body, options.validate_utf8)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    const std::uint16_t action =
+        scanner::detail::kByteAction
+            .values[state][static_cast<unsigned char>(c)];
+    if (action < 0x10U) {
+      state = action;
+      ++i;
+      continue;
+    }
+    if (action == scanner::detail::kActionInvalid) {
+      return false;
+    }
+    if (action < 0x300U) {
+      const std::uint32_t next = action & 0x0FU;
+      if (depth + 1 > max_depth) {
+        return false;
+      }
+      state_stack[depth++] = next;
+      state = action >= 0x200U ? scanner::detail::kObjectFirst
+                               : scanner::detail::kArrayFirst;
+      ++i;
+      continue;
+    }
+    if (action < 0x400U) {
+      if (depth == 0) {
+        return false;
+      }
+      state = state_stack[--depth];
+      ++i;
+      continue;
+    }
+    std::uint32_t end = i + 1 < event_limit
+                            ? (events[i + 1] & scanner::detail::kPositionMask)
+                            : static_cast<std::uint32_t>(size);
+    while (end > pos && scanner::detail::is_json_whitespace(data[end - 1])) {
+      --end;
+    }
+    scanner::token_kind kind = scanner::token_kind::null_value;
+    const bool scalar_ok = scanner::detail::classify_scalar_fast(
+        data + pos, static_cast<std::size_t>(end - pos), size - pos, kind);
+    static_cast<void>(kind);
+    if (!scalar_ok) {
+      return false;
+    }
+    state = action & 0x0FU;
+    ++i;
+  }
+  return depth == 0 && state == scanner::detail::kRootDone;
+}
+
+inline bool try_fast_validate(
+    std::string_view input, const engine::format::parse_options& options) {
+  static thread_local std::vector<std::uint32_t> event_storage;
+  static thread_local std::vector<std::uint32_t> close_storage;
+  const std::size_t event_hint = input.size() / 2 + 256;
+  if (event_storage.size() < event_hint) {
+    event_storage.resize(event_hint);
+  }
+  const std::size_t close_hint = input.size() / 8 + 128;
+  if (close_storage.size() < close_hint) {
+    close_storage.resize(close_hint);
+  }
+  scanner::detail::stage1_indexer stage1{
+      input.data(), input.size(), event_storage, close_storage};
+  bool ok = stage1.run();
+  if (ok) {
+    ok = validate_fast_stage2(input, options, stage1.events(), stage1.count(),
+                              stage1.closes(), stage1.close_count());
+  }
+  constexpr std::size_t kRetainLimit = std::size_t{1} << 20;
+  if (event_storage.capacity() > kRetainLimit) {
+    std::vector<std::uint32_t>().swap(event_storage);
+  }
+  if (close_storage.capacity() > kRetainLimit) {
+    std::vector<std::uint32_t>().swap(close_storage);
+  }
+  return ok;
+}
+
+inline bool try_fast_validate_with(
+    std::string_view input, const engine::format::parse_options& options,
+    std::vector<std::uint32_t>& event_storage,
+    std::vector<std::uint32_t>& close_storage) {
+  const std::size_t event_hint = input.size() / 2 + 256;
+  if (event_storage.size() < event_hint) {
+    event_storage.resize(event_hint);
+  }
+  const std::size_t close_hint = input.size() / 8 + 128;
+  if (close_storage.size() < close_hint) {
+    close_storage.resize(close_hint);
+  }
+  scanner::detail::stage1_indexer stage1{
+      input.data(), input.size(), event_storage, close_storage};
+  if (!stage1.run()) {
+    return false;
+  }
+  return validate_fast_stage2(input, options, stage1.events(), stage1.count(),
+                              stage1.closes(), stage1.close_count());
+}
+
+inline void release_fast_storage(std::vector<std::uint32_t>& storage) {
+  constexpr std::size_t kRetainLimit = std::size_t{1} << 20;
+  if (storage.capacity() > kRetainLimit) {
+    std::vector<std::uint32_t>().swap(storage);
+  }
+}
+
+struct line_storage_guard {
+  std::vector<std::uint32_t>& line_events;
+  std::vector<std::uint32_t>& line_closes;
+  ~line_storage_guard() {
+    release_fast_storage(line_events);
+    release_fast_storage(line_closes);
+  }
+};
+
+inline engine::result<void> validate_slow(
+    std::string_view input, const engine::format::parse_options& options) {
+  engine::result<scanner::structural_index> built =
+      scanner::build(input, options);
+  if (!built) {
+    return std::unexpected<engine::error>{std::move(built.error())};
+  }
+  return engine::result<void>{};
+}
+
+inline engine::result<void> validate_impl(
+    std::string_view input, const engine::format::parse_options& options) {
+  if (input.size() <= scanner::detail::kMaxFastInput &&
+      !options.allow_trailing &&
+      options.duplicates != engine::format::duplicate_keys::reject) {
+    engine::format::parse_options effective = options;
+    effective.max_depth = engine::format::effective_max_depth(options);
+    if (input.size() <= kTinyValidateLimit) {
+      const tiny_status tiny =
+          try_tiny_validate(input, options.validate_utf8, effective.max_depth);
+      if (tiny == tiny_status::valid) {
+        return engine::result<void>{};
+      }
+      if (tiny == tiny_status::whitespace_only) {
+        engine::error error{input.size(), "unexpected end of input",
+                            engine::error_code::unexpected_eof};
+        engine::locate_error(input, error);
+        return std::unexpected<engine::error>{std::move(error)};
+      }
+      // The direct validator already rejected or could not classify the
+      // input; scanner::build runs its own fast pass and fallback diagnostics.
+      return validate_slow(input, options);
+    }
+    if (try_fast_validate(input, effective)) {
+      return engine::result<void>{};
+    }
+  }
+  return validate_slow(input, options);
+}
+
+// Out-of-line direct validator for complete documents <= kTinyValidateLimit.
 class tiny_validator {
  public:
   tiny_validator(std::string_view input, bool validate_utf8,
@@ -362,192 +573,9 @@ class tiny_validator {
   std::size_t max_depth_;
 };
 
-// Validation-only mirror of the scanner fast stage 2. It reads the same
-// stage-1 events and grammar tables, performs the same depth, string, UTF-8,
-// and scalar checks, and omits only structural tape construction. A false
-// return falls back to scanner::build so exact diagnostics are unchanged;
-// accepted inputs are therefore identical to the scanner's fast path.
-inline bool validate_fast_stage2(
-    std::string_view input, const engine::format::parse_options& options,
-    const std::uint32_t* events, std::size_t event_count,
-    const std::uint32_t* closes, std::size_t close_count) noexcept {
-  const char* const data = input.data();
-  const std::size_t size = input.size();
-  const std::size_t max_depth = options.max_depth;
-  const std::uint32_t validation_mask =
-      options.validate_utf8
-          ? (scanner::detail::kEscapedFlag | scanner::detail::kNonAsciiFlag)
-          : scanner::detail::kEscapedFlag;
-  static thread_local std::uint32_t state_stack[engine::format::hard_max_depth + 2];
-  std::size_t depth = 0;
-  std::uint32_t state = scanner::detail::kRootExpect;
-  const std::uint32_t event_limit = static_cast<std::uint32_t>(event_count);
-  std::uint32_t i = 0;
-  std::uint32_t close_cursor = 0;
-  while (i < event_limit) {
-    const std::uint32_t entry = events[i];
-    const std::uint32_t pos = entry & scanner::detail::kPositionMask;
-    const char c = data[pos];
-    if (c == '"') {
-      if (close_cursor >= close_count) {
-        return false;
-      }
-      const std::uint32_t close_pos = closes[close_cursor++];
-      if (close_pos <= pos) {
-        return false;
-      }
-      ++i;
-      const std::uint32_t action = scanner::detail::kStringAction.values[state];
-      if (action == scanner::detail::kActionInvalid) {
-        return false;
-      }
-      state = action & 0xFFU;
-      if ((entry & validation_mask) != 0) {
-        const std::string_view body{
-            data + pos + 1,
-            static_cast<std::size_t>(close_pos - pos - 1)};
-        if (!scanner::detail::validate_string_body_fast(
-                body, options.validate_utf8)) {
-          return false;
-        }
-      }
-      continue;
-    }
-    const std::uint16_t action =
-        scanner::detail::kByteAction
-            .values[state][static_cast<unsigned char>(c)];
-    if (action < 0x10U) {
-      state = action;
-      ++i;
-      continue;
-    }
-    if (action == scanner::detail::kActionInvalid) {
-      return false;
-    }
-    if (action < 0x300U) {
-      const std::uint32_t next = action & 0x0FU;
-      if (depth + 1 > max_depth) {
-        return false;
-      }
-      state_stack[depth++] = next;
-      state = action >= 0x200U ? scanner::detail::kObjectFirst
-                               : scanner::detail::kArrayFirst;
-      ++i;
-      continue;
-    }
-    if (action < 0x400U) {
-      if (depth == 0) {
-        return false;
-      }
-      state = state_stack[--depth];
-      ++i;
-      continue;
-    }
-    std::uint32_t end = i + 1 < event_limit
-                            ? (events[i + 1] & scanner::detail::kPositionMask)
-                            : static_cast<std::uint32_t>(size);
-    while (end > pos && scanner::detail::is_json_whitespace(data[end - 1])) {
-      --end;
-    }
-    scanner::token_kind kind = scanner::token_kind::null_value;
-    const bool scalar_ok = scanner::detail::classify_scalar_fast(
-        data + pos, static_cast<std::size_t>(end - pos), size - pos, kind);
-    static_cast<void>(kind);
-    if (!scalar_ok) {
-      return false;
-    }
-    state = action & 0x0FU;
-    ++i;
-  }
-  return depth == 0 && state == scanner::detail::kRootDone;
-}
-
-inline bool try_fast_validate_with(
-    std::string_view input, const engine::format::parse_options& options,
-    std::vector<std::uint32_t>& event_storage,
-    std::vector<std::uint32_t>& close_storage) {
-  const std::size_t event_hint = input.size() / 2 + 256;
-  if (event_storage.size() < event_hint) {
-    event_storage.resize(event_hint);
-  }
-  const std::size_t close_hint = input.size() / 8 + 128;
-  if (close_storage.size() < close_hint) {
-    close_storage.resize(close_hint);
-  }
-  scanner::detail::stage1_indexer stage1{
-      input.data(), input.size(), event_storage, close_storage};
-  if (!stage1.run()) {
-    return false;
-  }
-  return validate_fast_stage2(input, options, stage1.events(), stage1.count(),
-                              stage1.closes(), stage1.close_count());
-}
-
-inline void release_fast_storage(std::vector<std::uint32_t>& storage) {
-  constexpr std::size_t kRetainLimit = std::size_t{1} << 20;
-  if (storage.capacity() > kRetainLimit) {
-    std::vector<std::uint32_t>().swap(storage);
-  }
-}
-
-struct line_storage_guard {
-  std::vector<std::uint32_t>& line_events;
-  std::vector<std::uint32_t>& line_closes;
-  ~line_storage_guard() {
-    release_fast_storage(line_events);
-    release_fast_storage(line_closes);
-  }
-};
-
-inline bool try_fast_validate(
-    std::string_view input, const engine::format::parse_options& options) {
-  static thread_local std::vector<std::uint32_t> event_storage;
-  static thread_local std::vector<std::uint32_t> close_storage;
-  const bool ok =
-      try_fast_validate_with(input, options, event_storage, close_storage);
-  release_fast_storage(event_storage);
-  release_fast_storage(close_storage);
-  return ok;
-}
-
-inline engine::result<void> validate_slow(
-    std::string_view input, const engine::format::parse_options& options) {
-  engine::result<scanner::structural_index> built =
-      scanner::build(input, options);
-  if (!built) {
-    return std::unexpected<engine::error>{std::move(built.error())};
-  }
-  return engine::result<void>{};
-}
-
-inline engine::result<void> validate_impl(
-    std::string_view input, const engine::format::parse_options& options) {
-  if (input.size() <= scanner::detail::kMaxFastInput &&
-      !options.allow_trailing &&
-      options.duplicates != engine::format::duplicate_keys::reject) {
-    engine::format::parse_options effective = options;
-    effective.max_depth = engine::format::effective_max_depth(options);
-    if (input.size() <= kTinyValidateLimit) {
-      const tiny_status tiny = tiny_validator{
-          input, options.validate_utf8, effective.max_depth}.run();
-      if (tiny == tiny_status::valid) {
-        return engine::result<void>{};
-      }
-      if (tiny == tiny_status::whitespace_only) {
-        engine::error error{input.size(), "unexpected end of input",
-                            engine::error_code::unexpected_eof};
-        engine::locate_error(input, error);
-        return std::unexpected<engine::error>{std::move(error)};
-      }
-      // The direct validator already rejected or could not classify the
-      // input; scanner::build runs its own fast pass and fallback diagnostics.
-      return validate_slow(input, options);
-    }
-    if (try_fast_validate(input, effective)) {
-      return engine::result<void>{};
-    }
-  }
-  return validate_slow(input, options);
+tiny_status try_tiny_validate(std::string_view input, bool validate_utf8,
+                              std::size_t max_depth) noexcept {
+  return tiny_validator{input, validate_utf8, max_depth}.run();
 }
 
 }  // namespace validate_detail
@@ -617,10 +645,9 @@ inline engine::result<std::size_t> validate_many(
         if (slice.size() <= scanner::detail::kMaxFastInput) {
           if (slice.size() <= validate_detail::kTinyValidateLimit) {
             const validate_detail::tiny_status tiny =
-                validate_detail::tiny_validator{
+                validate_detail::try_tiny_validate(
                     slice, line_options.validate_utf8,
-                    line_options.max_depth}
-                    .run();
+                    line_options.max_depth);
             accepted = tiny == validate_detail::tiny_status::valid;
           } else {
             accepted = validate_detail::try_fast_validate_with(
