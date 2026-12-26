@@ -50,8 +50,10 @@ inline engine::error io_error(std::string message) {
 inline engine::result<std::string> read_text_file(
     const std::filesystem::path& path,
     std::size_t max_bytes = max_text_file_bytes) {
-  const std::string name = path.string();
-  if (path.empty()) {
+  std::string name;
+  try {
+    name = path.string();
+    if (path.empty()) {
     return std::unexpected<engine::error>{
         detail::io_error("file does not exist: '" + name + "'")};
   }
@@ -153,6 +155,13 @@ inline engine::result<std::string> read_text_file(
           detail::io_error("failed while reading file '" + name + "'")};
     }
     return content;
+  } catch (const std::bad_alloc&) {
+    return std::unexpected<engine::error>{detail::io_error(
+        "failed to allocate memory while reading file '" + name + "'")};
+  } catch (const std::length_error&) {
+    return std::unexpected<engine::error>{
+        detail::io_error("content too large for file '" + name + "'")};
+  }
   } catch (const std::bad_alloc&) {
     return std::unexpected<engine::error>{detail::io_error(
         "failed to allocate memory while reading file '" + name + "'")};
