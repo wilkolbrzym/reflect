@@ -139,297 +139,7 @@ class small_stack {
   std::vector<T> overflow_;
 };
 
-struct node_shallow_copy_tag {};
-
-struct node {
-  engine::kind kind = engine::kind::null_value;
-  bool boolean = false;
-  std::int64_t integer = 0;
-  double floating = 0.0;
-  // String bytes stay owned by the source document; converted patch nodes
-  // never outlive the documents they were read from.
-  std::string_view string;
-  std::string key;
-  // Arrays hold element nodes and objects hold member nodes whose key field
-  // is set. A node is never both container kinds, so one vector serves both.
-  std::vector<node> children;
-
-  node() = default;
-  node(const node& other);
-  node(const node& other, node_shallow_copy_tag);
-  node(node&&) noexcept;
-  node& operator=(const node& other);
-  node& operator=(node&&) noexcept;
-  ~node() noexcept;
-};
-
-inline node::node(const node& source, node_shallow_copy_tag)
-    : kind(source.kind),
-      boolean(source.boolean),
-      integer(source.integer),
-      floating(source.floating),
-      string(source.string),
-      key(source.key) {}
-
-struct copy_frame {
-  const std::vector<node>* source = nullptr;
-  std::vector<node>* target = nullptr;
-  std::size_t next = 0;
-};
-
-// Copies nested containers with an explicit frame stack so deep value copies
-// never grow the call stack once per nesting level.
-inline void copy_children(const std::vector<node>& source,
-                          std::vector<node>& target) {
-  if (source.empty()) {
-    return;
-  }
-  target.reserve(source.size());
-  small_stack<copy_frame, 8> stack;
-  stack.push(copy_frame{&source, &target, 0});
-  while (!stack.empty()) {
-    copy_frame& frame = stack.top();
-    if (frame.next >= frame.source->size()) {
-      stack.pop();
-      continue;
-    }
-    const std::size_t index = frame.next++;
-    const node& source_child = (*frame.source)[index];
-    frame.target->emplace_back(source_child, node_shallow_copy_tag{});
-    node& target_child = frame.target->back();
-    if (!source_child.children.empty()) {
-      target_child.children.reserve(source_child.children.size());
-      stack.push(
-          copy_frame{&source_child.children, &target_child.children, 0});
-    }
-  }
-}
-
-inline node::node(const node& other)
-    : node(other, node_shallow_copy_tag{}) {
-  copy_children(other.children, children);
-}
-
-inline node::node(node&&) noexcept = default;
-
-inline node& node::operator=(const node& other) {
-  if (this == &other) {
-    return *this;
-  }
-  // Build the copy before moving it into place so allocation failure leaves
-  // the target unchanged.
-  node copy{other};
-  *this = std::move(copy);
-  return *this;
-}
-
-inline node& node::operator=(node&&) noexcept = default;
-
-inline bool children_are_leaves(const node& root) noexcept {
-  for (const node& child : root.children) {
-    if (!child.children.empty()) {
-      return false;
-    }
-  }
-  return true;
-}
-
-// Tears down nested node ownership with an explicit pending-vector stack.
-// Leaf children are left to the member vector destructors, which only recurse
-// one bounded frame because the leaf node destructor returns immediately.
-inline void destroy_nested_nodes(node& root) noexcept {
-  if (root.children.empty() || children_are_leaves(root)) {
-    return;
-  }
-  small_stack<std::vector<node>, 8> pending;
-  pending.push(std::move(root.children));
-  while (!pending.empty()) {
-    std::vector<node> children = std::move(pending.top());
-    pending.pop();
-    for (node& child : children) {
-      if (!child.children.empty()) {
-        pending.push(std::move(child.children));
-      }
-    }
-  }
-}
-
-inline node::~node() noexcept { destroy_nested_nodes(*this); }
-
-inline void set_member_value(node& member, const node& value) {
-  std::string preserved_key = std::move(member.key);
-  member = value;
-  member.key = std::move(preserved_key);
-}
-
-inline void set_member_value(node& member, node&& value) {
-  std::string preserved_key = std::move(member.key);
-  member = std::move(value);
-  member.key = std::move(preserved_key);
-}
-
-inline bool initialize_node_from_value(node& out, const engine::value& input) {
-  out.kind = input.type();
-  switch (out.kind) {
-    case engine::kind::null_value:
-      return false;
-    case engine::kind::boolean:
-      out.boolean = input.as_bool();
-      return false;
-    case engine::kind::integer:
-      out.integer = input.as_int64();
-      return false;
-    case engine::kind::floating:
-      out.floating = input.as_double();
-      return false;
-    case engine::kind::string:
-      out.string = input.as_string();
-      return false;
-    case engine::kind::array:
-    case engine::kind::object:
-      out.children.reserve(input.size());
-      return true;
-  }
-  return false;
-}
-
 inline constexpr std::size_t kIndexedObjectThreshold = 16;
-
-struct convert_frame {
-  engine::value source;
-  node* target = nullptr;
-  std::size_t next = 0;
-  bool object = false;
-  bool use_index = false;
-  std::unordered_map<std::string_view, std::size_t> index_by_key;
-};
-
-inline bool frame_uses_index(bool object, std::size_t member_count) noexcept {
-  return object && member_count > kIndexedObjectThreshold;
-}
-
-inline void configure_convert_frame(convert_frame& frame) {
-  frame.use_index = frame_uses_index(frame.object, frame.source.size());
-  if (frame.use_index) {
-    frame.index_by_key.reserve(frame.source.size());
-  }
-}
-
-inline void push_convert_frame(small_stack<convert_frame, 8>& stack,
-                               const engine::value& source, node* target) {
-  convert_frame frame;
-  frame.source = source;
-  frame.target = target;
-  frame.next = 0;
-  frame.object = source.is_object();
-  configure_convert_frame(frame);
-  stack.push(std::move(frame));
-}
-
-inline node from_value(const engine::value& input) {
-  node root;
-  if (!initialize_node_from_value(root, input)) {
-    return root;
-  }
-#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
-  reflect::sanitize::runtime::check_patch_node_witness(
-      static_cast<std::uint8_t>(root.kind),
-      reflect::sanitize::runtime::site_patch_copy_node);
-#endif
-  small_stack<convert_frame, 8> stack;
-  push_convert_frame(stack, input, &root);
-  while (!stack.empty()) {
-    convert_frame& top = stack.top();
-    if (top.next >= top.source.size()) {
-      stack.pop();
-      continue;
-    }
-    const std::size_t index = top.next++;
-    const engine::value child_source = top.source[index];
-#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
-    reflect::sanitize::runtime::check_patch_frame_next_witness(
-        top.source.size(), top.next,
-        reflect::sanitize::runtime::site_patch_frame_next);
-#endif
-    node* child_target = nullptr;
-    if (top.object) {
-      const std::string_view key_view = top.source.key_at(index);
-      std::size_t member_index = top.target->children.size();
-      bool found_member = false;
-      if (top.use_index) {
-        const auto found = top.index_by_key.find(key_view);
-        if (found != top.index_by_key.end()) {
-          member_index = found->second;
-          found_member = true;
-        }
-      } else {
-        for (std::size_t position = 0; position < top.target->children.size();
-             ++position) {
-          if (top.target->children[position].key == key_view) {
-            member_index = position;
-            found_member = true;
-            break;
-          }
-        }
-      }
-      if (found_member) {
-        node child;
-        const bool child_is_container =
-            initialize_node_from_value(child, child_source);
-        node& member = top.target->children[member_index];
-        set_member_value(member, std::move(child));
-        child_target = &member;
-        if (child_is_container) {
-          push_convert_frame(stack, child_source, child_target);
-        }
-        continue;
-      }
-      node& added = top.target->children.emplace_back();
-      added.key.clear();
-      if (!key_view.empty()) {
-        added.key.assign(key_view.data(), key_view.size());
-      }
-      const bool child_is_container =
-          initialize_node_from_value(added, child_source);
-      child_target = &added;
-      if (top.use_index) {
-        top.index_by_key.emplace(key_view, member_index);
-      }
-      if (child_is_container) {
-        push_convert_frame(stack, child_source, child_target);
-      }
-      continue;
-    }
-    node& added = top.target->children.emplace_back();
-    const bool child_is_container =
-        initialize_node_from_value(added, child_source);
-    child_target = &added;
-    if (child_is_container) {
-      push_convert_frame(stack, child_source, child_target);
-    }
-  }
-  return root;
-}
-
-inline std::uint32_t emit_scalar_node(engine::builder& out,
-                                      const node& input) {
-  switch (input.kind) {
-    case engine::kind::null_value:
-      return out.make_null();
-    case engine::kind::boolean:
-      return out.make_bool(input.boolean);
-    case engine::kind::integer:
-      return out.make_int64(input.integer);
-    case engine::kind::floating:
-      return out.make_double(input.floating);
-    case engine::kind::string:
-      return out.make_string(input.string);
-    case engine::kind::array:
-    case engine::kind::object:
-      return out.make_null();
-  }
-  return out.make_null();
-}
 
 template <class T, std::size_t Inline>
 class small_list {
@@ -555,86 +265,6 @@ inline bool is_container_value(engine::value input) noexcept {
   return kind == engine::kind::array || kind == engine::kind::object;
 }
 
-struct emit_frame {
-  const node* source = nullptr;
-  std::size_t next = 0;
-  small_list<std::uint32_t, 4> elements;
-  small_list<engine::builder::object_entry, 8> members;
-};
-
-inline void push_emit_frame(small_stack<emit_frame, 8>& stack,
-                            const node* source) {
-  emit_frame frame;
-  frame.source = source;
-  if (source->kind == engine::kind::array) {
-    frame.elements.reserve(source->children.size());
-  } else {
-    frame.members.reserve(source->children.size());
-  }
-  stack.push(std::move(frame));
-}
-
-inline std::uint32_t emit_node(engine::builder& out, const node& input) {
-  if (input.kind != engine::kind::array &&
-      input.kind != engine::kind::object) {
-    return emit_scalar_node(out, input);
-  }
-  small_stack<emit_frame, 8> stack;
-  push_emit_frame(stack, &input);
-  std::uint32_t root = 0;
-  while (!stack.empty()) {
-    emit_frame& top = stack.top();
-    const node* source = top.source;
-    const std::size_t count = source->children.size();
-    if (top.next < count) {
-      const std::size_t index = top.next++;
-#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
-      reflect::sanitize::runtime::check_patch_frame_next_witness(
-          count, top.next, reflect::sanitize::runtime::site_patch_emit_next);
-#endif
-      const node* child = &source->children[index];
-      if (child->kind == engine::kind::array ||
-          child->kind == engine::kind::object) {
-        push_emit_frame(stack, child);
-      } else {
-        const std::uint32_t id = emit_scalar_node(out, *child);
-        if (source->kind == engine::kind::array) {
-          top.elements.push(id);
-        } else {
-          top.members.push(engine::builder::object_entry{child->key, id});
-        }
-      }
-      continue;
-    }
-    std::uint32_t id = 0;
-    const engine::kind container_kind = source->kind;
-    if (container_kind == engine::kind::array) {
-      id = out.make_array_from(top.elements.data(), top.elements.size());
-    } else {
-      id = out.make_object_from(top.members.data(), top.members.size());
-    }
-    const node* completed = top.source;
-    stack.pop();
-    if (stack.empty()) {
-      root = id;
-    } else {
-      emit_frame& parent = stack.top();
-      if (parent.source->kind == engine::kind::array) {
-        parent.elements.push(id);
-      } else {
-        parent.members.push(
-            engine::builder::object_entry{completed->key, id});
-      }
-    }
-  }
-  return root;
-}
-
-inline engine::document to_document(const node& input) {
-  engine::builder out;
-  return out.finish(emit_node(out, input));
-}
-
 inline std::uint32_t emit_value_scalar(engine::builder& out,
                                        engine::value input) {
   switch (input.type()) {
@@ -740,18 +370,6 @@ inline std::uint32_t emit_value(engine::builder& out, engine::value input) {
   return root;
 }
 
-inline const node* find_member(const node& object, std::string_view key) {
-  if (object.kind != engine::kind::object) {
-    return nullptr;
-  }
-  for (const node& entry : object.children) {
-    if (entry.key == key) {
-      return &entry;
-    }
-  }
-  return nullptr;
-}
-
 inline bool int_equals_double(std::int64_t integer, double floating) noexcept {
   constexpr double limit = 9223372036854775808.0;  // 2^63
   if (!(floating >= -limit && floating < limit)) {
@@ -761,106 +379,6 @@ inline bool int_equals_double(std::int64_t integer, double floating) noexcept {
     return false;
   }
   return static_cast<std::int64_t>(floating) == integer;
-}
-
-inline bool leaf_equal(const node& left, const node& right) noexcept {
-  const bool left_number = left.kind == engine::kind::integer ||
-                           left.kind == engine::kind::floating;
-  const bool right_number = right.kind == engine::kind::integer ||
-                            right.kind == engine::kind::floating;
-  if (left_number && right_number) {
-    if (left.kind == engine::kind::integer &&
-        right.kind == engine::kind::integer) {
-      return left.integer == right.integer;
-    }
-    if (left.kind == engine::kind::floating &&
-        right.kind == engine::kind::floating) {
-      return left.floating == right.floating;
-    }
-    if (left.kind == engine::kind::integer) {
-      return int_equals_double(left.integer, right.floating);
-    }
-    return int_equals_double(right.integer, left.floating);
-  }
-  if (left.kind != right.kind) {
-    return false;
-  }
-  switch (left.kind) {
-    case engine::kind::null_value:
-      return true;
-    case engine::kind::boolean:
-      return left.boolean == right.boolean;
-    case engine::kind::string:
-      return left.string == right.string;
-    case engine::kind::array:
-    case engine::kind::object:
-      return false;
-    case engine::kind::integer:
-    case engine::kind::floating:
-      return false;
-  }
-  return false;
-}
-
-struct equal_frame {
-  const node* left = nullptr;
-  const node* right = nullptr;
-  std::size_t next = 0;
-  bool object = false;
-};
-
-inline bool equal(const node& left_root, const node& right_root) {
-  small_stack<equal_frame, 16> frames;
-  const node* left = &left_root;
-  const node* right = &right_root;
-  for (;;) {
-    if (left->kind == engine::kind::object &&
-        right->kind == engine::kind::object) {
-      if (left->children.size() != right->children.size()) {
-        return false;
-      }
-      frames.push(equal_frame{left, right, 0, true});
-    } else if (left->kind == engine::kind::array &&
-               right->kind == engine::kind::array) {
-      if (left->children.size() != right->children.size()) {
-        return false;
-      }
-      frames.push(equal_frame{left, right, 0, false});
-    } else if (!leaf_equal(*left, *right)) {
-      return false;
-    }
-
-    bool descended = false;
-    while (!frames.empty()) {
-      equal_frame& frame = frames.top();
-      if (frame.object) {
-        if (frame.next >= frame.left->children.size()) {
-          frames.pop();
-          continue;
-        }
-        const node& entry = frame.left->children[frame.next++];
-        const node* other = find_member(*frame.right, entry.key);
-        if (other == nullptr) {
-          return false;
-        }
-        left = &entry;
-        right = other;
-      } else {
-        if (frame.next >= frame.left->children.size()) {
-          frames.pop();
-          continue;
-        }
-        const std::size_t index = frame.next++;
-        left = &frame.left->children[index];
-        right = &frame.right->children[index];
-      }
-      descended = true;
-      break;
-    }
-    if (!descended) {
-      return true;
-    }
-  }
 }
 
 inline bool value_leaf_equal(engine::value left,
@@ -1093,28 +611,558 @@ inline bool parse_index(std::string_view token, std::size_t& out) noexcept {
   return true;
 }
 
-inline engine::result<const node*> resolve(const node& root,
-                                           const pointer& path) {
-  const node* current = &root;
+// Mutable working document used by apply_patch. Everything is stored in an
+// engine::builder (the final document storage) plus a compact per-node table
+// of kinds, scalar payloads, and container ranges. Operations mutate or
+// rebuild only the containers on the affected path, so applying a patch does
+// not convert the whole target document into a second node tree.
+struct direct_node {
+  engine::kind kind = engine::kind::null_value;
+  bool boolean = false;
+  std::uint32_t offset = 0;
+  std::uint32_t length = 0;
+  std::int64_t integer = 0;
+  double floating = 0.0;
+};
+
+struct direct_path_step {
+  std::uint32_t node_id = 0;
+  std::uint32_t child_index = 0;
+};
+
+using direct_path_chain = small_list<direct_path_step, 16>;
+
+struct direct_document {
+  engine::builder builder;
+  std::vector<direct_node> nodes;
+  std::uint32_t root = 0;
+
+  direct_document() { nodes.emplace_back(); }
+
+  void record(std::uint32_t id, direct_node meta) {
+    if (static_cast<std::size_t>(id) >= nodes.size()) {
+      nodes.resize(static_cast<std::size_t>(id) + 1);
+    }
+    nodes[id] = meta;
+  }
+
+  const direct_node& node(std::uint32_t id) const noexcept {
+    return nodes[id];
+  }
+
+  std::uint32_t make_null() {
+    const std::uint32_t id = builder.make_null();
+    direct_node meta;
+    meta.kind = engine::kind::null_value;
+    record(id, meta);
+    return id;
+  }
+
+  std::uint32_t make_bool(bool value) {
+    const std::uint32_t id = builder.make_bool(value);
+    direct_node meta;
+    meta.kind = engine::kind::boolean;
+    meta.boolean = value;
+    record(id, meta);
+    return id;
+  }
+
+  std::uint32_t make_int64(std::int64_t value) {
+    const std::uint32_t id = builder.make_int64(value);
+    direct_node meta;
+    meta.kind = engine::kind::integer;
+    meta.integer = value;
+    record(id, meta);
+    return id;
+  }
+
+  std::uint32_t make_double(double value) {
+    const std::uint32_t id = builder.make_double(value);
+    direct_node meta;
+    meta.kind = engine::kind::floating;
+    meta.floating = value;
+    record(id, meta);
+    return id;
+  }
+
+  std::uint32_t make_string(std::string_view value) {
+    const std::uint32_t offset = builder.append_text(value);
+    const std::uint32_t length =
+        static_cast<std::uint32_t>(value.size());
+    const std::uint32_t id = builder.make_string_range(offset, length);
+    direct_node meta;
+    meta.kind = engine::kind::string;
+    meta.offset = offset;
+    meta.length = length;
+    record(id, meta);
+    return id;
+  }
+
+  std::uint32_t make_string_range(std::uint32_t offset,
+                                  std::uint32_t length) {
+    const std::uint32_t id = builder.make_string_range(offset, length);
+    direct_node meta;
+    meta.kind = engine::kind::string;
+    meta.offset = offset;
+    meta.length = length;
+    record(id, meta);
+    return id;
+  }
+
+  std::uint32_t finish_array(std::size_t mark) {
+    const std::uint32_t id = builder.make_array_since(mark);
+    const std::size_t end = builder.element_mark();
+    direct_node meta;
+    meta.kind = engine::kind::array;
+    meta.offset = static_cast<std::uint32_t>(mark);
+    meta.length = static_cast<std::uint32_t>(end - mark);
+    record(id, meta);
+    return id;
+  }
+
+  std::uint32_t finish_object(std::size_t mark) {
+    const std::uint32_t id = builder.make_object_since(mark);
+    const std::size_t end = builder.member_mark();
+    direct_node meta;
+    meta.kind = engine::kind::object;
+    meta.offset = static_cast<std::uint32_t>(mark);
+    meta.length = static_cast<std::uint32_t>(end - mark);
+    record(id, meta);
+    return id;
+  }
+};
+
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+inline void direct_check_node_kind(engine::kind kind) noexcept {
+  reflect::sanitize::runtime::check_patch_node_witness(
+      static_cast<std::uint8_t>(kind),
+      reflect::sanitize::runtime::site_patch_copy_node);
+}
+#endif
+
+inline std::uint32_t direct_create_scalar(direct_document& doc,
+                                          engine::value input) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  direct_check_node_kind(input.type());
+#endif
+  switch (input.type()) {
+    case engine::kind::null_value:
+      return doc.make_null();
+    case engine::kind::boolean:
+      return doc.make_bool(input.as_bool());
+    case engine::kind::integer:
+      return doc.make_int64(input.as_int64());
+    case engine::kind::floating:
+      return doc.make_double(input.as_double());
+    case engine::kind::string:
+      return doc.make_string(input.as_string());
+    case engine::kind::array:
+    case engine::kind::object:
+      return doc.make_null();
+  }
+  return doc.make_null();
+}
+
+// Copies an engine value (canonicalizing duplicate object keys with the last
+// value at the first key position) into the working document in one pass.
+struct direct_copy_frame {
+  engine::value source;
+  std::string_view key;
+  std::size_t next = 0;
+  std::size_t count = 0;
+  bool object = false;
+  canonical_object_view canonical;
+  small_list<std::uint32_t, 4> elements;
+  small_list<engine::builder::object_entry, 8> members;
+};
+
+inline std::uint32_t copy_value_to_direct(direct_document& doc,
+                                          engine::value root) {
+  if (!is_container_value(root)) {
+    return direct_create_scalar(doc, root);
+  }
+  small_stack<direct_copy_frame, 8> stack;
+  direct_copy_frame root_frame;
+  root_frame.source = root;
+  root_frame.object = root.is_object();
+  if (root_frame.object) {
+    root_frame.canonical.build(root);
+    root_frame.count = root_frame.canonical.size();
+  } else {
+    root_frame.count = root.size();
+  }
+  stack.push(std::move(root_frame));
+  std::uint32_t root_id = 0;
+  while (!stack.empty()) {
+    direct_copy_frame& top = stack.top();
+    if (top.next < top.count) {
+      const std::size_t index = top.next++;
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      reflect::sanitize::runtime::check_patch_frame_next_witness(
+          top.count, top.next,
+          reflect::sanitize::runtime::site_patch_frame_next);
+#endif
+      engine::value child;
+      std::string_view key;
+      if (top.object) {
+        const canonical_member& member = top.canonical[index];
+        key = member.key;
+        child = member.value;
+      } else {
+        child = top.source[index];
+      }
+      if (is_container_value(child)) {
+        direct_copy_frame child_frame;
+        child_frame.source = child;
+        child_frame.key = key;
+        child_frame.object = child.is_object();
+        if (child_frame.object) {
+          child_frame.canonical.build(child);
+          child_frame.count = child_frame.canonical.size();
+        } else {
+          child_frame.count = child.size();
+        }
+        stack.push(std::move(child_frame));
+        continue;
+      }
+      const std::uint32_t child_id = direct_create_scalar(doc, child);
+      if (top.object) {
+        top.members.push(engine::builder::object_entry{key, child_id});
+      } else {
+        top.elements.push(child_id);
+      }
+      continue;
+    }
+    const bool object = top.object;
+    const std::string_view completed_key = top.key;
+    std::uint32_t id = 0;
+    if (object) {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      direct_check_node_kind(engine::kind::object);
+#endif
+      const std::size_t mark = doc.builder.member_mark();
+      for (std::size_t index = 0; index < top.members.size(); ++index) {
+        const engine::builder::object_entry& entry = top.members[index];
+        doc.builder.push_member(entry.key, entry.value);
+      }
+      id = doc.finish_object(mark);
+    } else {
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+      direct_check_node_kind(engine::kind::array);
+#endif
+      const std::size_t mark = doc.builder.element_mark();
+      for (std::size_t index = 0; index < top.elements.size(); ++index) {
+        doc.builder.push_element(top.elements[index]);
+      }
+      id = doc.finish_array(mark);
+    }
+    stack.pop();
+    if (stack.empty()) {
+      root_id = id;
+      break;
+    }
+    direct_copy_frame& parent = stack.top();
+    if (parent.object) {
+      parent.members.push(
+          engine::builder::object_entry{completed_key, id});
+    } else {
+      parent.elements.push(id);
+    }
+  }
+  return root_id;
+}
+
+inline std::uint32_t direct_clone_scalar(direct_document& doc,
+                                         const direct_node& source) {
+  switch (source.kind) {
+    case engine::kind::null_value:
+      return doc.make_null();
+    case engine::kind::boolean:
+      return doc.make_bool(source.boolean);
+    case engine::kind::integer:
+      return doc.make_int64(source.integer);
+    case engine::kind::floating:
+      return doc.make_double(source.floating);
+    case engine::kind::string:
+      return doc.make_string_range(source.offset, source.length);
+    case engine::kind::array:
+    case engine::kind::object:
+      return doc.make_null();
+  }
+  return doc.make_null();
+}
+
+struct direct_clone_frame {
+  direct_node source;
+  std::uint32_t parent_key_offset = 0;
+  std::uint32_t parent_key_length = 0;
+  std::size_t next = 0;
+  bool object = false;
+  small_list<std::uint32_t, 4> elements;
+  small_list<engine::builder::range_entry, 8> members;
+};
+
+// Clones a working subtree into new builder nodes. String bytes and object
+// keys are immutable arena ranges and are shared by offset; every container
+// gets its own node and child range so later mutations stay independent.
+inline std::uint32_t direct_clone_node(direct_document& doc,
+                                       std::uint32_t root_id) {
+  const direct_node root_meta = doc.node(root_id);
+  if (root_meta.kind != engine::kind::array &&
+      root_meta.kind != engine::kind::object) {
+    return direct_clone_scalar(doc, root_meta);
+  }
+  small_stack<direct_clone_frame, 8> stack;
+  direct_clone_frame root_frame;
+  root_frame.source = root_meta;
+  root_frame.object = root_meta.kind == engine::kind::object;
+  stack.push(std::move(root_frame));
+  std::uint32_t result_id = 0;
+  while (!stack.empty()) {
+    direct_clone_frame& top = stack.top();
+    const std::size_t count =
+        static_cast<std::size_t>(top.source.length);
+    if (top.next < count) {
+      const std::size_t index = top.next++;
+      std::uint32_t key_offset = 0;
+      std::uint32_t key_length = 0;
+      std::uint32_t child_id = 0;
+      if (top.object) {
+        const std::size_t member_index =
+            static_cast<std::size_t>(top.source.offset) + index;
+        key_offset = doc.builder.member_key_offset(member_index);
+        key_length = doc.builder.member_key_length(member_index);
+        child_id = doc.builder.member_value_index(member_index);
+      } else {
+        child_id = doc.builder.element_at(
+            static_cast<std::size_t>(top.source.offset) + index);
+      }
+      const direct_node child_meta = doc.node(child_id);
+      if (child_meta.kind == engine::kind::array ||
+          child_meta.kind == engine::kind::object) {
+        direct_clone_frame child_frame;
+        child_frame.source = child_meta;
+        child_frame.parent_key_offset = key_offset;
+        child_frame.parent_key_length = key_length;
+        child_frame.object = child_meta.kind == engine::kind::object;
+        stack.push(std::move(child_frame));
+        continue;
+      }
+      const std::uint32_t new_child =
+          direct_clone_scalar(doc, child_meta);
+      if (top.object) {
+        top.members.push(engine::builder::range_entry{
+            key_offset, key_length, new_child});
+      } else {
+        top.elements.push(new_child);
+      }
+      continue;
+    }
+    const bool object = top.object;
+    const std::uint32_t completed_key_offset = top.parent_key_offset;
+    const std::uint32_t completed_key_length = top.parent_key_length;
+    std::uint32_t id = 0;
+    if (object) {
+      const std::size_t mark = doc.builder.member_mark();
+      for (std::size_t index = 0; index < top.members.size(); ++index) {
+        const engine::builder::range_entry& entry = top.members[index];
+        doc.builder.push_member_range(entry.key_offset, entry.key_length,
+                                      entry.value_index);
+      }
+      id = doc.finish_object(mark);
+    } else {
+      const std::size_t mark = doc.builder.element_mark();
+      for (std::size_t index = 0; index < top.elements.size(); ++index) {
+        doc.builder.push_element(top.elements[index]);
+      }
+      id = doc.finish_array(mark);
+    }
+    stack.pop();
+    if (stack.empty()) {
+      result_id = id;
+      break;
+    }
+    direct_clone_frame& parent = stack.top();
+    if (parent.object) {
+      parent.members.push(engine::builder::range_entry{
+          completed_key_offset, completed_key_length, id});
+    } else {
+      parent.elements.push(id);
+    }
+  }
+  return result_id;
+}
+
+inline bool direct_leaf_equal(const direct_document& doc,
+                              const direct_node& left,
+                              engine::value right) {
+  const engine::kind left_kind = left.kind;
+  const engine::kind right_kind = right.type();
+  const bool left_number = left_kind == engine::kind::integer ||
+                           left_kind == engine::kind::floating;
+  const bool right_number = right_kind == engine::kind::integer ||
+                            right_kind == engine::kind::floating;
+  if (left_number && right_number) {
+    if (left_kind == engine::kind::integer &&
+        right_kind == engine::kind::integer) {
+      return left.integer == right.as_int64();
+    }
+    if (left_kind == engine::kind::floating &&
+        right_kind == engine::kind::floating) {
+      return left.floating == right.as_double();
+    }
+    if (left_kind == engine::kind::integer) {
+      return int_equals_double(left.integer, right.as_double());
+    }
+    return int_equals_double(right.as_int64(), left.floating);
+  }
+  if (left_kind != right_kind) {
+    return false;
+  }
+  switch (left_kind) {
+    case engine::kind::null_value:
+      return true;
+    case engine::kind::boolean:
+      return left.boolean == right.as_bool();
+    case engine::kind::string:
+      return doc.builder.text_view(left.offset, left.length) ==
+             right.as_string();
+    case engine::kind::array:
+    case engine::kind::object:
+      return false;
+    case engine::kind::integer:
+    case engine::kind::floating:
+      return false;
+  }
+  return false;
+}
+
+struct direct_equal_frame {
+  bool object = false;
+  engine::value right;
+  std::uint32_t left_base = 0;
+  std::uint32_t left_count = 0;
+  std::size_t next = 0;
+  canonical_object_view right_object;
+};
+
+inline bool direct_equal_value(const direct_document& doc,
+                               std::uint32_t left_root,
+                               engine::value right_root) {
+  small_stack<direct_equal_frame, 16> frames;
+  std::uint32_t left_id = left_root;
+  engine::value right = right_root;
+  for (;;) {
+    const direct_node left = doc.node(left_id);
+    const engine::kind left_kind = left.kind;
+    const engine::kind right_kind = right.type();
+    if (left_kind == engine::kind::object &&
+        right_kind == engine::kind::object) {
+      direct_equal_frame frame;
+      frame.object = true;
+      frame.right = right;
+      frame.left_base = left.offset;
+      frame.left_count = left.length;
+      frame.right_object.build(right);
+      if (static_cast<std::size_t>(frame.left_count) !=
+          frame.right_object.size()) {
+        return false;
+      }
+      frames.push(std::move(frame));
+    } else if (left_kind == engine::kind::array &&
+               right_kind == engine::kind::array) {
+      if (static_cast<std::size_t>(left.length) != right.size()) {
+        return false;
+      }
+      direct_equal_frame frame;
+      frame.right = right;
+      frame.left_base = left.offset;
+      frame.left_count = left.length;
+      frames.push(std::move(frame));
+    } else if (!direct_leaf_equal(doc, left, right)) {
+      return false;
+    }
+    bool descended = false;
+    while (!frames.empty()) {
+      direct_equal_frame& top = frames.top();
+      if (top.next >= static_cast<std::size_t>(top.left_count)) {
+        frames.pop();
+        continue;
+      }
+      const std::size_t index = top.next++;
+      std::uint32_t child_left = 0;
+      engine::value child_right;
+      if (top.object) {
+        const std::size_t member_index =
+            static_cast<std::size_t>(top.left_base) + index;
+        const std::string_view key =
+            doc.builder.member_key(member_index);
+        const canonical_member* other = top.right_object.find(key);
+        if (other == nullptr) {
+          return false;
+        }
+        child_left = doc.builder.member_value_index(member_index);
+        child_right = other->value;
+      } else {
+        child_left = doc.builder.element_at(
+            static_cast<std::size_t>(top.left_base) + index);
+        child_right = top.right[index];
+      }
+      left_id = child_left;
+      right = child_right;
+      descended = true;
+      break;
+    }
+    if (!descended) {
+      return true;
+    }
+  }
+}
+
+inline bool direct_find_member(const direct_document& doc,
+                               std::uint32_t object_id,
+                               std::string_view key,
+                               std::size_t& out_index) {
+  const direct_node object = doc.node(object_id);
+  const std::size_t count =
+      static_cast<std::size_t>(object.length);
+  for (std::size_t index = 0; index < count; ++index) {
+    const std::size_t member_index =
+        static_cast<std::size_t>(object.offset) + index;
+    if (doc.builder.member_key_equals(
+            member_index, key.data(), key.size())) {
+      out_index = index;
+      return true;
+    }
+  }
+  return false;
+}
+
+inline engine::result<std::uint32_t> direct_resolve(
+    const direct_document& doc, const pointer& path) {
+  std::uint32_t current = doc.root;
   for (const std::string& token : path.tokens) {
-    if (current->kind == engine::kind::object) {
-      const node* next = find_member(*current, token);
-      if (next == nullptr) {
+    const direct_node node = doc.node(current);
+    if (node.kind == engine::kind::object) {
+      std::size_t index = 0;
+      if (!direct_find_member(doc, current, token, index)) {
         return failure(engine::error_code::missing_key,
                        "missing key '" + token + "'", path.text);
       }
-      current = next;
-    } else if (current->kind == engine::kind::array) {
+      current = doc.builder.member_value_index(
+          static_cast<std::size_t>(node.offset) + index);
+    } else if (node.kind == engine::kind::array) {
       std::size_t index = 0;
       if (!parse_index(token, index)) {
         return failure(engine::error_code::invalid_pointer,
                        "invalid array index in pointer", path.text);
       }
-      if (index >= current->children.size()) {
+      if (index >= static_cast<std::size_t>(node.length)) {
         return failure(engine::error_code::out_of_range,
                        "array index out of range", path.text);
       }
-      current = &current->children[index];
+      current = doc.builder.element_at(
+          static_cast<std::size_t>(node.offset) + index);
     } else {
       return failure(engine::error_code::type_mismatch,
                      "pointer step into scalar value", path.text);
@@ -1123,151 +1171,299 @@ inline engine::result<const node*> resolve(const node& root,
   return current;
 }
 
-inline engine::result<node*> resolve_parent(node& root, const pointer& path) {
-  node* current = &root;
-  for (std::size_t token_index = 0; token_index + 1 < path.tokens.size();
+inline std::optional<engine::error> direct_resolve_parent(
+    const direct_document& doc, const pointer& path,
+    direct_path_chain& chain) {
+  chain.push(direct_path_step{doc.root, 0});
+  std::uint32_t current = doc.root;
+  const std::size_t parent_tokens = path.tokens.size() - 1;
+  for (std::size_t token_index = 0; token_index < parent_tokens;
        ++token_index) {
     const std::string& token = path.tokens[token_index];
-    if (current->kind == engine::kind::object) {
-      node* next = nullptr;
-      for (auto& entry : current->children) {
-        if (entry.key == token) {
-          next = &entry;
-          break;
-        }
+    const direct_node node = doc.node(current);
+    if (node.kind == engine::kind::object) {
+      std::size_t index = 0;
+      if (!direct_find_member(doc, current, token, index)) {
+        return parse_failure(engine::error_code::missing_key,
+                             "missing key '" + token + "'", path.text);
       }
-      if (next == nullptr) {
-        return failure(engine::error_code::missing_key,
-                       "missing key '" + token + "'", path.text);
-      }
-      current = next;
-    } else if (current->kind == engine::kind::array) {
+      current = doc.builder.member_value_index(
+          static_cast<std::size_t>(node.offset) + index);
+      chain.push(direct_path_step{
+          current, static_cast<std::uint32_t>(index)});
+    } else if (node.kind == engine::kind::array) {
       std::size_t index = 0;
       if (!parse_index(token, index)) {
-        return failure(engine::error_code::invalid_pointer,
-                       "invalid array index in pointer", path.text);
+        return parse_failure(engine::error_code::invalid_pointer,
+                             "invalid array index in pointer", path.text);
       }
-      if (index >= current->children.size()) {
-        return failure(engine::error_code::out_of_range,
-                       "array index out of range", path.text);
+      if (index >= static_cast<std::size_t>(node.length)) {
+        return parse_failure(engine::error_code::out_of_range,
+                             "array index out of range", path.text);
       }
-      current = &current->children[index];
+      current = doc.builder.element_at(
+          static_cast<std::size_t>(node.offset) + index);
+      chain.push(direct_path_step{
+          current, static_cast<std::uint32_t>(index)});
     } else {
-      return failure(engine::error_code::type_mismatch,
-                     "pointer step into scalar value", path.text);
+      return parse_failure(engine::error_code::type_mismatch,
+                           "pointer step into scalar value", path.text);
     }
   }
-  return current;
+  return std::nullopt;
 }
 
-inline std::optional<engine::error> add_at(node& root, const pointer& path,
-                                           node value) {
+inline std::uint32_t direct_rebuild_object_without(
+    direct_document& doc, std::uint32_t object_id,
+    std::size_t remove_index) {
+  const direct_node source = doc.node(object_id);
+  const std::size_t mark = doc.builder.member_mark();
+  const std::size_t count =
+      static_cast<std::size_t>(source.length);
+  for (std::size_t index = 0; index < count; ++index) {
+    if (index == remove_index) {
+      continue;
+    }
+    const std::size_t member_index =
+        static_cast<std::size_t>(source.offset) + index;
+    const std::uint32_t key_offset =
+        doc.builder.member_key_offset(member_index);
+    const std::uint32_t key_length =
+        doc.builder.member_key_length(member_index);
+    const std::uint32_t value =
+        doc.builder.member_value_index(member_index);
+    doc.builder.push_member_range(key_offset, key_length, value);
+  }
+  return doc.finish_object(mark);
+}
+
+inline std::uint32_t direct_rebuild_object_with_member(
+    direct_document& doc, std::uint32_t object_id,
+    std::string_view key, std::uint32_t value_id) {
+  const direct_node source = doc.node(object_id);
+  const std::uint32_t key_offset = doc.builder.append_text(key);
+  const std::uint32_t key_length =
+      static_cast<std::uint32_t>(key.size());
+  const std::size_t mark = doc.builder.member_mark();
+  const std::size_t count =
+      static_cast<std::size_t>(source.length);
+  for (std::size_t index = 0; index < count; ++index) {
+    const std::size_t member_index =
+        static_cast<std::size_t>(source.offset) + index;
+    const std::uint32_t existing_key_offset =
+        doc.builder.member_key_offset(member_index);
+    const std::uint32_t existing_key_length =
+        doc.builder.member_key_length(member_index);
+    const std::uint32_t existing_value =
+        doc.builder.member_value_index(member_index);
+    doc.builder.push_member_range(existing_key_offset,
+                                  existing_key_length, existing_value);
+  }
+  doc.builder.push_member_range(key_offset, key_length, value_id);
+  return doc.finish_object(mark);
+}
+
+inline std::uint32_t direct_rebuild_array_replace(
+    direct_document& doc, std::uint32_t array_id,
+    std::size_t replace_index, std::uint32_t value_id) {
+  const direct_node source = doc.node(array_id);
+  const std::size_t mark = doc.builder.element_mark();
+  const std::size_t count =
+      static_cast<std::size_t>(source.length);
+  for (std::size_t index = 0; index < count; ++index) {
+    if (index == replace_index) {
+      doc.builder.push_element(value_id);
+    } else {
+      doc.builder.push_element(doc.builder.element_at(
+          static_cast<std::size_t>(source.offset) + index));
+    }
+  }
+  return doc.finish_array(mark);
+}
+
+inline std::uint32_t direct_rebuild_array_insert(
+    direct_document& doc, std::uint32_t array_id,
+    std::size_t insert_index, std::uint32_t value_id) {
+  const direct_node source = doc.node(array_id);
+  const std::size_t mark = doc.builder.element_mark();
+  const std::size_t count =
+      static_cast<std::size_t>(source.length);
+  for (std::size_t index = 0; index < insert_index &&
+                              index < count;
+       ++index) {
+    doc.builder.push_element(doc.builder.element_at(
+        static_cast<std::size_t>(source.offset) + index));
+  }
+  doc.builder.push_element(value_id);
+  for (std::size_t index = insert_index; index < count; ++index) {
+    doc.builder.push_element(doc.builder.element_at(
+        static_cast<std::size_t>(source.offset) + index));
+  }
+  return doc.finish_array(mark);
+}
+
+inline std::uint32_t direct_rebuild_array_remove(
+    direct_document& doc, std::uint32_t array_id,
+    std::size_t remove_index) {
+  const direct_node source = doc.node(array_id);
+  const std::size_t mark = doc.builder.element_mark();
+  const std::size_t count =
+      static_cast<std::size_t>(source.length);
+  for (std::size_t index = 0; index < count; ++index) {
+    if (index == remove_index) {
+      continue;
+    }
+    doc.builder.push_element(doc.builder.element_at(
+        static_cast<std::size_t>(source.offset) + index));
+  }
+  return doc.finish_array(mark);
+}
+
+inline void direct_replace_in_ancestors(
+    direct_document& doc, const direct_path_chain& chain,
+    std::uint32_t new_node_id) {
+  std::uint32_t replacement = new_node_id;
+  for (std::size_t level = chain.size(); level > 1; --level) {
+    const direct_path_step parent_step = chain[level - 2];
+    const direct_path_step child_step = chain[level - 1];
+    const direct_node parent = doc.node(parent_step.node_id);
+    if (parent.kind == engine::kind::object) {
+      doc.builder.set_member_value_index(
+          static_cast<std::size_t>(parent.offset) +
+              child_step.child_index,
+          replacement);
+      return;
+    }
+    replacement = direct_rebuild_array_replace(
+        doc, parent_step.node_id, child_step.child_index, replacement);
+  }
+  doc.root = replacement;
+}
+
+inline std::optional<engine::error> direct_add_at(
+    direct_document& doc, const pointer& path,
+    std::uint32_t value_id) {
   if (path.tokens.empty()) {
-    root = std::move(value);
+    doc.root = value_id;
     return std::nullopt;
   }
-  engine::result<node*> parent_result = resolve_parent(root, path);
-  if (!parent_result) {
-    return std::move(parent_result.error());
+  direct_path_chain chain;
+  if (auto error = direct_resolve_parent(doc, path, chain)) {
+    return error;
   }
-  node& parent = **parent_result;
+  const std::uint32_t parent_id = chain[chain.size() - 1].node_id;
+  const direct_node parent = doc.node(parent_id);
   const std::string& token = path.tokens.back();
   if (parent.kind == engine::kind::object) {
-    for (node& entry : parent.children) {
-      if (entry.key == token) {
-        set_member_value(entry, std::move(value));
-        return std::nullopt;
-      }
+    std::size_t found = 0;
+    if (direct_find_member(doc, parent_id, token, found)) {
+      doc.builder.set_member_value_index(
+          static_cast<std::size_t>(parent.offset) + found,
+          value_id);
+      return std::nullopt;
     }
-    value.key = token;
-    parent.children.push_back(std::move(value));
+    const std::uint32_t new_id =
+        direct_rebuild_object_with_member(doc, parent_id, token,
+                                          value_id);
+    direct_replace_in_ancestors(doc, chain, new_id);
     return std::nullopt;
   }
   if (parent.kind == engine::kind::array) {
     if (token == "-") {
-      parent.children.push_back(std::move(value));
+      const std::uint32_t new_id = direct_rebuild_array_insert(
+          doc, parent_id,
+          static_cast<std::size_t>(parent.length), value_id);
+      direct_replace_in_ancestors(doc, chain, new_id);
       return std::nullopt;
     }
     std::size_t index = 0;
     if (!parse_index(token, index)) {
       return parse_failure(engine::error_code::invalid_pointer,
-                           "invalid array index in pointer", path.text);
+                           "invalid array index in pointer",
+                           path.text);
     }
-    if (index > parent.children.size()) {
+    if (index > static_cast<std::size_t>(parent.length)) {
       return parse_failure(engine::error_code::out_of_range,
                            "array index out of range", path.text);
     }
-    parent.children.insert(parent.children.begin() +
-                               static_cast<std::ptrdiff_t>(index),
-                           std::move(value));
+    const std::uint32_t new_id = direct_rebuild_array_insert(
+        doc, parent_id, index, value_id);
+    direct_replace_in_ancestors(doc, chain, new_id);
     return std::nullopt;
   }
   return parse_failure(engine::error_code::type_mismatch,
                        "pointer step into scalar value", path.text);
 }
 
-inline std::optional<engine::error> replace_at(node& root, const pointer& path,
-                                               node value) {
+inline std::optional<engine::error> direct_replace_at(
+    direct_document& doc, const pointer& path,
+    std::uint32_t value_id) {
   if (path.tokens.empty()) {
-    root = std::move(value);
+    doc.root = value_id;
     return std::nullopt;
   }
-  engine::result<node*> parent_result = resolve_parent(root, path);
-  if (!parent_result) {
-    return std::move(parent_result.error());
+  direct_path_chain chain;
+  if (auto error = direct_resolve_parent(doc, path, chain)) {
+    return error;
   }
-  node& parent = **parent_result;
+  const std::uint32_t parent_id = chain[chain.size() - 1].node_id;
+  const direct_node parent = doc.node(parent_id);
   const std::string& token = path.tokens.back();
   if (parent.kind == engine::kind::object) {
-    for (node& entry : parent.children) {
-      if (entry.key == token) {
-        set_member_value(entry, std::move(value));
-        return std::nullopt;
-      }
+    std::size_t found = 0;
+    if (!direct_find_member(doc, parent_id, token, found)) {
+      return parse_failure(engine::error_code::missing_key,
+                           "missing key '" + token + "'", path.text);
     }
-    return parse_failure(engine::error_code::missing_key,
-                         "missing key '" + token + "'", path.text);
+    doc.builder.set_member_value_index(
+        static_cast<std::size_t>(parent.offset) + found, value_id);
+    return std::nullopt;
   }
   if (parent.kind == engine::kind::array) {
     std::size_t index = 0;
     if (!parse_index(token, index)) {
       return parse_failure(engine::error_code::invalid_pointer,
-                           "invalid array index in pointer", path.text);
+                           "invalid array index in pointer",
+                           path.text);
     }
-    if (index >= parent.children.size()) {
+    if (index >= static_cast<std::size_t>(parent.length)) {
       return parse_failure(engine::error_code::out_of_range,
                            "array index out of range", path.text);
     }
-    parent.children[index] = std::move(value);
+    const std::uint32_t new_id = direct_rebuild_array_replace(
+        doc, parent_id, index, value_id);
+    direct_replace_in_ancestors(doc, chain, new_id);
     return std::nullopt;
   }
   return parse_failure(engine::error_code::type_mismatch,
                        "pointer step into scalar value", path.text);
 }
 
-inline engine::result<node> remove_at(node& root, const pointer& path) {
+inline engine::result<std::uint32_t> direct_remove_at(
+    direct_document& doc, const pointer& path) {
   if (path.tokens.empty()) {
     return failure(engine::error_code::invalid_pointer,
                    "cannot remove document root", path.text);
   }
-  engine::result<node*> parent_result = resolve_parent(root, path);
-  if (!parent_result) {
-    return std::unexpected<engine::error>{std::move(parent_result.error())};
+  direct_path_chain chain;
+  if (auto error = direct_resolve_parent(doc, path, chain)) {
+    return std::unexpected<engine::error>{std::move(*error)};
   }
-  node& parent = **parent_result;
+  const std::uint32_t parent_id = chain[chain.size() - 1].node_id;
+  const direct_node parent = doc.node(parent_id);
   const std::string& token = path.tokens.back();
   if (parent.kind == engine::kind::object) {
-    for (std::size_t index = 0; index < parent.children.size(); ++index) {
-      if (parent.children[index].key == token) {
-        node removed = std::move(parent.children[index]);
-        removed.key.clear();
-        parent.children.erase(parent.children.begin() +
-                              static_cast<std::ptrdiff_t>(index));
-        return removed;
-      }
+    std::size_t found = 0;
+    if (!direct_find_member(doc, parent_id, token, found)) {
+      return failure(engine::error_code::missing_key,
+                     "missing key '" + token + "'", path.text);
     }
-    return failure(engine::error_code::missing_key,
-                   "missing key '" + token + "'", path.text);
+    const std::uint32_t removed = doc.builder.member_value_index(
+        static_cast<std::size_t>(parent.offset) + found);
+    const std::uint32_t new_id =
+        direct_rebuild_object_without(doc, parent_id, found);
+    direct_replace_in_ancestors(doc, chain, new_id);
+    return removed;
   }
   if (parent.kind == engine::kind::array) {
     std::size_t index = 0;
@@ -1275,13 +1471,15 @@ inline engine::result<node> remove_at(node& root, const pointer& path) {
       return failure(engine::error_code::invalid_pointer,
                      "invalid array index in pointer", path.text);
     }
-    if (index >= parent.children.size()) {
+    if (index >= static_cast<std::size_t>(parent.length)) {
       return failure(engine::error_code::out_of_range,
                      "array index out of range", path.text);
     }
-    node removed = std::move(parent.children[index]);
-    parent.children.erase(parent.children.begin() +
-                          static_cast<std::ptrdiff_t>(index));
+    const std::uint32_t removed = doc.builder.element_at(
+        static_cast<std::size_t>(parent.offset) + index);
+    const std::uint32_t new_id =
+        direct_rebuild_array_remove(doc, parent_id, index);
+    direct_replace_in_ancestors(doc, chain, new_id);
     return removed;
   }
   return failure(engine::error_code::type_mismatch,
@@ -1614,7 +1812,11 @@ inline std::unexpected<engine::error> operation_failure(
 
 inline engine::result<engine::document> apply_patch(
     const engine::document& target_doc, const engine::document& patch_doc) {
-  detail::node result = detail::from_value(target_doc.root());
+  detail::direct_document result;
+  const std::size_t initial_nodes = target_doc.node_count() + 16;
+  result.nodes.reserve(initial_nodes);
+  result.builder.reserve(initial_nodes);
+  result.root = detail::copy_value_to_direct(result, target_doc.root());
   const engine::value patch_root = patch_doc.root();
   if (!patch_root.is_array()) {
     return detail::failure(engine::error_code::type_mismatch,
@@ -1637,7 +1839,8 @@ inline engine::result<engine::document> apply_patch(
     const std::size_t member_count = operation.size();
     for (std::size_t member_index = 0; member_index < member_count;
          ++member_index) {
-      const std::string_view member_name = operation.key_at(member_index);
+      const std::string_view member_name =
+          operation.key_at(member_index);
       if (member_name == "op") {
         op_member = operation[member_index];
       } else if (member_name == "path") {
@@ -1653,16 +1856,18 @@ inline engine::result<engine::document> apply_patch(
                                        "missing op", index);
     }
     if (!op_member->is_string()) {
-      return detail::operation_failure(engine::error_code::type_mismatch,
-                                       "op must be a string", index);
+      return detail::operation_failure(
+          engine::error_code::type_mismatch, "op must be a string",
+          index);
     }
     if (!path_member.has_value()) {
       return detail::operation_failure(engine::error_code::missing_key,
                                        "missing path", index);
     }
     if (!path_member->is_string()) {
-      return detail::operation_failure(engine::error_code::type_mismatch,
-                                       "path must be a string", index);
+      return detail::operation_failure(
+          engine::error_code::type_mismatch, "path must be a string",
+          index);
     }
     const std::string_view op_name = op_member->as_string();
     const std::string_view path_text = path_member->as_string();
@@ -1671,7 +1876,8 @@ inline engine::result<engine::document> apply_patch(
     if (kind == detail::patch_operation::unknown) {
       return detail::operation_failure(
           engine::error_code::syntax,
-          "unknown patch operation '" + std::string{op_name} + "'", index);
+          "unknown patch operation '" + std::string{op_name} + "'",
+          index);
     }
     const bool needs_value = kind == detail::patch_operation::add ||
                              kind == detail::patch_operation::replace ||
@@ -1684,12 +1890,13 @@ inline engine::result<engine::document> apply_patch(
     }
     if (needs_from) {
       if (!from_member.has_value()) {
-        return detail::operation_failure(engine::error_code::missing_key,
-                                         "missing from", index);
+        return detail::operation_failure(
+            engine::error_code::missing_key, "missing from", index);
       }
       if (!from_member->is_string()) {
-        return detail::operation_failure(engine::error_code::type_mismatch,
-                                         "from must be a string", index);
+        return detail::operation_failure(
+            engine::error_code::type_mismatch,
+            "from must be a string", index);
       }
     }
     if (const auto error = detail::parse_pointer(path_text, path)) {
@@ -1703,36 +1910,41 @@ inline engine::result<engine::document> apply_patch(
     }
     switch (kind) {
       case detail::patch_operation::add: {
-        detail::node value = detail::from_value(*value_member);
-        if (auto error = detail::add_at(result, path, std::move(value))) {
+        const std::uint32_t value_id =
+            detail::copy_value_to_direct(result, *value_member);
+        if (auto error =
+                detail::direct_add_at(result, path, value_id)) {
           return std::unexpected<engine::error>{std::move(*error)};
         }
         break;
       }
       case detail::patch_operation::remove: {
-        engine::result<detail::node> removed =
-            detail::remove_at(result, path);
+        engine::result<std::uint32_t> removed =
+            detail::direct_remove_at(result, path);
         if (!removed) {
-          return std::unexpected<engine::error>{std::move(removed.error())};
+          return std::unexpected<engine::error>{
+              std::move(removed.error())};
         }
         break;
       }
       case detail::patch_operation::replace: {
-        detail::node value = detail::from_value(*value_member);
+        const std::uint32_t value_id =
+            detail::copy_value_to_direct(result, *value_member);
         if (auto error =
-                detail::replace_at(result, path, std::move(value))) {
+                detail::direct_replace_at(result, path, value_id)) {
           return std::unexpected<engine::error>{std::move(*error)};
         }
         break;
       }
       case detail::patch_operation::test: {
-        engine::result<const detail::node*> found =
-            detail::resolve(result, path);
+        engine::result<std::uint32_t> found =
+            detail::direct_resolve(result, path);
         if (!found) {
-          return std::unexpected<engine::error>{std::move(found.error())};
+          return std::unexpected<engine::error>{
+              std::move(found.error())};
         }
-        const detail::node value = detail::from_value(*value_member);
-        if (!detail::equal(**found, value)) {
+        if (!detail::direct_equal_value(result, *found,
+                                         *value_member)) {
           return detail::failure(engine::error_code::conflict,
                                  "test failed: values are not equal",
                                  std::string{path_text});
@@ -1741,18 +1953,19 @@ inline engine::result<engine::document> apply_patch(
       }
       case detail::patch_operation::move: {
         if (from.tokens == path.tokens) {
-          engine::result<const detail::node*> found =
-              detail::resolve(result, from);
+          engine::result<std::uint32_t> found =
+              detail::direct_resolve(result, from);
           if (!found) {
-            return std::unexpected<engine::error>{std::move(found.error())};
+            return std::unexpected<engine::error>{
+                std::move(found.error())};
           }
           break;
         }
         bool destination_inside_source = false;
         if (from.tokens.size() < path.tokens.size()) {
           destination_inside_source = true;
-          for (std::size_t token_index = 0; token_index < from.tokens.size();
-               ++token_index) {
+          for (std::size_t token_index = 0;
+               token_index < from.tokens.size(); ++token_index) {
             if (from.tokens[token_index] != path.tokens[token_index]) {
               destination_inside_source = false;
               break;
@@ -1760,38 +1973,42 @@ inline engine::result<engine::document> apply_patch(
           }
         }
         if (destination_inside_source) {
-          return detail::failure(engine::error_code::conflict,
-                                 "move destination is inside source",
-                                 std::string{path_text});
+          return detail::failure(
+              engine::error_code::conflict,
+              "move destination is inside source",
+              std::string{path_text});
         }
-        engine::result<detail::node> removed =
-            detail::remove_at(result, from);
+        engine::result<std::uint32_t> removed =
+            detail::direct_remove_at(result, from);
         if (!removed) {
-          return std::unexpected<engine::error>{std::move(removed.error())};
+          return std::unexpected<engine::error>{
+              std::move(removed.error())};
         }
         if (auto error =
-                detail::add_at(result, path, std::move(*removed))) {
+                detail::direct_add_at(result, path, *removed)) {
           return std::unexpected<engine::error>{std::move(*error)};
         }
         break;
       }
       case detail::patch_operation::copy:
       case detail::patch_operation::unknown: {
-        engine::result<const detail::node*> found =
-            detail::resolve(result, from);
+        engine::result<std::uint32_t> found =
+            detail::direct_resolve(result, from);
         if (!found) {
-          return std::unexpected<engine::error>{std::move(found.error())};
+          return std::unexpected<engine::error>{
+              std::move(found.error())};
         }
-        detail::node copied = **found;
+        const std::uint32_t copied =
+            detail::direct_clone_node(result, *found);
         if (auto error =
-                detail::add_at(result, path, std::move(copied))) {
+                detail::direct_add_at(result, path, copied)) {
           return std::unexpected<engine::error>{std::move(*error)};
         }
         break;
       }
     }
   }
-  return detail::to_document(result);
+  return result.builder.finish(result.root);
 }
 
 inline engine::result<engine::document> apply_patch(
