@@ -418,6 +418,148 @@ void expect_reference_match(const document& doc, std::string_view pointer,
             "invalid escape concealment in helpers");
     }};
 
+// @test api.pointer.parse_unescaped_and_escaped_paths
+[[maybe_unused]] static const registrar test_pointer_parse_paths{
+    "api.pointer.parse_unescaped_and_escaped_paths", [] {
+      // Unescaped fast path: no '~' anywhere, tokens copied byte for byte.
+      const struct {
+        std::string_view pointer;
+        token_sequence tokens;
+        const char* what;
+      } unescaped[] = {
+          {"/", {""}, "empty token"},
+          {"//", {"", ""}, "two empty tokens"},
+          {"/a/", {"a", ""}, "trailing empty token"},
+          {"/a//b", {"a", "", "b"}, "interior empty token"},
+          {"/0/00/01/-1/+1", {"0", "00", "01", "-1", "+1"},
+           "leading zeros and numeric-looking tokens"},
+          {"/%2F/$/$a", {"%2F", "$", "$a"},
+           "percent and dollar bytes preserved"},
+          {"/\xC3\xA9/\xE2\x82\xAC", {"\xC3\xA9", "\xE2\x82\xAC"},
+           "UTF-8 bytes preserved"},
+      };
+      for (const auto& entry : unescaped) {
+        check(entry.pointer.find('~') == std::string_view::npos,
+              std::string{entry.what} + " must stay on the unescaped path");
+        expect_tokens(parse_pointer_ok(entry.pointer), entry.tokens,
+                      std::string{entry.what} + " parse");
+        check(format(entry.tokens) == entry.pointer,
+              std::string{entry.what} + " format roundtrip");
+      }
+      const std::string unescaped_nul{"/a\0b/c\0", 7};
+      check(unescaped_nul.find('~') == std::string::npos,
+            "unescaped NUL pointer has no tilde");
+      expect_tokens(parse_pointer_ok(unescaped_nul),
+                    {std::string{"a\0b", 3}, std::string{"c\0", 2}},
+                    "unescaped embedded NUL tokens");
+      const std::string long_token_pointer = "/" + std::string(4096, 'x');
+      expect_tokens(parse_pointer_ok(long_token_pointer),
+                    {std::string(4096, 'x')},
+                    "unescaped long token");
+
+      // Escaped path: same shapes after '~' decoding, exercising both '~0'
+      // and '~1' plus empty tokens and embedded NUL bytes.
+      const std::string escaped_nul{"/a\0~0b/c~1", 10};
+      check(escaped_nul.find('~') != std::string::npos,
+            "escaped NUL pointer has a tilde");
+      expect_tokens(parse_pointer_ok(escaped_nul),
+                    {std::string{"a\0~b", 4}, "c/"},
+                    "escaped embedded NUL tokens");
+      expect_tokens(parse_pointer_ok("/\xC3\xA9~0/\xE2\x82\xAC~1x"),
+                    {"\xC3\xA9~", "\xE2\x82\xAC/x"},
+                    "escaped UTF-8 tokens");
+      expect_tokens(parse_pointer_ok("/0/00/01/-1/+1/~0"),
+                    {"0", "00", "01", "-1", "+1", "~"},
+                    "escaped numeric-looking and tilde tokens");
+
+      // Wide pointers on both paths: 1024 tokens with empty tokens mixed in.
+      std::string wide_unescaped;
+      std::string wide_escaped;
+      token_sequence wide_unescaped_tokens;
+      token_sequence wide_escaped_tokens;
+      for (std::size_t index = 0; index < 1024; ++index) {
+        const std::string suffix =
+            index % 7 == 0 ? std::string{""}
+                           : "k" + std::to_string(index);
+        wide_unescaped += "/" + suffix;
+        wide_unescaped_tokens.push_back(suffix);
+        const bool empty_escaped = index % 5 == 0;
+        const std::string escaped_token =
+            empty_escaped ? std::string{} : "a/b~c" + std::to_string(index);
+        const std::string escaped_encoded =
+            empty_escaped ? std::string{}
+                          : "a~1b~0c" + std::to_string(index);
+        wide_escaped += "/" + escaped_encoded;
+        wide_escaped_tokens.push_back(escaped_token);
+      }
+      expect_tokens(parse_pointer_ok(wide_unescaped),
+                    wide_unescaped_tokens,
+                    "wide unescaped pointer with empty tokens");
+      expect_tokens(parse_pointer_ok(wide_escaped), wide_escaped_tokens,
+                    "wide escaped pointer with empty tokens");
+
+      // Deep pointers (48 tokens) on both paths.
+      token_sequence deep_unescaped_tokens;
+      token_sequence deep_escaped_tokens;
+      std::string deep_unescaped;
+      std::string deep_escaped;
+      for (std::size_t level = 0; level < 48; ++level) {
+        const std::string plain = "k" + std::to_string(level);
+        deep_unescaped += "/" + plain;
+        deep_unescaped_tokens.push_back(plain);
+        const std::string escaped = "a/b~c" + std::to_string(level);
+        deep_escaped += "/a~1b~0c" + std::to_string(level);
+        deep_escaped_tokens.push_back(escaped);
+      }
+      expect_tokens(parse_pointer_ok(deep_unescaped), deep_unescaped_tokens,
+                    "deep unescaped pointer");
+      expect_tokens(parse_pointer_ok(deep_escaped), deep_escaped_tokens,
+                    "deep escaped pointer");
+      const std::string long_escaped_pointer =
+          "/" + std::string(2048, 'y') + "~0" + std::string(2048, 'z');
+      expect_tokens(parse_pointer_ok(long_escaped_pointer),
+                    {std::string(2048, 'y') + "~" +
+                     std::string(2048, 'z')},
+                    "long escaped token");
+
+      // Error priority: missing leading slash wins over invalid escapes,
+      // including pointers whose only tilde is an invalid escape.
+      const std::string_view bad_starters[] = {"~2", "x~2", "x/y~2",
+                                               "~0~2"};
+      for (const std::string_view pointer : bad_starters) {
+        expect_pointer_error(parse(pointer), error_code::invalid_pointer,
+                             "pointer must start with '/'", pointer,
+                             std::string{"parse bad starter "} +
+                                 quote(pointer));
+      }
+
+      // Invalid escapes fail before any token work and preserve the exact
+      // raw pointer path on both long unescaped-prefix and escaped-prefix
+      // inputs.
+      std::string long_plain_then_invalid = "/" + std::string(1024, 'p');
+      for (std::size_t index = 0; index < 64; ++index) {
+        long_plain_then_invalid += "/k" + std::to_string(index);
+      }
+      long_plain_then_invalid += "/tail~2";
+      expect_pointer_error(parse(long_plain_then_invalid),
+                           error_code::invalid_pointer,
+                           "invalid pointer escape",
+                           long_plain_then_invalid,
+                           "invalid escape after long unescaped prefix");
+      const std::string escaped_prefix_invalid =
+          "/a~0b~1c/~2/" + std::string(256, 'q');
+      expect_pointer_error(parse(escaped_prefix_invalid),
+                           error_code::invalid_pointer,
+                           "invalid pointer escape",
+                           escaped_prefix_invalid,
+                           "invalid escape after escaped prefix");
+      const std::string nul_invalid_escaped{"/a~0\0~2", 7};
+      expect_pointer_error(parse(nul_invalid_escaped),
+                           error_code::invalid_pointer,
+                           "invalid pointer escape", nul_invalid_escaped,
+                           "invalid escape after escaped NUL");
+    }};
+
 // @test api.pointer.resolve_rfc6901_examples
 [[maybe_unused]] static const registrar test_pointer_rfc_examples{
     "api.pointer.resolve_rfc6901_examples", [] {

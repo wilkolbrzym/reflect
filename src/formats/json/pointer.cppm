@@ -151,6 +151,38 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
     return detail::pointer_error(engine::error_code::invalid_pointer,
                                  "pointer must start with '/'", pointer);
   }
+  if (pointer.find('~') == std::string_view::npos) {
+    // Fast path for pointers without escapes: count separators with a simple
+    // loop that can be vectorized, then copy token bytes directly without
+    // per-character escape handling.
+    std::size_t token_count = 1;
+    for (std::size_t i = 1; i < pointer.size(); ++i) {
+      token_count += static_cast<std::size_t>(pointer[i] == '/');
+    }
+    token_sequence tokens;
+    tokens.reserve(token_count);
+    std::size_t position = 1;
+    for (;;) {
+      const std::size_t slash = pointer.find('/', position);
+      const std::size_t end =
+          slash == std::string_view::npos ? pointer.size() : slash;
+      const char* raw = pointer.data() + position;
+      const std::size_t length = end - position;
+      tokens.emplace_back();
+      tokens.back().resize_and_overwrite(
+          length, [raw, length](char* output, std::size_t) {
+            for (std::size_t i = 0; i < length; ++i) {
+              output[i] = raw[i];
+            }
+            return length;
+          });
+      if (slash == std::string_view::npos) {
+        break;
+      }
+      position = slash + 1;
+    }
+    return tokens;
+  }
   // Count tokens and validate all escapes in one pass before allocating, so
   // invalid pointers return without touching the token vector.
   std::size_t token_count = 1;
