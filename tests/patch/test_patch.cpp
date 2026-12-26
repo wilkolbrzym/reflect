@@ -2442,9 +2442,11 @@ void expect_diff_structure(const document& patch_document,
       if (applied) {
         expect_equal(render(*applied), render_expected(),
                      "repeated array edits result");
-        check(applied->node_count() <=
-                  target.node_count() + value_operations + 2,
-              "repeated array edits allocate one final array node");
+        expect_equal(applied->root().size(), expected.size(),
+                     "repeated array edits root shape");
+        check(applied->node_count() ==
+                  target.node_count() + value_operations + 1,
+              "repeated array edits append one final array node");
       }
 
       const document nested =
@@ -2591,9 +2593,11 @@ void expect_diff_structure(const document& patch_document,
       if (applied) {
         expect_equal(render(*applied), render_expected(),
                      "repeated object edits result");
-        check(applied->node_count() <=
-                  target.node_count() + value_operations + 4,
-              "repeated object edits allocate one final object node");
+        expect_equal(applied->root().size(), expected.size(),
+                     "repeated object edits root shape");
+        check(applied->node_count() ==
+                  target.node_count() + value_operations + 1,
+              "repeated object edits append one final object node");
       }
 
       const document nested = parse_ok(
@@ -2766,6 +2770,85 @@ void expect_diff_structure(const document& patch_document,
                 R"({"list":[{"o":{"y":2,"z":3}}],"copy":{"x":1,"y":2}})"},
             "nested mutable object copy and remap result");
       }
+    }};
+
+// @test patch.apply.node_count_and_shape
+[[maybe_unused]] static const registrar test_patch_apply_node_count_and_shape{
+    "patch.apply.node_count_and_shape", [] {
+      const auto expect_nodes = [](std::string_view target_text,
+                                   std::string_view patch_text,
+                                   std::size_t expected_delta,
+                                   std::string_view expected_result,
+                                   std::string_view what) {
+        const document target = parse_ok(target_text);
+        const std::size_t target_nodes = target.node_count();
+        auto applied = apply_patch(target, patch_text);
+        check(applied.has_value(), std::string{what} + ": applies");
+        if (!applied) {
+          return;
+        }
+        expect_equal(render(*applied), std::string{expected_result}, what);
+        const document expected_document = parse_ok(expected_result);
+        expect_equal(applied->root().size(),
+                     expected_document.root().size(),
+                     std::string{what} + ": root shape");
+        expect_equal(applied->node_count(),
+                     target_nodes + expected_delta,
+                     std::string{what} + ": stored node count");
+        auto repeated = apply_patch(target, patch_text);
+        check(repeated.has_value(), std::string{what} + ": repeats");
+        if (repeated) {
+          expect_equal(repeated->node_count(), applied->node_count(),
+                       std::string{what} + ": deterministic node count");
+          expect_equal(render(*repeated), render(*applied),
+                       std::string{what} + ": deterministic result");
+        }
+        expect_equal(target.node_count(), target_nodes,
+                     std::string{what} + ": target node count unchanged");
+      };
+      expect_nodes("[1,2,3]",
+                   R"([{"op":"replace","path":"/0","value":9},)"
+                   R"({"op":"add","path":"/-","value":4},)"
+                   R"({"op":"remove","path":"/1"}])",
+                   3, "[9,3,4]",
+                   "root array edits finalize stored array once");
+      expect_nodes(R"({"a":1,"b":2})",
+                   R"([{"op":"add","path":"/c","value":3},)"
+                   R"({"op":"replace","path":"/a","value":4},)"
+                   R"({"op":"remove","path":"/b"}])",
+                   3, R"({"a":4,"c":3})",
+                   "root object edits finalize stored object once");
+      expect_nodes(R"({"a":[[1]]})",
+                   R"([{"op":"add","path":"/a/0/-","value":2},)"
+                   R"({"op":"replace","path":"/a/0/0","value":9}])",
+                   4, R"({"a":[[9,2]]})",
+                   "nested array edits finalize edited and enclosing arrays");
+      expect_nodes(R"({"list":[{"o":{"x":1}}]})",
+                   R"([{"op":"add","path":"/list/0/o/y","value":2},)"
+                   R"({"op":"add","path":"/list/-","value":{"z":3}}])",
+                   5, R"({"list":[{"o":{"x":1,"y":2}},{"z":3}]})",
+                   "nested object and array edits keep stored node count");
+      expect_nodes(R"({"a":{"x":1},"arr":[1]})",
+                   R"([{"op":"copy","from":"/a","path":"/b"},)"
+                   R"({"op":"add","path":"/a/y","value":2},)"
+                   R"({"op":"move","from":"/a","path":"/moved"}])",
+                   5, R"({"arr":[1],"b":{"x":1},"moved":{"x":1,"y":2}})",
+                   "copy and move edits snapshot nodes and finalize once");
+      expect_nodes("[1]",
+                   R"([{"op":"add","path":"/-","value":2},)"
+                   R"({"op":"replace","path":"","value":{"k":3}}])",
+                   3, R"({"k":3})",
+                   "root array replacement keeps copied replacement nodes");
+      expect_nodes(R"({"a":1})",
+                   R"([{"op":"add","path":"/b","value":2},)"
+                   R"({"op":"replace","path":"","value":[3]}])",
+                   3, "[3]",
+                   "root object replacement keeps copied replacement nodes");
+      expect_nodes(R"({"a":1})",
+                   R"([{"op":"add","path":"/b","value":2},)"
+                   R"({"op":"replace","path":"","value":5}])",
+                   2, "5",
+                   "root scalar replacement drops pending finalization");
     }};
 
 }  // namespace

@@ -1545,28 +1545,6 @@ inline std::optional<engine::error> direct_resolve_parent(
   return std::nullopt;
 }
 
-inline void direct_replace_in_ancestors(
-    direct_document& doc, const direct_path_chain& chain,
-    std::uint32_t new_node_id) {
-  if (chain.size() <= 1) {
-    doc.root = new_node_id;
-    return;
-  }
-  const direct_path_step parent_step = chain[chain.size() - 2];
-  const direct_path_step child_step = chain[chain.size() - 1];
-  const direct_node parent = doc.node(parent_step.node_id);
-  if (parent.kind == engine::kind::object) {
-    direct_object_set_value(doc, parent_step.node_id,
-                            child_step.child_index, new_node_id);
-  } else if (parent.kind == engine::kind::array) {
-    direct_array_set(doc, parent_step.node_id, child_step.child_index,
-                     new_node_id);
-  }
-  for (std::size_t level = 0; level + 1 < chain.size(); ++level) {
-    direct_mark_dirty(doc, chain[level].node_id);
-  }
-}
-
 inline std::optional<engine::error> direct_add_at(
     direct_document& doc, const pointer& path,
     std::uint32_t value_id) {
