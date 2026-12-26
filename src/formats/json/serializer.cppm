@@ -831,6 +831,78 @@ REFLECT_SERIALIZER_INLINE bool plain_text_is_clean(const char* data,
   return pos == size || !short_has_escape(data + pos, size - pos);
 }
 
+// Returns true when `text` is already valid escaped JSON content under
+// escape_non_ascii: every byte is in 0x20..0x7F and not quote or backslash.
+REFLECT_SERIALIZER_INLINE bool ascii_text_is_clean(const char* data,
+                                                   std::size_t size) noexcept {
+  constexpr std::uint64_t high_bits = 0x8080808080808080ULL;
+  if (size == 0U) {
+    return true;
+  }
+  if (size <= 8U) {
+    if (size >= 4U) {
+      std::uint32_t head = 0;
+      std::uint32_t tail = 0;
+      std::memcpy(&head, data, 4U);
+      std::memcpy(&tail, data + size - 4U, 4U);
+      const std::uint64_t word =
+          (static_cast<std::uint64_t>(tail) << 32U) | head;
+      return (static_cast<std::uint64_t>(escape_mask_word(word)) |
+              (word & high_bits)) == 0U;
+    }
+    if (size >= 2U) {
+      std::uint16_t head = 0;
+      std::uint16_t tail = 0;
+      std::memcpy(&head, data, 2U);
+      std::memcpy(&tail, data + size - 2U, 2U);
+      const std::uint32_t word =
+          (static_cast<std::uint32_t>(tail) << 16U) | head;
+      return (static_cast<std::uint32_t>(escape_mask_word(word)) |
+              (word & static_cast<std::uint32_t>(high_bits))) == 0U;
+    }
+    const unsigned char byte = static_cast<unsigned char>(data[0]);
+    return byte >= 0x20U && byte < 0x80U && byte != 0x22U && byte != 0x5CU;
+  }
+  if (size <= 16U) {
+    std::uint64_t head = 0;
+    std::uint64_t tail = 0;
+    std::memcpy(&head, data, 8U);
+    std::memcpy(&tail, data + size - 8U, 8U);
+    return (escape_mask(head) | escape_mask(tail) |
+            ((head | tail) & high_bits)) == 0U;
+  }
+  if (size <= 32U) {
+    std::uint64_t words[4] = {};
+    std::memcpy(&words[0], data, 8U);
+    std::memcpy(&words[1], data + 8U, 8U);
+    std::memcpy(&words[2], data + size - 16U, 8U);
+    std::memcpy(&words[3], data + size - 8U, 8U);
+    return (escape_mask(words[0]) | escape_mask(words[1]) |
+            escape_mask(words[2]) | escape_mask(words[3]) |
+            ((words[0] | words[1] | words[2] | words[3]) & high_bits)) == 0U;
+  }
+  std::size_t pos = 0;
+  while (size - pos >= 16U) {
+    std::uint64_t first = 0;
+    std::uint64_t second = 0;
+    std::memcpy(&first, data + pos, 8U);
+    std::memcpy(&second, data + pos + 8U, 8U);
+    if ((escape_mask(first) | escape_mask(second) |
+         ((first | second) & high_bits)) != 0U) {
+      return false;
+    }
+    pos += 16U;
+  }
+  while (pos < size) {
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte < 0x20U || byte >= 0x80U || byte == 0x22U || byte == 0x5CU) {
+      return false;
+    }
+    ++pos;
+  }
+  return true;
+}
+
 REFLECT_SERIALIZER_INLINE void write_quoted_short(output_buffer& out,
                                                   const char* data,
                                                   std::size_t size) {
@@ -1044,6 +1116,12 @@ inline void append_escaped_ascii_only(output_buffer& out,
       append_escaped_blocks_slow<true>(out, text);
       return;
     }
+    append_escaped_ascii_only_slow(out, text);
+    return;
+  }
+  if (ascii_text_is_clean(data, size)) {
+    write_quoted_clean(out, data, size);
+    return;
   }
   append_escaped_ascii_only_slow(out, text);
 }
@@ -1072,6 +1150,17 @@ REFLECT_SERIALIZER_INLINE void append_escaped_key(output_buffer& out,
     }
     append_escaped_plain(out, text);
   } else {
+    const char* const data = text.data();
+    const std::size_t size = text.size();
+    if (size <= 16U && ascii_text_is_clean(data, size)) {
+      char* const start = out.reserve_head(size + 3U);
+      start[0] = '"';
+      copy_bytes(start + 1U, data, size);
+      start[size + 1U] = '"';
+      start[size + 2U] = ':';
+      out.commit(start + size + 3U);
+      return;
+    }
     append_escaped_ascii_only(out, text);
   }
   out.put(':');
@@ -1102,6 +1191,18 @@ REFLECT_SERIALIZER_INLINE void append_escaped_key_pretty(
     }
     append_escaped_plain(out, text);
   } else {
+    const char* const data = text.data();
+    const std::size_t size = text.size();
+    if (size <= 16U && ascii_text_is_clean(data, size)) {
+      char* const start = out.reserve_head(size + 4U);
+      start[0] = '"';
+      copy_bytes(start + 1U, data, size);
+      start[size + 1U] = '"';
+      start[size + 2U] = ':';
+      start[size + 3U] = ' ';
+      out.commit(start + size + 4U);
+      return;
+    }
     append_escaped_ascii_only(out, text);
   }
   out.write_bytes(": ", 2U);
@@ -1395,7 +1496,7 @@ class serializer {
   // deeper containers use heap-backed iterative traversal with identical
   // output.
   static constexpr std::size_t kIterativeDepth = 32U;
-  static constexpr std::size_t kInlineSort = 8U;
+  static constexpr std::size_t kInlineSort = 16U;
 
   REFLECT_SERIALIZER_INLINE void write_item(const engine::value& current,
                                             std::size_t depth) {
@@ -1647,27 +1748,31 @@ class serializer {
 
   REFLECT_SERIALIZER_NOINLINE void write_object_sorted(
       const access::container& view, std::size_t depth, std::size_t count) {
-    keyed_member* ordered = nullptr;
+    REFLECT_SERIALIZER_UNINITIALIZED
     std::array<keyed_member, kInlineSort> inline_entries;
-    std::vector<keyed_member> heap_entries;
+    keyed_member* ordered = inline_entries.data();
+    std::size_t arena_base = 0;
+    bool arena_sorted = false;
     if (count <= kInlineSort) {
       for (std::size_t index = 0; index < count; ++index) {
         inline_entries[index] =
             keyed_member{access::object_key(view, index), index};
       }
       sort_keyed(inline_entries.data(), count);
-      ordered = inline_entries.data();
     } else {
-      heap_entries.reserve(count);
+      arena_base = sorted_arena_.size();
+      arena_sorted = true;
+      sorted_arena_.reserve(arena_base + count);
       for (std::size_t index = 0; index < count; ++index) {
-        heap_entries.push_back(
+        sorted_arena_.push_back(
             keyed_member{access::object_key(view, index), index});
       }
-      sort_keyed(heap_entries.data(), count);
-      ordered = heap_entries.data();
+      sort_keyed(sorted_arena_.data() + arena_base, count);
     }
     for (std::size_t position = 0; position < count; ++position) {
-      const keyed_member& entry = ordered[position];
+      const keyed_member entry =
+          arena_sorted ? sorted_arena_[arena_base + position]
+                       : ordered[position];
       if constexpr (Pretty) {
         newline_indent(depth + 1U, position != 0U);
         append_escaped_key_pretty<EscapeNonAscii>(out_, entry.key);
@@ -1679,6 +1784,9 @@ class serializer {
       }
       write_item(access::object_child(view, entry.index), depth + 1U);
     }
+    if (arena_sorted) {
+      sorted_arena_.resize(arena_base);
+    }
     if constexpr (Pretty) {
       newline_indent(depth);
     }
@@ -1686,6 +1794,7 @@ class serializer {
   }
 
   output_buffer out_;
+  std::vector<keyed_member> sorted_arena_;
   std::size_t indent_;
   bool sort_keys_;
 };
@@ -2130,19 +2239,48 @@ void validate_enum_tables(const T& input) {
   }
 }
 
+template <bool Pretty, bool EscapeNonAscii>
 class typed_serializer {
  public:
-  REFLECT_SERIALIZER_INLINE explicit typed_serializer(output_buffer& out) noexcept
-      : out_(out) {}
+  REFLECT_SERIALIZER_INLINE explicit typed_serializer(output_buffer& out,
+                                                       std::size_t indent) noexcept
+      : out_(out), indent_(indent) {}
 
   template <class T>
   void write(const T& input) {
-    write_node(input);
+    write_node(input, 0);
+  }
+
+  void terminate(bool trailing_newline) {
+    if (trailing_newline) {
+      out_.put('\n');
+    }
+    out_.flush();
   }
 
  private:
+  REFLECT_SERIALIZER_INLINE void newline_indent(std::size_t depth,
+                                                bool comma = false) {
+    if constexpr (Pretty) {
+      out_.put_separator_indent(depth * indent_, comma);
+    } else {
+      (void)depth;
+      (void)comma;
+    }
+  }
+
+  REFLECT_SERIALIZER_INLINE void write_key(std::string_view key) {
+    if constexpr (Pretty) {
+      append_escaped_key_pretty<EscapeNonAscii>(out_, key);
+    } else {
+      append_escaped_key<EscapeNonAscii>(out_, key);
+    }
+  }
+
   template <class T>
-  REFLECT_SERIALIZER_INLINE void write_node(const T& input) {
+  REFLECT_SERIALIZER_INLINE void write_node(const T& input,
+                                            std::size_t depth) {
+    (void)depth;
     using bare = typed_bare_t<T>;
     if constexpr (std::is_same_v<bare, bool>) {
       if (input) {
@@ -2174,12 +2312,12 @@ class typed_serializer {
       }
     } else if constexpr (std::is_same_v<bare, std::string> ||
                          std::is_same_v<bare, std::string_view>) {
-      append_escaped<false>(out_, std::string_view{input});
+      append_escaped<EscapeNonAscii>(out_, std::string_view{input});
     } else if constexpr (is_typed_optional_v<bare>) {
       if (!input.has_value()) {
         out_.write_bytes("null", 4U);
       } else {
-        write_node(*input);
+        write_node(*input, depth);
       }
     } else if constexpr (is_typed_vector_v<bare>) {
       using element_type = typename typed_vector_traits<bare>::value_type;
@@ -2187,13 +2325,20 @@ class typed_serializer {
       auto it = input.begin();
       if (it != input.end()) {
         if constexpr (std::is_same_v<element_type, bool>) {
+          if constexpr (Pretty) {
+            newline_indent(depth + 1U, false);
+          }
           if (*it) {
             out_.write_bytes("true", 4U);
           } else {
             out_.write_bytes("false", 5U);
           }
           for (++it; it != input.end(); ++it) {
-            out_.put(',');
+            if constexpr (Pretty) {
+              newline_indent(depth + 1U, true);
+            } else {
+              out_.put(',');
+            }
             if (*it) {
               out_.write_bytes("true", 4U);
             } else {
@@ -2201,17 +2346,33 @@ class typed_serializer {
             }
           }
         } else {
-          write_node(*it);
-          for (++it; it != input.end(); ++it) {
-            out_.put(',');
-            write_node(*it);
+          if constexpr (Pretty) {
+            newline_indent(depth + 1U, false);
           }
+          write_node(*it, depth + 1U);
+          for (++it; it != input.end(); ++it) {
+            if constexpr (Pretty) {
+              newline_indent(depth + 1U, true);
+            } else {
+              out_.put(',');
+            }
+            write_node(*it, depth + 1U);
+          }
+        }
+        if constexpr (Pretty) {
+          newline_indent(depth);
         }
       }
       out_.put(']');
     } else if constexpr (is_typed_fixed_sequence_v<bare>) {
       out_.put('[');
-      write_fixed(input, std::make_index_sequence<std::tuple_size_v<bare>>{});
+      constexpr std::size_t count = std::tuple_size_v<bare>;
+      if constexpr (count != 0U) {
+        write_fixed(input, depth, std::make_index_sequence<count>{});
+        if constexpr (Pretty) {
+          newline_indent(depth);
+        }
+      }
       out_.put(']');
     } else if constexpr (is_typed_map_v<bare>) {
       using key_type = typename typed_map_traits<bare>::key_type;
@@ -2220,36 +2381,47 @@ class typed_serializer {
                       "map key type must be std::string or std::string_view");
       } else {
         out_.put('{');
-        bool first = true;
         if constexpr (typed_map_traits<bare>::is_unordered) {
-          std::vector<const typename bare::value_type*> ordered;
-          ordered.reserve(input.size());
+          if (!input.empty()) {
+            std::vector<const typename bare::value_type*> ordered;
+            ordered.reserve(input.size());
+            for (const auto& entry : input) {
+              ordered.push_back(&entry);
+            }
+            std::sort(ordered.begin(), ordered.end(),
+                      [](const auto* left, const auto* right) {
+                        return typed_map_key_view(left->first) <
+                               typed_map_key_view(right->first);
+                      });
+            std::size_t index = 0;
+            for (const auto* entry : ordered) {
+              if constexpr (Pretty) {
+                newline_indent(depth + 1U, index != 0U);
+              } else if (index != 0U) {
+                out_.put(',');
+              }
+              ++index;
+              write_key(typed_map_key_view(entry->first));
+              write_node(entry->second, depth + 1U);
+            }
+            if constexpr (Pretty) {
+              newline_indent(depth);
+            }
+          }
+        } else if (!input.empty()) {
+          std::size_t index = 0;
           for (const auto& entry : input) {
-            ordered.push_back(&entry);
-          }
-          std::sort(ordered.begin(), ordered.end(),
-                    [](const auto* left, const auto* right) {
-                      return typed_map_key_view(left->first) <
-                             typed_map_key_view(right->first);
-                    });
-          for (const auto* entry : ordered) {
-            if (!first) {
+            if constexpr (Pretty) {
+              newline_indent(depth + 1U, index != 0U);
+            } else if (index != 0U) {
               out_.put(',');
             }
-            first = false;
-            append_escaped_key<false>(out_, typed_map_key_view(entry->first));
-            write_node(entry->second);
+            ++index;
+            write_key(typed_map_key_view(entry.first));
+            write_node(entry.second, depth + 1U);
           }
-        } else {
-          auto it = input.begin();
-          if (it != input.end()) {
-            append_escaped_key<false>(out_, typed_map_key_view(it->first));
-            write_node(it->second);
-            for (++it; it != input.end(); ++it) {
-              out_.put(',');
-              append_escaped_key<false>(out_, typed_map_key_view(it->first));
-              write_node(it->second);
-            }
+          if constexpr (Pretty) {
+            newline_indent(depth);
           }
         }
         out_.put('}');
@@ -2261,7 +2433,7 @@ class typed_serializer {
           throw std::invalid_argument(
               "enum value is not listed in reflect_enum");
         }
-        append_escaped<false>(out_, *name);
+        append_escaped<EscapeNonAscii>(out_, *name);
       } else {
         using underlying = std::underlying_type_t<bare>;
         if constexpr (std::is_same_v<underlying, bool>) {
@@ -2271,16 +2443,21 @@ class typed_serializer {
             out_.write_bytes("false", 5U);
           }
         } else {
-          write_node(static_cast<underlying>(input));
+          write_node(static_cast<underlying>(input), depth);
         }
       }
     } else if constexpr (typed_reflectable<bare>) {
       const auto& descriptors = reflect_fields(input);
       using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
       out_.put('{');
-      write_members(input, descriptors,
-                    std::make_index_sequence<
-                        std::tuple_size_v<descriptors_type>>{});
+      constexpr std::size_t count = std::tuple_size_v<descriptors_type>;
+      if constexpr (count != 0U) {
+        write_members(input, descriptors, depth,
+                      std::make_index_sequence<count>{});
+        if constexpr (Pretty) {
+          newline_indent(depth);
+        }
+      }
       out_.put('}');
     } else {
       static_assert(typed_supported<bare>(),
@@ -2290,36 +2467,43 @@ class typed_serializer {
 
   template <std::size_t Index, class T, class Descriptor>
   REFLECT_SERIALIZER_INLINE void write_member_field(
-      const T& input, const Descriptor& item) {
-    if constexpr (Index != 0U) {
+      const T& input, const Descriptor& item, std::size_t depth) {
+    if constexpr (Pretty) {
+      newline_indent(depth + 1U, Index != 0U);
+    } else if constexpr (Index != 0U) {
       out_.put(',');
     }
-    append_escaped_key<false>(out_, item.name);
-    write_node(input.*(item.member));
+    write_key(item.name);
+    write_node(input.*(item.member), depth + 1U);
   }
 
   template <class T, class Tuple, std::size_t... Index>
   REFLECT_SERIALIZER_INLINE void write_members(
-      const T& input, const Tuple& descriptors,
+      const T& input, const Tuple& descriptors, std::size_t depth,
       std::index_sequence<Index...>) {
-    (write_member_field<Index>(input, std::get<Index>(descriptors)), ...);
+    (write_member_field<Index>(input, std::get<Index>(descriptors), depth),
+     ...);
   }
 
   template <std::size_t Index, class T>
-  REFLECT_SERIALIZER_INLINE void write_fixed_element(const T& input) {
-    if constexpr (Index != 0U) {
+  REFLECT_SERIALIZER_INLINE void write_fixed_element(const T& input,
+                                                     std::size_t depth) {
+    if constexpr (Pretty) {
+      newline_indent(depth + 1U, Index != 0U);
+    } else if constexpr (Index != 0U) {
       out_.put(',');
     }
-    write_node(std::get<Index>(input));
+    write_node(std::get<Index>(input), depth + 1U);
   }
 
   template <class T, std::size_t... Index>
   REFLECT_SERIALIZER_INLINE void write_fixed(
-      const T& input, std::index_sequence<Index...>) {
-    (write_fixed_element<Index>(input), ...);
+      const T& input, std::size_t depth, std::index_sequence<Index...>) {
+    (write_fixed_element<Index>(input, depth), ...);
   }
 
   output_buffer& out_;
+  std::size_t indent_;
 };
 
 inline bool is_default_write_options(const write_options& options) noexcept {
@@ -2449,9 +2633,29 @@ REFLECT_SERIALIZER_NOINLINE void write_typed_buffered_into(
     std::string& out, const T& input) {
   REFLECT_SERIALIZER_UNINITIALIZED
   output_buffer buffer(out);
-  typed_serializer writer(buffer);
+  typed_serializer<false, false> writer(buffer, 2U);
   writer.write(input);
   buffer.flush();
+}
+
+template <bool EscapeNonAscii, class T>
+REFLECT_SERIALIZER_NOINLINE void write_typed_pretty_buffered_into(
+    std::string& out, const T& input, const write_options& options) {
+  REFLECT_SERIALIZER_UNINITIALIZED
+  output_buffer buffer(out);
+  typed_serializer<true, EscapeNonAscii> writer(buffer, options.indent);
+  writer.write(input);
+  writer.terminate(options.trailing_newline);
+}
+
+template <class T>
+void write_typed_pretty_into(std::string& out, const T& input,
+                             const write_options& options) {
+  if (options.escape_non_ascii) {
+    write_typed_pretty_buffered_into<true>(out, input, options);
+  } else {
+    write_typed_pretty_buffered_into<false>(out, input, options);
+  }
 }
 
 template <class T>
@@ -2537,6 +2741,11 @@ std::string stringify(const T& input, const write_options& options = {}) {
       detail::write_typed_into(out, input);
       return out;
     }
+    if (options.pretty && !options.sort_keys) {
+      std::string out;
+      detail::write_typed_pretty_into(out, input, options);
+      return out;
+    }
   }
   const engine::document doc = engine::to_document(input);
   return reflect::json::stringify(doc, options);
@@ -2562,6 +2771,24 @@ void stringify_to(std::string& out, const T& input,
       }
       out.clear();
       detail::write_typed_into(out, input);
+      return;
+    }
+    if (options.pretty && !options.sort_keys) {
+      if constexpr (detail::typed_contains_enum_table_v<T>) {
+        detail::validate_enum_tables(input);
+      }
+      bool aliases = false;
+      if constexpr (detail::typed_contains_string_v<T>) {
+        aliases = detail::view_aliases_output(input, out);
+      }
+      if (aliases) {
+        std::string serialized;
+        detail::write_typed_pretty_into(serialized, input, options);
+        out = std::move(serialized);
+        return;
+      }
+      out.clear();
+      detail::write_typed_pretty_into(out, input, options);
       return;
     }
   }

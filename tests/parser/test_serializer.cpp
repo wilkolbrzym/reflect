@@ -662,6 +662,26 @@ void expect_direct_equivalence(const T& value) {
   newline.trailing_newline = true;
   check_eq(reflect::json::stringify(value, newline),
            legacy_stringify(value, newline));
+
+  for (std::size_t indent = 0; indent <= 8; ++indent) {
+    for (const bool sorted_keys : {false, true}) {
+      for (const bool escape_ascii : {false, true}) {
+        for (const bool trailing : {false, true}) {
+          reflect::json::write_options matrix;
+          matrix.pretty = true;
+          matrix.indent = indent;
+          matrix.sort_keys = sorted_keys;
+          matrix.escape_non_ascii = escape_ascii;
+          matrix.trailing_newline = trailing;
+          const std::string expected_matrix = legacy_stringify(value, matrix);
+          check_eq(reflect::json::stringify(value, matrix), expected_matrix);
+          std::string reused_matrix = "stale output must be replaced";
+          reflect::json::stringify_to(reused_matrix, value, matrix);
+          check_eq(reused_matrix, expected_matrix);
+        }
+      }
+    }
+  }
 }
 
 serializer_test_payload make_payload() {
@@ -2909,5 +2929,185 @@ auto reflect_fields(const serializer_non_finite_payload&) {
         check_eq(reused, small_expected);
       }
     }};
+
+
+// @test serializer.pretty.options_golden_matrix
+[[maybe_unused]] static const registrar
+    test_serializer_pretty_options_golden_matrix{
+        "serializer.pretty.options_golden_matrix", [] {
+          const document doc = parse_ok(
+              R"json({"z":[1,{"b":"x","a":"y"}],"a":{},"e":[],"u":"A\u0000\"\\\t\u017c"})json");
+          const std::string unicode_text = "A\0\"\\\t\xC5\xBC";
+          const std::string root_unsorted[] = {"z", "a", "e", "u"};
+          const std::string root_sorted[] = {"a", "e", "u", "z"};
+          const auto expected_for = [&](std::size_t indent, bool sorted,
+                                        bool escape_ascii, bool newline) {
+            const std::string pad(indent, ' ');
+            const std::string pad2 = pad + pad;
+            const std::string pad3 = pad2 + pad;
+            const std::string u = reference_escape(unicode_text, escape_ascii);
+            std::string out = "{\n";
+            bool first = true;
+            const auto emit_key = [&](std::string_view key) {
+              if (!first) {
+                out += ",\n";
+              }
+              first = false;
+              out += pad;
+              out += reference_escape(key, escape_ascii);
+              out += ": ";
+            };
+            const auto& order = sorted ? root_sorted : root_unsorted;
+            for (std::size_t index = 0; index < 4U; ++index) {
+              const std::string& key = order[index];
+              emit_key(key);
+              if (key == "z") {
+                out += "[\n";
+                out += pad2;
+                out += "1,\n";
+                out += pad2;
+                out += "{\n";
+                const auto emit_nested = [&](std::string_view nested_key,
+                                             std::string_view nested_value,
+                                             bool last) {
+                  out += pad3;
+                  out += reference_escape(nested_key, escape_ascii);
+                  out += ": ";
+                  out += reference_escape(nested_value, escape_ascii);
+                  out += last ? "\n" : ",\n";
+                };
+                if (sorted) {
+                  emit_nested("a", "y", false);
+                  emit_nested("b", "x", true);
+                } else {
+                  emit_nested("b", "x", false);
+                  emit_nested("a", "y", true);
+                }
+                out += pad2;
+                out += "}\n";
+                out += pad;
+                out += "]";
+              } else if (key == "a") {
+                out += "{}";
+              } else if (key == "e") {
+                out += "[]";
+              } else {
+                out += u;
+              }
+            }
+            out += "\n}";
+            if (newline) {
+              out += "\n";
+            }
+            return out;
+          };
+          std::string reused(20000U, 'q');
+          for (std::size_t indent = 0; indent <= 8; ++indent) {
+            for (const bool sorted : {false, true}) {
+              for (const bool escape_ascii : {false, true}) {
+                for (const bool newline : {false, true}) {
+                  reflect::json::write_options options;
+                  options.pretty = true;
+                  options.indent = indent;
+                  options.sort_keys = sorted;
+                  options.escape_non_ascii = escape_ascii;
+                  options.trailing_newline = newline;
+                  const std::string expected =
+                      expected_for(indent, sorted, escape_ascii, newline);
+                  check_eq(reflect::json::stringify(doc, options), expected);
+                  check_eq(reflect::json::stringify(doc.root(), options),
+                           expected);
+                  reused.assign(20000U, 'q');
+                  reflect::json::stringify_to(reused, doc, options);
+                  check_eq(reused, expected);
+                  reused.assign(20000U, 'q');
+                  reflect::json::stringify_to(reused, doc.root(), options);
+                  check_eq(reused, expected);
+                  std::string stale = "stale";
+                  reflect::json::stringify_to(stale, doc, options);
+                  check_eq(stale, expected);
+                }
+              }
+            }
+          }
+        }};
+
+// @test serializer.pretty.duplicate_members_sorted
+[[maybe_unused]] static const registrar
+    test_serializer_pretty_duplicate_members_sorted{
+        "serializer.pretty.duplicate_members_sorted", [] {
+          builder b;
+          std::vector<builder::object_entry> entries;
+          entries.push_back(
+              builder::object_entry{"b", b.make_int64(1)});
+          entries.push_back(
+              builder::object_entry{"a", b.make_int64(2)});
+          entries.push_back(
+              builder::object_entry{"b", b.make_int64(3)});
+          entries.push_back(
+              builder::object_entry{"a", b.make_int64(4)});
+          const document doc = b.finish(b.make_object(std::move(entries)));
+          check_eq(reflect::json::stringify(doc),
+                   std::string{R"json({"b":1,"a":2,"b":3,"a":4})json"});
+          reflect::json::write_options pretty;
+          pretty.pretty = true;
+          pretty.indent = 2;
+          check_eq(reflect::json::stringify(doc, pretty),
+                   std::string{"{\n  \"b\": 1,\n  \"a\": 2,\n"
+                               "  \"b\": 3,\n  \"a\": 4\n}"});
+          pretty.sort_keys = true;
+          check_eq(reflect::json::stringify(doc, pretty),
+                   std::string{"{\n  \"a\": 2,\n  \"a\": 4,\n"
+                               "  \"b\": 1,\n  \"b\": 3\n}"});
+          pretty.indent = 0;
+          pretty.trailing_newline = true;
+          check_eq(reflect::json::stringify(doc, pretty),
+                   std::string{"{\n\"a\": 2,\n\"a\": 4,\n"
+                               "\"b\": 1,\n\"b\": 3\n}\n"});
+          std::string reused = "stale output";
+          reflect::json::stringify_to(reused, doc, pretty);
+          check_eq(reused, std::string{"{\n\"a\": 2,\n\"a\": 4,\n"
+                                       "\"b\": 1,\n\"b\": 3\n}\n"});
+        }};
+
+// @test serializer.typed.pretty_stringify_to_alias
+[[maybe_unused]] static const registrar
+    test_serializer_typed_pretty_stringify_to_alias{
+        "serializer.typed.pretty_stringify_to_alias", [] {
+          reflect::json::write_options pretty;
+          pretty.pretty = true;
+          pretty.indent = 4;
+          pretty.trailing_newline = true;
+          {
+            serializer_test_alias_holder holder{
+                "hello", 1, {"a", "b"}, std::string("note")};
+            const std::string expected = legacy_stringify(holder, pretty);
+            reflect::json::stringify_to(holder.name, holder, pretty);
+            check_eq(holder.name, expected);
+            check_eq(holder.count, 1);
+            check_eq(holder.tags.size(), std::size_t{2});
+            check_eq(*holder.note, std::string{"note"});
+          }
+          {
+            std::vector<std::string> values{"alpha", "beta"};
+            const std::string expected = legacy_stringify(values, pretty);
+            reflect::json::stringify_to(values[0], values, pretty);
+            check_eq(values[0], expected);
+            check_eq(values[1], std::string{"beta"});
+          }
+          {
+            std::optional<std::string> item = std::string("hello");
+            const std::string expected = legacy_stringify(item, pretty);
+            reflect::json::stringify_to(*item, item, pretty);
+            check_eq(*item, expected);
+          }
+          {
+            std::array<std::string, 2> items{"left", "right"};
+            const std::string expected = legacy_stringify(items, pretty);
+            reflect::json::stringify_to(items[1], items, pretty);
+            check_eq(items[1], expected);
+            check_eq(items[0], std::string{"left"});
+          }
+        }};
 
 }  // namespace
