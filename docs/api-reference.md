@@ -31,6 +31,7 @@ existing links and as a module coverage map.
   - [json/io.md](api/json/io.md) - `reflect.json.io`
   - [json/patch.md](api/json/patch.md) - `reflect.json.patch`
   - [json/pointer.md](api/json/pointer.md) - `reflect.json.pointer`
+  - [json/dom.md](api/json/dom.md) - `reflect.json.dom`
 
 ## Module map
 
@@ -38,7 +39,7 @@ The umbrella module is `reflect` (`import reflect;`), which exports
 `reflect.simd`, `reflect.engine`, `reflect.engine.reflection`,
 `reflect.engine.format`, and `reflect.json`. The `reflect.json` umbrella
 exports scanner, clean, on-demand, stream, validate, parser, serializer,
-reflection, builder, io, patch, and pointer; `reflect.json.lexer` is
+reflection, builder, io, patch, pointer, and dom; `reflect.json.lexer` is
 imported directly.
 
 | Module | Documentation |
@@ -64,6 +65,7 @@ imported directly.
 | `reflect.json.io` | [json/io.md](api/json/io.md) |
 | `reflect.json.patch` | [json/patch.md](api/json/patch.md) |
 | `reflect.json.pointer` | [json/pointer.md](api/json/pointer.md) |
+| `reflect.json.dom` | [json/dom.md](api/json/dom.md) |
 | `reflect.json.stream` | [json/stream.md](api/json/stream.md) |
 | `reflect.json.validate` | [json/validate.md](api/json/validate.md) |
 
