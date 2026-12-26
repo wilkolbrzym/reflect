@@ -980,6 +980,164 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       check_eq(root.key_at(63), std::string_view{"key_63"});
     }};
 
+// @test engine.value.object_literal_key_lookup
+[[maybe_unused]] static const registrar test_engine_value_object_literal_key_lookup{
+    "engine.value.object_literal_key_lookup", [] {
+      builder b;
+      std::vector<std::string> keys;
+      keys.reserve(90);
+      for (int i = 0; i < 72; ++i) {
+        keys.push_back("pad_" + std::to_string(i));
+      }
+      keys.push_back("");
+      keys.push_back("a");
+      keys.push_back("ab");
+      keys.push_back("abc");
+      keys.push_back("abcd");
+      keys.push_back("abcde");
+      keys.push_back("abcdef");
+      keys.push_back("abcdefg");
+      keys.push_back("abcdefgh");
+      keys.push_back("abcdefghi");
+      keys.push_back("abcdefghij");
+      keys.push_back("abcdefghijklmno");
+      keys.push_back("abcdefghijklmnop");
+      keys.push_back("abcdefghijklmnopqrstuvwxyz");
+      keys.push_back("dup");
+      keys.push_back("dup");
+      keys.push_back(std::string{"a\0b", 3});
+      keys.push_back("\xE2\x82\xAC key");
+      std::vector<std::uint32_t> values;
+      values.reserve(keys.size());
+      for (std::size_t i = 0; i < keys.size(); ++i) {
+        const std::int64_t expected = i < 72
+                                          ? static_cast<std::int64_t>(i)
+                                          : static_cast<std::int64_t>(100 + i - 72);
+        values.push_back(b.make_int64(expected));
+      }
+      std::vector<builder::object_entry> entries;
+      entries.reserve(keys.size());
+      for (std::size_t i = 0; i < keys.size(); ++i) {
+        entries.push_back(builder::object_entry{keys[i], values[i]});
+      }
+      document doc = b.finish(b.make_object(std::move(entries)));
+      check_eq(doc.root().size(), std::size_t{90});
+      check_eq(doc.root()["pad_0"].as_int64(), std::int64_t{0});
+      check_eq(doc.root()["pad_71"].as_int64(), std::int64_t{71});
+      check_eq(doc.root()[""].as_int64(), std::int64_t{100});
+      check_eq(doc.root()["a"].as_int64(), std::int64_t{101});
+      check_eq(doc.root()["ab"].as_int64(), std::int64_t{102});
+      check_eq(doc.root()["abc"].as_int64(), std::int64_t{103});
+      check_eq(doc.root()["abcd"].as_int64(), std::int64_t{104});
+      check_eq(doc.root()["abcde"].as_int64(), std::int64_t{105});
+      check_eq(doc.root()["abcdef"].as_int64(), std::int64_t{106});
+      check_eq(doc.root()["abcdefg"].as_int64(), std::int64_t{107});
+      check_eq(doc.root()["abcdefgh"].as_int64(), std::int64_t{108});
+      check_eq(doc.root()["abcdefghi"].as_int64(), std::int64_t{109});
+      check_eq(doc.root()["abcdefghij"].as_int64(), std::int64_t{110});
+      check_eq(doc.root()["abcdefghijklmno"].as_int64(), std::int64_t{111});
+      check_eq(doc.root()["abcdefghijklmnop"].as_int64(), std::int64_t{112});
+      check_eq(doc.root()["abcdefghijklmnopqrstuvwxyz"].as_int64(),
+               std::int64_t{113});
+      check_eq(doc.root()["dup"].as_int64(), std::int64_t{114});
+      check_eq(doc.root()["a\0b"].as_int64(), std::int64_t{116});
+      check_eq(doc.root()["\xE2\x82\xAC key"].as_int64(),
+               std::int64_t{117});
+      check_eq(doc.root()[std::string_view{"abc"}].as_int64(),
+               std::int64_t{103});
+      check_eq(doc.root()[std::string_view{"a\0b", 3}].as_int64(),
+               std::int64_t{116});
+      check_eq(doc.root()[std::string_view{"\xE2\x82\xAC key"}].as_int64(),
+               std::int64_t{117});
+      check(doc.root().contains("abcdefghijklmnop"), "wide key present");
+      check(!doc.root().contains("abcdefghijklmno "), "trailing space absent");
+      check(doc.root()["missing"].valid(),
+            "missing key on object returns stored null node");
+      check(doc.root()["missing"].is_null(), "missing literal key is null");
+      check_eq(doc.root()["missing"].as_int64(), std::int64_t{0});
+      check_eq(doc["abcdef"].as_int64(), std::int64_t{106});
+      check_eq(doc["pad_71"].as_int64(), std::int64_t{71});
+
+      for (int round = 0; round < 50; ++round) {
+        check_eq(doc.root()["abcdef"].as_int64(), std::int64_t{106});
+        check_eq(doc.root()[std::string_view{"abcdef"}].as_int64(),
+                 std::int64_t{106});
+        check_eq(doc.root()["dup"].as_int64(), std::int64_t{114});
+        check_eq(doc.root()[""].as_int64(), std::int64_t{100});
+        check_eq(doc.root()["missing"].is_null(), true);
+      }
+
+      const std::string key_copy{"abcdefghijklmnop"};
+      check_eq(doc.root()[key_copy].as_int64(), std::int64_t{112});
+
+      document moved{std::move(doc)};
+      check_eq(moved.root()["abcdefghijklmnop"].as_int64(),
+               std::int64_t{112});
+      check_eq(moved.root()[std::string_view{"a\0b", 3}].as_int64(),
+               std::int64_t{116});
+
+      builder non_object_builder;
+      const std::uint32_t scalar = non_object_builder.make_int64(1);
+      document scalar_doc =
+          non_object_builder.finish(non_object_builder.make_array({scalar}));
+      check(!scalar_doc.root()["a"].valid(),
+            "literal key lookup on array is invalid");
+      const document empty_doc;
+      check(!empty_doc.root()["a"].valid(),
+            "literal key lookup on default document is invalid");
+    }};
+
+// @test engine.value.object_literal_key_concurrent_reads
+[[maybe_unused]] static const registrar test_engine_value_object_literal_key_concurrent_reads{
+    "engine.value.object_literal_key_concurrent_reads", [] {
+      builder b;
+      std::vector<std::string> keys;
+      keys.reserve(40);
+      for (int i = 0; i < 32; ++i) {
+        keys.push_back("pad_" + std::to_string(i));
+      }
+      keys.push_back("target");
+      keys.push_back("");
+      keys.push_back(std::string{"a\0b", 3});
+      keys.push_back("\xE2\x82\xAC");
+      std::vector<std::uint32_t> values;
+      values.reserve(keys.size());
+      for (std::size_t i = 0; i < keys.size(); ++i) {
+        values.push_back(b.make_int64(static_cast<std::int64_t>(i + 1)));
+      }
+      std::vector<builder::object_entry> entries;
+      entries.reserve(keys.size());
+      for (std::size_t i = 0; i < keys.size(); ++i) {
+        entries.push_back(builder::object_entry{keys[i], values[i]});
+      }
+      const document doc = b.finish(b.make_object(std::move(entries)));
+      std::atomic<bool> ok{true};
+      auto reader = [&doc, &ok]() {
+        for (int round = 0; round < 200; ++round) {
+          if (doc.root()["target"].as_int64() != 33) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+          if (doc.root()[std::string_view{"target"}].as_int64() != 33) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+          if (doc.root()[""].as_int64() != 34) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+          if (doc.root()[std::string_view{"a\0b", 3}].as_int64() != 35) {
+            ok.store(false, std::memory_order_relaxed);
+          }
+        }
+      };
+      std::thread first(reader);
+      std::thread second(reader);
+      std::thread third(reader);
+      first.join();
+      second.join();
+      third.join();
+      check(ok.load(std::memory_order_relaxed),
+            "concurrent literal key lookups consistent");
+    }};
+
 // @test engine.value.object_duplicate_keys_first_wins
 [[maybe_unused]] static const registrar test_engine_value_object_duplicate_keys_first_wins{
     "engine.value.object_duplicate_keys_first_wins", [] {

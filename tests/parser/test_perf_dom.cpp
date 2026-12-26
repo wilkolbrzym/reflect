@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -220,6 +221,94 @@ void expect_parse_error(std::string_view input, std::size_t offset,
                          "duplicate object key",
                          "escaped reject",
                          options(duplicate_keys::reject));
+    }};
+
+// @test perf_dom.parser.literal_key_lookup_escaped_utf8
+[[maybe_unused]] static const registrar test_perf_dom_literal_key_escaped{
+    "perf_dom.parser.literal_key_lookup_escaped_utf8", [] {
+      const std::string input =
+          R"({"plain":1,"\u006bey":2,"caf\u00e9":3,"\u20ac":4,"":5,"a\u0000b":6,"dup":7,"pad":8,"dup":9})";
+      const document doc = parse_ok(input, {}, "escaped key input");
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{8});
+      check_eq(root["plain"].as_int64(), std::int64_t{1});
+      check_eq(root["key"].as_int64(), std::int64_t{2});
+      check_eq(root["caf\xC3\xA9"].as_int64(), std::int64_t{3});
+      check_eq(root["\xE2\x82\xAC"].as_int64(), std::int64_t{4});
+      check_eq(root[""].as_int64(), std::int64_t{5});
+      check_eq(root["a\0b"].as_int64(), std::int64_t{6});
+      check_eq(root["dup"].as_int64(), std::int64_t{9});
+      check_eq(root["pad"].as_int64(), std::int64_t{8});
+      check_eq(root[std::string_view{"key"}].as_int64(), std::int64_t{2});
+      check_eq(root[std::string_view{"caf\xC3\xA9"}].as_int64(),
+               std::int64_t{3});
+      check_eq(root[std::string_view{"a\0b", 3}].as_int64(),
+               std::int64_t{6});
+      const std::optional<value> found = root.find("key");
+      check(found.has_value() && found->as_int64() == 2, "escaped key find");
+      check(root["absent"].valid(),
+            "missing literal key on object returns stored null");
+      check(root["absent"].is_null(), "missing literal key is null");
+      check(!root.contains("absent"), "missing literal key absent");
+      check_eq(doc["plain"].as_int64(), std::int64_t{1});
+      check_eq(doc["key"].as_int64(), std::int64_t{2});
+      check_eq(doc["caf\xC3\xA9"].as_int64(), std::int64_t{3});
+      check_eq(doc["\xE2\x82\xAC"].as_int64(), std::int64_t{4});
+      check_eq(doc["a\0b"].as_int64(), std::int64_t{6});
+      for (int round = 0; round < 25; ++round) {
+        check_eq(doc.root()["key"].as_int64(), std::int64_t{2});
+        check_eq(doc.root()[std::string_view{"caf\xC3\xA9"}].as_int64(),
+                 std::int64_t{3});
+        check_eq(doc.root()["a\0b"].as_int64(), std::int64_t{6});
+        check_eq(doc.root()[""].as_int64(), std::int64_t{5});
+      }
+
+      using reflect::engine::format::duplicate_keys;
+      reflect::engine::format::parse_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      const document first =
+          parse_ok(input, first_options, "escaped key first wins");
+      check_eq(first.root()["dup"].as_int64(), std::int64_t{7});
+      check_eq(first.root().size(), std::size_t{8});
+      check_eq(first.root()["key"].as_int64(), std::int64_t{2});
+    }};
+
+// @test perf_dom.parser.wide_literal_key_lookup
+[[maybe_unused]] static const registrar test_perf_dom_wide_literal_key{
+    "perf_dom.parser.wide_literal_key_lookup", [] {
+      std::string input = "{";
+      for (int i = 0; i < 80; ++i) {
+        if (i != 0) {
+          input.push_back(',');
+        }
+        input += "\"pad_";
+        input += std::to_string(i);
+        input += "\":";
+        input += std::to_string(i);
+      }
+      input += R"(,"target":4242,"a":1,"ab":2,"abc":3,"same_len_a":4,"same_len_b":5,"":6})";
+      const document doc = parse_ok(input, {}, "wide literal input");
+      const value root = doc.root();
+      check_eq(root.size(), std::size_t{87});
+      check_eq(root["pad_0"].as_int64(), std::int64_t{0});
+      check_eq(root["pad_79"].as_int64(), std::int64_t{79});
+      check_eq(root["target"].as_int64(), std::int64_t{4242});
+      check_eq(root["a"].as_int64(), std::int64_t{1});
+      check_eq(root["ab"].as_int64(), std::int64_t{2});
+      check_eq(root["abc"].as_int64(), std::int64_t{3});
+      check_eq(root["same_len_a"].as_int64(), std::int64_t{4});
+      check_eq(root["same_len_b"].as_int64(), std::int64_t{5});
+      check_eq(root[""].as_int64(), std::int64_t{6});
+      check(root["missing"].valid(), "wide missing literal returns stored null");
+      check(root["missing"].is_null(), "wide missing literal is null");
+      check(!root.contains("missing"), "wide missing literal absent");
+      check_eq(doc["target"].as_int64(), std::int64_t{4242});
+      for (int round = 0; round < 25; ++round) {
+        check_eq(root["target"].as_int64(), std::int64_t{4242});
+        check_eq(root[std::string_view{"same_len_b"}].as_int64(),
+                 std::int64_t{5});
+        check_eq(root["pad_33"].as_int64(), std::int64_t{33});
+      }
     }};
 
 // @test perf_dom.parser.whitespace_fast_path
