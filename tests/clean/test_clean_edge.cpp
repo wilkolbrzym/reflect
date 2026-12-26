@@ -528,6 +528,165 @@ std::string hex64(std::uint64_t value) {
                std::string{R"({"0":3,"B":1,"_":4,"a":2})"});
     }};
 
+// @test clean.edge.canonical.keys_nul_utf8
+[[maybe_unused]] static const registrar test_clean_edge_canonical_keys_nul_utf8{
+    "clean.edge.canonical.keys_nul_utf8", [] {
+      check_eq(clean_ok(canonical(
+                   R"({"\u0000b":1,"\u0000a":2,"a":3,"\u0000":4,"":5})"),
+                   "nul key order"),
+               std::string{"{\"\":5,\"\\u0000\":4,\"\\u0000a\":2,"
+                           "\"\\u0000b\":1,\"a\":3}"});
+      check_eq(clean_ok(canonical(
+                   "{\"\\u00e9\":1,\"\xc3\xa9\":2,\"z\":3,"
+                   "\"\\u00e8\":4}"),
+                   "utf8 duplicate last wins"),
+               std::string{"{\"z\":3,\"\xc3\xa8\":4,\"\xc3\xa9\":2}"});
+      reflect::json::clean::canonical_options first;
+      first.duplicates = reflect::engine::format::duplicate_keys::first_wins;
+      check_eq(clean_ok(canonical(
+                   "{\"\\u00e9\":1,\"\xc3\xa9\":2,\"z\":3,"
+                   "\"\\u00e8\":4}", first),
+                   "utf8 duplicate first wins"),
+               std::string{"{\"z\":3,\"\xc3\xa8\":4,\"\xc3\xa9\":1}"});
+      check_eq(clean_ok(canonical(
+                   "{\"\\u00e9\":1,\"\xc3\xa9\":2}", first),
+                   "decoded utf8 duplicate"),
+               std::string{"{\"\xc3\xa9\":1}"});
+    }};
+
+// @test clean.edge.pretty.keys_nul_utf8_sorted
+[[maybe_unused]] static const registrar test_clean_edge_pretty_keys_nul_utf8{
+    "clean.edge.pretty.keys_nul_utf8_sorted", [] {
+      reflect::json::clean::pretty_options options;
+      options.sort_keys = true;
+      check_eq(clean_ok(pretty(
+                   R"({"\u0000b":1,"\u0000a":2,"a":3,"\u0000":4,"":5})",
+                   options),
+                   "nul sorted keys"),
+               std::string{"{\n  \"\": 5,\n  \"\\u0000\": 4,\n  "
+                           "\"\\u0000a\": 2,\n  \"\\u0000b\": 1,\n  "
+                           "\"a\": 3\n}"});
+      check_eq(clean_ok(pretty(
+                   "{\"\\u00e9\":1,\"b\":2,\"\xc3\xa9\":3,"
+                   "\"\\u00e8\":4}", options),
+                   "utf8 sorted keys keep lexemes"),
+               std::string{"{\n  \"b\": 2,\n  \"\\u00e8\": 4,\n  "
+                           "\"\\u00e9\": 1,\n  \"\xc3\xa9\": 3\n}"});
+      check_eq(clean_ok(pretty(
+                   R"({"\u0061":1,"a":2,"a":3,"\u0061":4})", options),
+                   "stable equal decoded keys"),
+               std::string{"{\n  \"\\u0061\": 1,\n  \"a\": 2,\n  "
+                           "\"a\": 3,\n  \"\\u0061\": 4\n}"});
+    }};
+
+// @test clean.edge.canonical.large_object
+[[maybe_unused]] static const registrar test_clean_edge_canonical_large_object{
+    "clean.edge.canonical.large_object", [] {
+      std::string input{"{"};
+      for (int i = 63; i >= 0; --i) {
+        if (i != 63) {
+          input.push_back(',');
+        }
+        input += "\"k";
+        input.push_back(static_cast<char>('0' + i / 10));
+        input.push_back(static_cast<char>('0' + i % 10));
+        input += "\":";
+        input += std::to_string(i);
+      }
+      input += R"(,"\u006b20":2000,"\u006b05":5000})";
+      std::string expected{"{"};
+      for (int i = 0; i < 64; ++i) {
+        if (i != 0) {
+          expected.push_back(',');
+        }
+        expected += "\"k";
+        expected.push_back(static_cast<char>('0' + i / 10));
+        expected.push_back(static_cast<char>('0' + i % 10));
+        expected += "\":";
+        if (i == 5) {
+          expected += "5000";
+        } else if (i == 20) {
+          expected += "2000";
+        } else {
+          expected += std::to_string(i);
+        }
+      }
+      expected.push_back('}');
+      check_eq(clean_ok(canonical(input), "large object last wins"),
+               expected);
+      reflect::json::clean::canonical_options first;
+      first.duplicates = reflect::engine::format::duplicate_keys::first_wins;
+      std::string expected_first{"{"};
+      for (int i = 0; i < 64; ++i) {
+        if (i != 0) {
+          expected_first.push_back(',');
+        }
+        expected_first += "\"k";
+        expected_first.push_back(static_cast<char>('0' + i / 10));
+        expected_first.push_back(static_cast<char>('0' + i % 10));
+        expected_first += "\":";
+        expected_first += std::to_string(i);
+      }
+      expected_first.push_back('}');
+      check_eq(clean_ok(canonical(input, first), "large object first wins"),
+               expected_first);
+      check_eq(clean_ok(canonical(expected, first), "large object idempotent"),
+               expected);
+      check_eq(clean_ok(canonical(expected), "large canonical idempotent"),
+               expected);
+    }};
+
+// @test clean.edge.canonical.deep_nested_objects
+[[maybe_unused]] static const registrar test_clean_edge_canonical_deep_nested{
+    "clean.edge.canonical.deep_nested_objects", [] {
+      constexpr int depth = 200;
+      std::string input{"null"};
+      for (int i = depth - 1; i >= 0; --i) {
+        input = "{\"b\":" + input + ",\"a\":" + std::to_string(i) + "}";
+      }
+      std::string expected{"null"};
+      for (int i = depth - 1; i >= 0; --i) {
+        expected =
+            "{\"a\":" + std::to_string(i) + ",\"b\":" + expected + "}";
+      }
+      check_eq(clean_ok(canonical(input), "deep canonical"), expected);
+      reflect::json::clean::pretty_options options;
+      options.sort_keys = true;
+      const std::string sorted = clean_ok(
+          pretty(input, options), "deep sorted pretty");
+      check_eq(clean_ok(canonical(sorted), "deep sorted canonical"), expected);
+      const std::string plain =
+          clean_ok(pretty(input), "deep plain pretty");
+      check_eq(clean_ok(canonical(plain), "deep canonical pretty"),
+               expected);
+    }};
+
+// @test clean.edge.canonical.pretty_sorted_equivalence
+[[maybe_unused]] static const registrar
+    test_clean_edge_canonical_pretty_sorted_equivalence{
+        "clean.edge.canonical.pretty_sorted_equivalence", [] {
+          const std::string samples[] = {
+              R"({"b":1,"a":{"d":2,"c":3},"b":4})",
+              R"({"\/":1,"/":2,"":3,"\u0000":4})",
+              "{\"\\u00e9\":1,\"z\":2,\"\\u00e8\":3,\"\xc3\xa9\":4}",
+              R"([{"b":[1,{"d":null,"c":true}],"a":"\u00e9"},[],{}])",
+          };
+          reflect::json::clean::pretty_options sorted_options;
+          sorted_options.sort_keys = true;
+          for (const std::string& sample : samples) {
+            const std::string canon =
+                clean_ok(canonical(sample), "sample canonical");
+            const std::string sorted = clean_ok(
+                pretty(sample, sorted_options), "sample sorted pretty");
+            check_eq(clean_ok(canonical(sorted), "sorted canonical"),
+                     canon);
+            const std::string plain = clean_ok(
+                pretty(sample), "sample plain pretty");
+            check_eq(clean_ok(canonical(plain), "plain canonical"),
+                     canon);
+          }
+        }};
+
 // @test clean.edge.canonical.whitespace_insensitive
 [[maybe_unused]] static const registrar test_clean_edge_canonical_space{
     "clean.edge.canonical.whitespace_insensitive", [] {
@@ -1166,6 +1325,169 @@ std::string hex64(std::uint64_t value) {
                clean_ok(shape(R"({"a":2})"), "duplicate single"));
     }};
 
+// @test clean.edge.shape.nul_and_utf8_keys
+[[maybe_unused]] static const registrar test_clean_edge_shape_nul_utf8{
+    "clean.edge.shape.nul_and_utf8_keys", [] {
+      const std::string input =
+          "{\"\\u0000\":1,\"\\u00e9\":2,\"\\u20ac\":3,"
+          "\"a\\u0000b\":4,\"\":5,\"A\":6,\"z\":7}";
+      const std::string expected =
+          "{\"type\":\"object\",\"fields\":{"
+          "\"\":{\"type\":\"integer\"},"
+          "\"\\u0000\":{\"type\":\"integer\"},"
+          "\"A\":{\"type\":\"integer\"},"
+          "\"a\\u0000b\":{\"type\":\"integer\"},"
+          "\"z\":{\"type\":\"integer\"},"
+          "\"\xc3\xa9\":{\"type\":\"integer\"},"
+          "\"\xe2\x82\xac\":{\"type\":\"integer\"}},"
+          "\"required\":[\"\",\"\\u0000\",\"A\",\"a\\u0000b\","
+          "\"z\",\"\xc3\xa9\",\"\xe2\x82\xac\"]}";
+      check_eq(clean_ok(shape(input), "nul utf8 shape"), expected);
+      auto reparsed = reflect::json::parse(expected);
+      check(reparsed.has_value(), "nul utf8 shape parses");
+      if (reparsed) {
+        check_eq(reparsed->root().size(), std::size_t{3});
+        check_eq(reparsed->root()["fields"].size(), std::size_t{7});
+      }
+    }};
+
+// @test clean.edge.shape.duplicate_keys
+[[maybe_unused]] static const registrar test_clean_edge_shape_duplicates{
+    "clean.edge.shape.duplicate_keys", [] {
+      check_eq(clean_ok(shape(R"({"a":1,"a":"x"})"), "duplicate mixed"),
+               clean_ok(shape(R"({"a":"x"})"), "duplicate mixed single"));
+      check_eq(clean_ok(shape(R"({"a":1,"\u0061":2.5})"), "duplicate escaped"),
+               clean_ok(shape(R"({"a":2.5})"), "duplicate escaped single"));
+      check_eq(
+          clean_ok(shape(R"([{"a":1},{"a":true,"a":2.5}])"),
+                   "duplicate array"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"number\"}},"
+                      "\"required\":[\"a\"]}}"});
+      check_eq(
+          clean_ok(shape(R"([{"a":1},{}])"), "empty object clears required"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"integer\"}},"
+                      "\"required\":[]}}"});
+      check_eq(
+          clean_ok(shape(R"([{},{"a":1}])"), "empty object first"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"integer\"}},"
+                      "\"required\":[]}}"});
+      check_eq(
+          clean_ok(shape(R"({"a":[{},{}]})"), "nested empty objects"),
+          std::string{"{\"type\":\"object\",\"fields\":{\"a\":{\"type\":"
+                      "\"array\",\"items\":{\"type\":\"object\",\"fields\":{},"
+                      "\"required\":[]}}},\"required\":[\"a\"]}"});
+      check_eq(clean_ok(shape(R"([[],[1],[],[]])"), "empty arrays"),
+               clean_ok(shape(R"([[1]])"), "empty arrays nonempty"));
+      check_eq(
+          clean_ok(shape(R"([{"a":{"b":1}},{"a":{}}])"), "nested required"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"object\",\"fields\":{"
+                      "\"b\":{\"type\":\"integer\"}},\"required\":[]}},"
+                      "\"required\":[\"a\"]}}"});
+      check_eq(
+          clean_ok(shape(R"([{"a":1},{"b":2},{"c":3,"a":4}])"),
+                   "required exhausted then new fields"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"integer\"},"
+                      "\"b\":{\"type\":\"integer\"},"
+                      "\"c\":{\"type\":\"integer\"}},"
+                      "\"required\":[]}}"});
+    }};
+
+// @test clean.edge.shape.large_and_deep
+[[maybe_unused]] static const registrar test_clean_edge_shape_large_deep{
+    "clean.edge.shape.large_and_deep", [] {
+      constexpr std::size_t kDepth = 200;
+      std::string deep;
+      deep.reserve(kDepth * 2 + 1);
+      for (std::size_t i = 0; i < kDepth; ++i) {
+        deep.push_back('[');
+      }
+      deep.push_back('1');
+      for (std::size_t i = 0; i < kDepth; ++i) {
+        deep.push_back(']');
+      }
+      std::string expected_deep;
+      expected_deep.reserve(64 + kDepth * 24);
+      for (std::size_t i = 0; i < kDepth; ++i) {
+        expected_deep += "{\"type\":\"array\",\"items\":";
+      }
+      expected_deep += "{\"type\":\"integer\"}";
+      expected_deep.append(kDepth, '}');
+      check_eq(clean_ok(shape(deep), "deep arrays"), expected_deep);
+
+      constexpr std::size_t kWide = 512;
+      const auto wide_key = [](std::size_t index) {
+        std::string key = "k";
+        key.push_back(static_cast<char>('0' + (index / 100U)));
+        key.push_back(static_cast<char>('0' + ((index / 10U) % 10U)));
+        key.push_back(static_cast<char>('0' + (index % 10U)));
+        return key;
+      };
+      std::string wide = "{";
+      for (std::size_t i = 0; i < kWide; ++i) {
+        if (i != 0) {
+          wide.push_back(',');
+        }
+        wide += "\"";
+        wide += wide_key(i);
+        wide += "\":";
+        wide += (i % 2 == 0) ? "1" : "\"x\"";
+      }
+      wide.push_back('}');
+      std::string expected_wide = "{\"type\":\"object\",\"fields\":{";
+      for (std::size_t i = 0; i < kWide; ++i) {
+        if (i != 0) {
+          expected_wide.push_back(',');
+        }
+        expected_wide += "\"";
+        expected_wide += wide_key(i);
+        expected_wide += "\":{\"type\":\"";
+        expected_wide += (i % 2 == 0) ? "integer" : "string";
+        expected_wide += "\"}";
+      }
+      expected_wide += "},\"required\":[";
+      for (std::size_t i = 0; i < kWide; ++i) {
+        if (i != 0) {
+          expected_wide.push_back(',');
+        }
+        expected_wide += "\"";
+        expected_wide += wide_key(i);
+        expected_wide += "\"";
+      }
+      expected_wide += "]}";
+      check_eq(clean_ok(shape(wide), "wide object"), expected_wide);
+
+      std::string large = "[";
+      for (std::size_t i = 0; i < 400; ++i) {
+        if (i != 0) {
+          large.push_back(',');
+        }
+        large += "{\"id\":";
+        large += std::to_string(i);
+        large += ",\"value\":";
+        large += (i % 3 == 0) ? "1" : ((i % 3 == 1) ? "1.5" : "true");
+        large += ",\"maybe\":";
+        large += (i % 4 == 0) ? "null" : "\"s\"";
+        if (i % 2 == 0) {
+          large += ",\"even\":true";
+        }
+        large.push_back('}');
+      }
+      large.push_back(']');
+      const std::string expected_large =
+          "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"fields\":{"
+          "\"even\":{\"type\":\"boolean\"},"
+          "\"id\":{\"type\":\"integer\"},"
+          "\"maybe\":{\"type\":\"mixed\"},"
+          "\"value\":{\"type\":\"mixed\"}},"
+          "\"required\":[\"id\",\"maybe\",\"value\"]}}";
+      check_eq(clean_ok(shape(large), "large array shape"), expected_large);
+    }};
+
 // @test clean.edge.errors_all_located
 [[maybe_unused]] static const registrar test_clean_edge_errors_located{
     "clean.edge.errors_all_located", [] {
@@ -1393,6 +1715,127 @@ std::string hex64(std::uint64_t value) {
       check(!empty_fp.has_value(), "empty fingerprint fails");
       if (!empty_fp) {
         check_eq(empty_fp.error().code, error_code::unexpected_eof);
+      }
+    }};
+
+// @test clean.edge.small_shape_fast_path_differential
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_fast_path{
+    "clean.edge.small_shape_fast_path_differential", [] {
+      const std::string padding(2048, ' ');
+      const std::string samples[] = {
+          R"({"a":1,"b":true,"c":null,"d":"x","e":[],"f":{}})",
+          R"([{"a":1,"b":2},{"b":3,"a":4.5},{"c":5}])",
+          R"([{"a":1,"a":2.5},{"a":3}])",
+          R"([{"z":[1,{"k":"v"}],"a":{"x":1}},{"z":[2.5],"a":{"y":2}}])",
+          R"([1,2.5,-0,9223372036854775807,-9223372036854775808,9223372036854775808])",
+          R"({"a":[1,2.5],"b":{"c":{"d":[true,false,null]}}})",
+          R"([[],{},"",[{}]])",
+          R"({"k00":0,"k01":1,"k02":2,"k03":3,"k04":4,"k05":5,"k06":6,"k07":7,"k08":8,"k09":9,"k10":10,"k11":11,"k12":12,"k13":13,"k14":14,"k15":15,"k16":16})",
+          "{\"\\u00e9\":1,\"a/b\":2,\"z\":3}",
+          "{\"\xc3\xa9\":1,\"a\":2,\"z\":3}",
+          R"({"a":1,"a":2,"b":3})",
+      };
+      for (const std::string& sample : samples) {
+        const std::string fast = clean_ok(shape(sample), "compact shape");
+        const std::string general =
+            clean_ok(shape(padding + sample), "padded shape");
+        check_eq(fast, general);
+      }
+    }};
+
+// @test clean.edge.small_shape_numbers_duplicates
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_rules{
+    "clean.edge.small_shape_numbers_duplicates", [] {
+      check_eq(clean_ok(shape("-0"), "negative zero integer"),
+               std::string{"{\"type\":\"integer\"}"});
+      check_eq(clean_ok(shape("1.0"), "decimal number"),
+               std::string{"{\"type\":\"number\"}"});
+      check_eq(clean_ok(shape("1e2"), "exponent number"),
+               std::string{"{\"type\":\"number\"}"});
+      check_eq(clean_ok(shape("9223372036854775807"), "int64 max"),
+               std::string{"{\"type\":\"integer\"}"});
+      check_eq(clean_ok(shape("-9223372036854775808"), "int64 min"),
+               std::string{"{\"type\":\"integer\"}"});
+      check_eq(clean_ok(shape("9223372036854775808"), "beyond int64"),
+               std::string{"{\"type\":\"number\"}"});
+      check_eq(
+          clean_ok(shape(R"([{"a":1,"b":2,"a":2.5},{"a":3,"c":4}])"),
+                   "duplicate last wins with required intersection"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"number\"},"
+                      "\"b\":{\"type\":\"integer\"},"
+                      "\"c\":{\"type\":\"integer\"}},"
+                      "\"required\":[\"a\"]}}"});
+      check_eq(clean_ok(shape(R"({"x":1,"x":2})"), "root duplicate"),
+               clean_ok(shape(R"({"x":2})"), "root single"));
+      expect_failure_message(shape("1e999"), 0,
+                             error_code::number_out_of_range,
+                             "number out of range", "shape overflow small");
+      expect_failure_message(shape("[1e999,2]"), 1,
+                             error_code::number_out_of_range,
+                             "number out of range", "shape overflow array");
+    }};
+
+// @test clean.edge.small_document_apis_differential
+[[maybe_unused]] static const registrar test_clean_edge_small_document_apis{
+    "clean.edge.small_document_apis_differential", [] {
+      const std::string padding(2048, ' ');
+      const std::string samples[] = {
+          R"({"id":12345,"name":"John Doe","active":true,"score":98.5,"tags":["a","b","c"],"meta":{"role":"admin","level":7}})",
+          R"([{"a":1,"b":[true,false,null]},{"b":[false],"c":"text"}])",
+          R"(["a\nb","\u00e9","", 1.0, -0, 1e2])",
+          R"({"b":2,"a":{"d":4,"c":3},"e":[1,2,3]})",
+      };
+      for (const std::string& sample : samples) {
+        const std::string padded = padding + sample;
+        check_eq(clean_ok(minify(sample), "minify compact"),
+                 clean_ok(minify(padded), "minify padded"));
+        check_eq(clean_ok(pretty(sample), "pretty compact"),
+                 clean_ok(pretty(padded), "pretty padded"));
+        check_eq(clean_ok(canonical(sample), "canonical compact"),
+                 clean_ok(canonical(padded), "canonical padded"));
+        auto compact_fp = fingerprint(sample);
+        auto padded_fp = fingerprint(padded);
+        check(compact_fp.has_value() && padded_fp.has_value(),
+              "fingerprint succeeds");
+        if (compact_fp && padded_fp) {
+          check_eq(compact_fp->value, padded_fp->value);
+        }
+      }
+    }};
+
+// @test clean.edge.small_shape_errors_differential
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_errors{
+    "clean.edge.small_shape_errors_differential", [] {
+      const std::string padding(2048, ' ');
+      const std::string samples[] = {
+          R"({"a":1,"b":[1,2,3,],"c":{"d":true}})",
+          R"({"a" 1})",
+          R"({"a":})",
+          R"({"a":1,})",
+          R"({"a":1} trailing)",
+          R"({"a":1e999})",
+          R"({"a":"\q"})",
+          R"({"a":[1,2})",
+          R"({"a":{"b":1})",
+          R"({"a":nul})",
+      };
+      for (const std::string& sample : samples) {
+        const auto compact = shape(sample);
+        const auto padded = shape(padding + sample);
+        check(!compact.has_value(), "compact malformed shape fails");
+        check(!padded.has_value(), "padded malformed shape fails");
+        if (!compact && !padded) {
+          check_eq(compact.error().message, padded.error().message);
+          check_eq(compact.error().code, padded.error().code);
+          check_eq(padded.error().offset,
+                   compact.error().offset + padding.size());
+          check_eq(padded.error().line, compact.error().line);
+          check_eq(
+              padded.error().column,
+              compact.error().column +
+                  static_cast<std::uint32_t>(padding.size()));
+        }
       }
     }};
 
