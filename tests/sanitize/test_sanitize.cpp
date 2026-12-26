@@ -547,6 +547,12 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
       check_eq(report.entries()[0].provenance[0].detail,
                std::string{"allocation 12"});
       check_eq(report.entries()[0].line, std::uint32_t{12});
+      check(report.entries()[0].error.detail.empty(),
+            "entry error detail view cleared");
+      check(report.entries()[0].error.path.empty(),
+            "entry error path view cleared");
+      check(report.entries()[0].error.provenance.empty(),
+            "entry error provenance view cleared");
 
       const std::string json = render_report_json(report, "ci", 9);
       check(json.find("\"mode\":\"ci\"") != std::string::npos,
@@ -596,6 +602,104 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
       check_eq(report.entries()[1].sequence, std::uint64_t{1});
       check_eq(report.entries()[2].sequence, std::uint64_t{2});
       check_eq(report.entries()[3].sequence, std::uint64_t{3});
+    }};
+
+// @test sanitize.report.entry_owns_text_after_source_lifetime
+[[maybe_unused]] static const registrar test_sanitize_report_entry_owns_text{
+    "sanitize.report.entry_owns_text_after_source_lifetime", [] {
+      report_builder report(4);
+      {
+        std::string detail = "owned detail";
+        std::string path = "/owned";
+        std::string provenance_detail = "owned provenance";
+        std::vector<provenance_entry> provenance{
+            provenance_entry{"alloc", 7, provenance_detail}};
+        diagnostic error{code::parser_pos_out_of_bounds, 1, 2, 3, 4, detail,
+                         path, std::span<const provenance_entry>{provenance}};
+        report.add(12, error,
+                   site_location{"src/owned.cppm", 8, 2, "owned"}, 3);
+        // Mutate and then destroy all caller-owned strings and arrays.
+        detail = "destroyed";
+        path.clear();
+        provenance_detail.clear();
+        provenance.clear();
+        error.detail = {};
+        error.path = {};
+        error.provenance = {};
+      }
+      check_eq(report.entries().size(), std::size_t{1});
+      const auto& entry = report.entries()[0];
+      check_eq(entry.detail, std::string{"owned detail"});
+      check_eq(entry.path, std::string{"/owned"});
+      check_eq(entry.file, std::string{"src/owned.cppm"});
+      check_eq(entry.function, std::string{"owned"});
+      check_eq(entry.provenance.size(), std::size_t{1});
+      check_eq(entry.provenance[0].kind, std::string{"alloc"});
+      check_eq(entry.provenance[0].detail, std::string{"owned provenance"});
+      check(entry.error.detail.empty() && entry.error.detail.data() == nullptr,
+            "entry error detail cleared after source destruction");
+      check(entry.error.path.empty() && entry.error.path.data() == nullptr,
+            "entry error path cleared after source destruction");
+      check(entry.error.provenance.empty() &&
+                entry.error.provenance.data() == nullptr,
+            "entry error provenance cleared after source destruction");
+      check_eq(entry.error.code_id, code::parser_pos_out_of_bounds);
+      check_eq(entry.error.limit, std::size_t{4});
+      const std::string json = render_report_json(report, "full", 9);
+      check(json.find("\"detail\":\"owned detail\"") != std::string::npos,
+            "owned detail rendered after source destruction");
+      check(json.find("\"provenance\":[{\"kind\":\"alloc\","
+                      "\"site_id\":7,\"detail\":\"owned provenance\"}]") !=
+                std::string::npos,
+            "owned provenance rendered after source destruction");
+    }};
+
+// @test sanitize.report.utf8_escaping_contract
+[[maybe_unused]] static const registrar test_sanitize_report_utf8_escaping{
+    "sanitize.report.utf8_escaping_contract", [] {
+      const std::string valid_utf8{"\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80"};
+      std::string detail = valid_utf8 + " bad " + std::string{"\x80", 1} +
+                           " lone " + std::string{"\xC3", 1} + " tail " +
+                           std::string{"\xC0\xAF", 2} + " overlong " +
+                           std::string{"\xED\xA0\x80", 3} +
+                           " surrogate \x7F truncated " +
+                           std::string{"\xE2\x82", 2};
+      report_builder report(2);
+      report.add(5, diagnostic{code::utf8_truncated, 1, 2, 3, 4, detail});
+      const std::string json = render_report_json(report, "full", 1);
+      const std::string expected_detail =
+          std::string{"\""} + valid_utf8 +
+          " bad \\u0080 lone \\u00c3 tail \\u00c0\\u00af overlong "
+          "\\u00ed\\u00a0\\u0080 surrogate \\u007f truncated \\u00e2\\u0082\"";
+      check(json.find("\"detail\":" + expected_detail) != std::string::npos,
+            "valid UTF-8 emitted unchanged and invalid bytes escaped");
+      check(json.find("\\u00c3\\u00a9") == std::string::npos,
+            "UTF-8 is not byte-wise escaped into mojibake");
+
+      std::string buffer(json.size() + 4U, static_cast<char>(0xAA));
+      const auto fixed = render_report_json_fixed(
+          report, buffer.data(), buffer.size(), "full", 1);
+      check(fixed.complete && fixed.size == json.size(),
+            "fixed renderer fits UTF-8 report");
+      check_eq(buffer.substr(0, json.size()), json);
+
+      std::string streamed;
+      const bool stream_ok = write_report_json(
+          [](void* context, const char* data,
+             std::size_t size) noexcept -> bool {
+            static_cast<std::string*>(context)->append(data, size);
+            return true;
+          },
+          &streamed, report, "full", 1);
+      check(stream_ok, "stream renderer succeeds on UTF-8 report");
+      check_eq(streamed, json);
+
+      check_eq(std::string{code_name(code::shadow_invalid_region)},
+               "shadow_invalid_region");
+      check_eq(std::string{code_name(code::shadow_invalid_provenance_kind)},
+               "shadow_invalid_provenance_kind");
+      check(category_of(code::shadow_invalid_region) == category::address,
+            "invalid region code uses address range");
     }};
 
 // @test sanitize.report.fixed_and_stream_writers

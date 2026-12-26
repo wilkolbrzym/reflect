@@ -115,6 +115,8 @@ enum class code : std::uint16_t {
   shadow_unmapped_access,
   shadow_provenance_mismatch,
   shadow_overlapping_allocation,
+  shadow_invalid_region,
+  shadow_invalid_provenance_kind,
   shadow_use_after_free = 3000,
   shadow_double_free,
   shadow_invalid_free,
@@ -252,6 +254,10 @@ inline constexpr std::string_view code_name(code value) noexcept {
       return "shadow_provenance_mismatch";
     case code::shadow_overlapping_allocation:
       return "shadow_overlapping_allocation";
+    case code::shadow_invalid_region:
+      return "shadow_invalid_region";
+    case code::shadow_invalid_provenance_kind:
+      return "shadow_invalid_provenance_kind";
     case code::shadow_use_after_free:
       return "shadow_use_after_free";
     case code::shadow_double_free:
@@ -1213,6 +1219,9 @@ struct owned_provenance {
   std::string detail;
 };
 
+// error holds only the scalar diagnostic fields. The detail, path, and
+// provenance views are cleared when the diagnostic is copied into the report;
+// the owning copies are detail, path, and provenance below.
 struct report_entry {
   std::uint64_t sequence = 0;
   std::uint32_t thread_id = 0;
@@ -1255,7 +1264,8 @@ class report_builder {
     entry.sequence = sequence;
     entry.thread_id = thread_id;
     entry.site_id = site_id;
-    entry.error = error;
+    entry.error = diagnostic{error.code_id, error.index, error.offset,
+                             error.length, error.limit};
     entry.file = std::string{location.file};
     entry.function = std::string{location.function};
     entry.line = location.line;
@@ -1385,28 +1395,93 @@ inline void append_optional_u32(Sink& out, std::uint32_t value) {
   append_unsigned(out, static_cast<std::uint64_t>(value));
 }
 
+// Returns the length of the valid UTF-8 sequence starting at index, or zero
+// when the leading byte or any continuation is invalid, overlong, a surrogate,
+// or above U+10FFFF.
+inline std::size_t utf8_sequence_length(std::string_view text,
+                                        std::size_t index) noexcept {
+  const unsigned char lead = static_cast<unsigned char>(text[index]);
+  std::size_t length = 0;
+  std::uint32_t codepoint = 0;
+  std::uint32_t minimum = 0;
+  if ((lead & 0xE0U) == 0xC0U) {
+    length = 2;
+    minimum = 0x80U;
+    codepoint = static_cast<std::uint32_t>(lead & 0x1FU);
+  } else if ((lead & 0xF0U) == 0xE0U) {
+    length = 3;
+    minimum = 0x800U;
+    codepoint = static_cast<std::uint32_t>(lead & 0x0FU);
+  } else if ((lead & 0xF8U) == 0xF0U) {
+    length = 4;
+    minimum = 0x10000U;
+    codepoint = static_cast<std::uint32_t>(lead & 0x07U);
+  } else {
+    return 0;
+  }
+  if (text.size() - index < length) {
+    return 0;
+  }
+  for (std::size_t offset = 1; offset < length; ++offset) {
+    const unsigned char byte =
+        static_cast<unsigned char>(text[index + offset]);
+    if ((byte & 0xC0U) != 0x80U) {
+      return 0;
+    }
+    codepoint = (codepoint << 6U) |
+                (static_cast<std::uint32_t>(byte) & 0x3FU);
+  }
+  if (codepoint < minimum || codepoint > 0x10FFFFU ||
+      (codepoint >= 0xD800U && codepoint <= 0xDFFFU)) {
+    return 0;
+  }
+  return length;
+}
+
+// JSON string escaping. ASCII control bytes below 0x20 and 0x7F, as well as
+// bytes that are not part of a valid UTF-8 sequence, use short escapes or
+// lowercase \u00xx escapes. Valid UTF-8 sequences are emitted unchanged.
 template <typename Sink>
 inline void append_escaped(Sink& out, std::string_view text) {
   constexpr char hex[] = "0123456789abcdef";
   out.push_back('"');
-  for (const char character : text) {
-    const unsigned char byte = static_cast<unsigned char>(character);
+  std::size_t index = 0;
+  while (index < text.size()) {
+    const unsigned char byte = static_cast<unsigned char>(text[index]);
     if (byte == '"') {
       out.append("\\\"");
+      ++index;
     } else if (byte == '\\') {
       out.append("\\\\");
+      ++index;
     } else if (byte == '\n') {
       out.append("\\n");
+      ++index;
     } else if (byte == '\r') {
       out.append("\\r");
+      ++index;
     } else if (byte == '\t') {
       out.append("\\t");
-    } else if (byte < 0x20U || byte >= 0x7FU) {
+      ++index;
+    } else if (byte < 0x20U || byte == 0x7FU) {
       out.append("\\u00");
       out.push_back(hex[(byte >> 4U) & 0x0FU]);
       out.push_back(hex[byte & 0x0FU]);
+      ++index;
+    } else if (byte < 0x80U) {
+      out.push_back(static_cast<char>(byte));
+      ++index;
     } else {
-      out.push_back(character);
+      const std::size_t length = utf8_sequence_length(text, index);
+      if (length != 0U) {
+        out.append(text.substr(index, length));
+        index += length;
+      } else {
+        out.append("\\u00");
+        out.push_back(hex[(byte >> 4U) & 0x0FU]);
+        out.push_back(hex[byte & 0x0FU]);
+        ++index;
+      }
     }
   }
   out.push_back('"');

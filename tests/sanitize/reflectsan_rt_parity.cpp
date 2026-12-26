@@ -971,7 +971,8 @@ void test_report_state() {
   check(static_cast<int>(category_of(static_cast<code>(65535U))) ==
             static_cast<int>(REFLECTSAN_RT_CATEGORY_CONFIG),
         "category config parity");
-  const std::uint16_t code_values[] = {1001U, 1027U, 3006U, 6012U};
+  const std::uint16_t code_values[] = {1001U, 1027U, 2006U, 2007U, 3006U,
+                                       6012U};
   for (const std::uint16_t code_value : code_values) {
     check(code_name(static_cast<code>(code_value)) ==
               std::string_view{reflectsan_rt_code_name(code_value)},
@@ -984,7 +985,8 @@ void test_report_state() {
   compare_report_stream(module, abi, "ci", no_value);
 
   const std::string path{"src/a.c"};
-  const std::string detail{"detail \"x\"\n\t\\\x01\x7f\xc3\xa9"};
+  const std::string detail{
+      "detail \"x\"\n\t\\\x01\x7f\xc3\xa9 \xe2\x82\xac \x80"};
   const std::string kind0{"alloc"};
   const std::string provenance_detail0{"root"};
   const std::string kind1{"copy"};
@@ -1414,8 +1416,9 @@ void compare_witness_state(const reflectsan_rt_witness_state& abi,
   check((abi.violation_seen != 0U) == module.violation_seen, label);
   check(abi.report.entry_count == module.report.entries().size(), label);
   check(abi.report.dropped_count == module.report.dropped_count(), label);
-  const std::string expected = core::render_report_json(
-      module.report, mode_name(module.options.selected_mode), core::no_value);
+  const std::string expected = reflect::sanitize::core::render_report_json(
+      module.report, mode_name(module.options.selected_mode),
+      reflect::sanitize::core::no_value);
   char buffer[8192];
   int complete = 0;
   const size_t length = reflectsan_rt_report_render_fixed(
@@ -1625,6 +1628,153 @@ void test_witness_parity() {
   reset_runtime(build_default_options());
 }
 
+void test_invalid_enum_and_mode_rejection() {
+  using namespace reflect::sanitize::core;
+  check(static_cast<code>(REFLECTSAN_RT_CODE_SHADOW_INVALID_REGION) ==
+            code::shadow_invalid_region,
+        "invalid region code parity");
+  check(static_cast<code>(REFLECTSAN_RT_CODE_SHADOW_INVALID_PROVENANCE_KIND) ==
+            code::shadow_invalid_provenance_kind,
+        "invalid provenance kind code parity");
+  check(code_name(code::shadow_invalid_region) == "shadow_invalid_region",
+        "invalid region core name");
+  check(code_name(code::shadow_invalid_provenance_kind) ==
+            "shadow_invalid_provenance_kind",
+        "invalid provenance kind core name");
+
+  reflectsan_rt_shadow_state state;
+  reflectsan_rt_diagnostic diag;
+  check(reflectsan_rt_shadow_init(&state, 32U, 0x1000U) == 1,
+        "invalid enum shadow init");
+  check(reflectsan_rt_shadow_allocate(
+            &state, 0x1000U, 8U, 5, 1U, 1U, -1, 0U, 0U, 0U, 0U,
+            &diag) == nullptr,
+        "out-of-range region rejected");
+  check(diag.code == REFLECTSAN_RT_CODE_SHADOW_INVALID_REGION,
+        "out-of-range region code");
+  check(diag.index == REFLECTSAN_RT_NO_VALUE &&
+            diag.offset == REFLECTSAN_RT_NO_VALUE &&
+            diag.length == REFLECTSAN_RT_NO_VALUE && diag.limit == 5U,
+        "out-of-range region diagnostic fields");
+  check(view(diag.detail) == "allocation region is out of range",
+        "out-of-range region detail");
+  check(reflectsan_rt_shadow_record_count(&state) == 0U,
+        "out-of-range region leaves state unchanged");
+  check(reflectsan_rt_shadow_allocate(
+            &state, 0x1000U, 8U, -1, 1U, 1U, -1, 0U, 0U, 0U, 0U,
+            &diag) == nullptr &&
+            diag.code == REFLECTSAN_RT_CODE_SHADOW_INVALID_REGION,
+        "negative region rejected");
+
+  int32_t node = 7;
+  check(reflectsan_rt_shadow_append_provenance(
+            &state, 6, 3U, -1, &node, &diag) == 0,
+        "out-of-range provenance kind rejected");
+  check(node == -1, "out-of-range provenance node output");
+  check(diag.code == REFLECTSAN_RT_CODE_SHADOW_INVALID_PROVENANCE_KIND,
+        "out-of-range provenance kind code");
+  check(diag.index == REFLECTSAN_RT_NO_VALUE &&
+            diag.offset == REFLECTSAN_RT_NO_VALUE &&
+            diag.length == REFLECTSAN_RT_NO_VALUE && diag.limit == 6U,
+        "out-of-range provenance diagnostic fields");
+  check(view(diag.detail) == "provenance kind is out of range",
+        "out-of-range provenance detail");
+  check(reflectsan_rt_shadow_provenance_count(&state) == 0U,
+        "out-of-range provenance leaves state unchanged");
+  check(reflectsan_rt_shadow_append_provenance(
+            &state, -1, 3U, -1, &node, &diag) == 0 &&
+            diag.code == REFLECTSAN_RT_CODE_SHADOW_INVALID_PROVENANCE_KIND,
+        "negative provenance kind rejected");
+
+  check(reflectsan_rt_shadow_allocate(
+            &state, 0x1000U, 8U, REFLECTSAN_RT_REGION_HEAP, 1U, 1U, -1,
+            0U, 0U, 0U, 0U, &diag) != nullptr,
+        "valid region still accepted");
+  check(reflectsan_rt_shadow_append_provenance(
+            &state, REFLECTSAN_RT_PROVENANCE_COPY, 3U, -1, &node,
+            &diag) == 1 && node == 0,
+        "valid provenance kind still accepted");
+
+  reflectsan_rt_options options;
+  check(reflectsan_rt_options_defaults(REFLECTSAN_RT_MODE_FULL,
+                                       &options) == 1,
+        "invalid mode options defaults");
+  reflectsan_rt_report_state report;
+  check(reflectsan_rt_report_init(&report, 2U) == 1,
+        "invalid mode report init");
+  const int invalid_modes[] = {-1, 4, 99};
+  for (const int invalid_mode : invalid_modes) {
+    options.mode = invalid_mode;
+    char buffer[512];
+    std::memset(buffer, 0xA5, sizeof(buffer));
+    int complete = -1;
+    check(reflectsan_rt_replay_canonical_options(
+              &options, buffer, sizeof(buffer), &complete) == 0U,
+          "invalid mode canonical options rejected");
+    check(complete == 0, "invalid mode canonical complete");
+    check(static_cast<unsigned char>(buffer[0]) == 0xA5U &&
+              static_cast<unsigned char>(buffer[sizeof(buffer) - 1U]) ==
+                  0xA5U,
+          "invalid mode canonical buffer untouched");
+    std::memset(buffer, 0xA5, sizeof(buffer));
+    complete = -1;
+    check(reflectsan_rt_replay_command(&options, buffer, sizeof(buffer),
+                                       &complete) == 0U,
+          "invalid mode command rejected");
+    check(complete == 0, "invalid mode command complete");
+    check(static_cast<unsigned char>(buffer[0]) == 0xA5U &&
+              static_cast<unsigned char>(buffer[sizeof(buffer) - 1U]) ==
+                  0xA5U,
+          "invalid mode command buffer untouched");
+    char sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+    std::memset(sha, 0xA5, sizeof(sha));
+    check(reflectsan_rt_replay_sha256(&options, "x", 1U, sha,
+                                      sizeof(sha)) == 0,
+          "invalid mode sha rejected");
+    check(static_cast<unsigned char>(sha[0]) == 0xA5U &&
+              static_cast<unsigned char>(sha[sizeof(sha) - 1U]) == 0xA5U,
+          "invalid mode sha untouched");
+    std::memset(buffer, 0xA5, sizeof(buffer));
+    complete = -1;
+    check(reflectsan_rt_replay_render_meta_fixed(
+              &options, &report, 1U, "abc", buffer, sizeof(buffer),
+              &complete) == 0U,
+          "invalid mode meta fixed rejected");
+    check(complete == 0, "invalid mode meta complete");
+    check(static_cast<unsigned char>(buffer[0]) == 0xA5U &&
+              static_cast<unsigned char>(buffer[sizeof(buffer) - 1U]) ==
+                  0xA5U,
+          "invalid mode meta buffer untouched");
+    parity_stream_context stream;
+    check(reflectsan_rt_replay_write_meta_json(
+              &options, &report, 1U, "abc", parity_stream_write,
+              &stream) == 0,
+          "invalid mode meta stream rejected");
+    check(stream.data.empty(), "invalid mode meta stream has no output");
+    reflectsan_rt_replay_artifact artifact;
+    std::memset(&artifact, 0xA5, sizeof(artifact));
+    reflectsan_rt_replay_error error;
+    std::memset(&error, 0xA5, sizeof(error));
+    check(reflectsan_rt_replay_write_artifact(
+              &options, &report, "x", 1U, REFLECTSAN_RT_NO_VALUE,
+              &artifact, &error) == 0,
+          "invalid mode artifact rejected");
+    check(error.code == REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
+          "invalid mode artifact error code");
+    check(view(error.detail) == "invalid mode",
+          "invalid mode artifact error detail");
+    check(artifact.sha256[0] == '\0' && artifact.directory[0] == '\0',
+          "invalid mode artifact outputs cleared");
+  }
+  options.mode = REFLECTSAN_RT_MODE_FULL;
+  char buffer[512];
+  int complete = -1;
+  check(reflectsan_rt_replay_canonical_options(
+            &options, buffer, sizeof(buffer), &complete) > 0U &&
+            complete == 1,
+        "valid mode restored");
+}
+
 }  // namespace
 
 int main() {
@@ -1632,6 +1782,7 @@ int main() {
   test_sites();
   test_options();
   test_shadow_state();
+  test_invalid_enum_and_mode_rejection();
   test_report_state();
   test_replay_metadata_and_hash();
   test_replay_artifact_writer();

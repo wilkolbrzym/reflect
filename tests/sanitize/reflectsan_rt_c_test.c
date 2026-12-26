@@ -279,6 +279,66 @@ static void test_shadow_names(void) {
                    (reflectsan_rt_provenance_kind)99), "unknown") == 0);
 }
 
+static void test_shadow_invalid_enums(void) {
+  reflectsan_rt_shadow_state state;
+  reflectsan_rt_diagnostic diag;
+  int32_t node = 7;
+  CHECK(reflectsan_rt_shadow_init(&state, 32U, 0x1000U) == 1);
+
+  CHECK(reflectsan_rt_shadow_allocate(
+            &state, 0x1000U, 8U, 5, 1U, 1U, -1, 0U, 0U, 0U, 0U,
+            &diag) == NULL);
+  check_diag(&diag, REFLECTSAN_RT_CODE_SHADOW_INVALID_REGION,
+             REFLECTSAN_RT_NO_VALUE, REFLECTSAN_RT_NO_VALUE,
+             REFLECTSAN_RT_NO_VALUE, 5U,
+             "allocation region is out of range");
+  CHECK(reflectsan_rt_shadow_record_count(&state) == 0U);
+
+  CHECK(reflectsan_rt_shadow_allocate(
+            &state, 0U, 8U, 99, 1U, 1U, -1, 0U, 0U, 0U, 0U,
+            &diag) == NULL);
+  check_diag(&diag, REFLECTSAN_RT_CODE_SHADOW_INVALID_REGION,
+             REFLECTSAN_RT_NO_VALUE, REFLECTSAN_RT_NO_VALUE,
+             REFLECTSAN_RT_NO_VALUE, 5U,
+             "allocation region is out of range");
+
+  CHECK(reflectsan_rt_shadow_allocate(
+            &state, 0x1000U, 8U, -1, 1U, 1U, -1, 0U, 0U, 0U, 0U,
+            &diag) == NULL);
+  CHECK(diag.code == REFLECTSAN_RT_CODE_SHADOW_INVALID_REGION);
+  CHECK(strcmp(diag.detail, "allocation region is out of range") == 0);
+  CHECK(reflectsan_rt_shadow_record_count(&state) == 0U);
+
+  CHECK(reflectsan_rt_shadow_allocate(
+            &state, 0x1000U, 8U, REFLECTSAN_RT_REGION_HEAP, 1U, 1U, -1,
+            0U, 0U, 0U, 0U, &diag) != NULL);
+  CHECK(reflectsan_rt_shadow_record_count(&state) == 1U);
+  CHECK(diag.code == 0U);
+
+  CHECK(reflectsan_rt_shadow_append_provenance(
+            &state, 6, 3U, -1, &node, &diag) == 0);
+  CHECK(node == -1);
+  check_diag(&diag, REFLECTSAN_RT_CODE_SHADOW_INVALID_PROVENANCE_KIND,
+             REFLECTSAN_RT_NO_VALUE, REFLECTSAN_RT_NO_VALUE,
+             REFLECTSAN_RT_NO_VALUE, 6U,
+             "provenance kind is out of range");
+  CHECK(reflectsan_rt_shadow_provenance_count(&state) == 0U);
+
+  node = 9;
+  CHECK(reflectsan_rt_shadow_append_provenance(
+            &state, -1, 3U, -1, &node, &diag) == 0);
+  CHECK(node == -1);
+  CHECK(diag.code == REFLECTSAN_RT_CODE_SHADOW_INVALID_PROVENANCE_KIND);
+  CHECK(reflectsan_rt_shadow_provenance_count(&state) == 0U);
+
+  CHECK(reflectsan_rt_shadow_append_provenance(
+            &state, REFLECTSAN_RT_PROVENANCE_COPY, 3U, -1, &node,
+            &diag) == 1);
+  CHECK(node == 0);
+  CHECK(reflectsan_rt_shadow_provenance_count(&state) == 1U);
+  CHECK(diag.code == 0U);
+}
+
 static void test_shadow_lifecycle(void) {
   reflectsan_rt_shadow_state state;
   reflectsan_rt_diagnostic diag;
@@ -912,6 +972,30 @@ static void test_report_rendering(void) {
   CHECK(memcmp(buffer, empty_expected, length) == 0);
 }
 
+static void test_report_utf8_escaping(void) {
+  reflectsan_rt_report_state state;
+  CHECK(reflectsan_rt_report_init(&state, 1U) == 1);
+  reflectsan_rt_report_error error;
+  memset(&error, 0, sizeof(error));
+  error.code = 1001U;
+  error.index = REFLECTSAN_RT_NO_VALUE;
+  error.offset = REFLECTSAN_RT_NO_VALUE;
+  error.length = REFLECTSAN_RT_NO_VALUE;
+  error.limit = REFLECTSAN_RT_NO_VALUE;
+  error.detail = "caf\xC3\xA9 \x80";
+  CHECK(reflectsan_rt_report_add(&state, 1U, 0U, &error, NULL) == 1);
+  char buffer[512];
+  int complete = -1;
+  const size_t length = reflectsan_rt_report_render_fixed(
+      &state, buffer, sizeof(buffer) - 1U, "full", REFLECTSAN_RT_NO_VALUE,
+      &complete);
+  CHECK(complete == 1);
+  CHECK(length < sizeof(buffer));
+  buffer[length] = '\0';
+  CHECK(strstr(buffer, "\"detail\":\"caf\xC3\xA9 \\u0080\"") != NULL);
+  CHECK(strstr(buffer, "\\u00c3\\u00a9") == NULL);
+}
+
 static void test_replay_helpers(void) {
   reflectsan_rt_options options;
   CHECK(reflectsan_rt_options_defaults(REFLECTSAN_RT_MODE_FULL,
@@ -1140,6 +1224,71 @@ static void test_replay_metadata(void) {
                        "\"site_id\":42,") != NULL);
   CHECK(strstr(buffer, "{\"kind\":\"alloc\",\"site_id\":9,"
                        "\"detail\":\"root\"}") != NULL);
+}
+
+static void test_replay_invalid_mode(void) {
+  reflectsan_rt_report_state report;
+  CHECK(reflectsan_rt_report_init(&report, 2U) == 1);
+  const int invalid_modes[] = {-1, 4, 99};
+  for (size_t mode_index = 0U;
+       mode_index < sizeof(invalid_modes) / sizeof(invalid_modes[0]);
+       ++mode_index) {
+    reflectsan_rt_options options;
+    CHECK(reflectsan_rt_options_defaults(REFLECTSAN_RT_MODE_FULL,
+                                         &options) == 1);
+    options.mode = invalid_modes[mode_index];
+    char buffer[512];
+    memset(buffer, 0xA5, sizeof(buffer));
+    int complete = -1;
+    CHECK(reflectsan_rt_replay_canonical_options(
+              &options, buffer, sizeof(buffer), &complete) == 0U);
+    CHECK(complete == 0);
+    CHECK(buffer[0] == (char)0xA5 && buffer[sizeof(buffer) - 1U] ==
+                                        (char)0xA5);
+    memset(buffer, 0xA5, sizeof(buffer));
+    complete = -1;
+    CHECK(reflectsan_rt_replay_command(&options, buffer, sizeof(buffer),
+                                       &complete) == 0U);
+    CHECK(complete == 0);
+    CHECK(buffer[0] == (char)0xA5 && buffer[sizeof(buffer) - 1U] ==
+                                        (char)0xA5);
+    char sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+    memset(sha, 0xA5, sizeof(sha));
+    CHECK(reflectsan_rt_replay_sha256(&options, "x", 1U, sha,
+                                      sizeof(sha)) == 0);
+    CHECK(sha[0] == (char)0xA5 && sha[sizeof(sha) - 1U] == (char)0xA5);
+    memset(buffer, 0xA5, sizeof(buffer));
+    complete = -1;
+    CHECK(reflectsan_rt_replay_render_meta_fixed(
+              &options, &report, 1U, "abc", buffer, sizeof(buffer),
+              &complete) == 0U);
+    CHECK(complete == 0);
+    CHECK(buffer[0] == (char)0xA5 && buffer[sizeof(buffer) - 1U] ==
+                                        (char)0xA5);
+    struct report_stream_capture capture;
+    memset(&capture, 0, sizeof(capture));
+    capture.reject_after = -1;
+    CHECK(reflectsan_rt_replay_write_meta_json(
+              &options, &report, 1U, "abc", capture_report_chunk,
+              &capture) == 0);
+    CHECK(capture.size == 0U);
+
+    reflectsan_rt_options artifact_options = options;
+    memset(artifact_options.artifact_dir, 0,
+           sizeof(artifact_options.artifact_dir));
+    strcpy(artifact_options.artifact_dir, "/tmp/x");
+    reflectsan_rt_replay_artifact artifact;
+    memset(&artifact, 0xA5, sizeof(artifact));
+    reflectsan_rt_replay_error error;
+    memset(&error, 0xA5, sizeof(error));
+    CHECK(reflectsan_rt_replay_write_artifact(
+              &artifact_options, &report, "x", 1U,
+              REFLECTSAN_RT_NO_VALUE, &artifact, &error) == 0);
+    CHECK(error.code == REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT);
+    CHECK(strcmp(error.detail, "invalid mode") == 0);
+    CHECK(artifact.sha256[0] == '\0');
+    CHECK(artifact.directory[0] == '\0');
+  }
 }
 
 static void test_replay_artifact_errors(void) {
@@ -1425,14 +1574,17 @@ int main(void) {
   test_sites();
   test_options();
   test_shadow_names();
+  test_shadow_invalid_enums();
   test_shadow_lifecycle();
   test_shadow_scope_and_frame();
   test_shadow_provenance_and_arena();
   test_shadow_quarantine_and_capacity();
   test_report_state();
   test_report_rendering();
+  test_report_utf8_escaping();
   test_replay_helpers();
   test_replay_metadata();
+  test_replay_invalid_mode();
   test_replay_artifact_errors();
   test_witness();
   if (failures != 0) {
