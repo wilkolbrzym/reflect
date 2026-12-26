@@ -140,6 +140,48 @@ Both functions use the active SIMD scan table. On AArch64 the NEON partition
 provides classification; the plain-run and whitespace tables use the SWAR
 implementation there.
 
+## UTF-8 validation
+
+```cpp
+struct utf8_validation_result {
+  bool valid = true;
+  std::size_t offset = 0;
+};
+
+class utf8_checker {
+ public:
+  utf8_checker() noexcept;
+  void reset() noexcept;
+  void check_blocks(const char* data, std::size_t block_count) noexcept;
+  void check_ascii_blocks() noexcept;
+  void check_tail(const char* data, std::size_t size) noexcept;
+  bool has_error() const noexcept;
+  bool check_eof() const noexcept;
+};
+
+utf8_validation_result validate_utf8(std::string_view text) noexcept;
+bool is_valid_utf8(std::string_view text) noexcept;
+```
+
+- `validate_utf8` validates raw bytes as strict RFC 3629 UTF-8 (overlong
+  sequences, surrogates, values above U+10FFFF, lone continuations, and
+  truncated sequences are rejected). It uses the active runtime ISA dispatch:
+  the AVX2 and SSE4.2 partitions implement the Keiser-Lemire lookup DFA over
+  64-byte blocks with an ASCII fast path; SSE2 and non-x86 targets use the
+  portable scalar/SWAR kernel. Tail bytes are validated without reading past
+  the input.
+- `utf8_validation_result::valid` reports success; on failure `offset` is the
+  lead byte of the first ill-formed sequence, matching the scanner error
+  contract. `is_valid_utf8` is the boolean convenience wrapper.
+- `utf8_checker` is the streaming form used by the scanner. `check_blocks`
+  consumes `block_count * 64` bytes, `check_ascii_blocks` skips an all-ASCII
+  block range while closing pending continuation obligations, and `check_tail`
+  consumes any remaining bytes. `has_error` reports an error seen so far;
+  `check_eof` reports whether the complete stream is valid and ends on a code
+  point boundary. A checker captures the active ISA at `reset()` time.
+- All functions are deterministic and thread-local except for reading the
+  active dispatch state.
+
 ## Integer helpers
 
 ```cpp
@@ -164,6 +206,8 @@ and differential checks:
 
 - `classify_block_swar` / `classify_block_sse2` / `classify_block_sse42` /
   `classify_block_avx2` / `classify_block_avx512` / `classify_block_neon`
+- `utf8_check_blocks_swar` / `utf8_check_blocks_sse42` /
+  `utf8_check_blocks_avx2` and the matching ascii/finish helpers
 - `classify_blocks_avx2`
 - `scan_plain_run_swar` / `scan_plain_run_sse2` / `scan_plain_run_avx2` /
   `scan_plain_run_avx512`
