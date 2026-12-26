@@ -357,8 +357,9 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
             errors.append(f"ci.yml missing plan output: {output}")
     for wiring in (
         "fromJSON(needs.plan.outputs.job_timeout_test)",
-        "fromJSON(needs.plan.outputs.job_timeout_sanitize)",
         "fromJSON(needs.plan.outputs.job_timeout_arm64)",
+        "fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
+        "needs.plan.outputs.budget_reflectsan",
         "timeout --signal=TERM --kill-after=10",
     ):
         if wiring not in manifest_ci:
@@ -379,6 +380,19 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
                 errors.append(f"ci manifest budget model drift: {name}")
         if set(budgets["bonus_priorities"]) != {"critical", "high"}:
             errors.append("ci manifest budget model drift: bonus_priorities")
+        for row_name, row_values in budgets["rows"].items():
+            if row_values["reflectsan"] < max(
+                row_values["asan"], row_values["ubsan"]
+            ):
+                errors.append(
+                    f"ci manifest budget model drift: reflectsan below sanitizer in row {row_name}"
+                )
+        if budgets["priority_bonus"]["reflectsan"] < max(
+            budgets["priority_bonus"]["asan"], budgets["priority_bonus"]["ubsan"]
+        ):
+            errors.append(
+                "ci manifest budget model drift: reflectsan priority bonus below sanitizer"
+            )
         expected_timeouts = {
             "test": ["normal"],
             "arm64": ["normal"],
@@ -702,6 +716,11 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
                 f"timeout-minutes: ${{{{ fromJSON("
                 f"needs.plan.outputs.job_timeout_{job}) }}}}"
             )
+            if job == "sanitize":
+                timeout_line = (
+                    "timeout-minutes: ${{ "
+                    "fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}"
+                )
             if timeout_line not in block:
                 errors.append(
                     f"ci.yml job {job} timeout ceiling mismatch: {timeout_line}"
@@ -713,6 +732,8 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
             if output_line not in plan_block:
                 errors.append(f"ci.yml plan job missing output: {output_line}")
             expected_refs = {f"budget_{source}" for source in sources}
+            if job == "sanitize":
+                expected_refs.add("budget_reflectsan")
             actual_refs = budget_env_references(block, kinds)
             if actual_refs != expected_refs:
                 errors.append(
@@ -731,12 +752,30 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
                 errors.append(
                     f"ci.yml job {job} step timeout must use the largest budget"
                 )
+            if job == "sanitize":
+                for token in (
+                    "REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}",
+                    "missing positive ReflectSan budget for a build job",
+                    'ctest --test-dir build/reflectsan -L "^(${labels}|sanitize)$" --output-on-failure',
+                    "ReflectSan test budget of ${budget_minutes} minutes was exceeded",
+                    "REFLECTSAN_ENABLE=ON",
+                    "REFLECTSAN_WITNESS=ON",
+                    "REFLECTSAN_MODE=full",
+                    "REFLECT_BUILD_TOOLS=ON",
+                    "REFLECT_WARNINGS_AS_ERRORS=ON",
+                    "-fno-builtin-memcpy",
+                ):
+                    if token not in block:
+                        errors.append(
+                            f"ci.yml sanitize job ReflectSan wiring missing: {token}"
+                        )
     if "\n  reflectsan:\n" in ci:
+        reflectsan_block = ci_blocks.get("reflectsan", "")
         for required in (
             "needs.plan.outputs.budget_reflectsan",
             "fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
         ):
-            if required not in ci:
+            if required not in reflectsan_block:
                 errors.append(f"ci.yml reflectsan job missing budget wiring: {required}")
 
 
