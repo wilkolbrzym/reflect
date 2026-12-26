@@ -357,6 +357,11 @@ class builder {
   are copied into the document text arena; `make_array_from` and
   `make_object_from` treat a null pointer as count 0 and copy the supplied
   entries/elements.
+- Builder storage uses 32-bit offsets, lengths, indices, and counts. `reserve`,
+  append, and container-making methods throw `std::length_error`
+  (`document nodes|text|elements|members exceed 32-bit storage limit`) instead
+  of truncating when a requested capacity, count, or append would exceed
+  `std::numeric_limits<std::uint32_t>::max()`.
 - `reserve` only grows capacity for non-zero capacities larger than current
   capacity.
 - `finish(root_index)` moves the document out. If no nodes exist, a null node 0
