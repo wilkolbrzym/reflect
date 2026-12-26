@@ -1399,8 +1399,10 @@ inline std::uint64_t string_special_high_bits(std::uint64_t word) noexcept {
   return equals_backslash | control | (word & kHigh);
 }
 
-inline bool validate_string_body_fast(std::string_view body,
-                                      bool validate_utf8) noexcept {
+// Keep string validation out of the stage-2 validation loop so its hot
+// register allocation and instruction layout stay stable across importers.
+[[gnu::noinline]] inline bool validate_string_body_fast(
+    std::string_view body, bool validate_utf8) noexcept {
   const std::size_t size = body.size();
   const char* const data = body.data();
   std::size_t i = 0;
