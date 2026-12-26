@@ -2122,4 +2122,236 @@ void expect_diff_structure(const document& patch_document,
       }
     }};
 
+// @test patch.apply.direct_nested_container_edits
+[[maybe_unused]] static const registrar test_patch_apply_direct_nested{
+    "patch.apply.direct_nested_container_edits", [] {
+      expect_apply_render(
+          R"({"outer":[[1,2],[3,4]],"obj":{"a":1,"b":2},)"
+          R"("items":[{"k":1},{"k":2}]})",
+          R"([{"op":"add","path":"/outer/0/0","value":0},)"
+          R"({"op":"add","path":"/outer/1/-","value":5},)"
+          R"({"op":"replace","path":"/outer/0/1","value":9},)"
+          R"({"op":"remove","path":"/outer/1/0"},)"
+          R"({"op":"add","path":"/obj/c","value":3},)"
+          R"({"op":"replace","path":"/obj/a","value":10},)"
+          R"({"op":"remove","path":"/obj/b"},)"
+          R"({"op":"replace","path":"/items/1/k","value":20},)"
+          R"({"op":"add","path":"/items/0/n","value":true},)"
+          R"({"op":"add","path":"/extra","value":[]}])",
+          R"({"outer":[[0,9,2],[4,5]],"obj":{"a":10,"c":3},)"
+          R"("items":[{"k":1,"n":true},{"k":20}],"extra":[]})",
+          "nested array and object edits propagate directly");
+      expect_apply_render(
+          R"({"outer":[[1,2],[3,4]]})",
+          R"([{"op":"copy","from":"/outer/0","path":"/outer/1/0"},)"
+          R"({"op":"replace","path":"/outer/0/0","value":9},)"
+          R"({"op":"replace","path":"/outer/1/0/1","value":8}])",
+          R"({"outer":[[9,2],[[1,8],3,4]]})",
+          "nested copy snapshot stays isolated");
+    }};
+
+// @test patch.apply.direct_shared_nodes_and_copy_isolation
+[[maybe_unused]] static const registrar test_patch_apply_direct_shared{
+    "patch.apply.direct_shared_nodes_and_copy_isolation", [] {
+      {
+        reflect::engine::builder builder;
+        const std::uint32_t number = builder.make_int64(1);
+        const std::uint32_t shared =
+            builder.make_object({{"n", number}});
+        const std::uint32_t shared_array =
+            builder.make_array({shared, shared});
+        const std::uint32_t root = builder.make_object(
+            {{"a", shared}, {"arr", shared_array}, {"alias", shared}});
+        const document target = builder.finish(root);
+        auto applied = apply_patch(
+            target,
+            R"([{"op":"replace","path":"/a/n","value":2},)"
+            R"({"op":"copy","from":"/a","path":"/arr/1"},)"
+            R"({"op":"replace","path":"/arr/0/n","value":3},)"
+            R"({"op":"move","from":"/alias","path":"/arr/-"},)"
+            R"({"op":"test","path":"/arr/1/n","value":2}])");
+        check(applied.has_value(),
+              "shared low-level nodes apply without aliasing");
+        if (applied) {
+          expect_equal(
+              render(*applied),
+              std::string{
+                  R"({"a":{"n":2},"arr":[{"n":3},{"n":2},{"n":1},{"n":1}]})"},
+              "shared node occurrences stay independent");
+        }
+      }
+      {
+        expect_apply_render(
+            R"({"src":{"keep":[{"x":"same"}],"k":{"inner":[1]}}})",
+            R"([{"op":"copy","from":"/src","path":"/dst"},)"
+            R"({"op":"replace","path":"/src/keep/0/x","value":"changed"},)"
+            R"({"op":"add","path":"/src/k/inner/-","value":2},)"
+            R"({"op":"replace","path":"/dst/k/inner/0","value":9},)"
+            R"({"op":"remove","path":"/dst/keep/0"}])",
+            R"({"src":{"keep":[{"x":"changed"}],"k":{"inner":[1,2]}},)"
+            R"("dst":{"keep":[],"k":{"inner":[9]}}})",
+            "copied containers and strings stay independent");
+      }
+      {
+        reflect::engine::builder builder;
+        const std::uint32_t first = builder.make_int64(1);
+        const std::uint32_t middle = builder.make_int64(2);
+        const std::uint32_t last = builder.make_int64(3);
+        const std::uint32_t root = builder.make_object(
+            {{"a", first}, {"b", middle}, {"a", last}});
+        const document target = builder.finish(root);
+        auto applied = apply_patch(
+            target,
+            R"([{"op":"copy","from":"/a","path":"/c"},)"
+            R"({"op":"test","path":"/a","value":3},)"
+            R"({"op":"replace","path":"/b","value":4}])");
+        check(applied.has_value(),
+              "duplicate low-level target canonicalizes before copy");
+        if (applied) {
+          expect_equal(render(*applied),
+                       std::string{R"({"a":3,"b":4,"c":3})"},
+                       "canonical duplicate order and values");
+        }
+      }
+    }};
+
+// @test patch.apply.direct_deep_mutation_safety
+[[maybe_unused]] static const registrar test_patch_apply_direct_deep{
+    "patch.apply.direct_deep_mutation_safety", [] {
+      constexpr std::size_t object_depth = 512;
+      {
+        reflect::engine::builder builder;
+        const std::uint32_t root =
+            make_deep_object_value(builder, object_depth, 5);
+        const document deep_doc = builder.finish(root);
+        std::string leaf_path;
+        std::string inner_path;
+        for (std::size_t level = 0; level < object_depth; ++level) {
+          leaf_path += "/k";
+          if (level + 1 < object_depth) {
+            inner_path += "/k";
+          }
+        }
+        std::string copy_leaf_path = "/copy";
+        std::string copy_extra_path = "/copy";
+        for (std::size_t level = 0; level + 1 < object_depth; ++level) {
+          copy_leaf_path += "/k";
+        }
+        for (std::size_t level = 0; level + 2 < object_depth; ++level) {
+          copy_extra_path += "/k";
+        }
+        copy_extra_path += "/extra";
+        std::string patch_text = "[{\"op\":\"replace\",\"path\":\"";
+        patch_text += leaf_path;
+        patch_text += "\",\"value\":7},{\"op\":\"add\",\"path\":\"";
+        patch_text += inner_path;
+        patch_text += "/extra\",\"value\":true},{\"op\":\"copy\","
+                      "\"from\":\"/k\",\"path\":\"/copy\"},"
+                      "{\"op\":\"replace\",\"path\":\"";
+        patch_text += copy_leaf_path;
+        patch_text += "\",\"value\":9},{\"op\":\"remove\",\"path\":\"";
+        patch_text += copy_extra_path;
+        patch_text += "\"},{\"op\":\"test\",\"path\":\"";
+        patch_text += leaf_path;
+        patch_text += "\",\"value\":7},{\"op\":\"test\",\"path\":\"";
+        patch_text += copy_leaf_path;
+        patch_text += "\",\"value\":9},{\"op\":\"test\",\"path\":\"";
+        patch_text += inner_path;
+        patch_text += "/extra\",\"value\":true}]";
+        auto applied = apply_patch(deep_doc, patch_text);
+        check(applied.has_value(), "deep object direct mutation applies");
+        if (applied) {
+          const value applied_root = applied->root();
+          check(applied_root.is_object() && applied_root.size() == 2 &&
+                    applied_root.key_at(0) == "k" &&
+                    applied_root.key_at(1) == "copy",
+                "deep object direct mutation root shape");
+        }
+      }
+      constexpr std::size_t array_depth = 256;
+      {
+        reflect::engine::builder builder;
+        const std::uint32_t root =
+            make_deep_array_value(builder, array_depth, 3);
+        const document deep_doc = builder.finish(root);
+        std::string inner_path;
+        for (std::size_t level = 1; level < array_depth; ++level) {
+          inner_path += "/0";
+        }
+        const std::string leaf_after_add = inner_path + "/0";
+        const std::string old_leaf = inner_path + "/1";
+        std::string restored_leaf;
+        for (std::size_t level = 0; level < array_depth; ++level) {
+          restored_leaf += "/0";
+        }
+        std::string patch_text = "[{\"op\":\"add\",\"path\":\"";
+        patch_text += inner_path;
+        patch_text += "/0\",\"value\":9},{\"op\":\"test\",\"path\":\"";
+        patch_text += leaf_after_add;
+        patch_text += "\",\"value\":9},{\"op\":\"test\",\"path\":\"";
+        patch_text += old_leaf;
+        patch_text += "\",\"value\":3},{\"op\":\"remove\",\"path\":\"";
+        patch_text += leaf_after_add;
+        patch_text += "\"},{\"op\":\"test\",\"path\":\"";
+        patch_text += restored_leaf;
+        patch_text += "\",\"value\":3}]";
+        auto applied = apply_patch(deep_doc, patch_text);
+        check(applied.has_value(), "deep array direct mutation applies");
+        if (applied) {
+          expect_deep_array_at(applied->root(), array_depth, 3,
+                               "deep array direct insert/remove result");
+        }
+      }
+    }};
+
+// @test patch.apply.direct_error_contract
+[[maybe_unused]] static const registrar test_patch_apply_direct_errors{
+    "patch.apply.direct_error_contract", [] {
+      const document target = parse_ok(R"({"a":[1,2],"o":{"x":1}})");
+      auto failed_range = apply_patch(
+          target,
+          R"([{"op":"add","path":"/a/1","value":9},)"
+          R"({"op":"remove","path":"/o/x"},)"
+          R"({"op":"replace","path":"/a/5","value":0}])");
+      expect_apply_result_failure(
+          failed_range, error_code::out_of_range, "/a/5",
+          "array index out of range",
+          "direct rebuild state reports array bounds");
+      expect_equal(render(target),
+                   std::string{R"({"a":[1,2],"o":{"x":1}})"},
+                   "failed direct patch leaves target untouched");
+      auto failed_test = apply_patch(
+          target, R"([{"op":"test","path":"/a","value":[1,3]}])");
+      expect_apply_result_failure(
+          failed_test, error_code::conflict, "/a",
+          "test failed: values are not equal",
+          "direct deep test mismatch");
+      auto failed_move = apply_patch(
+          target, R"([{"op":"move","from":"/o","path":"/o/x"}])");
+      expect_apply_result_failure(
+          failed_move, error_code::conflict, "/o/x",
+          "move destination is inside source",
+          "direct move into descendant rejected");
+      auto failed_scalar = apply_patch(
+          parse_ok("0"), R"([{"op":"add","path":"/a","value":1}])");
+      expect_apply_result_failure(
+          failed_scalar, error_code::type_mismatch, "/a",
+          "pointer step into scalar value",
+          "direct add into scalar rejected");
+      auto failed_index = apply_patch(
+          parse_ok(R"({"a":[1]})"),
+          R"([{"op":"add","path":"/a/01","value":2}])");
+      expect_apply_result_failure(
+          failed_index, error_code::invalid_pointer, "/a/01",
+          "invalid array index in pointer",
+          "direct array index rejects leading zero");
+      auto failed_append = apply_patch(
+          parse_ok(R"({"a":[1]})"),
+          R"([{"op":"add","path":"/a/2","value":2}])");
+      expect_apply_result_failure(
+          failed_append, error_code::out_of_range, "/a/2",
+          "array index out of range",
+          "direct array add rejects index past size");
+    }};
+
 }  // namespace

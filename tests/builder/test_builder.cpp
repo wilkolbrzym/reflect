@@ -2612,4 +2612,63 @@ void expect_builder_error(const builder& input, error_code code,
       check_eq(large_last_doc.root().key_at(3), std::string_view{"k3"});
     }};
 
+// @test builder.regression.scalar_replace_and_scratch_reuse
+[[maybe_unused]] static const registrar
+    test_builder_regression_scalar_replace_and_scratch_reuse{
+        "builder.regression.scalar_replace_and_scratch_reuse", [] {
+          builder_options last_options;
+          last_options.duplicates = duplicate_keys::last_wins;
+          builder replaced(last_options);
+          replaced.begin_object()
+              .key("a")
+              .begin_array()
+              .integer(1)
+              .integer(2)
+              .end_array()
+              .key("a")
+              .string("")
+              .key("b")
+              .begin_object()
+              .key("x")
+              .integer(1)
+              .end_object()
+              .key("b")
+              .integer(7)
+              .key("")
+              .string("empty-key")
+              .key("empty")
+              .string("")
+              .end_object();
+          const document doc = build_ok(replaced);
+          check_eq(
+              reflect::json::stringify(doc),
+              std::string{R"json({"a":"","b":7,"":"empty-key","empty":""})json"});
+
+          builder nested;
+          nested.begin_array();
+          for (int outer = 0; outer < 64; ++outer) {
+            nested.begin_object()
+                .key("id")
+                .integer(outer)
+                .key("tag")
+                .string("t" + std::to_string(outer))
+                .key("items")
+                .begin_array();
+            for (int inner = 0; inner < 12; ++inner) {
+              nested.begin_object()
+                  .key("v")
+                  .integer(outer * 100 + inner)
+                  .end_object();
+            }
+            nested.end_array().end_object();
+          }
+          nested.end_array();
+          const std::string text = str_ok(nested);
+          const document parsed = parse_ok(text);
+          check_eq(parsed.root().size(), std::size_t{64});
+          check_eq(parsed.root()[63]["items"][11]["v"].as_int64(),
+                   std::int64_t{6311});
+          check_eq(reflect::json::stringify(parsed), text);
+        }};
+
 }  // namespace
