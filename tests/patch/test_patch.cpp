@@ -17,6 +17,7 @@ using reflect::json::patch::apply_patch;
 using reflect::json::patch::diff;
 using reflect::json::patch::diff_json;
 using reflect::test::check;
+using reflect::test::check_eq;
 using reflect::test::describe;
 using reflect::test::fail;
 using reflect::test::quote;
@@ -2105,14 +2106,13 @@ void expect_diff_structure(const document& patch_document,
       auto order_diff = diff(order_left, order_right);
       check(order_diff.has_value(), "reordered keys diff succeeds");
       if (order_diff) {
-        check_eq(
-            render(*order_diff),
-            std::string{
-                "[{\"op\":\"replace\",\"path\":\"/a\",\"value\":10},"
-                "{\"op\":\"replace\",\"path\":\"/b\",\"value\":20},"
-                "{\"op\":\"replace\",\"path\":\"/c\",\"value\":30},"
-                "{\"op\":\"replace\",\"path\":\"/d\",\"value\":40}]"},
-            "reordered keys emit left order");
+        check(render(*order_diff) ==
+                  std::string{
+                      "[{\"op\":\"replace\",\"path\":\"/a\",\"value\":10},"
+                      "{\"op\":\"replace\",\"path\":\"/b\",\"value\":20},"
+                      "{\"op\":\"replace\",\"path\":\"/c\",\"value\":30},"
+                      "{\"op\":\"replace\",\"path\":\"/d\",\"value\":40}]"},
+              "reordered keys emit left order");
       }
 
       const document escaped_left =
