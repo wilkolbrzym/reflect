@@ -1,6 +1,8 @@
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -107,6 +109,67 @@ auto reflect_fields(const api_slash&) {
   return std::tuple{
       reflect::engine::field{"a/b", &api_slash::count},
   };
+}
+
+template <class T>
+void expect_checked_failure(const reflect::engine::result<T>& outcome,
+                            error_code code, std::string_view message,
+                            std::string_view what) {
+  if (outcome) {
+    fail(std::string{what} + " unexpectedly succeeded");
+  }
+  const auto& problem = outcome.error();
+  if (problem.code != code ||
+      std::string_view{problem.message} != message ||
+      !problem.path.empty() || problem.offset != 0 || problem.line != 0 ||
+      problem.column != 0) {
+    fail(std::string{what} + " wrong error: code " +
+         std::string{error_code_name(problem.code)} + ", message " +
+         quote(problem.message) + ", path " + quote(problem.path) +
+         ", offset " + std::to_string(problem.offset) + ", line " +
+         std::to_string(problem.line) + ", column " +
+         std::to_string(problem.column));
+  }
+}
+
+template <class T>
+void expect_same_result(const reflect::engine::result<T>& left,
+                        const reflect::engine::result<T>& right,
+                        std::string_view what) {
+  if (left.has_value() != right.has_value()) {
+    fail(std::string{what} + " success mismatch");
+  }
+  if (left.has_value()) {
+    if (!(*left == *right)) {
+      fail(std::string{what} + " value mismatch");
+    }
+    return;
+  }
+  const reflect::engine::error& expected = left.error();
+  const reflect::engine::error& actual = right.error();
+  if (expected.code != actual.code || expected.message != actual.message ||
+      expected.path != actual.path || expected.offset != actual.offset ||
+      expected.line != actual.line || expected.column != actual.column) {
+    fail(std::string{what} + " error mismatch");
+  }
+}
+
+void expect_pointer_parse_failure(
+    const reflect::engine::result<std::vector<std::string>>& outcome,
+    std::string_view message, std::string_view pointer,
+    std::string_view what) {
+  if (outcome) {
+    fail(std::string{what} + " unexpectedly succeeded");
+  }
+  const auto& problem = outcome.error();
+  if (problem.code != error_code::invalid_pointer ||
+      std::string_view{problem.message} != message ||
+      std::string_view{problem.path} != pointer || problem.offset != 0 ||
+      problem.line != 0 || problem.column != 0) {
+    fail(std::string{what} + " wrong error: code " +
+         std::string{error_code_name(problem.code)} + ", message " +
+         quote(problem.message) + ", path " + quote(problem.path));
+  }
 }
 
 // @test api.error_code.names
@@ -1467,6 +1530,405 @@ auto reflect_fields(const api_slash&) {
       check_eq(reflect::json::clean::minify(minified).value(), minified);
       check_eq(reflect::json::clean::fingerprint(pretty)->value,
                reflect::json::clean::fingerprint(canonical)->value);
+    }};
+
+// @test api.value.checked_accessors
+[[maybe_unused]] static const registrar test_api_value_checked_accessors{
+    "api.value.checked_accessors", [] {
+      const document doc = parse_dom(
+          R"({"b":true,"bf":false,"i":-42,"imax":9223372036854775807,)"
+          R"("d":1.5,"big":9223372036854775808,"negzero":-0.0,)"
+          R"("intzero":-0,"s":"x\ny","empty":"","n":null,"a":[1],)"
+          R"("o":{"k":1}})");
+
+      auto bool_true = doc["b"].get_bool();
+      check(bool_true.has_value() && *bool_true, "get_bool true");
+      auto bool_false = doc["bf"].get_bool();
+      check(bool_false.has_value() && !*bool_false, "get_bool false");
+
+      auto integer = doc["i"].get_int64();
+      check(integer.has_value() && *integer == -42, "get_int64");
+      auto integer_max = doc["imax"].get_int64();
+      check(integer_max.has_value() &&
+                *integer_max == 9223372036854775807LL,
+            "get_int64 max");
+      auto integer_zero = doc["intzero"].get_int64();
+      check(integer_zero.has_value() && *integer_zero == 0, "integer -0");
+
+      auto floating = doc["d"].get_double();
+      check(floating.has_value() && *floating == 1.5, "get_double");
+      auto int_as_double = doc["i"].get_double();
+      check(int_as_double.has_value() && *int_as_double == -42.0,
+            "integer get_double");
+      auto big_double = doc["big"].get_double();
+      check(big_double.has_value() &&
+                *big_double == 9223372036854775808.0,
+            "large integer stored as double");
+      auto big_int = doc["big"].get_int64();
+      expect_checked_failure(big_int, error_code::type_mismatch,
+                             "expected integer", "double get_int64");
+      auto neg_zero = doc["negzero"].get_double();
+      check(neg_zero.has_value() && *neg_zero == 0.0 &&
+                std::signbit(*neg_zero),
+            "floating -0.0 keeps sign");
+      auto neg_zero_int = doc["negzero"].get_int64();
+      expect_checked_failure(neg_zero_int, error_code::type_mismatch,
+                             "expected integer", "negative zero get_int64");
+
+      auto text = doc["s"].get_string();
+      check(text.has_value() && *text == "x\ny", "get_string decoded");
+      auto empty_text = doc["empty"].get_string();
+      check(empty_text.has_value() && empty_text->empty(),
+            "get_string empty");
+
+      auto null_bool = doc["n"].get_bool();
+      expect_checked_failure(null_bool, error_code::type_mismatch,
+                             "expected boolean", "null get_bool");
+      auto null_int = doc["n"].get_int64();
+      expect_checked_failure(null_int, error_code::type_mismatch,
+                             "expected integer", "null get_int64");
+      auto null_double = doc["n"].get_double();
+      expect_checked_failure(null_double, error_code::type_mismatch,
+                             "expected number", "null get_double");
+      auto null_string = doc["n"].get_string();
+      expect_checked_failure(null_string, error_code::type_mismatch,
+                             "expected string", "null get_string");
+
+      auto bool_int = doc["b"].get_int64();
+      expect_checked_failure(bool_int, error_code::type_mismatch,
+                             "expected integer", "bool get_int64");
+      auto bool_double = doc["b"].get_double();
+      expect_checked_failure(bool_double, error_code::type_mismatch,
+                             "expected number", "bool get_double");
+      auto bool_string = doc["b"].get_string();
+      expect_checked_failure(bool_string, error_code::type_mismatch,
+                             "expected string", "bool get_string");
+
+      auto int_bool = doc["i"].get_bool();
+      expect_checked_failure(int_bool, error_code::type_mismatch,
+                             "expected boolean", "int get_bool");
+      auto int_string = doc["i"].get_string();
+      expect_checked_failure(int_string, error_code::type_mismatch,
+                             "expected string", "int get_string");
+
+      auto double_int = doc["d"].get_int64();
+      expect_checked_failure(double_int, error_code::type_mismatch,
+                             "expected integer", "double get_int64");
+      auto double_bool = doc["d"].get_bool();
+      expect_checked_failure(double_bool, error_code::type_mismatch,
+                             "expected boolean", "double get_bool");
+      auto double_string = doc["d"].get_string();
+      expect_checked_failure(double_string, error_code::type_mismatch,
+                             "expected string", "double get_string");
+
+      auto string_bool = doc["s"].get_bool();
+      expect_checked_failure(string_bool, error_code::type_mismatch,
+                             "expected boolean", "string get_bool");
+      auto string_int = doc["s"].get_int64();
+      expect_checked_failure(string_int, error_code::type_mismatch,
+                             "expected integer", "string get_int64");
+      auto string_double = doc["s"].get_double();
+      expect_checked_failure(string_double, error_code::type_mismatch,
+                             "expected number", "string get_double");
+
+      auto array_bool = doc["a"].get_bool();
+      expect_checked_failure(array_bool, error_code::type_mismatch,
+                             "expected boolean", "array get_bool");
+      auto array_double = doc["a"].get_double();
+      expect_checked_failure(array_double, error_code::type_mismatch,
+                             "expected number", "array get_double");
+      auto object_string = doc["o"].get_string();
+      expect_checked_failure(object_string, error_code::type_mismatch,
+                             "expected string", "object get_string");
+      auto object_int = doc["o"].get_int64();
+      expect_checked_failure(object_int, error_code::type_mismatch,
+                             "expected integer", "object get_int64");
+
+      const value default_value;
+      expect_checked_failure(default_value.get_bool(),
+                             error_code::type_mismatch,
+                             "expected boolean", "default get_bool");
+      expect_checked_failure(default_value.get_int64(),
+                             error_code::type_mismatch,
+                             "expected integer", "default get_int64");
+      expect_checked_failure(default_value.get_double(),
+                             error_code::type_mismatch,
+                             "expected number", "default get_double");
+      expect_checked_failure(default_value.get_string(),
+                             error_code::type_mismatch,
+                             "expected string", "default get_string");
+      const value out_of_range = doc["a"][5];
+      expect_checked_failure(out_of_range.get_bool(),
+                             error_code::type_mismatch,
+                             "expected boolean", "out-of-range get_bool");
+      const value failed_lookup = doc["i"]["k"];
+      expect_checked_failure(failed_lookup.get_double(),
+                             error_code::type_mismatch,
+                             "expected number", "failed lookup get_double");
+      const value missing_null = doc["o"]["missing"];
+      check(missing_null.is_null(), "missing object key is null view");
+      expect_checked_failure(missing_null.get_string(),
+                             error_code::type_mismatch,
+                             "expected string", "missing key get_string");
+
+      const value samples[] = {
+          doc["b"],     doc["bf"],   doc["i"],     doc["d"],
+          doc["s"],     doc["empty"], doc["n"],    doc["a"],
+          doc["o"],
+      };
+      for (const value& sample : samples) {
+        expect_same_result(sample.get_bool(),
+                           reflect::json::get_bool(sample), "bool parity");
+        expect_same_result(sample.get_int64(),
+                           reflect::json::get_int64(sample), "int64 parity");
+        expect_same_result(sample.get_double(),
+                           reflect::json::get_double(sample),
+                           "double parity");
+        expect_same_result(sample.get_string(),
+                           reflect::json::get_string(sample),
+                           "string parity");
+      }
+
+      const document int_doc = parse_dom("42");
+      auto doc_int = int_doc.get_int64();
+      check(doc_int.has_value() && *doc_int == 42, "document get_int64");
+      auto doc_double = int_doc.get_double();
+      check(doc_double.has_value() && *doc_double == 42.0,
+            "document get_double");
+      expect_same_result(int_doc.get_bool(), reflect::json::get_bool(int_doc),
+                         "document bool parity");
+      expect_same_result(int_doc.get_int64(),
+                         reflect::json::get_int64(int_doc),
+                         "document int64 parity");
+      expect_same_result(int_doc.get_double(),
+                         reflect::json::get_double(int_doc),
+                         "document double parity");
+      expect_same_result(int_doc.get_string(),
+                         reflect::json::get_string(int_doc),
+                         "document string parity");
+
+      const document bool_doc = parse_dom("true");
+      auto doc_bool = bool_doc.get_bool();
+      check(doc_bool.has_value() && *doc_bool, "document get_bool");
+      const document text_doc = parse_dom("\"hello\"");
+      auto doc_string = text_doc.get_string();
+      check(doc_string.has_value() && *doc_string == "hello",
+            "document get_string");
+      expect_same_result(text_doc.get_string(),
+                         reflect::json::get_string(text_doc),
+                         "document string view parity");
+
+      const document empty_doc;
+      expect_checked_failure(empty_doc.get_bool(), error_code::type_mismatch,
+                             "expected boolean", "empty doc get_bool");
+      expect_checked_failure(empty_doc.get_int64(),
+                             error_code::type_mismatch, "expected integer",
+                             "empty doc get_int64");
+      expect_checked_failure(empty_doc.get_double(),
+                             error_code::type_mismatch, "expected number",
+                             "empty doc get_double");
+      expect_checked_failure(empty_doc.get_string(),
+                             error_code::type_mismatch, "expected string",
+                             "empty doc get_string");
+
+      reflect::engine::builder raw;
+      const std::uint32_t inf =
+          raw.make_double(std::numeric_limits<double>::infinity());
+      const std::uint32_t neg_inf =
+          raw.make_double(-std::numeric_limits<double>::infinity());
+      const std::uint32_t nan =
+          raw.make_double(std::numeric_limits<double>::quiet_NaN());
+      document low = raw.finish(raw.make_array({inf, neg_inf, nan}));
+      for (std::size_t index = 0; index < 3; ++index) {
+        const value sample = low.root()[index];
+        check_eq(sample.type(), kind::floating);
+        expect_checked_failure(sample.get_double(),
+                               error_code::number_out_of_range,
+                               "number out of range",
+                               "non-finite get_double");
+        expect_same_result(sample.get_double(),
+                           reflect::json::get_double(sample),
+                           "non-finite double parity");
+        expect_checked_failure(sample.get_int64(),
+                               error_code::type_mismatch,
+                               "expected integer", "non-finite get_int64");
+      }
+    }};
+
+// @test api.json.pointer_builder
+[[maybe_unused]] static const registrar test_api_json_pointer_builder{
+    "api.json.pointer_builder", [] {
+      check_eq(reflect::json::escape_pointer_token(""), std::string{});
+      check_eq(reflect::json::escape_pointer_token("a/b"),
+               std::string{"a~1b"});
+      check_eq(reflect::json::escape_pointer_token("m~n"),
+               std::string{"m~0n"});
+      check_eq(reflect::json::escape_pointer_token("~01"),
+               std::string{"~001"});
+      check_eq(reflect::json::escape_pointer_token("~/"),
+               std::string{"~0~1"});
+      check_eq(reflect::json::unescape_pointer_token("~01").value(),
+               std::string{"~1"});
+      check_eq(reflect::json::unescape_pointer_token("~10").value(),
+               std::string{"/0"});
+      check_eq(reflect::json::unescape_pointer_token("~00").value(),
+               std::string{"~0"});
+      check_eq(reflect::json::unescape_pointer_token("~0~1").value(),
+               std::string{"~/"});
+      check(!reflect::json::unescape_pointer_token("~").has_value(),
+            "trailing tilde token invalid");
+      check(!reflect::json::unescape_pointer_token("~2").has_value(),
+            "unknown token escape invalid");
+      check(!reflect::json::unescape_pointer_token("a~x").has_value(),
+            "unknown token escape invalid");
+
+      check_eq(reflect::json::build_pointer({}), std::string{});
+      check_eq(reflect::json::build_pointer(std::vector<std::string>{}),
+               std::string{});
+      check_eq(reflect::json::build_pointer(std::vector<std::string_view>{}),
+               std::string{});
+      check_eq(reflect::json::build_pointer({""}), std::string{"/"});
+      check_eq(reflect::json::build_pointer({"", ""}), std::string{"//"});
+      check_eq(reflect::json::build_pointer({"a", "b"}),
+               std::string{"/a/b"});
+      check_eq(reflect::json::build_pointer(
+                   {"a/b", "m~n", "", "~01", "~/", "~1"}),
+               std::string{"/a~1b/m~0n//~001/~0~1/~01"});
+      check_eq(reflect::json::build_pointer(
+                   std::vector<std::string>{"a/b", "~"}),
+               std::string{"/a~1b/~0"});
+
+      auto empty = reflect::json::parse_pointer_tokens("");
+      check(empty.has_value() && empty->empty(), "empty pointer tokens");
+      auto root_slash = reflect::json::parse_pointer_tokens("/");
+      check(root_slash.has_value() && root_slash->size() == 1 &&
+                (*root_slash)[0].empty(),
+            "root slash yields one empty token");
+      auto trailing = reflect::json::parse_pointer_tokens("/a/");
+      check(trailing.has_value() &&
+                *trailing == std::vector<std::string>{"a", ""},
+            "trailing empty token");
+      auto consecutive = reflect::json::parse_pointer_tokens("//");
+      check(consecutive.has_value() &&
+                *consecutive == std::vector<std::string>{"", ""},
+            "consecutive slashes");
+      auto middle = reflect::json::parse_pointer_tokens("/a//b");
+      check(middle.has_value() &&
+                *middle == std::vector<std::string>{"a", "", "b"},
+            "middle empty token");
+      auto escaped = reflect::json::parse_pointer_tokens("/a~1b/m~0n");
+      check(escaped.has_value() &&
+                *escaped == std::vector<std::string>{"a/b", "m~n"},
+            "escaped tokens decode");
+      auto order = reflect::json::parse_pointer_tokens("/~01/~10/~00/~0~1");
+      check(order.has_value() &&
+                *order ==
+                    std::vector<std::string>{"~1", "/0", "~0", "~/"},
+            "left-to-right escape decode order");
+      auto numeric = reflect::json::parse_pointer_tokens("/01/2/-");
+      check(numeric.has_value() &&
+                *numeric == std::vector<std::string>{"01", "2", "-"},
+            "numeric-looking tokens stay literal");
+
+      expect_pointer_parse_failure(
+          reflect::json::parse_pointer_tokens("a/0"),
+          "pointer must start with '/'", "a/0", "missing leading slash");
+      expect_pointer_parse_failure(
+          reflect::json::parse_pointer_tokens("~"),
+          "pointer must start with '/'", "~", "slash check precedes escape");
+      expect_pointer_parse_failure(
+          reflect::json::parse_pointer_tokens("/a~2"),
+          "invalid pointer escape", "/a~2", "unknown escape");
+      expect_pointer_parse_failure(
+          reflect::json::parse_pointer_tokens("/a~"),
+          "invalid pointer escape", "/a~", "trailing tilde");
+      expect_pointer_parse_failure(
+          reflect::json::parse_pointer_tokens("/~x/b"),
+          "invalid pointer escape", "/~x/b", "unknown escape in first token");
+      expect_pointer_parse_failure(
+          reflect::json::parse_pointer_tokens("/a/b~"),
+          "invalid pointer escape", "/a/b~",
+          "escape prevalidated across pointer");
+
+      const std::vector<std::vector<std::string>> sequences{
+          {},
+          {""},
+          {"", ""},
+          {"plain"},
+          {"a", "b", ""},
+          {"a/b", "m~n", "~0", "~1", "~01", "", "~/"},
+          {std::string{"a\0b", 3},
+           std::string{"\xC3\xA9/\xE2\x82\xAC"}},
+      };
+      for (const auto& tokens : sequences) {
+        const std::string pointer = reflect::json::build_pointer(tokens);
+        if (tokens.empty()) {
+          check(pointer.empty(), "empty tokens produce empty pointer");
+        } else {
+          check(!pointer.empty() && pointer.front() == '/',
+                "nonempty tokens produce slash pointer");
+        }
+        auto parsed = reflect::json::parse_pointer_tokens(pointer);
+        check(parsed.has_value(), "built pointer parses");
+        if (parsed) {
+          check_eq(*parsed, tokens);
+        }
+      }
+
+      const std::vector<std::string> pointers{
+          "",
+          "/",
+          "//",
+          "/a/",
+          "/a/b",
+          "/a~1b/m~0n",
+          "/~01",
+          "/~10/~00",
+          "/01/2/-",
+          std::string{"/a\0b/\xC3\xA9", 7},
+      };
+      for (const std::string& pointer : pointers) {
+        auto parsed = reflect::json::parse_pointer_tokens(pointer);
+        check(parsed.has_value(), "valid pointer parses");
+        if (parsed) {
+          check_eq(reflect::json::build_pointer(*parsed), pointer);
+        }
+      }
+
+      const std::string_view nul_token{"a\0b", 3};
+      const std::string nul_pointer =
+          reflect::json::build_pointer({nul_token});
+      check_eq(nul_pointer, std::string{"/a\0b", 4});
+      auto nul_tokens = reflect::json::parse_pointer_tokens(nul_pointer);
+      check(nul_tokens.has_value() && nul_tokens->size() == 1 &&
+                (*nul_tokens)[0] == std::string{"a\0b", 3},
+            "embedded NUL roundtrip");
+
+      const std::string_view utf8_token{"\xC3\xA9/\xE2\x82\xAC"};
+      const std::string utf8_pointer =
+          reflect::json::build_pointer({utf8_token});
+      check_eq(utf8_pointer, std::string{"/\xC3\xA9~1\xE2\x82\xAC"});
+      auto utf8_tokens = reflect::json::parse_pointer_tokens(utf8_pointer);
+      check(utf8_tokens.has_value() &&
+                *utf8_tokens ==
+                    std::vector<std::string>{"\xC3\xA9/\xE2\x82\xAC"},
+            "UTF-8 roundtrip");
+
+      const document doc =
+          parse_dom(R"({"a/b":{"m~n":[10,20]}})");
+      const std::string pointer =
+          reflect::json::build_pointer({"a/b", "m~n", "1"});
+      check_eq(pointer, std::string{"/a~1b/m~0n/1"});
+      auto found = reflect::json::find_path(doc, pointer);
+      check(found.has_value() && found->get_int64().value_or(0) == 20,
+            "built pointer resolves");
+      auto pointer_tokens =
+          reflect::json::parse_pointer_tokens(pointer);
+      check(pointer_tokens.has_value() && pointer_tokens->size() == 3 &&
+                (*pointer_tokens)[0] == "a/b" &&
+                (*pointer_tokens)[1] == "m~n" &&
+                (*pointer_tokens)[2] == "1",
+            "pointer tokens");
     }};
 
 }  // namespace
