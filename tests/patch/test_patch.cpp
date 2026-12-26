@@ -2354,4 +2354,418 @@ void expect_diff_structure(const document& patch_document,
           "direct array add rejects index past size");
     }};
 
+// @test patch.apply.repeated_array_edits_reuse
+[[maybe_unused]] static const registrar test_patch_apply_repeated_array_edits{
+    "patch.apply.repeated_array_edits_reuse", [] {
+      constexpr std::size_t element_count = 512;
+      std::string target_text = "[";
+      std::vector<std::int64_t> expected;
+      expected.reserve(element_count);
+      for (std::size_t index = 0; index < element_count; ++index) {
+        if (index != 0) {
+          target_text.push_back(',');
+        }
+        target_text += std::to_string(index);
+        expected.push_back(static_cast<std::int64_t>(index));
+      }
+      target_text.push_back(']');
+
+      std::string patch_text = "[";
+      std::size_t operation_count = 0;
+      std::size_t value_operations = 0;
+      const auto append_operation = [&](std::string_view operation) {
+        if (operation_count != 0) {
+          patch_text.push_back(',');
+        }
+        patch_text += operation;
+        ++operation_count;
+      };
+      const auto render_expected = [&]() {
+        std::string text = "[";
+        for (std::size_t index = 0; index < expected.size(); ++index) {
+          if (index != 0) {
+            text.push_back(',');
+          }
+          text += std::to_string(expected[index]);
+        }
+        text.push_back(']');
+        return text;
+      };
+
+      constexpr std::size_t replace_count = 128;
+      for (std::size_t index = 0; index < replace_count; ++index) {
+        const std::size_t position = (index * 37U) % expected.size();
+        const std::int64_t value = 1000 + static_cast<std::int64_t>(index);
+        expected[position] = value;
+        append_operation("{\"op\":\"replace\",\"path\":\"/" +
+                         std::to_string(position) + "\",\"value\":" +
+                         std::to_string(value) + "}");
+        ++value_operations;
+      }
+      append_operation("{\"op\":\"test\",\"path\":\"\",\"value\":" +
+                       render_expected() + "}");
+
+      constexpr std::size_t remove_count = 64;
+      for (std::size_t index = 0; index < remove_count; ++index) {
+        const std::size_t position = (index * 7U) % expected.size();
+        expected.erase(expected.begin() +
+                       static_cast<std::ptrdiff_t>(position));
+        append_operation("{\"op\":\"remove\",\"path\":\"/" +
+                         std::to_string(position) + "\"}");
+      }
+
+      constexpr std::size_t insert_count = 64;
+      for (std::size_t index = 0; index < insert_count; ++index) {
+        const std::size_t position = (index * 11U) % (expected.size() + 1);
+        const std::int64_t value = -1 - static_cast<std::int64_t>(index);
+        expected.insert(
+            expected.begin() + static_cast<std::ptrdiff_t>(position),
+            value);
+        append_operation("{\"op\":\"add\",\"path\":\"/" +
+                         std::to_string(position) + "\",\"value\":" +
+                         std::to_string(value) + "}");
+        ++value_operations;
+      }
+      constexpr std::size_t append_count = 16;
+      for (std::size_t index = 0; index < append_count; ++index) {
+        const std::int64_t value = 5000 + static_cast<std::int64_t>(index);
+        expected.push_back(value);
+        append_operation("{\"op\":\"add\",\"path\":\"/-\",\"value\":" +
+                         std::to_string(value) + "}");
+        ++value_operations;
+      }
+      patch_text.push_back(']');
+
+      const document target = parse_ok(target_text);
+      auto applied = apply_patch(target, patch_text);
+      check(applied.has_value(), "repeated array edits apply");
+      if (applied) {
+        expect_equal(render(*applied), render_expected(),
+                     "repeated array edits result");
+        check(applied->node_count() <=
+                  target.node_count() + value_operations + 2,
+              "repeated array edits allocate one final array node");
+      }
+
+      const document nested =
+          parse_ok(R"({"a":[[1,2],[3,4]],"b":{"c":[5]}})");
+      auto nested_applied = apply_patch(
+          nested,
+          R"([{"op":"add","path":"/a/0/-","value":9},)"
+          R"({"op":"replace","path":"/a/0/0","value":8},)"
+          R"({"op":"remove","path":"/a/1/1"},)"
+          R"({"op":"replace","path":"/b/c/0","value":6},)"
+          R"({"op":"test","path":"/a","value":[[8,2,9],[3]]},)"
+          R"({"op":"copy","from":"/a/0","path":"/copy"},)"
+          R"({"op":"replace","path":"/a/0/1","value":7},)"
+          R"({"op":"move","from":"/b/c","path":"/moved"},)"
+          R"({"op":"test","path":"/copy","value":[8,2,9]},)"
+          R"({"op":"test","path":"/a","value":[[8,7,9],[3]]},)"
+          "{\"op\":\"test\",\"path\":\"/moved\",\"value\":[6]}]");
+      check(nested_applied.has_value(), "nested mutable array edits apply");
+      if (nested_applied) {
+        expect_equal(
+            render(*nested_applied),
+            std::string{
+                R"({"a":[[8,7,9],[3]],"b":{},"copy":[8,2,9],"moved":[6]})"},
+            "nested mutable array edits result");
+      }
+
+      const document atomic_target = parse_ok("[1,2,3]");
+      auto failed = apply_patch(
+          atomic_target,
+          R"([{"op":"replace","path":"/0","value":9},)"
+          R"({"op":"remove","path":"/5"}])");
+      expect_apply_result_failure(
+          failed, error_code::out_of_range, "/5",
+          "array index out of range",
+          "mutable array edit followed by error");
+      expect_equal(render(atomic_target), std::string{"[1,2,3]"},
+                   "failed mutable array patch leaves target untouched");
+    }};
+
+// @test patch.apply.repeated_object_edits_reuse
+[[maybe_unused]] static const registrar test_patch_apply_repeated_object_edits{
+    "patch.apply.repeated_object_edits_reuse", [] {
+      constexpr std::size_t key_count = 256;
+      constexpr std::size_t replace_keys = 64;
+      std::string target_text = "{";
+      std::vector<std::pair<std::string, std::int64_t>> expected;
+      expected.reserve(key_count + replace_keys + 64);
+      const auto append_member = [&](std::string_view key,
+                                     std::int64_t value) {
+        if (!expected.empty()) {
+          target_text.push_back(',');
+        }
+        target_text.push_back('"');
+        target_text += key;
+        target_text += "\":";
+        target_text += std::to_string(value);
+        expected.emplace_back(std::string{key}, value);
+      };
+      for (std::size_t index = 0; index < key_count; ++index) {
+        append_member("k" + std::to_string(index),
+                      static_cast<std::int64_t>(index));
+      }
+      for (std::size_t index = 0; index < replace_keys; ++index) {
+        append_member("r" + std::to_string(index),
+                      static_cast<std::int64_t>(index) + 1000);
+      }
+      target_text.push_back('}');
+
+      const auto find_expected = [&](std::string_view key) {
+        for (std::size_t index = 0; index < expected.size(); ++index) {
+          if (expected[index].first == key) {
+            return index;
+          }
+        }
+        fail("missing expected object key");
+        return std::size_t{0};
+      };
+      const auto render_expected = [&]() {
+        std::string text = "{";
+        for (std::size_t index = 0; index < expected.size(); ++index) {
+          if (index != 0) {
+            text.push_back(',');
+          }
+          text.push_back('"');
+          text += expected[index].first;
+          text += "\":";
+          text += std::to_string(expected[index].second);
+        }
+        text.push_back('}');
+        return text;
+      };
+
+      std::string patch_text = "[";
+      std::size_t operation_count = 0;
+      std::size_t value_operations = 0;
+      const auto append_operation = [&](std::string_view operation) {
+        if (operation_count != 0) {
+          patch_text.push_back(',');
+        }
+        patch_text += operation;
+        ++operation_count;
+      };
+
+      for (std::size_t index = 0; index < 128; ++index) {
+        const std::string key =
+            "r" + std::to_string(index % replace_keys);
+        const std::int64_t value = 2000 + static_cast<std::int64_t>(index);
+        expected[find_expected(key)].second = value;
+        append_operation("{\"op\":\"replace\",\"path\":\"/" + key +
+                         "\",\"value\":" + std::to_string(value) + "}");
+        ++value_operations;
+      }
+      {
+        const std::int64_t value = 777;
+        expected[find_expected("k200")].second = value;
+        append_operation("{\"op\":\"add\",\"path\":\"/k200\","
+                         "\"value\":" +
+                         std::to_string(value) + "}");
+        ++value_operations;
+      }
+      for (std::size_t index = 0; index < 64; ++index) {
+        const std::string key = "k" + std::to_string(index);
+        const std::size_t position = find_expected(key);
+        expected.erase(expected.begin() +
+                       static_cast<std::ptrdiff_t>(position));
+        append_operation("{\"op\":\"remove\",\"path\":\"/" + key +
+                         "\"}");
+      }
+      for (std::size_t index = 0; index < 64; ++index) {
+        const std::string key = "a" + std::to_string(index);
+        const std::int64_t value = 5000 + static_cast<std::int64_t>(index);
+        expected.emplace_back(key, value);
+        append_operation("{\"op\":\"add\",\"path\":\"/" + key +
+                         "\",\"value\":" + std::to_string(value) + "}");
+        ++value_operations;
+      }
+      append_operation("{\"op\":\"test\",\"path\":\"\",\"value\":" +
+                       render_expected() + "}");
+      patch_text.push_back(']');
+
+      const document target = parse_ok(target_text);
+      auto applied = apply_patch(target, patch_text);
+      check(applied.has_value(), "repeated object edits apply");
+      if (applied) {
+        expect_equal(render(*applied), render_expected(),
+                     "repeated object edits result");
+        check(applied->node_count() <=
+                  target.node_count() + value_operations + 4,
+              "repeated object edits allocate one final object node");
+      }
+
+      const document nested = parse_ok(
+          R"({"a":{"x":1,"y":2,"z":[1,2]},"b":{"k":3}})");
+      auto nested_applied = apply_patch(
+          nested,
+          R"([{"op":"add","path":"/a/w","value":4},)"
+          R"({"op":"remove","path":"/a/x"},)"
+          R"({"op":"replace","path":"/a/y","value":9},)"
+          R"({"op":"add","path":"/a/z/-","value":3},)"
+          R"({"op":"remove","path":"/b/k"},)"
+          R"({"op":"add","path":"/b/m","value":{"n":1}},)"
+          R"({"op":"copy","from":"/a","path":"/copy"},)"
+          R"({"op":"move","from":"/b","path":"/moved"}])");
+      check(nested_applied.has_value(),
+            "nested mutable object edits apply: " +
+                (nested_applied ? std::string{}
+                                : describe(nested_applied.error())));
+      if (nested_applied) {
+        expect_equal(
+            render(*nested_applied),
+            std::string{
+                R"({"a":{"y":9,"z":[1,2,3],"w":4},"copy":{"y":9,"z":[1,2,3],"w":4},"moved":{"m":{"n":1}}})"},
+            "nested mutable object edits result");
+      }
+
+      const document atomic_target = parse_ok(R"({"a":1})");
+      auto failed = apply_patch(
+          atomic_target,
+          R"([{"op":"add","path":"/b","value":2},)"
+          R"({"op":"remove","path":"/missing"}])");
+      expect_apply_result_failure(
+          failed, error_code::missing_key, "/missing",
+          "missing key 'missing'",
+          "mutable object edit followed by error");
+      expect_equal(render(atomic_target), std::string{R"({"a":1})"},
+                   "failed mutable object patch leaves target untouched");
+    }};
+
+
+// @test patch.apply.object_copy_snapshot_contracts
+[[maybe_unused]] static const registrar test_patch_object_copy_snapshot_contracts{
+    "patch.apply.object_copy_snapshot_contracts", [] {
+      const document simple = parse_ok(R"({"o":{"x":1,"y":2,"arr":[3,4]}})");
+      auto simple_applied = apply_patch(
+          simple,
+          R"([{"op":"copy","from":"/o","path":"/copy"},)"
+          R"({"op":"add","path":"/o/z","value":9},)"
+          R"({"op":"remove","path":"/o/arr/0"}])");
+      check(simple_applied.has_value(),
+            "copied mutable object applies: " +
+                (simple_applied ? std::string{}
+                                : describe(simple_applied.error())));
+      if (simple_applied) {
+        expect_equal(
+            render(*simple_applied),
+            std::string{
+                R"({"o":{"x":1,"y":2,"arr":[4],"z":9},"copy":{"x":1,"y":2,"arr":[3,4]}})"},
+            "copy snapshots mutable object before later source edits");
+      }
+
+      const document nested = parse_ok(
+          R"({"o":{"x":1,"y":2,"arr":[3,4]},"p":{"k":5},"r":6})");
+      const std::string nested_before = render(nested);
+      auto nested_ok = apply_patch(
+          nested,
+          R"([{"op":"add","path":"/o/z","value":9},)"
+          R"({"op":"remove","path":"/o/x"},)"
+          R"({"op":"replace","path":"/o/y","value":20},)"
+          R"({"op":"add","path":"/o/arr/-","value":5},)"
+          R"({"op":"copy","from":"/o","path":"/copy"},)"
+          R"({"op":"move","from":"/p","path":"/moved"},)"
+          R"({"op":"remove","path":"/o/arr/0"},)"
+          R"({"op":"add","path":"/o/new","value":7},)"
+          R"({"op":"test","path":"/copy","value":{"y":20,"arr":[3,4,5],"z":9}}])");
+      check(nested_ok.has_value(),
+            "nested object copy/move edits apply: " +
+                (nested_ok ? std::string{}
+                           : describe(nested_ok.error())));
+      if (nested_ok) {
+        expect_equal(
+            render(*nested_ok),
+            std::string{
+                R"({"o":{"y":20,"arr":[4,5],"z":9,"new":7},"r":6,"copy":{"y":20,"arr":[3,4,5],"z":9},"moved":{"k":5}})"},
+            "nested object copy and move ordering");
+      }
+      expect_equal(render(nested), nested_before,
+                   "nested object copy edits leave source unchanged");
+
+      const document copy_source = parse_ok(
+          R"({"o":{"x":1,"arr":[2,3],"sub":{"a":1}}})");
+      auto copy_edited = apply_patch(
+          copy_source,
+          R"([{"op":"add","path":"/o/z","value":9},)"
+          R"({"op":"add","path":"/o/sub/b","value":2},)"
+          R"({"op":"copy","from":"/o","path":"/copy"},)"
+          R"({"op":"replace","path":"/copy/x","value":10},)"
+          R"({"op":"add","path":"/copy/arr/-","value":4},)"
+          R"({"op":"add","path":"/copy/sub/c","value":3},)"
+          R"({"op":"remove","path":"/o/arr/0"},)"
+          R"({"op":"add","path":"/o/new","value":7}])");
+      check(copy_edited.has_value(),
+            "copy independence applies: " +
+                (copy_edited ? std::string{}
+                             : describe(copy_edited.error())));
+      if (copy_edited) {
+        expect_equal(
+            render(*copy_edited),
+            std::string{
+                R"({"o":{"x":1,"arr":[3],"sub":{"a":1,"b":2},"z":9,"new":7},"copy":{"x":10,"arr":[2,3,4],"sub":{"a":1,"b":2,"c":3},"z":9}})"},
+            "copy and source mutate independently");
+      }
+
+      const document move_source =
+          parse_ok(R"({"a":{"x":1,"y":[2,3]},"b":2})");
+      auto move_edited = apply_patch(
+          move_source,
+          R"([{"op":"add","path":"/a/z","value":4},)"
+          R"({"op":"move","from":"/a","path":"/moved"},)"
+          R"({"op":"replace","path":"/moved/x","value":9},)"
+          R"({"op":"add","path":"/moved/y/-","value":4}])");
+      check(move_edited.has_value(),
+            "move mutable object applies: " +
+                (move_edited ? std::string{}
+                             : describe(move_edited.error())));
+      if (move_edited) {
+        expect_equal(
+            render(*move_edited),
+            std::string{
+                R"({"b":2,"moved":{"x":9,"y":[2,3,4],"z":4}})"},
+            "moved mutable object edits result");
+      }
+
+      const document array_copy_source =
+          parse_ok(R"({"arr":[1,2,{"k":3}]})");
+      auto array_copy = apply_patch(
+          array_copy_source,
+          R"([{"op":"add","path":"/arr/-","value":4},)"
+          R"({"op":"copy","from":"/arr","path":"/copy"},)"
+          R"({"op":"remove","path":"/arr/0"},)"
+          R"({"op":"add","path":"/copy/-","value":5}])");
+      check(array_copy.has_value(),
+            "copy mutable array applies: " +
+                (array_copy ? std::string{}
+                            : describe(array_copy.error())));
+      if (array_copy) {
+        expect_equal(
+            render(*array_copy),
+            std::string{
+                R"({"arr":[2,{"k":3},4],"copy":[1,2,{"k":3},4,5]})"},
+            "copied mutable array stays independent");
+      }
+
+      const document remap_source =
+          parse_ok(R"({"list":[{"o":{"x":1}}]})");
+      auto remap_edited = apply_patch(
+          remap_source,
+          R"([{"op":"add","path":"/list/0/o/y","value":2},)"
+          R"({"op":"copy","from":"/list/0/o","path":"/copy"},)"
+          R"({"op":"remove","path":"/list/0/o/x"},)"
+          R"({"op":"add","path":"/list/0/o/z","value":3}])");
+      check(remap_edited.has_value(),
+            "nested mutable object remap applies: " +
+                (remap_edited ? std::string{}
+                              : describe(remap_edited.error())));
+      if (remap_edited) {
+        expect_equal(
+            render(*remap_edited),
+            std::string{
+                R"({"list":[{"o":{"y":2,"z":3}}],"copy":{"x":1,"y":2}})"},
+            "nested mutable object copy and remap result");
+      }
+    }};
+
 }  // namespace
