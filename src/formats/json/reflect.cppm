@@ -1,14 +1,18 @@
 module;
 
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <initializer_list>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 export module reflect.json.reflect;
 
@@ -106,6 +110,102 @@ inline bool parse_pointer_index(std::string_view segment,
 }
 
 }  // namespace detail
+
+// Escape one JSON Pointer reference token per RFC 6901: `~` becomes `~0` and
+// `/` becomes `~1`, preserving all other bytes unchanged.
+[[nodiscard]] inline std::string escape_pointer_token(std::string_view token) {
+  return detail::escape_pointer_token(token);
+}
+
+// Decode one JSON Pointer reference token per RFC 6901: `~1` becomes `/` and
+// `~0` becomes `~`, decoded left to right. Returns nullopt when the token
+// contains a `~` not followed by `0` or `1`, including a trailing `~`.
+[[nodiscard]] inline std::optional<std::string> unescape_pointer_token(
+    std::string_view token) {
+  std::string out;
+  if (!detail::decode_pointer_segment(token, out)) {
+    return std::nullopt;
+  }
+  return out;
+}
+
+// Build a canonical JSON Pointer from reference tokens. Each token is escaped
+// with escape_pointer_token and prefixed with `/`. An empty token sequence
+// yields the empty pointer; any nonempty sequence yields a pointer starting
+// with `/`. Tokens are arbitrary byte strings; embedded NUL bytes and UTF-8
+// byte sequences are copied unchanged without validation.
+template <class Tokens>
+  requires std::ranges::contiguous_range<Tokens> &&
+           std::convertible_to<std::ranges::range_value_t<Tokens>,
+                               std::string_view>
+[[nodiscard]] inline std::string build_pointer(const Tokens& tokens) {
+  std::string out;
+  if constexpr (std::ranges::sized_range<Tokens>) {
+    out.reserve(static_cast<std::size_t>(std::ranges::size(tokens)));
+  }
+  for (const auto& token : tokens) {
+    out.push_back('/');
+    out += escape_pointer_token(token);
+  }
+  return out;
+}
+
+[[nodiscard]] inline std::string build_pointer(
+    std::initializer_list<std::string_view> tokens) {
+  std::string out;
+  out.reserve(tokens.size());
+  for (const std::string_view token : tokens) {
+    out.push_back('/');
+    out += escape_pointer_token(token);
+  }
+  return out;
+}
+
+// Split a valid RFC 6901 pointer into decoded reference tokens. The empty
+// pointer yields an empty token list. A nonempty pointer must start with '/';
+// splitting preserves empty tokens ("/" yields one empty token, "/a/" yields
+// "a" and an empty token). Each token is decoded left to right (~1 to '/',
+// ~0 to '~'). Invalid syntax returns invalid_pointer with the raw pointer as
+// path and message "pointer must start with '/'" or "invalid pointer escape".
+// Parsing validates pointer syntax only and does not classify numeric-looking
+// tokens as array indices or object keys. Bytes other than '~' and '/' are
+// copied unchanged, including embedded NUL and UTF-8 bytes.
+[[nodiscard]] inline engine::result<std::vector<std::string>>
+parse_pointer_tokens(std::string_view pointer) {
+  std::vector<std::string> tokens;
+  if (pointer.empty()) {
+    return tokens;
+  }
+  if (pointer.front() != '/') {
+    return detail::pointer_failure(engine::error_code::invalid_pointer,
+                                   "pointer must start with '/'",
+                                   std::string{pointer});
+  }
+  if (!detail::pointer_escapes_valid(pointer)) {
+    return detail::pointer_failure(engine::error_code::invalid_pointer,
+                                   "invalid pointer escape",
+                                   std::string{pointer});
+  }
+  std::size_t position = 1;
+  for (;;) {
+    const std::size_t slash = pointer.find('/', position);
+    const std::size_t end =
+        slash == std::string_view::npos ? pointer.size() : slash;
+    std::string decoded;
+    if (!detail::decode_pointer_segment(
+            pointer.substr(position, end - position), decoded)) {
+      return detail::pointer_failure(engine::error_code::invalid_pointer,
+                                     "invalid pointer escape",
+                                     std::string{pointer});
+    }
+    tokens.push_back(std::move(decoded));
+    if (slash == std::string_view::npos) {
+      break;
+    }
+    position = slash + 1;
+  }
+  return tokens;
+}
 
 inline engine::result<engine::document> parse(std::string_view input) {
   return parser::parse(input);
@@ -213,40 +313,19 @@ inline engine::result<engine::value> get_object(const engine::value& input) {
 }
 
 inline engine::result<bool> get_bool(const engine::value& input) {
-  if (!input.is_bool()) {
-    return detail::pointer_failure(engine::error_code::type_mismatch,
-                                   "expected boolean", {});
-  }
-  return input.as_bool();
+  return input.get_bool();
 }
 
 inline engine::result<std::int64_t> get_int64(const engine::value& input) {
-  if (!input.is_int64()) {
-    return detail::pointer_failure(engine::error_code::type_mismatch,
-                                   "expected integer", {});
-  }
-  return input.as_int64();
+  return input.get_int64();
 }
 
 inline engine::result<double> get_double(const engine::value& input) {
-  if (!input.is_number()) {
-    return detail::pointer_failure(engine::error_code::type_mismatch,
-                                   "expected number", {});
-  }
-  const double parsed = input.as_double();
-  if (!std::isfinite(parsed)) {
-    return detail::pointer_failure(engine::error_code::number_out_of_range,
-                                   "number out of range", {});
-  }
-  return parsed;
+  return input.get_double();
 }
 
 inline engine::result<std::string_view> get_string(const engine::value& input) {
-  if (!input.is_string()) {
-    return detail::pointer_failure(engine::error_code::type_mismatch,
-                                   "expected string", {});
-  }
-  return input.as_string();
+  return input.get_string();
 }
 
 inline engine::result<engine::value> get_array(const engine::document& doc) {
@@ -258,20 +337,20 @@ inline engine::result<engine::value> get_object(const engine::document& doc) {
 }
 
 inline engine::result<bool> get_bool(const engine::document& doc) {
-  return get_bool(doc.root());
+  return doc.get_bool();
 }
 
 inline engine::result<std::int64_t> get_int64(const engine::document& doc) {
-  return get_int64(doc.root());
+  return doc.get_int64();
 }
 
 inline engine::result<double> get_double(const engine::document& doc) {
-  return get_double(doc.root());
+  return doc.get_double();
 }
 
 inline engine::result<std::string_view> get_string(
     const engine::document& doc) {
-  return get_string(doc.root());
+  return doc.get_string();
 }
 
 // Container arity: element or member count for arrays and objects, 0 for
