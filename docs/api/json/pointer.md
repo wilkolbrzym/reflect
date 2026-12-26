@@ -123,6 +123,12 @@ keys, `/`, `~`, UTF-8 bytes, and embedded NUL bytes; the path remains the raw
 pointer. Resolution is iterative over the decoded token sequence, so deeply
 nested documents and long pointers do not grow the call stack.
 
+`resolve` does not materialize a `token_sequence`. It validates all `~` escapes
+in the pointer before traversal, matches unescaped token bytes directly from
+the pointer storage, and decodes short escaped tokens in an inline buffer. A
+successful lookup therefore performs no heap allocation for pointers whose
+escaped tokens fit in that buffer; longer escaped tokens use temporary storage.
+
 ## `find` and `contains`
 
 - `find` returns the resolved `engine::value` view or `std::nullopt`. It
