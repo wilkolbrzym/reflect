@@ -9,10 +9,7 @@ module;
 #include <cstring>
 #include <deque>
 #include <expected>
-#include <map>
-#include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -1500,11 +1497,30 @@ enum class shape_kind : std::uint8_t {
   mixed,
 };
 
+inline constexpr std::uint32_t shape_none = ~std::uint32_t{0};
+
+struct shape_field {
+  std::string_view key;
+  std::uint32_t node = shape_none;
+  bool required = false;
+  bool seen = false;
+};
+
 struct shape_node {
   shape_kind kind = shape_kind::null_value;
-  std::unique_ptr<shape_node> items;
-  std::map<std::string, shape_node, byte_less> fields;
-  std::set<std::string, byte_less> required;
+  std::uint32_t items = shape_none;
+  std::vector<shape_field> fields;
+};
+
+struct shape_tree {
+  shape_tree() { nodes.reserve(16); }
+
+  std::uint32_t add(shape_kind kind) {
+    nodes.push_back(shape_node{kind, shape_none, {}});
+    return static_cast<std::uint32_t>(nodes.size() - 1);
+  }
+
+  std::vector<shape_node> nodes;
 };
 
 inline shape_kind shape_kind_of(const engine::value& input) noexcept {
@@ -1527,115 +1543,147 @@ inline shape_kind shape_kind_of(const engine::value& input) noexcept {
   return shape_kind::mixed;
 }
 
-inline shape_node infer_shape(const engine::value& input);
+struct shape_lookup {
+  std::size_t index = 0;
+  bool found = false;
+};
+
+[[nodiscard]] inline shape_lookup find_shape_field(
+    const std::vector<shape_field>& fields, std::string_view key) noexcept {
+  std::size_t low = 0;
+  std::size_t high = fields.size();
+  while (low < high) {
+    const std::size_t middle = low + ((high - low) / 2);
+    if (byte_less::compare(fields[middle].key, key) < 0) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  const bool found =
+      low < fields.size() && byte_less::compare(fields[low].key, key) == 0;
+  return shape_lookup{low, found};
+}
+
+inline std::uint32_t infer_shape(shape_tree& tree, const engine::value& input);
 
 // Merges the shape of input into target directly, matching the join of
 // infer_shape(input) with target without constructing an intermediate tree.
-inline void merge_shape_into(shape_node& target, const engine::value& input) {
+inline void merge_shape_into(shape_tree& tree, std::uint32_t target_index,
+                             const engine::value& input) {
   const shape_kind incoming = shape_kind_of(input);
-  if (target.kind != incoming) {
+  const shape_kind target_kind = tree.nodes[target_index].kind;
+  if (target_kind != incoming) {
     const bool widen =
-        (target.kind == shape_kind::integer &&
+        (target_kind == shape_kind::integer &&
          incoming == shape_kind::number) ||
-        (target.kind == shape_kind::number &&
+        (target_kind == shape_kind::number &&
          incoming == shape_kind::integer);
+    shape_node& target = tree.nodes[target_index];
     target.kind = widen ? shape_kind::number : shape_kind::mixed;
-    target.items.reset();
+    target.items = shape_none;
     target.fields.clear();
-    target.required.clear();
     return;
   }
-  if (target.kind == shape_kind::array) {
+  if (target_kind == shape_kind::array) {
     if (input.size() == 0) {
       return;
     }
-    if (target.items == nullptr) {
-      target.items = std::make_unique<shape_node>(infer_shape(input[0]));
+    if (tree.nodes[target_index].items == shape_none) {
+      const std::uint32_t items = infer_shape(tree, input[0]);
+      tree.nodes[target_index].items = items;
       for (std::size_t i = 1; i < input.size(); ++i) {
-        merge_shape_into(*target.items, input[i]);
+        merge_shape_into(tree, tree.nodes[target_index].items, input[i]);
       }
       return;
     }
+    const std::uint32_t items = tree.nodes[target_index].items;
     for (std::size_t i = 0; i < input.size(); ++i) {
-      merge_shape_into(*target.items, input[i]);
+      merge_shape_into(tree, items, input[i]);
     }
     return;
   }
-  if (target.kind == shape_kind::object) {
-    std::vector<std::string_view> right_keys;
-    const bool track_required = !target.required.empty();
-    if (track_required) {
-      right_keys.reserve(input.size());
+  if (target_kind == shape_kind::object) {
+    bool track_required = false;
+    for (const shape_field& field : tree.nodes[target_index].fields) {
+      if (field.required) {
+        track_required = true;
+        break;
+      }
     }
     for (std::size_t i = 0; i < input.size(); ++i) {
       const std::string_view key = input.key_at(i);
-      if (track_required) {
-        right_keys.push_back(key);
-      }
-      auto it = target.fields.find(key);
-      if (it == target.fields.end()) {
-        target.fields.emplace(std::string{key}, infer_shape(input[i]));
+      const shape_lookup lookup =
+          find_shape_field(tree.nodes[target_index].fields, key);
+      if (lookup.found) {
+        shape_field& field = tree.nodes[target_index].fields[lookup.index];
+        if (track_required && field.required) {
+          field.seen = true;
+        }
+        const std::uint32_t child = field.node;
+        merge_shape_into(tree, child, input[i]);
       } else {
-        merge_shape_into(it->second, input[i]);
+        const std::uint32_t child = infer_shape(tree, input[i]);
+        std::vector<shape_field>& fields = tree.nodes[target_index].fields;
+        fields.insert(
+            fields.begin() + static_cast<std::ptrdiff_t>(lookup.index),
+            shape_field{key, child, false, false});
       }
     }
-    if (!track_required) {
-      return;
-    }
-    std::sort(right_keys.begin(), right_keys.end(),
-              [](std::string_view left, std::string_view right) {
-                return byte_less::compare(left, right) < 0;
-              });
-    auto it = target.required.begin();
-    std::size_t position = 0;
-    while (it != target.required.end()) {
-      while (position < right_keys.size() &&
-             byte_less::compare(right_keys[position], *it) < 0) {
-        ++position;
-      }
-      if (position == right_keys.size() ||
-          byte_less::compare(*it, right_keys[position]) != 0) {
-        it = target.required.erase(it);
-      } else {
-        ++it;
+    if (track_required) {
+      for (shape_field& field : tree.nodes[target_index].fields) {
+        if (field.seen) {
+          field.seen = false;
+        } else if (field.required) {
+          field.required = false;
+        }
       }
     }
   }
 }
 
-inline shape_node infer_shape(const engine::value& input) {
-  shape_node node;
-  node.kind = shape_kind_of(input);
+inline std::uint32_t infer_shape(shape_tree& tree, const engine::value& input) {
+  const std::uint32_t index = tree.add(shape_kind_of(input));
   switch (input.type()) {
     case engine::kind::null_value:
     case engine::kind::boolean:
     case engine::kind::integer:
     case engine::kind::floating:
     case engine::kind::string:
-      return node;
+      return index;
     case engine::kind::array: {
       if (input.size() != 0) {
-        node.items = std::make_unique<shape_node>(infer_shape(input[0]));
+        const std::uint32_t items = infer_shape(tree, input[0]);
+        tree.nodes[index].items = items;
         for (std::size_t i = 1; i < input.size(); ++i) {
-          merge_shape_into(*node.items, input[i]);
+          merge_shape_into(tree, tree.nodes[index].items, input[i]);
         }
       }
-      return node;
+      return index;
     }
     case engine::kind::object: {
+      tree.nodes[index].fields.reserve(input.size());
       for (std::size_t i = 0; i < input.size(); ++i) {
         const std::string_view key = input.key_at(i);
-        node.fields.emplace(std::string{key}, infer_shape(input[i]));
-        node.required.emplace(key);
+        const std::uint32_t child = infer_shape(tree, input[i]);
+        tree.nodes[index].fields.push_back(
+            shape_field{key, child, true, false});
       }
-      return node;
+      std::vector<shape_field>& fields = tree.nodes[index].fields;
+      std::sort(fields.begin(), fields.end(),
+                [](const shape_field& left, const shape_field& right) {
+                  return byte_less::compare(left.key, right.key) < 0;
+                });
+      return index;
     }
   }
-  node.kind = shape_kind::mixed;
-  return node;
+  tree.nodes[index].kind = shape_kind::mixed;
+  return index;
 }
 
-inline void append_shape(std::string& out, const shape_node& node) {
+inline void append_shape(std::string& out, const shape_tree& tree,
+                         std::uint32_t index) {
+  const shape_node& node = tree.nodes[index];
   out += "{\"type\":\"";
   switch (node.kind) {
     case shape_kind::null_value:
@@ -1664,30 +1712,33 @@ inline void append_shape(std::string& out, const shape_node& node) {
       break;
   }
   out += '"';
-  if (node.kind == shape_kind::array && node.items != nullptr) {
+  if (node.kind == shape_kind::array && node.items != shape_none) {
     out += ",\"items\":";
-    append_shape(out, *node.items);
+    append_shape(out, tree, node.items);
   }
   if (node.kind == shape_kind::object) {
     out += ",\"fields\":{";
     bool first = true;
-    for (const auto& [key, field] : node.fields) {
+    for (const shape_field& field : node.fields) {
       if (!first) {
         out.push_back(',');
       }
       first = false;
-      append_canonical_string(out, key, false);
+      append_canonical_string(out, field.key, false);
       out.push_back(':');
-      append_shape(out, field);
+      append_shape(out, tree, field.node);
     }
     out += "},\"required\":[";
     first = true;
-    for (const std::string& key : node.required) {
+    for (const shape_field& field : node.fields) {
+      if (!field.required) {
+        continue;
+      }
       if (!first) {
         out.push_back(',');
       }
       first = false;
-      append_canonical_string(out, key, false);
+      append_canonical_string(out, field.key, false);
     }
     out += ']';
   }
@@ -2056,9 +2107,10 @@ inline engine::result<std::string> shape(std::string_view input) {
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};
   }
-  const detail::shape_node node = detail::infer_shape(parsed->root());
+  detail::shape_tree tree;
+  const std::uint32_t root = detail::infer_shape(tree, parsed->root());
   std::string out;
-  detail::append_shape(out, node);
+  detail::append_shape(out, tree, root);
   return out;
 }
 
