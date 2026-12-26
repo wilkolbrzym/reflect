@@ -2208,4 +2208,661 @@ std::string hex64(std::uint64_t value) {
       }
     }};
 
+// @test clean.edge.small_shape_arena_boundaries
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_arena{
+    "clean.edge.small_shape_arena_boundaries", [] {
+      const std::string padding(2048, ' ');
+      const auto parity = [&](std::string_view input,
+                              std::string_view what) {
+        const std::string compact = clean_ok(shape(input), what);
+        const std::string padded = clean_ok(
+            shape(std::string{padding} + std::string{input}),
+            std::string{what} + " padded");
+        check_eq(compact, padded);
+        auto parsed = reflect::json::parse(compact);
+        check(parsed.has_value(), std::string{what} + " parses");
+        if (parsed) {
+          check_eq(reflect::json::stringify(*parsed), compact);
+        }
+        return compact;
+      };
+
+      const std::string small_base =
+          R"({"a":1,"b":[true,null,"x"],"c":{"d":1.5}})";
+      const std::string base_shape = parity(small_base, "base");
+      constexpr std::size_t input_limits[] = {1023, 1024, 1025, 1026, 2048};
+      for (const std::size_t limit : input_limits) {
+        check(limit > small_base.size(), "padding limit exceeds base");
+        std::string input(limit - small_base.size(), ' ');
+        input += small_base;
+        check_eq(clean_ok(shape(input), "size-gate shape"), base_shape);
+        input.insert(0, "\t\n");
+        check_eq(clean_ok(shape(input), "size-gate padded shape"),
+                 base_shape);
+      }
+
+      const auto make_object = [](std::size_t count, bool duplicate_tail) {
+        std::string out{"{"};
+        for (std::size_t i = 0; i < count; ++i) {
+          if (i != 0) {
+            out.push_back(',');
+          }
+          out += "\"k";
+          out += (i < 10 ? "0" : "");
+          out += std::to_string(i);
+          out += "\":";
+          switch (i % 5U) {
+            case 0:
+              out += std::to_string(static_cast<int>(i));
+              break;
+            case 1:
+              out += "1.5";
+              break;
+            case 2:
+              out += "true";
+              break;
+            case 3:
+              out += "null";
+              break;
+            default:
+              out += "\"v\"";
+              break;
+          }
+        }
+        if (duplicate_tail) {
+          out += ",\"k00\":99";
+        }
+        out.push_back('}');
+        return out;
+      };
+
+      const auto expected_object = [](std::size_t count) {
+        std::string out{
+            "{\"type\":\"object\",\"fields\":{"};
+        const auto type_for = [](std::size_t i) -> const char* {
+          switch (i % 5U) {
+            case 0:
+              return "integer";
+            case 1:
+              return "number";
+            case 2:
+              return "boolean";
+            case 3:
+              return "null";
+            default:
+              return "string";
+          }
+        };
+        for (std::size_t i = 0; i < count; ++i) {
+          if (i != 0) {
+            out.push_back(',');
+          }
+          out += "\"k";
+          out += (i < 10 ? "0" : "");
+          out += std::to_string(i);
+          out += "\":{\"type\":\"";
+          out += type_for(i);
+          out += "\"}";
+        }
+        out += "},\"required\":[";
+        for (std::size_t i = 0; i < count; ++i) {
+          if (i != 0) {
+            out.push_back(',');
+          }
+          out += "\"k";
+          out += (i < 10 ? "0" : "");
+          out += std::to_string(i);
+          out += "\"";
+        }
+        out += "]}";
+        return out;
+      };
+
+      constexpr std::size_t member_counts[] = {0, 1, 2, 7, 8, 15, 16, 17, 20};
+      for (const std::size_t count : member_counts) {
+        const std::string text = make_object(count, false);
+        const std::string got = parity(text, "member count");
+        check_eq(got, expected_object(count));
+        if (count <= 16) {
+          const std::string dup = make_object(count, count > 0);
+          const std::string dup_got = parity(dup, "duplicate tail");
+          if (count > 0) {
+            check(dup_got.find("\"k00\":{\"type\":\"integer\"}") !=
+                      std::string::npos ||
+                  dup_got.find("\"k00\":{\"type\":\"number\"}") !=
+                      std::string::npos,
+                  "duplicate tail keeps last value type");
+            check_eq(dup_got.find("\"k00\""),
+                     dup_got.rfind("\"k00\""));
+          }
+        }
+      }
+      for (const std::size_t count : {std::size_t{15}, std::size_t{16},
+                                      std::size_t{17}, std::size_t{33}}) {
+        const std::string dup = make_object(count, true);
+        const std::string dup_got = parity(dup, "wide duplicate");
+        check(dup_got.find("\"k00\"") != std::string::npos,
+              "wide duplicate reports key zero");
+      }
+
+      const auto make_unique_field_array = [](std::size_t items) {
+        std::string out{"["};
+        for (std::size_t i = 0; i < items; ++i) {
+          if (i != 0) {
+            out.push_back(',');
+          }
+          out += "{\"u";
+          out += std::to_string(i);
+          out += "\":";
+          out += std::to_string(static_cast<int>(i));
+          out += "}";
+        }
+        out.push_back(']');
+        return out;
+      };
+      for (std::size_t items = 1; items <= 70; ++items) {
+        const std::string text = make_unique_field_array(items);
+        if (text.size() > 1000) {
+          continue;
+        }
+        const std::string got = parity(text, "unique field array");
+        check(got.starts_with("{\"type\":\"array\",\"items\":{\"type\":\"object\""),
+              "unique field array root shape");
+        if (items == 62 || items == 63 || items == 64) {
+          check(got.find("\"required\":[]") != std::string::npos,
+                "disjoint fields drop required");
+        }
+      }
+
+      for (std::size_t items : {std::size_t{8}, std::size_t{9}}) {
+        std::string out{"["};
+        for (std::size_t i = 0; i < items; ++i) {
+          if (i != 0) {
+            out.push_back(',');
+          }
+          out += make_object(16, false);
+        }
+        out.push_back(']');
+        const std::string got = parity(out, "field budget array");
+        check(got.find("\"k15\"") != std::string::npos,
+              "field budget keeps all keys");
+        check(got.find("\"required\":[") != std::string::npos,
+              "field budget keeps required");
+      }
+
+      const auto nested_with_object = [](std::size_t depth) {
+        std::string out;
+        out.append(depth, '[');
+        out += R"({"a":1})";
+        out.append(depth, ']');
+        return out;
+      };
+      for (std::size_t depth : {std::size_t{28}, std::size_t{30},
+                                std::size_t{31}, std::size_t{32},
+                                std::size_t{33}, std::size_t{40}}) {
+        const std::string text = nested_with_object(depth);
+        const std::string got = parity(text, "nested depth");
+        std::string expected;
+        expected.reserve(depth * 26 + 40);
+        for (std::size_t i = 0; i < depth; ++i) {
+          expected += "{\"type\":\"array\",\"items\":";
+        }
+        expected +=
+            "{\"type\":\"object\",\"fields\":{\"a\":{\"type\":\"integer\"}},"
+            "\"required\":[\"a\"]}";
+        expected.append(depth, '}');
+        check_eq(got, expected);
+      }
+
+      const auto escaped_key_samples = [] {
+        return std::vector<std::string>{
+            R"({"a":1,"b":2})",
+            R"({"a\u0062":1,"ab":2.5})",
+            R"({"q\"k":1,"q\\k":2})",
+            "{\"\xc3\xa9\":1,\"a\":2,\"z\":[true,false]}",
+            R"({"a":{"b\/c":1},"a":{"b\/c":2.5}})",
+            R"({"x":1,"x":2,"y":"\u0000"})",
+            R"({"\t":1,"\n":2,"\r":3})",
+        };
+      };
+      for (const std::string& sample : escaped_key_samples()) {
+        const std::string got = parity(sample, "escaped keys");
+        check_eq(clean_ok(shape(sample), "escaped keys repeat"), got);
+        auto parsed = reflect::json::parse(got);
+        check(parsed.has_value(), "escaped key shape parses");
+      }
+
+      const std::string stress_a = make_object(16, false);
+      const std::string stress_b = make_unique_field_array(40);
+      const std::string stress_c = nested_with_object(32);
+      for (int round = 0; round < 25; ++round) {
+        check_eq(clean_ok(shape(stress_a), "stress a"), expected_object(16));
+        check_eq(clean_ok(shape(stress_b), "stress b"), parity(stress_b, "b"));
+        check_eq(clean_ok(shape(stress_c), "stress c"),
+                 clean_ok(shape(padding + stress_c), "stress c padded"));
+        const auto bad = shape("{\"a\":[1,2,],\"b\":3}");
+        check(!bad.has_value(), "stress bad fails");
+        if (!bad) {
+          check_eq(bad.error().code, error_code::syntax);
+        }
+      }
+    }};
+
+// @test clean.edge.small_shape_number_lexeme_matrix
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_numbers{
+    "clean.edge.small_shape_number_lexeme_matrix", [] {
+      const std::string padding(2048, ' ');
+      const auto parity = [&](std::string_view input,
+                              std::string_view what) {
+        const auto compact = shape(input);
+        const auto padded = shape(std::string{padding} + std::string{input});
+        if (compact.has_value() != padded.has_value()) {
+          fail(std::string{what} + " acceptance differs for " +
+               quote(input));
+        }
+        if (compact && padded) {
+          check_eq(*compact, *padded);
+        }
+        if (!compact && !padded) {
+          check_eq(compact.error().code, padded.error().code);
+          check_eq(compact.error().message, padded.error().message);
+          check_eq(padded.error().offset,
+                   compact.error().offset + padding.size());
+          check_eq(compact.error().line, padded.error().line);
+          check_eq(padded.error().column,
+                   compact.error().column +
+                       static_cast<std::uint32_t>(padding.size()));
+        }
+        return compact;
+      };
+
+      const char* const integer_lexemes[] = {
+          "0", "-0", "1", "-1", "9", "10", "999", "9223372036854775807",
+          "-9223372036854775808", "9223372036854775806",
+          "-9223372036854775807", "9223372036854775808",
+          "-9223372036854775809", "18446744073709551615",
+          "999999999999999999999999999999999999999",
+      };
+      for (const char* lexeme : integer_lexemes) {
+        const auto got = parity(lexeme, "integer lexeme");
+        check(got.has_value(), "integer lexeme accepted");
+        if (got) {
+          const std::string expected =
+              lexeme[0] == '-' || (lexeme[0] >= '0' && lexeme[0] <= '9' &&
+                                   lexeme[0] != '9')
+                  ? std::string{"{\"type\":\"integer\"}"}
+                  : (std::string_view{lexeme} == "9" ||
+                             std::string_view{lexeme} == "9223372036854775807" ||
+                             std::string_view{lexeme} == "9223372036854775806"
+                         ? std::string{"{\"type\":\"integer\"}"}
+                         : std::string{"{\"type\":\"number\"}"});
+          check_eq(*got, expected);
+        }
+      }
+
+      const char* const decimal_lexemes[] = {
+          "0.0", "-0.0", "1.0", "1.5", "-1.5", "0.0001", "1e2", "1E2",
+          "1e+2", "1e-2", "1.7976931348623157e308", "5e-324",
+          "2.2250738585072014e-308", "1e-400", "0.30000000000000004",
+      };
+      for (const char* lexeme : decimal_lexemes) {
+        const auto got = parity(lexeme, "decimal lexeme");
+        check(got.has_value(), "decimal lexeme accepted");
+        if (got) {
+          check_eq(*got, std::string{"{\"type\":\"number\"}"});
+        }
+      }
+
+      const char* const overflow_lexemes[] = {
+          "1e309", "-1e309", "1.7976931348623159e308",
+          "1e999999999999999999999999999999", "1e+400", "1E400",
+          "0e999999999999999999999999999999999999999",
+      };
+      for (const char* lexeme : overflow_lexemes) {
+        const auto got = parity(lexeme, "overflow lexeme");
+        check(!got.has_value(), "overflow lexeme rejected");
+        if (!got) {
+          check(got.error().code == error_code::number_out_of_range ||
+                    got.error().code == error_code::out_of_range ||
+                    got.error().code == error_code::invalid_number,
+                "overflow error code");
+        }
+      }
+
+      const char* const malformed_lexemes[] = {
+          "-", "+1", "01", "00", "1.", ".5", "1e", "1e+", "1e-",
+          "--1", "1.2.3", "1e2e3", "nan", "inf", "-inf", "0x10",
+      };
+      for (const char* lexeme : malformed_lexemes) {
+        const auto got = parity(lexeme, "malformed lexeme");
+        check(!got.has_value(), "malformed lexeme rejected");
+        if (got) {
+          check(false, "malformed lexeme returned output");
+        }
+      }
+
+      const std::vector<std::string> wrappers = {
+          R"({"n":%})",
+          R"([%])",
+          R"([{"a":%}])",
+          R"({"a":[%,1],"b":{"c":%}})",
+          R"([{"x":%,"y":true},{"x":%,"z":null}])",
+      };
+      const char* const value_lexemes[] = {
+          "0", "-0", "1", "-1", "1.0", "1.5", "1e2", "1e-2",
+          "9223372036854775807", "-9223372036854775808",
+          "9223372036854775808", "1e308", "5e-324", "1e309",
+      };
+      for (const std::string& wrapper : wrappers) {
+        for (const char* lexeme : value_lexemes) {
+          std::string input = wrapper;
+          const std::size_t at = input.find('%');
+          check(at != std::string::npos, "wrapper placeholder");
+          input.replace(at, 1, lexeme);
+          const auto got = parity(input, "wrapped lexeme");
+          if (std::string_view{lexeme} == "1e309") {
+            check(!got.has_value(), "wrapped overflow rejected");
+          } else {
+            check(got.has_value(), "wrapped lexeme accepted");
+            if (got) {
+              check(reflect::json::parse(*got).has_value(),
+                    "wrapped shape parses");
+            }
+          }
+        }
+      }
+
+      const std::string long_digits = std::string(400, '9');
+      for (const std::string& input :
+           {long_digits, "-" + long_digits,
+            "0." + std::string(400, '0') + "1",
+            "1e" + std::string(400, '0') + "2",
+            "1e-" + std::string(400, '0') + "2",
+            std::string{"1\0", 2}, std::string{"1.5\0tail", 8}}) {
+        check(!shape(input).has_value(),
+              "oversized or NUL lexeme rejected");
+        check(!shape(padding + input).has_value(),
+              "oversized or NUL lexeme padded rejected");
+      }
+    }};
+
+// @test clean.edge.small_shape_arena_merge_paths
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_merge{
+    "clean.edge.small_shape_arena_merge_paths", [] {
+      const std::string padding(2048, ' ');
+      const auto differential = [&](std::string_view input,
+                                    std::string_view what) {
+        const std::string compact = clean_ok(shape(input), what);
+        const std::string padded = clean_ok(
+            shape(std::string{padding} + std::string{input}),
+            std::string{what} + " padded");
+        check_eq(compact, padded);
+        return compact;
+      };
+
+      struct merge_case {
+        std::string_view input;
+        std::string_view expected;
+      };
+      const merge_case cases[] = {
+          {R"([1,2.5])",
+           R"({"type":"array","items":{"type":"number"}})"},
+          {R"([1,2])",
+           R"({"type":"array","items":{"type":"integer"}})"},
+          {R"([2.5,1])",
+           R"({"type":"array","items":{"type":"number"}})"},
+          {R"([1,"x"])",
+           R"({"type":"array","items":{"type":"mixed"}})"},
+          {R"(["x",1])",
+           R"({"type":"array","items":{"type":"mixed"}})"},
+          {R"([null,true])",
+           R"({"type":"array","items":{"type":"mixed"}})"},
+          {R"([[1],[2.5,3]])",
+           R"({"type":"array","items":{"type":"array","items":{"type":"number"}}})"},
+          {R"([{"a":1},{"a":2,"b":3}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a"]}})"},
+          {R"([{"a":1,"b":2},{"b":3,"a":4,"c":"x"}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"string"}},"required":["a","b"]}})"},
+          {R"([{"a":1.0},{"a":2}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"number"}},"required":["a"]}})"},
+          {R"([{"a":{"x":1}},{"a":{"x":2.5,"y":true}}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"object","fields":{"x":{"type":"number"},"y":{"type":"boolean"}},"required":["x"]}},"required":["a"]}})"},
+          {R"([{"a":[1]},{"a":[]},{"a":[2.5]}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"array","items":{"type":"number"}}},"required":["a"]}})"},
+          {R"([{"a":[1]},{"a":[2]},{"a":[]}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"array","items":{"type":"integer"}}},"required":["a"]}})"},
+          {R"([{"a":1},{"a":"x"}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"mixed"}},"required":["a"]}})"},
+          {R"([{"a":1},{"a":1.5},{"a":"x"}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"mixed"}},"required":["a"]}})"},
+          {R"({"b":1,"a":2,"c":3})",
+           R"({"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"}},"required":["a","b","c"]})"},
+          {R"({"a/b":1,"a~b":2,"":3})",
+           R"({"type":"object","fields":{"":{"type":"integer"},"a/b":{"type":"integer"},"a~b":{"type":"integer"}},"required":["","a/b","a~b"]})"},
+          {R"([{},{}])",
+           R"({"type":"array","items":{"type":"object","fields":{},"required":[]}})"},
+          {R"([[],{}])",
+           R"({"type":"array","items":{"type":"mixed"}})"},
+      };
+      for (const merge_case& item : cases) {
+        const std::string got = differential(item.input, "merge case");
+        check_eq(got, std::string{item.expected});
+      }
+
+      const auto object_fields = [](std::size_t count) {
+        std::string out{"{"};
+        for (std::size_t i = 0; i < count; ++i) {
+          if (i != 0) {
+            out.push_back(',');
+          }
+          out += "\"f";
+          out += std::to_string(i);
+          out += "\":";
+          out += (i % 2 == 0) ? "1" : "1.5";
+        }
+        out.push_back('}');
+        return out;
+      };
+      for (std::size_t left_count : {std::size_t{1}, std::size_t{8},
+                                     std::size_t{15}, std::size_t{16}}) {
+        for (std::size_t right_count : {std::size_t{1}, std::size_t{8},
+                                        std::size_t{15},
+                                        std::size_t{16}}) {
+          std::string input{"["};
+          input += object_fields(left_count);
+          input.push_back(',');
+          input += object_fields(right_count);
+          input.push_back(']');
+          const std::string got = differential(input, "field merge matrix");
+          check(got.find("\"required\":[") != std::string::npos,
+                "field merge matrix required present");
+          auto parsed = reflect::json::parse(got);
+          check(parsed.has_value(), "field merge matrix parses");
+        }
+      }
+
+      const std::string required_input =
+          R"([{"a":1,"b":2,"c":3},{"a":4,"b":5,"d":6},{"a":7,"e":8}])";
+      check_eq(differential(required_input, "required intersection"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                           "\"fields\":{\"a\":{\"type\":\"integer\"},"
+                           "\"b\":{\"type\":\"integer\"},"
+                           "\"c\":{\"type\":\"integer\"},"
+                           "\"d\":{\"type\":\"integer\"},"
+                           "\"e\":{\"type\":\"integer\"}},"
+                           "\"required\":[\"a\"]}}"});
+
+      const std::string nested_duplicates =
+          R"([{"a":1,"a":2.5,"b":{"x":1,"x":"s"}},{"a":3,"b":{"x":4.5}}])";
+      check_eq(differential(nested_duplicates, "nested duplicates"),
+               std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                           "\"fields\":{\"a\":{\"type\":\"number\"},"
+                           "\"b\":{\"type\":\"object\","
+                           "\"fields\":{\"x\":{\"type\":\"mixed\"}},"
+                           "\"required\":[\"x\"]}},"
+                           "\"required\":[\"a\",\"b\"]}}"});
+
+      for (std::size_t items = 1; items <= 20; ++items) {
+        std::string input{"["};
+        for (std::size_t i = 0; i < items; ++i) {
+          if (i != 0) {
+            input.push_back(',');
+          }
+          input += R"({"a":)";
+          input += std::to_string(static_cast<int>(i));
+          input += R"(,"b":)";
+          input += (i % 3 == 0) ? "1.5" : (i % 3 == 1 ? "true" : "null");
+          input.push_back('}');
+        }
+        input.push_back(']');
+        const std::string got = differential(input, "array shape length");
+        check_eq(got,
+                 std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                             "\"fields\":{\"a\":{\"type\":\"integer\"},"
+                             "\"b\":{\"type\":\"mixed\"}},"
+                             "\"required\":[\"a\",\"b\"]}}"});
+      }
+    }};
+
+
+// @test clean.edge.small_shape_direct_error_matrix
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_errors_matrix{
+    "clean.edge.small_shape_direct_error_matrix", [] {
+      std::string padding(2048, ' ');
+      struct malformed_case {
+        std::string_view input;
+        error_code code;
+        std::string_view message;
+      };
+      const malformed_case cases[] = {
+          {"{}", error_code::syntax, ""},
+          {"{]}", error_code::syntax, ""},
+          {R"({"a":})", error_code::syntax, ""},
+          {R"({"a" 1})", error_code::syntax, ""},
+          {R"({"a":1,})", error_code::syntax, "expected string key"},
+          {R"({"a":[1,2,]})", error_code::syntax, "expected value"},
+          {R"({"a":[1,,2]})", error_code::syntax, "expected value"},
+          {R"({"a":{"b":1,}})", error_code::syntax, "expected string key"},
+          {R"({"a":[1,2})", error_code::syntax, ""},
+          {R"({"a":{"b":1})", error_code::syntax, ""},
+          {R"({"a":1))", error_code::syntax, ""},
+          {R"({"a":1} trailing)", error_code::syntax, ""},
+          {R"({"a":nul})", error_code::invalid_literal, ""},
+          {R"({"a":tru})", error_code::invalid_literal, ""},
+          {R"({"a":fals})", error_code::invalid_literal, ""},
+          {R"({"a":1e})", error_code::invalid_number, ""},
+          {R"({"a":01})", error_code::syntax, ""},
+          {R"({"a":"\q"})", error_code::invalid_escape, ""},
+          {"{\"a\":\"unterminated}", error_code::unexpected_eof, ""},
+          {R"({"a":1})extra", error_code::syntax, ""},
+      };
+      for (const malformed_case& item : cases) {
+        const auto compact = shape(item.input);
+        const auto padded = shape(padding + std::string{item.input});
+        if (item.input == "{}") {
+          check(compact.has_value(), "empty object shape succeeds");
+          check(padded.has_value(), "padded empty object shape succeeds");
+          if (compact && padded) {
+            check_eq(*compact, *padded);
+            check_eq(*compact,
+                     std::string{"{\"type\":\"object\",\"fields\":{},"
+                                 "\"required\":[]}"});
+          }
+          continue;
+        }
+        check(!compact.has_value(),
+              "compact malformed shape fails: " + std::string{item.input});
+        check(!padded.has_value(),
+              "padded malformed shape fails: " + std::string{item.input});
+        if (compact && padded) {
+          continue;
+        }
+        if (!compact && !padded) {
+          check_eq(compact.error().code, item.code);
+          check_eq(padded.error().code, item.code);
+          if (!item.message.empty()) {
+            check_eq(compact.error().message, item.message);
+            check_eq(padded.error().message, item.message);
+          }
+          check_eq(padded.error().offset,
+                   compact.error().offset + padding.size());
+          check_eq(compact.error().line, padded.error().line);
+          check_eq(padded.error().column,
+                   compact.error().column +
+                       static_cast<std::uint32_t>(padding.size()));
+        }
+      }
+
+      const char* const valid_whitespace_forms[] = {
+          R"( { "a" : 1 , "b" : [ true , null ] } )",
+          "{\n\t\"a\": 1,\r\n\"b\": {\"c\": [1, 2.5]}\n}",
+          R"({"outer":{"inner":[{"a":1},{"a":2.5,"b":true}]}})",
+          R"([{"a":1}, {"b":2}, {"a":3.5,"c":"x"}])",
+          R"({"k0":0,"k1":1,"k2":2,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7})",
+          R"({"k0":{"x":[1,2,{"y":null}]},"k1":true,"k2":"s"})",
+          R"({"a/b":{"c~d":[{"e":1e2},{"e":1e-2}]}})",
+          R"({"unicode":"\u00e9","raw":"é","mix":[false,0,-0,1.0]})",
+          R"({"a":[[[[[1]]]]],"b":{"c":{"d":{"e":2}}}})",
+          R"({"x":1,"x":2,"y":[{"z":3},{"z":4.5}]})",
+      };
+      for (const char* text : valid_whitespace_forms) {
+        const std::string input{text};
+        const std::string compact =
+            clean_ok(shape(input), "valid whitespace compact");
+        const std::string padded = clean_ok(
+            shape(std::string(1024, ' ') + input), "valid whitespace padded");
+        const std::string tabbed = clean_ok(
+            shape("\t\n" + input + " \r\n"), "valid whitespace edges");
+        check_eq(compact, padded);
+        check_eq(compact, tabbed);
+        check_eq(clean_ok(shape(input), "valid whitespace repeat"), compact);
+        auto parsed = reflect::json::parse(compact);
+        check(parsed.has_value(), "valid whitespace shape parses");
+      }
+
+      for (const std::size_t pad : {std::size_t{1}, std::size_t{7},
+                                    std::size_t{31}, std::size_t{63},
+                                    std::size_t{64}, std::size_t{65},
+                                    std::size_t{127}, std::size_t{128},
+                                    std::size_t{129}, std::size_t{1023},
+                                    std::size_t{1024}}) {
+        const std::string doc =
+            R"({"a":[1,2.5],"b":{"c":true,"d":null},"e":"x"})";
+        const std::string spaces(pad, ' ');
+        const std::string got =
+            clean_ok(shape(spaces + doc), "pad boundary shape");
+        check_eq(got, clean_ok(shape(doc), "pad boundary base"));
+        const std::string wrapped = "{\"p\":" + doc + "}";
+        const std::string wrapped_spaces(pad, ' ');
+        check_eq(clean_ok(shape(wrapped_spaces + wrapped), "wrap shape"),
+                 clean_ok(shape(wrapped), "wrap shape base"));
+      }
+
+      const std::string duplicate_root =
+          R"({"a":1,"a":2,"a":2.5,"b":{"x":1,"x":2},"b":{"x":3}})";
+      check_eq(clean_ok(shape(duplicate_root), "duplicate root"),
+               clean_ok(shape(R"({"a":2.5,"b":{"x":3}})"), "duplicate base"));
+      check_eq(clean_ok(shape(duplicate_root), "duplicate root repeat"),
+               clean_ok(shape(duplicate_root), "duplicate root second"));
+      auto duplicate_canon = canonical(duplicate_root);
+      check(duplicate_canon.has_value(), "duplicate canonical succeeds");
+      if (duplicate_canon) {
+        check_eq(clean_ok(shape(*duplicate_canon), "duplicate canonical shape"),
+                 clean_ok(shape(duplicate_root), "duplicate raw shape"));
+      }
+      check_eq((*fingerprint(duplicate_root)).value,
+               (*fingerprint(*duplicate_canon)).value);
+      check_eq(clean_ok(minify(duplicate_root), "duplicate minify"),
+               R"({"a":1,"a":2,"a":2.5,"b":{"x":1,"x":2},"b":{"x":3}})");
+      const std::string pretty_dup = clean_ok(
+          pretty(duplicate_root,
+                 reflect::json::clean::pretty_options{
+                     .indent = 0, .sort_keys = true,
+                     .trailing_newline = false}),
+          "duplicate pretty");
+      check_eq(clean_ok(minify(pretty_dup), "pretty duplicate minify"),
+               clean_ok(minify(duplicate_root), "raw duplicate minify"));
+    }};
+
+
 }  // namespace
