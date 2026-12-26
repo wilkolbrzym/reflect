@@ -149,9 +149,11 @@ int main(int argc, char** argv) {
   bool run_traverse = false;
   bool run_typed = false;
   bool run_index = false;
+  bool run_positional = false;
   bool explicit_traverse = false;
   bool explicit_typed = false;
   bool explicit_index = false;
+  bool explicit_positional = false;
   const std::string& mode = opts.mode;
   if (mode.empty() || mode == "all") {
     run_parse = true;
@@ -167,13 +169,16 @@ int main(int argc, char** argv) {
   } else if (mode == "index" || mode == "ondemand_index") {
     run_index = true;
     explicit_index = true;
+  } else if (mode == "positional" || mode == "ondemand_positional") {
+    run_positional = true;
+    explicit_positional = true;
   } else if (mode == "both") {
     run_parse = true;
     run_traverse = true;
   } else {
     std::fprintf(stderr,
                  "error: unknown mode '%s' (expected parse, traverse, typed, "
-                 "index, both, all)\n",
+                 "index, positional, both, all)\n",
                  mode.c_str());
     return 1;
   }
@@ -318,6 +323,63 @@ int main(int argc, char** argv) {
       bench::print_result(make_result(opts, run.tier, "ondemand_index",
                                       payload_name, payload.size(),
                                       iterations, metrics),
+                          opts);
+    }
+
+    if (run_positional &&
+        (payload_name == "records" || explicit_positional)) {
+      if (payload_name != "records") {
+        std::fprintf(
+            stderr,
+            "error: on-demand positional mode requires payload 'records'\n");
+        return 1;
+      }
+      auto doc = reflect::json::ondemand::parse(payload);
+      if (!doc) {
+        std::fprintf(stderr,
+                     "error: on-demand positional parse failed for '%s'\n",
+                     payload_name.c_str());
+        return 1;
+      }
+      const auto root = doc->root();
+      const auto array_result = doc->get_array();
+      if (!root.is_array() || !array_result || root.size() < 3) {
+        std::fprintf(stderr,
+                     "error: on-demand positional view failed for '%s'\n",
+                     payload_name.c_str());
+        return 1;
+      }
+      const auto array = *array_result;
+      constexpr std::size_t repeats = 256;
+      bool positional_ok = true;
+      const bench::timing metrics = bench::measure(
+          [&]() -> std::uint64_t {
+            std::uint64_t hash = kIndexHashSeed;
+            for (std::size_t repeat = 0; repeat < repeats; ++repeat) {
+              doc->rewind();
+              for (std::size_t index = 0; index < 3; ++index) {
+                const auto element = doc->at(index);
+                const auto view_element = array.at(index);
+                if (!element.valid() ||
+                    element.offset() != view_element.offset()) {
+                  positional_ok = false;
+                  return 0;
+                }
+                hash_u64(hash, element.offset());
+              }
+            }
+            return hash;
+          },
+          iterations, opts.warmup, payload.size(), opts.rounds);
+      if (!positional_ok) {
+        std::fprintf(stderr,
+                     "error: on-demand positional failed for payload '%s'\n",
+                     payload_name.c_str());
+        return 1;
+      }
+      bench::print_result(make_result(opts, run.tier,
+                                      "ondemand_positional", payload_name,
+                                      payload.size(), iterations, metrics),
                           opts);
     }
 
