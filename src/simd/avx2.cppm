@@ -310,6 +310,32 @@ escape_block_mask_impl_avx2(const char* data) noexcept {
 
 export namespace reflect::simd::detail {
 
+#if defined(__AVX2__)
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-WTU-local-entity-exposure"
+#endif
+// In AVX2-enabled builds the whole caller is compiled for AVX2, so allow the
+// single-block kernel to inline and keep its lookup constants hoisted across
+// caller loops. In generic builds keep it out of line so non-AVX2 callers
+// never inline AVX2 intrinsics.
+[[gnu::always_inline]] inline REFLECT_SIMD_TARGET_AVX2 block_masks
+classify_block_avx2(
+    const char* data) noexcept {
+  const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
+  const __m256i op_table = load_avx2_splat(kAvx2OpTable);
+  const __m256i digit_table = load_avx2_splat(kAvx2DigitTable);
+  const __m256i curl_mask = broadcast_byte_const_avx2(kAvx2ByteCurl);
+  const __m256i quote_char = broadcast_byte_const_avx2(kAvx2ByteQuote);
+  const __m256i backslash_char =
+      broadcast_byte_const_avx2(kAvx2ByteBackslash);
+  return classify_block_core_avx2(data, ws_table, op_table, digit_table,
+                                  curl_mask, quote_char, backslash_char);
+}
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+#else
 [[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 block_masks
 classify_block_avx2(
     const char* data) noexcept {
@@ -323,6 +349,7 @@ classify_block_avx2(
   return classify_block_core_avx2(data, ws_table, op_table, digit_table,
                                   curl_mask, quote_char, backslash_char);
 }
+#endif
 
 // Classifies a batch of 64-byte blocks with the lookup constants loaded once.
 [[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 void classify_blocks_avx2(
