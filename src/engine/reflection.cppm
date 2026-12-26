@@ -1612,6 +1612,169 @@ bool read_scalar_value(const value& input, T& out, error& problem) {
   }
 }
 
+// Deep reflection extraction uses a type-erased slot loop so nested
+// containers do not keep the variadic field visitor frames on the stack.
+inline constexpr std::size_t reflection_slot_threshold = 64;
+
+inline constexpr std::size_t object_no_field = static_cast<std::size_t>(-1);
+
+struct object_field_slot {  std::string_view name;
+  void* destination = nullptr;
+  bool optional = false;
+  bool (*read)(const value&, void*, std::size_t, error&) = nullptr;
+};
+
+template <class Member>
+bool read_object_field_member(const value& input, void* destination,
+                              std::size_t depth, error& problem) {
+  using member_type = std::remove_cvref_t<Member>;
+  member_type& member = *static_cast<member_type*>(destination);
+  if constexpr (is_reflected_scalar_v<member_type>) {
+    return read_scalar_value(input, member, problem);
+  } else {
+    result<member_type> parsed = read_node<member_type>(input, depth + 1);
+    if (!parsed) {
+      problem = std::move(parsed.error());
+      return false;
+    }
+    member = std::move(*parsed);
+    return true;
+  }
+}
+
+template <class T, class Tuple, std::size_t... Index>
+void fill_object_field_slots(
+    T& out, const Tuple& descriptors, object_field_slot* slots,
+    std::index_sequence<Index...>) {
+  auto fill = [&]<std::size_t I>() {
+    const auto& descriptor = std::get<I>(descriptors);
+    using descriptor_type = std::remove_cvref_t<decltype(descriptor)>;
+    using member_type = field_member_t<T, descriptor_type>;
+    object_field_slot& slot = slots[I];
+    slot.name = descriptor.name;
+    slot.destination =
+        static_cast<void*>(std::addressof(out.*(descriptor.member)));
+    slot.optional = is_optional_v<member_type>;
+    slot.read = &read_object_field_member<member_type>;
+  };
+  (fill.template operator()<Index>(), ...);
+}
+
+inline std::size_t lookup_object_field_slim(
+    const field_metadata& meta, const object_field_slot* slots,
+    std::size_t field_count, bool names_match,
+    std::string_view key) noexcept {
+  if (field_count == 0) {
+    return object_no_field;
+  }
+  if (key.empty()) {
+    for (std::size_t index = 0; index < field_count; ++index) {
+      if (slots[index].name.empty()) {
+        return index;
+      }
+    }
+    return object_no_field;
+  }
+  const std::int8_t hint =
+      meta.unique_first[static_cast<unsigned char>(key.front())];
+  if (names_match && hint != -2) {
+    if (hint < 0 || static_cast<std::size_t>(hint) >= field_count) {
+      return object_no_field;
+    }
+    const std::size_t index = static_cast<std::size_t>(hint);
+    const std::string_view name = slots[index].name;
+    if (name.size() == key.size() && !name.empty() &&
+        name.front() == key.front() &&
+        bytes_equal(name.data(), key.data(), key.size())) {
+      return index;
+    }
+    return object_no_field;
+  }
+  for (std::size_t index = 0; index < field_count; ++index) {
+    const std::string_view name = slots[index].name;
+    if (name.size() == key.size() && !name.empty() &&
+        name.front() == key.front() &&
+        bytes_equal(name.data(), key.data(), key.size())) {
+      return index;
+    }
+  }
+  return object_no_field;
+}
+
+inline void map_object_fields_slim(
+    const value& input, const object_field_slot* slots,
+    std::size_t field_count, const field_metadata& meta,
+    std::size_t* member_indices) noexcept {
+  bool names_match = meta.count == field_count;
+  if (names_match) {
+    for (std::size_t index = 0; index < field_count; ++index) {
+      if (field_name_shape(slots[index].name) != meta.name_shapes[index]) {
+        names_match = false;
+        break;
+      }
+    }
+  }
+  const std::size_t count = input.size();
+  const value_access::container view = value_access::object_children(input);
+  for (std::size_t member_index = 0; member_index < count; ++member_index) {
+    const std::string_view key = value_access::object_key(view, member_index);
+    const std::size_t found = lookup_object_field_slim(
+        meta, slots, field_count, names_match, key);
+    if (found != object_no_field && member_indices[found] ==
+                                           std::numeric_limits<std::size_t>::max()) {
+      member_indices[found] = member_index;
+    }
+  }
+}
+
+template <std::size_t Count>
+struct slim_object_state {
+  std::array<object_field_slot, Count == 0 ? 1 : Count> slots{};
+  std::array<std::size_t, Count> member_indices{};
+};
+
+template <class T, class Tuple, std::size_t... Index>
+bool read_object_fields_slim(
+    const value& input, T& out, const Tuple& descriptors,
+    const field_metadata& meta, std::size_t depth, error& problem,
+    std::index_sequence<Index...>) {
+  constexpr std::size_t field_count = sizeof...(Index);
+  constexpr std::size_t no_member = static_cast<std::size_t>(-1);
+  std::unique_ptr<slim_object_state<field_count>> state =
+      std::make_unique<slim_object_state<field_count>>();
+  state->member_indices.fill(no_member);
+  if constexpr (field_count > 0) {
+    fill_object_field_slots<T>(out, descriptors, state->slots.data(),
+                               std::index_sequence<Index...>{});
+  }
+  map_object_fields_slim(input, state->slots.data(), field_count, meta,
+                         state->member_indices.data());
+  const value_access::container view = value_access::object_children(input);
+  for (std::size_t index = 0; index < field_count; ++index) {
+    const object_field_slot& slot = state->slots[index];
+    const std::size_t member_index = state->member_indices[index];
+    if (member_index == no_member) {
+      if (!slot.optional) {
+        problem = error{};
+        problem.offset = 0;
+        problem.code = error_code::missing_field;
+        problem.message = "missing field '";
+        problem.message.append(slot.name.data(), slot.name.size());
+        problem.message += "'";
+        problem.path = "/" + escape_token(slot.name);
+        return false;
+      }
+      continue;
+    }
+    const value member = value_access::object_child(view, member_index);
+    if (!slot.read(member, slot.destination, depth, problem)) {
+      wrap_reflected_field_error(problem, slot.name);
+      return false;
+    }
+  }
+  return true;
+}
+
 template <class T, class Tuple, std::size_t... Index>
 bool read_object_fields_in_order_into(
     const value& input, T& out, const Tuple& descriptors,
@@ -1740,6 +1903,11 @@ bool read_direct_object_into(const value& input, T& out, std::size_t depth,
   using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
   constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
   const field_metadata& meta = metadata_for(descriptors);
+  if (depth >= reflection_slot_threshold) {
+    return read_object_fields_slim<T>(
+        input, out, descriptors, meta, depth, problem,
+        std::make_index_sequence<field_count>{});
+  }
   return read_object_fields_in_order_into<T>(
       input, out, descriptors, meta, depth, problem,
       std::make_index_sequence<field_count>{});
@@ -2193,6 +2361,15 @@ result<T> read_node(const value& input, std::size_t depth) {
     constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
     if constexpr (field_count <= 64) {
       const field_metadata& meta = metadata_for(descriptors);
+      if (depth >= reflection_slot_threshold) {
+        error problem;
+        if (!read_object_fields_slim<T>(
+                input, out, descriptors, meta, depth, problem,
+                std::make_index_sequence<field_count>{})) {
+          return std::unexpected<error>{std::move(problem)};
+        }
+        return out;
+      }
       return read_object_fields_in_order<T>(
           input, out, descriptors, meta, depth,
           std::make_index_sequence<field_count>{});
