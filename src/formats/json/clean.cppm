@@ -16,6 +16,15 @@ module;
 #include <utility>
 #include <vector>
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+// GCC 16 in C++26 mode zero-initializes automatic storage by default
+// (P2795R5). Buffers below are fully written before they are read, so opt out
+// of the eager zero-fill on the release compiler.
+#define REFLECT_CLEAN_INDETERMINATE [[indeterminate]]
+#else
+#define REFLECT_CLEAN_INDETERMINATE
+#endif
+
 export module reflect.json.clean;
 
 import reflect.engine;
@@ -373,7 +382,7 @@ inline bool normalize_number(std::string_view lexeme, std::string& out) {
     const char* const last = first + lexeme.size();
     const auto [ptr, ec] = std::from_chars(first, last, integer);
     if (ec == std::errc{} && ptr == last) {
-      char buffer[32];
+      REFLECT_CLEAN_INDETERMINATE char buffer[32];
       const auto result =
           std::to_chars(buffer, buffer + sizeof(buffer), integer);
       if (result.ec == std::errc{}) {
@@ -391,7 +400,7 @@ inline bool normalize_number(std::string_view lexeme, std::string& out) {
     if (parsed == 0.0) {
       parsed = 0.0;
     }
-    char buffer[64];
+    REFLECT_CLEAN_INDETERMINATE char buffer[64];
     const auto result =
         std::to_chars(buffer, buffer + sizeof(buffer), parsed);
     if (result.ec == std::errc{}) {
@@ -1033,7 +1042,7 @@ inline void append_compact_string(compact_buffer& out, std::string_view text) {
 }
 
 inline void append_compact_int64(compact_buffer& out, std::int64_t value) {
-  char buffer[24];
+  REFLECT_CLEAN_INDETERMINATE char buffer[24];
   const auto [ptr, ec] =
       std::to_chars(buffer, buffer + sizeof(buffer), value);
   if (ec == std::errc{}) {
@@ -1102,7 +1111,7 @@ inline bool append_compact_double_small(compact_buffer& out,
   const double truncated =
       static_cast<double>(static_cast<std::int64_t>(magnitude));
   if (truncated == magnitude) {
-    char buffer[16];
+    REFLECT_CLEAN_INDETERMINATE char buffer[16];
     char* cursor = buffer;
     if (negative) {
       *cursor++ = '-';
@@ -1117,7 +1126,7 @@ inline bool append_compact_double_small(compact_buffer& out,
   if (static_cast<double>(hundredths) / 100.0 != magnitude) {
     return false;
   }
-  char buffer[16];
+  REFLECT_CLEAN_INDETERMINATE char buffer[16];
   char* cursor = buffer;
   if (negative) {
     *cursor++ = '-';
@@ -1309,7 +1318,7 @@ class pretty_writer {
       : input_(input), index_(index), options_(options), out_(target_) {}
 
   std::string run() {
-    target_.reserve(input_.size() + input_.size() / 2 + 64);
+    target_.reserve(input_.size() * 2U + 64U);
     emit(0, 0);
     if (options_.trailing_newline) {
       out_.put('\n');
@@ -2070,33 +2079,35 @@ inline void minify_block(minify_state& state, const char* data,
 }
 
 inline std::string minify_validated(std::string_view input) {
-  std::string out(input.size(), '\0');
-  detail::minify_state state;
-  state.dst = out.data();
-  std::size_t position = 0;
-  constexpr std::size_t kBatchBlocks = 8;
-  constexpr std::size_t kBatchBytes = kBatchBlocks * 64;
-  simd::block_masks batch[kBatchBlocks];
-  const char* const data = input.data();
-  while (position + kBatchBytes <= input.size()) {
-    simd::classify_blocks(data + position, kBatchBlocks, batch);
-    for (std::size_t block = 0; block < kBatchBlocks; ++block) {
-      detail::minify_block(state, data + position + block * 64, 64,
-                           batch[block]);
+  std::string out;
+  out.resize_and_overwrite(input.size(), [&](char* buffer, std::size_t) {
+    detail::minify_state state;
+    state.dst = buffer;
+    std::size_t position = 0;
+    constexpr std::size_t kBatchBlocks = 8;
+    constexpr std::size_t kBatchBytes = kBatchBlocks * 64;
+    REFLECT_CLEAN_INDETERMINATE simd::block_masks batch[kBatchBlocks];
+    const char* const data = input.data();
+    while (position + kBatchBytes <= input.size()) {
+      simd::classify_blocks(data + position, kBatchBlocks, batch);
+      for (std::size_t block = 0; block < kBatchBlocks; ++block) {
+        detail::minify_block(state, data + position + block * 64, 64,
+                             batch[block]);
+      }
+      position += kBatchBytes;
     }
-    position += kBatchBytes;
-  }
-  while (position + 64 <= input.size()) {
-    detail::minify_block(state, data + position, 64,
-                         simd::classify_block(data + position));
-    position += 64;
-  }
-  if (position < input.size()) {
-    const std::size_t tail = input.size() - position;
-    detail::minify_block(state, data + position, tail,
-                         simd::classify_tail(data + position, tail));
-  }
-  out.resize(state.written);
+    while (position + 64 <= input.size()) {
+      detail::minify_block(state, data + position, 64,
+                           simd::classify_block(data + position));
+      position += 64;
+    }
+    if (position < input.size()) {
+      const std::size_t tail = input.size() - position;
+      detail::minify_block(state, data + position, tail,
+                           simd::classify_tail(data + position, tail));
+    }
+    return state.written;
+  });
   return out;
 }
 
@@ -2139,6 +2150,502 @@ inline bool prune_changes(const engine::value& input,
   return true;
 }
 
+inline constexpr std::size_t kSmallShapeInputLimit = 1024U;
+inline constexpr std::size_t kSmallShapeNodeLimit = 64U;
+inline constexpr std::size_t kSmallShapeFieldLimit = 128U;
+inline constexpr std::size_t kSmallShapeFieldsPerNodeLimit = 16U;
+inline constexpr std::size_t kSmallShapeMembersLimit = 16U;
+inline constexpr std::size_t kSmallShapeDepthLimit = 32U;
+inline constexpr std::uint16_t kNoSmallShapeField = 0xFFFFU;
+
+struct small_shape_node {
+  shape_kind kind = shape_kind::null_value;
+  std::uint16_t first_field = kNoSmallShapeField;
+  std::uint16_t field_count = 0;
+  std::uint16_t required_count = 0;
+  std::int16_t item_node = -1;
+};
+
+struct small_shape_field {
+  std::string_view key;
+  std::uint16_t value_node = 0;
+  std::uint16_t next = kNoSmallShapeField;
+  bool required = false;
+  bool seen = false;
+};
+
+inline bool small_shape_integer_lexeme(std::string_view lexeme) noexcept {
+  if (lexeme.find_first_of(".eE") != std::string_view::npos) {
+    return false;
+  }
+  const std::size_t size = lexeme.size();
+  std::size_t start = 0;
+  const bool negative = size != 0 && lexeme[0] == '-';
+  if (negative) {
+    start = 1;
+  }
+  if (start >= size) {
+    return false;
+  }
+  for (std::size_t i = start; i < size; ++i) {
+    if (!decimal_digit(lexeme[i])) {
+      return false;
+    }
+  }
+  const std::size_t digits = size - start;
+  if (digits < 19U) {
+    return true;
+  }
+  if (digits > 19U) {
+    return false;
+  }
+  static constexpr char max_positive[] = "9223372036854775807";
+  static constexpr char max_negative[] = "9223372036854775808";
+  const char* const limit = negative ? max_negative : max_positive;
+  return std::memcmp(lexeme.data() + start, limit, 19U) <= 0;
+}
+
+inline bool small_shape_valid_double(std::string_view lexeme) noexcept {
+  double parsed = 0.0;
+  const char* const first = lexeme.data();
+  const char* const last = first + lexeme.size();
+  const auto [ptr, ec] =
+      std::from_chars(first, last, parsed, std::chars_format::general);
+  return ec == std::errc{} && ptr == last && std::isfinite(parsed);
+}
+
+inline bool small_shape_number_valid(std::string_view lexeme) noexcept {
+  if (small_shape_integer_lexeme(lexeme)) {
+    return true;
+  }
+  return small_shape_valid_double(lexeme);
+}
+
+inline bool small_shape_validate_numbers(
+    std::string_view input, const scanner::structural_index& index) noexcept {
+  for (const scanner::token& item : index.tokens()) {
+    if (item.kind != scanner::token_kind::number) {
+      continue;
+    }
+    const std::string_view lexeme = input.substr(
+        item.begin, static_cast<std::size_t>(item.end - item.begin));
+    if (!small_shape_number_valid(lexeme)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline shape_kind small_shape_token_kind(std::string_view input,
+                                         const scanner::token& token) noexcept {
+  switch (token.kind) {
+    case scanner::token_kind::null_value:
+      return shape_kind::null_value;
+    case scanner::token_kind::false_value:
+    case scanner::token_kind::true_value:
+      return shape_kind::boolean;
+    case scanner::token_kind::number: {
+      const std::string_view lexeme = input.substr(
+          token.begin, static_cast<std::size_t>(token.end - token.begin));
+      return small_shape_integer_lexeme(lexeme) ? shape_kind::integer
+                                                : shape_kind::number;
+    }
+    case scanner::token_kind::string:
+    case scanner::token_kind::string_escaped:
+      return shape_kind::string;
+    case scanner::token_kind::array:
+      return shape_kind::array;
+    case scanner::token_kind::object:
+      return shape_kind::object;
+  }
+  return shape_kind::mixed;
+}
+
+// Small-document shape inference directly over the scanner token tape using a
+// fixed-size node/field arena. Escaped keys, oversized trees, and invalid
+// numbers fall back to the general parser path so output and errors stay
+// byte-for-byte identical.
+class small_shape_builder {
+ public:
+  small_shape_builder(std::string_view input,
+                      const scanner::structural_index& index) noexcept
+      : input_(input), index_(index), node_count_(0), field_count_(0) {}
+
+  bool build(std::string& out) {
+    const std::int16_t root = infer(0, 0);
+    if (root < 0) {
+      return false;
+    }
+    out.reserve(input_.size() * 3U + 64U);
+    append(out, static_cast<std::uint16_t>(root));
+    return true;
+  }
+
+ private:
+  struct small_member_ref {
+    std::string_view key;
+    std::uint32_t value_index = 0;
+  };
+
+  std::int16_t add_node(shape_kind kind) noexcept {
+    if (node_count_ >= kSmallShapeNodeLimit) {
+      return -1;
+    }
+    const std::uint16_t index = static_cast<std::uint16_t>(node_count_++);
+    nodes_[index] = small_shape_node{};
+    nodes_[index].kind = kind;
+    return static_cast<std::int16_t>(index);
+  }
+
+  bool add_field(std::int16_t node_index, std::string_view key,
+                 std::uint16_t value_node, bool required) noexcept {
+    if (field_count_ >= kSmallShapeFieldLimit ||
+        nodes_[node_index].field_count >= kSmallShapeFieldsPerNodeLimit) {
+      return false;
+    }
+    const std::uint16_t index = static_cast<std::uint16_t>(field_count_++);
+    small_shape_field& field = fields_[index];
+    field.key = key;
+    field.value_node = value_node;
+    field.required = required;
+    field.seen = false;
+    field.next = nodes_[node_index].first_field;
+    nodes_[node_index].first_field = index;
+    ++nodes_[node_index].field_count;
+    return true;
+  }
+
+  std::int16_t find_field(std::int16_t node_index,
+                          std::string_view key) const noexcept {
+    for (std::uint16_t index = nodes_[node_index].first_field;
+         index != kNoSmallShapeField; index = fields_[index].next) {
+      if (fields_[index].key == key) {
+        return static_cast<std::int16_t>(index);
+      }
+    }
+    return -1;
+  }
+
+  void clear_node(std::int16_t node_index) noexcept {
+    small_shape_node& node = nodes_[node_index];
+    node.first_field = kNoSmallShapeField;
+    node.field_count = 0;
+    node.required_count = 0;
+    node.item_node = -1;
+  }
+
+  bool collect_members(const scanner::token& object,
+                       std::size_t token_index,
+                       small_member_ref* members,
+                       std::size_t& member_count) const {
+    if (object.count > kSmallShapeMembersLimit) {
+      return false;
+    }
+    member_count = 0;
+    std::size_t cursor = token_index + 1U;
+    for (std::uint32_t i = 0; i < object.count; ++i) {
+      const scanner::token& key_token = index_.at(cursor);
+      if (key_token.kind == scanner::token_kind::string_escaped) {
+        return false;
+      }
+      const std::string_view key = input_.substr(
+          key_token.begin + 1U,
+          static_cast<std::size_t>(key_token.end - key_token.begin - 2U));
+      const std::size_t value_index = cursor + 1U;
+      bool duplicate = false;
+      for (std::size_t j = 0; j < member_count; ++j) {
+        if (byte_less::compare(members[j].key, key) == 0) {
+          members[j].value_index =
+              static_cast<std::uint32_t>(value_index);
+          duplicate = true;
+          break;
+        }
+      }
+      if (!duplicate) {
+        members[member_count++] =
+            small_member_ref{key, static_cast<std::uint32_t>(value_index)};
+      }
+      const scanner::token& value_token = index_.at(value_index);
+      cursor = value_token.is_container()
+                   ? static_cast<std::size_t>(value_token.subtree_end)
+                   : value_index + 1U;
+    }
+    return true;
+  }
+
+  std::int16_t infer(std::size_t token_index, std::size_t depth) {
+    if (depth > kSmallShapeDepthLimit) {
+      return -1;
+    }
+    const scanner::token& token = index_.at(token_index);
+    const shape_kind kind = small_shape_token_kind(input_, token);
+    const std::int16_t node_index = add_node(kind);
+    if (node_index < 0) {
+      return -1;
+    }
+    if (kind == shape_kind::array) {
+      if (token.count == 0) {
+        return node_index;
+      }
+      std::size_t cursor = token_index + 1U;
+      const scanner::token& first = index_.at(cursor);
+      const std::int16_t item = infer(cursor, depth + 1U);
+      if (item < 0) {
+        return -1;
+      }
+      nodes_[node_index].item_node = item;
+      cursor = first.is_container()
+                   ? static_cast<std::size_t>(first.subtree_end)
+                   : cursor + 1U;
+      for (std::uint32_t i = 1; i < token.count; ++i) {
+        if (!merge_into(item, cursor, depth + 1U)) {
+          return -1;
+        }
+        const scanner::token& child = index_.at(cursor);
+        cursor = child.is_container()
+                     ? static_cast<std::size_t>(child.subtree_end)
+                     : cursor + 1U;
+      }
+      return node_index;
+    }
+    if (kind == shape_kind::object) {
+      REFLECT_CLEAN_INDETERMINATE
+      small_member_ref members[kSmallShapeMembersLimit];
+      std::size_t member_count = 0;
+      if (!collect_members(token, token_index, members, member_count)) {
+        return -1;
+      }
+      for (std::size_t i = 0; i < member_count; ++i) {
+        const std::int16_t child =
+            infer(members[i].value_index, depth + 1U);
+        if (child < 0 ||
+            !add_field(node_index, members[i].key,
+                       static_cast<std::uint16_t>(child), true)) {
+          return -1;
+        }
+      }
+      nodes_[node_index].required_count =
+          static_cast<std::uint16_t>(member_count);
+    }
+    return node_index;
+  }
+
+  bool merge_into(std::int16_t node_index, std::size_t token_index,
+                  std::size_t depth) {
+    if (depth > kSmallShapeDepthLimit) {
+      return false;
+    }
+    const scanner::token& token = index_.at(token_index);
+    const shape_kind incoming = small_shape_token_kind(input_, token);
+    if (nodes_[node_index].kind != incoming) {
+      const bool widen =
+          (nodes_[node_index].kind == shape_kind::integer &&
+           incoming == shape_kind::number) ||
+          (nodes_[node_index].kind == shape_kind::number &&
+           incoming == shape_kind::integer);
+      nodes_[node_index].kind = widen ? shape_kind::number : shape_kind::mixed;
+      clear_node(node_index);
+      return true;
+    }
+    if (incoming == shape_kind::array) {
+      if (token.count == 0) {
+        return true;
+      }
+      std::size_t cursor = token_index + 1U;
+      const scanner::token& first = index_.at(cursor);
+      std::int16_t item = nodes_[node_index].item_node;
+      if (item < 0) {
+        item = infer(cursor, depth + 1U);
+        if (item < 0) {
+          return false;
+        }
+        nodes_[node_index].item_node = item;
+        cursor = first.is_container()
+                     ? static_cast<std::size_t>(first.subtree_end)
+                     : cursor + 1U;
+        for (std::uint32_t i = 1; i < token.count; ++i) {
+          if (!merge_into(item, cursor, depth + 1U)) {
+            return false;
+          }
+          const scanner::token& child = index_.at(cursor);
+          cursor = child.is_container()
+                       ? static_cast<std::size_t>(child.subtree_end)
+                       : cursor + 1U;
+        }
+        return true;
+      }
+      for (std::uint32_t i = 0; i < token.count; ++i) {
+        if (!merge_into(item, cursor, depth + 1U)) {
+          return false;
+        }
+        const scanner::token& child = index_.at(cursor);
+        cursor = child.is_container()
+                     ? static_cast<std::size_t>(child.subtree_end)
+                     : cursor + 1U;
+      }
+      return true;
+    }
+    if (incoming == shape_kind::object) {
+      return merge_object(node_index, token_index, depth);
+    }
+    return true;
+  }
+
+  bool merge_object(std::int16_t node_index, std::size_t token_index,
+                    std::size_t depth) {
+    const scanner::token& token = index_.at(token_index);
+    REFLECT_CLEAN_INDETERMINATE
+    small_member_ref members[kSmallShapeMembersLimit];
+    std::size_t member_count = 0;
+    if (!collect_members(token, token_index, members, member_count)) {
+      return false;
+    }
+    const bool track_required = nodes_[node_index].required_count != 0;
+    if (track_required) {
+      for (std::uint16_t index = nodes_[node_index].first_field;
+           index != kNoSmallShapeField; index = fields_[index].next) {
+        if (fields_[index].required) {
+          fields_[index].seen = false;
+        }
+      }
+    }
+    for (std::size_t i = 0; i < member_count; ++i) {
+      const std::int16_t field_index =
+          find_field(node_index, members[i].key);
+      if (field_index >= 0) {
+        small_shape_field& field = fields_[field_index];
+        if (!merge_into(static_cast<std::int16_t>(field.value_node),
+                        members[i].value_index, depth + 1U)) {
+          return false;
+        }
+        if (track_required && field.required) {
+          field.seen = true;
+        }
+      } else {
+        const std::int16_t child =
+            infer(members[i].value_index, depth + 1U);
+        if (child < 0 ||
+            !add_field(node_index, members[i].key,
+                       static_cast<std::uint16_t>(child), false)) {
+          return false;
+        }
+      }
+    }
+    if (track_required) {
+      std::uint16_t remaining = nodes_[node_index].required_count;
+      for (std::uint16_t index = nodes_[node_index].first_field;
+           index != kNoSmallShapeField; index = fields_[index].next) {
+        if (fields_[index].required && !fields_[index].seen) {
+          fields_[index].required = false;
+          --remaining;
+        }
+      }
+      nodes_[node_index].required_count = remaining;
+    }
+    return true;
+  }
+
+  void append(std::string& out, std::uint16_t node_index) const {
+    const small_shape_node& node = nodes_[node_index];
+    out += "{\"type\":\"";
+    switch (node.kind) {
+      case shape_kind::null_value:
+        out += "null";
+        break;
+      case shape_kind::boolean:
+        out += "boolean";
+        break;
+      case shape_kind::integer:
+        out += "integer";
+        break;
+      case shape_kind::number:
+        out += "number";
+        break;
+      case shape_kind::string:
+        out += "string";
+        break;
+      case shape_kind::array:
+        out += "array";
+        break;
+      case shape_kind::object:
+        out += "object";
+        break;
+      case shape_kind::mixed:
+        out += "mixed";
+        break;
+    }
+    out += '"';
+    if (node.kind == shape_kind::array && node.item_node >= 0) {
+      out += ",\"items\":";
+      append(out, static_cast<std::uint16_t>(node.item_node));
+    }
+    if (node.kind == shape_kind::object) {
+      out += ",\"fields\":{";
+      REFLECT_CLEAN_INDETERMINATE
+      std::uint16_t order[kSmallShapeFieldsPerNodeLimit];
+      std::size_t count = 0;
+      for (std::uint16_t index = node.first_field;
+           index != kNoSmallShapeField; index = fields_[index].next) {
+        order[count++] = index;
+      }
+      for (std::size_t i = 1; i < count; ++i) {
+        const std::uint16_t current = order[i];
+        const std::string_view key = fields_[current].key;
+        std::size_t position = i;
+        while (position > 0 &&
+               byte_less::compare(key, fields_[order[position - 1]].key) < 0) {
+          order[position] = order[position - 1];
+          --position;
+        }
+        order[position] = current;
+      }
+      bool first = true;
+      for (std::size_t i = 0; i < count; ++i) {
+        if (!first) {
+          out.push_back(',');
+        }
+        first = false;
+        const small_shape_field& field = fields_[order[i]];
+        append_canonical_string(out, field.key, false);
+        out.push_back(':');
+        append(out, field.value_node);
+      }
+      out += "},\"required\":[";
+      first = true;
+      for (std::size_t i = 0; i < count; ++i) {
+        const small_shape_field& field = fields_[order[i]];
+        if (!field.required) {
+          continue;
+        }
+        if (!first) {
+          out.push_back(',');
+        }
+        first = false;
+        append_canonical_string(out, field.key, false);
+      }
+      out += ']';
+    }
+    out.push_back('}');
+  }
+
+  std::string_view input_;
+  const scanner::structural_index& index_;
+  small_shape_node nodes_[kSmallShapeNodeLimit];
+  small_shape_field fields_[kSmallShapeFieldLimit];
+  std::size_t node_count_;
+  std::size_t field_count_;
+};
+
+inline bool build_small_shape(std::string_view input,
+                              const scanner::structural_index& index,
+                              std::string& out) {
+  if (!small_shape_validate_numbers(input, index)) {
+    return false;
+  }
+  REFLECT_CLEAN_INDETERMINATE small_shape_builder builder{input, index};
+  return builder.build(out);
+}
+
 }  // namespace detail
 
 inline std::string digest::hex() const {
@@ -2165,7 +2672,8 @@ inline engine::result<std::string> pretty(std::string_view input,
   if (!index) {
     return std::unexpected<engine::error>{std::move(index.error())};
   }
-  detail::pretty_writer writer{input, *index, options};
+  REFLECT_CLEAN_INDETERMINATE detail::pretty_writer writer{input, *index,
+                                                           options};
   return writer.run();
 }
 
@@ -2197,7 +2705,7 @@ inline engine::result<std::string> prune(std::string_view input,
   }
   std::string out;
   out.reserve(input.size() + 64);
-  detail::compact_buffer buffer{out};
+  REFLECT_CLEAN_INDETERMINATE detail::compact_buffer buffer{out};
   detail::prune_writer writer{options, buffer};
   if (!writer.emit(parsed->root())) {
     switch (parsed->root().type()) {
@@ -2231,7 +2739,7 @@ inline engine::result<std::string> merge(std::string_view left,
   const std::size_t total = left.size() + right.size();
   std::string out;
   out.reserve(total + total / 8 + 64);
-  detail::compact_buffer buffer{out};
+  REFLECT_CLEAN_INDETERMINATE detail::compact_buffer buffer{out};
   detail::merge_writer writer{options, buffer};
   const std::string path;
   engine::error error;
@@ -2256,6 +2764,15 @@ inline engine::result<digest> fingerprint(std::string_view input) {
 }
 
 inline engine::result<std::string> shape(std::string_view input) {
+  if (input.size() <= detail::kSmallShapeInputLimit) {
+    engine::result<scanner::structural_index> index = scanner::build(input);
+    if (index) {
+      std::string out;
+      if (detail::build_small_shape(input, *index, out)) {
+        return out;
+      }
+    }
+  }
   engine::result<engine::document> parsed = parser::parse(input);
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};

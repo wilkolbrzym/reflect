@@ -1718,4 +1718,90 @@ std::string hex64(std::uint64_t value) {
       }
     }};
 
+// @test clean.edge.small_shape_fast_path_differential
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_fast_path{
+    "clean.edge.small_shape_fast_path_differential", [] {
+      const std::string padding(2048, ' ');
+      const std::string samples[] = {
+          R"({"a":1,"b":true,"c":null,"d":"x","e":[],"f":{}})",
+          R"([{"a":1,"b":2},{"b":3,"a":4.5},{"c":5}])",
+          R"([{"a":1,"a":2.5},{"a":3}])",
+          R"([{"z":[1,{"k":"v"}],"a":{"x":1}},{"z":[2.5],"a":{"y":2}}])",
+          R"([1,2.5,-0,9223372036854775807,-9223372036854775808,9223372036854775808])",
+          R"({"a":[1,2.5],"b":{"c":{"d":[true,false,null]}}})",
+          R"([[],{},"",[{}]])",
+          R"({"k00":0,"k01":1,"k02":2,"k03":3,"k04":4,"k05":5,"k06":6,"k07":7,"k08":8,"k09":9,"k10":10,"k11":11,"k12":12,"k13":13,"k14":14,"k15":15,"k16":16})",
+          "{\"\\u00e9\":1,\"a/b\":2,\"z\":3}",
+          "{\"\xc3\xa9\":1,\"a\":2,\"z\":3}",
+          R"({"a":1,"a":2,"b":3})",
+      };
+      for (const std::string& sample : samples) {
+        const std::string fast = clean_ok(shape(sample), "compact shape");
+        const std::string general =
+            clean_ok(shape(padding + sample), "padded shape");
+        check_eq(fast, general);
+      }
+    }};
+
+// @test clean.edge.small_shape_numbers_duplicates
+[[maybe_unused]] static const registrar test_clean_edge_small_shape_rules{
+    "clean.edge.small_shape_numbers_duplicates", [] {
+      check_eq(clean_ok(shape("-0"), "negative zero integer"),
+               std::string{"{\"type\":\"integer\"}"});
+      check_eq(clean_ok(shape("1.0"), "decimal number"),
+               std::string{"{\"type\":\"number\"}"});
+      check_eq(clean_ok(shape("1e2"), "exponent number"),
+               std::string{"{\"type\":\"number\"}"});
+      check_eq(clean_ok(shape("9223372036854775807"), "int64 max"),
+               std::string{"{\"type\":\"integer\"}"});
+      check_eq(clean_ok(shape("-9223372036854775808"), "int64 min"),
+               std::string{"{\"type\":\"integer\"}"});
+      check_eq(clean_ok(shape("9223372036854775808"), "beyond int64"),
+               std::string{"{\"type\":\"number\"}"});
+      check_eq(
+          clean_ok(shape(R"([{"a":1,"b":2,"a":2.5},{"a":3,"c":4}])"),
+                   "duplicate last wins with required intersection"),
+          std::string{"{\"type\":\"array\",\"items\":{\"type\":\"object\","
+                      "\"fields\":{\"a\":{\"type\":\"number\"},"
+                      "\"b\":{\"type\":\"integer\"},"
+                      "\"c\":{\"type\":\"integer\"}},"
+                      "\"required\":[\"a\"]}}"});
+      check_eq(clean_ok(shape(R"({"x":1,"x":2})"), "root duplicate"),
+               clean_ok(shape(R"({"x":2})"), "root single"));
+      expect_failure_message(shape("1e999"), 0,
+                             error_code::number_out_of_range,
+                             "number out of range", "shape overflow small");
+      expect_failure_message(shape("[1e999,2]"), 1,
+                             error_code::number_out_of_range,
+                             "number out of range", "shape overflow array");
+    }};
+
+// @test clean.edge.small_document_apis_differential
+[[maybe_unused]] static const registrar test_clean_edge_small_document_apis{
+    "clean.edge.small_document_apis_differential", [] {
+      const std::string padding(2048, ' ');
+      const std::string samples[] = {
+          R"({"id":12345,"name":"John Doe","active":true,"score":98.5,"tags":["a","b","c"],"meta":{"role":"admin","level":7}})",
+          R"([{"a":1,"b":[true,false,null]},{"b":[false],"c":"text"}])",
+          R"(["a\nb","\u00e9","", 1.0, -0, 1e2])",
+          R"({"b":2,"a":{"d":4,"c":3},"e":[1,2,3]})",
+      };
+      for (const std::string& sample : samples) {
+        const std::string padded = padding + sample;
+        check_eq(clean_ok(minify(sample), "minify compact"),
+                 clean_ok(minify(padded), "minify padded"));
+        check_eq(clean_ok(pretty(sample), "pretty compact"),
+                 clean_ok(pretty(padded), "pretty padded"));
+        check_eq(clean_ok(canonical(sample), "canonical compact"),
+                 clean_ok(canonical(padded), "canonical padded"));
+        auto compact_fp = fingerprint(sample);
+        auto padded_fp = fingerprint(padded);
+        check(compact_fp.has_value() && padded_fp.has_value(),
+              "fingerprint succeeds");
+        if (compact_fp && padded_fp) {
+          check_eq(compact_fp->value, padded_fp->value);
+        }
+      }
+    }};
+
 }  // namespace
