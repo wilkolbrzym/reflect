@@ -261,6 +261,23 @@ inline void append_canonical_string(std::string& out, std::string_view text,
   out.push_back('"');
 }
 
+// Appends a byte range without relying on inlining heuristics for
+// std::string::append. The write goes through resize_and_overwrite so the
+// output buffer is grown once and the existing prefix is not touched.
+[[gnu::always_inline, gnu::flatten]] inline void append_canonical_raw(
+    std::string& out, std::string_view text) {
+  if (text.empty()) {
+    return;
+  }
+  const std::size_t size = out.size();
+  const std::size_t total = size + text.size();
+  out.resize_and_overwrite(total, [&](char* buffer,
+                                      std::size_t) noexcept {
+    std::memcpy(buffer + size, text.data(), text.size());
+    return total;
+  });
+}
+
 inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
   return lexeme.find_first_of(".eE") != std::string_view::npos;
 }
@@ -539,15 +556,16 @@ class canonical_writer {
   bool emit_string(const scanner::token& item, std::string& out,
                    engine::error& error) {
     if (item.kind == scanner::token_kind::string) {
-      const std::string_view body = input_.substr(
-          item.begin + 1,
-          static_cast<std::size_t>(item.end - item.begin - 2));
+      const std::size_t length =
+          static_cast<std::size_t>(item.end - item.begin);
       if (!options_.ascii_only) {
-        out.append(input_.data() + item.begin,
-                   static_cast<std::size_t>(item.end - item.begin));
+        append_canonical_raw(
+            out, std::string_view{input_.data() + item.begin, length});
         return true;
       }
-      append_canonical_string(out, body, true);
+      append_canonical_string(
+          out,
+          std::string_view{input_.data() + item.begin + 1, length - 2U}, true);
       return true;
     }
     if (!decode_token_string(input_, item, scratch_, error)) {
@@ -678,10 +696,12 @@ class canonical_writer {
           }
           first = false;
           if (!selected.escaped && !options_.ascii_only) {
-            out_.append(
-                input_.data() + selected.key_begin,
-                static_cast<std::size_t>(selected.key_end -
-                                         selected.key_begin));
+            append_canonical_raw(
+                out_,
+                std::string_view{
+                    input_.data() + selected.key_begin,
+                    static_cast<std::size_t>(selected.key_end -
+                                             selected.key_begin)});
           } else {
             append_canonical_string(out_, key_of(selected),
                                     options_.ascii_only);
@@ -2910,7 +2930,8 @@ inline engine::result<std::string> canonical(std::string_view input,
   if (!detail::validate_numbers(input, *index, number_error)) {
     return std::unexpected<engine::error>{std::move(number_error)};
   }
-  detail::canonical_writer writer{input, *index, options};
+  REFLECT_CLEAN_INDETERMINATE detail::canonical_writer writer{input, *index,
+                                                              options};
   return writer.run();
 }
 
