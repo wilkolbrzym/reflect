@@ -882,9 +882,42 @@ class parser {
       }
 
       std::uint32_t member_value = 0;
+      bool rolled_back = false;
+      if (!fallback && direct_count > 0) {
+        char value_token = 0;
+        // Array values stay on the direct path; only object values append
+        // nested member entries and require speculative member staging.
+        if (skip_whitespace_peek(value_token) && value_token == '{') {
+          for (std::size_t rel = 0; rel < direct_count; ++rel) {
+            const std::size_t index = member_start + rel;
+            pending_.push_back(pending_member{
+                builder_.member_key_offset(index),
+                builder_.member_key_length(index),
+                builder_.member_value_index(index)});
+          }
+          builder_.truncate_members(member_start);
+          rolled_back = true;
+        }
+      }
       if (!parse_value(member_value, depth + 1)) {
         pending_.resize(pending_mark);
         return false;
+      }
+      if (rolled_back) {
+        if (builder_.member_count() == member_start) {
+          for (std::size_t rel = 0; rel < direct_count; ++rel) {
+            const pending_member& entry = pending_[pending_mark + rel];
+            builder_.push_member_range(entry.key_offset, entry.key_length,
+                                       entry.value_index);
+          }
+          pending_.resize(pending_mark);
+        } else {
+          fallback = true;
+          if (duplicate_found && !duplicate_in_pending) {
+            duplicate_index = pending_mark + (duplicate_index - member_start);
+            duplicate_in_pending = true;
+          }
+        }
       }
 
       if (!fallback &&
@@ -1715,6 +1748,21 @@ class fast_parser {
     return true;
   }
 
+  // Passed to parse_value for object member values so the common scalar and
+  // scalar-array paths carry no staging check of their own. When an object
+  // value follows directly appended members, those members are staged in
+  // pending_ and the builder is truncated before parsing the nested object;
+  // the sentinel expected count forces the fallback path afterwards.
+  struct member_stage {
+    std::size_t member_start = 0;
+    std::size_t direct_count = 0;
+    std::size_t* expected = nullptr;
+    bool can_stage = false;
+  };
+
+  static constexpr std::size_t staged_members =
+      std::numeric_limits<std::size_t>::max();
+
   bool parse_object(std::uint32_t& out, std::size_t depth) {
     if (depth >= options_.max_depth || depth >= fast_depth_limit) {
       return false;
@@ -1805,18 +1853,22 @@ class fast_parser {
       }
       ++pos_;
       std::uint32_t member_value = 0;
-      if (!parse_value(member_value, depth + 1)) {
+      std::size_t expected_members = member_start + direct_count;
+      member_stage stage{member_start, direct_count, &expected_members,
+                         !fallback};
+      if (!parse_value(member_value, depth + 1, &stage)) {
         return false;
       }
-      if (!fallback &&
-          builder_.member_count() != member_start + direct_count) {
+      if (!fallback && builder_.member_count() != expected_members) {
         fallback = true;
-        for (std::size_t rel = 0; rel < direct_count; ++rel) {
-          const std::size_t index = member_start + rel;
-          pending_.push_back(pending_member{
-              builder_.member_key_offset(index),
-              builder_.member_key_length(index),
-              builder_.member_value_index(index)});
+        if (expected_members != staged_members) {
+          for (std::size_t rel = 0; rel < direct_count; ++rel) {
+            const std::size_t index = member_start + rel;
+            pending_.push_back(pending_member{
+                builder_.member_key_offset(index),
+                builder_.member_key_length(index),
+                builder_.member_value_index(index)});
+          }
         }
         if (duplicate_found && !duplicate_in_pending) {
           duplicate_index = pending_mark + (duplicate_index - member_start);
@@ -1864,8 +1916,21 @@ class fast_parser {
     return true;
   }
 
+  [[gnu::noinline]] void stage_direct_members(std::size_t member_start,
+                                              std::size_t count) {
+    for (std::size_t rel = 0; rel < count; ++rel) {
+      const std::size_t index = member_start + rel;
+      pending_.push_back(pending_member{
+          builder_.member_key_offset(index),
+          builder_.member_key_length(index),
+          builder_.member_value_index(index)});
+    }
+    builder_.truncate_members(member_start);
+  }
+
   [[gnu::always_inline]] inline bool parse_value(std::uint32_t& out,
-                                                 std::size_t depth) {
+                                                 std::size_t depth,
+                                                 member_stage* stage = nullptr) {
     char current = 0;
     if (!skip_ws_peek(current)) {
       return false;
@@ -1926,8 +1991,14 @@ class fast_parser {
       }
       case '[':
         return parse_array(out, depth);
-      case '{':
+      case '{': {
+        if (stage != nullptr && stage->can_stage &&
+            stage->direct_count > 0) [[unlikely]] {
+          stage_direct_members(stage->member_start, stage->direct_count);
+          *stage->expected = staged_members;
+        }
         return parse_object(out, depth);
+      }
       default:
         if (current == '-' || is_digit(current)) {
           return parse_number(out);
