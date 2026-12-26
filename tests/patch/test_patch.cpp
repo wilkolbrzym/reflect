@@ -2016,6 +2016,133 @@ void expect_diff_structure(const document& patch_document,
       }
     }};
 
+// @test patch.diff.object_key_thresholds_and_fallbacks
+[[maybe_unused]] static const registrar test_patch_diff_key_thresholds{
+    "patch.diff.object_key_thresholds_and_fallbacks", [] {
+      const auto make_object = [](std::size_t count, int value_offset,
+                                  bool duplicate) {
+        std::string out{"{"};
+        for (std::size_t i = 0; i < count; ++i) {
+          if (i != 0) {
+            out.push_back(',');
+          }
+          out += "\"k";
+          out += (i < 10 ? "0" : "");
+          out += std::to_string(i);
+          out += "\":";
+          out += std::to_string(static_cast<int>(i) + value_offset);
+        }
+        if (duplicate) {
+          out += ",\"k00\":";
+          out += std::to_string(99 + value_offset);
+        }
+        out.push_back('}');
+        return out;
+      };
+      for (const std::size_t count : {std::size_t{1}, std::size_t{7},
+                                      std::size_t{15}, std::size_t{16},
+                                      std::size_t{17}, std::size_t{24}}) {
+        const std::string left = make_object(count, 0, false);
+        const std::string right = make_object(count, 1, false);
+        const document left_doc = parse_ok(left);
+        const document right_doc = parse_ok(right);
+        auto difference = diff(left_doc, right_doc);
+        check(difference.has_value(), "threshold diff succeeds");
+        if (!difference) {
+          continue;
+        }
+        check_eq(difference->root().size(), count);
+        for (std::size_t i = 0; i < count; ++i) {
+          const value op = difference->root()[i];
+          check_eq(op["op"].as_string(), std::string_view{"replace"});
+          std::string path{"/k"};
+          if (i < 10) {
+            path.push_back('0');
+          }
+          path += std::to_string(i);
+          check_eq(op["path"].as_string(), path);
+          check_eq(op["value"].as_int64(),
+                   static_cast<std::int64_t>(i) + 1);
+        }
+        auto applied = apply_patch(left_doc, *difference);
+        check(applied.has_value(), "threshold diff applies");
+        if (applied) {
+          auto residual = diff(*applied, right_doc);
+          check(residual.has_value() && render(*residual) == "[]",
+                "threshold diff roundtrip");
+        }
+        auto same = diff(left_doc, left_doc);
+        check(same.has_value() && render(*same) == "[]",
+              "threshold self diff empty");
+      }
+
+      const document duplicate_left =
+          parse_ok(make_object(16, 0, true));
+      const document duplicate_right = parse_ok(
+          R"({"k00":99,"k01":1,"k02":2,"k03":3,"k04":4,"k05":5,"k06":6,"k07":7,"k08":8,"k09":9,"k10":10,"k11":11,"k12":12,"k13":13,"k14":14,"k15":15})");
+      auto duplicate_diff = diff(duplicate_left, duplicate_right);
+      check(duplicate_diff.has_value() &&
+                render(*duplicate_diff) == "[]",
+            "last-wins duplicate threshold diff is empty");
+      const document wide_left = parse_ok(make_object(17, 0, true));
+      const document wide_right = parse_ok(make_object(17, 2, false));
+      auto wide_diff = diff(wide_left, wide_right);
+      check(wide_diff.has_value(), "wide duplicate diff succeeds");
+      if (wide_diff) {
+        auto applied = apply_patch(wide_left, *wide_diff);
+        check(applied.has_value(), "wide duplicate diff applies");
+        if (applied) {
+          auto residual = diff(*applied, wide_right);
+          check(residual.has_value() && render(*residual) == "[]",
+                "wide duplicate diff roundtrip");
+        }
+      }
+
+      const document order_left =
+          parse_ok(R"({"a":1,"b":2,"c":3,"d":4})");
+      const document order_right =
+          parse_ok(R"({"d":40,"c":30,"b":20,"a":10})");
+      auto order_diff = diff(order_left, order_right);
+      check(order_diff.has_value(), "reordered keys diff succeeds");
+      if (order_diff) {
+        check_eq(
+            render(*order_diff),
+            std::string{
+                "[{\"op\":\"replace\",\"path\":\"/a\",\"value\":10},"
+                "{\"op\":\"replace\",\"path\":\"/b\",\"value\":20},"
+                "{\"op\":\"replace\",\"path\":\"/c\",\"value\":30},"
+                "{\"op\":\"replace\",\"path\":\"/d\",\"value\":40}]"},
+            "reordered keys emit left order");
+      }
+
+      const document escaped_left =
+          parse_ok(R"({"a/b":{"c~d":1},"plain":2})");
+      const document escaped_right =
+          parse_ok(R"({"a/b":{"c~d":3},"plain":2})");
+      auto escaped_diff = diff(escaped_left, escaped_right);
+      check(escaped_diff.has_value() &&
+                render(*escaped_diff) ==
+                    "[{\"op\":\"replace\",\"path\":\"/a~1b/c~0d\","
+                    "\"value\":3}]",
+            "escaped nested key diff path");
+
+      const document mixed_left =
+          parse_ok(R"({"a":1,"b":{"x":1},"c":[1,2],"d":null})");
+      const document mixed_right =
+          parse_ok(R"({"a":1.0,"b":[9],"c":{"y":2},"d":false,"e":5})");
+      auto mixed_diff = diff(mixed_left, mixed_right);
+      check(mixed_diff.has_value(), "mixed kind diff succeeds");
+      if (mixed_diff) {
+        auto applied = apply_patch(mixed_left, *mixed_diff);
+        check(applied.has_value(), "mixed kind diff applies");
+        if (applied) {
+          auto residual = diff(*applied, mixed_right);
+          check(residual.has_value() && render(*residual) == "[]",
+                "mixed kind diff roundtrip");
+        }
+      }
+    }};
+
 // @test patch.apply.pointer_reuse_and_operation_members
 [[maybe_unused]] static const registrar test_patch_pointer_reuse_members{
     "patch.apply.pointer_reuse_and_operation_members", [] {
