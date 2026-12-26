@@ -515,8 +515,10 @@ inline engine::result<lazy_document> lazy_document::scan(
   if (fast_eligible) {
     doc.events_.resize(input.size() / 2 + 256);
     doc.closes_.resize(input.size() / 8 + 128);
+    // Raw UTF-8 bytes inside strings stay unvalidated until traversal, as
+    // documented by the lazy cursor contract.
     scanner::detail::stage1_indexer stage1{input.data(), input.size(),
-                                           doc.events_, doc.closes_};
+                                           doc.events_, doc.closes_, false};
     if (stage1.run()) {
       doc.events_.resize(stage1.count());
       doc.closes_.resize(stage1.close_count());
@@ -696,14 +698,11 @@ inline cursor_status cursor::emit(event& out) {
 
   constexpr std::uint32_t kPositionMask = scanner::detail::kPositionMask;
   constexpr std::uint32_t kEscapedFlag = scanner::detail::kEscapedFlag;
-  constexpr std::uint32_t kNonAsciiFlag = scanner::detail::kNonAsciiFlag;
   constexpr std::uint16_t kActionInvalid = scanner::detail::kActionInvalid;
   constexpr std::uint16_t kActionCount = scanner::detail::kActionCount;
   constexpr std::uint32_t kObjectFirst = scanner::detail::kObjectFirst;
   constexpr std::uint32_t kArrayFirst = scanner::detail::kArrayFirst;
   constexpr std::uint32_t kRootDone = scanner::detail::kRootDone;
-  const std::uint32_t validation_mask =
-      validate_utf8_ ? (kEscapedFlag | kNonAsciiFlag) : kEscapedFlag;
 
   while (i_ < event_limit_) {
     const std::uint32_t entry = events_[i_];
@@ -732,7 +731,7 @@ inline cursor_status cursor::emit(event& out) {
       if (!is_key) {
         ++count_;
       }
-      if ((entry & validation_mask) != 0) {
+      if ((entry & kEscapedFlag) != 0 || validate_utf8_) {
         const std::string_view body{
             data_ + pos + 1,
             static_cast<std::size_t>(close_pos - pos - 1)};
