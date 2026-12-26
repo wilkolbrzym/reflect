@@ -623,6 +623,7 @@ struct direct_node {
   engine::kind kind = engine::kind::null_value;
   bool boolean = false;
   bool mutable_array = false;
+  bool dirty = false;
   std::uint32_t offset = 0;
   std::uint32_t length = 0;
   std::uint32_t capacity = 0;
@@ -739,6 +740,21 @@ struct direct_document {
   }
 };
 
+inline void direct_mark_dirty(direct_document& doc, std::uint32_t node_id) {
+  direct_node meta = doc.node(node_id);
+  if (!meta.dirty) {
+    meta.dirty = true;
+    doc.record(node_id, meta);
+  }
+}
+
+inline void direct_mark_chain_dirty(direct_document& doc,
+                                    const direct_path_chain& chain) {
+  for (std::size_t index = 0; index < chain.size(); ++index) {
+    direct_mark_dirty(doc, chain[index].node_id);
+  }
+}
+
 inline std::uint32_t direct_array_slot_at(const direct_document& doc,
                                           bool mutable_array,
                                           std::uint32_t offset,
@@ -774,6 +790,7 @@ inline void direct_array_make_mutable(direct_document& doc,
         doc.builder.element_at(source + index);
   }
   meta.mutable_array = true;
+  meta.dirty = true;
   meta.offset = static_cast<std::uint32_t>(base);
   meta.length = static_cast<std::uint32_t>(count);
   meta.capacity = static_cast<std::uint32_t>(count);
@@ -815,6 +832,7 @@ inline void direct_array_reserve(direct_document& doc, std::uint32_t array_id,
           doc.builder.element_at(source + index);
     }
     meta.mutable_array = true;
+    meta.dirty = true;
     doc.has_mutable_arrays = true;
   }
   meta.offset = static_cast<std::uint32_t>(base);
@@ -1367,7 +1385,9 @@ inline std::uint32_t direct_rebuild_object_without(
         doc.builder.member_value_index(member_index);
     doc.builder.push_member_range(key_offset, key_length, value);
   }
-  return doc.finish_object(mark);
+  const std::uint32_t id = doc.finish_object(mark);
+  direct_mark_dirty(doc, id);
+  return id;
 }
 
 inline std::uint32_t direct_rebuild_object_with_member(
@@ -1393,7 +1413,9 @@ inline std::uint32_t direct_rebuild_object_with_member(
                                   existing_key_length, existing_value);
   }
   doc.builder.push_member_range(key_offset, key_length, value_id);
-  return doc.finish_object(mark);
+  const std::uint32_t id = doc.finish_object(mark);
+  direct_mark_dirty(doc, id);
+  return id;
 }
 
 inline void direct_replace_in_ancestors(
@@ -1413,6 +1435,9 @@ inline void direct_replace_in_ancestors(
   } else if (parent.kind == engine::kind::array) {
     direct_array_set(doc, parent_step.node_id, child_step.child_index,
                      new_node_id);
+  }
+  for (std::size_t level = 0; level + 1 < chain.size(); ++level) {
+    direct_mark_dirty(doc, chain[level].node_id);
   }
 }
 
@@ -1436,6 +1461,9 @@ inline std::optional<engine::error> direct_add_at(
       doc.builder.set_member_value_index(
           static_cast<std::size_t>(parent.offset) + found,
           value_id);
+      if (doc.node(value_id).dirty) {
+        direct_mark_chain_dirty(doc, chain);
+      }
       return std::nullopt;
     }
     const std::uint32_t new_id =
@@ -1449,6 +1477,7 @@ inline std::optional<engine::error> direct_add_at(
       direct_array_insert(doc, parent_id,
                           static_cast<std::size_t>(parent.length),
                           value_id);
+      direct_mark_chain_dirty(doc, chain);
       return std::nullopt;
     }
     std::size_t index = 0;
@@ -1462,6 +1491,7 @@ inline std::optional<engine::error> direct_add_at(
                            "array index out of range", path.text);
     }
     direct_array_insert(doc, parent_id, index, value_id);
+    direct_mark_chain_dirty(doc, chain);
     return std::nullopt;
   }
   return parse_failure(engine::error_code::type_mismatch,
@@ -1504,6 +1534,7 @@ inline std::optional<engine::error> direct_replace_at(
                            "array index out of range", path.text);
     }
     direct_array_set(doc, parent_id, index, value_id);
+    direct_mark_chain_dirty(doc, chain);
     return std::nullopt;
   }
   return parse_failure(engine::error_code::type_mismatch,
@@ -1546,7 +1577,10 @@ inline engine::result<std::uint32_t> direct_remove_at(
       return failure(engine::error_code::out_of_range,
                      "array index out of range", path.text);
     }
-    return direct_array_remove(doc, parent_id, index);
+    const std::uint32_t removed =
+        direct_array_remove(doc, parent_id, index);
+    direct_mark_chain_dirty(doc, chain);
+    return removed;
   }
   return failure(engine::error_code::type_mismatch,
                  "pointer step into scalar value", path.text);
@@ -1554,6 +1588,12 @@ inline engine::result<std::uint32_t> direct_remove_at(
 
 inline void direct_finalize(direct_document& doc) {
   if (!doc.has_mutable_arrays) {
+    return;
+  }
+  const direct_node root_meta = doc.node(doc.root);
+  if ((root_meta.kind != engine::kind::array &&
+       root_meta.kind != engine::kind::object) ||
+      !root_meta.dirty) {
     return;
   }
   const std::size_t node_count = doc.nodes.size();
@@ -1582,8 +1622,9 @@ inline void direct_finalize(direct_document& doc) {
                        static_cast<std::size_t>(node.offset) + index)
                  : direct_array_element(doc, node, index);
       const direct_node child = doc.node(child_id);
-      if (child.kind == engine::kind::array ||
-          child.kind == engine::kind::object) {
+      if (child.dirty &&
+          (child.kind == engine::kind::array ||
+           child.kind == engine::kind::object)) {
         stack.push_back(finalize_frame{child_id, 0});
       }
       continue;
