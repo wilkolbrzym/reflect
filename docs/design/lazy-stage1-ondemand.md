@@ -149,28 +149,42 @@ payloads, 25 timed iterations per rep):
 
 | Payload | Mode | `ondemand` median / p95 | `lazy::view` median / p95 | Speedup |
 | --- | --- | ---: | ---: | ---: |
-| `wide_objects` | lookup (`status`, `updated_at`) | 687274 / 809567 | 285302 / 348677 | 2.41x |
-| `wide_objects` | iterate first object fields | 696821 / 850246 | 294844 / 362863 | 2.36x |
-| `records` | full traverse all records | 1727991 / 1840865 | 5051173 / 5160479 | 0.34x |
+| `wide_objects` | lookup (`status`, `updated_at`) | 881501 / 1086676 | 353975 / 472187 | 2.49x |
+| `wide_objects` | iterate first object fields | 871612 / 1064742 | 362389 / 453100 | 2.41x |
+| `records` | full traverse all records | 2067691 / 2299673 | 5326627 / 5585838 | 0.39x |
 
 Checksums were identical across all reps and between paired modes:
 `32820243` for `records` traverse, `1766002410` for `wide_objects` lookup, and
-`1326` for `wide_objects` iterate.
+`1326` for `wide_objects` iterate. In the same paired run the previous build
+measured `lazy_view_traverse` at 6300441 / 6698469 ns and
+`lazy_lookup`/`lazy_iterate` at 352125 ns and 354767 ns (medians), so the
+compact snapshot round reduced full-traversal latency by 1.18x without
+regressing lookup or iteration. Untouched `eager_scan`, `eager_walk`,
+`lazy_open`, `lazy_walk`, `ondemand_parse`, `ondemand_traverse`,
+`ondemand_lookup`, and `ondemand_iterate` median CPU times stayed within
+0.94x-1.02x of the paired baseline.
 
-Container views now share a bounded four-slot per-document child index that
-caches direct child event offsets and container cursor snapshots. Repeated
-lookups, `at_index`, `count_elements`, and iteration reuse the indexed entries;
+Container views share a bounded four-slot per-document child index that caches
+each direct child's compact key span and value event. Container children store
+a compact resume point (stage-1 event index/string-close index/emitted ordinal,
+or the canonical tape ordinal after fallback) rather than a full cursor copy.
+`view` itself is a small trivially copyable handle: resuming an operation
+materializes an independent cursor from the compact point, so copied views and
+concurrent const readers remain independent without copying frame stacks or
+fallback tapes. Child indexing stays bounded and keyed by the container
+opening offset; lookup compares key length and first byte before the byte
+comparison, and escaped keys still decode through the document cache.
 `first_wins` indexes incrementally and still returns before the remaining
 suffix, while `last_wins` completes the container. Fresh iteration streams
-through an independent cursor and fills each visited container child's index
-before its callback, so the first `find_field` on that child reuses the
-validated entries. This reduced the full-traversal slowdown from 7.22x in the
-previous build to 2.92x (a 2.47x reduction in the relative slowdown) and
-improved lookup/iteration speedups from 2.25x/2.13x to 2.41x/2.36x while
-preserving all prefix and error semantics. The remaining full-traversal gap is
-dominated by per-view cursor snapshot copies and per-record lookup entry
-overhead; the next step is compacting or eliminating those snapshots and
-batching bound lookups before full lazy traversal can match the eager tape.
+through an independent cursor, indexes each visited container child once
+before its callback, and advances the parent cursor from the child scan's
+final position without rescanning the child subtree.
+
+This reduced the full-traversal slowdown from 7.22x in the initial view
+prototype to 2.92x in the first cache round and to 2.58x in this round
+(1.18x faster than the paired previous build) while preserving lookup and
+iteration speedups and all prefix and error semantics. Remaining work is
+tracked in the repository issues.
 
 Untouched modes were also measured on the same 5-rep run. Compared with the
 documented prior medians, `eager_scan` scaled 1.56x, `ondemand_parse` 1.61x,
@@ -191,10 +205,10 @@ regressed relative to that environment factor.
   through `lazy_scan`.
 - Add lazy duplicate-key rejection semantics if `duplicates == reject` should
   support early exit; otherwise keep it on the eager fallback gate.
-- Reduce the remaining `lazy::view` full-traversal gap (2.92x slower than
-  `ondemand_traverse`) by compacting or removing per-view cursor snapshot
-  copies on the iteration path and batching ordered lookups over one indexed
-  container. Verification: rerun the paired `records`
+- Reduce the remaining `lazy::view` full-traversal gap (2.58x slower than
+  `ondemand_traverse`) by shortening the per-record child index and lookup
+  path further and batching ordered lookups over one indexed container.
+  Verification: rerun the paired `records`
   `lazy_view_traverse`/`ondemand_traverse` benchmark with identical checksums
   and confirm the ratio approaches parity without changing prefix/error
   semantics.

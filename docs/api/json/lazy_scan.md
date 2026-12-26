@@ -226,10 +226,11 @@ engine::result<view> lazy_document::root() const noexcept;
   last match. Missing keys and non-object values return `nullopt`; malformed
   input reached during the scan returns the canonical scanner error.
 - Container views share a bounded per-document child index (four slots, keyed
-  by the container opening offset). It records each direct child's key/value
-  event offsets and, for container children, an independent cursor snapshot.
-  The first lookup or iteration validates and indexes the children it needs;
-  later lookups, `at_index`, `count_elements`, and iteration reuse those
+  by the container opening offset). It records each direct child's compact key
+  span and value event offsets and, for container children, a compact resume
+  point (stage-1 position or canonical tape ordinal) instead of a full cursor
+  copy. The first lookup or iteration validates and indexes the children it
+  needs; later lookups, `at_index`, `count_elements`, and iteration reuse those
   entries instead of rescanning earlier siblings. `first_wins` indexes
   incrementally and still stops at the first match, while `last_wins` completes
   the container before returning the last match. Folded errors are replayed
@@ -244,9 +245,10 @@ engine::result<view> lazy_document::root() const noexcept;
   order; `for_each_element` calls `fn(view value)`. Unescaped keys and scalar
   strings are zero-copy views into the caller input; escaped strings are
   decoded once into a document cache with stable addresses. Fresh iteration
-  streams through an independent cursor and fills the child index of visited
-  container children before invoking their callbacks, so later lookups on
-  those children reuse the validated entries. If an existing index is present
+  streams through an independent cursor and validates and indexes each visited
+  container child once before invoking its callback; the child handle carries
+  only the compact resume point, so later lookups on that child reuse the
+  validated entries without copying a cursor. If an existing index is present
   for the container, iteration replays it directly. Iteration stops at the
   first malformed item and returns the canonical scanner error. Non-object /
   non-array views iterate zero items and succeed.
@@ -257,11 +259,12 @@ engine::result<view> lazy_document::root() const noexcept;
   views do not retain a closing offset, so `raw()` is empty for arrays and
   objects. `raw_string()` returns the bytes between quotes with escapes
   intact.
-- Concurrent const access is safe: each view owns its cursor snapshot, the
-  child index is synchronized per document, and escaped-string decoding is
+- Concurrent const access is safe: each view owns its compact resume point,
+  the child index is synchronized per document, and escaped-string decoding is
   synchronized per document. Views are copyable value handles like on-demand
   `value` handles; concurrent readers share index entries but never mutate
-  another view's cursor snapshot.
+  another view's resume point, and each operation resumes an independent
+  cursor from that point.
 
 Example:
 
