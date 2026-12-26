@@ -40,6 +40,15 @@ inline bool is_digit(char value) noexcept {
   return value >= '0' && value <= '9';
 }
 
+inline bool is_whitespace_only(std::string_view input) noexcept {
+  for (const char byte : input) {
+    if (byte != ' ' && byte != '\t' && byte != '\n' && byte != '\r') {
+      return false;
+    }
+  }
+  return true;
+}
+
 inline engine::error_code code_for_message(std::string_view message) noexcept {
   if (message.starts_with("unexpected end") ||
       message.starts_with("unterminated")) {
@@ -231,8 +240,13 @@ class parser {
     const std::size_t input_size = input_.size();
     const std::size_t text_reserve =
         input_size + input_size / 2 + 64;
-    builder_.reserve(input_size / 6 + 16, text_reserve, input_size / 8 + 16,
-                     input_size / 12 + 16);
+    const bool has_array =
+        std::memchr(input_.data(), '[', input_size) != nullptr;
+    const bool has_object =
+        std::memchr(input_.data(), '{', input_size) != nullptr;
+    builder_.reserve(input_size / 6 + 16, text_reserve,
+                     has_array ? input_size / 8 + 16 : 0,
+                     has_object ? input_size / 12 + 16 : 0);
     key_arena_.reserve(64);
     source_base_ = builder_.bind_source(input_);
     skip_whitespace();
@@ -1033,11 +1047,22 @@ class fast_parser {
         options_.duplicates == engine::format::duplicate_keys::reject) {
       return false;
     }
-    const std::size_t text_reserve = size_ + size_ / 2 + 64;
-    builder_.reserve(size_ / 6 + 16, text_reserve, size_ / 8 + 16,
-                     size_ / 12 + 16);
-    source_base_ = builder_.bind_source(input_);
+    text_reserve_ = size_ + size_ / 2 + 64;
     skip_ws();
+    if (pos_ >= size_) {
+      return false;
+    }
+    const char root_byte = data_[pos_];
+    if (root_byte == '[' || root_byte == '{') {
+      const bool has_array =
+          root_byte == '[' || std::memchr(data_, '[', size_) != nullptr;
+      const bool has_object =
+          root_byte == '{' || std::memchr(data_, '{', size_) != nullptr;
+      const bool has_string = std::memchr(data_, '"', size_) != nullptr;
+      builder_.reserve(size_ / 6 + 16, has_string ? text_reserve_ : 0,
+                       has_array ? size_ / 8 + 16 : 0,
+                       has_object ? size_ / 12 + 16 : 0);
+    }
     std::uint32_t root = 0;
     if (!parse_value(root, 0)) {
       return false;
@@ -1112,6 +1137,17 @@ class fast_parser {
       }
     }
     return skip_ws_peek_slow(current);
+  }
+
+  [[gnu::always_inline]] inline void ensure_source_bound() {
+    if (source_bound_) {
+      return;
+    }
+    if (text_reserve_ != 0) {
+      builder_.reserve(0, text_reserve_, 0, 0);
+    }
+    source_base_ = builder_.bind_source(input_);
+    source_bound_ = true;
   }
 
   enum class string_event : std::uint8_t { continue_scan, done, fail };
@@ -1487,6 +1523,7 @@ class fast_parser {
 
   [[gnu::always_inline]] inline void set_double_range(
       std::uint32_t& out, const char* start, const char* stop) noexcept {
+    ensure_source_bound();
     const std::size_t offset = static_cast<std::size_t>(start - data_);
     const std::size_t length = static_cast<std::size_t>(stop - start);
     pos_ = static_cast<std::size_t>(stop - data_);
@@ -1754,6 +1791,7 @@ class fast_parser {
               data_ + key_quote + 1U, key_stop - key_quote - 1U});
         }
 #endif
+        ensure_source_bound();
         key_offset =
             static_cast<std::uint32_t>(source_base_ + key_quote + 1U);
         key_length =
@@ -1912,6 +1950,7 @@ class fast_parser {
                 data_ + quote_pos + 1U, stop - quote_pos - 1U});
           }
 #endif
+          ensure_source_bound();
           out = builder_.make_string_range(
               static_cast<std::uint32_t>(source_base_ + quote_pos + 1U),
               static_cast<std::uint32_t>(stop - quote_pos - 1U));
@@ -1947,6 +1986,8 @@ class fast_parser {
   std::string key_arena_;
   std::vector<pending_member> pending_;
   std::vector<std::uint32_t> element_scratch_;
+  std::size_t text_reserve_ = 0;
+  bool source_bound_ = false;
 };
 
 }  // namespace reflect::json::parser::detail
@@ -1956,6 +1997,15 @@ export namespace reflect::json::parser {
 engine::result<engine::document> parse(
     std::string_view input,
     const engine::format::parse_options& options) {
+  if (input.size() <= std::numeric_limits<std::uint32_t>::max() &&
+      detail::is_whitespace_only(input)) {
+    engine::error error;
+    error.offset = input.size();
+    error.message = "unexpected end of input";
+    error.code = engine::error_code::unexpected_eof;
+    engine::locate_error(input, error);
+    return std::unexpected<engine::error>{std::move(error)};
+  }
   if (options.duplicates != engine::format::duplicate_keys::reject) {
     detail::fast_parser state{input, options};
     engine::document document;
