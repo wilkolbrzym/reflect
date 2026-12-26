@@ -91,6 +91,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, tests, tooling:** Exclude release job check run from main verification ([#231](https://github.com/wilkolbrzym/reflect/pull/231)).
 - **api, ci, docs, tests, tooling:** Own report entry text and validate C ABI enums ([#185](https://github.com/wilkolbrzym/reflect/pull/185)).
 - **build, ci, docs, tests, tooling:** Handle versioned GCC flags and run on-demand TSan tests ([#202](https://github.com/wilkolbrzym/reflect/pull/202)).
+- **build, json, tests:** Construct builder root without optional::emplace ([#295](https://github.com/wilkolbrzym/reflect/pull/295)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
