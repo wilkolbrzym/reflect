@@ -104,25 +104,48 @@ inline engine::result<std::string> read_text_file(
   }
   try {
     std::string content;
-    content.reserve(static_cast<std::size_t>(size));
-    char buffer[8192];
-    while (input) {
-      input.read(buffer, static_cast<std::streamsize>(sizeof(buffer)));
+    const std::size_t expected = static_cast<std::size_t>(size);
+    constexpr std::size_t stream_limit = static_cast<std::size_t>(
+        std::numeric_limits<std::streamsize>::max());
+    if (expected != 0 && expected <= stream_limit) {
+      content.resize(expected);
+      input.read(content.data(), static_cast<std::streamsize>(expected));
       const std::streamsize count = input.gcount();
       if (count > 0) {
-        const std::size_t chunk = static_cast<std::size_t>(count);
-        if (chunk > max_bytes - content.size()) {
-          return std::unexpected<engine::error>{
-              detail::io_error("content too large for file '" + name + "'")};
+        const std::size_t got = static_cast<std::size_t>(count);
+        if (got < expected) {
+          content.resize(got);
         }
-        content.append(buffer, chunk);
+      } else {
+        content.clear();
       }
-      if (input.bad()) {
-        return std::unexpected<engine::error>{
-            detail::io_error("failed while reading file '" + name + "'")};
-      }
-      if (input.eof()) {
-        break;
+    } else {
+      content.reserve(expected);
+    }
+    if (input.bad()) {
+      return std::unexpected<engine::error>{
+          detail::io_error("failed while reading file '" + name + "'")};
+    }
+    if (!input.eof()) {
+      char buffer[8192];
+      while (input) {
+        input.read(buffer, static_cast<std::streamsize>(sizeof(buffer)));
+        const std::streamsize count = input.gcount();
+        if (count > 0) {
+          const std::size_t chunk = static_cast<std::size_t>(count);
+          if (chunk > max_bytes - content.size()) {
+            return std::unexpected<engine::error>{
+                detail::io_error("content too large for file '" + name + "'")};
+          }
+          content.append(buffer, chunk);
+        }
+        if (input.bad()) {
+          return std::unexpected<engine::error>{
+              detail::io_error("failed while reading file '" + name + "'")};
+        }
+        if (input.eof()) {
+          break;
+        }
       }
     }
     if (!input.eof() && input.fail()) {

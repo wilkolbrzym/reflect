@@ -864,82 +864,89 @@ std::optional<std::uint64_t> lookup_reflect_ondemand(
     if (!element.is_object()) {
       return std::nullopt;
     }
+    auto lookup = element.lookup();
     if (payload_name == "records") {
-      const auto id = element["id"];
-      const auto name = element["name"];
-      const auto active = element["active"];
-      const auto score = element["score"];
-      if (!id.is_int64() || !name.is_string() || !active.is_bool() ||
-          !score.is_number()) {
+      const auto id = lookup.find_field("id");
+      const auto name = lookup.find_field("name");
+      const auto active = lookup.find_field("active");
+      const auto score = lookup.find_field("score");
+      if (!id || !name || !active || !score || !id->is_int64() ||
+          !name->is_string() || !active->is_bool() ||
+          !score->is_number()) {
         return std::nullopt;
       }
-      hash_lookup_int(hash, id.as_int64());
-      hash_lookup_string(hash, name.as_string());
-      hash_lookup_bool(hash, active.as_bool());
-      hash_lookup_number(hash, score.as_double());
+      hash_lookup_int(hash, id->as_int64());
+      hash_lookup_string(hash, name->as_string());
+      hash_lookup_bool(hash, active->as_bool());
+      hash_lookup_number(hash, score->as_double());
     } else if (payload_name == "strings") {
-      const auto key = element["key"];
-      const auto value = element["value"];
-      const auto repeat = element["repeat"];
-      if (!key.is_string() || !value.is_string() ||
-          !repeat.is_string()) {
+      const auto key = lookup.find_field("key");
+      const auto value = lookup.find_field("value");
+      const auto repeat = lookup.find_field("repeat");
+      if (!key || !value || !repeat || !key->is_string() ||
+          !value->is_string() || !repeat->is_string()) {
         return std::nullopt;
       }
-      hash_lookup_string(hash, key.as_string());
-      hash_lookup_string(hash, value.as_string());
-      hash_lookup_string(hash, repeat.as_string());
+      hash_lookup_string(hash, key->as_string());
+      hash_lookup_string(hash, value->as_string());
+      hash_lookup_string(hash, repeat->as_string());
     } else if (payload_name == "nested") {
-      const auto id = element["id"];
-      const auto tags = element["tags"];
-      const auto meta = element["meta"];
-      if (!id.is_int64() || !tags.is_array() || !meta.is_object()) {
+      const auto id = lookup.find_field("id");
+      const auto tags = lookup.find_field("tags");
+      const auto meta = lookup.find_field("meta");
+      if (!id || !tags || !meta || !id->is_int64() || !tags->is_array() ||
+          !meta->is_object()) {
         return std::nullopt;
       }
-      hash_lookup_int(hash, id.as_int64());
-      for (const auto tag : tags.elements()) {
+      hash_lookup_int(hash, id->as_int64());
+      for (const auto tag : tags->elements()) {
         if (!tag.is_string()) {
           return std::nullopt;
         }
         hash_lookup_string(hash, tag.as_string());
       }
-      const auto active = meta["active"];
-      const auto scores = meta["scores"];
-      const auto info = meta["info"];
-      if (!active.is_bool() || !scores.is_array() || !info.is_object()) {
+      auto meta_lookup = meta->lookup();
+      const auto active = meta_lookup.find_field("active");
+      const auto scores = meta_lookup.find_field("scores");
+      const auto info = meta_lookup.find_field("info");
+      if (!active || !scores || !info || !active->is_bool() ||
+          !scores->is_array() || !info->is_object()) {
         return std::nullopt;
       }
-      hash_lookup_bool(hash, active.as_bool());
-      for (const auto score : scores.elements()) {
+      hash_lookup_bool(hash, active->as_bool());
+      for (const auto score : scores->elements()) {
         if (!score.is_number()) {
           return std::nullopt;
         }
         hash_lookup_number(hash, score.as_double());
       }
-      const auto level = info["level"];
-      const auto label = info["label"];
-      if (!level.is_int64() || !label.is_string()) {
+      auto info_lookup = info->lookup();
+      const auto level = info_lookup.find_field("level");
+      const auto label = info_lookup.find_field("label");
+      if (!level || !label || !level->is_int64() || !label->is_string()) {
         return std::nullopt;
       }
-      hash_lookup_int(hash, level.as_int64());
-      hash_lookup_string(hash, label.as_string());
+      hash_lookup_int(hash, level->as_int64());
+      hash_lookup_string(hash, label->as_string());
     } else if (payload_name == "wide_objects") {
-      const auto id = element["id"];
-      const auto name = element["name"];
-      const auto score = element["score"];
-      const auto email = element["email"];
-      const auto status = element["status"];
-      const auto updated_at = element["updated_at"];
-      if (!id.is_int64() || !name.is_string() || !score.is_number() ||
-          !email.is_string() || !status.is_string() ||
-          !updated_at.is_int64()) {
+      const auto id = lookup.find_field("id");
+      const auto name = lookup.find_field("name");
+      const auto score = lookup.find_field("score");
+      const auto email = lookup.find_field("email");
+      const auto status = lookup.find_field("status");
+      const auto updated_at = lookup.find_field("updated_at");
+      if (!id || !name || !score || !email || !status || !updated_at ||
+          !id->is_int64() || !name->is_string() || !score->is_number() ||
+          !email->is_string() || !status->is_string() ||
+          !updated_at->is_int64()) {
         return std::nullopt;
       }
-      hash_lookup_int(hash, id.as_int64());
-      hash_lookup_string(hash, name.as_string());
-      hash_lookup_number(hash, score.as_double());
-      hash_lookup_string(hash, email.as_string());
-      hash_lookup_string(hash, status.as_string());
-      hash_lookup_int(hash, updated_at.as_int64());
+      hash_lookup_int(hash, id->as_int64());
+      hash_lookup_string(hash, name->as_string());
+      hash_lookup_number(hash, score->as_double());
+      hash_lookup_string(hash, email->as_string());
+      hash_lookup_string(hash, status->as_string());
+      hash_lookup_int(hash, updated_at->as_int64());
     } else {
       return std::nullopt;
     }

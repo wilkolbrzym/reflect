@@ -2478,4 +2478,155 @@ void expect_number_failure(std::string_view input,
       check_eq(collect(), reference);
     }};
 
+// @test lexer.number.swar_digit_run_offsets
+[[maybe_unused]] static const registrar test_lexer_number_swar_digit_run_offsets{
+    "lexer.number.swar_digit_run_offsets", [] {
+      for (std::size_t position = 0; position <= 16; ++position) {
+        std::string fraction = "0.";
+        fraction.append(position + 1, '8');
+        fraction.push_back('x');
+        expect_number_ok(fraction,
+                         std::string_view{fraction}.substr(
+                             0, fraction.size() - 1),
+                         fraction.size() - 1);
+
+        std::string exponent = "1e-";
+        exponent.append(position + 1, '4');
+        exponent.push_back('q');
+        expect_number_ok(exponent,
+                         std::string_view{exponent}.substr(
+                             0, exponent.size() - 1),
+                         exponent.size() - 1);
+
+        std::string integer{'-'};
+        integer.append(position + 1, '7');
+        integer.push_back('z');
+        expect_number_ok(integer,
+                         std::string_view{integer}.substr(
+                             0, integer.size() - 1),
+                         integer.size() - 1);
+      }
+      std::string long_fraction = "0.";
+      long_fraction.append(40, '5');
+      long_fraction += "e+";
+      long_fraction.append(40, '6');
+      long_fraction.push_back('x');
+      expect_number_ok(
+          long_fraction,
+          std::string_view{long_fraction}.substr(0, long_fraction.size() - 1),
+          long_fraction.size() - 1);
+    }};
+
+// @test lexer.string.utf8_table_ranges_and_offsets
+[[maybe_unused]] static const registrar test_lexer_string_utf8_table_ranges_and_offsets{
+    "lexer.string.utf8_table_ranges_and_offsets", [] {
+      const auto expect_sequence_ok = [](std::initializer_list<unsigned char> content) {
+        const std::string input = quoted_bytes(content);
+        std::string expected;
+        for (const unsigned char byte : content) {
+          expected.push_back(static_cast<char>(byte));
+        }
+        expect_string_ok(input, expected, input.size());
+      };
+      for (std::uint32_t lead = 0x80U; lead <= 0xFFU; ++lead) {
+        const unsigned char first = static_cast<unsigned char>(lead);
+        if (lead >= 0xC2U && lead <= 0xDFU) {
+          expect_sequence_ok({first, 0x80});
+          expect_sequence_ok({first, 0xBF});
+          expect_string_failure(quoted_bytes({first, 0x7F}), 2,
+                                "invalid UTF-8");
+          expect_string_failure(quoted_bytes({first, 0xC0}), 2,
+                                "invalid UTF-8");
+          continue;
+        }
+        if (lead >= 0xE0U && lead <= 0xEFU) {
+          unsigned char low = 0x80;
+          unsigned char high = 0xBF;
+          if (lead == 0xE0U) {
+            low = 0xA0;
+          } else if (lead == 0xEDU) {
+            high = 0x9F;
+          }
+          expect_sequence_ok({first, low, 0x80});
+          expect_sequence_ok({first, high, 0xBF});
+          if (low > 0x80U) {
+            expect_string_failure(quoted_bytes({first, 0x9F, 0x80}), 2,
+                                  "invalid UTF-8");
+          }
+          if (high < 0xBFU) {
+            expect_string_failure(quoted_bytes({first, 0xA0, 0x80}), 2,
+                                  "invalid UTF-8");
+          }
+          expect_string_failure(quoted_bytes({first, 0x7F, 0x80}), 2,
+                                "invalid UTF-8");
+          expect_string_failure(quoted_bytes({first, 0xC0, 0x80}), 2,
+                                "invalid UTF-8");
+          expect_string_failure(quoted_bytes({first, low, 0x7F}), 3,
+                                "invalid UTF-8");
+          expect_string_failure(quoted_bytes({first, low, 0xC0}), 3,
+                                "invalid UTF-8");
+          continue;
+        }
+        if (lead >= 0xF0U && lead <= 0xF4U) {
+          unsigned char low = 0x80;
+          unsigned char high = 0xBF;
+          if (lead == 0xF0U) {
+            low = 0x90;
+          } else if (lead == 0xF4U) {
+            high = 0x8F;
+          }
+          expect_sequence_ok({first, low, 0x80, 0x80});
+          expect_sequence_ok({first, high, 0xBF, 0xBF});
+          if (low > 0x80U) {
+            expect_string_failure(quoted_bytes({first, 0x8F, 0x80, 0x80}), 2,
+                                  "invalid UTF-8");
+          }
+          if (high < 0xBFU) {
+            expect_string_failure(quoted_bytes({first, 0x90, 0x80, 0x80}), 2,
+                                  "invalid UTF-8");
+          }
+          expect_string_failure(quoted_bytes({first, 0x7F, 0x80, 0x80}), 2,
+                                "invalid UTF-8");
+          expect_string_failure(quoted_bytes({first, 0xC0, 0x80, 0x80}), 2,
+                                "invalid UTF-8");
+          expect_string_failure(quoted_bytes({first, low, 0x7F, 0x80}), 3,
+                                "invalid UTF-8");
+          expect_string_failure(quoted_bytes({first, low, 0x80, 0x7F}), 4,
+                                "invalid UTF-8");
+          continue;
+        }
+        expect_string_failure(quoted_bytes({first, 0x80}), 1, "invalid UTF-8");
+      }
+    }};
+
+// @test lexer.literal.word_compare_offsets
+[[maybe_unused]] static const registrar test_lexer_literal_word_compare_offsets{
+    "lexer.literal.word_compare_offsets", [] {
+      const std::string_view literals[] = {"true", "null", "false"};
+      for (std::size_t offset = 0; offset <= 15; ++offset) {
+        for (const std::string_view literal : literals) {
+          std::string input(offset, 'x');
+          input += literal;
+          input += "tail";
+          cursor matched{input, offset};
+          check(matched.consume_literal(literal), "literal matches unaligned");
+          check_eq(matched.pos, offset + literal.size());
+          check_eq(matched.peek(), 't');
+          for (std::size_t index = 0; index < literal.size(); ++index) {
+            std::string mismatch{literal};
+            mismatch[index] = static_cast<char>(mismatch[index] + 1);
+            cursor rejected{input, offset};
+            check(!rejected.consume_literal(mismatch),
+                  "mismatch rejects unaligned literal");
+            check_eq(rejected.pos, offset);
+          }
+          const std::string short_input = input.substr(0, offset + literal.size() - 1U);
+          cursor short_cursor{short_input, offset};
+          check(!short_cursor.consume_literal(literal),
+                "short unaligned input rejected");
+          check_eq(short_cursor.pos, offset);
+        }
+      }
+    }};
+
 }  // namespace

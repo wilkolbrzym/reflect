@@ -69,6 +69,35 @@ reflect::engine::error ondemand_parse_error(std::string_view input) {
 }
 
 template <class T>
+T document_extract_ok(std::string_view input) {
+  auto doc = reflect::json::parse(input);
+  if (!doc) {
+    fail("expected document parse success for " + reflect::test::quote(input) +
+         " but got " + reflect::test::describe(doc.error()));
+  }
+  auto parsed = reflect::engine::from_document<T>(*doc);
+  if (!parsed) {
+    fail("expected from_document success for " + reflect::test::quote(input) +
+         " but got " + reflect::test::describe(parsed.error()));
+  }
+  return std::move(*parsed);
+}
+
+template <class T>
+reflect::engine::error document_extract_error(std::string_view input) {
+  auto doc = reflect::json::parse(input);
+  if (!doc) {
+    fail("expected document parse success for " + reflect::test::quote(input) +
+         " but got " + reflect::test::describe(doc.error()));
+  }
+  auto parsed = reflect::engine::from_document<T>(*doc);
+  if (parsed) {
+    fail("expected from_document failure for " + reflect::test::quote(input));
+  }
+  return parsed.error();
+}
+
+template <class T>
 const T& required_value(const std::optional<T>& value,
                         std::string_view label) {
   if (!value.has_value()) {
@@ -2884,6 +2913,408 @@ static_assert(
       const auto od = ondemand_parse_ok<inh_derived_t>(text);
       check_eq(od.score, 0.0);
       check_eq(od.id, 1);
+    }};
+
+// Shadowed member identifiers with distinct serialized names keep base and
+// derived storage separate during extraction.
+struct shadow_base_t {
+  int value = 0;
+  std::string label;
+  std::int64_t trailing = 0;
+};
+
+struct shadow_derived_t : shadow_base_t {
+  int value = 1;
+  std::optional<int> bonus;
+  std::vector<int> items;
+};
+
+constexpr auto reflect_fields(const shadow_base_t&) {
+  return std::tuple{
+      field{"base_value", &shadow_base_t::value},
+      field{"label", &shadow_base_t::label},
+      field{"trailing", &shadow_base_t::trailing},
+  };
+}
+
+constexpr auto reflect_fields(const shadow_derived_t&) {
+  return std::tuple{
+      field{"value", &shadow_derived_t::value},
+      field{"bonus", &shadow_derived_t::bonus},
+      field{"items", &shadow_derived_t::items},
+  };
+}
+
+constexpr auto reflect_bases(const shadow_derived_t&) {
+  return std::tuple{base<shadow_base_t>{}};
+}
+
+struct shadow_holder_t {
+  std::vector<shadow_derived_t> items;
+  std::optional<shadow_derived_t> maybe;
+  std::map<std::string, shadow_derived_t> named;
+};
+
+constexpr auto reflect_fields(const shadow_holder_t&) {
+  return std::tuple{
+      field{"items", &shadow_holder_t::items},
+      field{"maybe", &shadow_holder_t::maybe},
+      field{"named", &shadow_holder_t::named},
+  };
+}
+
+// Names with identical first bytes and long shared prefixes exercise the
+// linear metadata lookup fallback and wide byte comparisons.
+struct scan_base_t {
+  int one = 0;
+  int two = 0;
+};
+
+struct scan_derived_t : scan_base_t {
+  int three = 0;
+  int four = 0;
+};
+
+constexpr auto reflect_fields(const scan_base_t&) {
+  return std::tuple{
+      field{"shared_prefix_alpha_one", &scan_base_t::one},
+      field{"shared_prefix_alpha_two", &scan_base_t::two},
+  };
+}
+
+constexpr auto reflect_fields(const scan_derived_t&) {
+  return std::tuple{
+      field{"shared_prefix_alpha_three", &scan_derived_t::three},
+      field{"shared_prefix_alpha_four", &scan_derived_t::four},
+  };
+}
+
+constexpr auto reflect_bases(const scan_derived_t&) {
+  return std::tuple{base<scan_base_t>{}};
+}
+
+struct empty_key_base_t {
+  int value = 0;
+};
+
+struct empty_key_derived_t : empty_key_base_t {
+  int own = 0;
+};
+
+constexpr auto reflect_fields(const empty_key_base_t&) {
+  return std::tuple{field{"", &empty_key_base_t::value}};
+}
+
+constexpr auto reflect_fields(const empty_key_derived_t&) {
+  return std::tuple{field{"own", &empty_key_derived_t::own}};
+}
+
+constexpr auto reflect_bases(const empty_key_derived_t&) {
+  return std::tuple{base<empty_key_base_t>{}};
+}
+
+std::string inherited_dynamic_base_name = "alpha_base";
+std::string inherited_dynamic_derived_name = "alpha_own";
+
+struct dyn_inh_base_t {
+  std::string key_storage;
+  int base_value = 0;
+
+  dyn_inh_base_t() : key_storage(inherited_dynamic_base_name) {}
+};
+
+struct dyn_inh_derived_t : dyn_inh_base_t {
+  std::string own_key_storage;
+  int own_value = 0;
+
+  dyn_inh_derived_t() : own_key_storage(inherited_dynamic_derived_name) {}
+};
+
+auto reflect_fields(const dyn_inh_base_t& input) {
+  return std::tuple{
+      field{std::string_view{input.key_storage}, &dyn_inh_base_t::base_value},
+  };
+}
+
+auto reflect_fields(const dyn_inh_derived_t& input) {
+  return std::tuple{
+      field{std::string_view{input.own_key_storage},
+            &dyn_inh_derived_t::own_value},
+  };
+}
+
+auto reflect_bases(const dyn_inh_derived_t&) {
+  return std::tuple{base<dyn_inh_base_t>{}};
+}
+
+struct dup_prec_base_t {
+  int first = 0;
+  int x = 0;
+};
+
+struct dup_prec_derived_t : dup_prec_base_t {
+  int x = 1;
+};
+
+auto reflect_fields(const dup_prec_base_t&) {
+  return std::tuple{
+      field{"first", &dup_prec_base_t::first},
+      field{"x", &dup_prec_base_t::x},
+  };
+}
+
+auto reflect_fields(const dup_prec_derived_t&) {
+  return std::tuple{field{"x", &dup_prec_derived_t::x}};
+}
+
+auto reflect_bases(const dup_prec_derived_t&) {
+  return std::tuple{base<dup_prec_base_t>{}};
+}
+
+inline constexpr std::array<std::string_view, 8> chain_field_names{
+    "a0", "b1", "c2", "d3", "e4", "f5", "g6", "h7"};
+
+template <int Level>
+struct chain_t : chain_t<Level - 1> {
+  int value = Level;
+};
+
+template <>
+struct chain_t<0> {
+  int value = 0;
+};
+
+template <int Level>
+auto reflect_fields(const chain_t<Level>&) {
+  return std::tuple{
+      field{chain_field_names[static_cast<std::size_t>(Level)],
+            &chain_t<Level>::value},
+  };
+}
+
+template <int Level>
+auto reflect_bases(const chain_t<Level>&) {
+  if constexpr (Level == 0) {
+    return std::tuple<>{};
+  } else {
+    return std::tuple{base<chain_t<Level - 1>>{}};
+  }
+}
+
+template <int Level>
+const chain_t<Level>& chain_level(const chain_t<7>& object) {
+  return static_cast<const chain_t<Level>&>(object);
+}
+
+// @test inheritance.extraction.shadowed_members_and_nested_containers
+[[maybe_unused]] static const registrar test_inheritance_extraction_shadow{
+    "inheritance.extraction.shadowed_members_and_nested_containers", [] {
+      const shadow_derived_t parsed = document_extract_ok<shadow_derived_t>(
+          R"({"items":[1,2],"base_value":5,"value":9,"label":"x","trailing":7})");
+      check_eq(static_cast<const shadow_base_t&>(parsed).value, 5);
+      check_eq(parsed.value, 9);
+      check_eq(parsed.label, std::string{"x"});
+      check_eq(parsed.trailing, std::int64_t{7});
+      check(!parsed.bonus.has_value(), "optional shadow field absent");
+      check_eq(parsed.items.size(), std::size_t{2});
+      check_eq(parsed.items[0], 1);
+      check_eq(parsed.items[1], 2);
+
+      const auto label_error =
+          document_extract_error<shadow_derived_t>(
+              R"({"items":[],"base_value":1,"value":2,"label":3,"trailing":4})");
+      check_eq(label_error.code, reflect::engine::error_code::type_mismatch);
+      check_eq(label_error.message,
+               std::string{"field 'label': expected string"});
+      check_eq(label_error.path, std::string{"/label"});
+      check_eq(label_error.offset, std::size_t{0});
+
+      const std::string holder_text =
+          R"({"items":[{"items":[],"base_value":1,"value":2,"label":"a",)"
+          R"("trailing":3}],"maybe":null,"named":{"k":{"items":[4],"base_value":5,)"
+          R"("value":6,"label":"b","trailing":7,"bonus":8}}})";
+      const shadow_holder_t holder =
+          document_extract_ok<shadow_holder_t>(holder_text);
+      check_eq(holder.items.size(), std::size_t{1});
+      check_eq(holder.items[0].value, 2);
+      check_eq(holder.items[0].label, std::string{"a"});
+      check(!holder.maybe.has_value(), "optional inherited container absent");
+      check_eq(holder.named.size(), std::size_t{1});
+      const auto named = holder.named.find("k");
+      check(named != holder.named.end(), "named inherited member present");
+      if (named != holder.named.end()) {
+        check_eq(static_cast<const shadow_base_t&>(named->second).value, 5);
+        check_eq(named->second.value, 6);
+        check_eq(required_value(named->second.bonus, "named bonus"), 8);
+        check_eq(named->second.items.size(), std::size_t{1});
+        check_eq(named->second.items[0], 4);
+      }
+
+      const document roundtrip =
+          reflect::engine::to_document(holder);
+      const auto restored =
+          reflect::engine::from_document<shadow_holder_t>(roundtrip);
+      check(restored.has_value(), "inherited container roundtrip");
+      if (restored) {
+        check_eq(restored->items.size(), std::size_t{1});
+        check_eq(restored->items[0].value, 2);
+        check_eq(restored->named.at("k").value, 6);
+      }
+
+      const auto nested_error = document_extract_error<shadow_holder_t>(
+          R"({"items":[{"items":[],"base_value":1,"value":2,"label":"a",)"
+          R"("trailing":3},{"items":[],"base_value":1,"value":2,"label":9,)"
+          R"("trailing":3}],"maybe":null,"named":{}})");
+      check_eq(nested_error.code, reflect::engine::error_code::type_mismatch);
+      check_eq(nested_error.message,
+               std::string{"field 'items': field 'label': expected string"});
+      check_eq(nested_error.path, std::string{"/items/1/label"});
+    }};
+
+// @test inheritance.extraction.prefix_names_empty_key_unknown_fields
+[[maybe_unused]] static const registrar test_inheritance_extraction_scan{
+    "inheritance.extraction.prefix_names_empty_key_unknown_fields", [] {
+      const scan_derived_t parsed = document_extract_ok<scan_derived_t>(
+          R"({"shared_prefix_alpha_four":4,"unknown_key":9,)"
+          R"("shared_prefix_alpha_three":3,"shared_prefix_alpha_one":1,)"
+          R"("shared_prefix_alpha_two":2})");
+      check_eq(parsed.one, 1);
+      check_eq(parsed.two, 2);
+      check_eq(parsed.three, 3);
+      check_eq(parsed.four, 4);
+
+      const scan_derived_t updated = document_extract_ok<scan_derived_t>(
+          R"({"shared_prefix_alpha_one":1,"shared_prefix_alpha_one":2,)"
+          R"("shared_prefix_alpha_two":3,"shared_prefix_alpha_three":4,)"
+          R"("shared_prefix_alpha_four":5})");
+      check_eq(updated.one, 2);
+
+      const auto near_miss = document_extract_error<scan_derived_t>(
+          R"({"shared_prefix_alpha_onx":1,"shared_prefix_alpha_two":2,)"
+          R"("shared_prefix_alpha_three":3,"shared_prefix_alpha_four":4})");
+      check_eq(near_miss.code, reflect::engine::error_code::missing_field);
+      check_eq(near_miss.message,
+               std::string{"missing field 'shared_prefix_alpha_one'"});
+      check_eq(near_miss.path,
+               std::string{"/shared_prefix_alpha_one"});
+
+      const empty_key_derived_t empty_key =
+          document_extract_ok<empty_key_derived_t>(R"({"":3,"own":4})");
+      check_eq(empty_key.value, 3);
+      check_eq(empty_key.own, 4);
+      const auto empty_missing =
+          document_extract_error<empty_key_derived_t>(R"({"own":4})");
+      check_eq(empty_missing.code,
+               reflect::engine::error_code::missing_field);
+      check_eq(empty_missing.message, std::string{"missing field ''"});
+      check_eq(empty_missing.path, std::string{"/"});
+    }};
+
+// @test inheritance.extraction.dynamic_runtime_names
+[[maybe_unused]] static const registrar test_inheritance_extraction_dynamic{
+    "inheritance.extraction.dynamic_runtime_names", [] {
+      inherited_dynamic_base_name = "alpha_base";
+      inherited_dynamic_derived_name = "alpha_own";
+      const dyn_inh_derived_t first = document_extract_ok<dyn_inh_derived_t>(
+          R"({"alpha_base":11,"alpha_own":12})");
+      check_eq(first.base_value, 11);
+      check_eq(first.own_value, 12);
+
+      // Same length and first byte as the cached shape: live bytes still win.
+      inherited_dynamic_base_name = "alphb_base";
+      inherited_dynamic_derived_name = "alphb_own";
+      const dyn_inh_derived_t second = document_extract_ok<dyn_inh_derived_t>(
+          R"({"alphb_base":21,"alphb_own":22})");
+      check_eq(second.base_value, 21);
+      check_eq(second.own_value, 22);
+      const auto old_name = document_extract_error<dyn_inh_derived_t>(
+          R"({"alpha_base":21,"alphb_own":22})");
+      check_eq(old_name.code, reflect::engine::error_code::missing_field);
+      check_eq(old_name.path, std::string{"/alphb_base"});
+
+      // Different shape: metadata falls back to a linear name scan.
+      inherited_dynamic_base_name = "gamma";
+      inherited_dynamic_derived_name = "delta";
+      const dyn_inh_derived_t third = document_extract_ok<dyn_inh_derived_t>(
+          R"({"delta":32,"gamma":31})");
+      check_eq(third.base_value, 31);
+      check_eq(third.own_value, 32);
+
+      // Runtime duplicate names still report duplicate_key before conversion.
+      inherited_dynamic_base_name = "same_key";
+      inherited_dynamic_derived_name = "same_key";
+      const auto duplicate =
+          document_extract_error<dyn_inh_derived_t>(R"({"same_key":1})");
+      check_eq(duplicate.code, reflect::engine::error_code::duplicate_key);
+      check_eq(duplicate.message,
+               std::string{"duplicate reflected field name 'same_key'"});
+      check_eq(duplicate.path, std::string{"/same_key"});
+      inherited_dynamic_base_name = "alpha_base";
+      inherited_dynamic_derived_name = "alpha_own";
+    }};
+
+// @test inheritance.extraction.error_precedence
+[[maybe_unused]] static const registrar test_inheritance_extraction_precedence{
+    "inheritance.extraction.error_precedence", [] {
+      const auto missing_first =
+          document_extract_error<dup_prec_derived_t>(R"({"x":5})");
+      check_eq(missing_first.code,
+               reflect::engine::error_code::missing_field);
+      check_eq(missing_first.message,
+               std::string{"missing field 'first'"});
+      check_eq(missing_first.path, std::string{"/first"});
+
+      const auto bad_first = document_extract_error<dup_prec_derived_t>(
+          R"({"first":"bad","x":5})");
+      check_eq(bad_first.code, reflect::engine::error_code::type_mismatch);
+      check_eq(bad_first.message,
+               std::string{"field 'first': expected integer"});
+      check_eq(bad_first.path, std::string{"/first"});
+
+      const auto missing_base_duplicate =
+          document_extract_error<dup_prec_derived_t>(R"({"first":1})");
+      check_eq(missing_base_duplicate.code,
+               reflect::engine::error_code::missing_field);
+      check_eq(missing_base_duplicate.message,
+               std::string{"missing field 'x'"});
+      check_eq(missing_base_duplicate.path, std::string{"/x"});
+
+      const auto duplicate = document_extract_error<dup_prec_derived_t>(
+          R"({"x":5,"first":1})");
+      check_eq(duplicate.code, reflect::engine::error_code::duplicate_key);
+      check_eq(duplicate.message,
+               std::string{"duplicate reflected field name 'x'"});
+      check_eq(duplicate.path, std::string{"/x"});
+    }};
+
+// @test inheritance.extraction.deep_chain
+[[maybe_unused]] static const registrar test_inheritance_extraction_deep_chain{
+    "inheritance.extraction.deep_chain", [] {
+      const chain_t<7> parsed = document_extract_ok<chain_t<7>>(
+          R"({"a0":0,"b1":1,"c2":2,"d3":3,"e4":4,"f5":5,"g6":6,"h7":7})");
+      check_eq(chain_level<0>(parsed).value, 0);
+      check_eq(chain_level<1>(parsed).value, 1);
+      check_eq(chain_level<2>(parsed).value, 2);
+      check_eq(chain_level<3>(parsed).value, 3);
+      check_eq(chain_level<4>(parsed).value, 4);
+      check_eq(chain_level<5>(parsed).value, 5);
+      check_eq(chain_level<6>(parsed).value, 6);
+      check_eq(chain_level<7>(parsed).value, 7);
+
+      const auto deep_error =
+          document_extract_error<chain_t<7>>(
+              R"({"a0":0,"b1":1,"c2":2,"d3":3,"e4":4,"f5":5,"g6":"bad",)"
+              R"("h7":7})");
+      check_eq(deep_error.code, reflect::engine::error_code::type_mismatch);
+      check_eq(deep_error.message,
+               std::string{"field 'g6': expected integer"});
+      check_eq(deep_error.path, std::string{"/g6"});
+
+      const auto deep_missing = document_extract_error<chain_t<7>>(
+          R"({"a0":0,"b1":1,"c2":2,"d3":3,"e4":4,"f5":5,"g6":6})");
+      check_eq(deep_missing.code, reflect::engine::error_code::missing_field);
+      check_eq(deep_missing.message, std::string{"missing field 'h7'"});
+      check_eq(deep_missing.path, std::string{"/h7"});
     }};
 
 }  // namespace
