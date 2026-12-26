@@ -672,7 +672,7 @@ TEST_LABEL_MAP = {
     "tests/builder/test_io.cpp": {"io"},
     "tests/api/test_api_modern.cpp": {"api"},
     "tests/api/test_api_edge.cpp": {"api"},
-    "tests/ondemand/test_dom_api.cpp": {"dom_api"},
+    "tests/ondemand/test_dom_api.cpp": {"dom_api", "ondemand"},
     "tests/patch/test_patch.cpp": {"patch"},
     "tests/pointer/test_pointer.cpp": {"api"},
     "tests/stability/test_stability.cpp": {"stability"},
