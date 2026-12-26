@@ -672,6 +672,7 @@ TEST_LABEL_MAP = {
     "tests/builder/test_io.cpp": {"io"},
     "tests/api/test_api_modern.cpp": {"api"},
     "tests/api/test_api_edge.cpp": {"api"},
+    "tests/api/test_format_api.cpp": {"format"},
     "tests/ondemand/test_dom_api.cpp": {"dom_api"},
     "tests/patch/test_patch.cpp": {"patch"},
     "tests/pointer/test_pointer.cpp": {"api"},
@@ -735,6 +736,10 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"patch"}
     if path.startswith("src/formats/json/pointer.cppm"):
         return True, {"api"}
+    if path.startswith("src/format/format.cppm"):
+        return True, {"format"}
+    if path.startswith("src/formats/json/format.cppm"):
+        return True, {"format", "reflection"}
     if path.startswith("src/formats/json/json.cppm"):
         return True, {
             "scanner",

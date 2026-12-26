@@ -106,6 +106,41 @@ render diagnostics with `reflect::engine::format_error(input, error)`.
 that implements these hooks and exercises parse, stringify, typed roundtrips,
 option forwarding, offsets, and concept rejection.
 
+## Unified public facade and opt-in hooks
+
+The unified cross-format public API lives in `reflect.format`
+(`src/format/format.cppm`, exported by `reflect`). Its generic entry points
+are `parse`, `parse_typed`, `stringify`, `stringify_typed`, `validate`,
+`is_valid`, `parse_many`, and `format_name`, all keyed by an explicit format
+tag type. `format_traits<Format>` and the concepts `format_frontend`,
+`native_validate_format`, `stream_format`, and `ondemand_format` expose the
+supported capabilities at compile time. There is no runtime format detection.
+
+The three hooks in this guide are the mandatory opt-in. A format can add
+these optional hooks in its namespace to unlock more generic entry points:
+
+```cpp
+reflect::engine::result<void> format_validate(
+    const Tag&, std::string_view, reflect::engine::format::parse_options);
+
+reflect::engine::result<std::size_t> format_parse_many(
+    const Tag&, std::string_view, reflect::engine::format::parse_options,
+    reflect::format::document_sink&);
+
+constexpr bool format_supports_ondemand(const Tag&) noexcept;
+```
+
+The mandatory hooks already provide `parse`, `parse_typed`, `stringify`,
+`stringify_typed`, parse-backed `validate`/`is_valid`, and `format_name`.
+`format_validate` replaces the parse fallback for `validate<Format>`;
+`format_parse_many` enables `parse_many<Format>` and sets the `stream`
+capability; `format_supports_ondemand` declares that a format-specific
+on-demand module exists and sets the `ondemand` capability. `reflect.json.format`
+is the reference adapter; see `docs/api/format-api.md` for the exact contract
+and JSON parity notes. Format modules need not import `reflect.format` unless
+they implement `format_parse_many` (which names
+`reflect::format::document_sink`).
+
 ## Module layout for a new format
 
 Use one directory per format, for example `ini`:
@@ -221,6 +256,7 @@ export import reflect.simd;
 export import reflect.engine;
 export import reflect.engine.reflection;
 export import reflect.engine.format;
+export import reflect.format;
 export import reflect.ini;
 export import reflect.json;
 ```
