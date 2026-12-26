@@ -2035,7 +2035,7 @@ class document {
                ? 0U
                : 1U + (container_index % (cache_slots - 1U));
   }
-  [[gnu::always_inline]] static bool position_slot_lookup(
+  [[gnu::always_inline]] inline static bool position_slot_lookup(
       const position_cache_slot& slot, std::uint32_t container_index,
       std::uint32_t target, std::uint32_t& out_token) noexcept {
     if (slot.container_token.load(std::memory_order_relaxed) !=
