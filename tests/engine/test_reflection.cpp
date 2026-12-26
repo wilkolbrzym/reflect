@@ -1920,10 +1920,14 @@ auto reflect_fields(const w3_dynamic_dup_t& input) {
       if (dup_doc) {
         const auto dup_engine =
             reflect::engine::from_document<w3_dynamic_dup_t>(*dup_doc);
-        check(dup_engine.has_value(), "engine duplicate live extract");
-        if (dup_engine) {
-          check(dup_engine->first.has_value() && *dup_engine->first == 6,
-                "engine duplicate live first match");
+        check(!dup_engine.has_value(),
+              "engine duplicate live extract rejected");
+        if (!dup_engine) {
+          check_eq(dup_engine.error().code,
+                   reflect::engine::error_code::duplicate_key);
+          check_eq(dup_engine.error().message,
+                   std::string{"duplicate reflected field name 'y'"});
+          check_eq(dup_engine.error().path, std::string{"/y"});
         }
       }
       w3_dup_a = "x";
