@@ -478,6 +478,69 @@ inline bool all_digits8(std::uint64_t word, std::uint64_t& value) noexcept {
   return true;
 }
 
+using utf8_blocks_fn = bool (*)(const char*, std::size_t, utf8_state&) noexcept;
+using utf8_state_fn = bool (*)(utf8_state&) noexcept;
+using utf8_finish_fn = bool (*)(const utf8_state&) noexcept;
+
+// Indices follow encode_isa(): 0 unresolved, 1 swar, 2 sse2, 3 sse42,
+// 4 avx2, 5 avx512, 6 neon. SSE2 lacks a byte shuffle, so it uses the
+// scalar/SWAR kernel; AVX-512 uses the AVX2 kernel because every AVX-512
+// x86 implementation also supports AVX2. NEON falls back to the portable
+// kernel until it gets a dedicated backend.
+inline constexpr utf8_blocks_fn kUtf8BlocksTable[7] = {
+    &utf8_check_blocks_swar,
+    &utf8_check_blocks_swar,
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    &utf8_check_blocks_swar,
+    &utf8_check_blocks_sse42,
+    &utf8_check_blocks_avx2,
+    &utf8_check_blocks_avx2,
+    &utf8_check_blocks_swar,
+#else
+    &utf8_check_blocks_swar,
+    &utf8_check_blocks_swar,
+    &utf8_check_blocks_swar,
+    &utf8_check_blocks_swar,
+    &utf8_check_blocks_swar,
+#endif
+};
+
+inline constexpr utf8_state_fn kUtf8AsciiTable[7] = {
+    &utf8_check_ascii_swar,
+    &utf8_check_ascii_swar,
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    &utf8_check_ascii_swar,
+    &utf8_check_ascii_sse42,
+    &utf8_check_ascii_avx2,
+    &utf8_check_ascii_avx2,
+    &utf8_check_ascii_swar,
+#else
+    &utf8_check_ascii_swar,
+    &utf8_check_ascii_swar,
+    &utf8_check_ascii_swar,
+    &utf8_check_ascii_swar,
+    &utf8_check_ascii_swar,
+#endif
+};
+
+inline constexpr utf8_finish_fn kUtf8FinishTable[7] = {
+    &utf8_finish_swar,
+    &utf8_finish_swar,
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+    &utf8_finish_swar,
+    &utf8_finish_sse42,
+    &utf8_finish_avx2,
+    &utf8_finish_avx2,
+    &utf8_finish_swar,
+#else
+    &utf8_finish_swar,
+    &utf8_finish_swar,
+    &utf8_finish_swar,
+    &utf8_finish_swar,
+    &utf8_finish_swar,
+#endif
+};
+
 }  // namespace detail
 
 inline isa active_isa() noexcept {
@@ -684,6 +747,102 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
   }
   out = value;
   return true;
+}
+
+// Result of a raw RFC 3629 UTF-8 validation pass.
+struct utf8_validation_result {
+  bool valid = true;
+  // Byte offset of the first ill-formed sequence's lead byte when invalid.
+  std::size_t offset = 0;
+};
+
+// Streaming UTF-8 checker. `check_blocks` consumes 64-byte blocks,
+// `check_ascii_blocks` fast-forwards through an all-ASCII block range, and
+// `check_tail` consumes any remaining bytes without reading past the input.
+// `check_eof` reports whether the whole stream is valid and ends on a code
+// point boundary.
+class utf8_checker {
+ public:
+  utf8_checker() noexcept { reset(); }
+
+  void reset() noexcept {
+    state_ = detail::utf8_state{};
+    std::uint32_t code = detail::resolved_isa_code();
+    if (code == 0U) {
+      (void)detail::resolve_isa_slow();
+      code = detail::resolved_isa_code();
+    }
+    isa_code_ = code;
+  }
+
+  void check_blocks(const char* data, std::size_t block_count) noexcept {
+    if (block_count == 0U || state_.failed) {
+      return;
+    }
+    (void)detail::kUtf8BlocksTable[isa_code_](data, block_count, state_);
+  }
+
+  void check_ascii_blocks() noexcept {
+    if (state_.failed) {
+      return;
+    }
+    (void)detail::kUtf8AsciiTable[isa_code_](state_);
+  }
+
+  void check_tail(const char* data, std::size_t size) noexcept {
+    if (size >= 64U) {
+      const std::size_t blocks = size / 64U;
+      check_blocks(data, blocks);
+      data += blocks * 64U;
+      size -= blocks * 64U;
+    }
+    if (size == 0U || state_.failed) {
+      return;
+    }
+    alignas(64) char padded[64];
+    std::memset(padded, ' ', sizeof(padded));
+    std::memcpy(padded, data, size);
+    (void)detail::kUtf8BlocksTable[isa_code_](padded, 1U, state_);
+  }
+
+  bool has_error() const noexcept { return state_.failed; }
+
+  bool check_eof() const noexcept {
+    if (state_.failed) {
+      return false;
+    }
+    return detail::kUtf8FinishTable[isa_code_](state_);
+  }
+
+ private:
+  detail::utf8_state state_{};
+  std::uint32_t isa_code_ = 1U;
+};
+
+// Validates raw bytes as strict RFC 3629 UTF-8 (ASCII fast path, SIMD block
+// classification, tail padding, runtime ISA dispatch). On failure offset is
+// the lead byte of the first ill-formed sequence, following the scanner error
+// contract.
+inline utf8_validation_result validate_utf8(std::string_view text) noexcept {
+  utf8_checker checker;
+  const char* const data = text.data();
+  const std::size_t size = text.size();
+  if (size >= 64U) {
+    checker.check_blocks(data, size / 64U);
+  }
+  const std::size_t tail = size % 64U;
+  if (!checker.has_error() && tail != 0U) {
+    checker.check_tail(data + size - tail, tail);
+  }
+  if (checker.check_eof()) {
+    return utf8_validation_result{true, 0};
+  }
+  return utf8_validation_result{false,
+                                detail::utf8_error_offset_scalar(text)};
+}
+
+inline bool is_valid_utf8(std::string_view text) noexcept {
+  return validate_utf8(text).valid;
 }
 
 inline bool parse_i64_fast(const char* data, std::size_t size,

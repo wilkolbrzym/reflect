@@ -306,6 +306,47 @@ escape_block_mask_impl_avx2(const char* data) noexcept {
   return low | (high << 32U);
 }
 
+template <int N>
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline __m256i
+utf8_prev_avx2(__m256i current, __m256i previous) noexcept {
+  return _mm256_alignr_epi8(
+      current, _mm256_permute2x128_si256(previous, current, 0x21), 16 - N);
+}
+
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline __m256i
+utf8_lookup_avx2(__m256i table, __m256i index) noexcept {
+  return _mm256_shuffle_epi8(table, index);
+}
+
+[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline void
+utf8_check_vector_avx2(__m256i input, __m256i& prev_input,
+                       __m256i& prev_incomplete, __m256i& error,
+                       __m256i prev_high_table, __m256i prev_low_table,
+                       __m256i curr_high_table, __m256i incomplete_max,
+                       __m256i nibble_mask, __m256i high_bits,
+                       __m256i minus_e0, __m256i minus_f0) noexcept {
+  const __m256i prev1 = utf8_prev_avx2<1>(input, prev_input);
+  const __m256i prev_high =
+      _mm256_and_si256(_mm256_srli_epi16(prev1, 4), nibble_mask);
+  const __m256i prev_low = _mm256_and_si256(prev1, nibble_mask);
+  const __m256i input_high =
+      _mm256_and_si256(_mm256_srli_epi16(input, 4), nibble_mask);
+  const __m256i special = _mm256_and_si256(
+      _mm256_and_si256(utf8_lookup_avx2(prev_high_table, prev_high),
+                       utf8_lookup_avx2(prev_low_table, prev_low)),
+      utf8_lookup_avx2(curr_high_table, input_high));
+  const __m256i prev2 = utf8_prev_avx2<2>(input, prev_input);
+  const __m256i prev3 = utf8_prev_avx2<3>(input, prev_input);
+  const __m256i must23 =
+      _mm256_or_si256(_mm256_subs_epu8(prev2, minus_e0),
+                      _mm256_subs_epu8(prev3, minus_f0));
+  const __m256i lengths =
+      _mm256_xor_si256(_mm256_and_si256(must23, high_bits), special);
+  error = _mm256_or_si256(error, lengths);
+  prev_input = input;
+  prev_incomplete = _mm256_subs_epu8(input, incomplete_max);
+}
+
 }  // namespace reflect::simd::detail
 
 export namespace reflect::simd::detail {
@@ -623,6 +664,95 @@ escape_block_mask_avx2(const char* data, bool escape_non_ascii) noexcept {
     return escape_block_mask_impl_avx2<true>(data);
   }
   return escape_block_mask_impl_avx2<false>(data);
+}
+
+// Validates `block_count` 64-byte blocks with the Keiser-Lemire lookup DFA
+// (two 32-byte AVX2 lanes per block). State carries the previous vector and
+// incomplete suffix markers across calls.
+[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 bool utf8_check_blocks_avx2(
+    const char* data, std::size_t block_count, utf8_state& state) noexcept {
+  if (state.failed || block_count == 0) {
+    return !state.failed;
+  }
+  __m256i prev_input = _mm256_load_si256(
+      reinterpret_cast<const __m256i*>(state.prev_input));
+  __m256i prev_incomplete = _mm256_load_si256(
+      reinterpret_cast<const __m256i*>(state.prev_incomplete));
+  const __m256i zero = _mm256_setzero_si256();
+  __m256i error = zero;
+  const __m256i nibble_mask = _mm256_set1_epi8(0x0F);
+  const __m256i high_bits = _mm256_set1_epi8(static_cast<char>(0x80));
+  const __m256i minus_e0 =
+      _mm256_set1_epi8(static_cast<char>(0xE0 - 0x80));
+  const __m256i minus_f0 =
+      _mm256_set1_epi8(static_cast<char>(0xF0 - 0x80));
+  const __m256i prev_high_table = _mm256_broadcastsi128_si256(
+      _mm_load_si128(reinterpret_cast<const __m128i*>(kUtf8PrevHigh)));
+  const __m256i prev_low_table = _mm256_broadcastsi128_si256(
+      _mm_load_si128(reinterpret_cast<const __m128i*>(kUtf8PrevLow)));
+  const __m256i curr_high_table = _mm256_broadcastsi128_si256(
+      _mm_load_si128(reinterpret_cast<const __m128i*>(kUtf8CurrHigh)));
+  const __m256i incomplete_max = _mm256_load_si256(
+      reinterpret_cast<const __m256i*>(kUtf8IncompleteLimits.data() + 32));
+
+  for (std::size_t block = 0; block < block_count; ++block) {
+    const char* const offset = data + block * 64U;
+    const __m256i first = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(offset));
+    const __m256i second = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(offset + 32U));
+    if (_mm256_testz_si256(_mm256_or_si256(first, second), high_bits) != 0) {
+      error = _mm256_or_si256(error, prev_incomplete);
+      prev_input = second;
+      prev_incomplete = zero;
+      continue;
+    }
+    utf8_check_vector_avx2(first, prev_input, prev_incomplete, error,
+                           prev_high_table, prev_low_table, curr_high_table,
+                           incomplete_max, nibble_mask, high_bits, minus_e0,
+                           minus_f0);
+    utf8_check_vector_avx2(second, prev_input, prev_incomplete, error,
+                           prev_high_table, prev_low_table, curr_high_table,
+                           incomplete_max, nibble_mask, high_bits, minus_e0,
+                           minus_f0);
+  }
+  _mm256_store_si256(reinterpret_cast<__m256i*>(state.prev_input),
+                     prev_input);
+  _mm256_store_si256(reinterpret_cast<__m256i*>(state.prev_incomplete),
+                     prev_incomplete);
+  if (_mm256_testz_si256(error, error) == 0) {
+    state.failed = true;
+    return false;
+  }
+  return true;
+}
+
+// Closes any open continuation obligation when an all-ASCII block follows.
+[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 bool utf8_check_ascii_avx2(
+    utf8_state& state) noexcept {
+  if (state.failed) {
+    return false;
+  }
+  const __m256i zero = _mm256_setzero_si256();
+  const __m256i incomplete = _mm256_load_si256(
+      reinterpret_cast<const __m256i*>(state.prev_incomplete));
+  if (_mm256_testz_si256(incomplete, incomplete) == 0) {
+    state.failed = true;
+    return false;
+  }
+  _mm256_store_si256(reinterpret_cast<__m256i*>(state.prev_input), zero);
+  _mm256_store_si256(reinterpret_cast<__m256i*>(state.prev_incomplete), zero);
+  return true;
+}
+
+[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX2 bool utf8_finish_avx2(
+    const utf8_state& state) noexcept {
+  if (state.failed) {
+    return false;
+  }
+  const __m256i incomplete = _mm256_load_si256(
+      reinterpret_cast<const __m256i*>(state.prev_incomplete));
+  return _mm256_testz_si256(incomplete, incomplete) != 0;
 }
 
 }  // namespace reflect::simd::detail

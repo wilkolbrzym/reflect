@@ -15,6 +15,7 @@ export module reflect.json.validate;
 
 import reflect.engine;
 import reflect.engine.format;
+import reflect.simd;
 import reflect.json.clean;
 import reflect.json.scanner;
 import reflect.json.stream;
@@ -34,10 +35,6 @@ inline bool validate_fast_stage2(
   const char* const data = input.data();
   const std::size_t size = input.size();
   const std::size_t max_depth = options.max_depth;
-  const std::uint32_t validation_mask =
-      options.validate_utf8
-          ? (scanner::detail::kEscapedFlag | scanner::detail::kNonAsciiFlag)
-          : scanner::detail::kEscapedFlag;
   static thread_local std::uint32_t state_stack[engine::format::hard_max_depth + 2];
   std::size_t depth = 0;
   std::uint32_t state = scanner::detail::kRootExpect;
@@ -62,12 +59,13 @@ inline bool validate_fast_stage2(
         return false;
       }
       state = action & 0xFFU;
-      if ((entry & validation_mask) != 0) {
+      if ((entry & scanner::detail::kEscapedFlag) != 0) {
         const std::string_view body{
             data + pos + 1,
             static_cast<std::size_t>(close_pos - pos - 1)};
-        if (!scanner::detail::validate_string_body_fast(
-                body, options.validate_utf8)) {
+        // Stage 1 already validated raw UTF-8 bytes when enabled; escaped
+        // strings still need strict escape and surrogate validation.
+        if (!scanner::detail::validate_string_body_fast(body, false)) {
           return false;
         }
       }
@@ -135,7 +133,8 @@ inline bool try_fast_validate(
     close_storage.resize(close_hint);
   }
   scanner::detail::stage1_indexer stage1{
-      input.data(), input.size(), event_storage, close_storage};
+      input.data(), input.size(), event_storage, close_storage,
+      options.validate_utf8};
   bool ok = stage1.run();
   if (ok) {
     ok = validate_fast_stage2(input, options, stage1.events(), stage1.count(),
@@ -187,6 +186,26 @@ using prune_options = clean::prune_options;
 using merge_options = clean::merge_options;
 using conflict_policy = clean::conflict_policy;
 using digest = clean::digest;
+
+// Validate raw bytes as strict RFC 3629 UTF-8. On failure the returned error
+// carries the lead-byte offset of the first ill-formed sequence, the located
+// 1-based line and column, code invalid_utf8, and the scanner message
+// "invalid UTF-8 sequence".
+inline engine::result<void> validate_utf8(std::string_view input) {
+  const reflect::simd::utf8_validation_result result =
+      reflect::simd::validate_utf8(input);
+  if (result.valid) {
+    return engine::result<void>{};
+  }
+  engine::error error{result.offset, "invalid UTF-8 sequence",
+                      engine::error_code::invalid_utf8};
+  engine::locate_error(input, error);
+  return std::unexpected<engine::error>{std::move(error)};
+}
+
+inline bool is_valid_utf8(std::string_view input) {
+  return reflect::simd::validate_utf8(input).valid;
+}
 
 // Validate one complete JSON text under `options`. On failure the returned
 // error carries absolute byte offset, 1-based line and column, and the exact

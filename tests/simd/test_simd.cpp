@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <sstream>
 #include <source_location>
@@ -1927,4 +1928,264 @@ std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
         check_eq(value, std::uint64_t{1234});
       }
 #endif
+    }};
+
+namespace {
+
+struct utf8_reference_result {
+  bool valid = true;
+  std::size_t offset = 0;
+};
+
+utf8_reference_result utf8_reference(std::string_view text) {
+  const auto byte_at = [&text](std::size_t position) {
+    return static_cast<unsigned char>(text[position]);
+  };
+  const auto is_cont = [](unsigned char value) {
+    return value >= 0x80U && value <= 0xBFU;
+  };
+  std::size_t i = 0;
+  const std::size_t size = text.size();
+  while (i < size) {
+    const unsigned char lead = byte_at(i);
+    if (lead < 0x80U) {
+      ++i;
+      continue;
+    }
+    if (lead >= 0xC2U && lead <= 0xDFU) {
+      if (size - i < 2U || !is_cont(byte_at(i + 1))) {
+        return {false, i};
+      }
+      i += 2;
+      continue;
+    }
+    if (lead >= 0xE0U && lead <= 0xEFU) {
+      if (size - i < 3U) {
+        return {false, i};
+      }
+      const unsigned char second = byte_at(i + 1);
+      const unsigned char third = byte_at(i + 2);
+      if (lead == 0xE0U) {
+        if (second < 0xA0U || second > 0xBFU || !is_cont(third)) {
+          return {false, i};
+        }
+      } else if (lead == 0xEDU) {
+        if (!is_cont(second) || second > 0x9FU || !is_cont(third)) {
+          return {false, i};
+        }
+      } else if (!is_cont(second) || !is_cont(third)) {
+        return {false, i};
+      }
+      i += 3;
+      continue;
+    }
+    if (lead >= 0xF0U && lead <= 0xF4U) {
+      if (size - i < 4U) {
+        return {false, i};
+      }
+      const unsigned char second = byte_at(i + 1);
+      if (lead == 0xF0U) {
+        if (second < 0x90U || second > 0xBFU) {
+          return {false, i};
+        }
+      } else if (lead == 0xF4U) {
+        if (!is_cont(second) || second > 0x8FU) {
+          return {false, i};
+        }
+      } else if (!is_cont(second)) {
+        return {false, i};
+      }
+      if (!is_cont(byte_at(i + 2)) || !is_cont(byte_at(i + 3))) {
+        return {false, i};
+      }
+      i += 4;
+      continue;
+    }
+    return {false, i};
+  }
+  return {true, 0};
+}
+
+void check_utf8_case(std::string_view input, const char* label) {
+  const utf8_reference_result expected = utf8_reference(input);
+  const std::array<isa, 6> isas{isa::swar, isa::sse2,  isa::sse42,
+                                isa::avx2, isa::avx512, isa::neon};
+  for (isa selected : isas) {
+    if (!is_isa_supported(selected)) {
+      continue;
+    }
+    override_scope scope;
+    if (!set_isa_override(selected)) {
+      continue;
+    }
+    const reflect::simd::utf8_validation_result result =
+        reflect::simd::validate_utf8(input);
+    const bool isa_valid =
+        reflect::simd::is_valid_utf8(input);
+    if (result.valid != expected.valid || isa_valid != expected.valid ||
+        (!expected.valid && result.offset != expected.offset)) {
+      fail(std::string{label} + " isa " + std::string{isa_name(selected)} +
+           " got valid=" + (result.valid ? "1" : "0") + " offset=" +
+           std::to_string(result.offset) + " expected valid=" +
+           (expected.valid ? "1" : "0") + " offset=" +
+           std::to_string(expected.offset));
+    }
+  }
+}
+
+std::string utf8_bytes(std::initializer_list<unsigned char> values) {
+  std::string out;
+  out.reserve(values.size());
+  for (const unsigned char value : values) {
+    out.push_back(static_cast<char>(value));
+  }
+  return out;
+}
+
+}  // namespace
+
+// @test simd.utf8.corpus
+[[maybe_unused]] static const registrar test_simd_utf8_corpus{
+    "simd.utf8.corpus", [] {
+      check_utf8_case("", "empty");
+      check_utf8_case("plain ascii", "ascii");
+      check_utf8_case(utf8_bytes({0xC2, 0x80}), "two byte min");
+      check_utf8_case(utf8_bytes({0xDF, 0xBF}), "two byte max");
+      check_utf8_case(utf8_bytes({0xE0, 0xA0, 0x80}), "three byte min");
+      check_utf8_case(utf8_bytes({0xED, 0x9F, 0xBF}), "three byte pre-surrogate");
+      check_utf8_case(utf8_bytes({0xEE, 0x80, 0x80}), "three byte post-surrogate");
+      check_utf8_case(utf8_bytes({0xEF, 0xBF, 0xBF}), "three byte max");
+      check_utf8_case(utf8_bytes({0xF0, 0x90, 0x80, 0x80}), "four byte min");
+      check_utf8_case(utf8_bytes({0xF4, 0x8F, 0xBF, 0xBF}), "four byte max");
+      check_utf8_case(utf8_bytes({0xF0, 0x9F, 0x91, 0x8D}), "emoji");
+      check_utf8_case(utf8_bytes({0xE2, 0x82, 0xAC}), "euro");
+
+      const std::string invalids[] = {
+          utf8_bytes({0x80}),
+          utf8_bytes({0xBF}),
+          utf8_bytes({0xC0}),
+          utf8_bytes({0xC1}),
+          utf8_bytes({0xF5}),
+          utf8_bytes({0xFE}),
+          utf8_bytes({0xFF}),
+          utf8_bytes({0xC0, 0x80}),
+          utf8_bytes({0xC1, 0xBF}),
+          utf8_bytes({0xE0, 0x80, 0x80}),
+          utf8_bytes({0xE0, 0x9F, 0xBF}),
+          utf8_bytes({0xED, 0xA0, 0x80}),
+          utf8_bytes({0xED, 0xBF, 0xBF}),
+          utf8_bytes({0xF0, 0x80, 0x80, 0x80}),
+          utf8_bytes({0xF0, 0x8F, 0xBF, 0xBF}),
+          utf8_bytes({0xF4, 0x90, 0x80, 0x80}),
+          utf8_bytes({0xFF, 0x80}),
+          utf8_bytes({0xC2}),
+          utf8_bytes({0xE0}),
+          utf8_bytes({0xE0, 0xA0}),
+          utf8_bytes({0xE1, 0x80}),
+          utf8_bytes({0xF0}),
+          utf8_bytes({0xF0, 0x90}),
+          utf8_bytes({0xF0, 0x90, 0x80}),
+          utf8_bytes({0xF4, 0x8F, 0xBF}),
+          utf8_bytes({0xC2, 0x7F}),
+          utf8_bytes({0xE1, 0x80, 0x7F}),
+          utf8_bytes({0xF1, 0x80, 0x80, 0x7F}),
+          utf8_bytes({0xE2, 0x82, 0x20}),
+          utf8_bytes({0xF0, 0x90, 0x80, 0x20}),
+      };
+      for (const std::string& value : invalids) {
+        check_utf8_case(value, "invalid class");
+      }
+      // Place each rejection class at every byte offset around 64-byte
+      // block and batch boundaries.
+      for (std::size_t prefix : {0U, 1U, 31U, 32U, 33U, 61U, 62U, 63U, 64U,
+                                 65U, 127U, 128U, 129U, 2047U, 2048U}) {
+        for (const std::string& value : invalids) {
+          std::string input(prefix, 'a');
+          input += value;
+          input.append(7, 'b');
+          check_utf8_case(input, "boundary invalid");
+        }
+        std::string valid(prefix, 'x');
+        valid += utf8_bytes({0xF0, 0x9F, 0x91, 0x8D});
+        valid.append(3, 'y');
+        check_utf8_case(valid, "boundary valid");
+      }
+      std::string long_ascii(5000, 'z');
+      check_utf8_case(long_ascii, "long ascii");
+      std::string long_utf8;
+      for (std::size_t i = 0; i < 600; ++i) {
+        long_utf8 += "\xE4\xB8\x96\xE7\x95\x8C";
+        long_utf8 += "abc";
+      }
+      check_utf8_case(long_utf8, "long utf8");
+    }};
+
+// @test simd.utf8.random_deterministic
+[[maybe_unused]] static const registrar test_simd_utf8_random{
+    "simd.utf8.random_deterministic", [] {
+      const std::string alphabet =
+          "abc\"{}[],: \x80\xBF\xC0\xC1\xC2\xDF\xE0\xED\xEF\xF0\xF4\xF5"
+          "\xFF\xA0\x9F\x8F\x90";
+      std::uint64_t state = 0x9E3779B97F4A7C15ULL;
+      for (std::size_t case_index = 0; case_index < 300; ++case_index) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        const std::size_t length = static_cast<std::size_t>((state >> 32) % 160U);
+        std::string input;
+        input.reserve(length);
+        for (std::size_t i = 0; i < length; ++i) {
+          state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+          const std::size_t pick =
+              static_cast<std::size_t>((state >> 40) % alphabet.size());
+          input.push_back(alphabet[pick]);
+        }
+        check_utf8_case(input, "deterministic random");
+      }
+    }};
+
+// @test simd.utf8.streaming_boundaries
+[[maybe_unused]] static const registrar test_simd_utf8_streaming{
+    "simd.utf8.streaming_boundaries", [] {
+      const std::array<isa, 4> isas{isa::swar, isa::sse2, isa::sse42,
+                                    isa::avx2};
+      for (isa selected : isas) {
+        if (!is_isa_supported(selected)) {
+          continue;
+        }
+        override_scope scope;
+        if (!set_isa_override(selected)) {
+          continue;
+        }
+        // Complete sequence split across the 64-byte block boundary.
+        std::string split(63, 'a');
+        split += "\xC3\xA9";
+        split.append(70, 'b');
+        reflect::simd::utf8_checker checker;
+        checker.check_blocks(split.data(), 2U);
+        checker.check_tail(split.data() + 128U, split.size() - 128U);
+        check(checker.check_eof(), "split sequence accepted");
+        // Truncated lead at the end of a full block.
+        std::string truncated(63, 'a');
+        truncated += "\xE2";
+        truncated.append(64, 'b');
+        reflect::simd::utf8_checker bad;
+        bad.check_blocks(truncated.data(), 2U);
+        check(!bad.check_eof(), "truncated block rejected");
+        // All-ASCII between two non-ASCII regions.
+        std::string combined = utf8_bytes({0xC3, 0xA9});
+        combined.append(128, 'q');
+        combined += utf8_bytes({0xF0, 0x9F, 0x91, 0x8D});
+        combined.append(128 - combined.size() % 64U, ' ');
+        reflect::simd::utf8_checker ascii_checker;
+        ascii_checker.check_blocks(combined.data(), combined.size() / 64U);
+        check(ascii_checker.check_eof(), "combined valid stream");
+        // First byte after an all-ASCII block cannot be a continuation.
+        std::string orphan(64, 'a');
+        orphan += "\x80";
+        orphan.append(63, 'b');
+        reflect::simd::utf8_checker orphan_checker;
+        orphan_checker.check_blocks(orphan.data(), 1U);
+        orphan_checker.check_ascii_blocks();
+        orphan_checker.check_tail(orphan.data() + 64U, 64U);
+        check(!orphan_checker.check_eof(), "orphan continuation rejected");
+      }
     }};

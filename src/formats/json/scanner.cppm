@@ -1619,11 +1619,10 @@ inline bool is_json_whitespace(char c) noexcept {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-// Positions use 30 bits; the top two bits of opening-quote entries carry
-// string flags. Documents at or above this limit use the legacy path.
+// Positions use 30 bits; the upper bits of opening-quote entries carry the
+// escaped-string flag. Documents at or above this limit use the legacy path.
 inline constexpr std::uint32_t kPositionMask = 0x3FFFFFFFU;
 inline constexpr std::uint32_t kEscapedFlag = 1U << 30;
-inline constexpr std::uint32_t kNonAsciiFlag = 1U << 31;
 inline constexpr std::size_t kMaxFastInput = std::size_t{1} << 26;
 
 // Inline SWAR popcount: the baseline x86-64 target has no POPCNT, and
@@ -1662,7 +1661,7 @@ inline std::uint64_t bits_below(std::size_t bit) noexcept {
 
 // Stage 1: block-at-a-time structural indexer. Produces a sorted array of
 // structural character, scalar-start, and quote positions. Opening quotes
-// carry escaped/non-ASCII flags in their upper bits; closing quotes follow
+// carry an escaped-string flag in their upper bits; closing quotes follow
 // their opening quote directly in the stream. Validation errors are reported
 // as false so the caller can fall back to the legacy path for exact
 // diagnostics.
@@ -1670,11 +1669,13 @@ class stage1_indexer {
  public:
   stage1_indexer(const char* data, std::size_t size,
                  std::vector<std::uint32_t>& events,
-                 std::vector<std::uint32_t>& closes) noexcept
+                 std::vector<std::uint32_t>& closes,
+                 bool validate_utf8 = true) noexcept
       : data_(data),
         size_(size),
         events_storage_(&events),
-        closes_storage_(&closes) {
+        closes_storage_(&closes),
+        validate_utf8_(validate_utf8) {
     events_ = events.data();
     tail_ = events_;
     events_limit_ = events_ + events.size();
@@ -1692,6 +1693,23 @@ class stage1_indexer {
       const std::size_t count =
           blocks < kBatchBlocks ? blocks : kBatchBlocks;
       simd::classify_blocks(data_ + pos, count, batch);
+      if (validate_utf8_) {
+        bool has_non_ascii = false;
+        for (std::size_t block = 0; block < count; ++block) {
+          if (batch[block].non_ascii != 0U) {
+            has_non_ascii = true;
+            break;
+          }
+        }
+        if (has_non_ascii) {
+          utf8_checker_.check_blocks(data_ + pos, count);
+        } else {
+          utf8_checker_.check_ascii_blocks();
+        }
+        if (utf8_checker_.has_error()) {
+          return false;
+        }
+      }
       ensure_space(count * 64 + 16);
       for (std::size_t block = 0; block < count; ++block) {
         if (!process_block<true>(batch[block], pos + block * 64,
@@ -1705,10 +1723,19 @@ class stage1_indexer {
       const std::size_t tail = size_ - pos;
       const simd::block_masks masks =
           simd::classify_tail(data_ + pos, tail);
+      if (validate_utf8_) {
+        utf8_checker_.check_tail(data_ + pos, tail);
+        if (utf8_checker_.has_error()) {
+          return false;
+        }
+      }
       ensure_space(80);
       if (!process_block<false>(masks, pos, valid_mask(tail))) {
         return false;
       }
+    }
+    if (validate_utf8_ && !utf8_checker_.check_eof()) {
+      return false;
     }
     return prev_inside_mask_ == 0;
   }
@@ -1811,29 +1838,25 @@ class stage1_indexer {
     write_event_bits(close_tail_, static_cast<std::uint32_t>(pos),
                      close_quotes);
 
-    const bool has_specials = ((backslash | non_ascii) & valid) != 0;
+    // Raw UTF-8 bytes are validated in stage 1; only escaped strings need
+    // stage 2 escape and surrogate validation, so track backslashes alone.
+    const bool has_specials = (backslash & valid) != 0;
     const bool starts_inside = prev_inside_mask_ != 0;
     const bool ends_inside = ((parity >> 63) & 1ULL) != 0;
     if (starts_inside) {
       if (close_quotes == 0) {
         pending_escaped_ |= (backslash & content) != 0;
-        pending_non_ascii_ |= (non_ascii & content) != 0;
       } else {
         const std::size_t close_bit =
             static_cast<std::size_t>(std::countr_zero(close_quotes));
         const std::uint64_t through = bits_through(close_bit);
         if (has_specials) {
           pending_escaped_ |= (backslash & content & through) != 0;
-          pending_non_ascii_ |= (non_ascii & content & through) != 0;
         }
         if (pending_escaped_) {
           events_[open_slot_] |= kEscapedFlag;
         }
-        if (pending_non_ascii_) {
-          events_[open_slot_] |= kNonAsciiFlag;
-        }
         pending_escaped_ = false;
-        pending_non_ascii_ = false;
         open_slot_ = 0;
       }
     }
@@ -1853,26 +1876,18 @@ class stage1_indexer {
               static_cast<std::uint32_t>(popcount64(rank_bits));
           const std::uint64_t range = bits_from(open_bit);
           pending_escaped_ = (backslash & content & range) != 0;
-          pending_non_ascii_ = (non_ascii & content & range) != 0;
           break;
         }
         const std::size_t close_bit =
             static_cast<std::size_t>(std::countr_zero(closes_after));
         const std::uint64_t range =
             bits_from(open_bit) & bits_through(close_bit);
-        const bool escaped_pair = (backslash & content & range) != 0;
-        const bool non_ascii_pair = (non_ascii & content & range) != 0;
-        if (escaped_pair || non_ascii_pair) {
+        if ((backslash & content & range) != 0) {
           const std::uint64_t rank_bits =
               event_mask & bits_below(open_bit);
           const std::size_t slot = static_cast<std::size_t>(base) +
               static_cast<std::size_t>(popcount64(rank_bits));
-          if (escaped_pair) {
-            events_[slot] |= kEscapedFlag;
-          }
-          if (non_ascii_pair) {
-            events_[slot] |= kNonAsciiFlag;
-          }
+          events_[slot] |= kEscapedFlag;
         }
       }
     } else if (ends_inside) {
@@ -1885,7 +1900,6 @@ class stage1_indexer {
         open_slot_ = base +
             static_cast<std::uint32_t>(popcount64(rank_bits));
         pending_escaped_ = false;
-        pending_non_ascii_ = false;
       }
     }
 
@@ -1909,8 +1923,9 @@ class stage1_indexer {
   std::uint64_t prev_inside_mask_ = 0;
   bool prev_scalar_char_ = false;
   bool pending_escaped_ = false;
-  bool pending_non_ascii_ = false;
+  bool validate_utf8_ = true;
   std::uint32_t open_slot_ = 0;
+  simd::utf8_checker utf8_checker_{};
 };
 
 inline constexpr std::uint16_t kActionInvalid = 0xFFFFU;
@@ -2009,7 +2024,6 @@ class fast_stage2 {
         event_count_(event_count),
         closes_(closes),
         close_count_(close_count),
-        validate_utf8_(options.validate_utf8),
         max_depth_(options.max_depth),
         tape_(tape) {}
 
@@ -2021,8 +2035,6 @@ class fast_stage2 {
     const std::size_t close_count = close_count_;
     const std::uint32_t event_limit =
         static_cast<std::uint32_t>(event_count_);
-    const std::uint32_t validation_mask =
-        validate_utf8_ ? (kEscapedFlag | kNonAsciiFlag) : kEscapedFlag;
     // Every token consumes one event, so the event count is a safe capacity
     // upper bound and lets the loop store tokens directly through out_.
     tape_.resize(static_cast<std::size_t>(event_limit) + 16);
@@ -2055,9 +2067,8 @@ class fast_stage2 {
           ++count;
         }
         const bool escaped = (entry & kEscapedFlag) != 0;
-        if ((entry & validation_mask) != 0) {
-          if (!validate_string_span(data, pos, close_pos + 1,
-                                    validate_utf8_)) {
+        if (escaped) {
+          if (!validate_string_span(data, pos, close_pos + 1)) {
             return finish(false);
           }
         }
@@ -2147,12 +2158,13 @@ class fast_stage2 {
 
   [[gnu::noinline]] static bool validate_string_span(const char* data,
                                                       std::uint32_t begin,
-                                                      std::uint32_t end,
-                                                      bool validate_utf8) {
+                                                      std::uint32_t end) {
     const std::string_view body{
         data + begin + 1,
         static_cast<std::size_t>(end - begin) - 2};
-    return validate_string_body_fast(body, validate_utf8);
+    // Raw UTF-8 bytes were validated by stage 1 when enabled; escaped strings
+    // still require strict escape and surrogate validation.
+    return validate_string_body_fast(body, false);
   }
 
   const char* data_;
@@ -2161,7 +2173,6 @@ class fast_stage2 {
   std::size_t event_count_;
   const std::uint32_t* closes_;
   std::size_t close_count_;
-  bool validate_utf8_;
   std::size_t max_depth_;
   std::vector<token>& tape_;
   token* out_ = nullptr;
@@ -2182,7 +2193,7 @@ inline bool run_fast_scan(std::string_view input,
     close_storage.resize(close_hint);
   }
   stage1_indexer stage1{input.data(), input.size(), event_storage,
-                        close_storage};
+                        close_storage, options.validate_utf8};
   if (!stage1.run()) {
     constexpr std::size_t kRetainLimitFail = std::size_t{1} << 20;
     if (event_storage.capacity() > kRetainLimitFail) {
