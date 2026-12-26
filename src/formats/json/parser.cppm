@@ -1990,6 +1990,287 @@ class fast_parser {
   bool source_bound_ = false;
 };
 
+struct fast_failure_diagnostic {
+  std::size_t offset = 0;
+  const char* message = nullptr;
+  engine::error_code code = engine::error_code::syntax;
+};
+
+// Cold failure-only diagnostic pass. It runs only after fast_parser rejects an
+// input, parses the same grammar without building a document, and reports the
+// canonical parser diagnostic for structural, literal, trailing-data, and
+// depth failures. Any string/number form whose lexer error text depends on the
+// full validator returns false so parser::run() reports the exact diagnostic.
+class fast_failure_parser {
+ public:
+  fast_failure_parser(std::string_view input,
+                      const engine::format::parse_options& options,
+                      fast_failure_diagnostic& diagnostic) noexcept
+      : data_{input.data()},
+        size_{input.size()},
+        max_depth_{engine::format::effective_max_depth(options)},
+        allow_trailing_{options.allow_trailing},
+        diagnostic_{diagnostic} {}
+
+  bool run() noexcept {
+    skip_ws();
+    if (pos_ >= size_) {
+      return false;
+    }
+    if (!parse_value(0)) {
+      return has_diagnostic_;
+    }
+    skip_ws();
+    if (pos_ != size_ && !allow_trailing_) {
+      return fail(pos_, "unexpected trailing data");
+    }
+    return false;
+  }
+
+ private:
+  static bool is_ws(char byte) noexcept {
+    return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+  }
+
+  void skip_ws() noexcept {
+    while (pos_ < size_ && is_ws(data_[pos_])) {
+      ++pos_;
+    }
+  }
+
+  bool skip_ws_peek(char& current) noexcept {
+    skip_ws();
+    if (pos_ >= size_) {
+      return false;
+    }
+    current = data_[pos_];
+    return true;
+  }
+
+  bool unknown() noexcept { return false; }
+
+  bool fail(std::size_t offset, const char* message) noexcept {
+    diagnostic_.offset = offset;
+    diagnostic_.message = message;
+    diagnostic_.code = code_for_message(message);
+    has_diagnostic_ = true;
+    return false;
+  }
+
+  bool expect_literal(std::string_view literal) noexcept {
+    const std::size_t start = pos_;
+    if (start + literal.size() <= size_ &&
+        std::memcmp(data_ + start, literal.data(), literal.size()) == 0) {
+      pos_ = start + literal.size();
+      return true;
+    }
+    std::size_t offset = start;
+    while (offset < size_ && offset - start < literal.size() &&
+           data_[offset] == literal[offset - start]) {
+      ++offset;
+    }
+    return fail(offset, "invalid literal");
+  }
+
+  bool skip_plain_string() noexcept {
+    std::size_t index = pos_ + 1U;
+    while (index < size_) {
+      const unsigned char byte =
+          static_cast<unsigned char>(data_[index]);
+      if (byte == 0x22U) {
+        pos_ = index + 1U;
+        return true;
+      }
+      if (byte < 0x20U || byte == 0x5CU || byte >= 0x80U) {
+        return unknown();
+      }
+      ++index;
+    }
+    return unknown();
+  }
+
+  bool skip_number() noexcept {
+    const std::size_t start = pos_;
+    std::size_t index = pos_;
+    bool negative = false;
+    if (index < size_ && data_[index] == '-') {
+      negative = true;
+      ++index;
+    }
+    if (index >= size_) {
+      return unknown();
+    }
+    const std::size_t digits_start = index;
+    if (data_[index] == '0') {
+      ++index;
+      if (index < size_ && is_digit(data_[index])) {
+        return unknown();
+      }
+    } else if (data_[index] >= '1' && data_[index] <= '9') {
+      while (index < size_ && is_digit(data_[index])) {
+        ++index;
+      }
+    } else {
+      return unknown();
+    }
+    if (index < size_ &&
+        (data_[index] == '.' || data_[index] == 'e' || data_[index] == 'E')) {
+      return unknown();
+    }
+    const std::size_t digits = index - digits_start;
+    if (digits > 19U) {
+      return unknown();
+    }
+    std::uint64_t magnitude = 0;
+    for (std::size_t cursor = digits_start; cursor < index; ++cursor) {
+      magnitude = magnitude * 10U +
+                  static_cast<std::uint64_t>(data_[cursor] - '0');
+    }
+    constexpr std::uint64_t positive_limit =
+        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    constexpr std::uint64_t negative_limit = positive_limit + 1ULL;
+    if (negative) {
+      if (magnitude > negative_limit) {
+        return unknown();
+      }
+    } else if (magnitude > positive_limit) {
+      return unknown();
+    }
+    static_cast<void>(start);
+    pos_ = index;
+    return true;
+  }
+
+  bool parse_array(std::size_t depth) noexcept {
+    if (depth >= max_depth_ || depth >= 1024U) {
+      return fail(pos_, "maximum nesting depth exceeded");
+    }
+    if (depth >= fast_parser::fast_depth_limit) {
+      return unknown();
+    }
+    ++pos_;
+    char first = 0;
+    if (!skip_ws_peek(first)) {
+      return fail(pos_, "unterminated array");
+    }
+    if (first == ']') {
+      ++pos_;
+      return true;
+    }
+    while (true) {
+      if (!parse_value(depth + 1U)) {
+        return false;
+      }
+      char separator = 0;
+      if (!skip_ws_peek(separator)) {
+        return fail(pos_, "expected ',' or ']'");
+      }
+      if (separator == ',') {
+        ++pos_;
+        continue;
+      }
+      if (separator == ']') {
+        ++pos_;
+        return true;
+      }
+      return fail(pos_, "expected ',' or ']'");
+    }
+  }
+
+  bool parse_object(std::size_t depth) noexcept {
+    if (depth >= max_depth_ || depth >= 1024U) {
+      return fail(pos_, "maximum nesting depth exceeded");
+    }
+    if (depth >= fast_parser::fast_depth_limit) {
+      return unknown();
+    }
+    ++pos_;
+    char first = 0;
+    if (!skip_ws_peek(first)) {
+      return fail(pos_, "unterminated object");
+    }
+    if (first == '}') {
+      ++pos_;
+      return true;
+    }
+    while (true) {
+      char next = 0;
+      if (!skip_ws_peek(next)) {
+        return fail(pos_, "unterminated object");
+      }
+      if (next != '"') {
+        return fail(pos_, "expected string key");
+      }
+      if (!skip_plain_string()) {
+        return false;
+      }
+      char colon = 0;
+      if (!skip_ws_peek(colon) || colon != ':') {
+        return fail(pos_, "expected ':' after object key");
+      }
+      ++pos_;
+      if (!parse_value(depth + 1U)) {
+        return false;
+      }
+      char separator = 0;
+      if (!skip_ws_peek(separator)) {
+        return fail(pos_, "expected ',' or '}'");
+      }
+      if (separator == ',') {
+        ++pos_;
+        continue;
+      }
+      if (separator == '}') {
+        ++pos_;
+        return true;
+      }
+      return fail(pos_, "expected ',' or '}'");
+    }
+  }
+
+  bool parse_value(std::size_t depth) noexcept {
+    char current = 0;
+    if (!skip_ws_peek(current)) {
+      return fail(pos_, "unexpected end of input");
+    }
+    switch (current) {
+      case 'n':
+        return expect_literal("null");
+      case 't':
+        return expect_literal("true");
+      case 'f':
+        return expect_literal("false");
+      case '"':
+        return skip_plain_string();
+      case '[':
+        return parse_array(depth);
+      case '{':
+        return parse_object(depth);
+      default:
+        if (current == '-' || is_digit(current)) {
+          return skip_number();
+        }
+        return fail(pos_, "expected value");
+    }
+  }
+
+  const char* data_ = nullptr;
+  std::size_t size_ = 0;
+  std::size_t pos_ = 0;
+  std::size_t max_depth_ = 0;
+  bool allow_trailing_ = false;
+  fast_failure_diagnostic& diagnostic_;
+  bool has_diagnostic_ = false;
+};
+
+[[gnu::noinline]] inline bool diagnose_fast_failure(
+    std::string_view input,
+    const engine::format::parse_options& options,
+    fast_failure_diagnostic& diagnostic) noexcept {
+  fast_failure_parser state{input, options, diagnostic};
+  return state.run();
+}
+
 }  // namespace reflect::json::parser::detail
 
 export namespace reflect::json::parser {
@@ -2011,6 +2292,15 @@ engine::result<engine::document> parse(
     engine::document document;
     if (state.run(document)) {
       return document;
+    }
+    detail::fast_failure_diagnostic diagnostic;
+    if (detail::diagnose_fast_failure(input, options, diagnostic)) {
+      engine::error error;
+      error.offset = diagnostic.offset;
+      error.message = diagnostic.message;
+      error.code = diagnostic.code;
+      engine::locate_error(input, error);
+      return std::unexpected<engine::error>{std::move(error)};
     }
   }
   detail::parser state{input, options};
