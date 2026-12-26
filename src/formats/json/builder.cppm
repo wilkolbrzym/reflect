@@ -994,15 +994,15 @@ inline bool builder::convert_value(const engine::value& input,
               "duplicate object key '" + std::string{key_view} + "'");
           return false;
         }
+        if (duplicate && options_.duplicates ==
+                           engine::format::duplicate_keys::first_wins) {
+          continue;
+        }
         staged_node child;
         if (!convert_value(input[index], depth + 1, child, problem)) {
           return false;
         }
         if (duplicate) {
-          if (options_.duplicates ==
-              engine::format::duplicate_keys::first_wins) {
-            continue;
-          }
           out.members[existing] = std::move(child);
           continue;
         }

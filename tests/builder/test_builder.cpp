@@ -2754,6 +2754,104 @@ void expect_builder_error(const builder& input, error_code code,
       check_eq(large_last_doc.root().key_at(3), std::string_view{"k3"});
     }};
 
+// @test builder.value.first_wins_skips_discarded_duplicate_validation
+[[maybe_unused]] static const registrar
+    test_builder_value_first_wins_discarded_validation{
+        "builder.value.first_wins_skips_discarded_duplicate_validation", [] {
+          engine::builder raw;
+          const auto one = raw.make_int64(1);
+          std::uint32_t array_elements[1] = {raw.make_int64(2)};
+          const auto array =
+              raw.make_array_from(array_elements, 1);
+          std::vector<engine::builder::object_entry> entries{
+              {"a", one}, {"a", array}};
+          const document deep_duplicate =
+              raw.finish(raw.make_object(std::move(entries)));
+
+          builder_options first_options;
+          first_options.duplicates = duplicate_keys::first_wins;
+          first_options.max_depth = 1;
+          builder first(first_options);
+          first.value(deep_duplicate);
+          const document first_doc = build_ok(first);
+          check_eq(reflect::json::stringify(first_doc),
+                   std::string{R"json({"a":1})json"});
+
+          builder_options shallow_last_options;
+          shallow_last_options.duplicates = duplicate_keys::last_wins;
+          shallow_last_options.max_depth = 1;
+          builder shallow_last(shallow_last_options);
+          shallow_last.value(deep_duplicate);
+          expect_builder_error(shallow_last, error_code::max_depth,
+                               "maximum nesting depth exceeded");
+
+          builder_options last_options;
+          last_options.duplicates = duplicate_keys::last_wins;
+          last_options.max_depth = 2;
+          builder last(last_options);
+          last.value(deep_duplicate);
+          const document last_doc = build_ok(last);
+          check_eq(reflect::json::stringify(last_doc),
+                   std::string{R"json({"a":[2]})json"});
+
+          builder_options reject_options;
+          reject_options.max_depth = 1;
+          builder reject(reject_options);
+          reject.value(deep_duplicate);
+          expect_builder_error(reject, error_code::duplicate_key,
+                               "duplicate object key 'a'");
+
+          engine::builder nonfinite_raw;
+          const auto finite = nonfinite_raw.make_int64(7);
+          const auto nonfinite =
+              nonfinite_raw.make_double(std::numeric_limits<double>::quiet_NaN());
+          std::vector<engine::builder::object_entry> nonfinite_entries{
+              {"a", finite}, {"a", nonfinite}};
+          const document nonfinite_duplicate = nonfinite_raw.finish(
+              nonfinite_raw.make_object(std::move(nonfinite_entries)));
+
+          builder nonfinite_first(first_options);
+          nonfinite_first.value(nonfinite_duplicate);
+          const document nonfinite_first_doc = build_ok(nonfinite_first);
+          check_eq(reflect::json::stringify(nonfinite_first_doc),
+                   std::string{R"json({"a":7})json"});
+
+          builder nonfinite_last(last_options);
+          nonfinite_last.value(nonfinite_duplicate);
+          expect_builder_error(nonfinite_last, error_code::number_out_of_range,
+                               "value contains a non-finite number");
+
+          engine::builder nested_raw;
+          const auto nested_one = nested_raw.make_int64(1);
+          std::uint32_t nested_elements[1] = {nested_raw.make_int64(2)};
+          const auto nested_array =
+              nested_raw.make_array_from(nested_elements, 1);
+          std::vector<engine::builder::object_entry> nested_entries{
+              {"a", nested_one}, {"a", nested_array}};
+          const auto nested_object =
+              nested_raw.make_object(std::move(nested_entries));
+          std::vector<std::uint32_t> outer_elements{nested_object};
+          const auto outer_array =
+              nested_raw.make_array(std::move(outer_elements));
+          const document nested_document = nested_raw.finish(
+              nested_raw.make_object({{"items", outer_array}}));
+
+          builder_options nested_first_options = first_options;
+          nested_first_options.max_depth = 3;
+          builder nested_first(nested_first_options);
+          nested_first.value(nested_document);
+          const document nested_first_doc = build_ok(nested_first);
+          check_eq(reflect::json::stringify(nested_first_doc),
+                   std::string{R"json({"items":[{"a":1}]})json"});
+
+          builder_options nested_last_options = last_options;
+          nested_last_options.max_depth = 3;
+          builder nested_last(nested_last_options);
+          nested_last.value(nested_document);
+          expect_builder_error(nested_last, error_code::max_depth,
+                               "maximum nesting depth exceeded");
+        }};
+
 // @test builder.regression.scalar_replace_and_scratch_reuse
 [[maybe_unused]] static const registrar
     test_builder_regression_scalar_replace_and_scratch_reuse{
