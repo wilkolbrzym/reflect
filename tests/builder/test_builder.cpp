@@ -2671,4 +2671,322 @@ void expect_builder_error(const builder& input, error_code code,
           check_eq(reflect::json::stringify(parsed), text);
         }};
 
+
+// @test builder.regression.small_container_reserve_paths
+[[maybe_unused]] static const registrar test_builder_small_container_reserve{
+    "builder.regression.small_container_reserve_paths", [] {
+      {
+        builder empty_object;
+        empty_object.begin_object().end_object();
+        const document doc = build_ok(empty_object);
+        check_eq(reflect::json::stringify(doc), std::string{"{}"});
+        check_eq(str_ok(empty_object), std::string{"{}"});
+      }
+      {
+        builder empty_array;
+        empty_array.begin_array().end_array();
+        const document doc = build_ok(empty_array);
+        check_eq(reflect::json::stringify(doc), std::string{"[]"});
+        check_eq(str_ok(empty_array), std::string{"[]"});
+      }
+      {
+        builder nested;
+        nested.begin_array()
+            .begin_object().end_object()
+            .begin_array().end_array()
+            .begin_object().key("empty").begin_array().end_array().end_object()
+            .begin_array().begin_object().end_object().end_array()
+            .end_array();
+        const document doc = build_ok(nested);
+        check_eq(reflect::json::stringify(doc),
+                 std::string{"[{},[],{\"empty\":[]},[{}]]"});
+        check_eq(str_ok(nested), reflect::json::stringify(doc));
+      }
+      for (std::size_t count = 1; count <= 20; ++count) {
+        builder arrays;
+        arrays.begin_array();
+        for (std::size_t i = 0; i < count; ++i) {
+          arrays.integer(static_cast<std::int64_t>(i));
+        }
+        arrays.end_array();
+        const document array_doc = build_ok(arrays);
+        check_eq(array_doc.root().size(), count);
+        check_eq(array_doc.root()[0].as_int64(), std::int64_t{0});
+        check_eq(array_doc.root()[count - 1].as_int64(),
+                 static_cast<std::int64_t>(count - 1));
+        const std::string array_text = str_ok(arrays);
+        check_eq(reflect::json::stringify(array_doc), array_text);
+        check_eq(reflect::json::stringify(parse_ok(array_text)), array_text);
+      }
+      for (std::size_t count = 1; count <= 20; ++count) {
+        builder objects;
+        objects.begin_object();
+        for (std::size_t i = 0; i < count; ++i) {
+          const std::string key = "k" + std::to_string(i);
+          if (i % 3 == 0) {
+            objects.key(key).begin_object().key("v").integer(
+                static_cast<std::int64_t>(i)).end_object();
+          } else if (i % 3 == 1) {
+            objects.key(key).begin_array().integer(
+                static_cast<std::int64_t>(i)).end_array();
+          } else {
+            objects.key(key).integer(static_cast<std::int64_t>(i));
+          }
+        }
+        objects.end_object();
+        const document object_doc = build_ok(objects);
+        check_eq(object_doc.root().size(), count);
+        check_eq(object_doc.root().key_at(0), std::string_view{"k0"});
+        const auto last_key = "k" + std::to_string(count - 1);
+        check_eq(object_doc.root().key_at(count - 1),
+                 std::string_view{last_key});
+        const std::string object_text = str_ok(objects);
+        check_eq(reflect::json::stringify(object_doc), object_text);
+        check_eq(reflect::json::stringify(parse_ok(object_text)), object_text);
+        check(object_doc.root()[std::string_view{"k0"}]["v"].as_int64() == 0,
+              "nested object value preserved");
+      }
+      {
+        builder reused;
+        for (std::size_t count = 0; count <= 12; ++count) {
+          reused.clear();
+          reused.begin_object();
+          for (std::size_t i = 0; i < count; ++i) {
+            const std::string key = "r" + std::to_string(i);
+            reused.key(key).integer(static_cast<std::int64_t>(i * 3));
+          }
+          reused.end_object();
+          const document doc = build_ok(reused);
+          check_eq(doc.root().size(), count);
+          if (count != 0) {
+            check_eq(doc.root().key_at(count - 1),
+                     std::string_view{"r" + std::to_string(count - 1)});
+            check_eq(doc.root()["r0"].as_int64(), std::int64_t{0});
+          }
+        }
+      }
+      {
+        builder deep;
+        for (std::size_t depth = 0; depth < 16; ++depth) {
+          if (depth % 2 == 0) {
+            deep.begin_object().key("next");
+          } else {
+            deep.begin_array();
+          }
+        }
+        deep.integer(42);
+        for (std::size_t depth = 0; depth < 16; ++depth) {
+          if ((15 - depth) % 2 == 0) {
+            deep.end_object();
+          } else {
+            deep.end_array();
+          }
+        }
+        const document doc = build_ok(deep);
+        const std::string text = str_ok(deep);
+        check_eq(reflect::json::stringify(doc), text);
+        check_eq(reflect::json::stringify(parse_ok(text)), text);
+      }
+    }};
+
+// @test builder.regression.pending_key_slot_reuse_and_wide_cases
+[[maybe_unused]] static const registrar test_builder_pending_key_reuse{
+    "builder.regression.pending_key_slot_reuse_and_wide_cases", [] {
+      builder_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+
+      builder first(first_options);
+      first.begin_object();
+      for (int i = 0; i < 12; ++i) {
+        const std::string key = "f" + std::to_string(i);
+        first.key(key)
+            .begin_object()
+            .key("id")
+            .integer(i)
+            .end_object();
+      }
+      first.key("f0").begin_array().integer(99).end_array();
+      first.key("f11").string("ignored");
+      first.key("extra").begin_object().key("nested").boolean(true).end_object();
+      first.end_object();
+      const document first_doc = build_ok(first);
+      check_eq(first_doc.root().size(), std::size_t{13});
+      check_eq(first_doc.root()["f0"]["id"].as_int64(), std::int64_t{0});
+      check_eq(first_doc.root()["f11"]["id"].as_int64(), std::int64_t{11});
+      check(first_doc.root()["extra"]["nested"].as_bool());
+      check_eq(first_doc.root().key_at(12), std::string_view{"extra"});
+      const std::string first_text = str_ok(first);
+      check_eq(reflect::json::stringify(first_doc), first_text);
+      check_eq(reflect::json::stringify(parse_ok(first_text)), first_text);
+
+      builder last(last_options);
+      last.begin_object();
+      for (int i = 0; i < 12; ++i) {
+        const std::string key = "l" + std::to_string(i);
+        if (i % 2 == 0) {
+          last.key(key).integer(i);
+        } else {
+          last.key(key).begin_object().key("id").integer(i).end_object();
+        }
+      }
+      last.key("l0").begin_array().begin_object().key("x").null().end_object()
+          .end_array();
+      last.key("l1").integer(111);
+      last.key("l11").begin_object().key("last").integer(11).end_object();
+      last.end_object();
+      const document last_doc = build_ok(last);
+      check_eq(last_doc.root().size(), std::size_t{12});
+      check_eq(last_doc.root()["l0"].size(), std::size_t{1});
+      check(last_doc.root()["l0"][0]["x"].is_null());
+      check_eq(last_doc.root()["l1"].as_int64(), std::int64_t{111});
+      check_eq(last_doc.root()["l11"]["last"].as_int64(),
+               std::int64_t{11});
+      check_eq(last_doc.root().key_at(0), std::string_view{"l0"});
+      const std::string last_text = str_ok(last);
+      check_eq(reflect::json::stringify(last_doc), last_text);
+      check_eq(reflect::json::stringify(parse_ok(last_text)), last_text);
+
+      builder wide(last_options);
+      wide.begin_object();
+      for (int i = 0; i < 24; ++i) {
+        const std::string key = "w" + std::to_string(i);
+        switch (i % 4) {
+          case 0:
+            wide.key(key).integer(i);
+            break;
+          case 1:
+            wide.key(key).begin_array().integer(i).end_array();
+            break;
+          case 2:
+            wide.key(key).begin_object().key("v").string("s").end_object();
+            break;
+          default:
+            wide.key(key).null();
+            break;
+        }
+      }
+      wide.key("w0").boolean(true);
+      wide.key("w23").begin_object().key("tail").integer(23).end_object();
+      wide.key("").string("empty-key");
+      wide.key(std::string_view{"nul\0key", 7}).integer(7);
+      wide.end_object();
+      const document wide_doc = build_ok(wide);
+      check_eq(wide_doc.root().size(), std::size_t{26});
+      check(wide_doc.root()["w0"].as_bool());
+      check_eq(wide_doc.root()["w23"]["tail"].as_int64(), std::int64_t{23});
+      check_eq(wide_doc.root()[""].as_string(),
+               std::string_view{"empty-key"});
+      check_eq(wide_doc.root()[std::string_view{"nul\0key", 7}].as_int64(),
+               std::int64_t{7});
+      const std::string wide_text = str_ok(wide);
+      check_eq(reflect::json::stringify(wide_doc), wide_text);
+      check_eq(reflect::json::stringify(parse_ok(wide_text)), wide_text);
+    }};
+
+// @test builder.regression.malformed_and_pending_key_errors
+[[maybe_unused]] static const registrar test_builder_malformed_pending{
+    "builder.regression.malformed_and_pending_key_errors", [] {
+      {
+        builder b;
+        b.end_object();
+        check(b.failed(), "end_object at root fails");
+        check_eq(b.error().code, error_code::type_mismatch);
+        b.clear();
+        b.begin_array().integer(1).end_array();
+        const document doc = build_ok(b);
+        check_eq(reflect::json::stringify(doc), std::string{"[1]"});
+      }
+      {
+        builder b;
+        b.end_array();
+        check(b.failed(), "end_array at root fails");
+        check_eq(b.error().code, error_code::type_mismatch);
+      }
+      {
+        builder b;
+        b.begin_array().end_object();
+        check(b.failed(), "mismatched close fails");
+        check_eq(b.error().code, error_code::type_mismatch);
+        b.clear();
+        b.begin_object().key("a").integer(1).end_object();
+        check_eq(str_ok(b), std::string{"{\"a\":1}"});
+      }
+      {
+        builder b;
+        b.begin_object().key("a").end_object();
+        check(b.failed(), "pending key close fails");
+        check_eq(b.error().code, error_code::syntax);
+        b.clear();
+        b.begin_array();
+        check_eq(str_ok(b), std::string{"[]"});
+      }
+      {
+        builder b;
+        b.begin_object().integer(1);
+        check(b.failed(), "object value without key fails");
+        check_eq(b.error().code, error_code::syntax);
+        b.clear();
+        b.null();
+        check_eq(str_ok(b), std::string{"null"});
+      }
+      {
+        builder b;
+        b.begin_object().key("a").integer(1).end_object();
+        b.integer(2);
+        check(b.failed(), "second root value fails");
+        check_eq(b.error().code, error_code::trailing_data);
+        b.clear();
+        b.begin_object();
+        for (int i = 0; i < 10; ++i) {
+          const std::string key = "m" + std::to_string(i);
+          b.key(key).integer(i);
+        }
+        b.end_object();
+        const document doc = build_ok(b);
+        check_eq(doc.root().size(), std::size_t{10});
+      }
+      {
+        builder_options reject_options;
+        reject_options.duplicates = duplicate_keys::reject;
+        builder b(reject_options);
+        b.begin_object();
+        for (int i = 0; i < 9; ++i) {
+          const std::string key = "d" + std::to_string(i);
+          b.key(key).integer(i);
+        }
+        b.key("d3").integer(300);
+        b.end_object();
+        expect_builder_error(b, error_code::duplicate_key,
+                             "duplicate object key 'd3'");
+        b.clear();
+        b.begin_object().key("ok").boolean(true).end_object();
+        check_eq(str_ok(b), std::string{"{\"ok\":true}"});
+      }
+      {
+        builder b;
+        b.begin_object();
+        for (int i = 0; i < 9; ++i) {
+          const std::string key = "e" + std::to_string(i);
+          b.key(key).begin_object().key("v").integer(i).end_object();
+        }
+        b.end_array();
+        check(b.failed(), "close array for object fails");
+        check_eq(b.error().code, error_code::type_mismatch);
+      }
+      {
+        builder_options shallow;
+        shallow.max_depth = 2;
+        builder b(shallow);
+        b.begin_array().begin_array().begin_array();
+        check(b.failed(), "depth limit fails");
+        check_eq(b.error().code, error_code::max_depth);
+        b.clear();
+        b.begin_array().begin_object().end_object().end_array();
+        const document doc = build_ok(b);
+        check_eq(reflect::json::stringify(doc), std::string{"[{}]"});
+      }
+    }};
+
 }  // namespace
