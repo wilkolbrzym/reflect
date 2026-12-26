@@ -1751,6 +1751,66 @@ def main() -> int:
         if why in {"workflow full trigger", "manifest full trigger", "cmake full trigger"}:
             check(result.get("labels") == "__all__", f"{why}: expected full suite")
 
+    # Sanitize surfaces must stay targeted in both the selector and the
+    # manifest planner; a full-suite mismatch makes the gate reject targeted
+    # sanitize plans.
+    sanitize_paths = {
+        "src/sanitize/core.cppm": "core",
+        "runtime/reflectsan_rt.cpp": "non-core",
+        "runtime/reflectsan_rt.h": "non-core",
+        "tools/reflectsan/reflectsan.cpp": "non-core",
+        "tools/reflectsan/reflectsan.cppm": "non-core",
+        "tools/reflectsan/test_reflectsan.cpp": "non-core",
+        "tools/CMakeLists.txt": "non-core",
+        "tests/sanitize/test_sanitize.cpp": "tests",
+        "tests/sanitize/test_report_limits.cpp": "tests",
+        "tests/sanitize/test_runtime.cpp": "tests",
+        "tests/sanitize/test_shadow.cpp": "tests",
+        "tests/sanitize/test_witness.cpp": "tests",
+        "tests/sanitize/reflectsan_rt_c_test.c": "tests",
+        "tests/sanitize/reflectsan_rt_parity.cpp": "tests",
+    }
+    for path, expected_scope in sorted(sanitize_paths.items()):
+        result = run_selector([path])
+        plan = ci_gate.compute_plan(
+            manifest,
+            [path],
+            [],
+            event="pull_request",
+        )
+        check(result.get("run_build") == "true", f"{path}: expected run_build=true")
+        check(result.get("labels") != "__all__", f"{path}: sanitize path must be targeted")
+        check(plan["full"] is False, f"{path}: manifest plan must be targeted")
+        check(plan["run_build"] is True, f"{path}: manifest plan must build")
+        check(plan["scope"] == expected_scope, f"{path}: scope {plan['scope']!r}")
+        output_labels = set(result.get("labels", "").split("|")) if result.get("labels") else set()
+        check(
+            set(plan["suites"]) == output_labels,
+            f"{path}: manifest suites {sorted(plan['suites'])} != selector {sorted(output_labels)}",
+        )
+        expected_budget = ci_gate.compute_expected_budget(manifest, plan)
+        check(
+            result.get("scope") == expected_budget["scope"],
+            f"{path}: selector scope {result.get('scope')!r}",
+        )
+        check(
+            result.get("selection") == expected_budget["selection"],
+            f"{path}: selector selection {result.get('selection')!r}",
+        )
+        check(
+            result.get("budget_row") == expected_budget["budget_row"],
+            f"{path}: selector row {result.get('budget_row')!r}",
+        )
+        check(
+            json.loads(result.get("budgets", "{}")) == expected_budget["budgets"],
+            f"{path}: selector budgets {result.get('budgets')!r}",
+        )
+        check(
+            json.loads(result.get("job_timeout_minutes", "{}"))
+            == expected_budget["job_timeout_minutes"],
+            f"{path}: selector timeouts {result.get('job_timeout_minutes')!r}",
+        )
+
     for failure in failures:
         print(f"FAIL: {failure}")
     print(f"selector self-test: {passed} passed, {len(failures)} failed (labels: {len(labels)})")
