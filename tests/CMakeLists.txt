@@ -58,6 +58,14 @@ target_compile_definitions(
     REFLECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )
 
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # GCC 16 snapshot builds (PPA 16-20260315) ICE in nonnull_arg_p during
+  # ealias when optimizing synthesized memcpy calls in test translation
+  # units. Disabling the memcpy builtin avoids the compiler bug for the test
+  # executable without affecting the Reflect library targets.
+  target_compile_options(reflect_tests PRIVATE -fno-builtin-memcpy)
+endif()
+
 # Discover focused test names from "// @test <name>" markers so CTest can
 # select individual tests or suites with -R.
 set(reflect_test_names "")
