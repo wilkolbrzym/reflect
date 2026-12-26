@@ -990,4 +990,39 @@ void expect_same_parse_error(std::string_view input,
       }
     }};
 
+// @test io.text_file.direct_read_large_roundtrip
+[[maybe_unused]] static const registrar test_io_text_file_direct_read_large{
+    "io.text_file.direct_read_large_roundtrip", [] {
+      const temp_dir dir;
+      const fs::path path = dir.file("large-direct.bin");
+      std::string content;
+      const std::size_t size = 2097163U;
+      content.reserve(size);
+      for (std::size_t index = 0; index < size; ++index) {
+        content.push_back(static_cast<char>((index * 29U + 11U) % 256U));
+      }
+      check(write_text_file(path, content).has_value());
+      auto exact = read_text_file(path, size);
+      if (!exact) {
+        fail("read_text_file failed for large direct content: " +
+             reflect::test::describe(exact.error()));
+      }
+      check_eq(exact->size(), size);
+      check_eq(*exact, content);
+      auto too_small = read_text_file(path, size - 1);
+      expect_io_failure(too_small, "content too large for file");
+      check(too_small.error().message.find(path.string()) != std::string::npos);
+      auto empty_limit = read_text_file(path, 0);
+      expect_io_failure(empty_limit, "content too large for file");
+
+      const fs::path broken = dir.file("broken-large.json");
+      const std::string prefix = "{\"a\": [1, 2, ";
+      check(write_text_file(broken, prefix + std::string(65536, ' ')).has_value());
+      auto parsed = parse_file(broken);
+      if (parsed) {
+        fail("expected parse failure for truncated large file");
+      }
+      check_eq(parsed.error().code, error_code::unexpected_eof);
+    }};
+
 }  // namespace
