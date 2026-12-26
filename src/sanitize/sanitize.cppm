@@ -12,16 +12,26 @@ import reflect.sanitize.core;
 
 export namespace reflect::sanitize {
 
+using core::append_report_entry_json;
 using core::category;
 using core::category_name;
 using core::category_of;
 using core::check_builder_mark;
 using core::check_builder_mark_history;
+using core::check_builder_node_index;
+using core::check_builder_pool_class;
+using core::check_builder_size;
+using core::check_escape_decode;
 using core::check_ondemand_depth_walk;
 using core::check_ondemand_token_index;
 using core::check_ondemand_token_pointer;
 using core::check_parser;
+using core::check_patch_frame_next;
+using core::check_patch_node;
+using core::check_patch_path_token;
 using core::check_simd_block;
+using core::check_stream_rebase;
+using core::check_stream_segment;
 using core::check_tape;
 using core::check_text_range;
 using core::check_utf8;
@@ -39,6 +49,8 @@ using core::render_report_json_fixed;
 using core::report_builder;
 using core::report_entry;
 using core::report_write_function;
+using core::sha256_hasher;
+using core::sha256_hex;
 using core::write_report_json;
 using core::tape_kind;
 using core::tape_token;
