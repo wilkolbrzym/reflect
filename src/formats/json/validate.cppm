@@ -161,6 +161,13 @@ inline engine::result<void> validate_slow(
   return engine::result<void>{};
 }
 
+// Keep the slow scanner fallback out of the newline validation loop so the
+// hot path retains its register allocation and instruction layout.
+[[gnu::noinline]] inline bool validate_slow_ok(
+    std::string_view input, const engine::format::parse_options& options) {
+  return validate_slow(input, options).has_value();
+}
+
 inline engine::result<void> validate_impl(
     std::string_view input, const engine::format::parse_options& options) {
   if (input.size() <= scanner::detail::kMaxFastInput &&
@@ -226,6 +233,9 @@ inline engine::result<std::size_t> validate_many(
       !options.value_options.allow_trailing &&
       options.value_options.duplicates !=
           engine::format::duplicate_keys::reject;
+  engine::format::parse_options line_options = options.value_options;
+  line_options.max_depth =
+      engine::format::effective_max_depth(options.value_options);
   for (;;) {
     if (line_fast) {
       stream::detail::boundary range{};
@@ -237,8 +247,17 @@ inline engine::result<std::size_t> validate_many(
       if (status == stream::detail::line_status::value) {
         const std::string_view slice =
             input.substr(range.begin, range.end - range.begin);
-        engine::result<void> validated =
-            validate_detail::validate_impl(slice, options.value_options);
+        bool validated = false;
+        if (slice.size() <= scanner::detail::kTinyInputLimit) {
+          validated = scanner::detail::validate_tiny(slice, line_options);
+        } else if (slice.size() <= scanner::detail::kMaxFastInput) {
+          validated =
+              validate_detail::try_fast_validate(slice, line_options);
+        }
+        if (!validated) {
+          validated =
+              validate_detail::validate_slow_ok(slice, options.value_options);
+        }
         if (validated) {
           ++count;
           stream::detail::commit_frame(state, options.format, range.end);
