@@ -342,6 +342,80 @@ void expect_reference_match(const document& doc, std::string_view pointer,
                            "pointer must start with '/'",
                            missing_slash_nul,
                            "parse missing slash with NUL");
+
+      // Invalid escapes at the start, middle, end, and across token
+      // boundaries, including multiple escapes and embedded NUL bytes.
+      const std::string positional[] = {
+          "/~2",
+          "/a~2",
+          "/a/b~2",
+          "/a/b/c~",
+          "/~0~",
+          "/~1~2",
+          "/a~0/~1b/~2c",
+          "/a~0b/~1c/~0~",
+          "/a/~2/b",
+          "/~0/~1/~2",
+          "/~2/~9",
+          "/~0~1~2",
+          "/a~0b~1c~2",
+          std::string{"/a\0~2/b\0~3", 10},
+          std::string{"/~0\0~2", 6},
+      };
+      for (const std::string& pointer : positional) {
+        expect_pointer_error(parse(pointer), error_code::invalid_pointer,
+                             "invalid pointer escape", pointer,
+                             "parse positional invalid escape");
+      }
+
+      // A late invalid escape after a wide valid prefix must still fail with
+      // the exact raw path and no partial result.
+      std::string wide_invalid;
+      for (std::size_t index = 0; index < 512; ++index) {
+        wide_invalid += "/k~0";
+      }
+      wide_invalid += "/tail~2";
+      expect_pointer_error(parse(wide_invalid),
+                           error_code::invalid_pointer,
+                           "invalid pointer escape", wide_invalid,
+                           "parse wide late invalid escape");
+      const std::string wide_middle_invalid =
+          "/k0/k1/~2" + std::string(512, '/');
+      expect_pointer_error(parse(wide_middle_invalid),
+                           error_code::invalid_pointer,
+                           "invalid pointer escape", wide_middle_invalid,
+                           "parse wide middle invalid escape");
+
+      // Syntax validation runs before traversal, so an invalid escape in a
+      // later token wins over an earlier malformed array index, missing key,
+      // or scalar step, matching resolve's documented error order.
+      const document priority_doc =
+          parse_ok(R"json({"arr":[1,2],"obj":{"k":3},"scalar":4})json");
+      const struct {
+        std::string pointer;
+        const char* what;
+      } priority[] = {
+          {"/arr/01/~2", "invalid escape after leading-zero index"},
+          {"/arr/9/~2", "invalid escape after out-of-range index"},
+          {"/missing/~2", "invalid escape after missing key"},
+          {"/scalar/~2", "invalid escape after scalar step"},
+          {"/arr/01/x~2", "invalid escape after bad index token"},
+          {"/obj/k/~0~2", "invalid escape after valid prefix"},
+          {"/~2/arr/01", "invalid escape before malformed index"},
+      };
+      for (const auto& entry : priority) {
+        expect_pointer_error(parse(entry.pointer),
+                             error_code::invalid_pointer,
+                             "invalid pointer escape", entry.pointer,
+                             std::string{"parse priority: "} + entry.what);
+        expect_pointer_error(resolve(priority_doc, entry.pointer),
+                             error_code::invalid_pointer,
+                             "invalid pointer escape", entry.pointer,
+                             std::string{"resolve priority: "} + entry.what);
+      }
+      check(!find(priority_doc, "/arr/01/~2").has_value() &&
+                !contains(priority_doc, "/arr/01/~2"),
+            "invalid escape concealment in helpers");
     }};
 
 // @test api.pointer.resolve_rfc6901_examples
@@ -1401,7 +1475,7 @@ void expect_parse_reference(std::string_view pointer) {
               "deep pointer resolve");
       }
       const std::string missing_deep =
-          format(token_sequence(40, "k")) + "/missing";
+          format(token_sequence(39, "k")) + "/missing";
       expect_reference_match(deep_doc, missing_deep,
                              "deep pointer missing key");
       expect_pointer_error(resolve(deep_doc, missing_deep),

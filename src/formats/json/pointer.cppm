@@ -151,9 +151,27 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
     return detail::pointer_error(engine::error_code::invalid_pointer,
                                  "pointer must start with '/'", pointer);
   }
+  // Count tokens and validate all escapes in one pass before allocating, so
+  // invalid pointers return without touching the token vector.
   std::size_t token_count = 1;
   for (std::size_t i = 1; i < pointer.size(); ++i) {
-    token_count += static_cast<std::size_t>(pointer[i] == '/');
+    const char character = pointer[i];
+    if (character == '/') {
+      ++token_count;
+      continue;
+    }
+    if (character != '~') {
+      continue;
+    }
+    if (i + 1 >= pointer.size()) {
+      return detail::pointer_error(engine::error_code::invalid_pointer,
+                                   "invalid pointer escape", pointer);
+    }
+    const char escape = pointer[++i];
+    if (escape != '0' && escape != '1') {
+      return detail::pointer_error(engine::error_code::invalid_pointer,
+                                   "invalid pointer escape", pointer);
+    }
   }
   token_sequence tokens;
   tokens.reserve(token_count);
@@ -165,37 +183,20 @@ inline engine::result<token_sequence> parse(std::string_view pointer) {
     const char* raw = pointer.data() + position;
     const std::size_t length = end - position;
     tokens.emplace_back();
-    bool invalid_escape = false;
     std::string& token = tokens.back();
     token.resize_and_overwrite(
-        length, [raw, length, &invalid_escape](char* output, std::size_t) {
+        length, [raw, length](char* output, std::size_t) {
           std::size_t written = 0;
           for (std::size_t i = 0; i < length; ++i) {
-            const char character = raw[i];
-            if (character != '~') {
-              output[written++] = character;
-              continue;
+            char character = raw[i];
+            if (character == '~') {
+              ++i;
+              character = raw[i] == '0' ? '~' : '/';
             }
-            if (i + 1 >= length) {
-              invalid_escape = true;
-              return written;
-            }
-            const char escape = raw[++i];
-            if (escape == '0') {
-              output[written++] = '~';
-            } else if (escape == '1') {
-              output[written++] = '/';
-            } else {
-              invalid_escape = true;
-              return written;
-            }
+            output[written++] = character;
           }
           return written;
         });
-    if (invalid_escape) {
-      return detail::pointer_error(engine::error_code::invalid_pointer,
-                                   "invalid pointer escape", pointer);
-    }
     if (slash == std::string_view::npos) {
       break;
     }
