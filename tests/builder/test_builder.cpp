@@ -3391,7 +3391,7 @@ void expect_builder_error(const builder& input, error_code code,
       builder malformed;
       malformed.begin_array();
       auto bad = malformed.build();
-      check(!bad.has_value(), "unclosed builder container rejected");
+      check(!bad.has_value());
     }};
 
 }  // namespace
