@@ -2649,4 +2649,153 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
           "object branch array edit target unchanged");
     }};
 
+// @test patch.apply.repeated_object_edits_reuse
+[[maybe_unused]] static const registrar test_patch_apply_repeated_object_edits{
+    "patch.apply.repeated_object_edits_reuse", [] {
+      constexpr std::size_t key_count = 256;
+      constexpr std::size_t replace_keys = 64;
+      std::string target_text = "{";
+      std::vector<std::pair<std::string, std::int64_t>> expected;
+      expected.reserve(key_count + replace_keys + 64);
+      const auto append_member = [&](std::string_view key,
+                                     std::int64_t value) {
+        if (!expected.empty()) {
+          target_text.push_back(',');
+        }
+        target_text.push_back('"');
+        target_text += key;
+        target_text += "\":";
+        target_text += std::to_string(value);
+        expected.emplace_back(std::string{key}, value);
+      };
+      for (std::size_t index = 0; index < key_count; ++index) {
+        append_member("k" + std::to_string(index),
+                      static_cast<std::int64_t>(index));
+      }
+      for (std::size_t index = 0; index < replace_keys; ++index) {
+        append_member("r" + std::to_string(index),
+                      static_cast<std::int64_t>(index) + 1000);
+      }
+      target_text.push_back('}');
+
+      const auto find_expected = [&](std::string_view key) {
+        for (std::size_t index = 0; index < expected.size(); ++index) {
+          if (expected[index].first == key) {
+            return index;
+          }
+        }
+        fail("missing expected object key");
+        return std::size_t{0};
+      };
+      const auto render_expected = [&]() {
+        std::string text = "{";
+        for (std::size_t index = 0; index < expected.size(); ++index) {
+          if (index != 0) {
+            text.push_back(',');
+          }
+          text.push_back('"');
+          text += expected[index].first;
+          text += "\":";
+          text += std::to_string(expected[index].second);
+        }
+        text.push_back('}');
+        return text;
+      };
+
+      std::string patch_text = "[";
+      std::size_t operation_count = 0;
+      std::size_t value_operations = 0;
+      const auto append_operation = [&](std::string_view operation) {
+        if (operation_count != 0) {
+          patch_text.push_back(',');
+        }
+        patch_text += operation;
+        ++operation_count;
+      };
+
+      for (std::size_t index = 0; index < 128; ++index) {
+        const std::string key =
+            "r" + std::to_string(index % replace_keys);
+        const std::int64_t value = 2000 + static_cast<std::int64_t>(index);
+        expected[find_expected(key)].second = value;
+        append_operation("{\"op\":\"replace\",\"path\":\"/" + key +
+                         "\",\"value\":" + std::to_string(value) + "}");
+        ++value_operations;
+      }
+      {
+        const std::int64_t value = 777;
+        expected[find_expected("k200")].second = value;
+        append_operation("{\"op\":\"add\",\"path\":\"/k200\","
+                         "\"value\":" +
+                         std::to_string(value) + "}");
+        ++value_operations;
+      }
+      for (std::size_t index = 0; index < 64; ++index) {
+        const std::string key = "k" + std::to_string(index);
+        const std::size_t position = find_expected(key);
+        expected.erase(expected.begin() +
+                       static_cast<std::ptrdiff_t>(position));
+        append_operation("{\"op\":\"remove\",\"path\":\"/" + key +
+                         "\"}");
+      }
+      for (std::size_t index = 0; index < 64; ++index) {
+        const std::string key = "a" + std::to_string(index);
+        const std::int64_t value = 5000 + static_cast<std::int64_t>(index);
+        expected.emplace_back(key, value);
+        append_operation("{\"op\":\"add\",\"path\":\"/" + key +
+                         "\",\"value\":" + std::to_string(value) + "}");
+        ++value_operations;
+      }
+      append_operation("{\"op\":\"test\",\"path\":\"\",\"value\":" +
+                       render_expected() + "}");
+      patch_text.push_back(']');
+
+      const document target = parse_ok(target_text);
+      auto applied = apply_patch(target, patch_text);
+      check(applied.has_value(), "repeated object edits apply");
+      if (applied) {
+        expect_equal(render(*applied), render_expected(),
+                     "repeated object edits result");
+        check(applied->node_count() <=
+                  target.node_count() + value_operations + 4,
+              "repeated object edits allocate one final object node");
+      }
+
+      const document nested = parse_ok(
+          R"({"a":{"x":1,"y":2,"z":[1,2]},"b":{"k":3}})");
+      auto nested_applied = apply_patch(
+          nested,
+          R"([{"op":"add","path":"/a/w","value":4},)"
+          R"({"op":"remove","path":"/a/x"},)"
+          R"({"op":"replace","path":"/a/y","value":9},)"
+          R"({"op":"add","path":"/a/z/-","value":3},)"
+          R"({"op":"remove","path":"/b/k"},)"
+          R"({"op":"add","path":"/b/m","value":{"n":1}},)"
+          R"({"op":"copy","from":"/a","path":"/copy"},)"
+          R"({"op":"move","from":"/b","path":"/moved"}])");
+      check(nested_applied.has_value(),
+            "nested mutable object edits apply: " +
+                (nested_applied ? std::string{}
+                                : describe(nested_applied.error())));
+      if (nested_applied) {
+        expect_equal(
+            render(*nested_applied),
+            std::string{
+                R"({"a":{"y":9,"z":[1,2,3],"w":4},"copy":{"y":9,"z":[1,2,3],"w":4},"moved":{"m":{"n":1}}})"},
+            "nested mutable object edits result");
+      }
+
+      const document atomic_target = parse_ok(R"({"a":1})");
+      auto failed = apply_patch(
+          atomic_target,
+          R"([{"op":"add","path":"/b","value":2},)"
+          R"({"op":"remove","path":"/missing"}])");
+      expect_apply_result_failure(
+          failed, error_code::missing_key, "/missing",
+          "missing key 'missing'",
+          "mutable object edit followed by error");
+      expect_equal(render(atomic_target), std::string{R"({"a":1})"},
+                   "failed mutable object patch leaves target untouched");
+    }};
+
 }  // namespace
