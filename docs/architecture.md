@@ -256,7 +256,8 @@ The JSON frontend is split into focused modules:
   engine builder, with configurable depth/trailing/UTF-8/duplicate options and
   located errors.
 - `reflect.json.serializer`: compact, pretty, sorted, ASCII-escaped output with
-  `write_options`, `stringify_to` buffer reuse, and `std::to_chars`.
+  `write_options`, `stringify_to` buffer reuse, and custom shortest float/double
+  formatting.
 - `reflect.json.reflect`: JSON type aliases, checked DOM `get`/`get_path`/
   `find_path`, DOM parity helpers (`get_array`, `get_object`, `get_bool`,
   `get_int64`, `get_double`, `get_string`, `count_elements`), and typed

@@ -90,6 +90,7 @@ set(REFLECT_MODULE_SOURCES
   src/formats/json/validate.cppm
   src/formats/json/lexer.cppm
   src/formats/json/parser.cppm
+  src/formats/json/float_format.cppm
   src/formats/json/serializer.cppm
   src/formats/json/reflect.cppm
   src/formats/json/builder.cppm
@@ -171,6 +172,7 @@ function(reflect_configure_library target)
     PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/src/sanitize/runtime_impl.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/scanner_impl.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/float_format_tables.cpp"
   )
 
   target_compile_features(${target} PUBLIC cxx_std_26)
