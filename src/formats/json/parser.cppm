@@ -16,6 +16,16 @@ module;
 #include <utility>
 #include <vector>
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+// GCC 16 in C++26 mode zero-initializes automatic storage by default
+// (P2795R5). The parser state objects and the returned document initialize
+// every member through their constructors, so opt out of the eager zero-fill
+// on the release compiler.
+#define REFLECT_PARSER_INDETERMINATE [[indeterminate]]
+#else
+#define REFLECT_PARSER_INDETERMINATE
+#endif
+
 export module reflect.json.parser;
 
 import reflect.engine;
@@ -2013,13 +2023,13 @@ engine::result<engine::document> parse(
     std::string_view input,
     const engine::format::parse_options& options) {
   if (options.duplicates != engine::format::duplicate_keys::reject) {
-    detail::fast_parser state{input, options};
-    engine::document document;
+    REFLECT_PARSER_INDETERMINATE detail::fast_parser state{input, options};
+    REFLECT_PARSER_INDETERMINATE engine::document document;
     if (state.run(document)) {
       return document;
     }
   }
-  detail::parser state{input, options};
+  REFLECT_PARSER_INDETERMINATE detail::parser state{input, options};
   return state.run();
 }
 
