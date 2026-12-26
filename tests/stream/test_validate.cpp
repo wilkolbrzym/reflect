@@ -1929,8 +1929,8 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
       }
       stream_options comma;
       comma.format = stream_format::comma_delimited_array;
-      check_eq(count_ok(validate_many("[1,2,3]", comma), "comma doc"), 1U);
-      check_eq(count_ok(validate_many("{\"a\":1},{\"b\":2}", comma),
+      check_eq(count_ok(validate_many("[1,2,3]", comma), "comma doc"), 3U);
+      check_eq(count_ok(validate_many("[{\"a\":1},{\"b\":2}]", comma),
                         "comma stream"),
                2U);
       stream_options sequence;

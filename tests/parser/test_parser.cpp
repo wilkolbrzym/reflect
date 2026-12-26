@@ -3549,7 +3549,7 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
       }
 
       const std::string_view literals[] = {
-          "t", "tr", "tru", "trux", "true1", "true ", "f", "fa",
+          "t", "tr", "tru", "trux", "true1", "tru ", "f", "fa",
           "fal", "fals", "falsx", "false1", "n", "nu", "nul",
           "nulx", "null1", "nullx", "truee", "falsee", "nulll",
           "t ", "f ", "n ",

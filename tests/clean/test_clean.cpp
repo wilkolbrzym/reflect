@@ -1178,9 +1178,9 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
                    "expected ':' after object key", "small bad colon");
       expect_error(canonical("1 2"), 2, error_code::trailing_data,
                    "trailing data after JSON value", "small bad trailing");
-      expect_error(prune("tru"), 0, error_code::invalid_literal,
+      expect_error(prune("tru"), 3, error_code::invalid_literal,
                    "invalid literal", "small bad literal prune");
-      expect_error(shape("\"abc"), 0, error_code::invalid_string,
+      expect_error(shape("\"abc"), 4, error_code::invalid_string,
                    "unterminated string", "small bad string shape");
     }};
 

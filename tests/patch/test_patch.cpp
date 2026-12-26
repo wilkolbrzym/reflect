@@ -2872,7 +2872,7 @@ void expect_eq_text(const Actual& actual, const Expected& expected,
           R"({"op":"move","from":"/p","path":"/moved"},)"
           R"({"op":"remove","path":"/o/arr/0"},)"
           R"({"op":"add","path":"/o/new","value":7},)"
-          R"({"op":"test","path":"/copy","value":{"y":20,"arr":[3,4,5],"z":9}})");
+          R"({"op":"test","path":"/copy","value":{"y":20,"arr":[3,4,5],"z":9}}])");
       check(nested_ok.has_value(), "nested object copy/move edits apply");
       if (nested_ok) {
         expect_equal(
