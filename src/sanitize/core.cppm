@@ -491,7 +491,8 @@ struct simd_block_witness {
   if ((witness.observed_mask & ~witness.valid_mask) != 0U) {
     return std::unexpected(diagnostic{
         code::simd_mask_count_mismatch, no_value, witness.block_offset,
-        static_cast<std::size_t>(witness.observed_mask & ~witness.valid_mask),
+        static_cast<std::size_t>(
+            std::popcount(witness.observed_mask & ~witness.valid_mask)),
         witness.block_length,
         "SIMD observed mask sets bits outside the valid region"});
   }

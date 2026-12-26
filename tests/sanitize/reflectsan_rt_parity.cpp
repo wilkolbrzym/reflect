@@ -20,6 +20,8 @@ import reflect.sanitize.shadow;
 
 namespace {
 
+namespace core = reflect::sanitize::core;
+
 int failures = 0;
 
 void check(bool condition, const char* what) {
@@ -1568,6 +1570,7 @@ void test_witness_parity() {
   check(reflectsan_rt_witness_simd_block(&abi, site_scanner_simd_block,
                                          NULL) == 0,
         "abi null simd witness rejected");
+  check_stream_segment_witness(10U, 8U, 12U, site_stream_segment_bounds);
   check(reflectsan_rt_witness_stream_segment(&abi,
                                              site_stream_segment_bounds,
                                              10U, 8U, 12U) == 0,
