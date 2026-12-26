@@ -520,6 +520,9 @@ inline engine::result<void> validate_impl(
         engine::locate_error(input, error);
         return std::unexpected<engine::error>{std::move(error)};
       }
+      // The direct validator already rejected or could not classify the
+      // input; scanner::build runs its own fast pass and fallback diagnostics.
+      return validate_slow(input, options);
     }
     if (try_fast_validate(input, effective)) {
       return engine::result<void>{};
