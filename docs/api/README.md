@@ -39,7 +39,8 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
 - [serializer](json/serializer.md): `reflect.json.serializer` -
   `write_options`, DOM and typed serialization.
 - [JSON reflection](json/reflect.md): `reflect.json.reflect` - JSON aliases,
-  typed `parse<T>`, checked DOM access, parity helpers, pointer lookup.
+  typed `parse<T>`, checked DOM access, parity helpers, pointer token helpers
+  and lookup.
 - [clean](json/clean.md): `reflect.json.clean` - deterministic minify, pretty,
   canonical, prune, merge, fingerprint, shape.
 - [on-demand](json/ondemand.md): `reflect.json.ondemand` - lazy tape-backed
