@@ -462,10 +462,10 @@ inline bool validate_fast_stage2(
   return depth == 0 && state == scanner::detail::kRootDone;
 }
 
-inline bool try_fast_validate(
-    std::string_view input, const engine::format::parse_options& options) {
-  static thread_local std::vector<std::uint32_t> event_storage;
-  static thread_local std::vector<std::uint32_t> close_storage;
+inline bool try_fast_validate_with(
+    std::string_view input, const engine::format::parse_options& options,
+    std::vector<std::uint32_t>& event_storage,
+    std::vector<std::uint32_t>& close_storage) {
   const std::size_t event_hint = input.size() / 2 + 256;
   if (event_storage.size() < event_hint) {
     event_storage.resize(event_hint);
@@ -476,18 +476,28 @@ inline bool try_fast_validate(
   }
   scanner::detail::stage1_indexer stage1{
       input.data(), input.size(), event_storage, close_storage};
-  bool ok = stage1.run();
-  if (ok) {
-    ok = validate_fast_stage2(input, options, stage1.events(), stage1.count(),
+  if (!stage1.run()) {
+    return false;
+  }
+  return validate_fast_stage2(input, options, stage1.events(), stage1.count(),
                               stage1.closes(), stage1.close_count());
-  }
+}
+
+inline void release_fast_storage(std::vector<std::uint32_t>& storage) {
   constexpr std::size_t kRetainLimit = std::size_t{1} << 20;
-  if (event_storage.capacity() > kRetainLimit) {
-    std::vector<std::uint32_t>().swap(event_storage);
+  if (storage.capacity() > kRetainLimit) {
+    std::vector<std::uint32_t>().swap(storage);
   }
-  if (close_storage.capacity() > kRetainLimit) {
-    std::vector<std::uint32_t>().swap(close_storage);
-  }
+}
+
+inline bool try_fast_validate(
+    std::string_view input, const engine::format::parse_options& options) {
+  static thread_local std::vector<std::uint32_t> event_storage;
+  static thread_local std::vector<std::uint32_t> close_storage;
+  const bool ok =
+      try_fast_validate_with(input, options, event_storage, close_storage);
+  release_fast_storage(event_storage);
+  release_fast_storage(close_storage);
   return ok;
 }
 
@@ -574,6 +584,20 @@ inline engine::result<std::size_t> validate_many(
       !options.value_options.allow_trailing &&
       options.value_options.duplicates !=
           engine::format::duplicate_keys::reject;
+  engine::format::parse_options line_options{};
+  if (line_fast) {
+    line_options = options.value_options;
+    line_options.max_depth =
+        engine::format::effective_max_depth(options.value_options);
+  }
+  static thread_local std::vector<std::uint32_t> line_events;
+  static thread_local std::vector<std::uint32_t> line_closes;
+  struct line_storage_guard {
+    ~line_storage_guard() {
+      validate_detail::release_fast_storage(line_events);
+      validate_detail::release_fast_storage(line_closes);
+    }
+  } guard{};
   for (;;) {
     if (line_fast) {
       stream::detail::boundary range{};
@@ -585,9 +609,21 @@ inline engine::result<std::size_t> validate_many(
       if (status == stream::detail::line_status::value) {
         const std::string_view slice =
             input.substr(range.begin, range.end - range.begin);
-        engine::result<void> validated =
-            validate_detail::validate_impl(slice, options.value_options);
-        if (validated) {
+        bool accepted = false;
+        if (slice.size() <= scanner::detail::kMaxFastInput) {
+          if (slice.size() <= validate_detail::kTinyValidateLimit) {
+            const validate_detail::tiny_status tiny =
+                validate_detail::tiny_validator{
+                    slice, line_options.validate_utf8,
+                    line_options.max_depth}
+                    .run();
+            accepted = tiny == validate_detail::tiny_status::valid;
+          } else {
+            accepted = validate_detail::try_fast_validate_with(
+                slice, line_options, line_events, line_closes);
+          }
+        }
+        if (accepted) {
           ++count;
           stream::detail::commit_frame(state, options.format, range.end);
           continue;
