@@ -337,8 +337,10 @@ variant is also exposed through the standalone `reflectsan_rt` C ABI.
   window containment, provenance indexes, and overlap with occupied records.
   Zero-size allocations are points and overlap a record when the point falls
   inside or on that record's boundary, keeping zero-size access lookup
-  unambiguous. Records are created directly in the `live` state with monotonic
-  ids.
+  unambiguous. Freed and recycled records do not reserve their range; a new
+  allocation overlapping one replaces the first matching reusable slot with a
+  new id and incremented generation. Records are created directly in the
+  `live` state with monotonic ids.
 - `free_block` requires an exact heap or arena base, matching allocator tag,
   and a live state. Interior, stack, global, return-slot, and recycled bases
   report `shadow_invalid_free`; tag mismatches report
@@ -369,8 +371,8 @@ variant is also exposed through the standalone `reflectsan_rt` C ABI.
   quarantined records `0xF4`.
 - Table overflow fails closed with `runtime_allocation_table_overflow`,
   `runtime_provenance_overflow`, or `runtime_shadow_window_overflow` in the
-  config/runtime code range. Recycled allocation slots are reused in slot
-  order with a new id and incremented generation.
+  config/runtime code range. Freed and recycled allocation slots are reused in
+  slot order with a new id and incremented generation.
 
 ## Replay artifacts
 

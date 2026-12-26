@@ -298,8 +298,9 @@ class shadow_runtime {
 
   // Create a live allocation record. Base must be 8-byte aligned, the range
   // must stay inside the shadow window, and it must not overlap any occupied
-  // record. When the table is full, the first recycled slot is reused with an
-  // incremented generation.
+  // record. Freed and recycled records do not reserve their range; reuse
+  // replaces the first matching reusable slot with a new id and incremented
+  // generation. When the table is full, the first reusable slot is reused.
   record_result allocate(std::uintptr_t base, std::size_t size,
                          region_kind region, std::uint32_t allocator_tag,
                          std::uint32_t alloc_site_id,
@@ -338,25 +339,36 @@ class shadow_runtime {
                                   scope_id, frame_id, arena_id, arena_epoch,
                                   provenance};
     std::size_t reusable_slot = MaxAllocations;
-    if (record_count_ >= MaxAllocations) {
-      for (std::size_t index = 0; index < record_count_; ++index) {
-        if (records_[index].state == allocation_state::recycled) {
-          reusable_slot = index;
-          break;
-        }
+    std::size_t first_reusable_slot = MaxAllocations;
+    for (std::size_t index = 0; index < record_count_; ++index) {
+      const allocation_record& existing = records_[index];
+      if (!reusable_state(existing.state)) {
+        continue;
       }
-      if (reusable_slot == MaxAllocations) {
+      if (first_reusable_slot == MaxAllocations) {
+        first_reusable_slot = index;
+      }
+      if (reusable_slot == MaxAllocations &&
+          ranges_overlap(probe, existing)) {
+        reusable_slot = index;
+      }
+    }
+    if (reusable_slot == MaxAllocations &&
+        record_count_ >= MaxAllocations) {
+      if (first_reusable_slot == MaxAllocations) {
         return std::unexpected<diagnostic>{diagnostic{
             code::runtime_allocation_table_overflow, record_count_, base, size,
             MaxAllocations, "allocation table capacity is exhausted"}};
       }
+      reusable_slot = first_reusable_slot;
     }
     for (std::size_t index = 0; index < record_count_; ++index) {
       if (index == reusable_slot) {
         continue;
       }
       const allocation_record& existing = records_[index];
-      if (ranges_overlap(probe, existing)) {
+      if (!reusable_state(existing.state) &&
+          ranges_overlap(probe, existing)) {
         return std::unexpected<diagnostic>{diagnostic{
             code::shadow_overlapping_allocation, index, base, size,
             existing.size, "allocation overlaps an occupied record"}};
@@ -638,6 +650,11 @@ class shadow_runtime {
     }
     return left.base < right.base + right.size &&
            right.base < left.base + left.size;
+  }
+
+  static constexpr bool reusable_state(allocation_state state) noexcept {
+    return state == allocation_state::freed ||
+           state == allocation_state::recycled;
   }
 
   count_result end_region(region_kind region, std::uint32_t scope_id,

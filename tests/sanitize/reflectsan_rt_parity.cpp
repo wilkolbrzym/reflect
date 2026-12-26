@@ -770,6 +770,28 @@ void test_shadow_state() {
         "use after free rejected");
   check(full.check_generation("freed generation check", 0x1000U, 1U),
         "freed record keeps generation");
+
+  const auto* reused =
+      full.allocate("reuse freed address", 0x1000U, 8U, region_kind::heap,
+                    1U, 201U);
+  check(reused != nullptr, "freed address reuse");
+  if (reused != nullptr) {
+    check(reused->id == 65U, "freed address reuse id");
+    check(reused->generation == 2U, "freed address reuse generation");
+    check(reused->state == allocation_state::live,
+          "freed address reuse live");
+  }
+  query.address = 0x1000U;
+  query.size = 8U;
+  query.alignment = 1U;
+  const auto* reused_access =
+      full.check_access("freed reuse access", query);
+  check(reused_access != nullptr && reused_access->id == 65U,
+        "freed reuse access live");
+  check(!full.check_generation("freed reuse old generation", 0x1000U, 1U),
+        "freed reuse old generation stale");
+  check(full.check_generation("freed reuse new generation", 0x1000U, 2U),
+        "freed reuse new generation valid");
 }
 
 void add_report_entry_both(reflect::sanitize::core::report_builder& module,
