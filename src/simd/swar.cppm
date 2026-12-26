@@ -285,6 +285,179 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
   return pos;
 }
 
+// Scalar/RFC 3629 reference kernel with 8-byte ASCII skipping. Continuation
+// obligations survive across calls through `utf8_state`. Any violation sets
+// the sticky failure flag; the fast vector kernels are checked against this
+// independent implementation in tests.
+[[gnu::noinline]] bool utf8_check_blocks_swar(
+    const char* data, std::size_t block_count, utf8_state& state) noexcept {
+  if (state.failed) {
+    return false;
+  }
+  const std::size_t total = block_count * 64U;
+  const unsigned char* const bytes =
+      reinterpret_cast<const unsigned char*>(data);
+  std::size_t index = 0;
+  while (index < total) {
+    if (state.scalar_expected == 0 && total - index >= 8U) {
+      const std::uint64_t word =
+          load_u64_le(data + index);
+      if ((word & 0x8080808080808080ULL) == 0) {
+        index += 8U;
+        continue;
+      }
+    }
+    const unsigned char byte = bytes[index];
+    if (state.scalar_expected != 0) {
+      if (byte < state.scalar_min || byte > state.scalar_max) {
+        state.failed = true;
+        return false;
+      }
+      state.scalar_min = 0x80U;
+      state.scalar_max = 0xBFU;
+      --state.scalar_expected;
+      ++index;
+      continue;
+    }
+    if (byte < 0x80U) {
+      ++index;
+      continue;
+    }
+    if (byte >= 0xC2U && byte <= 0xDFU) {
+      state.scalar_expected = 1;
+      state.scalar_min = 0x80U;
+      state.scalar_max = 0xBFU;
+      ++index;
+      continue;
+    }
+    if (byte >= 0xE0U && byte <= 0xEFU) {
+      state.scalar_expected = 2;
+      if (byte == 0xE0U) {
+        state.scalar_min = 0xA0U;
+        state.scalar_max = 0xBFU;
+      } else if (byte == 0xEDU) {
+        state.scalar_min = 0x80U;
+        state.scalar_max = 0x9FU;
+      } else {
+        state.scalar_min = 0x80U;
+        state.scalar_max = 0xBFU;
+      }
+      ++index;
+      continue;
+    }
+    if (byte >= 0xF0U && byte <= 0xF4U) {
+      state.scalar_expected = 3;
+      if (byte == 0xF0U) {
+        state.scalar_min = 0x90U;
+        state.scalar_max = 0xBFU;
+      } else if (byte == 0xF4U) {
+        state.scalar_min = 0x80U;
+        state.scalar_max = 0x8FU;
+      } else {
+        state.scalar_min = 0x80U;
+        state.scalar_max = 0xBFU;
+      }
+      ++index;
+      continue;
+    }
+    state.failed = true;
+    return false;
+  }
+  return true;
+}
+
+[[gnu::noinline]] bool utf8_check_ascii_swar(utf8_state& state) noexcept {
+  if (state.failed) {
+    return false;
+  }
+  if (state.scalar_expected != 0) {
+    state.failed = true;
+    return false;
+  }
+  return true;
+}
+
+[[gnu::noinline]] bool utf8_finish_swar(const utf8_state& state) noexcept {
+  return !state.failed && state.scalar_expected == 0;
+}
+
+// Returns the byte offset of the first ill-formed UTF-8 sequence start, or
+// text.size() when the input is valid. Error offsets follow the scanner
+// contract: the offset points at the lead byte of the first invalid sequence
+// (including truncated sequences at the end of input).
+inline std::size_t utf8_error_offset_scalar(std::string_view text) noexcept {
+  const unsigned char* const bytes =
+      reinterpret_cast<const unsigned char*>(text.data());
+  const std::size_t size = text.size();
+  std::size_t index = 0;
+  const auto is_cont = [](unsigned char value) noexcept {
+    return value >= 0x80U && value <= 0xBFU;
+  };
+  while (index < size) {
+    if (size - index >= 8U &&
+        (load_u64_le(text.data() + index) & 0x8080808080808080ULL) == 0) {
+      index += 8U;
+      continue;
+    }
+    const unsigned char lead = bytes[index];
+    if (lead < 0x80U) {
+      ++index;
+      continue;
+    }
+    if (lead >= 0xC2U && lead <= 0xDFU) {
+      if (size - index < 2U || !is_cont(bytes[index + 1])) {
+        return index;
+      }
+      index += 2U;
+      continue;
+    }
+    if (lead >= 0xE0U && lead <= 0xEFU) {
+      if (size - index < 3U) {
+        return index;
+      }
+      const unsigned char second = bytes[index + 1];
+      const unsigned char third = bytes[index + 2];
+      if (lead == 0xE0U) {
+        if (second < 0xA0U || second > 0xBFU || !is_cont(third)) {
+          return index;
+        }
+      } else if (lead == 0xEDU) {
+        if (!is_cont(second) || second > 0x9FU || !is_cont(third)) {
+          return index;
+        }
+      } else if (!is_cont(second) || !is_cont(third)) {
+        return index;
+      }
+      index += 3U;
+      continue;
+    }
+    if (lead >= 0xF0U && lead <= 0xF4U) {
+      if (size - index < 4U) {
+        return index;
+      }
+      const unsigned char second = bytes[index + 1];
+      if (lead == 0xF0U) {
+        if (second < 0x90U || second > 0xBFU) {
+          return index;
+        }
+      } else if (lead == 0xF4U) {
+        if (!is_cont(second) || second > 0x8FU) {
+          return index;
+        }
+      } else if (!is_cont(second)) {
+        return index;
+      }
+      if (!is_cont(bytes[index + 2]) || !is_cont(bytes[index + 3])) {
+        return index;
+      }
+      index += 4U;
+      continue;
+    }
+    return index;
+  }
+  return size;
+}
+
 }  // namespace detail
 
 }  // namespace reflect::simd

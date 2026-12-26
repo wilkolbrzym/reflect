@@ -1,10 +1,12 @@
 #include <cstddef>
+#include <initializer_list>
 #include <cstdint>
 #include <expected>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 import reflect;
 import reflect.test.harness;
@@ -1423,4 +1425,160 @@ void expect_validate_many_error(
           validate_many("{\"a\":1}\n{\"a\":1,\"a\":2}\n", duplicate), 15,
           error_code::duplicate_key, 2, 8, "/1", "duplicate object key",
           "duplicate reject keeps line fast validation");
+    }};
+
+// @test validate.utf8.api
+[[maybe_unused]] static const registrar test_validate_utf8_api{
+    "validate.utf8.api", [] {
+      using reflect::json::is_valid_utf8;
+      using reflect::json::validate_utf8;
+      const std::string_view valid[] = {
+          "",
+          "plain ascii",
+          "\xC2\x80",
+          "\xDF\xBF",
+          "\xE0\xA0\x80",
+          "\xED\x9F\xBF",
+          "\xEF\xBF\xBF",
+          "\xF0\x90\x80\x80",
+          "\xF4\x8F\xBF\xBF",
+          "\xF0\x9F\x91\x8D",
+          "a\xE4\xB8\x96\xE7\x95\x8C/\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82",
+      };
+      for (const std::string_view input : valid) {
+        check(validate_utf8(input).has_value(),
+              "validate_utf8 accepts valid input");
+        check(is_valid_utf8(input), "is_valid_utf8 accepts valid input");
+      }
+      expect_validate_error(validate_utf8("\x80"), 0, error_code::invalid_utf8,
+                            1, 1, "invalid UTF-8 sequence", "lone continuation");
+      expect_validate_error(validate_utf8("\xC0\x80"), 0,
+                            error_code::invalid_utf8, 1, 1,
+                            "invalid UTF-8 sequence", "overlong two byte");
+      expect_validate_error(validate_utf8("ok\xC3("), 2,
+                            error_code::invalid_utf8, 1, 3,
+                            "invalid UTF-8 sequence", "bad continuation");
+      expect_validate_error(validate_utf8("\xED\xA0\x80"), 0,
+                            error_code::invalid_utf8, 1, 1,
+                            "invalid UTF-8 sequence", "surrogate");
+      expect_validate_error(validate_utf8("\xF4\x90\x80\x80"), 0,
+                            error_code::invalid_utf8, 1, 1,
+                            "invalid UTF-8 sequence", "out of range");
+      expect_validate_error(validate_utf8("a\nb\xE2\x82"), 3,
+                            error_code::invalid_utf8, 2, 2,
+                            "invalid UTF-8 sequence", "truncated line 2");
+      check(!is_valid_utf8("\xFF"), "is_valid_utf8 rejects invalid input");
+      check(!validate_utf8("\xE2\x82").has_value(),
+            "truncated sequence rejected");
+      // Valid bytes split across every 64-byte block boundary.
+      for (std::size_t prefix : {0U, 1U, 31U, 32U, 61U, 62U, 63U, 64U}) {
+        std::string input(prefix, 'a');
+        input += "\xF0\x9F\x91\x8D";
+        input.append(70, 'b');
+        check(validate_utf8(input).has_value(), "boundary valid utf8");
+        std::string bad(prefix, 'a');
+        bad += "\xED\xA0\x80";
+        bad.append(70, 'b');
+        expect_validate_error(validate_utf8(bad), prefix,
+                              error_code::invalid_utf8, 1,
+                              static_cast<std::uint32_t>(prefix + 1U),
+                              "invalid UTF-8 sequence", "boundary surrogate");
+      }
+    }};
+
+// @test validate.utf8.json_parity
+[[maybe_unused]] static const registrar test_validate_utf8_json_parity{
+    "validate.utf8.json_parity", [] {
+      std::vector<std::string> corpus;
+      corpus.push_back("\"\xE2\x82\xAC\"");
+      corpus.push_back("{\"k\":\"\xF0\x9F\x93\xA8\"}");
+      corpus.push_back("{\"k\":\"a\xC3\"}");
+      corpus.push_back("{\"k\":\"\xED\xA0\x80\"}");
+      corpus.push_back("{\"k\":\"\xF4\x90\x80\x80\"}");
+      corpus.push_back("{\"\xFF\":1}");
+      corpus.push_back("\"\xC0\xAF\"");
+      corpus.push_back("\"line1\\n\\u20AC \xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82\"");
+      corpus.push_back("\"bad \\q \xE2\x82\xAC\"");
+      corpus.push_back("\"\\uD800\xE2\x82\xAC\"");
+      corpus.push_back("\"\\uDC00\"");
+      corpus.push_back("\xE2\x82\xAC");  // non-ASCII outside string
+      for (const std::size_t prefix : {0U, 60U, 63U, 64U, 65U, 2040U, 2048U}) {
+        std::string valid = "{\"s\":\"";
+        valid.append(prefix, 'a');
+        valid += "\xE2\x82\xAC\xF0\x9F\x91\x8D";
+        valid.append(32, 'b');
+        valid += "\"}";
+        corpus.push_back(valid);
+
+        std::string escaped = "{\"s\":\"";
+        escaped.append(prefix, 'a');
+        escaped += "\\n\\u20AC\xC3\xA9";
+        escaped.append(32, 'b');
+        escaped += "\"}";
+        corpus.push_back(escaped);
+
+        std::string bad = "{\"s\":\"";
+        bad.append(prefix, 'a');
+        bad += "\xED\xA0\x80";
+        bad.append(9, 'b');
+        bad += "\"}";
+        corpus.push_back(bad);
+
+        std::string bad_cont = "{\"s\":\"";
+        bad_cont.append(prefix, 'a');
+        bad_cont += "\xC3\x28";
+        bad_cont.append(9, 'b');
+        bad_cont += "\"}";
+        corpus.push_back(bad_cont);
+      }
+      for (const std::string& input : corpus) {
+        for (const bool strict : {true, false}) {
+          parse_options options;
+          options.validate_utf8 = strict;
+          parse_options slow = options;
+          slow.allow_trailing = true;
+          const reflect::engine::result<void> fast =
+              reflect::json::validate(input, options);
+          const reflect::engine::result<void> legacy =
+              reflect::json::validate(input, slow);
+          if (fast.has_value() != legacy.has_value()) {
+            fail(std::string{"utf8 parity success mismatch for "} +
+                 quote(input));
+          }
+          if (!fast) {
+            const error& left = fast.error();
+            const error& right = legacy.error();
+            if (left.offset != right.offset || left.code != right.code ||
+                left.message != right.message || left.line != right.line ||
+                left.column != right.column) {
+              fail(std::string{"utf8 parity error mismatch for "} +
+                   quote(input) + " fast=" + reflect::test::describe(left) +
+                   " legacy=" + reflect::test::describe(right));
+            }
+          }
+        }
+        auto scanned = reflect::json::scanner::build(input);
+        auto validated = reflect::json::validate(input);
+        if (scanned.has_value() != validated.has_value()) {
+          fail(std::string{"scanner/validate mismatch for "} + quote(input));
+        }
+        if (!scanned && (scanned.error().offset != validated.error().offset ||
+                         scanned.error().code != validated.error().code)) {
+          fail(std::string{"scanner/validate error mismatch for "} +
+               quote(input));
+        }
+      }
+      // Escapes remain strictly validated even when raw UTF-8 is disabled.
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      expect_validate_error(reflect::json::validate("\"\\uD800\"", lenient), 1,
+                            error_code::invalid_escape, 1, 2,
+                            "missing low surrogate in \\u escape",
+                            "lenient keeps escape validation");
+      expect_validate_error(reflect::json::validate("\"\\q\xFF\"", lenient), 1,
+                            error_code::invalid_escape, 1, 2,
+                            "invalid escape sequence",
+                            "lenient keeps escape validation before bytes");
+      check(reflect::json::is_valid("\"\\uD800\"") == false,
+            "strict rejects escaped surrogate");
     }};
