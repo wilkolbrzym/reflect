@@ -240,7 +240,7 @@ class parser {
  public:
   parser(std::string_view input,
          const engine::format::parse_options& options, workspace& ws,
-         bool borrow_source, engine::document* reuse) noexcept
+         bool borrow_source, engine::document* reuse)
       : input_{input},
         cursor_{input},
         options_{options},
@@ -1089,7 +1089,7 @@ class fast_parser {
   static constexpr std::size_t fast_depth_limit = 128;
   fast_parser(std::string_view input,
               const engine::format::parse_options& options, workspace& ws,
-              bool borrow_source, engine::document* reuse) noexcept
+              bool borrow_source, engine::document* reuse)
       : input_{input},
         options_{options},
         data_{input.data()},
@@ -2417,14 +2417,21 @@ inline engine::result<void> parse_into_document(
     const engine::format::parse_options& options, workspace& ws,
     bool borrow_source) {
   engine::document storage = std::move(out);
-  engine::result<engine::document> parsed =
-      parse_document(input, options, ws, borrow_source, &storage);
-  if (!parsed) {
+  try {
+    engine::result<engine::document> parsed =
+        parse_document(input, options, ws, borrow_source, &storage);
+    if (!parsed) {
+      out = engine::document{};
+      return std::unexpected<engine::error>{std::move(parsed.error())};
+    }
+    out = std::move(*parsed);
+    return {};
+  } catch (...) {
+    // Keep the documented failure contract even when setup or parsing throws
+    // (for example std::bad_alloc from adopting a zero-capacity slot).
     out = engine::document{};
-    return std::unexpected<engine::error>{std::move(parsed.error())};
+    throw;
   }
-  out = std::move(*parsed);
-  return {};
 }
 }  // namespace reflect::json::parser::detail
 

@@ -128,6 +128,31 @@ endforeach()
 
 message(STATUS "Registered ${reflect_test_count} focused Reflect tests with CTest")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(
+    reflect_parse_into_allocation_probe
+    parser/parse_into_allocation_probe.cpp
+  )
+  target_link_libraries(
+    reflect_parse_into_allocation_probe
+    PRIVATE reflect::reflect
+  )
+  target_link_options(
+    reflect_parse_into_allocation_probe
+    PRIVATE -Wl,--wrap=malloc
+  )
+  add_test(
+    NAME parser.parse_into_allocation_failure
+    COMMAND reflect_parse_into_allocation_probe
+  )
+  set_tests_properties(
+    parser.parse_into_allocation_failure
+    PROPERTIES
+      LABELS "unit;parser"
+      TIMEOUT 120
+  )
+endif()
+
 if(TARGET reflectsan_rt)
   add_executable(
     reflectsan_rt_c_tests
