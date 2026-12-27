@@ -96,6 +96,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, json, performance, tests:** Performance: Publish positional cache entries lock-free for at and rewind ([#311](https://github.com/wilkolbrzym/reflect/pull/311)).
 - **json, performance, tests:** Performance: Accelerate newline framing scans and build cleanly under GCC 16 ([#313](https://github.com/wilkolbrzym/reflect/pull/313)).
 - **api, json, parser, tests:** Performance: Reduce small-document parse overhead and C++26 zero-fill latency ([#298](https://github.com/wilkolbrzym/reflect/pull/298)).
+- **api, json, tests:** Performance: Reduce small builder allocation churn ([#304](https://github.com/wilkolbrzym/reflect/pull/304)).
 
 ### Fixed
 
