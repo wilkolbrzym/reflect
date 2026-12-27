@@ -168,10 +168,12 @@ runtime_options witness_collect_options() {
         text_builder.append_text("abc");
         check(text_builder.text_view(10, 1).empty(),
               "out-of-range text view keeps fallback");
-        // Builder construction and text append also run pooled-allocation,
-        // size, and text-range witnesses in addition to the six fixtures.
+        // Text append runs the size and pooled-allocation witnesses and the
+        // text view runs the text-range witness, in addition to the six
+        // fixtures. Builder construction stays allocation-free until the
+        // first node or text is appended.
         constexpr std::size_t expected_entries = 7;
-        constexpr std::size_t expected_checks = 10;
+        constexpr std::size_t expected_checks = 9;
 #else
         constexpr std::size_t expected_entries = 6;
         constexpr std::size_t expected_checks = 6;
@@ -429,9 +431,11 @@ runtime_options witness_collect_options() {
       check_eq(reuse_state.report.entries()[0].error.offset, std::size_t{0});
       check_eq(reuse_state.report.entries()[0].error.length, std::size_t{1});
       check_eq(reuse_state.report.entries()[0].error.limit, std::size_t{1});
-      check_eq(reuse_state.report.entries()[0].error.detail,
-               std::string_view{
+      check_eq(reuse_state.report.entries()[0].detail,
+               std::string{
                    "builder mark precedes previously closed range"});
+      check(reuse_state.report.entries()[0].error.detail.empty(),
+            "builder mark entry error detail view cleared");
       check_eq(reuse_state.report.entries()[0].site_id,
                reflect::sanitize::runtime::
                    site_engine_builder_make_array_since);

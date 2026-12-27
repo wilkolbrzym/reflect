@@ -211,7 +211,8 @@ int run_inspect() {
 
   report_entry first_entry = make_entry(0, "first");
   report_entry second_entry =
-      make_entry(1, "second \"quoted\"\n\xc3\xa9",
+      make_entry(1,
+                 "second \"quoted\"\n\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80",
                  {owned_provenance{"dom", 42, "context"}});
   const std::vector<report_entry> ordered{first_entry, second_entry};
   const std::string canonical_two = render_entries(ordered);
@@ -231,6 +232,22 @@ int run_inspect() {
   const auto escaped = inspect_report(canonical_two);
   ok = check(escaped.has_value() && *escaped == canonical_two,
              "escaped strings round-trip") &&
+       ok;
+  ok = check(canonical_two.find("\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80") !=
+                 std::string::npos,
+             "canonical report emits valid UTF-8 bytes") &&
+       ok;
+  ok = check(canonical_two.find("\\u00c3\\u00a9") == std::string::npos,
+             "canonical report does not byte-wise escape UTF-8") &&
+       ok;
+  std::string unicode_escaped = canonical_two;
+  ok = check(replace_once(unicode_escaped, "\xc3\xa9", "\\u00e9"),
+             "unicode escape replacement") &&
+       ok;
+  const auto canonical_unicode = inspect_report(unicode_escaped);
+  ok = check(canonical_unicode.has_value() &&
+                 *canonical_unicode == canonical_two,
+             "unicode escapes decode to canonical UTF-8") &&
        ok;
 
   ok = expect_inspect_error("{\"schema\":", inspect_error_kind::invalid_json,

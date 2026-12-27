@@ -19,6 +19,7 @@ function(reflect_add_benchmark name source)
 endfunction()
 
 reflect_add_benchmark(reflect_bench_parse bench_parse.cpp)
+reflect_add_benchmark(reflect_bench_small_parse bench_small_parse.cpp)
 reflect_add_benchmark(reflect_bench_ondemand bench_ondemand.cpp)
 reflect_add_benchmark(reflect_bench_simd bench_simd.cpp)
 reflect_add_benchmark(reflect_bench_typed bench_typed.cpp)
@@ -26,6 +27,7 @@ reflect_add_benchmark(reflect_bench_clean bench_clean.cpp)
 reflect_add_benchmark(reflect_bench_workloads bench_workloads.cpp)
 reflect_add_benchmark(reflect_bench_patch bench_patch.cpp)
 reflect_add_benchmark(reflect_bench_latency bench_latency.cpp)
+reflect_add_benchmark(reflect_bench_dom bench_dom.cpp)
 
 # Optional fair comparison harness against pinned Glaze, simdjson,
 # yyjson, nlohmann/json, RapidJSON, and Jsonifier releases.
