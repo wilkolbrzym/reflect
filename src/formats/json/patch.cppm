@@ -198,7 +198,7 @@ class canonical_object_view {
   canonical_object_view() = default;
   explicit canonical_object_view(engine::value object) { build(object); }
 
-  void build(engine::value object) {
+  [[gnu::always_inline]] inline void build(engine::value object) {
     const std::size_t count = object.size();
     const bool use_index = count > kIndexedObjectThreshold;
     if (use_index) {
@@ -233,13 +233,17 @@ class canonical_object_view {
     }
   }
 
-  std::size_t size() const noexcept { return members_.size(); }
+  [[gnu::always_inline]] inline std::size_t size() const noexcept {
+    return members_.size();
+  }
 
-  const canonical_member& operator[](std::size_t index) const noexcept {
+  [[gnu::always_inline]] inline const canonical_member& operator[](
+      std::size_t index) const noexcept {
     return members_[index];
   }
 
-  const canonical_member* find(std::string_view key) const {
+  [[gnu::always_inline]] inline const canonical_member* find(
+      std::string_view key) const {
     if (index_) {
       const auto found = index_->find(key);
       if (found == index_->end()) {
@@ -260,12 +264,14 @@ class canonical_object_view {
   std::optional<std::unordered_map<std::string_view, std::size_t>> index_;
 };
 
-inline bool is_container_value(engine::value input) noexcept {
+[[gnu::always_inline]] inline bool is_container_value(
+    engine::value input) noexcept {
   const engine::kind kind = input.type();
   return kind == engine::kind::array || kind == engine::kind::object;
 }
 
-inline std::uint32_t emit_value_scalar(engine::builder& out,
+[[gnu::always_inline]] inline std::uint32_t emit_value_scalar(
+    engine::builder& out,
                                        engine::value input) {
   switch (input.type()) {
     case engine::kind::null_value:
@@ -309,7 +315,8 @@ inline void push_value_emit_frame(small_stack<value_emit_frame, 8>& stack,
   stack.push(std::move(frame));
 }
 
-inline std::uint32_t emit_value(engine::builder& out, engine::value input) {
+[[gnu::always_inline]] inline std::uint32_t emit_value(
+    engine::builder& out, engine::value input) {
   if (!is_container_value(input)) {
     return emit_value_scalar(out, input);
   }
@@ -381,7 +388,8 @@ inline bool int_equals_double(std::int64_t integer, double floating) noexcept {
   return static_cast<std::int64_t>(floating) == integer;
 }
 
-inline bool value_leaf_equal(engine::value left,
+[[gnu::always_inline]] inline bool value_leaf_equal(
+    engine::value left,
                              engine::value right) noexcept {
   const engine::kind left_kind = left.type();
   const engine::kind right_kind = right.type();
@@ -1793,77 +1801,6 @@ inline void direct_finalize(direct_document& doc) {
   }
 }
 
-inline std::string escape_token(std::string_view token) {
-  std::string out;
-  out.reserve(token.size());
-  for (const char character : token) {
-    if (character == '~') {
-      out += "~0";
-    } else if (character == '/') {
-      out += "~1";
-    } else {
-      out.push_back(character);
-    }
-  }
-  return out;
-}
-
-struct path_node {
-  std::size_t parent = 0;
-  std::string token;
-};
-
-// Append-only path table. Tasks store an index instead of copying the full
-// pointer text at every level, keeping deep diff paths linear in total token
-// bytes. The inline slots avoid heap allocation for small documents.
-class path_arena {
- public:
-  std::size_t add(std::size_t parent, std::string token) {
-    path_node node{parent, std::move(token)};
-    if (total_ < inline_capacity) {
-      slots_[total_] = std::move(node);
-      return ++total_;
-    }
-    overflow_.push_back(std::move(node));
-    return ++total_;
-  }
-
-  const path_node& at(std::size_t id) const noexcept {
-    const std::size_t index = id - 1;
-    if (index < inline_capacity) {
-      return slots_[index];
-    }
-    return overflow_[index - inline_capacity];
-  }
-
- private:
-  static constexpr std::size_t inline_capacity = 16;
-  std::array<path_node, inline_capacity> slots_{};
-  std::size_t total_ = 0;
-  std::vector<path_node> overflow_;
-};
-
-inline void build_path(const path_arena& paths, std::string_view root_path,
-                       std::size_t id, std::string& out) {
-  std::size_t total = root_path.size();
-  for (std::size_t current = id; current != 0;
-       current = paths.at(current).parent) {
-    total += 1 + paths.at(current).token.size();
-  }
-  out.resize(total);
-  std::copy(root_path.begin(), root_path.end(), out.begin());
-  std::size_t position = total;
-  for (std::size_t current = id; current != 0;
-       current = paths.at(current).parent) {
-    const std::string& token = paths.at(current).token;
-    position -= token.size();
-    std::copy(token.begin(), token.end(),
-              out.begin() + static_cast<std::ptrdiff_t>(position));
-    --position;
-    out[position] = '/';
-  }
-}
-
 enum class diff_operation_name : std::uint8_t {
   add,
   remove,
@@ -1877,7 +1814,8 @@ struct text_range {
 
 class diff_emitter {
  public:
-  explicit diff_emitter(engine::builder& out) : out_(out) {
+  [[gnu::always_inline]] inline explicit diff_emitter(engine::builder& out)
+      : out_(out) {
     op_key_ = append("op");
     path_key_ = append("path");
     value_key_ = append("value");
@@ -1886,18 +1824,20 @@ class diff_emitter {
     replace_name_ = append("replace");
   }
 
-  std::uint32_t emit(diff_operation_name name, std::string_view path) {
+  [[gnu::always_inline]] inline std::uint32_t emit(
+      diff_operation_name name, std::string_view path) {
     return emit(name, path, nullptr);
   }
 
-  std::uint32_t emit(diff_operation_name name, std::string_view path,
-                     engine::value value) {
+  [[gnu::always_inline]] inline std::uint32_t emit(
+      diff_operation_name name, std::string_view path, engine::value value) {
     return emit(name, path, &value);
   }
 
  private:
-  std::uint32_t emit(diff_operation_name name, std::string_view path,
-                     const engine::value* value) {
+  [[gnu::always_inline]] inline std::uint32_t emit(
+      diff_operation_name name, std::string_view path,
+      const engine::value* value) {
     const text_range op_name = name_range(name);
     std::array<engine::builder::range_entry, 3> members{};
     members[0] = engine::builder::range_entry{
@@ -1919,7 +1859,8 @@ class diff_emitter {
                       static_cast<std::uint32_t>(text.size())};
   }
 
-  text_range name_range(diff_operation_name name) const noexcept {
+  [[gnu::always_inline]] inline text_range name_range(
+      diff_operation_name name) const noexcept {
     switch (name) {
       case diff_operation_name::add:
         return add_name_;
@@ -1940,138 +1881,323 @@ class diff_emitter {
   text_range replace_name_;
 };
 
-enum class diff_task_kind : std::uint8_t {
-  compare,
-  emit_remove,
-  emit_add,
-  emit_replace,
+enum class diff_token_kind : std::uint8_t {
+  none,
+  key,
+  index,
+  dash,
 };
 
-struct diff_task {
-  diff_task_kind kind = diff_task_kind::compare;
-  engine::value left;
-  engine::value right;
-  std::size_t path_id = 0;
+struct diff_token {
+  diff_token_kind kind = diff_token_kind::none;
+  std::string_view key;
+  std::size_t index = 0;
 };
 
-inline void diff_values(engine::value left_root, engine::value right_root,
-                        std::string_view root_path, engine::builder& out,
-                        std::vector<std::uint32_t>& operation_ids) {
-  if (equal_values(left_root, right_root)) {
+[[gnu::always_inline]] inline std::size_t decimal_digits(
+    std::size_t value) noexcept {
+  std::size_t digits = 1;
+  while (value >= 10) {
+    value /= 10;
+    ++digits;
+  }
+  return digits;
+}
+
+[[gnu::always_inline]] inline void add_token_length(
+    std::size_t& total,
+                             const diff_token& token) noexcept {
+  if (token.kind == diff_token_kind::none) {
     return;
   }
-  path_arena paths;
+  ++total;
+  if (token.kind == diff_token_kind::key) {
+    for (const char character : token.key) {
+      total += (character == '~' || character == '/') ? 2 : 1;
+    }
+  } else if (token.kind == diff_token_kind::index) {
+    total += decimal_digits(token.index);
+  } else {
+    ++total;
+  }
+}
+
+[[gnu::always_inline]] inline char* write_token(
+    char* out, const diff_token& token) noexcept {
+  if (token.kind == diff_token_kind::none) {
+    return out;
+  }
+  *out++ = '/';
+  if (token.kind == diff_token_kind::key) {
+    for (const char character : token.key) {
+      if (character == '~') {
+        *out++ = '~';
+        *out++ = '0';
+      } else if (character == '/') {
+        *out++ = '~';
+        *out++ = '1';
+      } else {
+        *out++ = character;
+      }
+    }
+    return out;
+  }
+  if (token.kind == diff_token_kind::index) {
+    std::array<char, 24> buffer{};
+    std::size_t digits = 0;
+    std::size_t value = token.index;
+    do {
+      buffer[digits++] = static_cast<char>('0' + (value % 10));
+      value /= 10;
+    } while (value != 0);
+    while (digits > 0) {
+      *out++ = buffer[--digits];
+    }
+    return out;
+  }
+  *out++ = '-';
+  return out;
+}
+
+// Active comparison frame for iterative depth-first diff traversal. Path
+// tokens stay on the frame stack; the pointer text is materialized only when
+// an operation is emitted, so equal subtrees allocate no path storage.
+inline constexpr std::size_t kDirectKeyObjectLimit = 16;
+
+[[gnu::always_inline]] inline bool object_keys_unique(
+    engine::value object) noexcept {
+  const std::size_t count = object.size();
+  if (count > kDirectKeyObjectLimit) {
+    return false;
+  }
+  for (std::size_t position = 0; position < count; ++position) {
+    const std::string_view key = object.key_at(position);
+    for (std::size_t earlier = 0; earlier < position; ++earlier) {
+      if (object.key_at(earlier) == key) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+struct diff_frame {
+  engine::value left;
+  engine::value right;
+  std::size_t next = 0;
+  bool object = false;
+  bool direct_keys = false;
+  diff_token token;
+  std::optional<canonical_object_view> left_object;
+  std::optional<canonical_object_view> right_object;
+};
+
+[[gnu::always_inline]] inline void push_diff_frame(
+    std::vector<diff_frame>& frames,
+                            engine::value left, engine::value right,
+                            const diff_token& token) {
+  diff_frame& frame = frames.emplace_back();
+  frame.left = left;
+  frame.right = right;
+  frame.token = token;
+  if (left.type() == engine::kind::object) {
+    frame.object = true;
+    if (object_keys_unique(left) && object_keys_unique(right)) {
+      frame.direct_keys = true;
+    } else {
+      frame.left_object.emplace();
+      frame.left_object->build(left);
+      frame.right_object.emplace();
+      frame.right_object->build(right);
+    }
+  }
+}
+
+[[gnu::always_inline]] inline void build_diff_path(std::string& out, std::string_view root_path,
+                            const std::vector<diff_frame>& frames,
+                            const diff_token& child) {
+  std::size_t total = root_path.size();
+  for (std::size_t index = 1; index < frames.size(); ++index) {
+    add_token_length(total, frames[index].token);
+  }
+  add_token_length(total, child);
+  out.resize(total);
+  if (total == 0) {
+    return;
+  }
+  char* position = out.data();
+  if (!root_path.empty()) {
+    std::copy(root_path.begin(), root_path.end(), position);
+    position += root_path.size();
+  }
+  for (std::size_t index = 1; index < frames.size(); ++index) {
+    position = write_token(position, frames[index].token);
+  }
+  write_token(position, child);
+}
+
+[[gnu::always_inline]] inline void diff_values(
+    engine::value left_root, engine::value right_root,
+                        std::string_view root_path, engine::builder& out,
+                        std::vector<std::uint32_t>& operation_ids) {
   std::string path_buffer;
   diff_emitter emitter{out};
-  small_stack<diff_task, 8> stack;
-  stack.push(diff_task{diff_task_kind::compare, left_root, right_root, 0});
-  while (!stack.empty()) {
-    const diff_task task = stack.top();
-    stack.pop();
-    if (task.kind == diff_task_kind::emit_remove) {
-      build_path(paths, root_path, task.path_id, path_buffer);
-      operation_ids.push_back(emitter.emit(diff_operation_name::remove,
-                                           path_buffer));
-      continue;
+  std::vector<diff_frame> frames;
+  frames.reserve(8);
+
+  const auto emit_replace = [&](const diff_token& token,
+                                engine::value right) {
+    build_diff_path(path_buffer, root_path, frames, token);
+    operation_ids.push_back(
+        emitter.emit(diff_operation_name::replace, path_buffer, right));
+  };
+  const auto emit_add = [&](const diff_token& token, engine::value right) {
+    build_diff_path(path_buffer, root_path, frames, token);
+    operation_ids.push_back(
+        emitter.emit(diff_operation_name::add, path_buffer, right));
+  };
+  const auto emit_remove = [&](const diff_token& token) {
+    build_diff_path(path_buffer, root_path, frames, token);
+    operation_ids.push_back(
+        emitter.emit(diff_operation_name::remove, path_buffer));
+  };
+
+  const engine::kind left_kind = left_root.type();
+  const engine::kind right_kind = right_root.type();
+  if (left_kind == right_kind &&
+      (left_kind == engine::kind::object ||
+       left_kind == engine::kind::array)) {
+    push_diff_frame(frames, left_root, right_root, diff_token{});
+  } else {
+    if (!value_leaf_equal(left_root, right_root)) {
+      emit_replace(diff_token{}, right_root);
     }
-    if (task.kind == diff_task_kind::emit_add) {
-      build_path(paths, root_path, task.path_id, path_buffer);
-      operation_ids.push_back(emitter.emit(diff_operation_name::add,
-                                           path_buffer, task.right));
-      continue;
-    }
-    if (task.kind == diff_task_kind::emit_replace) {
-      build_path(paths, root_path, task.path_id, path_buffer);
-      operation_ids.push_back(emitter.emit(diff_operation_name::replace,
-                                           path_buffer, task.right));
-      continue;
-    }
-    const engine::kind left_kind = task.left.type();
-    const engine::kind right_kind = task.right.type();
-    if (left_kind == engine::kind::object &&
-        right_kind == engine::kind::object) {
-      const canonical_object_view left_object{task.left};
-      const canonical_object_view right_object{task.right};
-      // Push right-only adds first so left-side work executes before them.
-      for (std::size_t i = right_object.size(); i-- > 0;) {
-        const canonical_member& entry = right_object[i];
-        if (left_object.find(entry.key) == nullptr) {
-          const std::size_t id =
-              paths.add(task.path_id, escape_token(entry.key));
-          stack.push(
-              diff_task{diff_task_kind::emit_add, {}, entry.value, id});
+    return;
+  }
+
+  while (!frames.empty()) {
+    diff_frame& top = frames.back();
+    if (top.object && top.direct_keys) {
+      const std::size_t left_count = top.left.size();
+      const std::size_t right_count = top.right.size();
+      if (top.next < left_count) {
+        const std::size_t position = top.next++;
+        const std::string_view key = top.left.key_at(position);
+        const engine::value left_value = top.left[position];
+        std::size_t right_position = right_count;
+        for (std::size_t candidate = 0; candidate < right_count;
+             ++candidate) {
+          if (top.right.key_at(candidate) == key) {
+            right_position = candidate;
+            break;
+          }
         }
-      }
-      for (std::size_t i = left_object.size(); i-- > 0;) {
-        const canonical_member& entry = left_object[i];
-        const canonical_member* other = right_object.find(entry.key);
-        if (other == nullptr) {
-          const std::size_t id =
-              paths.add(task.path_id, escape_token(entry.key));
-          stack.push(
-              diff_task{diff_task_kind::emit_remove, {}, {}, id});
+        const diff_token token{diff_token_kind::key, key, 0};
+        if (right_position == right_count) {
+          emit_remove(token);
           continue;
         }
-        const bool left_container = is_container_value(entry.value);
-        const bool right_container = is_container_value(other->value);
-        if (left_container && right_container &&
-            entry.value.type() == other->value.type()) {
-          const std::size_t id =
-              paths.add(task.path_id, escape_token(entry.key));
-          stack.push(diff_task{diff_task_kind::compare, entry.value,
-                               other->value, id});
-        } else if (!value_leaf_equal(entry.value, other->value)) {
-          const std::size_t id =
-              paths.add(task.path_id, escape_token(entry.key));
-          stack.push(diff_task{diff_task_kind::emit_replace, {},
-                               other->value, id});
+        const engine::value right_value = top.right[right_position];
+        if (is_container_value(left_value) &&
+            is_container_value(right_value) &&
+            left_value.type() == right_value.type()) {
+          push_diff_frame(frames, left_value, right_value, token);
+        } else if (!value_leaf_equal(left_value, right_value)) {
+          emit_replace(token, right_value);
         }
+        continue;
+      }
+      const std::size_t right_position = top.next - left_count;
+      if (right_position < right_count) {
+        ++top.next;
+        const std::string_view key = top.right.key_at(right_position);
+        bool found = false;
+        for (std::size_t candidate = 0; candidate < left_count; ++candidate) {
+          if (top.left.key_at(candidate) == key) {
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          const engine::value value = top.right[right_position];
+          emit_add(diff_token{diff_token_kind::key, key, 0}, value);
+        }
+        continue;
+      }
+      frames.pop_back();
+      continue;
+    }
+    if (top.object) {
+      const canonical_object_view& left_object = *top.left_object;
+      const canonical_object_view& right_object = *top.right_object;
+      const std::size_t left_count = left_object.size();
+      const std::size_t right_count = right_object.size();
+      if (top.next < left_count) {
+        const canonical_member& entry = left_object[top.next];
+        ++top.next;
+        const canonical_member* other = right_object.find(entry.key);
+        const diff_token token{diff_token_kind::key, entry.key, 0};
+        if (other == nullptr) {
+          emit_remove(token);
+          continue;
+        }
+        const engine::value left_value = entry.value;
+        const engine::value right_value = other->value;
+        if (is_container_value(left_value) &&
+            is_container_value(right_value) &&
+            left_value.type() == right_value.type()) {
+          push_diff_frame(frames, left_value, right_value, token);
+        } else if (!value_leaf_equal(left_value, right_value)) {
+          emit_replace(token, right_value);
+        }
+        continue;
+      }
+      const std::size_t right_index = top.next - left_count;
+      if (right_index < right_count) {
+        ++top.next;
+        const canonical_member& entry = right_object[right_index];
+        if (left_object.find(entry.key) == nullptr) {
+          const diff_token token{diff_token_kind::key, entry.key, 0};
+          const engine::value value = entry.value;
+          emit_add(token, value);
+        }
+        continue;
+      }
+      frames.pop_back();
+      continue;
+    }
+    const std::size_t left_size = top.left.size();
+    const std::size_t right_size = top.right.size();
+    const std::size_t common =
+        left_size < right_size ? left_size : right_size;
+    if (top.next < common) {
+      const std::size_t index = top.next++;
+      const engine::value left_child = top.left[index];
+      const engine::value right_child = top.right[index];
+      const diff_token token{diff_token_kind::index, {}, index};
+      if (is_container_value(left_child) &&
+          is_container_value(right_child) &&
+          left_child.type() == right_child.type()) {
+        push_diff_frame(frames, left_child, right_child, token);
+      } else if (!value_leaf_equal(left_child, right_child)) {
+        emit_replace(token, right_child);
       }
       continue;
     }
-    if (left_kind == engine::kind::array &&
-        right_kind == engine::kind::array) {
-      const std::size_t left_size = task.left.size();
-      const std::size_t right_size = task.right.size();
-      const std::size_t common =
-          left_size < right_size ? left_size : right_size;
-      if (right_size > common) {
-        const std::size_t add_path_id =
-            paths.add(task.path_id, std::string{"-"});
-        for (std::size_t i = right_size; i-- > common;) {
-          stack.push(diff_task{diff_task_kind::emit_add, {},
-                               task.right[i], add_path_id});
-        }
-      }
-      for (std::size_t i = common; i < left_size; ++i) {
-        const std::size_t id = paths.add(task.path_id, std::to_string(i));
-        stack.push(diff_task{diff_task_kind::emit_remove, {}, {}, id});
-      }
-      for (std::size_t i = common; i-- > 0;) {
-        const engine::value left_child = task.left[i];
-        const engine::value right_child = task.right[i];
-        const bool left_container = is_container_value(left_child);
-        const bool right_container = is_container_value(right_child);
-        if (left_container && right_container &&
-            left_child.type() == right_child.type()) {
-          const std::size_t id =
-              paths.add(task.path_id, std::to_string(i));
-          stack.push(diff_task{diff_task_kind::compare, left_child,
-                               right_child, id});
-        } else if (!value_leaf_equal(left_child, right_child)) {
-          const std::size_t id =
-              paths.add(task.path_id, std::to_string(i));
-          stack.push(diff_task{diff_task_kind::emit_replace, {},
-                               right_child, id});
-        }
-      }
+    if (top.next < left_size) {
+      const std::size_t index = left_size - 1 - (top.next - common);
+      ++top.next;
+      emit_remove(diff_token{diff_token_kind::index, {}, index});
       continue;
     }
-    if (!value_leaf_equal(task.left, task.right)) {
-      build_path(paths, root_path, task.path_id, path_buffer);
-      operation_ids.push_back(emitter.emit(diff_operation_name::replace,
-                                           path_buffer, task.right));
+    const std::size_t add_index = common + (top.next - left_size);
+    if (add_index < right_size) {
+      ++top.next;
+      const engine::value value = top.right[add_index];
+      emit_add(diff_token{diff_token_kind::dash, {}, 0}, value);
+      continue;
     }
+    frames.pop_back();
   }
 }
 

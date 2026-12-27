@@ -1920,10 +1920,14 @@ auto reflect_fields(const w3_dynamic_dup_t& input) {
       if (dup_doc) {
         const auto dup_engine =
             reflect::engine::from_document<w3_dynamic_dup_t>(*dup_doc);
-        check(dup_engine.has_value(), "engine duplicate live extract");
-        if (dup_engine) {
-          check(dup_engine->first.has_value() && *dup_engine->first == 6,
-                "engine duplicate live first match");
+        check(!dup_engine.has_value(),
+              "engine duplicate live extract rejected");
+        if (!dup_engine) {
+          check_eq(dup_engine.error().code,
+                   reflect::engine::error_code::duplicate_key);
+          check_eq(dup_engine.error().message,
+                   std::string{"duplicate reflected field name 'y'"});
+          check_eq(dup_engine.error().path, std::string{"/y"});
         }
       }
       w3_dup_a = "x";
@@ -2157,6 +2161,50 @@ void check_reflection_depth_error(const reflect::engine::error& problem) {
             "deep value returns a deterministic depth error");
       if (!deep_value) {
         check_reflection_depth_error(deep_value.error());
+      }
+    }};
+
+// @test reflection.depth_bound.slim_type_error_diagnostics
+[[maybe_unused]] static const registrar test_reflection_depth_bound_slim_error{
+    "reflection.depth_bound.slim_type_error_diagnostics", [] {
+      const std::size_t levels = 80;
+      reflect::engine::builder raw;
+      std::uint32_t root =
+          raw.make_object({{"children", raw.make_string("bad")}});
+      for (std::size_t level = 0; level < levels; ++level) {
+        const std::uint32_t array = raw.make_array({root});
+        root = raw.make_object({{"children", array}});
+      }
+      const document doc = raw.finish(root);
+      std::string expected_path;
+      for (std::size_t level = 0; level < levels; ++level) {
+        expected_path += "/children/0";
+      }
+      expected_path += "/children";
+
+      auto check_error = [&](const reflect::engine::error& problem) {
+        check_eq(problem.code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(problem.offset, std::size_t{0});
+        check_eq(problem.line, std::uint32_t{0});
+        check_eq(problem.column, std::uint32_t{0});
+        check_eq(problem.path, expected_path);
+        check(problem.message.ends_with("expected array"),
+              "deep type error keeps leaf diagnostic");
+        check_eq(problem.message.find("field 'children':"),
+                 std::size_t{0});
+      };
+      const auto from_doc =
+          reflect::engine::from_document<reflection_recursive_node_t>(doc);
+      check(!from_doc.has_value(), "deep malformed document fails");
+      if (!from_doc) {
+        check_error(from_doc.error());
+      }
+      const auto from_val =
+          reflect::engine::from_value<reflection_recursive_node_t>(doc.root());
+      check(!from_val.has_value(), "deep malformed value fails");
+      if (!from_val) {
+        check_error(from_val.error());
       }
     }};
 

@@ -3317,4 +3317,167 @@ const chain_t<Level>& chain_level(const chain_t<7>& object) {
       check_eq(deep_missing.path, std::string{"/h7"});
     }};
 
+struct deep_inherited_base_t {
+  int base_value = 0;
+};
+
+struct deep_inherited_node_t : deep_inherited_base_t {
+  std::vector<deep_inherited_node_t> children;
+};
+
+constexpr auto reflect_fields(const deep_inherited_base_t&) {
+  return std::tuple{
+      field{"base_value", &deep_inherited_base_t::base_value}};
+}
+
+constexpr auto reflect_fields(const deep_inherited_node_t&) {
+  return std::tuple{
+      field{"children", &deep_inherited_node_t::children}};
+}
+
+constexpr auto reflect_bases(const deep_inherited_node_t&) {
+  return std::tuple{base<deep_inherited_base_t>{}};
+}
+
+// @test inheritance.depth_bound.recursive_chain
+[[maybe_unused]] static const registrar test_inheritance_depth_bound_chain{
+    "inheritance.depth_bound.recursive_chain", [] {
+      const std::size_t levels =
+          reflect::engine::reflection_max_depth / 2 - 1;
+      reflect::engine::builder raw;
+      std::uint32_t root = raw.make_object(
+          {{"base_value", raw.make_int64(0)},
+           {"children", raw.make_array({})}});
+      for (std::size_t level = 0; level < levels; ++level) {
+        const std::uint32_t array = raw.make_array({root});
+        root = raw.make_object(
+            {{"base_value", raw.make_int64(static_cast<std::int64_t>(
+                                level + 1))},
+             {"children", array}});
+      }
+      const document doc = raw.finish(root);
+      auto boundary =
+          reflect::engine::from_document<deep_inherited_node_t>(doc);
+      check(boundary.has_value(),
+            "inherited chain at exact depth bound converts");
+      if (boundary) {
+        const deep_inherited_node_t* cursor = &*boundary;
+        std::size_t seen = 0;
+        while (!cursor->children.empty()) {
+          cursor = &cursor->children.front();
+          ++seen;
+        }
+        check_eq(seen, levels);
+        check_eq(cursor->base_value, 0);
+      }
+
+      const std::size_t malformed_levels = 80;
+      reflect::engine::builder malformed;
+      std::uint32_t bad_root = malformed.make_object(
+          {{"base_value", malformed.make_string("bad")},
+           {"children", malformed.make_array({})}});
+      for (std::size_t level = 0; level < malformed_levels; ++level) {
+        const std::uint32_t array = malformed.make_array({bad_root});
+        bad_root = malformed.make_object(
+            {{"base_value", malformed.make_int64(0)}, {"children", array}});
+      }
+      const document bad_doc = malformed.finish(bad_root);
+      auto bad = reflect::engine::from_document<deep_inherited_node_t>(bad_doc);
+      check(!bad.has_value(), "deep malformed inherited chain fails");
+      if (!bad) {
+        std::string expected_path;
+        for (std::size_t level = 0; level < malformed_levels; ++level) {
+          expected_path += "/children/0";
+        }
+        expected_path += "/base_value";
+        check_eq(bad.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(bad.error().offset, std::size_t{0});
+        check_eq(bad.error().line, std::uint32_t{0});
+        check_eq(bad.error().column, std::uint32_t{0});
+        check_eq(bad.error().path, expected_path);
+        check(bad.error().message.ends_with("expected integer"),
+              "deep inherited type error keeps leaf diagnostic");
+      }
+
+      const std::size_t deep_levels = 3000;
+      reflect::engine::builder deep_raw;
+      std::uint32_t deep_root = deep_raw.make_object(
+          {{"base_value", deep_raw.make_int64(0)},
+           {"children", deep_raw.make_array({})}});
+      for (std::size_t level = 0; level < deep_levels; ++level) {
+        const std::uint32_t array = deep_raw.make_array({deep_root});
+        deep_root = deep_raw.make_object(
+            {{"base_value", deep_raw.make_int64(0)}, {"children", array}});
+      }
+      const document deep_doc = deep_raw.finish(deep_root);
+      auto deep =
+          reflect::engine::from_document<deep_inherited_node_t>(deep_doc);
+      check(!deep.has_value(), "deep inherited chain returns depth error");
+      if (!deep) {
+        check_eq(deep.error().code, reflect::engine::error_code::max_depth);
+        check_eq(deep.error().path.size(), std::size_t{22528});
+        check(deep.error().message.ends_with("maximum nesting depth exceeded"),
+              "deep inherited depth diagnostic");
+      }
+    }};
+
+struct flat_rt_duplicate_t {
+  int first = 0;
+  int second = 0;
+};
+
+auto reflect_fields(const flat_rt_duplicate_t&) {
+  return std::tuple{
+      field{"same", &flat_rt_duplicate_t::first},
+      field{"same", &flat_rt_duplicate_t::second},
+  };
+}
+
+// @test inheritance.extraction.flat_runtime_duplicate
+[[maybe_unused]] static const registrar test_inheritance_flat_runtime_duplicate{
+    "inheritance.extraction.flat_runtime_duplicate", [] {
+      auto doc = reflect::json::parse(R"({"same":7})");
+      check(doc.has_value(), "flat duplicate input document parses");
+      if (!doc) {
+        return;
+      }
+      auto from_doc =
+          reflect::engine::from_document<flat_rt_duplicate_t>(*doc);
+      check(!from_doc.has_value(), "flat duplicate field names rejected");
+      if (!from_doc) {
+        check_eq(from_doc.error().code,
+                 reflect::engine::error_code::duplicate_key);
+        check_eq(from_doc.error().message,
+                 std::string{"duplicate reflected field name 'same'"});
+        check_eq(from_doc.error().path, std::string{"/same"});
+        check_eq(from_doc.error().offset, std::size_t{0});
+      }
+      auto from_value =
+          reflect::engine::from_value<flat_rt_duplicate_t>(doc->root());
+      check(!from_value.has_value(), "flat duplicate value rejected");
+      if (!from_value) {
+        check_eq(from_value.error().code,
+                 reflect::engine::error_code::duplicate_key);
+        check_eq(from_value.error().message,
+                 std::string{"duplicate reflected field name 'same'"});
+        check_eq(from_value.error().path, std::string{"/same"});
+      }
+
+      auto bad_doc = reflect::json::parse(R"({"same":"bad"})");
+      check(bad_doc.has_value(), "flat duplicate bad-type document parses");
+      if (bad_doc) {
+        auto bad =
+            reflect::engine::from_document<flat_rt_duplicate_t>(*bad_doc);
+        check(!bad.has_value(), "first field error precedes later duplicate");
+        if (!bad) {
+          check_eq(bad.error().code,
+                   reflect::engine::error_code::type_mismatch);
+          check_eq(bad.error().message,
+                   std::string{"field 'same': expected integer"});
+          check_eq(bad.error().path, std::string{"/same"});
+        }
+      }
+    }};
+
 }  // namespace

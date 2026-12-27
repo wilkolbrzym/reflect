@@ -156,6 +156,8 @@ format contract modules) and `reflect.simd`.
 | `reflect.json.builder` | Fluent, exception-free JSON construction (`json::builder`) |
 | `reflect.json.io` | Binary-safe text file and JSON file helpers |
 | `reflect.json.patch` | RFC 6902 `apply_patch` and deterministic `diff`/`diff_json` |
+| `reflect.json.pointer` | RFC 6901 token parsing, formatting, and DOM lookup |
+| `reflect.json.dom` | Padded input types and stateful DOM parser facade |
 | `reflect.json.stream` | Multi-document streams (`parse_many`, `parse_many_owning`, `parse_many_typed`) |
 | `reflect.json.validate` | `validate`, `is_valid`, `validate_many`, and top-level clean wrappers |
 | `reflect.json` | JSON umbrella module |
@@ -452,7 +454,7 @@ The implementation is designed for throughput:
 - reserved builder arenas and reusable parser scratch buffers
 - SWAR number parsing and `std::from_chars` fallback
 - zero-copy unescaped strings in on-demand mode
-- compact serializer with reserved output and `std::to_chars`
+- compact serializer with reserved output and custom shortest float/double formatting
 
 Earlier internal ISA and mode measurements are archived in
 [docs/results.md](docs/results.md). Emulated SDE/QEMU throughput is useful for
@@ -538,17 +540,17 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 
 - 1239 named per-behavior CTest tests (verified in the current tree), grouped
   by domain under `tests/<domain>/`, including `api.*`, `clean.*`, `patch.*`,
-  `dom_api.*`, `stability.*`, `stream.*`, `validate.*`, `builder.*`, `io.*`,
-  `inheritance.*`, and `conformance.*` suites
+  `dom.*`, `dom_api.*`, `stability.*`, `stream.*`, `validate.*`, `builder.*`,
+  `io.*`, `inheritance.*`, and `conformance.*` suites
 - AArch64 NEON tests and benchmarks run natively on ARM64 CI runners
 - test code must stay at least 2x library code LOC; the style check currently
   reports 2.20x (42,037 test LOC / 19,112 library LOC)
 - every behavior has a named focused test registered with CTest
 - labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`,
   `validate`, `parser`, `serializer`, `reflection`, `inheritance`, `format`,
-  `builder`, `io`, `patch`, `dom_api`, `stability`, `conformance`, `final`,
-  `perf_dom`, `perf_typed`, `perf_simd`, `api`, `clean`, `style`, and
-  `architecture`
+  `builder`, `io`, `patch`, `dom`, `dom_api`, `stability`, `conformance`,
+  `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `clean`, `style`,
+  and `architecture`
 
 CI is smart about what it runs:
 
@@ -607,11 +609,12 @@ source formatting and module boundaries.
 │   ├── formats/json/       lexer.cppm, scanner.cppm, clean.cppm,
 │   │                       ondemand.cppm, stream.cppm, validate.cppm,
 │   │                       parser.cppm, serializer.cppm, reflect.cppm,
-│   │                       builder.cppm, io.cppm, patch.cppm, json.cppm
+│   │                       builder.cppm, io.cppm, patch.cppm, pointer.cppm,
+│   │                       dom.cppm, json.cppm
 │   └── reflect.cppm        project umbrella module
 ├── tests/                  focused CTest suite, grouped by domain
 │   ├── engine/ parser/ scanner/ ondemand/ clean/ builder/ stream/
-│   ├── patch/ api/ stability/ simd/ architecture/ conformance/
+│   ├── patch/ api/ dom/ stability/ simd/ architecture/ conformance/
 │   └── framework/ fuzz/
 ├── CMakeLists.txt
 ├── CMakePresets.json

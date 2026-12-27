@@ -1,0 +1,282 @@
+# `reflect.json.lazy_scan` API reference
+
+Module: `reflect.json.lazy_scan` (`import reflect.json.lazy_scan;`).
+Namespace: `reflect::json::lazy`. Experimental project API.
+
+The lazy scan module keeps only the SIMD stage-1 structural index and validates
+traversal items incrementally. It does not change the behavior of
+`reflect.json.scanner`, `reflect.json.ondemand`, or `reflect.json.validate`.
+Any incremental check that the fast path cannot prove falls back to the
+canonical scanner over the complete input, preserving accepted output and exact
+error diagnostics.
+
+## `event`
+
+```cpp
+struct event {
+  std::uint32_t begin = 0;
+  std::uint32_t end = 0;
+  std::uint32_t depth = 0;
+  std::uint32_t count = 0;
+  scanner::token_kind kind = scanner::token_kind::null_value;
+  bool container_end = false;
+  bool is_key = false;
+};
+```
+
+- Scalar and string events carry their lexeme span in `begin..end`.
+- Containers emit `container_begin` (`container_end == false`, `end == 0`)
+  before their children and `container_end` (`container_end == true`) after
+  them. Both carry the opening offset in `begin`; the closing event carries
+  the matching bracket end in `end` and the direct child count in `count`.
+- `depth` is the value nesting depth (root value is `0`).
+- `is_key` is true only for object member key strings.
+
+## `cursor_status`
+
+```cpp
+enum class cursor_status : std::uint8_t {
+  event,
+  end,
+  error,
+};
+```
+
+## `lazy_document`
+
+```cpp
+class lazy_document {
+ public:
+  lazy_document() = default;
+  lazy_document(lazy_document&&) noexcept = default;
+  lazy_document& operator=(lazy_document&&) noexcept = default;
+
+  static engine::result<lazy_document> scan(
+      std::string_view input,
+      const engine::format::parse_options& options = {});
+
+  std::string_view input() const noexcept;
+  std::size_t size() const noexcept;
+  const engine::format::parse_options& options() const noexcept;
+  bool stage1_only() const noexcept;
+  std::span<const std::uint32_t> stage1_events() const noexcept;
+  std::span<const std::uint32_t> stage1_closes() const noexcept;
+  std::size_t stage1_event_count() const noexcept;
+  std::size_t stage1_close_count() const noexcept;
+  engine::result<void> validate() const;
+  cursor walk() const noexcept;
+};
+```
+
+- `scan` runs only `scanner::detail::stage1_indexer` when the scanner fast-path
+  gates hold (`input.size() <= scanner::detail::kMaxFastInput`,
+  `!allow_trailing`, `duplicates != reject`). It borrows `input`, which must
+  outlive the document and every cursor built from it.
+- When fast-path gates reject the input or stage 1 fails, `scan` validates and
+  expands the canonical scanner tape up front. Success and diagnostics match
+  `scanner::build` exactly.
+- `stage1_only()` is true only for the lazy stage-1 representation.
+  `stage1_events()`, `stage1_closes()`, and their counts expose the raw
+  stage-1 arrays and are empty/zero for canonical-tape documents.
+- `validate()` drains a cursor over the complete input and returns the
+  canonical scanner error on failure.
+- `walk()` returns an independent cursor over the document.
+
+## `cursor`
+
+```cpp
+class cursor {
+ public:
+  explicit cursor(const lazy_document& document) noexcept;
+  cursor(cursor&&) noexcept = default;
+  cursor& operator=(cursor&&) noexcept = default;
+
+  cursor_status next(event& out);
+  const engine::error& error() const noexcept;
+  bool has_error() const noexcept;
+  std::size_t emitted() const noexcept;
+  bool canonical_tape() const noexcept;
+  bool fell_back() const noexcept;
+};
+```
+
+- `next` emits the next traversal event. After `error`, every call returns
+  `error` and `error()` stays valid until the cursor is destroyed.
+- `emitted()` is the number of events emitted so far.
+- `canonical_tape()` is true when events come from a canonical full-scan tape,
+  either because the document was created eagerly or because incremental
+  validation fell back.
+- `fell_back()` is true if an incremental fast-path check failed and the
+  cursor invoked the canonical scanner, regardless of whether that scan
+  succeeded.
+- A cursor that has switched to a local canonical fallback tape remains valid
+  after being moved; copy construction and copy assignment are deleted.
+
+## Exactness and fallback contract
+
+1. `scan` decides only lexical stage-1 facts (quote/escape parity, control
+   bytes outside strings, non-ASCII outside strings, unterminated strings).
+   Grammatically invalid documents are reported when traversal reaches the
+   offending item.
+2. `next` applies the scanner's grammar action table, depth limit
+   (`max_depth` clamped to `hard_max_depth`), string escape/UTF-8 validation
+   (`validate_utf8`), duplicate-key handling, and scalar classification to each
+   item in traversal order.
+3. On the first item the incremental fast path declines, the cursor discards
+   local state and runs `scanner::build` over the complete input. A canonical
+   failure is returned verbatim; a canonical success is expanded into the same
+   event stream and replayed from the current position.
+4. Draining the cursor validates the complete input with the same acceptance
+   and diagnostics as `scanner::build`.
+
+
+## `view`
+
+Module: `reflect.json.lazy_scan` (`import reflect.json.lazy_scan;`).
+Namespace: `reflect::json::lazy`.
+
+`view` is a lightweight on-demand handle over one value event produced by the
+lazy cursor. It borrows the `lazy_document` and keeps an independent cursor
+snapshot from the parent container so nested field lookup and iteration do not
+rescan earlier siblings. Every access validates only the prefix it reaches:
+unvisited input is not validated and cannot report an error. When an access
+reaches malformed input, the document cursor falls back to the canonical
+scanner and the operation returns that exact `engine::error` (offset, message,
+code, line, column, path). Getters report the same `type_mismatch`,
+`out_of_range`, and `number_out_of_range` diagnostics as on-demand values.
+
+```cpp
+class view {
+ public:
+  view() noexcept = default;
+  bool valid() const noexcept;
+  std::string_view source() const noexcept;
+  std::uint32_t offset() const noexcept;
+  const char* current_location() const noexcept;
+  std::size_t current_depth() const noexcept;
+  scanner::token_kind kind() const noexcept;
+  engine::kind type() const noexcept;
+
+  bool is_null() const noexcept;
+  bool is_bool() const noexcept;
+  bool is_int64() const noexcept;
+  bool is_double() const noexcept;
+  bool is_number() const noexcept;
+  bool is_string() const noexcept;
+  bool is_array() const noexcept;
+  bool is_object() const noexcept;
+  bool is_scalar() const noexcept;
+  std::optional<reflect::json::ondemand::number_type> number_type() const
+      noexcept;
+  bool is_number_type(reflect::json::ondemand::number_type expected) const
+      noexcept;
+  bool is_integer() const noexcept;
+  bool is_negative() const noexcept;
+
+  std::string_view raw() const noexcept;
+  std::string_view raw_json() const noexcept;
+  std::string_view raw_string() const noexcept;
+  std::string_view as_string() const noexcept;
+  bool as_bool() const noexcept;
+  std::int64_t as_int64() const noexcept;
+  double as_double() const noexcept;
+
+  engine::result<std::string_view> get_string() const;
+  engine::result<std::int64_t> get_int64() const;
+  engine::result<std::int32_t> get_int32() const;
+  engine::result<std::int16_t> get_int16() const;
+  engine::result<std::int8_t> get_int8() const;
+  engine::result<std::uint64_t> get_uint64() const;
+  engine::result<std::uint32_t> get_uint32() const;
+  engine::result<std::uint16_t> get_uint16() const;
+  engine::result<std::uint8_t> get_uint8() const;
+  engine::result<double> get_double() const;
+  engine::result<bool> get_bool() const;
+
+  engine::result<std::optional<view>> find_field(
+      std::string_view key) const noexcept;
+  engine::result<std::optional<view>> find_field_unordered(
+      std::string_view key) const noexcept;
+  template <std::size_t N>
+  engine::result<std::optional<view>> find_field(
+      const char (&key)[N]) const noexcept;
+  template <std::size_t N>
+  engine::result<std::optional<view>> find_field_unordered(
+      const char (&key)[N]) const noexcept;
+  engine::result<std::optional<view>> at_index(
+      std::size_t index) const noexcept;
+
+  engine::result<std::size_t> count_elements() const noexcept;
+  template <class F>
+  engine::result<void> for_each_member(F&& fn) const noexcept;
+  template <class F>
+  engine::result<void> for_each_element(F&& fn) const noexcept;
+};
+
+engine::result<view> lazy_document::root() const noexcept;
+```
+
+- `root()` consumes the root event; malformed root input returns the canonical
+  scanner error. The returned view must not outlive the document.
+- `find_field` / `find_field_unordered` are order-insensitive aliases like the
+  on-demand equivalents. They compare decoded key bytes (unescaped keys
+  compare zero-copy; escaped keys decode through the document cache) and honor
+  `duplicates`: `first_wins` returns the first match without validating the
+  remaining suffix, while `last_wins` scans the complete object and returns the
+  last match. Missing keys and non-object values return `nullopt`; malformed
+  input reached during the scan returns the canonical scanner error.
+- Container views share a bounded per-document child index (four slots, keyed
+  by the container opening offset). It records each direct child's compact key
+  span and value event offsets and, for container children, a compact resume
+  point (stage-1 position or canonical tape ordinal) instead of a full cursor
+  copy. The first lookup or iteration validates and indexes the children it
+  needs; later lookups, `at_index`, `count_elements`, and iteration reuse those
+  entries instead of rescanning earlier siblings. `first_wins` indexes
+  incrementally and still stops at the first match, while `last_wins` completes
+  the container before returning the last match. Folded errors are replayed
+  verbatim for later operations on the same container; cached prefix entries
+  remain available to `first_wins` lookups and `at_index` targets that precede
+  the failing position.
+- `at_index` scans an array up to the requested zero-based element, reusing
+  the shared child index for repeated or ordered indexing. Missing indices and
+  non-array values return `nullopt`; malformed input reached before the target
+  returns the canonical scanner error.
+- `for_each_member` calls `fn(std::string_view key, view value)` in source
+  order; `for_each_element` calls `fn(view value)`. Unescaped keys and scalar
+  strings are zero-copy views into the caller input; escaped strings are
+  decoded once into a document cache with stable addresses. Fresh iteration
+  streams through an independent cursor and validates and indexes each visited
+  container child once before invoking its callback; the child handle carries
+  only the compact resume point, so later lookups on that child reuse the
+  validated entries without copying a cursor. If an existing index is present
+  for the container, iteration replays it directly. Iteration stops at the
+  first malformed item and returns the canonical scanner error. Non-object /
+  non-array views iterate zero items and succeed.
+- `count_elements()` drains and validates the complete container subtree,
+  filling its child index, and returns its arity (`0` for scalars). It returns
+  the canonical scanner error on malformed input.
+- `raw()` returns the full token lexeme for scalars and strings; container
+  views do not retain a closing offset, so `raw()` is empty for arrays and
+  objects. `raw_string()` returns the bytes between quotes with escapes
+  intact.
+- Concurrent const access is safe: each view owns its compact resume point,
+  the child index is synchronized per document, and escaped-string decoding is
+  synchronized per document. Views are copyable value handles like on-demand
+  `value` handles; concurrent readers share index entries but never mutate
+  another view's resume point, and each operation resumes an independent
+  cursor from that point.
+
+Example:
+
+```cpp
+auto doc = reflect::json::lazy::lazy_document::scan(input);
+auto root = doc->root();
+if (!root) return root.error();
+auto record = (*root).at_index(0);
+if (!record || !record->has_value()) return ...;
+auto name = (**record).find_field("name");
+if (!name) return name.error();  // canonical diagnostic when malformed
+if (name->has_value()) {
+  std::string_view text = (**name).as_string();  // zero-copy when unescaped
+}
+```

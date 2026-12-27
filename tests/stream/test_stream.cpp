@@ -3795,3 +3795,277 @@ void check_clean_sources(std::string_view input, stream_format format,
             }
           }
         }};
+// @test stream.newline.swar_scan_boundaries
+[[maybe_unused]] static const registrar test_stream_newline_swar_scan_boundaries{
+    "stream.newline.swar_scan_boundaries", [] {
+      const auto reference = [](std::string_view text,
+                                std::size_t pos) noexcept {
+        for (std::size_t index = pos; index < text.size(); ++index) {
+          if (text[index] == '\n') {
+            return index;
+          }
+        }
+        return text.size();
+      };
+      const auto check_scan = [&](std::string_view text) {
+        for (std::size_t pos = 0; pos <= text.size() + 3U; ++pos) {
+          check_eq(reflect::json::stream::detail::find_newline(
+                       text.data(), pos, text.size()),
+                   reference(text, pos));
+        }
+      };
+
+      check_scan("");
+      check_scan("\n");
+      check_scan("\n\n\n");
+      check_scan("0123456789abcdef");
+      check_scan("0123456789abcdefg");
+
+      constexpr std::size_t lengths[] = {
+          1U,  2U,  7U,  8U,  9U,  15U, 16U, 17U, 23U, 24U,
+          25U, 31U, 32U, 33U, 39U, 40U, 41U, 47U, 48U, 49U,
+          63U, 64U, 65U, 71U, 72U, 73U, 79U, 80U, 81U, 95U,
+          96U, 97U, 127U, 128U, 129U, 159U, 160U, 161U};
+      constexpr std::size_t positions[] = {
+          0U,  1U,  7U,  8U,  9U,  15U, 16U, 17U, 23U, 24U, 25U,
+          31U, 32U, 33U, 47U, 48U, 49U, 63U, 64U, 65U, 95U, 96U,
+          97U, 127U, 128U, 129U};
+      for (const std::size_t length : lengths) {
+        const std::string none(length, 'x');
+        check_scan(none);
+        for (const std::size_t position : positions) {
+          if (position >= length) {
+            continue;
+          }
+          std::string single(length, 'x');
+          single[position] = '\n';
+          check_scan(single);
+        }
+        std::string multiple(length, 'x');
+        for (std::size_t position = length; position > 0;) {
+          const std::size_t step = position > 19U ? 19U : position;
+          multiple[position - 1U] = '\n';
+          position -= step;
+        }
+        check_scan(multiple);
+        const std::string dense(length, '\n');
+        check_scan(dense);
+        if (length >= 4U) {
+          std::string tail_before(length - 1U, 'y');
+          tail_before.push_back('\n');
+          check_scan(tail_before);
+        }
+      }
+
+      std::string combined(37U, 'p');
+      combined.push_back('\n');
+      combined += "second\nthird";
+      combined.append(43U, 's');
+      check_scan(combined);
+    }};
+
+// @test stream.newline.swar_line_framing
+[[maybe_unused]] static const registrar test_stream_newline_swar_line_framing{
+    "stream.newline.swar_line_framing", [] {
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+      const auto check_lines =
+          [&newline](std::string_view input,
+                     const std::vector<std::string>& expected) {
+            document_stream stream = parse_many(input, newline);
+            std::size_t index = 0;
+            std::size_t cursor = 0;
+            for (const stream_document& doc : stream) {
+              if (index >= expected.size()) {
+                fail("unexpected extra newline document");
+              }
+              const std::string_view want = expected[index];
+              if (doc.source() != want || doc.index() != index) {
+                fail("document slice mismatch at index " +
+                     std::to_string(index) + ": got " +
+                     quote(doc.source()));
+              }
+              const std::size_t found = input.find(want, cursor);
+              if (found == std::string_view::npos) {
+                fail("expected document slice missing: " + quote(want));
+              }
+              check_eq(doc.offset(), found);
+              cursor = found + want.size();
+              ++index;
+            }
+            if (stream.failed()) {
+              fail("newline stream failed: " +
+                   reflect::test::describe(*stream.error()));
+            }
+            check(stream.at_end(), "newline stream ended");
+            check_eq(index, expected.size());
+            auto validated = reflect::json::validate_many(input, newline);
+            if (!validated) {
+              fail("newline validation failed: " +
+                   reflect::test::describe(validated.error()));
+            }
+            check_eq(*validated, expected.size());
+          };
+
+      constexpr std::size_t pads[] = {
+          0U,   1U,   7U,   8U,   15U,  16U,  23U,  24U,  31U,  32U,
+          33U,  47U,  48U,  49U,  63U,  64U,  65U,  95U,  96U,  97U,
+          127U, 128U, 129U, 255U, 256U, 257U, 511U, 512U, 513U};
+      for (const std::size_t pad : pads) {
+        std::string doc = "{\"pad\":\"";
+        doc.append(pad, 'a');
+        doc += "\",\"n\":";
+        doc += std::to_string(pad);
+        doc.push_back('}');
+        std::string input = " \t";
+        input += doc;
+        input += " \r\n\r\n\n \t";
+        input += "true";
+        input += "\r\n\r\n";
+        input += doc;
+        input += "  ";
+        check_lines(input, {doc, "true", doc});
+      }
+
+      for (const std::size_t pad :
+           {26U,  27U,  28U,  29U,  30U,  31U,  32U,  33U,  60U,  61U,
+            62U,  63U,  64U,  65U,  90U,  91U,  92U,  93U,  94U,  95U,
+            96U,  97U,  124U, 125U, 126U, 127U, 128U, 129U, 252U, 253U,
+            254U, 255U, 256U, 257U, 508U, 509U, 510U, 511U, 512U, 513U}) {
+        std::string decoded(pad, 'a');
+        decoded += "\"b\\c\n\xC3\xA9";
+        std::string content(pad, 'a');
+        content += "\\\"b\\\\c\\n\\u00e9";
+        std::string doc = "{\"k\":\"";
+        doc += content;
+        doc += "\",\"n\":";
+        doc += std::to_string(pad);
+        doc.push_back('}');
+        std::string tail = "{\"k\":\"";
+        tail.append(pad, 'b');
+        tail += "\\\\\",\"n\":1}";
+        std::string input = doc;
+        input += "\r\n";
+        input += tail;
+        input += "\n";
+        check_lines(input, {doc, tail});
+        document_stream stream = parse_many(input, newline);
+        auto first = stream.next();
+        if (!first || !*first) {
+          fail("escaped quote document missing");
+        }
+        auto value = (*first)->get<std::string>("k");
+        if (!value) {
+          fail("escaped quote decode failed: " +
+               reflect::test::describe(value.error()));
+        }
+        check_eq(*value, decoded);
+        auto second = stream.next();
+        if (!second || !*second) {
+          fail("escaped trailing backslash document missing");
+        }
+        auto tail_value = (*second)->get<std::string>("k");
+        if (!tail_value) {
+          fail("escaped trailing backslash decode failed");
+        }
+        check_eq(*tail_value, std::string(pad, 'b') + "\\");
+      }
+
+      for (const std::size_t pad :
+           {27U,  28U,  29U,  30U,  31U,  32U,  33U,  60U,  61U,  62U,
+            63U,  64U,  65U,  124U, 125U, 126U, 127U, 128U, 129U}) {
+        std::string raw(pad, 'u');
+        raw += "\xC3\xA9\xE2\x82\xAC";
+        const std::string doc = "{\"u\":\"" + raw + "\"}";
+        const std::string input = doc + "\r\n" + doc + "\n";
+        check_lines(input, {doc, doc});
+        document_stream stream = parse_many(input, newline);
+        auto first = stream.next();
+        if (!first || !*first) {
+          fail("utf8 document missing");
+        }
+        auto value = (*first)->get<std::string>("u");
+        if (!value) {
+          fail("utf8 decode failed: " +
+               reflect::test::describe(value.error()));
+        }
+        check_eq(*value, raw);
+      }
+
+      constexpr std::size_t blank_lengths[] = {
+          31U,  32U,  33U,  63U,  64U,  65U,  95U,  96U,  97U,
+          127U, 128U, 129U, 255U, 256U, 257U, 511U, 512U, 513U};
+      constexpr char cycle[] = {' ', '\t', '\r', ' '};
+      for (const std::size_t blanks : blank_lengths) {
+        std::string whitespace(blanks, ' ');
+        for (std::size_t index = 0; index < whitespace.size(); ++index) {
+          whitespace[index] = cycle[index % 4U];
+        }
+        std::string input = whitespace;
+        input += "\n";
+        input += "{\"a\":1}";
+        input += "\r\n";
+        input += whitespace;
+        input += "\r\n";
+        input += "[1,2]";
+        input += "\n";
+        input.append(blanks, '\t');
+        check_lines(input, {"{\"a\":1}", "[1,2]"});
+      }
+
+      check_lines("{\"a\":1}\r\n[1,\r2]\r\n3",
+                  {"{\"a\":1}", "[1,\r2]", "3"});
+
+      constexpr std::size_t targets[] = {
+          30U,  31U,  32U,  33U,  34U,  62U,  63U,  64U,  65U,
+          66U,  94U,  95U,  96U,  97U,  98U,  126U, 127U, 128U,
+          129U, 130U, 158U, 159U, 160U, 161U, 162U};
+      for (const std::size_t target : targets) {
+        std::string raw = "{\"s\":\"";
+        raw.append(target - raw.size(), 'a');
+        raw.push_back('\n');
+        raw += "\"}\n";
+        document_stream raw_stream = parse_many(raw, newline);
+        auto raw_next = raw_stream.next();
+        check(!raw_next.has_value(), "raw lf string rejected");
+        expect_error(raw_stream.error(), target, error_code::syntax, 1,
+                     static_cast<std::uint32_t>(target + 1), "/0",
+                     "unexpected newline inside newline_delimited document",
+                     "swar raw lf boundary");
+        auto validated = reflect::json::validate_many(raw, newline);
+        check(!validated.has_value(), "validate raw lf rejected");
+        if (validated) {
+          fail("validate raw lf unexpectedly accepted");
+        }
+        check_eq(validated.error().offset, target);
+        check_eq(std::string_view{validated.error().message},
+                 std::string_view{
+                     "unexpected newline inside newline_delimited document"});
+        check_eq(std::string_view{validated.error().path},
+                 std::string_view{"/0"});
+
+        std::string escaped = "{\"s\":\"";
+        escaped.append(target - 1U - escaped.size(), 'a');
+        escaped += "\\\n";
+        escaped += "\"}\n";
+        document_stream escaped_stream = parse_many(escaped, newline);
+        auto escaped_next = escaped_stream.next();
+        check(!escaped_next.has_value(), "escaped lf string rejected");
+        expect_error(escaped_stream.error(), target, error_code::syntax, 1,
+                     static_cast<std::uint32_t>(target + 1), "/0",
+                     "unexpected newline inside newline_delimited document",
+                     "swar escaped lf boundary");
+
+        std::string doubled = "{\"s\":\"";
+        doubled.append(target - 2U - doubled.size(), 'a');
+        doubled += "\\\\\n";
+        doubled += "\"}\n";
+        document_stream doubled_stream = parse_many(doubled, newline);
+        auto doubled_next = doubled_stream.next();
+        check(!doubled_next.has_value(), "doubled backslash lf rejected");
+        expect_error(doubled_stream.error(), target, error_code::syntax, 1,
+                     static_cast<std::uint32_t>(target + 1), "/0",
+                     "unexpected newline inside newline_delimited document",
+                     "swar doubled backslash lf boundary");
+      }
+    }};

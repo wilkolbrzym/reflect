@@ -36,6 +36,10 @@ def load_select_tests():
     return load_module("reflect_select_tests", "select_tests.py")
 
 
+def load_workflow_runners():
+    return load_module("reflect_workflow_runners", "workflow_runners.py")
+
+
 MARKER_RE = re.compile(r"^// @test ([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)$")
 MODULE_RE = re.compile(r"^export module\s+([A-Za-z0-9_.:]+);", re.MULTILINE)
 CMAKE_SRC_RE = re.compile(r"src/[A-Za-z0-9_./-]+\.cppm")
@@ -212,6 +216,20 @@ def check_fuzzing(root: Path, errors: list[str]) -> None:
         "fuzz_json_typed_builder",
     }
     fuzz_cmake = read(root / "tests" / "fuzz" / "CMakeLists.txt")
+    project_cmake = read(root / "CMakeLists.txt")
+    if "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)" in fuzz_cmake:
+        errors.append(
+            "tests/fuzz/CMakeLists.txt must not instrument the shared reflect target"
+        )
+    if "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)" not in fuzz_cmake:
+        errors.append(
+            "tests/fuzz/CMakeLists.txt must instrument reflect_fuzz for libFuzzer coverage"
+        )
+    if "target_link_libraries(${target} PRIVATE reflect_fuzz)" not in fuzz_cmake:
+        errors.append("fuzzer targets must link reflect_fuzz")
+    for token in ("add_library(reflect_fuzz)", "reflect_configure_library(reflect_fuzz)"):
+        if token not in project_cmake:
+            errors.append(f"CMakeLists.txt missing fuzzer library target setup: {token}")
     for target in sorted(expected):
         if not (root / "tests" / "fuzz" / f"{target}.cpp").is_file():
             errors.append(f"missing fuzzer source: tests/fuzz/{target}.cpp")
@@ -919,6 +937,16 @@ def check_release_policy(root: Path, errors: list[str]) -> None:
         )
 
 
+def check_workflow_runners(root: Path, errors: list[str]) -> None:
+    """Reject runners outside the standard free GitHub-hosted allowlist."""
+    try:
+        workflow_runners = load_workflow_runners()
+    except Exception as problem:
+        errors.append(f"cannot load workflow runner policy check: {problem}")
+        return
+    errors.extend(workflow_runners.check_workflow_runners(root))
+
+
 def check_ci(root: Path, errors: list[str]) -> None:
     ci = read(root / ".github" / "workflows" / "ci.yml")
     for required in (
@@ -932,6 +960,7 @@ def check_ci(root: Path, errors: list[str]) -> None:
         "test_style_check.py",
         "test_conformance_check.py",
         "test_workflow_budget.py",
+        "test_workflow_runners.py",
         "test_ci_gate.py",
         "conformance_check.py",
         "scripts/ci/ci_gate.py",
@@ -1027,6 +1056,21 @@ def check_avx2_fastpaths(root: Path, errors: list[str]) -> None:
             errors.append(message)
 
 
+def check_embedded_cmake_paths(root: Path, errors: list[str]) -> None:
+    """Keep project-owned CMake paths valid for add_subdirectory consumers."""
+    if "${CMAKE_SOURCE_DIR}" in read(root / "CMakeLists.txt"):
+        errors.append(
+            "CMakeLists.txt must not use CMAKE_SOURCE_DIR; use "
+            "CMAKE_CURRENT_SOURCE_DIR or PROJECT_SOURCE_DIR so embedded "
+            "add_subdirectory and FetchContent builds resolve Reflect sources"
+        )
+    if "${CMAKE_SOURCE_DIR}" in read(root / "tests" / "CMakeLists.txt"):
+        errors.append(
+            "tests/CMakeLists.txt must not use CMAKE_SOURCE_DIR; use "
+            "PROJECT_SOURCE_DIR so embedded builds resolve Reflect tests"
+        )
+
+
 def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
@@ -1038,9 +1082,11 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_docs(root, errors)
     check_ci_manifest(root, errors)
     check_workflow_budgets(root, errors)
+    check_workflow_runners(root, errors)
     check_reflectsan_workflow(root, errors)
     check_release_policy(root, errors)
     check_avx2_fastpaths(root, errors)
+    check_embedded_cmake_paths(root, errors)
     check_ci(root, errors)
     return errors
 

@@ -531,20 +531,25 @@ struct dom_witness {
 // ascending table order.
 [[nodiscard]] inline validation_result check_dom(
     const dom_witness& witness) noexcept {
-  if (witness.nodes.empty()) {
-    return {};
-  }
   const std::size_t node_total = witness.nodes.size();
   const std::size_t root = static_cast<std::size_t>(witness.root_index);
-  if (root >= node_total) {
-    return std::unexpected(diagnostic{code::dom_root_out_of_range, no_value,
-                                      root, no_value, node_total,
-                                      "root index exceeds node table"});
-  }
-  if (witness.nodes[0].type != node_kind::null_value) {
-    return std::unexpected(diagnostic{code::dom_node_zero_not_null, 0,
-                                      no_value, no_value, node_total,
-                                      "node zero must be null"});
+  if (node_total == 0) {
+    if (root != 0) {
+      return std::unexpected(diagnostic{code::dom_root_out_of_range,
+                                        no_value, root, no_value, node_total,
+                                        "root index exceeds node table"});
+    }
+  } else {
+    if (root >= node_total) {
+      return std::unexpected(diagnostic{code::dom_root_out_of_range,
+                                        no_value, root, no_value, node_total,
+                                        "root index exceeds node table"});
+    }
+    if (witness.nodes[0].type != node_kind::null_value) {
+      return std::unexpected(diagnostic{code::dom_node_zero_not_null, 0,
+                                        no_value, no_value, node_total,
+                                        "node zero must be null"});
+    }
   }
   constexpr std::uint8_t max_kind =
       static_cast<std::uint8_t>(node_kind::object);
