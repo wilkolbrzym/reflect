@@ -271,3 +271,22 @@ if(TARGET reflectsan_rt)
       TIMEOUT 120
   )
 endif()
+
+add_executable(
+  reflect_builder_allocation_failure_tests
+  builder/allocation_failure_test.cpp
+)
+target_link_libraries(
+  reflect_builder_allocation_failure_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME builder.allocation_failure
+  COMMAND reflect_builder_allocation_failure_tests
+)
+set_tests_properties(
+  builder.allocation_failure
+  PROPERTIES
+    LABELS "unit;builder"
+    TIMEOUT 120
+)

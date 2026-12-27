@@ -633,8 +633,22 @@ inline builder& builder::value(const engine::value& input) {
   }
   staged_node node;
   engine::error problem;
-  if (!convert_value(input, stack_.size(), node, problem)) {
-    latch(std::move(problem));
+  try {
+    if (!convert_value(input, stack_.size(), node, problem)) {
+      latch(std::move(problem));
+      return *this;
+    }
+  } catch (const std::invalid_argument& exception) {
+    latch(engine::error_code::type_mismatch,
+          std::string{"value conversion failed: "} + exception.what());
+    return *this;
+  } catch (const std::exception& exception) {
+    latch(engine::error_code::custom,
+          std::string{"value conversion failed: "} + exception.what());
+    return *this;
+  } catch (...) {
+    latch(engine::error_code::custom,
+          "value conversion failed with an unknown exception");
     return *this;
   }
   attach_ready(std::move(node));
