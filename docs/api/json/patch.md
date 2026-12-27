@@ -66,6 +66,13 @@ Pointer rules (RFC 6901):
 - `test` uses the deep equality below. Successful operations preserve value
   kinds and string/number sign details of the source values (including
   `-0.0`).
+- Returned documents follow the engine document node accounting contract:
+  `node_count()` counts stored nodes in the result arenas, including the
+  initial null node and any unreachable nodes retained while copying the
+  target or superseding a finalized container, not only nodes reachable from
+  `root()`. `root().size()` is the logical root arity. Each edited container
+  is materialized once during finalization; structural edits do not append a
+  new container node per operation.
 
 Deep equality (shared by `test` and `diff`):
 
