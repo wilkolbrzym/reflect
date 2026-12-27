@@ -457,6 +457,16 @@
       "scope": "core"
     },
     {
+      "exact": "src/formats/json/lazy_scan.cppm",
+      "build": true,
+      "suites": [
+        "lazy_scan",
+        "ondemand",
+        "scanner"
+      ],
+      "scope": "core"
+    },
+    {
       "exact": "src/formats/json/stream.cppm",
       "build": true,
       "suites": [
@@ -697,6 +707,14 @@
       "build": true,
       "suites": [
         "ondemand"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/ondemand/test_lazy_scan.cpp",
+      "build": true,
+      "suites": [
+        "lazy_scan"
       ],
       "scope": "tests"
     },

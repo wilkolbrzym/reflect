@@ -201,6 +201,7 @@ def main() -> int:
     expect_labels("tests/dom/test_dom.cpp", {"dom"})
     expect_labels("tests/ondemand/test_dom_api.cpp", {"dom_api", "ondemand"})
     expect_labels("tests/ondemand/test_perf_typed.cpp", {"perf_typed"})
+    expect_labels("tests/ondemand/test_lazy_scan.cpp", {"lazy_scan"})
 
     # Nested domain subfolders map to the same suites as the old flat layout.
     expect_labels("tests/engine/test_engine.cpp", {"engine"})
@@ -260,6 +261,7 @@ def main() -> int:
 
     # Remaining source module mappings.
     expect_labels("src/formats/json/ondemand.cppm", {"ondemand", "perf_typed", "reflection"})
+    expect_labels("src/formats/json/lazy_scan.cppm", {"lazy_scan", "ondemand", "scanner"})
     expect_labels("src/formats/json/scanner.cppm", {"scanner", "ondemand", "parser", "reflection", "perf_typed"})
     expect_labels("src/formats/json/stream.cppm", {"stream", "ondemand", "scanner", "validate"})
     expect_labels("src/formats/json/validate.cppm", {"validate", "stream", "clean", "scanner"})
@@ -267,7 +269,7 @@ def main() -> int:
     expect_labels("src/formats/json/clean.cppm", {"clean", "parser", "scanner", "serializer"})
     expect_labels("src/formats/json/builder.cppm", {"builder", "perf_typed", "serializer"})
     expect_labels("src/formats/json/io.cppm", {"io", "perf_typed", "serializer"})
-    expect_labels("src/formats/json/json.cppm", {"scanner", "ondemand", "stream", "validate", "parser", "serializer", "reflection", "clean", "builder", "io", "patch", "dom_api", "perf_typed"})
+    expect_labels("src/formats/json/json.cppm", {"scanner", "ondemand", "lazy_scan", "stream", "validate", "parser", "serializer", "reflection", "clean", "builder", "io", "patch", "dom_api", "perf_typed"})
 
     # examples/ changes build and run the example tests; benchmarks/ changes
     # build but run only style/architecture.
@@ -488,6 +490,7 @@ def main() -> int:
             "clean",
             "dom",
             "io",
+            "lazy_scan",
             "ondemand",
             "parser",
             "patch",
