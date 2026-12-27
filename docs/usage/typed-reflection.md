@@ -207,12 +207,13 @@ no `reflect_fields` (base-only derived types) are supported; an empty
 
 Compile-time duplicate-name detection requires constexpr-inspectable hooks
 (evaluable for a default-constructible `T`). For non-constexpr hooks, duplicate
-declared names in inherited hierarchies are rejected at runtime with
-`error_code::duplicate_key` during DOM/on-demand parsing and by
+declared names are rejected at runtime with `error_code::duplicate_key` during
+DOM/value extraction, inherited on-demand parsing, and
 `json::builder::value<T>` conversion; direct `engine::to_document<T>` and
 `stringify<T>` have no error channel and require constexpr-inspectable hooks
-to guarantee duplicate detection. Flat `reflect_fields` types without
-`reflect_bases` keep their existing field-matching behavior.
+to guarantee duplicate detection. On-demand direct typed extraction of flat
+`reflect_fields` types without `reflect_bases` keeps descriptor-order matching;
+use DOM/value extraction when duplicate detection is required.
 
 See the runnable example `examples/typed/reflection.cpp` and
 [../api-reference.md](../api-reference.md) for the complete reflection

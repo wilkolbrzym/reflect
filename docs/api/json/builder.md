@@ -136,6 +136,8 @@ Misuse and error codes:
   example from allocation/container logic): `std::invalid_argument` maps to
   `type_mismatch` with `value conversion failed: <what>`; other `std::exception`
   and unknown exceptions map to `custom` with `value conversion failed: ...`.
+  If formatting that message fails with `std::bad_alloc`, the same error code
+  is latched with the stable allocation-free fallback `out of memory`.
 
 ### Build, reuse, and state
 

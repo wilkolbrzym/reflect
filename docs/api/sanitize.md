@@ -174,12 +174,16 @@ report out-of-range C ABI enum inputs in the address range.
 length using subtraction (`text_range_out_of_bounds`), so a full-width length
 cannot wrap.
 
-`check_dom` validates in this order: degenerate empty document, root index
-(`dom_root_out_of_range`), node zero kind (`dom_node_zero_not_null`), nodes in
-index order (kind, flag, slice bounds), elements in index order, then members
-in index order (key offset, key length, value index). A node `flag` is valid
-only for `boolean` and raw-token `floating` nodes. Text, array, and object
-slices must satisfy `offset <= total && length <= total - offset`.
+`check_dom` validates in this order: degenerate empty document (node, element,
+and member tables all empty with `root_index` zero), root index
+(`dom_root_out_of_range`; with an empty node table only a zero root is
+accepted), node zero kind (`dom_node_zero_not_null`, for non-empty node
+tables), nodes in index order (kind, flag, slice bounds), elements in index
+order, then members in index order (key offset, key length, value index). A
+node `flag` is valid only for `boolean` and raw-token `floating` nodes. Text,
+array, and object slices must satisfy `offset <= total && length <= total -
+offset`. Empty node tables with non-empty element or member tables therefore
+still validate those tables against a zero node count.
 
 `check_tape` validates preorder tokens in this order: non-empty tape, token
 kind, single root/trailing token, range order and input bounds, non-empty
@@ -254,7 +258,8 @@ empty values, invalid values, conflicting duplicates, `seed`, and a missing
 duplicates are accepted. `unsigned_overflow=true` is available in `full`,
 `fuzz`, and `ci` modes only. `resolve_option_layers` applies CLI, environment,
 then runtime configuration precedence; `resolve_from_environment` reads
-`REFLECTSAN_OPTIONS`.
+`REFLECTSAN_OPTIONS` and returns `invalid_value` with key `variable` when the
+environment variable name is null or empty.
 
 Build mode fixes the compiled check set: a `fast` build accepts only `fast`
 runtime options while `full`, `fuzz`, and `ci` builds share full
@@ -337,8 +342,10 @@ variant is also exposed through the standalone `reflectsan_rt` C ABI.
   window containment, provenance indexes, and overlap with occupied records.
   Zero-size allocations are points and overlap a record when the point falls
   inside or on that record's boundary, keeping zero-size access lookup
-  unambiguous. Records are created directly in the `live` state with monotonic
-  ids.
+  unambiguous. Freed and recycled records do not reserve their range; a new
+  allocation overlapping one replaces the first matching reusable slot with a
+  new id and incremented generation. Records are created directly in the
+  `live` state with monotonic ids.
 - `free_block` requires an exact heap or arena base, matching allocator tag,
   and a live state. Interior, stack, global, return-slot, and recycled bases
   report `shadow_invalid_free`; tag mismatches report
@@ -369,8 +376,8 @@ variant is also exposed through the standalone `reflectsan_rt` C ABI.
   quarantined records `0xF4`.
 - Table overflow fails closed with `runtime_allocation_table_overflow`,
   `runtime_provenance_overflow`, or `runtime_shadow_window_overflow` in the
-  config/runtime code range. Recycled allocation slots are reused in slot
-  order with a new id and incremented generation.
+  config/runtime code range. Freed and recycled allocation slots are reused in
+  slot order with a new id and incremented generation.
 
 ## Replay artifacts
 
