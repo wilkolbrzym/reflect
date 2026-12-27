@@ -98,6 +98,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, json, parser, tests:** Performance: Reduce small-document parse overhead and C++26 zero-fill latency ([#298](https://github.com/wilkolbrzym/reflect/pull/298)).
 - **api, json, tests:** Performance: Reduce small builder allocation churn ([#304](https://github.com/wilkolbrzym/reflect/pull/304)).
 - **docs:** Docs: Document reflect.json.dom across API and layout guides ([#416](https://github.com/wilkolbrzym/reflect/pull/416)).
+- **api, build, ci, docs, json, performance, tests, tooling:** Performance: Add lazy stage1 cursor and lazy on-demand views ([#300](https://github.com/wilkolbrzym/reflect/pull/300)).
 
 ### Fixed
 
