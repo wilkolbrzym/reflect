@@ -151,7 +151,68 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       LABELS "unit;parser"
       TIMEOUT 120
   )
+
+  add_executable(
+    reflect_scalar_allocation_probe
+    parser/scalar_allocation_probe.cpp
+  )
+  target_link_libraries(
+    reflect_scalar_allocation_probe
+    PRIVATE reflect::reflect
+  )
+  target_link_options(
+    reflect_scalar_allocation_probe
+    PRIVATE -Wl,--wrap=malloc
+  )
+  add_test(
+    NAME parser.scalar_allocation_failure
+    COMMAND reflect_scalar_allocation_probe
+  )
+  set_tests_properties(
+    parser.scalar_allocation_failure
+    PROPERTIES
+      LABELS "unit;parser"
+      TIMEOUT 120
+  )
 endif()
+
+add_executable(
+  reflect_runtime_allocation_probe
+  sanitize/runtime_allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_runtime_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME sanitize.runtime_allocation_failure
+  COMMAND reflect_runtime_allocation_probe
+)
+set_tests_properties(
+  sanitize.runtime_allocation_failure
+  PROPERTIES
+    LABELS "unit;sanitize"
+    TIMEOUT 120
+)
+
+add_executable(
+  reflect_conversion_allocation_probe
+  builder/conversion_allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_conversion_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME builder.conversion_allocation_failure
+  COMMAND reflect_conversion_allocation_probe
+)
+set_tests_properties(
+  builder.conversion_allocation_failure
+  PROPERTIES
+    LABELS "unit;builder"
+    TIMEOUT 120
+)
 
 if(TARGET reflectsan_rt)
   add_executable(
