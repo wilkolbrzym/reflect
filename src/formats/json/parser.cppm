@@ -27,6 +27,46 @@ import reflect.sanitize.core;
 import reflect.sanitize.runtime;
 #endif
 
+export namespace reflect::json::parser {
+
+// Reusable parse scratch space for a stateful parser. It retains the
+// pending-member, element, key-decode, and string-decode buffers across parse
+// calls; reset() clears their sizes without releasing capacity. A workspace is
+// move-only and is not synchronized: one workspace must not be used by
+// concurrent parses.
+class workspace {
+ public:
+  workspace() noexcept = default;
+  workspace(workspace&&) noexcept = default;
+  workspace& operator=(workspace&&) noexcept = default;
+  workspace(const workspace&) = delete;
+  workspace& operator=(const workspace&) = delete;
+
+  void reset() noexcept {
+    scratch_.clear();
+    key_arena_.clear();
+    pending_.clear();
+    element_scratch_.clear();
+  }
+
+  std::string& scratch_buffer() noexcept { return scratch_; }
+  std::string& key_buffer() noexcept { return key_arena_; }
+  std::vector<engine::builder::range_entry>& pending_members() noexcept {
+    return pending_;
+  }
+  std::vector<std::uint32_t>& element_buffer() noexcept {
+    return element_scratch_;
+  }
+
+ private:
+  std::string scratch_;
+  std::string key_arena_;
+  std::vector<engine::builder::range_entry> pending_;
+  std::vector<std::uint32_t> element_scratch_;
+};
+
+}  // namespace reflect::json::parser
+
 namespace reflect::json::parser::detail {
 
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -199,10 +239,21 @@ enum class number_result : std::uint8_t {
 class parser {
  public:
   parser(std::string_view input,
-         const engine::format::parse_options& options) noexcept
-      : input_{input}, cursor_{input}, options_{options} {
+         const engine::format::parse_options& options, workspace& ws,
+         bool borrow_source, engine::document* reuse) noexcept
+      : input_{input},
+        cursor_{input},
+        options_{options},
+        borrowed_source_{borrow_source},
+        scratch_(ws.scratch_buffer()),
+        key_arena_(ws.key_buffer()),
+        pending_(ws.pending_members()),
+        element_scratch_(ws.element_buffer()) {
     cursor_.validate_utf8 = options.validate_utf8;
     options_.max_depth = engine::format::effective_max_depth(options);
+    if (reuse != nullptr) {
+      builder_.adopt(std::move(*reuse));
+    }
   }
 
   engine::result<engine::document> run() {
@@ -239,7 +290,8 @@ class parser {
     }
     const std::size_t input_size = input_.size();
     const std::size_t text_reserve =
-        input_size + input_size / 2 + 64;
+        borrowed_source_ ? std::size_t{64}
+                         : input_size + input_size / 2 + 64;
     const bool has_array =
         std::memchr(input_.data(), '[', input_size) != nullptr;
     const bool has_object =
@@ -248,7 +300,8 @@ class parser {
                      has_array ? input_size / 8 + 16 : 0,
                      has_object ? input_size / 12 + 16 : 0);
     key_arena_.reserve(64);
-    source_base_ = builder_.bind_source(input_);
+    source_base_ = borrowed_source_ ? builder_.bind_source_external(input_)
+                                    : builder_.bind_source(input_);
     skip_whitespace();
     std::uint32_t root = 0;
     if (!parse_value(root, 0)) {
@@ -1019,10 +1072,11 @@ class parser {
   engine::format::parse_options options_{};
   std::size_t pos_ = 0;
   std::uint32_t source_base_ = 0;
-  std::string scratch_;
-  std::string key_arena_;
-  std::vector<pending_member> pending_;
-  std::vector<std::uint32_t> element_scratch_;
+  bool borrowed_source_ = false;
+  std::string& scratch_;
+  std::string& key_arena_;
+  std::vector<pending_member>& pending_;
+  std::vector<std::uint32_t>& element_scratch_;
 };
 
 // Valid-input fast parser. It builds the same document as parser using
@@ -1034,12 +1088,21 @@ class fast_parser {
  public:
   static constexpr std::size_t fast_depth_limit = 128;
   fast_parser(std::string_view input,
-              const engine::format::parse_options& options) noexcept
+              const engine::format::parse_options& options, workspace& ws,
+              bool borrow_source, engine::document* reuse) noexcept
       : input_{input},
         options_{options},
         data_{input.data()},
-        size_{input.size()} {
+        size_{input.size()},
+        borrowed_source_{borrow_source},
+        scratch_(ws.scratch_buffer()),
+        key_arena_(ws.key_buffer()),
+        pending_(ws.pending_members()),
+        element_scratch_(ws.element_buffer()) {
     options_.max_depth = engine::format::effective_max_depth(options);
+    if (reuse != nullptr) {
+      builder_.adopt(std::move(*reuse));
+    }
   }
 
   bool run(engine::document& out) {
@@ -1047,7 +1110,8 @@ class fast_parser {
         options_.duplicates == engine::format::duplicate_keys::reject) {
       return false;
     }
-    text_reserve_ = size_ + size_ / 2 + 64;
+    text_reserve_ = borrowed_source_ ? std::size_t{64}
+                                     : size_ + size_ / 2 + 64;
     constexpr std::size_t kSmallInputLimit = 4096U;
     if (size_ > kSmallInputLimit) {
       skip_ws();
@@ -1072,7 +1136,8 @@ class fast_parser {
       builder_.reserve(size_ / 6 + 16, text_reserve_,
                        has_array ? size_ / 8 + 16 : 0,
                        has_object ? size_ / 12 + 16 : 0);
-      source_base_ = builder_.bind_source(input_);
+      source_base_ = borrowed_source_ ? builder_.bind_source_external(input_)
+                                      : builder_.bind_source(input_);
       source_bound_ = true;
     } else {
       skip_ws();
@@ -1102,6 +1167,11 @@ class fast_parser {
     out = builder_.finish(root);
     return true;
   }
+
+  engine::document release_document() {
+    return builder_.release_document();
+  }
+
  private:
   void skip_ws() noexcept {
     if (pos_ >= size_) {
@@ -1171,7 +1241,8 @@ class fast_parser {
     if (text_reserve_ != 0) {
       builder_.reserve(0, text_reserve_, 0, 0);
     }
-    source_base_ = builder_.bind_source(input_);
+    source_base_ = borrowed_source_ ? builder_.bind_source_external(input_)
+                                    : builder_.bind_source(input_);
     source_bound_ = true;
   }
 
@@ -2013,10 +2084,11 @@ class fast_parser {
   std::size_t size_ = 0;
   std::size_t pos_ = 0;
   std::uint32_t source_base_ = 0;
-  std::string scratch_;
-  std::string key_arena_;
-  std::vector<pending_member> pending_;
-  std::vector<std::uint32_t> element_scratch_;
+  bool borrowed_source_ = false;
+  std::string& scratch_;
+  std::string& key_arena_;
+  std::vector<pending_member>& pending_;
+  std::vector<std::uint32_t>& element_scratch_;
   std::size_t text_reserve_ = 0;
   bool source_bound_ = false;
 };
@@ -2302,15 +2374,12 @@ class fast_failure_parser {
   return state.run();
 }
 
-}  // namespace reflect::json::parser::detail
-
-export namespace reflect::json::parser {
-
-engine::result<engine::document> parse(
+inline engine::result<engine::document> parse_document(
     std::string_view input,
-    const engine::format::parse_options& options) {
+    const engine::format::parse_options& options, workspace& ws,
+    bool borrow_source, engine::document* reuse) {
   if (input.size() <= std::numeric_limits<std::uint32_t>::max() &&
-      detail::is_whitespace_only(input)) {
+      is_whitespace_only(input)) {
     engine::error error;
     error.offset = input.size();
     error.message = "unexpected end of input";
@@ -2318,14 +2387,19 @@ engine::result<engine::document> parse(
     engine::locate_error(input, error);
     return std::unexpected<engine::error>{std::move(error)};
   }
+  ws.reset();
   if (options.duplicates != engine::format::duplicate_keys::reject) {
-    detail::fast_parser state{input, options};
+    fast_parser state{input, options, ws, borrow_source, reuse};
     engine::document document;
     if (state.run(document)) {
       return document;
     }
-    detail::fast_failure_diagnostic diagnostic;
-    if (detail::diagnose_fast_failure(input, options, diagnostic)) {
+    ws.reset();
+    if (reuse != nullptr) {
+      *reuse = state.release_document();
+    }
+    fast_failure_diagnostic diagnostic;
+    if (diagnose_fast_failure(input, options, diagnostic)) {
       engine::error error;
       error.offset = diagnostic.offset;
       error.message = diagnostic.message;
@@ -2334,12 +2408,104 @@ engine::result<engine::document> parse(
       return std::unexpected<engine::error>{std::move(error)};
     }
   }
-  detail::parser state{input, options};
+  parser state{input, options, ws, borrow_source, reuse};
   return state.run();
+}
+
+inline engine::result<void> parse_into_document(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws,
+    bool borrow_source) {
+  engine::document storage = std::move(out);
+  engine::result<engine::document> parsed =
+      parse_document(input, options, ws, borrow_source, &storage);
+  if (!parsed) {
+    out = engine::document{};
+    return std::unexpected<engine::error>{std::move(parsed.error())};
+  }
+  out = std::move(*parsed);
+  return {};
+}
+}  // namespace reflect::json::parser::detail
+
+export namespace reflect::json::parser {
+
+engine::result<engine::document> parse(
+    std::string_view input, const engine::format::parse_options& options,
+    workspace& ws) {
+  return detail::parse_document(input, options, ws, false, nullptr);
+}
+
+engine::result<engine::document> parse(
+    std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_document(input, options, ws, false, nullptr);
 }
 
 engine::result<engine::document> parse(std::string_view input) {
   return parse(input, engine::format::parse_options{});
+}
+
+// Parses with unescaped string, key, and raw number ranges referencing the
+// caller's buffer instead of copying the input into the document text arena.
+// The input must stay alive and unmodified until the returned document is
+// destroyed. Sources of 2 GiB or more fall back to owned copying with identical
+// results.
+engine::result<engine::document> parse_borrowed(
+    std::string_view input, const engine::format::parse_options& options,
+    workspace& ws) {
+  return detail::parse_document(input, options, ws, true, nullptr);
+}
+
+engine::result<engine::document> parse_borrowed(
+    std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_document(input, options, ws, true, nullptr);
+}
+
+engine::result<engine::document> parse_borrowed(std::string_view input) {
+  return parse_borrowed(input, engine::format::parse_options{});
+}
+
+// Parses into `out`, reusing its node, element, member, and text capacity.
+// `out` is moved from before parsing; on success it holds the new document,
+// and on failure it is reset to an empty document.
+engine::result<void> parse_into(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws) {
+  return detail::parse_into_document(out, input, options, ws, false);
+}
+
+engine::result<void> parse_into(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_into_document(out, input, options, ws, false);
+}
+
+engine::result<void> parse_into(engine::document& out,
+                                std::string_view input) {
+  return parse_into(out, input, engine::format::parse_options{});
+}
+
+engine::result<void> parse_into_borrowed(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws) {
+  return detail::parse_into_document(out, input, options, ws, true);
+}
+
+engine::result<void> parse_into_borrowed(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_into_document(out, input, options, ws, true);
+}
+
+engine::result<void> parse_into_borrowed(engine::document& out,
+                                         std::string_view input) {
+  return parse_into_borrowed(out, input, engine::format::parse_options{});
 }
 
 }  // namespace reflect::json::parser
