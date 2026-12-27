@@ -74,6 +74,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, docs, tests, tooling:** CI: Wire ReflectSan witness budgets and align sanitize plans ([#204](https://github.com/wilkolbrzym/reflect/pull/204)).
 - **build, json, performance, tests:** Performance: Add tiny-document fast paths and streamline streaming validation ([#299](https://github.com/wilkolbrzym/reflect/pull/299)).
 - **build, ci, docs, tests, tooling:** CI: Add opt-in ReflectSan full/fuzz workflow and calibrate budgets ([#224](https://github.com/wilkolbrzym/reflect/pull/224)).
+- **api, json, parser, performance, tests:** Performance: Reduce small-document parse latency and avoid large-document probes ([#309](https://github.com/wilkolbrzym/reflect/pull/309)).
 
 ### Fixed
 
