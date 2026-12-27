@@ -3253,3 +3253,438 @@ line2")",
                           reference_events(*duplicate_canonical),
                           valid_duplicate);
     }};
+
+// @test lazy_scan.extended_corpus_parity
+[[maybe_unused]] static const registrar test_lazy_scan_extended_corpus_parity{
+    "lazy_scan.extended_corpus_parity", [] {
+      const std::vector<std::string> valid_corpus{
+          "null",
+          "true",
+          "false",
+          "0",
+          "-0",
+          "0.0",
+          "-0.0",
+          "1",
+          "-1",
+          "1.5",
+          "-1.5",
+          "1e0",
+          "1e+0",
+          "1e-0",
+          "0e10",
+          "1E10",
+          "1e-10",
+          "1234567890123456789",
+          "-9223372036854775808",
+          "18446744073709551615",
+          "\"\"",
+          "\"a\"",
+          "\"\\\"\"",
+          "\"\\\\\"",
+          "\"\\/\"",
+          "\"\\b\\f\\n\\r\\t\"",
+          "\"\\u0000\"",
+          "\"\\u001f\"",
+          "\"\\u007f\"",
+          "\"\\u0080\"",
+          "\"\\u00e9\"",
+          "\"\\u20ac\"",
+          "\"\\uD83D\\uDE00\"",
+          "\"plain text\"",
+          "\"0123456789abcdefghijklmnopqrstuvwxyz\"",
+          "\"0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz\"",
+          "[]",
+          "{}",
+          "[null]",
+          "[true,false]",
+          "[0,1,2,3,4,5,6,7]",
+          "[[[]]]",
+          "[{},[]]",
+          "{\"a\":1}",
+          "{\"a\":null,\"b\":true,\"c\":false}",
+          "{\"a\":0,\"b\":-1,\"c\":1.25,\"d\":1e5}",
+          "{\"a\":[],\"b\":{},\"c\":[1,2,3]}",
+          "{\"a\":{\"b\":{\"c\":{\"d\":1}}}}",
+          "{\"\":1}",
+          "{\" \":1}",
+          "{\"a b\":1}",
+          "{\"a\\tb\":1}",
+          "{\"a\\nb\":1}",
+          "{\"a\\\"b\":1}",
+          "{\"a\\\\b\":1}",
+          "{\"a\\u0000b\":1}",
+          "{\"a\\u00e9b\":1}",
+          "{\"a\\uD83D\\uDE00b\":1}",
+          "{\"a\":1,\"a\":2}",
+          "{\"a\":1,\"b\":2,\"a\":3}",
+          "{\"x\":{\"y\":[1,{\"z\":\"w\"}]}}",
+          "   null   ",
+          "\t\r\n true \t\r\n",
+          " \t\r\n [ 1 , 2 , 3 ] \n",
+          " { \"a\" : [ true , false , null ] } ",
+          "{\"long\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+          "[\"a\\nb\",\"c\\td\",\"e\\\"f\",\"g\\\\h\"]",
+          "{\"nested\":[[[[[{\"leaf\":42}]]]]]}",
+          "{\"num\":-12.345e-67,\"exp\":9.87e+65}",
+          bytes({'"', 0xC2, 0xA2, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80,
+                 '"'}),
+          bytes({'{', '"', 'k', 0xC3, 0xA9, '"', ':', '"', 'v', 0xE4, 0xB8,
+                 0xAD, '"', '}'}),
+      };
+      const std::vector<std::string> invalid_corpus{
+          "",
+          " ",
+          "\t\r\n",
+          "[",
+          "]",
+          "{",
+          "}",
+          "[1",
+          "{\"a\":1",
+          "{\"a\"",
+          "{\"a\":",
+          "{\"a\":1,",
+          "[1,",
+          "[1,]",
+          "{\"a\":1,}",
+          "[1 2]",
+          "[1;2]",
+          "{\"a\" 1}",
+          "{\"a\":1 \"b\":2}",
+          "{\"a\":1,,\"b\":2}",
+          "nul",
+          "nulll",
+          "tru",
+          "truee",
+          "fals",
+          "falsee",
+          "00",
+          "01",
+          "-",
+          "- 1",
+          "+1",
+          ".1",
+          "1.",
+          "1e",
+          "1e+",
+          "1e-",
+          "1e++1",
+          "0x10",
+          "\"",
+          "\"abc",
+          "\"a\\q\"",
+          "\"a\\u12\"",
+          "\"\\uD800\"",
+          "\"\\uDC00\"",
+          "\"\\uD800\\uD800\"",
+          "\"\\uD83D\\u0041\"",
+          bytes({'"', 0xFF, '"'}),
+          bytes({'"', 0xC3, '"'}),
+          bytes({'"', 0xE2, 0x82, '"'}),
+          bytes({'"', 0xF0, 0x9F, 0x98, '"'}),
+          bytes({'"', 'a', '\n', 'b', '"'}),
+          bytes({'"', 'a', '\t', 'b', '"'}),
+          "1 2",
+          "null x",
+          "[] []",
+          "[1] extra",
+          "{\"a\":1}{\"b\":2}",
+          "[1,2,3,4,5,6,7,8,9,]",
+          "{\"a\":[1,{\"b\":]}}",
+          "{\"a\":{\"b\":{\"c\":}}}",
+          bytes({0xC3, 0xA9}),
+          "\x01",
+      };
+      std::vector<parse_options> matrix;
+      for (const std::uint32_t depth : {0U, 1U, 2U, 8U, 64U}) {
+        for (const bool trailing : {false, true}) {
+          for (const bool utf8 : {false, true}) {
+            for (const duplicate_keys duplicates :
+                 {duplicate_keys::last_wins, duplicate_keys::first_wins,
+                  duplicate_keys::reject}) {
+              parse_options options;
+              options.max_depth = depth;
+              options.allow_trailing = trailing;
+              options.validate_utf8 = utf8;
+              options.duplicates = duplicates;
+              matrix.push_back(options);
+            }
+          }
+        }
+      }
+      for (const parse_options& options : matrix) {
+        for (const std::string& input : valid_corpus) {
+          expect_lazy_parity(input, options);
+        }
+        for (const std::string& input : invalid_corpus) {
+          expect_lazy_parity(input, options);
+        }
+      }
+    }};
+
+struct json_body_holder {
+  std::string json;
+  explicit json_body_holder(std::string_view body) {
+    json.reserve(body.size() * 2U + 2U);
+    json.push_back('"');
+    for (const char raw : body) {
+      const unsigned char ch = static_cast<unsigned char>(raw);
+      switch (ch) {
+        case '"':
+          json += "\\\"";
+          break;
+        case '\\':
+          json += "\\\\";
+          break;
+        case '\n':
+          json += "\\n";
+          break;
+        case '\t':
+          json += "\\t";
+          break;
+        case 0x01U:
+          json += "\\u0001";
+          break;
+        default:
+          if (ch < 0x20U) {
+            static constexpr char digits[] = "0123456789abcdef";
+            json += "\\u00";
+            json.push_back(digits[(ch >> 4U) & 0x0FU]);
+            json.push_back(digits[ch & 0x0FU]);
+          } else {
+            json.push_back(raw);
+          }
+          break;
+      }
+    }
+    json.push_back('"');
+  }
+};
+
+// @test lazy_scan.large_string_escape_blocks
+[[maybe_unused]] static const registrar test_lazy_scan_large_escape_blocks{
+    "lazy_scan.large_string_escape_blocks", [] {
+      const std::size_t lengths[] = {
+          0U, 1U, 7U, 8U, 9U, 15U, 16U, 17U, 31U, 32U, 33U, 63U, 64U,
+          65U, 127U, 128U, 129U, 255U, 256U, 257U, 511U, 512U, 513U,
+      };
+      for (const std::size_t length : lengths) {
+        for (const std::size_t escape_step : {std::size_t{0},
+                                              std::size_t{17},
+                                              std::size_t{63}}) {
+          std::string body;
+          body.reserve(length);
+          for (std::size_t i = 0; i < length; ++i) {
+            char ch = 'a';
+            if (escape_step != 0U && i % escape_step == 0U) {
+              switch ((i / escape_step) % 6U) {
+                case 0:
+                  ch = '"';
+                  break;
+                case 1:
+                  ch = '\\';
+                  break;
+                case 2:
+                  ch = '\n';
+                  break;
+                case 3:
+                  ch = '\t';
+                  break;
+                case 4:
+                  ch = '\x01';
+                  break;
+                default:
+                  ch = '/';
+                  break;
+              }
+            }
+            body.push_back(ch);
+          }
+          const json_body_holder holder{body};
+          expect_lazy_parity(holder.json, parse_options{});
+          parse_options lenient;
+          lenient.validate_utf8 = false;
+          expect_lazy_parity(holder.json, lenient);
+          auto scanned = lazy_document::scan(holder.json);
+          if (!scanned) {
+            fail("large string scan failed");
+          }
+          auto root = scanned->root();
+          if (!root || !root->is_string()) {
+            fail("large string root mismatch");
+          }
+          check_eq(root->as_string(), body);
+          check(scanned->validate().has_value(), "large string validate");
+        }
+      }
+    }};
+
+// @test lazy_scan.view_extended_cache_replay
+[[maybe_unused]] static const registrar test_lazy_scan_view_extended_cache_replay{
+    "lazy_scan.view_extended_cache_replay", [] {
+      using reflect::json::lazy::view;
+      const std::string multiple =
+          "{\"a\":{\"x\":1,\"y\":[10,11]},\"b\":{\"x\":2,\"y\":[20,21]},"
+          "\"c\":{\"x\":3,\"y\":[30,31]},\"d\":{\"x\":4,\"y\":[40,41]},"
+          "\"e\":{\"x\":5,\"y\":[50,51]},\"f\":{\"x\":6,\"y\":[60,61]},"
+          "\"g\":[1,2,3,4,5,6,7,8],\"h\":{\"nested\":{\"deep\":\"value\"}}}";
+      auto lazy = lazy_document::scan(multiple);
+      if (!lazy) {
+        fail("extended cache scan failed");
+      }
+      auto root = lazy->root();
+      if (!root || !root->is_object()) {
+        fail("extended cache root failed");
+      }
+      auto count_result = root->count_elements();
+      if (!count_result) {
+        fail("extended cache count failed");
+        return;
+      }
+      check_eq(*count_result, std::size_t{8});
+      const std::vector<std::string> keys{"a", "b", "c", "d",
+                                          "e", "f", "g", "h"};
+      for (const std::string& key : keys) {
+        auto found = root->find_field(key);
+        if (!found || !found->has_value()) {
+          fail("extended cache lookup failed for " + key);
+          continue;
+        }
+        if (key != "g" && key != "h") {
+          auto x = (*found)->find_field("x");
+          if (!x || !x->has_value()) {
+            fail("extended cache nested lookup failed for " + key);
+            continue;
+          }
+          const std::int64_t expected =
+              static_cast<std::int64_t>(key[0] - 'a' + 1);
+          check_eq((*x)->as_int64(), expected);
+          auto y = (*found)->find_field("y");
+          if (!y || !y->has_value()) {
+            fail("extended cache nested array failed for " + key);
+            continue;
+          }
+          auto nested_count_result = (*y)->count_elements();
+          if (!nested_count_result ||
+              *nested_count_result != std::size_t{2}) {
+            fail("extended cache nested array count failed for " + key);
+          }
+          for (std::size_t i = 0; i < 2; ++i) {
+            auto item = (*y)->at_index(i);
+            if (!item || !item->has_value()) {
+              fail("extended cache nested index failed for " + key);
+              continue;
+            }
+            const std::int64_t base =
+                static_cast<std::int64_t>((key[0] - 'a' + 1) * 10);
+            check_eq((*item)->as_int64(),
+                     base + static_cast<std::int64_t>(i));
+          }
+        }
+      }
+      auto g = root->find_field("g");
+      if (!g || !g->has_value()) {
+        fail("extended cache array lookup failed");
+      } else {
+        for (std::size_t target : {std::size_t{7}, std::size_t{0},
+                                   std::size_t{4}, std::size_t{7},
+                                   std::size_t{2}}) {
+          auto item = (*g)->at_index(target);
+          if (!item || !item->has_value() ||
+              (*item)->as_int64() != static_cast<std::int64_t>(target + 1)) {
+            fail("extended cache array index mismatch");
+          }
+        }
+        auto missing = (*g)->at_index(8);
+        if (!missing || missing->has_value()) {
+          fail("extended cache array out of range mismatch");
+        }
+      }
+      auto h = root->find_field("h");
+      if (!h || !h->has_value()) {
+        fail("extended cache deep lookup failed");
+      } else {
+        auto nested = (*h)->find_field("nested");
+        if (!nested || !nested->has_value()) {
+          fail("extended cache deep nested lookup failed");
+        } else {
+          auto deep = (*nested)->find_field("deep");
+          if (!deep || !deep->has_value() ||
+              (*deep)->as_string() != "value") {
+            fail("extended cache deep value mismatch");
+          }
+        }
+      }
+      view copied = *root;
+      view moved = std::move(copied);
+      auto copied_count = moved.count_elements();
+      if (!copied_count || *copied_count != 8) {
+        fail("moved view count mismatch");
+      }
+      std::size_t members = 0;
+      auto iterated = moved.for_each_member(
+          [&](std::string_view key, view item) {
+            ++members;
+            if (!item.valid()) {
+              fail("extended cache callback invalid view");
+            }
+            if (key.empty()) {
+              fail("extended cache callback empty key");
+            }
+          });
+      if (!iterated || members != 8) {
+        fail("extended cache iteration mismatch");
+      }
+
+      const std::string malformed =
+          "{\"a\":{\"x\":1},\"b\":[1,2,3],\"c\":{\"y\":2},\"d\":}";
+      auto canonical = reflect::json::scanner::build(malformed);
+      check(!canonical.has_value(), "extended malformed canonical rejects");
+      parse_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      auto malformed_doc = lazy_document::scan(malformed, first_options);
+      if (!malformed_doc) {
+        fail("extended malformed scan failed");
+      }
+      auto malformed_root = malformed_doc->root();
+      if (!malformed_root) {
+        fail("extended malformed root failed");
+      }
+      auto a = malformed_root->find_field("a");
+      if (!a || !a->has_value()) {
+        fail("extended malformed prefix lookup failed");
+      }
+      auto b = malformed_root->find_field("b");
+      if (!b || !b->has_value()) {
+        fail("extended malformed array prefix failed");
+      } else {
+        auto item = (*b)->at_index(2);
+        if (!item || !item->has_value() || (*item)->as_int64() != 3) {
+          fail("extended malformed array index failed");
+        }
+      }
+      auto d = malformed_root->find_field("d");
+      if (d) {
+        fail("extended malformed lookup must error");
+      }
+      if (!canonical) {
+        expect_same_error(d.error(), canonical.error(), malformed);
+      }
+      auto d_again = malformed_root->find_field("d");
+      if (d_again) {
+        fail("extended malformed lookup replay must error");
+      }
+      if (!canonical) {
+        expect_same_error(d_again.error(), canonical.error(), malformed);
+      }
+      auto a_again = malformed_root->find_field("a");
+      if (!a_again || !a_again->has_value()) {
+        fail("extended malformed cached prefix lost");
+      }
+      auto true_root = reflect::json::lazy::view{};
+      check(!true_root.valid(), "default view must be invalid");
+      check(true_root.source().empty(), "default view source empty");
+      check(true_root.kind() == reflect::json::scanner::token_kind::null_value,
+            "default view kind null");
+    }};
