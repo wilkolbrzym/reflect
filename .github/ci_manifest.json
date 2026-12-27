@@ -501,6 +501,24 @@
       "scope": "core"
     },
     {
+      "exact": "src/formats/json/float_format.cppm",
+      "build": true,
+      "suites": [
+        "serializer",
+        "reflection"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/float_format_tables.cpp",
+      "build": true,
+      "suites": [
+        "serializer",
+        "reflection"
+      ],
+      "scope": "core"
+    },
+    {
       "exact": "src/formats/json/reflect.cppm",
       "build": true,
       "suites": [
