@@ -215,6 +215,8 @@ class document {
   kind type() const noexcept;
   bool contains(std::string_view key) const noexcept;
   value operator[](std::string_view key) const noexcept;
+  template <std::size_t N>
+  value operator[](const char (&key)[N]) const noexcept;
   value operator[](std::size_t index) const noexcept;
 
   template <std::integral I>
@@ -245,6 +247,11 @@ class document {
 - `get_bool()`, `get_int64()`, `get_double()`, and `get_string()` forward to
   the root value and follow the checked scalar accessor contract below. An
   empty document root is null and fails with `type_mismatch`.
+- Character-array `operator[]` treats `key[N]` as an `N-1` byte key (excluding
+  the terminating NUL), matching the on-demand API. It avoids constructing a
+  `std::string_view` and uses fixed-size key comparisons, so short string
+  literals are compared inline. The behavior and missing-key semantics are
+  identical to the `std::string_view` overload.
 - `key_at`, `find`, `elements`, `members`, and `items` forward to the root
   view and follow the same contracts as the `value` members below.
 - The integral overload excludes `bool` and `char` so `doc[0]` selects the
@@ -301,6 +308,8 @@ class value {
   bool empty() const noexcept;
   bool contains(std::string_view key) const noexcept;
   value operator[](std::string_view key) const noexcept;
+  template <std::size_t N>
+  value operator[](const char (&key)[N]) const noexcept;
   value operator[](std::size_t index) const noexcept;
 
   template <std::integral I>
@@ -376,6 +385,11 @@ Structure:
 
 - `size()` is the array/object element count or the string byte length; scalars
   have size 0.
+- `operator[](std::string_view)` and character-array `operator[](key)` look up
+  object members; a missing key on an object resolves to the stored null node,
+  which is valid, while non-object handles and invalid handles yield an
+  invalid handle. Character-array lookups combine length filtering with
+  fixed-size or overlapping short-key comparisons and never read past the key.
 - `operator[](std::size_t)` reads an array element or an object member by
   position. Missing keys, wrong kinds, and out-of-range indices return a null
   view. For low-level documents that retain duplicate object members, key
