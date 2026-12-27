@@ -114,6 +114,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, ci, docs, tests, tooling:** Own report entry text and validate C ABI enums ([#185](https://github.com/wilkolbrzym/reflect/pull/185)).
 - **build, ci, docs, tests, tooling:** Handle versioned GCC flags and run on-demand TSan tests ([#202](https://github.com/wilkolbrzym/reflect/pull/202)).
 - **build, json, tests:** Construct builder root without optional::emplace ([#295](https://github.com/wilkolbrzym/reflect/pull/295)).
+- **api, build, ci, docs, json, parser, reflection, serializer, tests, tooling:** Harden deep extraction, IO errors, duplicate fields, and builder limits ([#315](https://github.com/wilkolbrzym/reflect/pull/315)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
