@@ -16,6 +16,8 @@ struct write_options {
   bool escape_non_ascii = false;
   bool trailing_newline = false;
 };
+
+inline constexpr std::size_t max_pretty_indent = 65536U;
 ```
 
 - `pretty`: when false, emit compact JSON. When true, emit newline-separated
@@ -23,7 +25,11 @@ struct write_options {
   `indent * depth` spaces; objects use `"key": value` (one space after the
   colon); empty containers stay `{}`/`[]`; a scalar root is emitted as-is.
 - `indent`: spaces per pretty-printing depth level. `0` emits newlines with no
-  indentation spaces.
+  indentation spaces. When `pretty` is true, `indent` must not exceed
+  `max_pretty_indent` (65536); larger values throw `std::invalid_argument`
+  with message `write_options::indent exceeds maximum supported value`.
+  `stringify_to` validates options before clearing `out`. When `pretty` is
+  false, `indent` is ignored.
 - `sort_keys`: sort object keys recursively by decoded UTF-8 byte order
   (unsigned byte comparison); stable for duplicate keys.
 - `escape_non_ascii`: emit non-ASCII code points as lowercase `\uXXXX`
