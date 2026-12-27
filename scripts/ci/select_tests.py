@@ -63,7 +63,7 @@ BUDGET_FLOORS = {
     "normal": 5,
     "asan": 5,
     "ubsan": 5,
-    "reflectsan": 15,
+    "reflectsan": 10,
     "fuzz": 2,
     "stress": 15,
 }
@@ -71,7 +71,7 @@ BUDGET_CEILINGS = {
     "normal": 20,
     "asan": 20,
     "ubsan": 20,
-    "reflectsan": 70,
+    "reflectsan": 60,
     "fuzz": 10,
     "stress": 120,
 }
@@ -88,7 +88,7 @@ BUDGET_ROWS = {
         "normal": 5,
         "asan": 5,
         "ubsan": 5,
-        "reflectsan": 20,
+        "reflectsan": 15,
         "fuzz": 2,
         "stress": 20,
     },
@@ -96,7 +96,7 @@ BUDGET_ROWS = {
         "normal": 5,
         "asan": 10,
         "ubsan": 10,
-        "reflectsan": 25,
+        "reflectsan": 20,
         "fuzz": 2,
         "stress": 30,
     },
@@ -104,7 +104,7 @@ BUDGET_ROWS = {
         "normal": 10,
         "asan": 15,
         "ubsan": 15,
-        "reflectsan": 40,
+        "reflectsan": 30,
         "fuzz": 5,
         "stress": 45,
     },
@@ -112,7 +112,7 @@ BUDGET_ROWS = {
         "normal": 15,
         "asan": 15,
         "ubsan": 15,
-        "reflectsan": 50,
+        "reflectsan": 40,
         "fuzz": 5,
         "stress": 60,
     },
@@ -120,7 +120,7 @@ BUDGET_ROWS = {
         "normal": 10,
         "asan": 10,
         "ubsan": 10,
-        "reflectsan": 35,
+        "reflectsan": 25,
         "fuzz": 3,
         "stress": 30,
     },
@@ -678,6 +678,7 @@ TEST_LABEL_MAP = {
     "tests/stability/test_stability.cpp": {"stability"},
     "tests/stability/test_final_edge.cpp": {"final"},
     "tests/parser/test_perf_dom.cpp": {"perf_dom"},
+    "tests/dom/test_dom.cpp": {"dom"},
     "tests/ondemand/test_perf_typed.cpp": {"perf_typed"},
     "tests/simd/test_perf_simd.cpp": {"perf_simd"},
     "tests/architecture/test_architecture.cpp": {"style", "architecture"},
@@ -735,6 +736,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"patch"}
     if path.startswith("src/formats/json/pointer.cppm"):
         return True, {"api"}
+    if path.startswith("src/formats/json/dom.cppm"):
+        return True, {"dom", "parser", "stream", "validate"}
     if path.startswith("src/formats/json/json.cppm"):
         return True, {
             "scanner",
@@ -748,6 +751,7 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
             "builder",
             "io",
             "patch",
+            "dom",
         }
     test_labels = TEST_LABEL_MAP.get(path)
     if test_labels is not None:
@@ -785,6 +789,7 @@ AREA_LABEL_TESTS = {
     "area: json": {
         "builder",
         "clean",
+        "dom",
         "io",
         "ondemand",
         "parser",
