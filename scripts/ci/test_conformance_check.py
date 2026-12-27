@@ -795,6 +795,32 @@ def main() -> int:
         "reflectsan.yml target job missing required item: actions/upload-artifact@v7",
     )
     expect_error(
+        "cmake embedded module source path",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                '"${CMAKE_CURRENT_SOURCE_DIR}/${source}"',
+                '"${CMAKE_SOURCE_DIR}/${source}"',
+            ),
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt must not use CMAKE_SOURCE_DIR",
+    )
+    expect_error(
+        "cmake embedded test source path",
+        lambda root: (root / "tests" / "CMakeLists.txt").write_text(
+            (root / "tests" / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                'REFLECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"',
+                'REFLECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"',
+            ),
+            encoding="utf-8",
+        ),
+        "tests/CMakeLists.txt must not use CMAKE_SOURCE_DIR",
+    )
+    expect_error(
         "reflectsan workflow gate isolation",
         lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
             (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

@@ -410,3 +410,15 @@ bool valid_marker_name(std::string_view name) {
       check(contains(presets, "g++-16") && contains(presets, "clang++-23"),
             "CMake presets name supported compilers");
     }};
+
+// @test conformance.cmake.embedded_source_paths
+[[maybe_unused]] static const registrar test_conformance_cmake_embedded_source_paths{
+    "conformance.cmake.embedded_source_paths", [] {
+      const std::string cmake = read_file(source_root / "CMakeLists.txt");
+      check(!contains(cmake, "${CMAKE_SOURCE_DIR}"),
+            "CMakeLists.txt does not resolve Reflect sources via CMAKE_SOURCE_DIR");
+      const std::string tests_cmake =
+          read_file(source_root / "tests" / "CMakeLists.txt");
+      check(!contains(tests_cmake, "${CMAKE_SOURCE_DIR}"),
+            "tests/CMakeLists.txt does not resolve Reflect sources via CMAKE_SOURCE_DIR");
+    }};

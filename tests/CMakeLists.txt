@@ -55,7 +55,7 @@ target_link_libraries(reflect_tests PRIVATE reflect::reflect)
 target_compile_definitions(
   reflect_tests
   PRIVATE
-    REFLECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    REFLECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

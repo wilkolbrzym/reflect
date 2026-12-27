@@ -1041,6 +1041,21 @@ def check_avx2_fastpaths(root: Path, errors: list[str]) -> None:
             errors.append(message)
 
 
+def check_embedded_cmake_paths(root: Path, errors: list[str]) -> None:
+    """Keep project-owned CMake paths valid for add_subdirectory consumers."""
+    if "${CMAKE_SOURCE_DIR}" in read(root / "CMakeLists.txt"):
+        errors.append(
+            "CMakeLists.txt must not use CMAKE_SOURCE_DIR; use "
+            "CMAKE_CURRENT_SOURCE_DIR or PROJECT_SOURCE_DIR so embedded "
+            "add_subdirectory and FetchContent builds resolve Reflect sources"
+        )
+    if "${CMAKE_SOURCE_DIR}" in read(root / "tests" / "CMakeLists.txt"):
+        errors.append(
+            "tests/CMakeLists.txt must not use CMAKE_SOURCE_DIR; use "
+            "PROJECT_SOURCE_DIR so embedded builds resolve Reflect tests"
+        )
+
+
 def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
@@ -1055,6 +1070,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_reflectsan_workflow(root, errors)
     check_release_policy(root, errors)
     check_avx2_fastpaths(root, errors)
+    check_embedded_cmake_paths(root, errors)
     check_ci(root, errors)
     return errors
 

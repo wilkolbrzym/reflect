@@ -157,7 +157,7 @@ endif()
 function(reflect_configure_library target)
   set(module_sources "")
   foreach(source IN LISTS REFLECT_MODULE_SOURCES)
-    list(APPEND module_sources "${CMAKE_SOURCE_DIR}/${source}")
+    list(APPEND module_sources "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
   endforeach()
   target_sources(
     ${target}
@@ -169,8 +169,8 @@ function(reflect_configure_library target)
   target_sources(
     ${target}
     PRIVATE
-      "${CMAKE_SOURCE_DIR}/src/sanitize/runtime_impl.cpp"
-      "${CMAKE_SOURCE_DIR}/src/formats/json/scanner_impl.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/sanitize/runtime_impl.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/scanner_impl.cpp"
   )
 
   target_compile_features(${target} PUBLIC cxx_std_26)
