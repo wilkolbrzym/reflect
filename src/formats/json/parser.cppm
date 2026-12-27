@@ -27,6 +27,46 @@ import reflect.sanitize.core;
 import reflect.sanitize.runtime;
 #endif
 
+export namespace reflect::json::parser {
+
+// Reusable parse scratch space for a stateful parser. It retains the
+// pending-member, element, key-decode, and string-decode buffers across parse
+// calls; reset() clears their sizes without releasing capacity. A workspace is
+// move-only and is not synchronized: one workspace must not be used by
+// concurrent parses.
+class workspace {
+ public:
+  workspace() noexcept = default;
+  workspace(workspace&&) noexcept = default;
+  workspace& operator=(workspace&&) noexcept = default;
+  workspace(const workspace&) = delete;
+  workspace& operator=(const workspace&) = delete;
+
+  void reset() noexcept {
+    scratch_.clear();
+    key_arena_.clear();
+    pending_.clear();
+    element_scratch_.clear();
+  }
+
+  std::string& scratch_buffer() noexcept { return scratch_; }
+  std::string& key_buffer() noexcept { return key_arena_; }
+  std::vector<engine::builder::range_entry>& pending_members() noexcept {
+    return pending_;
+  }
+  std::vector<std::uint32_t>& element_buffer() noexcept {
+    return element_scratch_;
+  }
+
+ private:
+  std::string scratch_;
+  std::string key_arena_;
+  std::vector<engine::builder::range_entry> pending_;
+  std::vector<std::uint32_t> element_scratch_;
+};
+
+}  // namespace reflect::json::parser
+
 namespace reflect::json::parser::detail {
 
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -38,6 +78,15 @@ inline void sanitize_decoded_string(std::string_view decoded) noexcept {
 
 inline bool is_digit(char value) noexcept {
   return value >= '0' && value <= '9';
+}
+
+inline bool is_whitespace_only(std::string_view input) noexcept {
+  for (const char byte : input) {
+    if (byte != ' ' && byte != '\t' && byte != '\n' && byte != '\r') {
+      return false;
+    }
+  }
+  return true;
 }
 
 inline engine::error_code code_for_message(std::string_view message) noexcept {
@@ -190,10 +239,21 @@ enum class number_result : std::uint8_t {
 class parser {
  public:
   parser(std::string_view input,
-         const engine::format::parse_options& options) noexcept
-      : input_{input}, cursor_{input}, options_{options} {
+         const engine::format::parse_options& options, workspace& ws,
+         bool borrow_source, engine::document* reuse) noexcept
+      : input_{input},
+        cursor_{input},
+        options_{options},
+        borrowed_source_{borrow_source},
+        scratch_(ws.scratch_buffer()),
+        key_arena_(ws.key_buffer()),
+        pending_(ws.pending_members()),
+        element_scratch_(ws.element_buffer()) {
     cursor_.validate_utf8 = options.validate_utf8;
     options_.max_depth = engine::format::effective_max_depth(options);
+    if (reuse != nullptr) {
+      builder_.adopt(std::move(*reuse));
+    }
   }
 
   engine::result<engine::document> run() {
@@ -230,11 +290,18 @@ class parser {
     }
     const std::size_t input_size = input_.size();
     const std::size_t text_reserve =
-        input_size + input_size / 2 + 64;
-    builder_.reserve(input_size / 6 + 16, text_reserve, input_size / 8 + 16,
-                     input_size / 12 + 16);
+        borrowed_source_ ? std::size_t{64}
+                         : input_size + input_size / 2 + 64;
+    const bool has_array =
+        std::memchr(input_.data(), '[', input_size) != nullptr;
+    const bool has_object =
+        std::memchr(input_.data(), '{', input_size) != nullptr;
+    builder_.reserve(input_size / 6 + 16, text_reserve,
+                     has_array ? input_size / 8 + 16 : 0,
+                     has_object ? input_size / 12 + 16 : 0);
     key_arena_.reserve(64);
-    source_base_ = builder_.bind_source(input_);
+    source_base_ = borrowed_source_ ? builder_.bind_source_external(input_)
+                                    : builder_.bind_source(input_);
     skip_whitespace();
     std::uint32_t root = 0;
     if (!parse_value(root, 0)) {
@@ -1005,10 +1072,11 @@ class parser {
   engine::format::parse_options options_{};
   std::size_t pos_ = 0;
   std::uint32_t source_base_ = 0;
-  std::string scratch_;
-  std::string key_arena_;
-  std::vector<pending_member> pending_;
-  std::vector<std::uint32_t> element_scratch_;
+  bool borrowed_source_ = false;
+  std::string& scratch_;
+  std::string& key_arena_;
+  std::vector<pending_member>& pending_;
+  std::vector<std::uint32_t>& element_scratch_;
 };
 
 // Valid-input fast parser. It builds the same document as parser using
@@ -1020,12 +1088,21 @@ class fast_parser {
  public:
   static constexpr std::size_t fast_depth_limit = 128;
   fast_parser(std::string_view input,
-              const engine::format::parse_options& options) noexcept
+              const engine::format::parse_options& options, workspace& ws,
+              bool borrow_source, engine::document* reuse) noexcept
       : input_{input},
         options_{options},
         data_{input.data()},
-        size_{input.size()} {
+        size_{input.size()},
+        borrowed_source_{borrow_source},
+        scratch_(ws.scratch_buffer()),
+        key_arena_(ws.key_buffer()),
+        pending_(ws.pending_members()),
+        element_scratch_(ws.element_buffer()) {
     options_.max_depth = engine::format::effective_max_depth(options);
+    if (reuse != nullptr) {
+      builder_.adopt(std::move(*reuse));
+    }
   }
 
   bool run(engine::document& out) {
@@ -1033,11 +1110,52 @@ class fast_parser {
         options_.duplicates == engine::format::duplicate_keys::reject) {
       return false;
     }
-    const std::size_t text_reserve = size_ + size_ / 2 + 64;
-    builder_.reserve(size_ / 6 + 16, text_reserve, size_ / 8 + 16,
-                     size_ / 12 + 16);
-    source_base_ = builder_.bind_source(input_);
-    skip_ws();
+    text_reserve_ = borrowed_source_ ? std::size_t{64}
+                                     : size_ + size_ / 2 + 64;
+    constexpr std::size_t kSmallInputLimit = 4096U;
+    if (size_ > kSmallInputLimit) {
+      skip_ws();
+      if (pos_ >= size_) {
+        return false;
+      }
+      // Classify large inputs with a bounded probe starting at the root value
+      // so number-only payloads do not reserve unused container storage while
+      // still avoiding a scan of the full payload. Reserve is a capacity hint;
+      // stores grow on demand for any structure beyond the probed prefix.
+      constexpr std::size_t kCapacityProbeLimit = 4096U;
+      const std::size_t remaining = size_ - pos_;
+      const std::size_t probe =
+          remaining < kCapacityProbeLimit ? remaining : kCapacityProbeLimit;
+      const char root_byte = data_[pos_];
+      const bool has_array =
+          root_byte == '[' ||
+          std::memchr(data_ + pos_, '[', probe) != nullptr;
+      const bool has_object =
+          root_byte == '{' ||
+          std::memchr(data_ + pos_, '{', probe) != nullptr;
+      builder_.reserve(size_ / 6 + 16, text_reserve_,
+                       has_array ? size_ / 8 + 16 : 0,
+                       has_object ? size_ / 12 + 16 : 0);
+      source_base_ = borrowed_source_ ? builder_.bind_source_external(input_)
+                                      : builder_.bind_source(input_);
+      source_bound_ = true;
+    } else {
+      skip_ws();
+      if (pos_ >= size_) {
+        return false;
+      }
+      const char root_byte = data_[pos_];
+      if (root_byte == '[' || root_byte == '{') {
+        const bool has_array =
+            root_byte == '[' || std::memchr(data_, '[', size_) != nullptr;
+        const bool has_object =
+            root_byte == '{' || std::memchr(data_, '{', size_) != nullptr;
+        const bool has_string = std::memchr(data_, '"', size_) != nullptr;
+        builder_.reserve(size_ / 6 + 16, has_string ? text_reserve_ : 0,
+                         has_array ? size_ / 8 + 16 : 0,
+                         has_object ? size_ / 12 + 16 : 0);
+      }
+    }
     std::uint32_t root = 0;
     if (!parse_value(root, 0)) {
       return false;
@@ -1049,6 +1167,11 @@ class fast_parser {
     out = builder_.finish(root);
     return true;
   }
+
+  engine::document release_document() {
+    return builder_.release_document();
+  }
+
  private:
   void skip_ws() noexcept {
     if (pos_ >= size_) {
@@ -1112,6 +1235,21 @@ class fast_parser {
       }
     }
     return skip_ws_peek_slow(current);
+  }
+
+  [[gnu::noinline]] void bind_source_on_demand() noexcept {
+    if (text_reserve_ != 0) {
+      builder_.reserve(0, text_reserve_, 0, 0);
+    }
+    source_base_ = borrowed_source_ ? builder_.bind_source_external(input_)
+                                    : builder_.bind_source(input_);
+    source_bound_ = true;
+  }
+
+  [[gnu::always_inline]] inline void ensure_source_bound() noexcept {
+    if (!source_bound_) {
+      bind_source_on_demand();
+    }
   }
 
   enum class string_event : std::uint8_t { continue_scan, done, fail };
@@ -1487,6 +1625,7 @@ class fast_parser {
 
   [[gnu::always_inline]] inline void set_double_range(
       std::uint32_t& out, const char* start, const char* stop) noexcept {
+    ensure_source_bound();
     const std::size_t offset = static_cast<std::size_t>(start - data_);
     const std::size_t length = static_cast<std::size_t>(stop - start);
     pos_ = static_cast<std::size_t>(stop - data_);
@@ -1754,6 +1893,7 @@ class fast_parser {
               data_ + key_quote + 1U, key_stop - key_quote - 1U});
         }
 #endif
+        ensure_source_bound();
         key_offset =
             static_cast<std::uint32_t>(source_base_ + key_quote + 1U);
         key_length =
@@ -1912,6 +2052,7 @@ class fast_parser {
                 data_ + quote_pos + 1U, stop - quote_pos - 1U});
           }
 #endif
+          ensure_source_bound();
           out = builder_.make_string_range(
               static_cast<std::uint32_t>(source_base_ + quote_pos + 1U),
               static_cast<std::uint32_t>(stop - quote_pos - 1U));
@@ -1943,32 +2084,428 @@ class fast_parser {
   std::size_t size_ = 0;
   std::size_t pos_ = 0;
   std::uint32_t source_base_ = 0;
-  std::string scratch_;
-  std::string key_arena_;
-  std::vector<pending_member> pending_;
-  std::vector<std::uint32_t> element_scratch_;
+  bool borrowed_source_ = false;
+  std::string& scratch_;
+  std::string& key_arena_;
+  std::vector<pending_member>& pending_;
+  std::vector<std::uint32_t>& element_scratch_;
+  std::size_t text_reserve_ = 0;
+  bool source_bound_ = false;
 };
 
+struct fast_failure_diagnostic {
+  std::size_t offset = 0;
+  const char* message = nullptr;
+  engine::error_code code = engine::error_code::syntax;
+};
+
+// Cold failure-only diagnostic pass. It runs only after fast_parser rejects an
+// input, parses the same grammar without building a document, and reports the
+// canonical parser diagnostic for structural, literal, trailing-data, and
+// depth failures. Any string/number form whose lexer error text depends on the
+// full validator returns false so parser::run() reports the exact diagnostic.
+class fast_failure_parser {
+ public:
+  fast_failure_parser(std::string_view input,
+                      const engine::format::parse_options& options,
+                      fast_failure_diagnostic& diagnostic) noexcept
+      : data_{input.data()},
+        size_{input.size()},
+        max_depth_{engine::format::effective_max_depth(options)},
+        allow_trailing_{options.allow_trailing},
+        diagnostic_{diagnostic} {}
+
+  bool run() noexcept {
+    skip_ws();
+    if (pos_ >= size_) {
+      return false;
+    }
+    if (!parse_value(0)) {
+      return has_diagnostic_;
+    }
+    skip_ws();
+    if (pos_ != size_ && !allow_trailing_) {
+      return fail(pos_, "unexpected trailing data");
+    }
+    return false;
+  }
+
+ private:
+  static bool is_ws(char byte) noexcept {
+    return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
+  }
+
+  void skip_ws() noexcept {
+    while (pos_ < size_ && is_ws(data_[pos_])) {
+      ++pos_;
+    }
+  }
+
+  bool skip_ws_peek(char& current) noexcept {
+    skip_ws();
+    if (pos_ >= size_) {
+      return false;
+    }
+    current = data_[pos_];
+    return true;
+  }
+
+  bool unknown() noexcept { return false; }
+
+  bool fail(std::size_t offset, const char* message) noexcept {
+    diagnostic_.offset = offset;
+    diagnostic_.message = message;
+    diagnostic_.code = code_for_message(message);
+    has_diagnostic_ = true;
+    return false;
+  }
+
+  bool expect_literal(std::string_view literal) noexcept {
+    const std::size_t start = pos_;
+    if (start + literal.size() <= size_ &&
+        std::memcmp(data_ + start, literal.data(), literal.size()) == 0) {
+      pos_ = start + literal.size();
+      return true;
+    }
+    std::size_t offset = start;
+    while (offset < size_ && offset - start < literal.size() &&
+           data_[offset] == literal[offset - start]) {
+      ++offset;
+    }
+    return fail(offset, "invalid literal");
+  }
+
+  bool skip_plain_string() noexcept {
+    std::size_t index = pos_ + 1U;
+    while (index < size_) {
+      const unsigned char byte =
+          static_cast<unsigned char>(data_[index]);
+      if (byte == 0x22U) {
+        pos_ = index + 1U;
+        return true;
+      }
+      if (byte < 0x20U || byte == 0x5CU || byte >= 0x80U) {
+        return unknown();
+      }
+      ++index;
+    }
+    return unknown();
+  }
+
+  bool skip_number() noexcept {
+    const std::size_t start = pos_;
+    std::size_t index = pos_;
+    bool negative = false;
+    if (index < size_ && data_[index] == '-') {
+      negative = true;
+      ++index;
+    }
+    if (index >= size_) {
+      return unknown();
+    }
+    const std::size_t digits_start = index;
+    if (data_[index] == '0') {
+      ++index;
+      if (index < size_ && is_digit(data_[index])) {
+        return unknown();
+      }
+    } else if (data_[index] >= '1' && data_[index] <= '9') {
+      while (index < size_ && is_digit(data_[index])) {
+        ++index;
+      }
+    } else {
+      return unknown();
+    }
+    if (index < size_ &&
+        (data_[index] == '.' || data_[index] == 'e' || data_[index] == 'E')) {
+      return unknown();
+    }
+    const std::size_t digits = index - digits_start;
+    if (digits > 19U) {
+      return unknown();
+    }
+    std::uint64_t magnitude = 0;
+    for (std::size_t cursor = digits_start; cursor < index; ++cursor) {
+      magnitude = magnitude * 10U +
+                  static_cast<std::uint64_t>(data_[cursor] - '0');
+    }
+    constexpr std::uint64_t positive_limit =
+        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    constexpr std::uint64_t negative_limit = positive_limit + 1ULL;
+    if (negative) {
+      if (magnitude > negative_limit) {
+        return unknown();
+      }
+    } else if (magnitude > positive_limit) {
+      return unknown();
+    }
+    static_cast<void>(start);
+    pos_ = index;
+    return true;
+  }
+
+  bool parse_array(std::size_t depth) noexcept {
+    if (depth >= max_depth_ || depth >= 1024U) {
+      return fail(pos_, "maximum nesting depth exceeded");
+    }
+    if (depth >= fast_parser::fast_depth_limit) {
+      return unknown();
+    }
+    ++pos_;
+    char first = 0;
+    if (!skip_ws_peek(first)) {
+      return fail(pos_, "unterminated array");
+    }
+    if (first == ']') {
+      ++pos_;
+      return true;
+    }
+    while (true) {
+      if (!parse_value(depth + 1U)) {
+        return false;
+      }
+      char separator = 0;
+      if (!skip_ws_peek(separator)) {
+        return fail(pos_, "expected ',' or ']'");
+      }
+      if (separator == ',') {
+        ++pos_;
+        continue;
+      }
+      if (separator == ']') {
+        ++pos_;
+        return true;
+      }
+      return fail(pos_, "expected ',' or ']'");
+    }
+  }
+
+  bool parse_object(std::size_t depth) noexcept {
+    if (depth >= max_depth_ || depth >= 1024U) {
+      return fail(pos_, "maximum nesting depth exceeded");
+    }
+    if (depth >= fast_parser::fast_depth_limit) {
+      return unknown();
+    }
+    ++pos_;
+    char first = 0;
+    if (!skip_ws_peek(first)) {
+      return fail(pos_, "unterminated object");
+    }
+    if (first == '}') {
+      ++pos_;
+      return true;
+    }
+    while (true) {
+      char next = 0;
+      if (!skip_ws_peek(next)) {
+        return fail(pos_, "unterminated object");
+      }
+      if (next != '"') {
+        return fail(pos_, "expected string key");
+      }
+      if (!skip_plain_string()) {
+        return false;
+      }
+      char colon = 0;
+      if (!skip_ws_peek(colon) || colon != ':') {
+        return fail(pos_, "expected ':' after object key");
+      }
+      ++pos_;
+      if (!parse_value(depth + 1U)) {
+        return false;
+      }
+      char separator = 0;
+      if (!skip_ws_peek(separator)) {
+        return fail(pos_, "expected ',' or '}'");
+      }
+      if (separator == ',') {
+        ++pos_;
+        continue;
+      }
+      if (separator == '}') {
+        ++pos_;
+        return true;
+      }
+      return fail(pos_, "expected ',' or '}'");
+    }
+  }
+
+  bool parse_value(std::size_t depth) noexcept {
+    char current = 0;
+    if (!skip_ws_peek(current)) {
+      return fail(pos_, "unexpected end of input");
+    }
+    switch (current) {
+      case 'n':
+        return expect_literal("null");
+      case 't':
+        return expect_literal("true");
+      case 'f':
+        return expect_literal("false");
+      case '"':
+        return skip_plain_string();
+      case '[':
+        return parse_array(depth);
+      case '{':
+        return parse_object(depth);
+      default:
+        if (current == '-' || is_digit(current)) {
+          return skip_number();
+        }
+        return fail(pos_, "expected value");
+    }
+  }
+
+  const char* data_ = nullptr;
+  std::size_t size_ = 0;
+  std::size_t pos_ = 0;
+  std::size_t max_depth_ = 0;
+  bool allow_trailing_ = false;
+  fast_failure_diagnostic& diagnostic_;
+  bool has_diagnostic_ = false;
+};
+
+[[gnu::noinline]] inline bool diagnose_fast_failure(
+    std::string_view input,
+    const engine::format::parse_options& options,
+    fast_failure_diagnostic& diagnostic) noexcept {
+  fast_failure_parser state{input, options, diagnostic};
+  return state.run();
+}
+
+inline engine::result<engine::document> parse_document(
+    std::string_view input,
+    const engine::format::parse_options& options, workspace& ws,
+    bool borrow_source, engine::document* reuse) {
+  if (input.size() <= std::numeric_limits<std::uint32_t>::max() &&
+      is_whitespace_only(input)) {
+    engine::error error;
+    error.offset = input.size();
+    error.message = "unexpected end of input";
+    error.code = engine::error_code::unexpected_eof;
+    engine::locate_error(input, error);
+    return std::unexpected<engine::error>{std::move(error)};
+  }
+  ws.reset();
+  if (options.duplicates != engine::format::duplicate_keys::reject) {
+    fast_parser state{input, options, ws, borrow_source, reuse};
+    engine::document document;
+    if (state.run(document)) {
+      return document;
+    }
+    ws.reset();
+    if (reuse != nullptr) {
+      *reuse = state.release_document();
+    }
+    fast_failure_diagnostic diagnostic;
+    if (diagnose_fast_failure(input, options, diagnostic)) {
+      engine::error error;
+      error.offset = diagnostic.offset;
+      error.message = diagnostic.message;
+      error.code = diagnostic.code;
+      engine::locate_error(input, error);
+      return std::unexpected<engine::error>{std::move(error)};
+    }
+  }
+  parser state{input, options, ws, borrow_source, reuse};
+  return state.run();
+}
+
+inline engine::result<void> parse_into_document(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws,
+    bool borrow_source) {
+  engine::document storage = std::move(out);
+  engine::result<engine::document> parsed =
+      parse_document(input, options, ws, borrow_source, &storage);
+  if (!parsed) {
+    out = engine::document{};
+    return std::unexpected<engine::error>{std::move(parsed.error())};
+  }
+  out = std::move(*parsed);
+  return {};
+}
 }  // namespace reflect::json::parser::detail
 
 export namespace reflect::json::parser {
 
 engine::result<engine::document> parse(
+    std::string_view input, const engine::format::parse_options& options,
+    workspace& ws) {
+  return detail::parse_document(input, options, ws, false, nullptr);
+}
+
+engine::result<engine::document> parse(
     std::string_view input,
     const engine::format::parse_options& options) {
-  if (options.duplicates != engine::format::duplicate_keys::reject) {
-    detail::fast_parser state{input, options};
-    engine::document document;
-    if (state.run(document)) {
-      return document;
-    }
-  }
-  detail::parser state{input, options};
-  return state.run();
+  workspace ws;
+  return detail::parse_document(input, options, ws, false, nullptr);
 }
 
 engine::result<engine::document> parse(std::string_view input) {
   return parse(input, engine::format::parse_options{});
+}
+
+// Parses with unescaped string, key, and raw number ranges referencing the
+// caller's buffer instead of copying the input into the document text arena.
+// The input must stay alive and unmodified until the returned document is
+// destroyed. Sources of 2 GiB or more fall back to owned copying with identical
+// results.
+engine::result<engine::document> parse_borrowed(
+    std::string_view input, const engine::format::parse_options& options,
+    workspace& ws) {
+  return detail::parse_document(input, options, ws, true, nullptr);
+}
+
+engine::result<engine::document> parse_borrowed(
+    std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_document(input, options, ws, true, nullptr);
+}
+
+engine::result<engine::document> parse_borrowed(std::string_view input) {
+  return parse_borrowed(input, engine::format::parse_options{});
+}
+
+// Parses into `out`, reusing its node, element, member, and text capacity.
+// `out` is moved from before parsing; on success it holds the new document,
+// and on failure it is reset to an empty document.
+engine::result<void> parse_into(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws) {
+  return detail::parse_into_document(out, input, options, ws, false);
+}
+
+engine::result<void> parse_into(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_into_document(out, input, options, ws, false);
+}
+
+engine::result<void> parse_into(engine::document& out,
+                                std::string_view input) {
+  return parse_into(out, input, engine::format::parse_options{});
+}
+
+engine::result<void> parse_into_borrowed(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws) {
+  return detail::parse_into_document(out, input, options, ws, true);
+}
+
+engine::result<void> parse_into_borrowed(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_into_document(out, input, options, ws, true);
+}
+
+engine::result<void> parse_into_borrowed(engine::document& out,
+                                         std::string_view input) {
+  return parse_into_borrowed(out, input, engine::format::parse_options{});
 }
 
 }  // namespace reflect::json::parser

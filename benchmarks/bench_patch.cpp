@@ -175,6 +175,260 @@ bool checksum_matches(const bench::timing& metrics, bool ok,
   return true;
 }
 
+std::string make_array_edit_target(std::size_t element_count) {
+  std::string target;
+  target.reserve(element_count * 6 + 2);
+  target.push_back('[');
+  for (std::size_t index = 0; index < element_count; ++index) {
+    if (index != 0) {
+      target.push_back(',');
+    }
+    const long long value = static_cast<long long>(index) * 3 + 7;
+    target += std::to_string(value);
+  }
+  target.push_back(']');
+  return target;
+}
+
+std::string make_array_edit_patch(std::size_t element_count,
+                                  std::size_t operation_count) {
+  std::size_t size = element_count;
+  std::string patch;
+  patch.reserve(operation_count * 56 + 2);
+  patch.push_back('[');
+  for (std::size_t index = 0; index < operation_count; ++index) {
+    if (index != 0) {
+      patch.push_back(',');
+    }
+    const std::size_t kind = index % 10U;
+    if (kind == 0 && size > 1) {
+      const std::size_t position = (index * 13U) % size;
+      patch += "{\"op\":\"remove\",\"path\":\"/";
+      patch += std::to_string(position);
+      patch += "\"}";
+      --size;
+    } else if (kind == 1) {
+      const std::size_t position = (index * 17U) % (size + 1);
+      patch += "{\"op\":\"add\",\"path\":\"/";
+      patch += std::to_string(position);
+      patch += "\",\"value\":";
+      patch += std::to_string(static_cast<long long>(index) + 100000);
+      patch += "}";
+      ++size;
+    } else {
+      const std::size_t position = (index * 7919U) % size;
+      patch += "{\"op\":\"replace\",\"path\":\"/";
+      patch += std::to_string(position);
+      patch += "\",\"value\":";
+      patch += std::to_string(static_cast<long long>(index) + 200000);
+      patch += "}";
+    }
+  }
+  patch.push_back(']');
+  return patch;
+}
+
+std::string make_object_edit_target(std::size_t object_count) {
+  std::string target;
+  target.reserve(object_count * 32 + 2);
+  target.push_back('{');
+  bool first = true;
+  for (std::size_t index = 0; index < object_count; ++index) {
+    if (!first) {
+      target.push_back(',');
+    }
+    first = false;
+    target += "\"k";
+    target += std::to_string(index);
+    target += "\":";
+    target += std::to_string(static_cast<long long>(index) * 3 + 7);
+  }
+  for (std::size_t index = 0; index < object_count; ++index) {
+    target.push_back(',');
+    target += "\"r";
+    target += std::to_string(index);
+    target += "\":";
+    target += std::to_string(static_cast<long long>(index) * 5 + 11);
+  }
+  target.push_back('}');
+  return target;
+}
+
+std::string make_object_edit_patch(std::size_t object_count,
+                                   std::size_t operation_count) {
+  std::string patch;
+  patch.reserve(operation_count * 56 + 2);
+  patch.push_back('[');
+  for (std::size_t index = 0; index < operation_count; ++index) {
+    if (index != 0) {
+      patch.push_back(',');
+    }
+    const std::size_t kind = index % 10U;
+    if (kind == 0 && object_count > index) {
+      patch += "{\"op\":\"remove\",\"path\":\"/k";
+      patch += std::to_string(index);
+      patch += "\"}";
+    } else if (kind == 1) {
+      patch += "{\"op\":\"add\",\"path\":\"/a";
+      patch += std::to_string(index);
+      patch += "\",\"value\":";
+      patch += std::to_string(static_cast<long long>(index) + 100000);
+      patch += "}";
+    } else {
+      const std::size_t position = (index * 7919U) % object_count;
+      patch += "{\"op\":\"replace\",\"path\":\"/r";
+      patch += std::to_string(position);
+      patch += "\",\"value\":";
+      patch += std::to_string(static_cast<long long>(index) + 200000);
+      patch += "}";
+    }
+  }
+  patch.push_back(']');
+  return patch;
+}
+
+int run_object_edits_mode(const bench::options& opts) {
+  std::size_t object_count = opts.bytes / 128U;
+  if (object_count < 256) {
+    object_count = 256;
+  }
+  if (object_count > 2048) {
+    object_count = 2048;
+  }
+  std::size_t operation_count = object_count / 2;
+  if (operation_count < 64) {
+    operation_count = 64;
+  }
+  if (operation_count > 1024) {
+    operation_count = 1024;
+  }
+  const std::string target_text = make_object_edit_target(object_count);
+  const std::string patch_text =
+      make_object_edit_patch(object_count, operation_count);
+  auto target_doc = reflect::json::parse(target_text);
+  auto patch_doc = reflect::json::parse(patch_text);
+  if (!target_doc || !patch_doc) {
+    std::fprintf(stderr,
+                 "error: failed to parse object edit benchmark inputs\n");
+    return 1;
+  }
+  auto expected_apply =
+      reflect::json::patch::apply_patch(*target_doc, *patch_doc);
+  if (!expected_apply) {
+    std::fprintf(stderr, "error: object edit probe apply failed\n");
+    return 1;
+  }
+  bool probe_ok = true;
+  const std::uint64_t expected_checksum =
+      document_checksum(*expected_apply, probe_ok);
+  if (!probe_ok) {
+    std::fprintf(stderr, "error: object edit checksum probe failed\n");
+    return 1;
+  }
+  const int iterations = opts.iterations > 0 ? opts.iterations : 10;
+  bench::reset_peak_rss();
+  bench::gc_release_memory();
+  bool apply_ok = true;
+  const bench::timing metrics = bench::measure(
+      [&]() -> std::uint64_t {
+        auto applied =
+            reflect::json::patch::apply_patch(*target_doc, *patch_doc);
+        if (!applied) {
+          apply_ok = false;
+          return 0;
+        }
+        bool hash_ok = true;
+        const std::uint64_t checksum = document_checksum(*applied, hash_ok);
+        if (!hash_ok) {
+          apply_ok = false;
+          return 0;
+        }
+        return checksum;
+      },
+      iterations, opts.warmup, target_text.size(), opts.rounds);
+  const std::string payload_name = "object_edits";
+  if (!checksum_matches(metrics, apply_ok, expected_checksum,
+                        "patch_object_edits", payload_name)) {
+    return 1;
+  }
+  bench::print_result(
+      make_result(opts, opts.tier, "patch_object_edits", payload_name,
+                  target_text.size(), iterations, metrics),
+      opts);
+  return 0;
+}
+
+int run_array_edits_mode(const bench::options& opts) {
+  std::size_t element_count = opts.bytes / 64U;
+  if (element_count < 256) {
+    element_count = 256;
+  }
+  if (element_count > 8192) {
+    element_count = 8192;
+  }
+  std::size_t operation_count = element_count / 2;
+  if (operation_count < 64) {
+    operation_count = 64;
+  }
+  if (operation_count > 2048) {
+    operation_count = 2048;
+  }
+  const std::string target_text = make_array_edit_target(element_count);
+  const std::string patch_text =
+      make_array_edit_patch(element_count, operation_count);
+  auto target_doc = reflect::json::parse(target_text);
+  auto patch_doc = reflect::json::parse(patch_text);
+  if (!target_doc || !patch_doc) {
+    std::fprintf(stderr,
+                 "error: failed to parse array edit benchmark inputs\n");
+    return 1;
+  }
+  auto expected_apply =
+      reflect::json::patch::apply_patch(*target_doc, *patch_doc);
+  if (!expected_apply) {
+    std::fprintf(stderr, "error: array edit probe apply failed\n");
+    return 1;
+  }
+  bool probe_ok = true;
+  const std::uint64_t expected_checksum =
+      document_checksum(*expected_apply, probe_ok);
+  if (!probe_ok) {
+    std::fprintf(stderr, "error: array edit checksum probe failed\n");
+    return 1;
+  }
+  const int iterations = opts.iterations > 0 ? opts.iterations : 10;
+  bench::reset_peak_rss();
+  bench::gc_release_memory();
+  bool apply_ok = true;
+  const bench::timing metrics = bench::measure(
+      [&]() -> std::uint64_t {
+        auto applied =
+            reflect::json::patch::apply_patch(*target_doc, *patch_doc);
+        if (!applied) {
+          apply_ok = false;
+          return 0;
+        }
+        bool hash_ok = true;
+        const std::uint64_t checksum = document_checksum(*applied, hash_ok);
+        if (!hash_ok) {
+          apply_ok = false;
+          return 0;
+        }
+        return checksum;
+      },
+      iterations, opts.warmup, target_text.size(), opts.rounds);
+  const std::string payload_name = "array_edits";
+  if (!checksum_matches(metrics, apply_ok, expected_checksum,
+                        "patch_array_edits", payload_name)) {
+    return 1;
+  }
+  bench::print_result(
+      make_result(opts, opts.tier, "patch_array_edits", payload_name,
+                  target_text.size(), iterations, metrics),
+      opts);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -187,6 +441,8 @@ int main(int argc, char** argv) {
   bool run_apply = false;
   bool run_diff = false;
   bool run_deep = false;
+  bool run_array_edits = false;
+  bool run_object_edits = false;
   const std::string& mode = opts.mode;
   if (mode.empty() || mode == "all") {
     run_apply = true;
@@ -198,12 +454,22 @@ int main(int argc, char** argv) {
     run_diff = true;
   } else if (mode == "deep" || mode == "deep_document") {
     run_deep = true;
+  } else if (mode == "array_edits") {
+    run_array_edits = true;
+  } else if (mode == "object_edits") {
+    run_object_edits = true;
   } else {
     std::fprintf(stderr,
                  "error: unknown mode '%s' (expected apply_patch, diff, deep, "
-                 "all)\n",
+                 "array_edits, object_edits, all)\n",
                  mode.c_str());
     return 1;
+  }
+  if (run_array_edits) {
+    return run_array_edits_mode(opts);
+  }
+  if (run_object_edits) {
+    return run_object_edits_mode(opts);
   }
 
   if (!opts.payload_set) {
