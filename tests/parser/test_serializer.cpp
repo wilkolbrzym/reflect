@@ -3883,4 +3883,298 @@ auto reflect_fields(const serializer_wide_entry&) {
       check_eq(alias_values[2], std::string{"third"});
     }};
 
+// @test serializer.float_format.decimal_transition_matrix
+[[maybe_unused]] static const registrar
+    test_serializer_float_decimal_transition_matrix{
+        "serializer.float_format.decimal_transition_matrix", [] {
+          const double doubles[] = {
+              -1e308,
+              -1e100,
+              -1e20,
+              -1e16,
+              -999999.9999999999,
+              -100000.0,
+              -99999.99999999999,
+              -99999.5,
+              -99999.0,
+              -9999.999999999998,
+              -10000.0,
+              -1.0,
+              -0.9999999999999999,
+              -0.5,
+              -0.1,
+              -0.0001,
+              -9.999999999999999e-5,
+              -1e-5,
+              -1e-6,
+              -1e-20,
+              -1e-100,
+              -5e-324,
+              -2.2250738585072014e-308,
+              -2.2250738585072009e-308,
+              0.0,
+              5e-324,
+              2.2250738585072009e-308,
+              2.2250738585072014e-308,
+              1e-308,
+              1e-100,
+              1e-20,
+              1e-6,
+              1e-5,
+              1.0000000000000002e-5,
+              9.999999999999999e-5,
+              0.0001,
+              0.00010000000000000002,
+              0.00012,
+              0.001,
+              0.01,
+              0.1,
+              0.3333333333333333,
+              0.5,
+              0.6666666666666667,
+              0.9999999999999999,
+              1.0,
+              1.0000000000000002,
+              1.5,
+              2.0,
+              9.999999999999998,
+              10.0,
+              10.000000000000002,
+              99.99999999999999,
+              100.0,
+              999.9999999999999,
+              1000.0,
+              9999.999999999998,
+              10000.0,
+              99999.0,
+              99999.49999999999,
+              99999.5,
+              99999.99999999999,
+              100000.0,
+              100000.00000000001,
+              120000.0,
+              130000.0,
+              999999.0,
+              999999.9999999999,
+              1000000.0,
+              1000000.0000000001,
+              1200000.0,
+              9999999.999999998,
+              10000000.0,
+              12000000.0,
+              999999999999999.9,
+              1000000000000000.0,
+              1e16,
+              1.0000000000000002e16,
+              9999999999999999.0,
+              1e17,
+              1e18,
+              1e19,
+              1e20,
+              1e21,
+              1e100,
+              1e308,
+              1.7976931348623157e308,
+          };
+          for (const double value : doubles) {
+            check_shortest_number(value);
+            const std::string text = reflect::json::stringify(value);
+            std::string reused = "stale-output";
+            reflect::json::stringify_to(reused, value);
+            check_eq(reused, text);
+            auto parsed = reflect::json::parse(text);
+            check(parsed.has_value(), "double transition output parses");
+            if (parsed) {
+              check_eq(reflect::json::stringify(*parsed), text);
+            }
+          }
+          const float floats[] = {
+              -3.4028235e38F,
+              -1e20F,
+              -1e10F,
+              -1e7F,
+              -1200000.0F,
+              -999999.0F,
+              -100000.0F,
+              -99999.99F,
+              -10000.0F,
+              -1000.0F,
+              -100.0F,
+              -10.0F,
+              -1.0F,
+              -0.5F,
+              -0.1F,
+              -0.0001F,
+              -1e-5F,
+              -1e-10F,
+              -1e-38F,
+              -1e-45F,
+              0.0F,
+              1e-45F,
+              1e-38F,
+              1e-10F,
+              1e-5F,
+              9.999999e-5F,
+              0.0001F,
+              0.001F,
+              0.01F,
+              0.1F,
+              0.33333334F,
+              0.5F,
+              0.99999994F,
+              1.0F,
+              1.5F,
+              9.999999F,
+              10.0F,
+              99.99999F,
+              100.0F,
+              999.9999F,
+              1000.0F,
+              9999.999F,
+              10000.0F,
+              99999.99F,
+              100000.0F,
+              120000.0F,
+              1200000.0F,
+              9999999.0F,
+              10000000.0F,
+              12000000.0F,
+              16777215.0F,
+              16777216.0F,
+              16777218.0F,
+              1e20F,
+              3.4028235e38F,
+          };
+          for (const float value : floats) {
+            check_shortest_number(value);
+            const std::string text = reflect::json::stringify(value);
+            std::string reused = "stale-output";
+            reflect::json::stringify_to(reused, value);
+            check_eq(reused, text);
+            auto parsed = reflect::json::parse(text);
+            check(parsed.has_value(), "float transition output parses");
+            if (parsed) {
+              check_eq(reflect::json::stringify(*parsed), text);
+            }
+          }
+          for (int exponent = -320; exponent <= 308; exponent += 7) {
+            const double power = std::pow(10.0, static_cast<double>(exponent));
+            check_shortest_number(power);
+            check_shortest_number(-power);
+            check_shortest_number(std::nextafter(power, 0.0));
+            check_shortest_number(std::nextafter(power,
+                                                 std::numeric_limits<double>::max()));
+          }
+          for (int exponent = -45; exponent <= 38; exponent += 3) {
+            const float power =
+                static_cast<float>(std::pow(10.0, static_cast<double>(exponent)));
+            check_shortest_number(power);
+            check_shortest_number(-power);
+            check_shortest_number(std::nextafter(power, 0.0F));
+            check_shortest_number(
+                std::nextafter(power, std::numeric_limits<float>::max()));
+          }
+        }};
+
+// @test serializer.pretty.sorted_arena_boundaries
+[[maybe_unused]] static const registrar
+    test_serializer_pretty_sorted_arena_boundaries{
+        "serializer.pretty.sorted_arena_boundaries", [] {
+          for (const std::size_t member_count : {std::size_t{1}, std::size_t{15},
+                                                 std::size_t{16},
+                                                 std::size_t{17},
+                                                 std::size_t{32},
+                                                 std::size_t{64}}) {
+            builder b;
+            std::vector<builder::object_entry> entries;
+            entries.reserve(member_count);
+            std::vector<std::string> keys;
+            keys.reserve(member_count);
+            for (std::size_t i = 0; i < member_count; ++i) {
+              const std::size_t mixed =
+                  ((i * 17U) + 5U) % member_count;
+              std::string key = "k";
+              key += std::to_string(mixed);
+              key += "_";
+              key.append(mixed % 5U + 1U, 'x');
+              keys.push_back(key);
+              const std::uint32_t value_id =
+                  b.make_string("v" + std::to_string(mixed));
+              entries.push_back(builder::object_entry{keys.back(), value_id});
+            }
+            const std::uint32_t object_id = b.make_object(std::move(entries));
+            const document doc = b.finish(object_id);
+            reflect::json::write_options options;
+            options.pretty = true;
+            options.sort_keys = true;
+            options.trailing_newline = true;
+            const std::string text = reflect::json::stringify(doc, options);
+            std::vector<std::string> sorted_keys = keys;
+            std::sort(sorted_keys.begin(), sorted_keys.end());
+            std::size_t search_from = 0;
+            for (const std::string& key : sorted_keys) {
+              const std::size_t position = text.find(key, search_from);
+              check(position != std::string::npos,
+                    "sorted key must appear in output");
+              if (position != std::string::npos) {
+                search_from = position + key.size();
+              }
+            }
+            auto parsed = reflect::json::parse(text);
+            check(parsed.has_value(), "sorted arena output parses");
+            if (parsed) {
+              check_eq(reflect::json::stringify(*parsed, options), text);
+              check_eq(parsed->root().size(), member_count);
+            }
+            std::string reused(1, 'z');
+            reflect::json::stringify_to(reused, doc, options);
+            check_eq(reused, text);
+          }
+        }};
+
+// @test serializer.string.clean_length_boundaries
+[[maybe_unused]] static const registrar
+    test_serializer_string_clean_length_boundaries{
+        "serializer.string.clean_length_boundaries", [] {
+          const std::size_t lengths[] = {
+              0U, 1U, 2U, 3U, 4U, 7U, 8U, 9U, 10U, 15U, 16U, 17U,
+              31U, 32U, 33U, 62U, 63U, 64U, 65U, 66U, 95U, 96U,
+              97U, 126U, 127U, 128U, 129U, 255U, 256U, 257U,
+          };
+          for (const std::size_t length : lengths) {
+            std::string plain(length, 'a');
+            const document plain_doc = make_string_document(plain);
+            const std::string expected = reference_escape(plain, false);
+            check_eq(reflect::json::stringify(plain_doc), expected);
+            check_eq(reflect::json::stringify(plain_doc.root()), expected);
+            reflect::json::write_options ascii;
+            ascii.escape_non_ascii = true;
+            check_eq(reflect::json::stringify(plain_doc, ascii), expected);
+            std::string reused;
+            reflect::json::stringify_to(reused, plain_doc);
+            check_eq(reused, expected);
+            if (length > 0) {
+              std::string escaped = plain;
+              escaped[0] = '"';
+              escaped[length - 1U] = '\\';
+              if (length > 2U) {
+                escaped[length / 2U] = '\n';
+              }
+              const document escaped_doc = make_string_document(escaped);
+              const std::string escaped_plain =
+                  reference_escape(escaped, false);
+              const std::string escaped_ascii =
+                  reference_escape(escaped, true);
+              check_eq(reflect::json::stringify(escaped_doc), escaped_plain);
+              check_eq(reflect::json::stringify(escaped_doc, ascii),
+                       escaped_ascii);
+              std::string escaped_out;
+              reflect::json::stringify_to(escaped_out, escaped_doc, ascii);
+              check_eq(escaped_out, escaped_ascii);
+              check_eq(reflect::json::stringify(parse_ok(escaped_plain)),
+                       escaped_plain);
+            }
+          }
+        }};
+
 }  // namespace
