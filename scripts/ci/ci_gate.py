@@ -1587,14 +1587,26 @@ def resolve_external_status(
         if kind == "workflow":
             event = "pull_request" if pr_number is not None else None
             try:
-                runs = client.get_workflow_runs(spec["workflow"], event=event)
+                runs = list(client.get_workflow_runs(spec["workflow"], event=event))
+                if pr_number is not None and event != "workflow_dispatch":
+                    runs.extend(
+                        client.get_workflow_runs(
+                            spec["workflow"], event="workflow_dispatch"
+                        )
+                    )
             except ApiError:
                 statuses[requirement] = {"ok": False, "reason": "api-error"}
                 continue
+            seen_run_ids: set[int] = set()
             matches = []
             for run in runs:
                 if not isinstance(run, dict) or run.get("head_sha") != head_sha:
                     continue
+                run_id = run.get("id")
+                if isinstance(run_id, int):
+                    if run_id in seen_run_ids:
+                        continue
+                    seen_run_ids.add(run_id)
                 if pr_number is not None:
                     pull_requests = run.get("pull_requests")
                     numbers = {
@@ -1602,7 +1614,7 @@ def resolve_external_status(
                         for pull in (pull_requests or [])
                         if isinstance(pull, dict)
                     }
-                    if pr_number not in numbers:
+                    if pr_number not in numbers and run.get("event") != "workflow_dispatch":
                         continue
                 matches.append(run)
             if not matches:
