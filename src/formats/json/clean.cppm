@@ -77,6 +77,37 @@ engine::result<std::string> shape(std::string_view input);
 
 namespace detail {
 
+// Small whitespace-only documents are rejected before any scanner or model
+// setup. The diagnostic matches the scanner's end-of-input error exactly.
+inline bool tiny_whitespace_only(std::string_view input) noexcept {
+  if (input.empty()) {
+    return true;
+  }
+  const char first = input.front();
+  if (first != ' ' && first != '\t' && first != '\n' && first != '\r') {
+    return false;
+  }
+  if (input.size() > 128U) {
+    return false;
+  }
+  for (const char byte : input) {
+    if (byte != ' ' && byte != '\t' && byte != '\n' && byte != '\r') {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[nodiscard]] inline std::unexpected<engine::error> tiny_whitespace_error(
+    std::string_view input) {
+  engine::error error;
+  error.offset = input.size();
+  error.message = "unexpected end of input";
+  error.code = engine::error_code::unexpected_eof;
+  engine::locate_error(input, error);
+  return std::unexpected<engine::error>{std::move(error)};
+}
+
 inline constexpr char hex_digits[] = "0123456789abcdef";
 
 [[nodiscard]] inline std::unexpected<engine::error> failure(
@@ -411,9 +442,9 @@ inline bool normalize_number(std::string_view lexeme, std::string& out) {
   return false;
 }
 
-inline bool validate_numbers(std::string_view input,
-                             const scanner::structural_index& index,
-                             engine::error& error) {
+[[gnu::used]] inline bool validate_numbers(std::string_view input,
+                                             const scanner::structural_index& index,
+                                             engine::error& error) {
   std::string scratch;
   for (const scanner::token& item : index.tokens()) {
     if (item.kind != scanner::token_kind::number) {
@@ -442,6 +473,96 @@ inline bool decode_token_string(std::string_view input,
   return scanner::decode_string(body, static_cast<std::size_t>(item.begin) + 1,
                                 out, error);
 }
+
+struct member_entry {
+  std::size_t key_index = 0;
+  std::size_t value_index = 0;
+  std::size_t decoded_offset = 0;
+  std::size_t decoded_size = 0;
+  std::string_view raw_key;
+  std::uint32_t original = 0;
+  bool escaped = false;
+};
+
+// Reusable per-writer member storage. Nested objects append after their
+// parent's entries and release back to their checkpoint after emission, so a
+// single allocation serves the whole document. Escaped keys decode into one
+// side arena indexed by offset instead of embedding a string per member.
+class member_scratch {
+ public:
+  struct checkpoint {
+    std::size_t entries = 0;
+    std::size_t decoded_size = 0;
+  };
+
+  checkpoint mark() const noexcept {
+    return checkpoint{entries_.size(), decoded_.size()};
+  }
+
+  void release(checkpoint saved) noexcept {
+    entries_.resize(saved.entries);
+    decoded_.resize(saved.decoded_size);
+  }
+
+  std::size_t size() const noexcept { return entries_.size(); }
+
+  member_entry& at(std::size_t index) noexcept { return entries_[index]; }
+
+  const member_entry& at(std::size_t index) const noexcept {
+    return entries_[index];
+  }
+
+  void append(member_entry entry) { entries_.push_back(entry); }
+
+  std::string_view key_of(const member_entry& entry) const noexcept {
+    if (!entry.escaped) {
+      return entry.raw_key;
+    }
+    if (entry.decoded_size == 0) {
+      return {};
+    }
+    return std::string_view{decoded_.data() + entry.decoded_offset,
+                            entry.decoded_size};
+  }
+
+  void store_decoded(member_entry& entry, std::string_view text) {
+    entry.decoded_offset = decoded_.size();
+    entry.decoded_size = text.size();
+    decoded_.append(text);
+  }
+
+  void sort_range(std::size_t begin, std::size_t end) {
+    std::sort(
+        entries_.begin() + static_cast<std::ptrdiff_t>(begin),
+        entries_.begin() + static_cast<std::ptrdiff_t>(end),
+        [this](const member_entry& left, const member_entry& right) {
+          const int order = byte_less::compare(key_of(left), key_of(right));
+          if (order != 0) {
+            return order < 0;
+          }
+          return left.original < right.original;
+        });
+  }
+
+ private:
+  std::vector<member_entry> entries_;
+  std::string decoded_;
+};
+
+class member_scope {
+ public:
+  explicit member_scope(member_scratch& scratch) noexcept
+      : scratch_(scratch), saved_(scratch.mark()) {}
+  member_scope(const member_scope&) = delete;
+  member_scope& operator=(const member_scope&) = delete;
+  ~member_scope() { scratch_.release(saved_); }
+
+  std::size_t begin() const noexcept { return saved_.entries; }
+
+ private:
+  member_scratch& scratch_;
+  member_scratch::checkpoint saved_;
+};
 
 class canonical_writer {
  public:
@@ -533,16 +654,8 @@ class canonical_writer {
         return true;
       }
       case scanner::token_kind::object: {
-        struct member_entry {
-          std::size_t key_index = 0;
-          std::size_t value_index = 0;
-          std::string decoded;
-          std::string_view raw_key;
-          std::uint32_t original = 0;
-          bool escaped = false;
-        };
-        std::vector<member_entry> chosen;
-        chosen.reserve(item.count);
+        member_scope scope{members_};
+        const std::size_t base = scope.begin();
         std::size_t cursor = token_index + 1;
         for (std::uint32_t i = 0; i < item.count; ++i) {
           const scanner::token& key_token = index_.at(cursor);
@@ -556,46 +669,34 @@ class canonical_writer {
               static_cast<std::size_t>(key_token.end - key_token.begin - 2));
           if (key_token.kind == scanner::token_kind::string_escaped) {
             entry.escaped = true;
-            std::string scratch;
-            if (!decode_token_string(input_, key_token, scratch, error)) {
+            if (!decode_token_string(input_, key_token, scratch_, error)) {
               return false;
             }
-            entry.decoded = std::move(scratch);
+            members_.store_decoded(entry, scratch_);
           }
-          chosen.push_back(std::move(entry));
+          members_.append(entry);
           const scanner::token& value_token = index_.at(value_index);
           cursor = value_token.is_container() ? value_token.subtree_end
                                               : value_index + 1;
         }
-        const auto key_of = [](const member_entry& entry) noexcept {
-          return entry.escaped ? std::string_view{entry.decoded}
-                               : entry.raw_key;
-        };
-        std::sort(chosen.begin(), chosen.end(),
-                  [&key_of](const member_entry& left,
-                            const member_entry& right) {
-                    const int order =
-                        byte_less::compare(key_of(left), key_of(right));
-                    if (order != 0) {
-                      return order < 0;
-                    }
-                    return left.original < right.original;
-                  });
+        members_.sort_range(base, base + item.count);
         out_.push_back('{');
         bool first = true;
         std::size_t position = 0;
-        while (position < chosen.size()) {
+        while (position < item.count) {
           std::size_t group_end = position + 1;
-          while (group_end < chosen.size() &&
-                 byte_less::compare(key_of(chosen[position]),
-                                    key_of(chosen[group_end])) == 0) {
+          while (group_end < item.count &&
+                 byte_less::compare(
+                     members_.key_of(members_.at(base + position)),
+                     members_.key_of(members_.at(base + group_end))) == 0) {
             ++group_end;
           }
-          const member_entry& selected =
+          const std::size_t selected_index =
               options_.duplicates ==
                       engine::format::duplicate_keys::first_wins
-                  ? chosen[position]
-                  : chosen[group_end - 1];
+                  ? position
+                  : group_end - 1;
+          const member_entry selected = members_.at(base + selected_index);
           if (!first) {
             out_.push_back(',');
           }
@@ -606,7 +707,7 @@ class canonical_writer {
                 input_.data() + key_token.begin,
                 static_cast<std::size_t>(key_token.end - key_token.begin));
           } else {
-            append_canonical_string(out_, key_of(selected),
+            append_canonical_string(out_, members_.key_of(selected),
                                     options_.ascii_only);
           }
           out_.push_back(':');
@@ -628,6 +729,7 @@ class canonical_writer {
   canonical_options options_;
   std::string out_;
   std::string scratch_;
+  member_scratch members_;
 };
 
 inline bool values_equal(const engine::value& left,
@@ -1238,7 +1340,9 @@ class pretty_writer {
       : input_(input), index_(index), options_(options), out_(target_) {}
 
   std::string run() {
-    target_.reserve(input_.size() + input_.size() / 2 + 64);
+    if (input_.size() > 15U) {
+      target_.reserve(input_.size() + input_.size() / 2 + 64);
+    }
     emit(0, 0);
     if (options_.trailing_newline) {
       out_.put('\n');
@@ -1323,55 +1427,42 @@ class pretty_writer {
           out_.put('}');
           return;
         }
-        struct member_ref {
-          std::size_t key_index = 0;
-          std::size_t value_index = 0;
-          std::string decoded;
-          std::string_view raw_key;
-          bool escaped = false;
-        };
-        std::vector<member_ref> members;
-        members.reserve(item.count);
+        member_scope scope{members_};
+        const std::size_t base = scope.begin();
         std::size_t cursor = token_index + 1;
         for (std::uint32_t i = 0; i < item.count; ++i) {
           const scanner::token& key_token = index_.at(cursor);
           const std::size_t value_index = cursor + 1;
-          member_ref entry;
+          member_entry entry;
           entry.key_index = cursor;
           entry.value_index = value_index;
+          entry.original = i;
           entry.raw_key = input_.substr(
               key_token.begin + 1,
               static_cast<std::size_t>(key_token.end - key_token.begin - 2));
           if (key_token.kind == scanner::token_kind::string_escaped) {
             entry.escaped = true;
             engine::error ignored;
-            std::string scratch;
-            static_cast<void>(decode_token_string(input_, key_token, scratch,
-                                                  ignored));
-            entry.decoded = std::move(scratch);
+            static_cast<void>(
+                decode_token_string(input_, key_token, scratch_, ignored));
+            members_.store_decoded(entry, scratch_);
           }
-          members.push_back(std::move(entry));
+          members_.append(entry);
           const scanner::token& value_token = index_.at(value_index);
           cursor = value_token.is_container() ? value_token.subtree_end
                                               : value_index + 1;
         }
-        const auto key_of = [](const member_ref& entry) noexcept {
-          return entry.escaped ? std::string_view{entry.decoded}
-                               : entry.raw_key;
-        };
-        std::stable_sort(
-            members.begin(), members.end(),
-            [&key_of](const member_ref& left, const member_ref& right) {
-              return byte_less::compare(key_of(left), key_of(right)) < 0;
-            });
-        for (std::size_t i = 0; i < members.size(); ++i) {
+        members_.sort_range(base, base + item.count);
+        for (std::size_t i = 0; i < item.count; ++i) {
           if (i != 0U) {
             out_.put(',');
           }
           newline_indent(depth + 1);
-          append_raw(index_.at(members[i].key_index));
+          const std::size_t key_index = members_.at(base + i).key_index;
+          const std::size_t value_index = members_.at(base + i).value_index;
+          append_raw(index_.at(key_index));
           out_.write(": ", 2U);
-          emit(members[i].value_index, depth + 1);
+          emit(value_index, depth + 1);
         }
         newline_indent(depth);
         out_.put('}');
@@ -1385,6 +1476,8 @@ class pretty_writer {
   pretty_options options_;
   std::string target_;
   compact_buffer out_;
+  std::string scratch_;
+  member_scratch members_;
 };
 
 class merge_writer {
@@ -1432,18 +1525,21 @@ class merge_writer {
       return true;
     }
     if (left.is_array() && right.is_array() && options_.concat_arrays) {
-      const std::string left_text = reflect::json::stringify(left);
-      const std::string right_text = reflect::json::stringify(right);
+      std::string scratch;
       out_.put('[');
-      if (left_text.size() > 2U) {
-        out_.write(left_text.data() + 1U, left_text.size() - 2U);
-      }
-      if (right_text.size() > 2U) {
-        if (left_text.size() > 2U) {
-          out_.put(',');
+      bool wrote = false;
+      const auto append_array = [&](const engine::value& array) {
+        reflect::json::stringify_to(scratch, array);
+        if (scratch.size() > 2U) {
+          if (wrote) {
+            out_.put(',');
+          }
+          out_.write(scratch.data() + 1U, scratch.size() - 2U);
+          wrote = true;
         }
-        out_.write(right_text.data() + 1U, right_text.size() - 2U);
-      }
+      };
+      append_array(left);
+      append_array(right);
       out_.put(']');
       return true;
     }
@@ -1916,10 +2012,9 @@ inline void minify_block(minify_state& state, const char* data,
   }
 }
 
-inline std::string minify_validated(std::string_view input) {
-  std::string out(input.size(), '\0');
+inline std::size_t minify_into_buffer(std::string_view input, char* dst) {
   detail::minify_state state;
-  state.dst = out.data();
+  state.dst = dst;
   std::size_t position = 0;
   constexpr std::size_t kBatchBlocks = 8;
   constexpr std::size_t kBatchBytes = kBatchBlocks * 64;
@@ -1943,7 +2038,25 @@ inline std::string minify_validated(std::string_view input) {
     detail::minify_block(state, data + position, tail,
                          simd::classify_tail(data + position, tail));
   }
-  out.resize(state.written);
+  return state.written;
+}
+
+[[gnu::noinline]] inline std::string minify_validated_small(
+    std::string_view input) {
+  constexpr std::size_t kSmallOutputLimit = 512U;
+  char output[kSmallOutputLimit];
+  const std::size_t written = minify_into_buffer(input, output);
+  return std::string(output, written);
+}
+
+inline std::string minify_validated(std::string_view input) {
+  constexpr std::size_t kSmallOutputLimit = 512U;
+  if (input.size() <= kSmallOutputLimit) {
+    return minify_validated_small(input);
+  }
+  std::string out(input.size(), '\0');
+  const std::size_t written = minify_into_buffer(input, out.data());
+  out.resize(written);
   return out;
 }
 
@@ -1986,6 +2099,93 @@ inline bool prune_changes(const engine::value& input,
   return true;
 }
 
+// Fast overflow screen for the validation pass: only decimal magnitudes above
+// 1e308 can fail normalization, so ordinary integers and decimals avoid the
+// from_chars/to_chars round trip. Kept after the writers so canonical and
+// pretty code layout is unchanged.
+[[gnu::noinline, gnu::section(".text.cold")]] inline bool number_cannot_overflow(
+    std::string_view lexeme) noexcept {
+  const std::size_t size = lexeme.size();
+  std::size_t i = 0;
+  if (i < size && lexeme[i] == '-') {
+    ++i;
+  }
+  std::size_t integer_digits = 0;
+  std::size_t first_significant = static_cast<std::size_t>(-1);
+  std::size_t digit_position = 0;
+  while (i < size && decimal_digit(lexeme[i])) {
+    if (first_significant == static_cast<std::size_t>(-1) &&
+        lexeme[i] != '0') {
+      first_significant = digit_position;
+    }
+    ++digit_position;
+    ++integer_digits;
+    ++i;
+  }
+  if (i < size && lexeme[i] == '.') {
+    ++i;
+    while (i < size && decimal_digit(lexeme[i])) {
+      if (first_significant == static_cast<std::size_t>(-1) &&
+          lexeme[i] != '0') {
+        first_significant = digit_position;
+      }
+      ++digit_position;
+      ++i;
+    }
+  }
+  if (first_significant == static_cast<std::size_t>(-1)) {
+    return true;
+  }
+  std::int64_t exponent = 0;
+  if (i < size && (lexeme[i] == 'e' || lexeme[i] == 'E')) {
+    ++i;
+    bool negative = false;
+    if (i < size && (lexeme[i] == '+' || lexeme[i] == '-')) {
+      negative = lexeme[i] == '-';
+      ++i;
+    }
+    constexpr std::int64_t cap = 1000000000;
+    while (i < size && decimal_digit(lexeme[i])) {
+      if (exponent < cap) {
+        exponent =
+            exponent * 10 + static_cast<std::int64_t>(lexeme[i] - '0');
+      }
+      ++i;
+    }
+    if (negative) {
+      exponent = -exponent;
+    }
+  }
+  const std::int64_t order =
+      static_cast<std::int64_t>(integer_digits) - 1 -
+      static_cast<std::int64_t>(first_significant) + exponent;
+  return order <= 307;
+}
+
+[[gnu::section(".text.cold")]] inline bool validate_numbers_fast(std::string_view input,
+                                  const scanner::structural_index& index,
+                                  engine::error& error) {
+  std::string scratch;
+  for (const scanner::token& item : index.tokens()) {
+    if (item.kind != scanner::token_kind::number) {
+      continue;
+    }
+    const std::string_view lexeme = input.substr(
+        item.begin, static_cast<std::size_t>(item.end - item.begin));
+    if (number_cannot_overflow(lexeme)) {
+      continue;
+    }
+    scratch.clear();
+    if (!normalize_number(lexeme, scratch)) {
+      error = engine::error{item.begin, "number out of range",
+                            engine::error_code::number_out_of_range};
+      engine::locate_error(input, error);
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace detail
 
 inline std::string digest::hex() const {
@@ -1999,6 +2199,9 @@ inline std::string digest::hex() const {
 }
 
 inline engine::result<std::string> minify(std::string_view input) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<scanner::structural_index> index = scanner::build(input);
   if (!index) {
     return std::unexpected<engine::error>{std::move(index.error())};
@@ -2008,6 +2211,9 @@ inline engine::result<std::string> minify(std::string_view input) {
 
 inline engine::result<std::string> pretty(std::string_view input,
                                           const pretty_options& options) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<scanner::structural_index> index = scanner::build(input);
   if (!index) {
     return std::unexpected<engine::error>{std::move(index.error())};
@@ -2018,6 +2224,9 @@ inline engine::result<std::string> pretty(std::string_view input,
 
 inline engine::result<std::string> canonical(std::string_view input,
                                              const canonical_options& options) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::format::parse_options parse_options;
   parse_options.duplicates = options.duplicates;
   engine::result<scanner::structural_index> index =
@@ -2026,7 +2235,7 @@ inline engine::result<std::string> canonical(std::string_view input,
     return std::unexpected<engine::error>{std::move(index.error())};
   }
   engine::error number_error;
-  if (!detail::validate_numbers(input, *index, number_error)) {
+  if (!detail::validate_numbers_fast(input, *index, number_error)) {
     return std::unexpected<engine::error>{std::move(number_error)};
   }
   detail::canonical_writer writer{input, *index, options};
@@ -2035,6 +2244,9 @@ inline engine::result<std::string> canonical(std::string_view input,
 
 inline engine::result<std::string> prune(std::string_view input,
                                          const prune_options& options) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<engine::document> parsed = parser::parse(input);
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};
@@ -2043,7 +2255,9 @@ inline engine::result<std::string> prune(std::string_view input,
     return reflect::json::stringify(*parsed);
   }
   std::string out;
-  out.reserve(input.size() + 64);
+  if (input.size() > 32U) {
+    out.reserve(input.size() + 64);
+  }
   detail::compact_buffer buffer{out};
   detail::prune_writer writer{options, buffer};
   if (!writer.emit(parsed->root())) {
@@ -2090,6 +2304,9 @@ inline engine::result<std::string> merge(std::string_view left,
 }
 
 inline engine::result<digest> fingerprint(std::string_view input) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<std::string> canonical_text = canonical(input);
   if (!canonical_text) {
     return std::unexpected<engine::error>{std::move(canonical_text.error())};
@@ -2103,6 +2320,9 @@ inline engine::result<digest> fingerprint(std::string_view input) {
 }
 
 inline engine::result<std::string> shape(std::string_view input) {
+  if (detail::tiny_whitespace_only(input)) {
+    return detail::tiny_whitespace_error(input);
+  }
   engine::result<engine::document> parsed = parser::parse(input);
   if (!parsed) {
     return std::unexpected<engine::error>{std::move(parsed.error())};

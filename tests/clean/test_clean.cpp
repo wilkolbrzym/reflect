@@ -904,4 +904,357 @@ std::string hex64(std::uint64_t value) {
       }
     }};
 
+
+template <class Result>
+void expect_located_eof(const Result& value, std::size_t offset,
+                        std::uint32_t line, std::uint32_t column,
+                        std::string_view what) {
+  if (value) {
+    fail(std::string{what} + " unexpectedly succeeded");
+  }
+  const auto& error = value.error();
+  if (error.offset != offset || error.code != error_code::unexpected_eof ||
+      std::string_view{error.message} != "unexpected end of input" ||
+      error.line != line || error.column != column) {
+    fail(std::string{what} + " wrong error: got offset=" +
+         std::to_string(error.offset) + " code=" +
+         std::to_string(static_cast<unsigned int>(error.code)) + " line=" +
+         std::to_string(error.line) + " column=" +
+         std::to_string(error.column) + " message=" +
+         quote(error.message) + " expected offset=" +
+         std::to_string(offset) + " code=" +
+         std::to_string(static_cast<unsigned int>(
+             error_code::unexpected_eof)) +
+         " line=" + std::to_string(line) + " column=" +
+         std::to_string(column));
+  }
+}
+
+// @test clean.edge.tiny_whitespace_boundaries
+[[maybe_unused]] static const registrar test_clean_edge_tiny_whitespace{
+    "clean.edge.tiny_whitespace_boundaries", [] {
+      const auto check_all = [](std::string_view input, std::uint32_t line,
+                                std::uint32_t column,
+                                std::string_view what) {
+        const std::size_t offset = input.size();
+        expect_located_eof(minify(input), offset, line, column,
+                           std::string{what} + " minify");
+        expect_located_eof(pretty(input), offset, line, column,
+                           std::string{what} + " pretty");
+        expect_located_eof(canonical(input), offset, line, column,
+                           std::string{what} + " canonical");
+        expect_located_eof(prune(input), offset, line, column,
+                           std::string{what} + " prune");
+        expect_located_eof(fingerprint(input), offset, line, column,
+                           std::string{what} + " fingerprint");
+        expect_located_eof(shape(input), offset, line, column,
+                           std::string{what} + " shape");
+      };
+      check_all("", 1U, 1U, "empty");
+      check_all(" ", 1U, 2U, "single space");
+      check_all("\t", 1U, 2U, "tab");
+      check_all("\r", 1U, 2U, "cr");
+      check_all("\n", 2U, 1U, "lf");
+      check_all("\r\n", 2U, 1U, "crlf");
+      check_all(" \t\r\n ", 2U, 2U, "mixed four byte cycle");
+      check_all("  \n\t  ", 2U, 4U, "mixed with lf");
+      check_all("\n\n  ", 3U, 3U, "two blank lines");
+
+      std::string spaces_128(128, ' ');
+      check_all(spaces_128, 1U, 129U, "128 spaces");
+      std::string cycle_128;
+      cycle_128.reserve(128);
+      for (std::size_t i = 0; i < 128; ++i) {
+        static constexpr char cycle[] = {' ', '\t', '\n', '\r'};
+        cycle_128.push_back(cycle[i % 4U]);
+      }
+      check_eq(cycle_128.size(), std::size_t{128});
+      check_all(cycle_128, 33U, 2U, "128 mixed whitespace");
+
+      std::string spaces_129(129, ' ');
+      check_all(spaces_129, 1U, 130U, "129 spaces");
+      std::string cycle_129 = cycle_128;
+      cycle_129.push_back('\n');
+      check_all(cycle_129, 34U, 1U, "129 mixed whitespace");
+
+      const std::string almost = std::string(128, ' ');
+      expect_error(minify(almost + "x"), 128, error_code::invalid_literal,
+                   "invalid literal", "non-ws scans at byte 128");
+      std::string boundary_doc = std::string(127, ' ');
+      boundary_doc.push_back('1');
+      check_eq(clean_ok(minify(boundary_doc), "127 spaces doc"),
+               std::string{"1"});
+      std::string boundary_doc_129 = std::string(128, ' ');
+      boundary_doc_129.push_back('1');
+      check_eq(clean_ok(minify(boundary_doc_129), "128 spaces doc"),
+               std::string{"1"});
+      check_eq(clean_ok(pretty(boundary_doc_129), "pretty 128 spaces doc"),
+               std::string{"1"});
+    }};
+
+// @test clean.edge.member_scratch_nested
+[[maybe_unused]] static const registrar test_clean_edge_member_scratch{
+    "clean.edge.member_scratch_nested", [] {
+      check_eq(clean_ok(canonical(R"({"a":{"\u007a":1},"\u0062":2})"),
+                        "nested release"),
+               std::string{R"({"a":{"z":1},"b":2})"});
+      check_eq(
+          clean_ok(canonical(
+              R"({"m":{"\u0062":1,"a":2},"\u0061":{"z":{"\u0062":3,"\u0061":4}},"b":5})"),
+              "three levels"),
+          std::string{R"({"a":{"z":{"a":4,"b":3}},"b":5,"m":{"a":2,"b":1}})"});
+      check_eq(
+          clean_ok(canonical(
+              R"({"m":{"\u0062":1,"a":2},"\u0061":{"z":{"\u0062":3,"\u0061":4}},"b":5})"),
+              "three levels repeat"),
+          clean_ok(canonical(
+              R"({"b":5,"\u0061":{"z":{"\u0061":4,"\u0062":3}},"m":{"a":2,"\u0062":1}})"),
+              "reordered input"));
+      check_eq(clean_ok(canonical(R"({"\u0061":1,"a":2,"\u0061":3})"),
+                        "duplicate last"),
+               std::string{R"({"a":3})"});
+      reflect::json::clean::canonical_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      check_eq(clean_ok(canonical(R"({"\u0061":1,"a":2,"\u0061":3})",
+                                  first_wins),
+                        "duplicate first"),
+               std::string{R"({"a":1})"});
+      check_eq(clean_ok(canonical(R"({"b":1,"\u0061":2,"a":3,"B":4})"),
+                        "group last"),
+               std::string{R"({"B":4,"a":3,"b":1})"});
+      check_eq(clean_ok(canonical(R"({"b":1,"\u0061":2,"a":3,"B":4})",
+                                  first_wins),
+                        "group first"),
+               std::string{R"({"B":4,"a":2,"b":1})"});
+      check_eq(clean_ok(canonical(R"({"":1,"\u0000":2,"a":3})"),
+                        "empty and nul keys"),
+               std::string{"{\"\":1,\"\\u0000\":2,\"a\":3}"});
+      reflect::json::clean::canonical_options ascii;
+      ascii.ascii_only = true;
+      check_eq(clean_ok(canonical("{\"\xc3\xa9\":{\"a\":1},\"b\":2}", ascii),
+                        "nested ascii key"),
+               std::string{R"({"b":2,"\u00e9":{"a":1}})"});
+
+      reflect::json::clean::pretty_options sorted;
+      sorted.sort_keys = true;
+      check_eq(clean_ok(pretty(R"({"b":1,"\u0061":2,"a":3,"b":4})", sorted),
+                        "pretty stable duplicates"),
+               std::string{"{\n  \"\\u0061\": 2,\n  \"a\": 3,\n"
+                           "  \"b\": 1,\n  \"b\": 4\n}"});
+      check_eq(clean_ok(pretty(R"({"z":{"\u0062":1,"a":2},"a":3})", sorted),
+                        "pretty nested sort"),
+               std::string{"{\n  \"a\": 3,\n  \"z\": {\n"
+                           "    \"a\": 2,\n    \"\\u0062\": 1\n  }\n}"});
+
+      constexpr std::size_t member_count = 32;
+      std::string wide{"{"};
+      std::string wide_expected{"{"};
+      for (std::size_t step = 0; step < member_count; ++step) {
+        const std::size_t index = (step * 11U) % member_count;
+        if (step != 0) {
+          wide.push_back(',');
+        }
+        wide += "\"m";
+        wide.push_back(static_cast<char>('0' + (index / 10U)));
+        wide.push_back(static_cast<char>('0' + (index % 10U)));
+        wide += "\":";
+        wide += std::to_string(index);
+      }
+      wide.push_back('}');
+      for (std::size_t index = 0; index < member_count; ++index) {
+        if (index != 0) {
+          wide_expected.push_back(',');
+        }
+        wide_expected += "\"m";
+        wide_expected.push_back(static_cast<char>('0' + (index / 10U)));
+        wide_expected.push_back(static_cast<char>('0' + (index % 10U)));
+        wide_expected += "\":";
+        wide_expected += std::to_string(index);
+      }
+      wide_expected.push_back('}');
+      check_eq(clean_ok(canonical(wide), "wide member scratch"),
+               wide_expected);
+    }};
+
+// @test clean.edge.canonical.overflow_screen
+[[maybe_unused]] static const registrar test_clean_edge_overflow_screen{
+    "clean.edge.canonical.overflow_screen", [] {
+      check_eq(clean_ok(canonical("1e307"), "1e307"),
+               std::string{"1e+307"});
+      check_eq(clean_ok(canonical("0.1e308"), "0.1e308"),
+               std::string{"1e+307"});
+      check_eq(clean_ok(canonical("1e308"), "1e308"),
+               std::string{"1e+308"});
+      check_eq(clean_ok(canonical("10e307"), "10e307"),
+               std::string{"1e+308"});
+      check_eq(clean_ok(canonical("0.0001e311"), "0.0001e311"),
+               std::string{"1e+307"});
+      check_eq(clean_ok(canonical("0.0001e312"), "0.0001e312"),
+               std::string{"1e+308"});
+      check_eq(clean_ok(canonical("1.7976931348623157e308"), "max double"),
+               std::string{"1.7976931348623157e+308"});
+      check_eq(clean_ok(canonical("1e-400"), "underflow"),
+               std::string{"0"});
+      check_eq(clean_ok(canonical("-1.5e-400"), "negative underflow"),
+               std::string{"0"});
+      check_eq(clean_ok(canonical("1e-999999999999999999999999"),
+                        "huge negative exponent"),
+               std::string{"0"});
+      check_eq(clean_ok(canonical("1e-00000000000000000000000000000000000005"),
+                        "padded negative exponent"),
+               std::string{"1e-05"});
+      check_eq(clean_ok(canonical("1e0000000000005"), "padded exponent"),
+               std::string{"1e+05"});
+      check_eq(clean_ok(canonical("0e999999999"), "zero huge exponent"),
+               std::string{"0"});
+      check_eq(clean_ok(canonical("-0.000e999999999"), "neg zero float exp"),
+               std::string{"0"});
+      check_eq(clean_ok(canonical("0.000e-999999999"), "zero underflow exp"),
+               std::string{"0"});
+      const std::string max_integer = "1" + std::string(308, '0');
+      check_eq(clean_ok(canonical(max_integer), "309 digit integer"),
+               std::string{"1e+308"});
+      const std::string nines_308(308, '9');
+      check_eq(clean_ok(canonical(nines_308), "308 nines"),
+               std::string{"1e+308"});
+      check_eq(clean_ok(canonical("9999999999999999999.0"),
+                        "int64 overflow float"),
+               std::string{"1e+19"});
+      const std::string nines_309(309, '9');
+      check_eq(clean_ok(canonical("0.0001e311"), "repeat 1e307"),
+               clean_ok(canonical("1e307"), "repeat 1e307 canonical"));
+
+      expect_error(canonical("1e309"), 0, error_code::number_out_of_range,
+                   "number out of range", "1e309");
+      expect_error(canonical("-1e309"), 0, error_code::number_out_of_range,
+                   "number out of range", "-1e309");
+      expect_error(canonical("0.0001e313"), 0,
+                   error_code::number_out_of_range, "number out of range",
+                   "0.0001e313");
+      expect_error(canonical("1.7976931348623159e308"), 0,
+                   error_code::number_out_of_range, "number out of range",
+                   "just above max double");
+      expect_error(canonical("2" + std::string(308, '0')), 0,
+                   error_code::number_out_of_range, "number out of range",
+                   "2e308 integer");
+      expect_error(canonical(nines_309), 0,
+                   error_code::number_out_of_range, "number out of range",
+                   "309 nines");
+      auto located = canonical("[0,\n 1e309]");
+      check(!located.has_value(), "located overflow fails");
+      if (!located) {
+        const auto& error = located.error();
+        check_eq(error.offset, std::size_t{5});
+        check_eq(error.code, error_code::number_out_of_range);
+        check_eq(error.line, std::uint32_t{2});
+        check_eq(error.column, std::uint32_t{2});
+        check_eq(std::string_view{error.message},
+                 std::string_view{"number out of range"});
+      }
+      auto nested = canonical("[1e999, 1e309]");
+      check(!nested.has_value(), "first overflow wins");
+      if (!nested) {
+        check_eq(nested.error().offset, std::size_t{1});
+        check_eq(nested.error().code, error_code::number_out_of_range);
+      }
+    }};
+
+// @test clean.edge.minify.small_boundaries
+[[maybe_unused]] static const registrar test_clean_edge_minify_small{
+    "clean.edge.minify.small_boundaries", [] {
+      for (const std::size_t length : {std::size_t{511}, std::size_t{512},
+                                       std::size_t{513}}) {
+        std::string text(length - 2U, 'a');
+        std::string document = "\"" + text + "\"";
+        check_eq(document.size(), length);
+        check_eq(clean_ok(minify(document), "string boundary minify"),
+                 document);
+      }
+      std::string padded;
+      padded.push_back('[');
+      padded.append(100U, ' ');
+      padded += "\"a b\\\"c\"";
+      padded.append(100U, '\n');
+      padded.push_back(']');
+      check_eq(clean_ok(minify(padded), "small whitespace minify"),
+               std::string{"[\"a b\\\"c\"]"});
+
+      std::string escaped{"[\""};
+      escaped.append(61U, 'a');
+      escaped += "\\\"b\"";
+      escaped.append(80U, ' ');
+      escaped.push_back(']');
+      std::string escaped_expected{"[\""};
+      escaped_expected.append(61U, 'a');
+      escaped_expected += "\\\"b\"]";
+      check_eq(clean_ok(minify(escaped), "escape across small boundary"),
+               escaped_expected);
+
+      std::string exact_512{"["};
+      exact_512.append(509U, ' ');
+      exact_512 += "1]";
+      check_eq(exact_512.size(), std::size_t{512});
+      check_eq(clean_ok(minify(exact_512), "512 batch minify"),
+               std::string{"[1]"});
+      exact_512.push_back(' ');
+      check_eq(exact_512.size(), std::size_t{513});
+      check_eq(clean_ok(minify(exact_512), "513 heap minify"),
+               std::string{"[1]"});
+
+      const std::string small_pretty = clean_ok(pretty("[1,2,3,4,5,6]"),
+                                                "pretty small");
+      check_eq(small_pretty, std::string{"[\n  1,\n  2,\n  3,\n  4,\n"
+                                         "  5,\n  6\n]"});
+      const std::string large_pretty = clean_ok(pretty("[1,2,3,4,5,6,7,8]"),
+                                                "pretty large");
+      check_eq(large_pretty,
+               std::string{"[\n  1,\n  2,\n  3,\n  4,\n  5,\n  6,\n"
+                           "  7,\n  8\n]"});
+      check_eq(clean_ok(prune(R"({"a":null})"), "prune small"),
+               std::string{"{}"});
+      check_eq(clean_ok(prune(R"({"a":1})"), "prune small keep"),
+               std::string{"{\"a\":1}"});
+      check_eq(clean_ok(prune(
+                   R"({"keep":1,"drop":null,"empty":[],"nested":{"x":null,"y":2}})"),
+                   "prune large"),
+               std::string{"{\"keep\":1,\"nested\":{\"y\":2}}"});
+    }};
+
+// @test clean.edge.merge.concat_scratch
+[[maybe_unused]] static const registrar test_clean_edge_merge_concat_scratch{
+    "clean.edge.merge.concat_scratch", [] {
+      reflect::json::clean::merge_options options;
+      options.concat_arrays = true;
+      options.policy = conflict_policy::reject;
+      check_eq(clean_ok(merge("[]", "[]", options), "empty arrays"),
+               std::string{"[]"});
+      check_eq(clean_ok(merge("[]", "[1,2]", options), "left empty"),
+               std::string{"[1,2]"});
+      check_eq(clean_ok(merge("[1,2]", "[]", options), "right empty"),
+               std::string{"[1,2]"});
+      check_eq(clean_ok(merge("[1,2]", "[3]", options), "both values"),
+               std::string{"[1,2,3]"});
+      check_eq(clean_ok(merge("[ 1 , 2 ]", " [ 3 ] ", options),
+                        "whitespace arrays"),
+               std::string{"[1,2,3]"});
+      check_eq(clean_ok(merge("[1]", "[1]", options), "duplicates concat"),
+               std::string{"[1,1]"});
+      check_eq(clean_ok(merge(R"(["a,b"])", R"([[1,2],{"x":[3,4]}])",
+                              options),
+                        "nested arrays"),
+               std::string{R"(["a,b",[1,2],{"x":[3,4]}])"});
+      check_eq(clean_ok(merge(R"({"a":[1],"b":2})",
+                              R"({"a":[3],"c":4})", options),
+                        "nested object concat"),
+               std::string{R"({"a":[1,3],"b":2,"c":4})"});
+      check_eq(clean_ok(merge(R"([null,true,""])", R"([{},[]])", options),
+                        "mixed elements"),
+               std::string{R"([null,true,"",{},[]])"});
+      expect_error(merge("[1]", "{}", options), 0, error_code::conflict,
+                   "merge conflict", "array object conflict");
+      expect_error(merge("[1]", "1", options), 0, error_code::conflict,
+                   "merge conflict", "scalar array conflict");
+    }};
+
 }  // namespace
