@@ -563,6 +563,23 @@
       "scope": "core"
     },
     {
+      "exact": "src/format/format.cppm",
+      "build": true,
+      "suites": [
+        "format"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/format.cppm",
+      "build": true,
+      "suites": [
+        "format",
+        "reflection"
+      ],
+      "scope": "core"
+    },
+    {
       "exact": "src/formats/json/json.cppm",
       "build": true,
       "suites": [
@@ -792,6 +809,14 @@
       "build": true,
       "suites": [
         "api"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/api/test_format_api.cpp",
+      "build": true,
+      "suites": [
+        "format"
       ],
       "scope": "tests"
     },
