@@ -247,6 +247,25 @@ std::string hex64(std::uint64_t value) {
                std::string{"[\n 1\n]"});
     }};
 
+// @test clean.pretty.indent_limit
+[[maybe_unused]] static const registrar test_clean_pretty_indent_limit{
+    "clean.pretty.indent_limit", [] {
+      reflect::json::clean::pretty_options options;
+      options.indent = reflect::json::max_pretty_indent;
+      const std::string pad(reflect::json::max_pretty_indent, ' ');
+      check_eq(clean_ok(pretty("[1]", options), "indent at limit"),
+               "[\n" + pad + "1\n]");
+
+      options.indent = reflect::json::max_pretty_indent + 1U;
+      expect_error(pretty("[1]", options), 0U, error_code::out_of_range,
+                   "indent exceeds maximum supported value",
+                   "indent above limit");
+      options.indent = ~std::size_t{0};
+      expect_error(pretty("[1]", options), 0U, error_code::out_of_range,
+                   "indent exceeds maximum supported value",
+                   "size_t-max indent");
+    }};
+
 // @test clean.pretty.nested
 [[maybe_unused]] static const registrar test_clean_pretty_nested{
     "clean.pretty.nested", [] {
