@@ -84,7 +84,21 @@ symbols and structs have C linkage and fixed-width fields.
 boolean flags, and a fixed 256-byte `artifact_dir`. Enum-valued C ABI inputs
 are passed as `int` so out-of-range C enum values remain defined: name helpers
 return `"unknown"` and mode checks return zero instead of loading an invalid
-enum value. `reflectsan_rt_parse_options`
+enum value. Operation inputs validate their enum ranges deterministically:
+`reflectsan_rt_shadow_allocate` rejects a region outside the five documented
+region kinds with `REFLECTSAN_RT_CODE_SHADOW_INVALID_REGION` (2006) and detail
+`"allocation region is out of range"` before other field validation;
+`reflectsan_rt_shadow_append_provenance` rejects a kind outside the six
+documented provenance kinds with
+`REFLECTSAN_RT_CODE_SHADOW_INVALID_PROVENANCE_KIND` (2007) and detail
+`"provenance kind is out of range"` before capacity and parent validation;
+replay helpers reject `options.mode` outside `fast`, `full`, `fuzz`, or `ci`
+(fixed renderers and streaming helpers return zero without output, and
+`reflectsan_rt_replay_write_artifact` returns zero with
+`REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT` and detail `"invalid mode"`). Invalid
+enum diagnostics set `index`, `offset`, and `length` to
+`REFLECTSAN_RT_NO_VALUE` and `limit` to the number of documented enum values.
+`reflectsan_rt_parse_options`
 matches the module parser for keys, precedence, validation, and error codes;
 values that exceed the fixed artifact directory capacity or error string
 capacities are rejected or truncated deterministically. On failure the output
@@ -153,17 +167,23 @@ when not applicable:
 Numeric code ranges are frozen and never reused: 1000-1999 reflect witnesses,
 2000-2999 address, 3000-3999 temporal, 4000-4999 arithmetic, 5000-5999 type,
 6000-6999 config/runtime. `category_of` classifies by range.
+`shadow_invalid_region` (2006) and `shadow_invalid_provenance_kind` (2007)
+report out-of-range C ABI enum inputs in the address range.
 
 `check_text_range` checks offset first (`text_offset_out_of_range`), then
 length using subtraction (`text_range_out_of_bounds`), so a full-width length
 cannot wrap.
 
-`check_dom` validates in this order: degenerate empty document, root index
-(`dom_root_out_of_range`), node zero kind (`dom_node_zero_not_null`), nodes in
-index order (kind, flag, slice bounds), elements in index order, then members
-in index order (key offset, key length, value index). A node `flag` is valid
-only for `boolean` and raw-token `floating` nodes. Text, array, and object
-slices must satisfy `offset <= total && length <= total - offset`.
+`check_dom` validates in this order: degenerate empty document (node, element,
+and member tables all empty with `root_index` zero), root index
+(`dom_root_out_of_range`; with an empty node table only a zero root is
+accepted), node zero kind (`dom_node_zero_not_null`, for non-empty node
+tables), nodes in index order (kind, flag, slice bounds), elements in index
+order, then members in index order (key offset, key length, value index). A
+node `flag` is valid only for `boolean` and raw-token `floating` nodes. Text,
+array, and object slices must satisfy `offset <= total && length <= total -
+offset`. Empty node tables with non-empty element or member tables therefore
+still validate those tables against a zero node count.
 
 `check_tape` validates preorder tokens in this order: non-empty tape, token
 kind, single root/trailing token, range order and input bounds, non-empty
@@ -238,7 +258,8 @@ empty values, invalid values, conflicting duplicates, `seed`, and a missing
 duplicates are accepted. `unsigned_overflow=true` is available in `full`,
 `fuzz`, and `ci` modes only. `resolve_option_layers` applies CLI, environment,
 then runtime configuration precedence; `resolve_from_environment` reads
-`REFLECTSAN_OPTIONS`.
+`REFLECTSAN_OPTIONS` and returns `invalid_value` with key `variable` when the
+environment variable name is null or empty.
 
 Build mode fixes the compiled check set: a `fast` build accepts only `fast`
 runtime options while `full`, `fuzz`, and `ci` builds share full
@@ -267,7 +288,11 @@ duplicate when `(site_id, thread_id, code, index, offset, length, limit, path,
 detail, provenance)` matches an existing entry; the first occurrence wins and
 increments `dropped_count`. Entries past the configured cap are also counted
 in `dropped_count`. Detail, path, file, function, and provenance strings are
-copied into report storage, so temporary caller strings remain safe.
+copied into report storage as owned `std::string` and `owned_provenance`
+values, so temporary caller strings remain safe. `report_entry::error` keeps
+only the scalar diagnostic fields; its `detail`, `path`, and `provenance`
+views are cleared when copied, so `report_entry` never exposes non-owning
+views into caller storage. Read the owning `report_entry` fields for text.
 
 `render_report_json(report, mode, input_size)` returns compact JSON with fixed
 field order and a trailing newline:
@@ -279,9 +304,19 @@ field order and a trailing newline:
 Each error entry contains `sequence`, `thread_id`, `site_id`, `category`,
 `code`, `name`, `index`, `offset`, `length`, `limit`, `file`, `line`,
 `column`, `function`, `path`, `detail`, and `provenance` in that order.
-Unavailable optional fields are `null`; string fields use deterministic
-escapes with lowercase hex for control and non-ASCII bytes. Provenance is an
-ordered array of `{\"kind\",\"site_id\",\"detail\"}` objects or `null`.
+Unavailable optional fields are `null`. String fields are valid RFC 8259 JSON
+strings with a deterministic UTF-8 contract: printable ASCII bytes from
+`0x20` through `0x7E` other than quote and backslash are emitted unchanged;
+quote, backslash, newline, carriage return, and tab use short escapes;
+remaining ASCII control bytes below `0x20` and `0x7F` use lowercase `\u00xx`;
+valid UTF-8 sequences are emitted byte-for-byte; and bytes that are not part
+of a valid UTF-8 sequence (invalid lead, bad continuation, truncated sequence,
+overlong form, surrogate, or code point above U+10FFFF) are escaped
+individually as lowercase `\u00xx`. Valid UTF-8 input therefore keeps its JSON
+string value (for example `"é"` remains U+00E9 rather than mojibake), while
+invalid input bytes stay deterministic ASCII escapes that standard JSON
+consumers decode as U+00XX. Provenance is an ordered array of
+`{\"kind\",\"site_id\",\"detail\"}` objects or `null`.
 `append_report_entry_json` writes one entry with the same fixed field order.
 
 `render_report_json_fixed(report, buffer, capacity, mode, input_size)` renders
@@ -307,8 +342,10 @@ variant is also exposed through the standalone `reflectsan_rt` C ABI.
   window containment, provenance indexes, and overlap with occupied records.
   Zero-size allocations are points and overlap a record when the point falls
   inside or on that record's boundary, keeping zero-size access lookup
-  unambiguous. Records are created directly in the `live` state with monotonic
-  ids.
+  unambiguous. Freed and recycled records do not reserve their range; a new
+  allocation overlapping one replaces the first matching reusable slot with a
+  new id and incremented generation. Records are created directly in the
+  `live` state with monotonic ids.
 - `free_block` requires an exact heap or arena base, matching allocator tag,
   and a live state. Interior, stack, global, return-slot, and recycled bases
   report `shadow_invalid_free`; tag mismatches report
@@ -339,8 +376,8 @@ variant is also exposed through the standalone `reflectsan_rt` C ABI.
   quarantined records `0xF4`.
 - Table overflow fails closed with `runtime_allocation_table_overflow`,
   `runtime_provenance_overflow`, or `runtime_shadow_window_overflow` in the
-  config/runtime code range. Recycled allocation slots are reused in slot
-  order with a new id and incremented generation.
+  config/runtime code range. Freed and recycled allocation slots are reused in
+  slot order with a new id and incremented generation.
 
 ## Replay artifacts
 
@@ -361,8 +398,11 @@ The same deterministic replay contracts are exposed by `reflectsan_rt`:
 `reflectsan_rt_replay_write_meta_json`, and
 `reflectsan_rt_replay_write_artifact`. The C ABI writer accepts fixed
 `reflectsan_rt_options` and `reflectsan_rt_report_state` inputs, clears its
-fixed artifact and error outputs on entry, and maps invalid arguments, an
-empty `artifact_dir`, and filesystem failures to stable replay error codes.
+fixed artifact and error outputs on entry, rejects an out-of-range
+`options.mode` as an invalid argument with detail `"invalid mode"`, and maps
+invalid arguments, an empty `artifact_dir`, and filesystem failures to stable
+replay error codes. The other replay helpers validate `options.mode` the same
+way and produce no output when it is outside the four documented modes.
 
 ## CLI tool
 
@@ -373,7 +413,10 @@ deterministic and emit no timestamps, hostnames, or absolute paths:
 - `reflectsan inspect <report.json>` (or `-` for stdin) validates the
   `reflectsan.report.v1` schema, code/name/category consistency, per-thread
   contiguous sequences, and duplicate-entry suppression, then reprints the
-  report with canonical field and `(thread_id, sequence)` entry order.
+  report with canonical field and `(thread_id, sequence)` entry order. String
+  decoding follows RFC 8259: raw UTF-8 and `\uXXXX` escapes (including
+  surrogate pairs and the full U+0000..U+10FFFF range) decode to Unicode
+  scalar values, and the canonical reprint emits valid UTF-8 bytes.
 - `reflectsan compile [--mode <mode>] [--dry-run] -- <compiler command>`:
   validates the mode, prepends the witness compile definitions, and executes
   the command. `--dry-run` prints the exact shell-quoted command line without

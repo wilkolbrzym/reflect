@@ -99,6 +99,7 @@ class document {
   bool valid() const noexcept;         // tape has tokens
 
   value root() const noexcept;
+  void rewind() const noexcept; // deterministic no-op; tape is stateless
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
   value operator[](const char (&key)[N]) const noexcept;
@@ -109,6 +110,11 @@ class document {
   value operator[](I index) const noexcept;
 
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   bool contains(std::string_view key) const noexcept;
 
@@ -274,6 +280,11 @@ class value {
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I element_index) const noexcept;
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   std::string_view key_at(std::size_t member_index) const noexcept;
   std::optional<value> find(std::string_view key) const noexcept;
@@ -345,14 +356,17 @@ Value semantics:
   full scan. `operator[](key)` uses the same policy-aware lookup. Lookup
   indices are built lazily only for objects with at least eight members;
   smaller objects use a direct tape scan. Positional indexing
-  (`operator[](index)`, `key_at`) resolves the first four child positions by
-  direct subtree skipping without allocating a cache slot and lazily caches
-  later positions in bounded per-document slots with inline storage for the
-  first eight cached children. Cache entries hold only token indices and
-  hashes, and every probe rechecks key bytes and the duplicate policy, so
-  results and offsets match sequential traversal. Lazily populated lookup and
-  positional caches are synchronized for concurrent read-only access. Missing
-  keys, wrong kinds, and out-of-range indices return invalid handles.
+  (`operator[](index)`, `document::at`, `array_view::at`, `key_at`) lazily
+  caches child token positions in bounded per-document slots with seqlock
+  publication and inline storage for the first sixteen cached children. Root
+  array positions use a dedicated cache slot, and nested containers use
+  deterministic preferred slots, so repeated indexed access and rewinds read
+  cached positions without acquiring the cache lock. Cache entries hold only
+  token indices and hashes, and every probe rechecks key bytes and the
+  duplicate policy, so results and offsets match sequential traversal. Lazily
+  populated lookup and positional caches are synchronized for concurrent
+  read-only access. Missing keys, wrong kinds, and out-of-range indices return
+  invalid handles.
 - `lookup()` returns a stateful ordered/unordered `object_lookup` cursor over
   the object; see `class object_lookup`. The cursor methods are distinct from
   the stateless aliases above: they return checked results, never rescan
@@ -364,7 +378,43 @@ Value semantics:
 - `elements()` returns an `array_view`; `members()`/`items()` return an
   `object_view`. Default/invalid input yields an empty view.
 - `at(pointer)`/`at_pointer(pointer)` perform pointer lookup; errors return an
-  invalid handle. `get_path<T>` returns diagnostics.
+  invalid handle. `get_path<T>` returns diagnostics located against the input.
+
+## JSON Pointer queries
+
+```cpp
+engine::result<value> resolve(const value& root, std::string_view pointer);
+engine::result<value> resolve(const document& doc, std::string_view pointer);
+engine::result<value> resolve(const owning_document& doc,
+                              std::string_view pointer);
+
+std::optional<value> find(const value& root, std::string_view pointer);
+std::optional<value> find(const document& doc, std::string_view pointer);
+std::optional<value> find(const owning_document& doc,
+                          std::string_view pointer);
+
+bool contains(const value& root, std::string_view pointer);
+bool contains(const document& doc, std::string_view pointer);
+bool contains(const owning_document& doc, std::string_view pointer);
+```
+
+- `resolve` traverses the structural tape without materializing a DOM. It
+  shares the `reflect.json.pointer` RFC 6901 token validation and decoding
+  walker, so syntax order, escape handling, and array index grammar match the
+  DOM pointer helpers.
+- Error diagnostics match `reflect.json.pointer::resolve` exactly: the same
+  `invalid_pointer`, `missing_key`, `out_of_range`, and `type_mismatch` codes
+  and messages, the raw pointer bytes in `path` (including embedded NUL), and
+  `offset = line = column = 0`. Invalid root handles report `missing_key`
+  with message `invalid root value` before pointer syntax is checked.
+- `find` returns the resolved `value` handle or `std::nullopt`; a JSON `null`
+  target is a valid engaged handle. `contains` is true exactly when `resolve`
+  succeeds.
+- Object keys are matched using the document's duplicate-key policy; array
+  tokens must be `0` or a nonzero digit followed by digits. Scalar roots are
+  reachable only with `""`; any nonempty pointer reports
+  `pointer step into scalar value` after syntax validation.
+- Existing `at`/`at_pointer`/`get_path` keep their located diagnostics.
 
 ## `class raw_json_string`
 
@@ -415,6 +465,11 @@ class array_view {
   std::size_t size() const noexcept;
   std::size_t count_elements() const noexcept;
   bool empty() const noexcept;
+  value at(std::size_t element_index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I element_index) const noexcept;
 };
 
 class object_view {
@@ -544,6 +599,7 @@ class owning_document {
   std::size_t size() const noexcept;
   bool empty() const noexcept;
   value root() const noexcept;
+  void rewind() const noexcept;
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
   value operator[](const char (&key)[N]) const noexcept;
@@ -553,6 +609,11 @@ class owning_document {
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   bool contains(std::string_view key) const noexcept;
   std::optional<value> find_field(std::string_view key) const noexcept;
@@ -723,6 +784,9 @@ same value categories as engine reflection:
 ## Usage
 
 ```cpp
+#include <string>
+#include <string_view>
+
 import reflect;
 
 int main() {

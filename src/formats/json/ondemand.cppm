@@ -29,6 +29,7 @@ import reflect.engine;
 import reflect.engine.format;
 import reflect.engine.reflection;
 import reflect.json.scanner;
+import reflect.json.pointer;
 import reflect.simd;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
 import reflect.sanitize.runtime;
@@ -261,75 +262,7 @@ constexpr std::uint64_t required_field_mask(std::index_sequence<Index...>) {
 }
 
 inline std::string escape_pointer_token(std::string_view token) {
-  std::string out;
-  out.reserve(token.size());
-  for (const char c : token) {
-    if (c == '~') {
-      out += "~0";
-    } else if (c == '/') {
-      out += "~1";
-    } else {
-      out.push_back(c);
-    }
-  }
-  return out;
-}
-
-inline bool decode_pointer_segment(std::string_view raw, std::string& out) {
-  out.clear();
-  out.reserve(raw.size());
-  for (std::size_t i = 0; i < raw.size(); ++i) {
-    if (raw[i] != '~') {
-      out.push_back(raw[i]);
-      continue;
-    }
-    if (i + 1 >= raw.size()) {
-      return false;
-    }
-    const char code = raw[++i];
-    if (code == '0') {
-      out.push_back('~');
-    } else if (code == '1') {
-      out.push_back('/');
-    } else {
-      return false;
-    }
-  }
-  return true;
-}
-
-inline bool pointer_escapes_valid(std::string_view pointer) noexcept {
-  for (std::size_t i = 0; i < pointer.size(); ++i) {
-    if (pointer[i] != '~') {
-      continue;
-    }
-    if (i + 1 >= pointer.size() ||
-        (pointer[i + 1] != '0' && pointer[i + 1] != '1')) {
-      return false;
-    }
-    ++i;
-  }
-  return true;
-}
-
-inline bool parse_pointer_index(std::string_view segment,
-                                std::size_t& out) noexcept {
-  if (segment.empty() || (segment.size() > 1 && segment.front() == '0')) {
-    return false;
-  }
-  std::size_t value = 0;
-  for (const char c : segment) {
-    if (c < '0' || c > '9') {
-      return false;
-    }
-    const std::size_t digit = static_cast<std::size_t>(c - '0');
-    if (value > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
-      return false;
-    }
-    value = value * 10 + digit;
-  }
-  out = value;
-  return true;
+  return reflect::json::pointer::detail::escape_token(token);
 }
 
 inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
@@ -1779,8 +1712,7 @@ class document {
         validate_utf8_(other.validate_utf8_),
         lookup_cache_(std::move(other.lookup_cache_)),
         lookup_cache_next_(other.lookup_cache_next_),
-        position_cache_(std::move(other.position_cache_)),
-        position_cache_next_(other.position_cache_next_) {
+        position_cache_(std::move(other.position_cache_)) {
     refresh_token_view();
     other.tokens_ = nullptr;
     other.token_count_ = 0;
@@ -1796,7 +1728,6 @@ class document {
       lookup_cache_ = std::move(other.lookup_cache_);
       lookup_cache_next_ = other.lookup_cache_next_;
       position_cache_ = std::move(other.position_cache_);
-      position_cache_next_ = other.position_cache_next_;
       refresh_token_view();
       other.tokens_ = nullptr;
       other.token_count_ = 0;
@@ -1821,6 +1752,9 @@ class document {
   bool valid() const noexcept { return token_count_ != 0; }
 
   value root() const noexcept;
+  // Tape-backed documents are immutable and stateless, so rewind() is a
+  // deterministic no-op provided for single-pass cursor interface parity.
+  void rewind() const noexcept {}
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
   value operator[](const char (&key)[N]) const noexcept;
@@ -1831,6 +1765,11 @@ class document {
   value operator[](I index) const noexcept;
 
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept;
   value at_pointer(std::string_view pointer) const noexcept;
   bool contains(std::string_view key) const noexcept;
 
@@ -1943,10 +1882,10 @@ class document {
   // Exact arity cutoff: below this member count a direct tape scan is cheaper
   // than building a per-object lookup index.
   static constexpr std::uint32_t lookup_cache_min_members = 8U;
-  // Low positional indices are reached in O(index) direct skips without
-  // allocating a cache slot, which keeps one-shot indexing allocation-free.
-  static constexpr std::uint32_t position_cache_min_index = 4U;
-  static constexpr std::uint32_t position_cache_inline = 8U;
+  // Inline positional cache entries are published under a seqlock so repeated
+  // indexed access avoids both tape rescans and the cache spinlock. Entries
+  // beyond the inline window fall back to the locked overflow table.
+  static constexpr std::uint32_t position_cache_inline = 16U;
 
   struct lookup_cache_entry {
     std::uint32_t hash = 0;
@@ -1957,33 +1896,80 @@ class document {
     std::vector<lookup_cache_entry> table;
   };
   struct position_cache_slot {
-    std::uint32_t container_token = no_cache_token;
-    std::array<std::uint32_t, position_cache_inline> inline_tokens{};
-    std::uint32_t inline_size = 0;
+    mutable std::atomic<std::uint32_t> sequence{0};
+    std::atomic<std::uint32_t> container_token{no_cache_token};
+    std::array<std::atomic<std::uint32_t>, position_cache_inline>
+        inline_tokens{};
+    std::atomic<std::uint32_t> inline_size{0};
     std::vector<std::uint32_t> overflow_tokens;
 
-    void reset() noexcept {
-      container_token = no_cache_token;
-      inline_size = 0;
+    position_cache_slot() noexcept = default;
+    position_cache_slot(const position_cache_slot&) = delete;
+    position_cache_slot& operator=(const position_cache_slot&) = delete;
+    position_cache_slot(position_cache_slot&& other) noexcept
+        : sequence(other.sequence.load(std::memory_order_relaxed)),
+          container_token(
+              other.container_token.load(std::memory_order_relaxed)),
+          inline_size(other.inline_size.load(std::memory_order_relaxed)),
+          overflow_tokens(std::move(other.overflow_tokens)) {
+      for (std::size_t index = 0; index < position_cache_inline; ++index) {
+        inline_tokens[index].store(
+            other.inline_tokens[index].load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
+      }
+    }
+    position_cache_slot& operator=(position_cache_slot&& other) noexcept {
+      if (this != &other) {
+        sequence.store(other.sequence.load(std::memory_order_relaxed),
+                       std::memory_order_relaxed);
+        container_token.store(
+            other.container_token.load(std::memory_order_relaxed),
+            std::memory_order_relaxed);
+        for (std::size_t index = 0; index < position_cache_inline; ++index) {
+          inline_tokens[index].store(
+              other.inline_tokens[index].load(std::memory_order_relaxed),
+              std::memory_order_relaxed);
+        }
+        inline_size.store(other.inline_size.load(std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+        overflow_tokens = std::move(other.overflow_tokens);
+      }
+      return *this;
+    }
+
+    void begin_write() noexcept {
+      sequence.fetch_add(1U, std::memory_order_seq_cst);
+    }
+    void end_write() noexcept {
+      sequence.fetch_add(1U, std::memory_order_release);
+    }
+    void reset_locked() noexcept {
+      container_token.store(no_cache_token, std::memory_order_relaxed);
+      inline_size.store(0, std::memory_order_relaxed);
       overflow_tokens.clear();
     }
-    std::size_t size() const noexcept {
+    std::size_t size_locked() const noexcept {
       return overflow_tokens.empty()
-                 ? static_cast<std::size_t>(inline_size)
+                 ? static_cast<std::size_t>(
+                       inline_size.load(std::memory_order_relaxed))
                  : static_cast<std::size_t>(position_cache_inline) +
                        overflow_tokens.size();
     }
-    std::uint32_t at(std::size_t index) const noexcept {
+    std::uint32_t at_locked(std::size_t index) const noexcept {
       return index < position_cache_inline
-                 ? inline_tokens[index]
+                 ? inline_tokens[index].load(std::memory_order_relaxed)
                  : overflow_tokens[index - position_cache_inline];
     }
-    std::uint32_t back() const noexcept { return at(size() - 1U); }
-    bool push(std::uint32_t token, std::size_t target_index) {
+    std::uint32_t back_locked() const noexcept {
+      return at_locked(size_locked() - 1U);
+    }
+    bool push_locked(std::uint32_t token, std::size_t target_index) {
+      const std::uint32_t inline_count =
+          inline_size.load(std::memory_order_relaxed);
       if (overflow_tokens.empty() &&
-          inline_size < position_cache_inline) {
-        inline_tokens[inline_size] = token;
-        ++inline_size;
+          inline_count < position_cache_inline) {
+        inline_tokens[inline_count].store(token, std::memory_order_relaxed);
+        inline_size.store(inline_count + 1U, std::memory_order_relaxed);
         return true;
       }
       if (overflow_tokens.empty()) {
@@ -1993,6 +1979,54 @@ class document {
       return true;
     }
   };
+  struct position_cache_write_guard {
+    explicit position_cache_write_guard(position_cache_slot& target) noexcept
+        : slot(target) {
+      slot.begin_write();
+    }
+    ~position_cache_write_guard() noexcept { slot.end_write(); }
+    position_cache_write_guard(const position_cache_write_guard&) = delete;
+    position_cache_write_guard& operator=(
+        const position_cache_write_guard&) = delete;
+    position_cache_slot& slot;
+  };
+  // Root positions use slot 0; nested containers deterministically map to
+  // slots 1..3 by token index and are checked first on the fast path.
+  static constexpr std::uint32_t position_slot_for(
+      std::uint32_t container_index) noexcept {
+    return container_index == 0U
+               ? 0U
+               : 1U + (container_index % (cache_slots - 1U));
+  }
+  [[gnu::always_inline]] inline static bool position_slot_lookup(
+      const position_cache_slot& slot, std::uint32_t container_index,
+      std::uint32_t target, std::uint32_t& out_token) noexcept {
+    if (slot.container_token.load(std::memory_order_relaxed) !=
+        container_index) {
+      return false;
+    }
+    const std::uint32_t sequence =
+        slot.sequence.load(std::memory_order_acquire);
+    if ((sequence & 1U) != 0U) {
+      return false;
+    }
+    if (slot.container_token.load(std::memory_order_relaxed) !=
+        container_index) {
+      return false;
+    }
+    const std::uint32_t cached =
+        slot.inline_size.load(std::memory_order_relaxed);
+    if (target >= cached) {
+      return false;
+    }
+    const std::uint32_t token =
+        slot.inline_tokens[target].load(std::memory_order_relaxed);
+    if (slot.sequence.load(std::memory_order_acquire) != sequence) {
+      return false;
+    }
+    out_token = token;
+    return true;
+  }
   // Per-cache spin locks guard the mutable lazy caches reached from const
   // accessors. Lock order is lookup_cache_lock_ -> decode_cache_lock_;
   // decode and positional paths never acquire a second lock, so cache
@@ -2024,6 +2058,11 @@ class document {
                            std::uint32_t container_index,
                            std::size_t target_index, bool object_keys,
                            std::uint32_t& out_token) const noexcept;
+  bool locate_child_cached_fast(std::uint32_t container_index,
+                                std::size_t target_index,
+                                std::uint32_t& out_token) const noexcept;
+  bool locate_root_child_cached_fast(std::size_t target_index,
+                                     std::uint32_t& out_token) const noexcept;
   bool locate_child_cached_impl(const scanner::token& container,
                                 std::uint32_t container_index,
                                 std::size_t target_index, bool object_keys,
@@ -2068,7 +2107,6 @@ class document {
   mutable std::array<lookup_cache_slot, cache_slots> lookup_cache_;
   mutable std::uint32_t lookup_cache_next_ = 0;
   mutable std::array<position_cache_slot, cache_slots> position_cache_;
-  mutable std::uint32_t position_cache_next_ = 0;
 };
 
 // Raw string token handle with both raw (still escaped) and decoded views.
@@ -2209,6 +2247,13 @@ class value {
     return (*this)[static_cast<std::size_t>(element_index)];
   }
   value at(std::string_view pointer) const noexcept;
+  value at(std::size_t index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept {
+    return at(static_cast<std::size_t>(index));
+  }
   value at_pointer(std::string_view pointer) const noexcept {
     return at(pointer);
   }
@@ -2419,13 +2464,29 @@ class array_view {
   std::size_t size() const noexcept { return count_; }
   std::size_t count_elements() const noexcept { return count_; }
   bool empty() const noexcept { return count_ == 0; }
+  // Positional access by element index. Resolves through the owning
+  // document's bounded positional cache, so repeated at() calls and rewinds
+  // reuse cached child token positions instead of rescanning from the start.
+  value at(std::size_t element_index) const noexcept;
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I element_index) const noexcept {
+    return at(static_cast<std::size_t>(element_index));
+  }
 
  private:
   friend class value;
-  array_view(const document* doc, const scanner::token* first,
-             const scanner::token* end, std::uint32_t count) noexcept
-      : doc_(doc), first_(first), end_(end), count_(count) {}
+  array_view(const document* doc, const scanner::token* array_token,
+             const scanner::token* first, const scanner::token* end,
+             std::uint32_t count) noexcept
+      : doc_(doc),
+        array_token_(array_token),
+        first_(first),
+        end_(end),
+        count_(count) {}
   const document* doc_ = nullptr;
+  const scanner::token* array_token_ = nullptr;
   const scanner::token* first_ = nullptr;
   const scanner::token* end_ = nullptr;
   std::uint32_t count_ = 0;
@@ -2578,6 +2639,7 @@ class owning_document {
   std::size_t size() const noexcept { return storage_.size(); }
   bool empty() const noexcept { return storage_.empty(); }
   value root() const noexcept { return document_.root(); }
+  void rewind() const noexcept {}
   value operator[](std::string_view key) const noexcept {
     return document_[key];
   }
@@ -2596,6 +2658,15 @@ class owning_document {
   }
   value at(std::string_view pointer) const noexcept {
     return document_.at(pointer);
+  }
+  value at(std::size_t index) const noexcept {
+    return document_.at(index);
+  }
+  template <std::integral I>
+    requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+             !std::same_as<std::remove_cv_t<I>, char>)
+  value at(I index) const noexcept {
+    return document_.at(static_cast<std::size_t>(index));
   }
   value at_pointer(std::string_view pointer) const noexcept {
     return document_.at(pointer);
@@ -3273,6 +3344,10 @@ inline value value::operator[](std::string_view key) const noexcept {
   return find_key_scan<0>(key.data(), key.size());
 }
 
+inline value value::at(std::size_t element_index) const noexcept {
+  return (*this)[element_index];
+}
+
 inline value value::operator[](std::size_t element_index) const noexcept {
   const scanner::token* item = token();
   if (item == nullptr || item->kind != scanner::token_kind::array ||
@@ -3295,7 +3370,7 @@ inline value value::operator[](std::size_t element_index) const noexcept {
                                  child_index)) {
     return {};
   }
-  return value(doc_, child_index);
+  return value(doc_, tokens + child_index);
 }
 
 inline bool value::contains(std::string_view key) const noexcept {
@@ -3310,73 +3385,83 @@ inline std::optional<value> value::find(std::string_view key) const noexcept {
   return found;
 }
 
+namespace detail {
+
+// Shared RFC 6901 walk over an on-demand tape. Diagnostics stay at zero
+// location for pointer parity; the existing located helpers pass a callback
+// that attaches source offsets.
+inline engine::result<value> resolve_pointer_raw(const value& root,
+                                                 std::string_view pointer) {
+  return reflect::json::pointer::detail::walk_pointer_tokens(
+      root, pointer,
+      [&](const value&, engine::error_code code, std::string message) {
+        return reflect::json::pointer::detail::pointer_error(
+            code, std::move(message), pointer);
+      });
+}
+
+}  // namespace detail
+
 inline engine::result<value> detail::resolve_pointer(
     const value& root, std::string_view pointer) {
-  const auto fail = [&](const value& at, engine::error_code code,
-                        std::string message) {
-    engine::error out{at.offset(), std::move(message), code, 0, 0,
-                      std::string{pointer}};
-    engine::locate_error(root.source(), out);
-    return std::unexpected<engine::error>{std::move(out)};
-  };
-  if (!root.valid()) {
-    return fail(root, engine::error_code::missing_key,
-                "invalid root value");
+  return reflect::json::pointer::detail::walk_pointer_tokens(
+      root, pointer,
+      [&](const value& at, engine::error_code code, std::string message) {
+        engine::error out{at.offset(), std::move(message), code, 0, 0,
+                          std::string{pointer}};
+        engine::locate_error(root.source(), out);
+        return std::unexpected<engine::error>{std::move(out)};
+      });
+}
+
+// Public on-demand pointer queries. Diagnostics match reflect.json.pointer
+// exactly: same codes and messages, raw pointer bytes as path, and a zero
+// offset/line/column. The existing at()/get_path() helpers retain their
+// located diagnostics.
+inline engine::result<value> resolve(const value& root,
+                                     std::string_view pointer) {
+  return detail::resolve_pointer_raw(root, pointer);
+}
+
+inline engine::result<value> resolve(const document& doc,
+                                     std::string_view pointer) {
+  return resolve(doc.root(), pointer);
+}
+
+inline engine::result<value> resolve(const owning_document& doc,
+                                     std::string_view pointer) {
+  return resolve(doc.as_document(), pointer);
+}
+
+inline std::optional<value> find(const value& root,
+                                 std::string_view pointer) {
+  engine::result<value> resolved = detail::resolve_pointer_raw(root, pointer);
+  if (!resolved) {
+    return std::nullopt;
   }
-  if (pointer.empty()) {
-    return root;
-  }
-  if (pointer.front() != '/') {
-    return fail(root, engine::error_code::invalid_pointer,
-                "pointer must start with '/'");
-  }
-  // Match the DOM pointer helpers: validate every '~' escape before walking
-  // so an earlier missing segment or scalar cannot mask a malformed escape.
-  if (!detail::pointer_escapes_valid(pointer)) {
-    return fail(root, engine::error_code::invalid_pointer,
-                "invalid pointer escape");
-  }
-  value current = root;
-  std::size_t position = 1;
-  for (;;) {
-    const std::size_t slash = pointer.find('/', position);
-    const std::size_t end =
-        slash == std::string_view::npos ? pointer.size() : slash;
-    const std::string_view raw_segment =
-        pointer.substr(position, end - position);
-    std::string decoded;
-    if (!detail::decode_pointer_segment(raw_segment, decoded)) {
-      return fail(root, engine::error_code::invalid_pointer,
-                  "invalid pointer escape");
-    }
-    if (current.is_object()) {
-      std::optional<value> found = current.find(decoded);
-      if (!found.has_value()) {
-        return fail(current, engine::error_code::missing_key,
-                    "missing key '" + decoded + "'");
-      }
-      current = *found;
-    } else if (current.is_array()) {
-      std::size_t element_index = 0;
-      if (!detail::parse_pointer_index(decoded, element_index)) {
-        return fail(current, engine::error_code::invalid_pointer,
-                    "invalid array index in pointer");
-      }
-      if (element_index >= current.size()) {
-        return fail(current, engine::error_code::out_of_range,
-                    "array index out of range");
-      }
-      current = current[element_index];
-    } else {
-      return fail(current, engine::error_code::type_mismatch,
-                  "pointer step into scalar value");
-    }
-    if (slash == std::string_view::npos) {
-      break;
-    }
-    position = slash + 1;
-  }
-  return current;
+  return *resolved;
+}
+
+inline std::optional<value> find(const document& doc,
+                                 std::string_view pointer) {
+  return find(doc.root(), pointer);
+}
+
+inline std::optional<value> find(const owning_document& doc,
+                                 std::string_view pointer) {
+  return find(doc.as_document(), pointer);
+}
+
+inline bool contains(const value& root, std::string_view pointer) {
+  return find(root, pointer).has_value();
+}
+
+inline bool contains(const document& doc, std::string_view pointer) {
+  return contains(doc.root(), pointer);
+}
+
+inline bool contains(const owning_document& doc, std::string_view pointer) {
+  return contains(doc.as_document(), pointer);
 }
 
 inline value value::at(std::string_view pointer) const noexcept {
@@ -3420,7 +3505,8 @@ inline array_view value::elements() const noexcept {
     return array_view{};
   }
   const scanner::token* const base = doc_->tokens_;
-  return array_view(doc_, item + 1, base + item->subtree_end, item->count);
+  return array_view(doc_, item, item + 1, base + item->subtree_end,
+                    item->count);
 }
 
 inline object_view value::members() const noexcept {
@@ -3433,6 +3519,35 @@ inline object_view value::members() const noexcept {
 }
 
 inline object_view value::items() const noexcept { return members(); }
+
+inline value array_view::at(std::size_t element_index) const noexcept {
+  if (doc_ == nullptr || array_token_ == nullptr ||
+      element_index >= count_) {
+    return {};
+  }
+  const scanner::token* const base = doc_->tokens_;
+  if (base == nullptr || array_token_ < base) {
+    return {};
+  }
+  const std::uint32_t self_index =
+      static_cast<std::uint32_t>(array_token_ - base);
+  std::uint32_t child_index = 0;
+  bool found = array_token_ == base &&
+               doc_->locate_root_child_cached_fast(element_index,
+                                                   child_index);
+  if (!found) {
+    found = doc_->locate_child_cached(*array_token_, self_index, element_index,
+                                      false, child_index);
+  }
+  if (!found) {
+    found = doc_->locate_child_direct(*array_token_, self_index, element_index,
+                                      false, child_index);
+  }
+  if (!found) {
+    return {};
+  }
+  return value(doc_, base + child_index);
+}
 
 inline value array_view::iterator::operator*() const noexcept {
   if (doc_ == nullptr || current_ == nullptr) {
@@ -4022,12 +4137,60 @@ inline bool document::locate_child_direct(const scanner::token& container,
   return true;
 }
 
+[[gnu::always_inline]] inline bool document::locate_child_cached_fast(
+    std::uint32_t container_index, std::size_t target_index,
+    std::uint32_t& out_token) const noexcept {
+  if (target_index >= position_cache_inline) {
+    return false;
+  }
+  const std::uint32_t target = static_cast<std::uint32_t>(target_index);
+  const std::uint32_t preferred = position_slot_for(container_index);
+  if (position_slot_lookup(position_cache_[preferred], container_index, target,
+                           out_token)) {
+    return true;
+  }
+  for (std::uint32_t index = 0; index < cache_slots; ++index) {
+    if (index != preferred &&
+        position_slot_lookup(position_cache_[index], container_index, target,
+                             out_token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+[[gnu::always_inline]] inline bool document::locate_root_child_cached_fast(
+    std::size_t target_index, std::uint32_t& out_token) const noexcept {
+  if (target_index >= position_cache_inline) {
+    return false;
+  }
+  const position_cache_slot& slot = position_cache_[0];
+  const std::uint32_t sequence =
+      slot.sequence.load(std::memory_order_acquire);
+  if ((sequence & 1U) != 0U) {
+    return false;
+  }
+  const std::uint32_t cached =
+      slot.inline_size.load(std::memory_order_relaxed);
+  if (target_index >= cached) {
+    return false;
+  }
+  const std::uint32_t target = static_cast<std::uint32_t>(target_index);
+  const std::uint32_t token =
+      slot.inline_tokens[target].load(std::memory_order_relaxed);
+  if (slot.sequence.load(std::memory_order_acquire) != sequence) {
+    return false;
+  }
+  out_token = token;
+  return true;
+}
+
 [[gnu::always_inline]] inline bool document::locate_child_cached(
     const scanner::token& container, std::uint32_t container_index,
     std::size_t target_index, bool object_keys,
     std::uint32_t& out_token) const noexcept {
-  if (target_index < position_cache_min_index) {
-    return false;
+  if (locate_child_cached_fast(container_index, target_index, out_token)) {
+    return true;
   }
   return locate_child_cached_impl(container, container_index, target_index,
                                   object_keys, out_token);
@@ -4045,45 +4208,57 @@ inline bool document::locate_child_cached_impl(
     return false;
   }
   const cache_guard guard{position_cache_lock_};
+  const std::uint32_t preferred = position_slot_for(container_index);
   position_cache_slot* slot = nullptr;
-  for (auto& candidate : position_cache_) {
-    if (candidate.container_token == container_index) {
-      slot = &candidate;
-      break;
+  if (position_cache_[preferred].container_token.load(
+          std::memory_order_relaxed) == container_index) {
+    slot = &position_cache_[preferred];
+  } else {
+    for (auto& candidate : position_cache_) {
+      if (candidate.container_token.load(std::memory_order_relaxed) ==
+          container_index) {
+        slot = &candidate;
+        break;
+      }
     }
   }
+  bool fresh = false;
   if (slot == nullptr) {
-    slot = &position_cache_[position_cache_next_ % cache_slots];
-    position_cache_next_ = (position_cache_next_ + 1U) % cache_slots;
-    slot->reset();
-  }
-  try {
-    const std::size_t cached = slot->size();
+    slot = &position_cache_[preferred];
+    fresh = true;
+  } else {
+    const std::size_t cached = slot->size_locked();
     if (target_index < cached) {
-      out_token = slot->at(target_index);
-      slot->container_token = container_index;
+      out_token = slot->at_locked(target_index);
       return true;
     }
+  }
+  const position_cache_write_guard write_guard{*slot};
+  if (fresh) {
+    slot->reset_locked();
+  }
+  try {
+    const std::size_t cached = fresh ? 0U : slot->size_locked();
     std::uint32_t current =
-        cached == 0U ? container_index + 1U : slot->back();
+        cached == 0U ? container_index + 1U : slot->back_locked();
     std::size_t produced = cached;
     while (produced <= target_index) {
       if (produced != 0) {
         if (current >= end) {
-          slot->reset();
+          slot->reset_locked();
           return false;
         }
         const scanner::token& previous = tokens_[current];
         if (object_keys) {
           if (current + 1U >= end) {
-            slot->reset();
+            slot->reset_locked();
             return false;
           }
           const scanner::token& value_token = tokens_[current + 1U];
           if (value_token.subtree_end != 0) {
             const std::uint32_t next = value_token.subtree_end;
             if (next <= current + 1U || next > end) {
-              slot->reset();
+              slot->reset_locked();
               return false;
             }
             current = next;
@@ -4094,7 +4269,7 @@ inline bool document::locate_child_cached_impl(
           if (previous.subtree_end != 0) {
             const std::uint32_t next = previous.subtree_end;
             if (next <= current || next > end) {
-              slot->reset();
+              slot->reset_locked();
               return false;
             }
             current = next;
@@ -4104,17 +4279,17 @@ inline bool document::locate_child_cached_impl(
         }
       }
       if (current >= end) {
-        slot->reset();
+        slot->reset_locked();
         return false;
       }
-      slot->push(current, target_index);
+      slot->push_locked(current, target_index);
       ++produced;
     }
-    out_token = slot->at(target_index);
-    slot->container_token = container_index;
+    out_token = slot->at_locked(target_index);
+    slot->container_token.store(container_index, std::memory_order_relaxed);
     return true;
   } catch (const std::bad_alloc&) {
-    slot->reset();
+    slot->reset_locked();
     return false;
   }
 }
@@ -4168,6 +4343,36 @@ value document::operator[](I index) const noexcept {
 
 inline value document::at(std::string_view pointer) const noexcept {
   return root().at(pointer);
+}
+
+inline value document::at(std::size_t index) const noexcept {
+  if (tokens_ == nullptr || token_count_ == 0) {
+    return {};
+  }
+  const scanner::token& root_token = tokens_[0];
+  if (root_token.kind != scanner::token_kind::array ||
+      index >= root_token.count) {
+    return {};
+  }
+  std::uint32_t child_index = 0;
+  bool found = locate_root_child_cached_fast(index, child_index);
+  if (!found) {
+    found = locate_child_cached(root_token, 0U, index, false, child_index);
+  }
+  if (!found) {
+    found = locate_child_direct(root_token, 0U, index, false, child_index);
+  }
+  if (!found) {
+    return {};
+  }
+  return value(this, tokens_ + child_index);
+}
+
+template <std::integral I>
+  requires(!std::same_as<std::remove_cv_t<I>, bool> &&
+           !std::same_as<std::remove_cv_t<I>, char>)
+value document::at(I index) const noexcept {
+  return at(static_cast<std::size_t>(index));
 }
 
 inline value document::at_pointer(std::string_view pointer) const noexcept {

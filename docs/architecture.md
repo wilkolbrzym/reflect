@@ -12,12 +12,14 @@ flowchart LR
   engine["reflect.engine"]
   reflection["reflect.engine.reflection"]
   contract["reflect.engine.format"]
+  facade["reflect.format"]
   json["reflect.json"]
   future["reflect.&lt;format&gt;"]
 
   reflection --> engine
   contract --> engine
   contract --> reflection
+  facade --> contract
   json --> simd
   json --> engine
   future --> simd
@@ -32,6 +34,11 @@ flowchart LR
 - `reflect.engine.format` owns the small format frontend contract, shared
   `parse_options` / `duplicate_keys` policy types, and generic `parse` /
   `parse_typed` / `stringify` adapters.
+- `reflect.format` owns the unified cross-format public API (`format_traits`,
+  capability concepts, generic `parse` / `stringify` / `validate` / typed /
+  on-demand / `parse_many` entry points, and format-neutral stream framing
+  options) and is format-agnostic; the JSON adapter lives in
+  `reflect.json.format` (`src/formats/json/format.cppm`).
 - `reflect.simd` owns portable and ISA-specific structural scanning primitives
   plus runtime dispatch.
 - JSON lives in `src/formats/json/` and depends on the engine and SIMD layer.
@@ -59,11 +66,13 @@ Standard library headers appear only in the global module fragment.
 | `reflect.engine` | `src/engine/engine.cppm` |
 | `reflect.engine.reflection` | `src/engine/reflection.cppm` |
 | `reflect.engine.format` | `src/engine/format.cppm` |
+| `reflect.format` | `src/format/format.cppm` |
 | `reflect.json.scanner` | `src/formats/json/scanner.cppm` |
 | `reflect.json.clean` | `src/formats/json/clean.cppm` |
 | `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` |
 | `reflect.json.stream` | `src/formats/json/stream.cppm` |
 | `reflect.json.validate` | `src/formats/json/validate.cppm` |
+| `reflect.json.lazy_scan` | `src/formats/json/lazy_scan.cppm` |
 | `reflect.json.lexer` | `src/formats/json/lexer.cppm` |
 | `reflect.json.parser` | `src/formats/json/parser.cppm` |
 | `reflect.json.serializer` | `src/formats/json/serializer.cppm` |
@@ -71,13 +80,17 @@ Standard library headers appear only in the global module fragment.
 | `reflect.json.builder` | `src/formats/json/builder.cppm` |
 | `reflect.json.io` | `src/formats/json/io.cppm` |
 | `reflect.json.patch` | `src/formats/json/patch.cppm` |
+| `reflect.json.pointer` | `src/formats/json/pointer.cppm` |
+| `reflect.json.dom` | `src/formats/json/dom.cppm` |
+| `reflect.json.format` | `src/formats/json/format.cppm` |
 | `reflect.json` | `src/formats/json/json.cppm` |
 | `reflect` | `src/reflect.cppm` |
 
 The project umbrella `reflect` exports `reflect.simd`, `reflect.engine`,
-`reflect.engine.reflection`, `reflect.engine.format`, and `reflect.json`. The
-JSON umbrella exports scanner, clean, on-demand, stream, validate, parser,
-serializer, reflection, builder, io, and patch modules.
+`reflect.engine.reflection`, `reflect.engine.format`, `reflect.format`, and
+`reflect.json`. The JSON umbrella exports scanner, clean, on-demand, stream,
+validate, parser, serializer, reflection, builder, io, patch, pointer, dom, and
+format adapter modules.
 
 ## Engine document model
 
@@ -256,7 +269,8 @@ The JSON frontend is split into focused modules:
   engine builder, with configurable depth/trailing/UTF-8/duplicate options and
   located errors.
 - `reflect.json.serializer`: compact, pretty, sorted, ASCII-escaped output with
-  `write_options`, `stringify_to` buffer reuse, and `std::to_chars`.
+  `write_options`, `stringify_to` buffer reuse, and custom shortest float/double
+  formatting.
 - `reflect.json.reflect`: JSON type aliases, checked DOM `get`/`get_path`/
   `find_path`, DOM parity helpers (`get_array`, `get_object`, `get_bool`,
   `get_int64`, `get_double`, `get_string`, `count_elements`), and typed
@@ -347,7 +361,7 @@ made.
 ## Tests and CI
 
 - Tests are grouped by domain under `tests/<domain>/` (`engine`, `parser`,
-  `scanner`, `ondemand`, `clean`, `builder`, `stream`, `patch`, `api`,
+  `scanner`, `ondemand`, `clean`, `builder`, `stream`, `patch`, `api`, `dom`,
   `stability`, `simd`, `architecture`, `conformance`, plus `framework` and
   `fuzz` harness directories).
 - Each behavior has a named test registered with CTest via a `// @test` marker;
@@ -356,10 +370,9 @@ made.
   and currently reports 2.21x (41,520 test LOC / 18,775 library LOC).
 - Test labels match suite names such as `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
-  `reflection`, `inheritance`, `format`, `builder`, `io`, `patch`, `dom_api`,
-  `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `clean`,
-  `style`, and
-  `architecture`.
+  `reflection`, `inheritance`, `format`, `builder`, `io`, `patch`, `dom`,
+  `dom_api`, `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`,
+  `api`, `clean`, `style`, and `architecture`.
 - `scripts/ci/select_tests.py` maps changed paths to labels and expands
   dependencies (for example, SIMD changes select scanner/on-demand/parser
   tests; format contract changes select format and reflection tests). Pull
