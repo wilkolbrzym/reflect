@@ -1814,3 +1814,156 @@ void expect_validate_many_error(
       check_reject(escaped_input, escaped, escaped_ref,
                    "tiny escaped duplicate reject");
     }};
+
+// @test validate.tiny_fast_path
+[[maybe_unused]] static const registrar test_validate_tiny_fast_path{
+    "validate.tiny_fast_path", [] {
+      const auto same = [](std::string_view input,
+                           const parse_options& options,
+                           std::string_view what) {
+        const auto reference = reflect::json::scanner::build(input, options);
+        const auto result = validate(input, options);
+        if (reference.has_value() != result.has_value()) {
+          fail(std::string{what} + " validity mismatch");
+        }
+        if (reference) {
+          return;
+        }
+        const error& expected = reference.error();
+        const error& actual = result.error();
+        if (actual.offset != expected.offset || actual.code != expected.code ||
+            actual.line != expected.line ||
+            actual.column != expected.column ||
+            std::string_view{actual.message} != expected.message ||
+            std::string_view{actual.path} != expected.path) {
+          fail(std::string{what} + " diagnostic mismatch: got " +
+               reflect::test::describe(actual) + " expected " +
+               reflect::test::describe(expected));
+        }
+      };
+
+      std::string escaped = "{\"text\":\"";
+      escaped.append(360, 'a');
+      escaped += "\\\"quoted\\\"\\u20ac\\n\"}";
+      same(escaped, parse_options{}, "long tiny escaped string");
+      check(is_valid(escaped), "long tiny escaped string valid");
+
+      std::string boundary(511, ' ');
+      boundary.push_back('1');
+      same(boundary, parse_options{}, "tiny limit valid");
+      const std::string whitespace_only(512, ' ');
+      same(whitespace_only, parse_options{}, "tiny limit whitespace");
+
+      const std::string_view tiny_errors[] = {
+          "{\"k\":\"aaaa\\q\"}",
+          "{\"k\":[1,2,]}",
+          "{\"k\":\"raw\nnewline\"}",
+          "{\"k\":\"\\uD800\"}",
+          "{\"k\":\"\xC3\x28\"}",
+          "1true",
+          "{\"k\":01}",
+          "[[[[1]]]]",
+      };
+      parse_options shallow;
+      shallow.max_depth = 3;
+      for (const std::string_view input : tiny_errors) {
+        same(input, parse_options{}, "tiny invalid parity");
+        same(input, shallow, "tiny shallow parity");
+      }
+
+      parse_options lenient;
+      lenient.validate_utf8 = false;
+      std::string raw_byte = "\"";
+      raw_byte.push_back(static_cast<char>(0xFF));
+      raw_byte += "\"";
+      same(raw_byte, lenient, "tiny lenient utf8");
+
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+      const std::string lines =
+          "{\"message\":\"escaped \\\"quote\\\" and \\n line\"}\n"
+          "{\"text\":\"caf\xC3\xA9\"}\n"
+          "{\"value\":[1,-2.5e+3,true,false,null]}\n";
+      check_eq(count_ok(validate_many(lines, newline), "tiny lines"), 3U);
+      check(is_valid_many(lines, newline), "tiny lines valid");
+    }};
+
+// @test validate.many.line_scan_boundaries
+[[maybe_unused]] static const registrar test_validate_many_line_scan_boundaries{
+    "validate.many.line_scan_boundaries", [] {
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+
+      constexpr std::size_t blank_lengths[] = {
+          31U,  32U,  33U,  63U,  64U,  65U,  95U,  96U,  97U,
+          127U, 128U, 129U, 255U, 256U, 257U, 511U, 512U, 513U};
+      constexpr char cycle[] = {' ', '\t', '\r'};
+      for (const std::size_t length : blank_lengths) {
+        std::string whitespace;
+        whitespace.reserve(length);
+        for (std::size_t index = 0; index < length; ++index) {
+          whitespace.push_back(cycle[index % 3U]);
+        }
+        std::string input = whitespace;
+        input += "\n{\"k\":\"";
+        input.append(length, 'v');
+        input += "\"}\r\n";
+        input += whitespace;
+        input += "\n[true]";
+        input += "\n";
+        input += whitespace;
+        check_eq(count_ok(validate_many(input, newline), "blank scan lines"),
+                 2U);
+      }
+
+      for (const std::size_t pad :
+           {26U,  27U,  28U,  29U,  30U,  31U,  32U,  33U,  62U,  63U,
+            64U,  65U,  94U,  95U,  96U,  97U,  126U, 127U, 128U, 129U,
+            254U, 255U, 256U, 257U, 510U, 511U, 512U, 513U}) {
+        std::string content(pad, 'x');
+        content += "\\\"q\\\\b\\n\\u00e9";
+        std::string doc = "{\"k\":\"" + content + "\"}";
+        std::string input = doc + "\r\n" + doc + "\n";
+        check_eq(count_ok(validate_many(input, newline), "escaped scan docs"),
+                 2U);
+      }
+
+      for (const std::size_t pad :
+           {27U,  28U,  29U,  30U,  31U,  32U,  33U,  60U,  61U,  62U,
+            63U,  64U,  65U,  124U, 125U, 126U, 127U, 128U, 129U}) {
+        std::string raw(pad, 'u');
+        raw += "\xC3\xA9\xE2\x82\xAC";
+        const std::string doc = "{\"u\":\"" + raw + "\"}";
+        const std::string input = doc + "\n" + doc + "\r\n";
+        check_eq(count_ok(validate_many(input, newline), "utf8 scan docs"),
+                 2U);
+      }
+
+      for (const std::size_t target :
+           {30U,  31U,  32U,  33U,  34U,  62U,  63U,  64U,  65U,
+            66U,  94U,  95U,  96U,  97U,  98U,  126U, 127U, 128U,
+            129U, 130U, 158U, 159U, 160U, 161U, 162U}) {
+        std::string raw = "{\"s\":\"";
+        raw.append(target - raw.size(), 'a');
+        raw.push_back('\n');
+        raw += "\"}\n";
+        expect_validate_many_error(
+            validate_many(raw, newline), target, error_code::syntax, 1,
+            static_cast<std::uint32_t>(target + 1), "/0",
+            "unexpected newline inside newline_delimited document",
+            "validate raw lf scan boundary");
+      }
+
+      const std::string first_line = "1" + std::string(64U, ' ');
+      const std::string bad_literal = first_line + "\nbad\n";
+      expect_validate_many_error(validate_many(bad_literal, newline),
+                                 first_line.size() + 1U,
+                                 error_code::invalid_literal, 2, 1, "/1",
+                                 "invalid literal",
+                                 "invalid literal after long line");
+      const std::string long_string = "{\"s\":\"" + std::string(517U, 'z') +
+                                      "\"}";
+      check_eq(count_ok(validate_many(long_string + "\r\n", newline),
+                        "long single line"),
+               1U);
+    }};

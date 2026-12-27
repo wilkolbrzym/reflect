@@ -103,7 +103,9 @@ GCC/Clang result tables.
   `merge`, `fingerprint`, and `shape`.
 - `reflect_bench_workloads`: `validate`, `validate_many`, `stream` (NDJSON
   document stream), `stream_single` (61-byte single-record `parse_many`
-  latency), and `patch` (RFC 6902 JSON Patch apply) modes.
+  latency), stream-format variants `stream_ws`, `stream_comma`,
+  `stream_array`, `stream_seq` (and matching `validate_many_*` modes), and
+  `patch` (RFC 6902 JSON Patch apply) modes.
 - `reflect_bench_patch`: deterministic `patch::apply_patch` and `patch::diff`
   document paths (`apply_patch`/`diff` modes on `patch_target`), plus deep
   document apply/diff paths (`deep` mode on `deep_nesting`), with stable

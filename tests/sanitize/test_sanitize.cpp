@@ -237,6 +237,63 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
       check_eq(value.error().offset, std::size_t{6});
     }};
 
+// @test sanitize.dom.empty_node_table_nonempty_tables
+[[maybe_unused]] static const registrar test_sanitize_dom_empty_nodes{
+    "sanitize.dom.empty_node_table_nonempty_tables", [] {
+      expect_ok(check_dom(dom_witness{}), "degenerate empty document");
+
+      dom_witness witness{};
+      witness.root_index = 7;
+      const auto root = check_dom(witness);
+      expect_code(root, code::dom_root_out_of_range,
+                  "empty node table with non-zero root");
+      check_eq(root.error().offset, std::size_t{7});
+      check_eq(root.error().limit, std::size_t{0});
+
+      std::uint32_t elements[1] = {99};
+      witness = dom_witness{};
+      witness.elements = elements;
+      const auto child = check_dom(witness);
+      expect_code(child, code::dom_child_index_out_of_range,
+                  "empty node table with element table");
+      check_eq(child.error().index, std::size_t{0});
+      check_eq(child.error().offset, std::size_t{99});
+      check_eq(child.error().limit, std::size_t{0});
+
+      member_witness members[1] = {member_witness{5, 5, 99}};
+      witness = dom_witness{};
+      witness.members = members;
+      const auto key_offset = check_dom(witness);
+      expect_code(key_offset, code::dom_key_offset_out_of_range,
+                  "empty node table with member key offset");
+      check_eq(key_offset.error().index, std::size_t{0});
+      check_eq(key_offset.error().offset, std::size_t{5});
+      check_eq(key_offset.error().length, std::size_t{5});
+      check_eq(key_offset.error().limit, std::size_t{0});
+
+      members[0] = member_witness{0, 5, 99};
+      const auto key_range = check_dom(witness);
+      expect_code(key_range, code::dom_key_range_out_of_bounds,
+                  "empty node table with member key length");
+      check_eq(key_range.error().index, std::size_t{0});
+      check_eq(key_range.error().offset, std::size_t{0});
+      check_eq(key_range.error().length, std::size_t{5});
+      check_eq(key_range.error().limit, std::size_t{0});
+
+      members[0] = member_witness{0, 0, 99};
+      const auto value = check_dom(witness);
+      expect_code(value, code::dom_child_index_out_of_range,
+                  "empty node table with member value index");
+      check_eq(value.error().index, std::size_t{0});
+      check_eq(value.error().offset, std::size_t{99});
+      check_eq(value.error().limit, std::size_t{0});
+
+      witness.root_index = 1;
+      const auto root_and_tables = check_dom(witness);
+      expect_code(root_and_tables, code::dom_root_out_of_range,
+                  "empty node table root checked before tables");
+    }};
+
 // @test sanitize.tape.valid_documents
 [[maybe_unused]] static const registrar test_sanitize_tape_valid{
     "sanitize.tape.valid_documents", [] {

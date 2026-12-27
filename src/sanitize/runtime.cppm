@@ -385,9 +385,10 @@ inline std::expected<option_layer, config_error> parse_option_layer(
 }
 
 template <typename T>
-inline T pick_option(const T& fallback, const option_layer& cli,
-                     const option_layer& env, const option_layer& config,
-                     std::optional<T> option_layer::*member) noexcept {
+inline const T& pick_option(const T& fallback, const option_layer& cli,
+                            const option_layer& env,
+                            const option_layer& config,
+                            std::optional<T> option_layer::*member) {
   if ((cli.*member).has_value()) {
     return *(cli.*member);
   }
@@ -481,6 +482,16 @@ inline std::expected<runtime_options, config_error> resolve_from_environment(
   const auto cli = parse_option_layer(cli_text);
   if (!cli) {
     return std::unexpected<config_error>{cli.error()};
+  }
+  if (variable == nullptr) {
+    return std::unexpected<config_error>{config_error{
+        config_error_code::invalid_value, "variable",
+        "environment variable name must not be null"}};
+  }
+  if (variable[0] == '\0') {
+    return std::unexpected<config_error>{config_error{
+        config_error_code::invalid_value, "variable",
+        "environment variable name must not be empty"}};
   }
   option_layer env;
   const char* raw = std::getenv(variable);
