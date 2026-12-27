@@ -1462,6 +1462,20 @@ struct value_access {
     bool valid = false;
   };
 
+  // Borrowed document source view, empty for owned documents and invalid
+  // handles. Serializers use it to detect destination aliasing before
+  // clearing the output buffer.
+  [[gnu::always_inline]] inline static std::string_view borrowed_source(
+      const document& doc) noexcept {
+    return doc.borrowed_source_;
+  }
+
+  [[gnu::always_inline]] inline static std::string_view borrowed_source(
+      const value& input) noexcept {
+    return input.doc_ == nullptr ? std::string_view{}
+                                 : input.doc_->borrowed_source_;
+  }
+
   [[gnu::always_inline]] inline static container array_children(
       const value& input) noexcept {
     container out;

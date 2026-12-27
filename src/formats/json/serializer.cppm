@@ -2408,6 +2408,11 @@ inline void reserve_document_output(std::string& out,
   }
 }
 
+inline bool borrowed_source_aliases_output(const std::string& out,
+                                           std::string_view source) noexcept {
+  return output_overlaps_view(out, source);
+}
+
 }  // namespace detail
 
 std::string stringify(const engine::document& doc,
@@ -2433,6 +2438,14 @@ void stringify_to(std::string& out, const engine::document& doc,
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   doc.sanitize_dom(reflect::sanitize::runtime::site_serializer_stringify);
 #endif
+  if (detail::borrowed_source_aliases_output(
+          out, engine::detail::value_access::borrowed_source(doc))) {
+    std::string serialized;
+    detail::reserve_document_output(serialized, doc);
+    detail::stringify_into(serialized, doc.root(), options);
+    out = std::move(serialized);
+    return;
+  }
   out.clear();
   detail::reserve_document_output(out, doc);
   detail::stringify_into(out, doc.root(), options);
@@ -2440,6 +2453,13 @@ void stringify_to(std::string& out, const engine::document& doc,
 
 void stringify_to(std::string& out, const engine::value& root,
                   const write_options& options = {}) {
+  if (detail::borrowed_source_aliases_output(
+          out, engine::detail::value_access::borrowed_source(root))) {
+    std::string serialized;
+    detail::stringify_into(serialized, root, options);
+    out = std::move(serialized);
+    return;
+  }
   out.clear();
   detail::stringify_into(out, root, options);
 }
