@@ -83,6 +83,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, performance, serializer, tests:** Performance: Streamline serializer integer writing and small stringify latency ([#301](https://github.com/wilkolbrzym/reflect/pull/301)).
 - **api, json, performance, reflection, tests:** Performance: Close scalar float and double parse gap ([#303](https://github.com/wilkolbrzym/reflect/pull/303)).
 - **docs:** Docs: Align ReflectSan report contract with implementation ([#401](https://github.com/wilkolbrzym/reflect/pull/401)).
+- **ci, docs:** Docs: Align witness overhead range with benchmark matrix ([#403](https://github.com/wilkolbrzym/reflect/pull/403)).
 
 ### Fixed
 
