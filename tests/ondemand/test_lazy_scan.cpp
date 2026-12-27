@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <new>
 #include <source_location>
 #include <string>
 #include <string_view>
@@ -3688,3 +3689,164 @@ struct json_body_holder {
       check(true_root.kind() == reflect::json::scanner::token_kind::null_value,
             "default view kind null");
     }};
+
+// @test lazy_scan.default_and_moved_cursor
+[[maybe_unused]] static const registrar
+    test_lazy_scan_default_and_moved_cursor{
+        "lazy_scan.default_and_moved_cursor", [] {
+          using reflect::json::lazy::cursor;
+          cursor detached;
+          event item{};
+          check(detached.next(item) == cursor_status::end,
+                "default cursor next must end");
+          check(detached.next(item) == cursor_status::end,
+                "default cursor repeated next must end");
+          check(!detached.has_error(), "default cursor has no error");
+          check_eq(detached.emitted(), std::size_t{0});
+          check(!detached.canonical_tape(),
+                "default cursor must not use a tape");
+          check(!detached.fell_back(),
+                "default cursor must not report fallback");
+
+          std::string input(9, '[');
+          input += '0';
+          input.append(9, ']');
+          auto doc = lazy_document::scan(input);
+          if (!doc) {
+            fail("deep cursor scan failed");
+          }
+          check(doc->stage1_only(), "deep input must stay stage1");
+          cursor walker{*doc};
+          for (int i = 0; i < 9; ++i) {
+            check(walker.next(item) == cursor_status::event,
+                  "deep opening event missing");
+            check(!item.container_end && item.kind == token_kind::array,
+                  "deep opening event mismatch");
+          }
+          cursor moved{std::move(walker)};
+          check(walker.next(item) == cursor_status::end,
+                "moved-from deep cursor next must end");
+          check(walker.next(item) == cursor_status::end,
+                "moved-from deep cursor repeated next must end");
+          check(!walker.has_error(), "moved-from cursor has no error");
+          check_eq(walker.emitted(), std::size_t{0});
+          check(moved.next(item) == cursor_status::event,
+                "moved deep cursor scalar missing");
+          check(item.kind == token_kind::number, "deep scalar kind mismatch");
+          check_eq(item.begin, std::uint32_t{9});
+          for (int i = 0; i < 9; ++i) {
+            check(moved.next(item) == cursor_status::event,
+                  "deep closing event missing");
+            check(item.container_end && item.kind == token_kind::array,
+                  "deep closing event mismatch");
+          }
+          check(moved.next(item) == cursor_status::end,
+                "moved deep cursor must end");
+          check_eq(moved.emitted(), std::size_t{19});
+
+          cursor source{*doc};
+          check(source.next(item) == cursor_status::event,
+                "move-assign source first event");
+          cursor target;
+          target = std::move(source);
+          check(source.next(item) == cursor_status::end,
+                "move-assigned-from cursor next must end");
+          check(!source.has_error(), "move-assigned-from has no error");
+          check(source.emitted() == std::size_t{0},
+                "move-assigned-from emitted reset");
+          check(target.next(item) == cursor_status::event,
+                "move assignment destination must continue");
+          check_eq(target.emitted(), std::size_t{2});
+        }};
+
+// @test lazy_scan.callback_exception_propagation
+[[maybe_unused]] static const registrar
+    test_lazy_scan_callback_exception_propagation{
+        "lazy_scan.callback_exception_propagation", [] {
+          using reflect::json::lazy::view;
+          const std::string_view object_input = R"({"a":1,"b":2})";
+          for (const bool cached : {true, false}) {
+            auto doc = lazy_document::scan(object_input);
+            if (!doc) {
+              fail("callback object scan failed");
+            }
+            auto root = doc->root();
+            if (!root) {
+              fail("callback object root failed");
+            }
+            if (cached) {
+              auto count = root->count_elements();
+              if (!count || *count != std::size_t{2}) {
+                fail("callback object cache setup failed");
+              }
+            }
+            std::vector<std::string> seen;
+            bool threw = false;
+            bool propagated = false;
+            try {
+              auto result = root->for_each_member(
+                  [&](std::string_view key, view) {
+                    seen.emplace_back(key);
+                    if (!threw) {
+                      threw = true;
+                      throw std::bad_alloc{};
+                    }
+                  });
+              if (result) {
+                fail("callback bad_alloc must not report success");
+              }
+            } catch (const std::bad_alloc&) {
+              propagated = true;
+            }
+            if (!propagated) {
+              fail("callback bad_alloc must propagate for object");
+            }
+            check_eq(seen.size(), std::size_t{1});
+            if (!seen.empty()) {
+              check_eq(seen.front(), std::string{"a"});
+            }
+            check(cached || root->valid(), "callback object view state");
+          }
+
+          const std::string_view array_input = "[1,2,3]";
+          for (const bool cached : {true, false}) {
+            auto doc = lazy_document::scan(array_input);
+            if (!doc) {
+              fail("callback array scan failed");
+            }
+            auto root = doc->root();
+            if (!root) {
+              fail("callback array root failed");
+            }
+            if (cached) {
+              auto count = root->count_elements();
+              if (!count || *count != std::size_t{3}) {
+                fail("callback array cache setup failed");
+              }
+            }
+            std::vector<std::int64_t> seen;
+            bool threw = false;
+            bool propagated = false;
+            try {
+              auto result = root->for_each_element([&](view item) {
+                seen.push_back(item.as_int64());
+                if (!threw) {
+                  threw = true;
+                  throw std::bad_alloc{};
+                }
+              });
+              if (result) {
+                fail("callback element bad_alloc must not report success");
+              }
+            } catch (const std::bad_alloc&) {
+              propagated = true;
+            }
+            if (!propagated) {
+              fail("callback bad_alloc must propagate for array");
+            }
+            check_eq(seen.size(), std::size_t{1});
+            if (!seen.empty()) {
+              check_eq(seen.front(), std::int64_t{1});
+            }
+          }
+        }};
