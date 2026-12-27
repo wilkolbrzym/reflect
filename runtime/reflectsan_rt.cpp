@@ -3017,11 +3017,15 @@ int reflectsan_rt_report_add(reflectsan_rt_report_state* state,
   if (state == nullptr || error == nullptr) {
     return 0;
   }
+  uint64_t sequence = 0;
   for (size_t index = 0; index < state->entry_count; ++index) {
-    if (report_entry_matches(state->entries[index], site_id, thread_id,
-                             error)) {
+    const reflectsan_rt_report_entry& existing = state->entries[index];
+    if (report_entry_matches(existing, site_id, thread_id, error)) {
       ++state->dropped_count;
       return 0;
+    }
+    if (existing.thread_id == thread_id && existing.sequence >= sequence) {
+      sequence = existing.sequence + 1U;
     }
   }
   if (state->entry_count >= state->limit ||
@@ -3031,7 +3035,7 @@ int reflectsan_rt_report_add(reflectsan_rt_report_state* state,
   }
   reflectsan_rt_report_entry& entry = state->entries[state->entry_count];
   std::memset(&entry, 0, sizeof(entry));
-  entry.sequence = state->next_sequence;
+  entry.sequence = sequence;
   ++state->next_sequence;
   entry.site_id = site_id;
   entry.thread_id = thread_id;

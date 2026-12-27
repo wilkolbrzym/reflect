@@ -876,6 +876,36 @@ static void test_report_state(void) {
   }
 }
 
+static void test_report_per_thread_sequences(void) {
+  reflectsan_rt_report_state state;
+  CHECK(reflectsan_rt_report_init(&state, 8U) == 1);
+  for (unsigned index = 0U; index < 5U; ++index) {
+    reflectsan_rt_report_error error;
+    memset(&error, 0, sizeof(error));
+    error.code = (uint16_t)(1001U + index);
+    error.index = index;
+    error.offset = REFLECTSAN_RT_NO_VALUE;
+    error.length = REFLECTSAN_RT_NO_VALUE;
+    error.limit = REFLECTSAN_RT_NO_VALUE;
+    error.detail = "threaded";
+    const uint32_t thread_id = (index == 1U || index == 3U) ? 1U : 0U;
+    CHECK(reflectsan_rt_report_add(&state, (uint32_t)(index + 1U), thread_id,
+                                   &error, NULL) == 1);
+  }
+  CHECK(reflectsan_rt_report_entry_count(&state) == 5U);
+  const uint32_t expected_threads[5] = {0U, 1U, 0U, 1U, 0U};
+  const uint64_t expected_sequences[5] = {0U, 0U, 1U, 1U, 2U};
+  for (size_t index = 0U; index < 5U; ++index) {
+    const reflectsan_rt_report_entry* entry =
+        reflectsan_rt_report_entry_at(&state, index);
+    CHECK(entry != NULL);
+    if (entry != NULL) {
+      CHECK(entry->thread_id == expected_threads[index]);
+      CHECK(entry->sequence == expected_sequences[index]);
+    }
+  }
+}
+
 static void test_report_rendering(void) {
   reflectsan_rt_report_state state;
   const char* expected =
@@ -1588,6 +1618,7 @@ int main(void) {
   test_shadow_provenance_and_arena();
   test_shadow_quarantine_and_capacity();
   test_report_state();
+  test_report_per_thread_sequences();
   test_report_rendering();
   test_report_utf8_escaping();
   test_replay_helpers();

@@ -289,7 +289,9 @@ typedef struct reflectsan_rt_report_entry {
  * string and provenance capacities. Initialize with reflectsan_rt_report_init
  * before use. Best-effort report strings are NUL-terminated and clipped to
  * their capacity minus one byte; provenance beyond the per-entry depth is
- * dropped deterministically.
+ * dropped deterministically. Entry sequences are assigned per thread_id
+ * starting at zero over retained entries; next_sequence stays in the fixed
+ * layout as the total retained-entry counter.
  */
 typedef struct reflectsan_rt_report_state {
   size_t limit;
@@ -424,7 +426,8 @@ const char* reflectsan_rt_code_name(uint16_t code);
  * Deterministic report builder operations mirroring the module report_builder.
  * init clamps limit to REFLECTSAN_RT_REPORT_ENTRY_CAPACITY and clears state.
  * add copies the diagnostic, provenance, and resolved location, assigning a
- * contiguous sequence only when the entry is retained. Duplicates over the
+ * per-thread contiguous sequence starting at zero only when the entry is
+ * retained. Duplicates over the
  * rendered fields (site_id, thread_id, code, index, offset, length, limit,
  * path, detail, provenance) and entries beyond the limit increment
  * dropped_count. add returns 1 when retained, 0 when dropped or when state or

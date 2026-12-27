@@ -476,6 +476,37 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
           "\"detail\":\"tape is empty\",\"provenance\":null}]}\n"});
     }};
 
+// @test sanitize.report.per_thread_sequences
+[[maybe_unused]] static const registrar test_sanitize_report_per_thread{
+    "sanitize.report.per_thread_sequences", [] {
+      report_builder report;
+      const diagnostic first{code::dom_child_index_out_of_range, 2, 3,
+                             no_value, 5, "first"};
+      const diagnostic second{code::tape_empty, no_value, no_value, no_value,
+                              no_value, "second"};
+      const diagnostic third{code::utf8_invalid_lead, 1, 1, 1, 1, "third"};
+      const diagnostic fourth{code::utf8_truncated, 1, 1, 1, 1, "fourth"};
+      const diagnostic fifth{code::utf8_overlong, 1, 1, 1, 1, "fifth"};
+      report.add(1, first, {}, 0U);
+      report.add(2, second, {}, 1U);
+      report.add(3, third, {}, 0U);
+      report.add(1, first, {}, 0U);
+      report.add(4, fourth, {}, 1U);
+      report.add(5, fifth, {}, 0U);
+      check_eq(report.entries().size(), std::size_t{5});
+      check_eq(report.dropped_count(), std::size_t{1});
+      check_eq(report.entries()[0].thread_id, std::uint32_t{0});
+      check_eq(report.entries()[0].sequence, std::uint64_t{0});
+      check_eq(report.entries()[1].thread_id, std::uint32_t{1});
+      check_eq(report.entries()[1].sequence, std::uint64_t{0});
+      check_eq(report.entries()[2].thread_id, std::uint32_t{0});
+      check_eq(report.entries()[2].sequence, std::uint64_t{1});
+      check_eq(report.entries()[3].thread_id, std::uint32_t{1});
+      check_eq(report.entries()[3].sequence, std::uint64_t{1});
+      check_eq(report.entries()[4].thread_id, std::uint32_t{0});
+      check_eq(report.entries()[4].sequence, std::uint64_t{2});
+    }};
+
 // @test sanitize.report.cap_and_escaping
 [[maybe_unused]] static const registrar test_sanitize_report_cap{
     "sanitize.report.cap_and_escaping", [] {
