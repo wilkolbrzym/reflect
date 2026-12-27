@@ -250,7 +250,7 @@ class parser {
  public:
   parser(std::string_view input,
          const engine::format::parse_options& options, workspace& ws,
-         bool borrow_source, engine::document* reuse) noexcept
+         bool borrow_source, engine::document* reuse)
       : input_{input},
         cursor_{input},
         options_{options},
@@ -1131,7 +1131,7 @@ class fast_parser {
   static constexpr std::size_t fast_depth_limit = 128;
   fast_parser(std::string_view input,
               const engine::format::parse_options& options, workspace& ws,
-              bool borrow_source, engine::document* reuse) noexcept
+              bool borrow_source, engine::document* reuse)
       : input_{input},
         options_{options},
         data_{input.data()},
@@ -1286,7 +1286,7 @@ class fast_parser {
     return skip_ws_peek_slow(current);
   }
 
-  [[gnu::noinline]] void bind_source_on_demand() noexcept {
+  [[gnu::noinline]] void bind_source_on_demand() {
     if (text_reserve_ != 0) {
       builder_.reserve(0, text_reserve_, 0, 0);
     }
@@ -1295,7 +1295,7 @@ class fast_parser {
     source_bound_ = true;
   }
 
-  [[gnu::always_inline]] inline void ensure_source_bound() noexcept {
+  [[gnu::always_inline]] inline void ensure_source_bound() {
     if (!source_bound_) {
       bind_source_on_demand();
     }
@@ -1673,7 +1673,7 @@ class fast_parser {
   }
 
   [[gnu::always_inline]] inline void set_double_range(
-      std::uint32_t& out, const char* start, const char* stop) noexcept {
+      std::uint32_t& out, const char* start, const char* stop) {
     ensure_source_bound();
     const std::size_t offset = static_cast<std::size_t>(start - data_);
     const std::size_t length = static_cast<std::size_t>(stop - start);
@@ -2469,14 +2469,21 @@ inline engine::result<void> parse_into_document(
     const engine::format::parse_options& options, workspace& ws,
     bool borrow_source) {
   engine::document storage = std::move(out);
-  engine::result<engine::document> parsed =
-      parse_document(input, options, ws, borrow_source, &storage);
-  if (!parsed) {
+  try {
+    engine::result<engine::document> parsed =
+        parse_document(input, options, ws, borrow_source, &storage);
+    if (!parsed) {
+      out = engine::document{};
+      return std::unexpected<engine::error>{std::move(parsed.error())};
+    }
+    out = std::move(*parsed);
+    return {};
+  } catch (...) {
+    // Keep the documented failure contract even when setup or parsing throws
+    // (for example std::bad_alloc from adopting a zero-capacity slot).
     out = engine::document{};
-    return std::unexpected<engine::error>{std::move(parsed.error())};
+    throw;
   }
-  out = std::move(*parsed);
-  return {};
 }
 }  // namespace reflect::json::parser::detail
 
