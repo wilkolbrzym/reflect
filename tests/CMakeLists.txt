@@ -31,10 +31,12 @@ target_sources(
     simd/test_simd_avx512.cpp
     scanner/test_scanner.cpp
     ondemand/test_ondemand.cpp
+    ondemand/test_lazy_scan.cpp
     stream/test_stream.cpp
     stream/test_validate.cpp
     clean/test_clean.cpp
     api/test_api_modern.cpp
+    api/test_format_api.cpp
     clean/test_clean_edge.cpp
     api/test_api_edge.cpp
     stability/test_stability.cpp

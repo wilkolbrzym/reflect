@@ -1014,8 +1014,8 @@ class direct_reader {
     const char* cursor = start;
     const char* segment_start = start;
     while (static_cast<std::size_t>(end - cursor) >= 8U) {
-      std::uint64_t word = 0;
-      std::memcpy(&word, cursor, 8);
+      const std::uint64_t word =
+          reflect::simd::detail::load_u64_le(cursor);
       const std::uint64_t hit = special_string_bytes(word);
       if (hit == 0) {
         cursor += 8;
@@ -1106,8 +1106,8 @@ class direct_reader {
         while (static_cast<std::size_t>(end - cursor) >= 8U &&
                (static_cast<std::size_t>(cursor - segment_start) < 64U ||
                 static_cast<std::size_t>(end - cursor) < 64U)) {
-          std::uint64_t word = 0;
-          std::memcpy(&word, cursor, 8);
+          const std::uint64_t word =
+              reflect::simd::detail::load_u64_le(cursor);
           const std::uint64_t hit = special_string_bytes(word);
           if (hit != 0) {
             cursor += static_cast<std::size_t>(std::countr_zero(hit)) / 8U;
