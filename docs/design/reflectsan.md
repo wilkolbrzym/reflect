@@ -712,7 +712,8 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   with validation and lookup, and a caller-owned fixed-capacity shadow state
   with allocation, free/quarantine, scope/frame exit, access, generation, and
   provenance operations plus fixed diagnostic outputs. It also exposes
-  fixed-capacity report state with dedup/cap/sequence accounting and
+  fixed-capacity report state (256 entries, matching the default report limit)
+  with dedup/cap/sequence accounting and
   `reflectsan.report.v1` fixed/streaming renderers, plus canonical replay
   options, replay command text, length-prefixed SHA-256, `reflectsan.replay.v1`
   metadata fixed/streaming renderers, deterministic replay artifact writing

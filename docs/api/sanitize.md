@@ -117,7 +117,10 @@ bounds, and return record pointers that stay valid until the next mutation.
 constants used by those diagnostics.
 
 `reflectsan_rt_report_state` is a caller-owned fixed-capacity report builder
-matching the module report capacities and dedup rules. Rendering functions
+with 256 entry slots, matching the compiled default report limit and the
+module report capacities and dedup rules. `reflectsan_rt_report_init` clamps
+caller limits above `REFLECTSAN_RT_REPORT_ENTRY_CAPACITY` to that capacity.
+Rendering functions
 match the module field order, escaping, optional null fields, and trailing
 newline; the fixed renderer returns the exact byte length, writes up to the
 supplied capacity, leaves bytes past the written prefix untouched, and reports

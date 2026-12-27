@@ -20,7 +20,7 @@ extern "C" {
 #define REFLECTSAN_RT_SHADOW_ALIGN_GRANULE 8U
 #define REFLECTSAN_RT_SHADOW_MAX_PROVENANCE_DEPTH 16U
 #define REFLECTSAN_RT_SHADOW_DIAGNOSTIC_DETAIL_CAPACITY 96U
-#define REFLECTSAN_RT_REPORT_ENTRY_CAPACITY 32U
+#define REFLECTSAN_RT_REPORT_ENTRY_CAPACITY 256U
 #define REFLECTSAN_RT_REPORT_PROVENANCE_DEPTH 8U
 #define REFLECTSAN_RT_REPORT_FILE_CAPACITY 96U
 #define REFLECTSAN_RT_REPORT_FUNCTION_CAPACITY 96U
@@ -286,10 +286,12 @@ typedef struct reflectsan_rt_report_entry {
 /*
  * Caller-owned fixed-capacity report builder matching the module
  * reflect.sanitize.core report_builder behavior for entries within the fixed
- * string and provenance capacities. Initialize with reflectsan_rt_report_init
- * before use. Best-effort report strings are NUL-terminated and clipped to
- * their capacity minus one byte; provenance beyond the per-entry depth is
- * dropped deterministically.
+ * string and provenance capacities. The fixed entry capacity is 256, matching
+ * the compiled default report limit; larger configured or caller-supplied
+ * limits are clamped to REFLECTSAN_RT_REPORT_ENTRY_CAPACITY. Initialize with
+ * reflectsan_rt_report_init before use. Best-effort report strings are
+ * NUL-terminated and clipped to their capacity minus one byte; provenance
+ * beyond the per-entry depth is dropped deterministically.
  */
 typedef struct reflectsan_rt_report_state {
   size_t limit;
@@ -422,7 +424,8 @@ const char* reflectsan_rt_code_name(uint16_t code);
 
 /*
  * Deterministic report builder operations mirroring the module report_builder.
- * init clamps limit to REFLECTSAN_RT_REPORT_ENTRY_CAPACITY and clears state.
+ * init clamps limit to REFLECTSAN_RT_REPORT_ENTRY_CAPACITY (256) and clears
+ * state.
  * add copies the diagnostic, provenance, and resolved location, assigning a
  * contiguous sequence only when the entry is retained. Duplicates over the
  * rendered fields (site_id, thread_id, code, index, offset, length, limit,

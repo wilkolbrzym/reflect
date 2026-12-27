@@ -874,6 +874,32 @@ static void test_report_state(void) {
     CHECK(reflectsan_rt_report_entry_at(&state, 1U)->file[0] == '\0');
     CHECK(reflectsan_rt_report_entry_at(&state, 1U)->function[0] == '\0');
   }
+
+  // The fixed capacity must cover the compiled default limit so a default
+  // C ABI state retains more than 32 distinct entries.
+  const size_t default_limit = reflectsan_rt_compiled_default_report_limit();
+  CHECK(default_limit <= REFLECTSAN_RT_REPORT_ENTRY_CAPACITY);
+  CHECK(default_limit >= 40U);
+  reflectsan_rt_report_state default_state;
+  memset(&default_state, 0xA5, sizeof(default_state));
+  CHECK(reflectsan_rt_report_init(&default_state, default_limit) == 1);
+  CHECK(reflectsan_rt_report_limit(&default_state) == default_limit);
+  for (unsigned int index = 0U; index < 40U; ++index) {
+    reflectsan_rt_report_error item;
+    memset(&item, 0, sizeof(item));
+    item.code = (uint16_t)(1000U + index);
+    item.index = index;
+    item.offset = REFLECTSAN_RT_NO_VALUE;
+    item.length = REFLECTSAN_RT_NO_VALUE;
+    item.limit = REFLECTSAN_RT_NO_VALUE;
+    item.detail = "default capacity probe";
+    CHECK(reflectsan_rt_report_add(&default_state, 1U, index, &item, NULL) ==
+          1);
+  }
+  CHECK(reflectsan_rt_report_entry_count(&default_state) == 40U);
+  CHECK(reflectsan_rt_report_dropped_count(&default_state) == 0U);
+  CHECK(reflectsan_rt_report_entry_at(&default_state, 39U) != NULL);
+  CHECK(reflectsan_rt_report_entry_at(&default_state, 40U) == NULL);
 }
 
 static void test_report_rendering(void) {
