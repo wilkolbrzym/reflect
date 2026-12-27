@@ -217,6 +217,8 @@ def scope_for_path(path: str) -> str:
         return "tests"
     if path.startswith("examples/"):
         return "examples"
+    if path.startswith("src/") and path.endswith(".md"):
+        return "docs-only"
     if path.startswith("src/"):
         return "core"
     if is_doc_scope_path(path):
@@ -672,7 +674,7 @@ TEST_LABEL_MAP = {
     "tests/builder/test_io.cpp": {"io"},
     "tests/api/test_api_modern.cpp": {"api"},
     "tests/api/test_api_edge.cpp": {"api"},
-    "tests/ondemand/test_dom_api.cpp": {"dom_api"},
+    "tests/ondemand/test_dom_api.cpp": {"dom_api", "ondemand"},
     "tests/patch/test_patch.cpp": {"patch"},
     "tests/pointer/test_pointer.cpp": {"api"},
     "tests/stability/test_stability.cpp": {"stability"},
@@ -696,7 +698,11 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         or path.startswith("cmake/")
     ):
         return True, {FULL}
-    if path in DOC_FILES or path.startswith(DOC_PREFIXES):
+    if (
+        path in DOC_FILES
+        or path.startswith(DOC_PREFIXES)
+        or (path.startswith("src/") and path.endswith(".md"))
+    ):
         return False, set()
     if path.startswith("src/engine/engine.cppm"):
         return True, {FULL}
@@ -762,7 +768,7 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"examples"}
     if path.startswith("benchmarks/"):
         return True, set()
-    if path.startswith("src/") and path.endswith((".cppm", ".cpp", ".hpp", ".h")):
+    if path.startswith("src/"):
         return True, {FULL}
     return False, set()
 
