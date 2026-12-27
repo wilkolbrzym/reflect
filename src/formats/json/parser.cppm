@@ -1237,7 +1237,7 @@ class fast_parser {
     return skip_ws_peek_slow(current);
   }
 
-  [[gnu::noinline]] void bind_source_on_demand() noexcept {
+  [[gnu::noinline]] void bind_source_on_demand() {
     if (text_reserve_ != 0) {
       builder_.reserve(0, text_reserve_, 0, 0);
     }
@@ -1246,7 +1246,7 @@ class fast_parser {
     source_bound_ = true;
   }
 
-  [[gnu::always_inline]] inline void ensure_source_bound() noexcept {
+  [[gnu::always_inline]] inline void ensure_source_bound() {
     if (!source_bound_) {
       bind_source_on_demand();
     }
@@ -1624,7 +1624,7 @@ class fast_parser {
   }
 
   [[gnu::always_inline]] inline void set_double_range(
-      std::uint32_t& out, const char* start, const char* stop) noexcept {
+      std::uint32_t& out, const char* start, const char* stop) {
     ensure_source_bound();
     const std::size_t offset = static_cast<std::size_t>(start - data_);
     const std::size_t length = static_cast<std::size_t>(stop - start);
