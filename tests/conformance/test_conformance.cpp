@@ -232,6 +232,7 @@ bool valid_marker_name(std::string_view name) {
           "fuzz_json_stream_patch",
           "fuzz_json_typed_builder",
       };
+      const std::string project_cmake = read_file(source_root / "CMakeLists.txt");
       const std::string fuzz_cmake =
           read_file(source_root / "tests" / "fuzz" / "CMakeLists.txt");
       const std::string fuzz_workflow =
@@ -246,6 +247,24 @@ bool valid_marker_name(std::string_view name) {
         check(contains(fuzz_workflow, target),
               "fuzzer target listed in workflow: " + target);
       }
+      check(
+          !contains(
+              fuzz_cmake,
+              "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)"),
+          "fuzzer coverage does not instrument the shared reflect target");
+      check(
+          contains(
+              fuzz_cmake,
+              "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)"),
+          "fuzzer coverage instruments the reflect_fuzz target");
+      check(
+          contains(fuzz_cmake,
+                   "target_link_libraries(${target} PRIVATE reflect_fuzz)"),
+          "fuzzer targets link reflect_fuzz");
+      check(contains(project_cmake, "add_library(reflect_fuzz)") &&
+                contains(project_cmake,
+                         "reflect_configure_library(reflect_fuzz)"),
+            "fuzz library target shares the reflect library configuration");
       check(contains(fuzz_workflow, "workflow_dispatch:"),
             "fuzz workflow supports workflow_dispatch");
       check(contains(fuzz_workflow, "-workers="),

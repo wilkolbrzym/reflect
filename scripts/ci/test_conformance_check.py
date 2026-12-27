@@ -186,6 +186,19 @@ def main() -> int:
         "missing fuzzer source",
     )
     expect_error(
+        "fuzzer coverage instruments shared library",
+        lambda root: (root / "tests" / "fuzz" / "CMakeLists.txt").write_text(
+            (root / "tests" / "fuzz" / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)",
+                "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)",
+            ),
+            encoding="utf-8",
+        ),
+        "must not instrument the shared reflect target",
+    )
+    expect_error(
         "missing mandatory label",
         lambda root: (root / ".github" / "labels.json").write_text(
             (root / ".github" / "labels.json")

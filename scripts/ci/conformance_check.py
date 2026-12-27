@@ -212,6 +212,20 @@ def check_fuzzing(root: Path, errors: list[str]) -> None:
         "fuzz_json_typed_builder",
     }
     fuzz_cmake = read(root / "tests" / "fuzz" / "CMakeLists.txt")
+    project_cmake = read(root / "CMakeLists.txt")
+    if "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)" in fuzz_cmake:
+        errors.append(
+            "tests/fuzz/CMakeLists.txt must not instrument the shared reflect target"
+        )
+    if "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)" not in fuzz_cmake:
+        errors.append(
+            "tests/fuzz/CMakeLists.txt must instrument reflect_fuzz for libFuzzer coverage"
+        )
+    if "target_link_libraries(${target} PRIVATE reflect_fuzz)" not in fuzz_cmake:
+        errors.append("fuzzer targets must link reflect_fuzz")
+    for token in ("add_library(reflect_fuzz)", "reflect_configure_library(reflect_fuzz)"):
+        if token not in project_cmake:
+            errors.append(f"CMakeLists.txt missing fuzzer library target setup: {token}")
     for target in sorted(expected):
         if not (root / "tests" / "fuzz" / f"{target}.cpp").is_file():
             errors.append(f"missing fuzzer source: tests/fuzz/{target}.cpp")
