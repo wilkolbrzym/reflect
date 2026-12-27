@@ -77,6 +77,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, json, parser, performance, tests:** Performance: Reduce small-document parse latency and avoid large-document probes ([#309](https://github.com/wilkolbrzym/reflect/pull/309)).
 - **docs, json, performance, tests:** Performance: Reuse mutable array and object slots for JSON Patch edits ([#310](https://github.com/wilkolbrzym/reflect/pull/310)).
 - **ci, tests:** CI: Instrument fuzz targets for libFuzzer coverage ([#316](https://github.com/wilkolbrzym/reflect/pull/316)).
+- **api, build, ci, docs, json, parser, performance, tests, tooling:** Performance: Add borrowed DOM parse and reusable parse buffers ([#229](https://github.com/wilkolbrzym/reflect/pull/229)).
 
 ### Fixed
 
