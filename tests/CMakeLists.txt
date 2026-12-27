@@ -106,6 +106,31 @@ endforeach()
 
 message(STATUS "Registered ${reflect_test_count} focused Reflect tests with CTest")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(
+    reflect_ondemand_allocation_failure_tests
+    ondemand/allocation_failure_test.cpp
+  )
+  target_link_libraries(
+    reflect_ondemand_allocation_failure_tests
+    PRIVATE reflect::reflect
+  )
+  target_link_options(
+    reflect_ondemand_allocation_failure_tests
+    PRIVATE -Wl,--wrap=_Znwm -Wl,--wrap=_Znam
+  )
+  add_test(
+    NAME ondemand.allocation_failure.noexcept_lookups
+    COMMAND reflect_ondemand_allocation_failure_tests
+  )
+  set_tests_properties(
+    ondemand.allocation_failure.noexcept_lookups
+    PROPERTIES
+      LABELS "unit;ondemand"
+      TIMEOUT 120
+  )
+endif()
+
 if(TARGET reflectsan_rt)
   add_executable(
     reflectsan_rt_c_tests
