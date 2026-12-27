@@ -2126,20 +2126,18 @@ inline const document::member* value::find_member(
     return nullptr;
   }
   const char first = key[0];
-  const char* const text_data = doc_->text_.data();
-  const std::size_t text_size = doc_->text_.size();
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto& member = entries[i];
     if (member.key_length != key_size) {
       continue;
     }
-    const std::size_t offset = member.key_offset;
-    if (offset > text_size || key_size > text_size - offset) {
+    const std::string_view stored =
+        doc_->resolve_text(member.key_offset, member.key_length);
+    if (stored.size() != key_size) {
       continue;
     }
-    const char* const stored = text_data + offset;
     if (stored[0] == first &&
-        detail::key_bytes_equal(stored, key.data(), key_size)) {
+        detail::key_bytes_equal(stored.data(), key.data(), key_size)) {
       return &member;
     }
   }
@@ -2159,8 +2157,6 @@ template <std::size_t FixedSize>
   if (count != 0 && base <= total &&
       static_cast<std::size_t>(count) <= total - base) {
     const auto* const entries = doc_->members_.data() + base;
-    const char* const text_data = doc_->text_.data();
-    const std::size_t text_size = doc_->text_.size();
     for (std::uint32_t i = 0; i < count; ++i) {
       const auto& member = entries[i];
       if (member.key_length != FixedSize) {
@@ -2169,12 +2165,13 @@ template <std::size_t FixedSize>
       if constexpr (FixedSize == 0) {
         return value{doc_, member.value_index};
       } else {
-        const std::size_t offset = member.key_offset;
-        if (offset > text_size || FixedSize > text_size - offset) {
+        const std::string_view stored =
+            doc_->resolve_text(member.key_offset, member.key_length);
+        if (stored.size() != FixedSize) {
           continue;
         }
         if (detail::key_bytes_equal_fixed<FixedSize>(
-                text_data + offset, key_data)) {
+                stored.data(), key_data)) {
           return value{doc_, member.value_index};
         }
       }
