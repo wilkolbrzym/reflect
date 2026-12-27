@@ -174,12 +174,16 @@ report out-of-range C ABI enum inputs in the address range.
 length using subtraction (`text_range_out_of_bounds`), so a full-width length
 cannot wrap.
 
-`check_dom` validates in this order: degenerate empty document, root index
-(`dom_root_out_of_range`), node zero kind (`dom_node_zero_not_null`), nodes in
-index order (kind, flag, slice bounds), elements in index order, then members
-in index order (key offset, key length, value index). A node `flag` is valid
-only for `boolean` and raw-token `floating` nodes. Text, array, and object
-slices must satisfy `offset <= total && length <= total - offset`.
+`check_dom` validates in this order: degenerate empty document (node, element,
+and member tables all empty with `root_index` zero), root index
+(`dom_root_out_of_range`; with an empty node table only a zero root is
+accepted), node zero kind (`dom_node_zero_not_null`, for non-empty node
+tables), nodes in index order (kind, flag, slice bounds), elements in index
+order, then members in index order (key offset, key length, value index). A
+node `flag` is valid only for `boolean` and raw-token `floating` nodes. Text,
+array, and object slices must satisfy `offset <= total && length <= total -
+offset`. Empty node tables with non-empty element or member tables therefore
+still validate those tables against a zero node count.
 
 `check_tape` validates preorder tokens in this order: non-empty tape, token
 kind, single root/trailing token, range order and input bounds, non-empty
@@ -254,7 +258,8 @@ empty values, invalid values, conflicting duplicates, `seed`, and a missing
 duplicates are accepted. `unsigned_overflow=true` is available in `full`,
 `fuzz`, and `ci` modes only. `resolve_option_layers` applies CLI, environment,
 then runtime configuration precedence; `resolve_from_environment` reads
-`REFLECTSAN_OPTIONS`.
+`REFLECTSAN_OPTIONS` and returns `invalid_value` with key `variable` when the
+environment variable name is null or empty.
 
 Build mode fixes the compiled check set: a `fast` build accepts only `fast`
 runtime options while `full`, `fuzz`, and `ci` builds share full

@@ -354,6 +354,88 @@ std::filesystem::path make_unique_replay_dir(std::string_view prefix) {
       check_eq(resolved_fast->quarantine_bytes, std::size_t{0});
     }};
 
+// @test sanitize.runtime.environment_variable_validation
+[[maybe_unused]] static const registrar test_runtime_environment_validation{
+    "sanitize.runtime.environment_variable_validation", [] {
+      const auto null_variable =
+          resolve_from_environment("", option_layer{}, nullptr);
+      const config_error& null_error =
+          expect_config_error(null_variable, config_error_code::invalid_value,
+                              "null environment variable");
+      check_eq(null_error.key, std::string{"variable"});
+      check_eq(null_error.detail,
+               std::string_view{"environment variable name must not be null"});
+
+      const auto empty_variable =
+          resolve_from_environment("", option_layer{}, "");
+      const config_error& empty_error =
+          expect_config_error(empty_variable, config_error_code::invalid_value,
+                              "empty environment variable");
+      check_eq(empty_error.key, std::string{"variable"});
+      check_eq(empty_error.detail,
+               std::string_view{"environment variable name must not be empty"});
+    }};
+
+// @test sanitize.runtime.long_artifact_dir
+[[maybe_unused]] static const registrar test_runtime_long_artifact_dir{
+    "sanitize.runtime.long_artifact_dir", [] {
+      const std::string dir15 = "/tmp/1234567890";
+      const std::string dir16 = "/tmp/12345678901";
+      const std::string dir32 = "/tmp/reflectsan-artifacts-long-directory-name";
+      check_eq(dir15.size(), std::size_t{15});
+      check_eq(dir16.size(), std::size_t{16});
+
+      for (const std::string& dir : {dir15, dir16}) {
+        const auto parsed = parse_runtime_options(
+            "mode=full artifact_dir=" + dir);
+        check(parsed.has_value(), "long artifact dir parses");
+        if (parsed) {
+          check_eq(parsed->artifact_dir, dir);
+        }
+      }
+
+      const auto config_layer = parse_option_layer("artifact_dir=" + dir15);
+      const auto env_layer = parse_option_layer("artifact_dir=" + dir16);
+      const auto cli_layer = parse_option_layer("artifact_dir=" + dir32);
+      check(config_layer.has_value(), "config layer with dir15");
+      check(env_layer.has_value(), "env layer with dir16");
+      check(cli_layer.has_value(), "cli layer with dir32");
+      if (config_layer && env_layer && cli_layer) {
+        const auto cli_wins =
+            resolve_option_layers(*cli_layer, *env_layer, *config_layer);
+        check(cli_wins.has_value(), "cli long dir resolves");
+        if (cli_wins) {
+          check_eq(cli_wins->artifact_dir, dir32);
+        }
+        const auto env_wins =
+            resolve_option_layers(option_layer{}, *env_layer, *config_layer);
+        check(env_wins.has_value(), "env long dir resolves");
+        if (env_wins) {
+          check_eq(env_wins->artifact_dir, dir16);
+        }
+        const auto config_wins =
+            resolve_option_layers(option_layer{}, option_layer{},
+                                  *config_layer);
+        check(config_wins.has_value(), "config long dir resolves");
+        if (config_wins) {
+          check_eq(config_wins->artifact_dir, dir15);
+        }
+      }
+
+      for (const std::string& dir : {dir15, dir16}) {
+        const std::string env_text = "mode=full artifact_dir=" + dir;
+        static_cast<void>(
+            ::setenv("REFLECTSAN_TEST_LONG_OPTIONS", env_text.c_str(), 1));
+        const auto from_env = resolve_from_environment(
+            "", option_layer{}, "REFLECTSAN_TEST_LONG_OPTIONS");
+        check(from_env.has_value(), "long artifact dir from environment");
+        if (from_env) {
+          check_eq(from_env->artifact_dir, dir);
+        }
+        static_cast<void>(::unsetenv("REFLECTSAN_TEST_LONG_OPTIONS"));
+      }
+    }};
+
 // @test sanitize.runtime.site_id_contract
 [[maybe_unused]] static const registrar test_runtime_site_ids{
     "sanitize.runtime.site_id_contract", [] {
