@@ -16,6 +16,8 @@ without notice. This page indexes the project documentation.
   patch, stream, builder, I/O, and validate contracts.
 - [api-reference.md](api-reference.md): single-page symbol reference for every
   exported module.
+- [api/format-api.md](api/format-api.md): unified cross-format `reflect.format`
+  API, traits, concepts, JSON adapter, and format opt-in hooks.
 - [format-guide.md](format-guide.md): step-by-step contract and checklist for
   adding a new format module.
 - [mvp-contract.md](mvp-contract.md): original MVP contract kept for history.

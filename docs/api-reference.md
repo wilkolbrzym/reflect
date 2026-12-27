@@ -15,6 +15,7 @@ existing links and as a module coverage map.
   - [core/engine.md](api/core/engine.md) - `reflect.engine`
   - [core/reflection.md](api/core/reflection.md) - `reflect.engine.reflection`
   - [core/format.md](api/core/format.md) - `reflect.engine.format`
+  - [format-api.md](api/format-api.md) - `reflect.format` unified format API
   - [core/simd.md](api/core/simd.md) - `reflect.simd`
 - JSON format:
   - [json/README.md](api/json/README.md) - JSON overview and umbrella notes
@@ -38,7 +39,7 @@ existing links and as a module coverage map.
 
 The umbrella module is `reflect` (`import reflect;`), which exports
 `reflect.simd`, `reflect.engine`, `reflect.engine.reflection`,
-`reflect.engine.format`, and `reflect.json`. The `reflect.json` umbrella
+`reflect.engine.format`, `reflect.format`, and `reflect.json`. The `reflect.json` umbrella
 exports scanner, clean, on-demand, lazy scan, stream, validate, parser,
 serializer, reflection, builder, io, patch, pointer, and dom;
 `reflect.json.lexer` is imported directly.
@@ -50,6 +51,7 @@ serializer, reflection, builder, io, patch, pointer, and dom;
 | `reflect.engine` | [core/engine.md](api/core/engine.md) |
 | `reflect.engine.reflection` | [core/reflection.md](api/core/reflection.md) |
 | `reflect.engine.format` | [core/format.md](api/core/format.md) |
+| `reflect.format` | [format-api.md](api/format-api.md) |
 | `reflect.sanitize` | [sanitize.md](api/sanitize.md) |
 | `reflect.sanitize.core` | [sanitize.md](api/sanitize.md) |
 | `reflect.sanitize.runtime` | [sanitize.md](api/sanitize.md) |
@@ -70,6 +72,7 @@ serializer, reflection, builder, io, patch, pointer, and dom;
 | `reflect.json.dom` | [json/dom.md](api/json/dom.md) |
 | `reflect.json.stream` | [json/stream.md](api/json/stream.md) |
 | `reflect.json.validate` | [json/validate.md](api/json/validate.md) |
+| `reflect.json.format` | [format-api.md](api/format-api.md) |
 
 The opt-in standalone ReflectSan C ABI static library target `reflectsan_rt`
 is documented in [api/sanitize.md](api/sanitize.md) under "C ABI runtime
