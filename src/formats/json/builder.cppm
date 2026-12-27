@@ -10,6 +10,7 @@ module;
 #include <expected>
 #include <limits>
 #include <map>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -189,6 +190,7 @@ class builder {
     // Small objects are common; scan their keys linearly and only allocate a
     // hash index once the frame grows past the threshold.
     static constexpr std::size_t linear_key_limit = 8;
+    static constexpr std::size_t initial_container_reserve = 8;
 
     bool object = false;
     bool key_ready = false;
@@ -227,6 +229,31 @@ class builder {
     }
   }
 
+  void latch_conversion_exception(engine::error_code code,
+                                  const std::exception& exception) noexcept {
+    if (failed_) {
+      return;
+    }
+    try {
+      latch(code,
+            std::string{"value conversion failed: "} + exception.what());
+    } catch (const std::bad_alloc&) {
+      latch(code, "out of memory");
+    }
+  }
+
+  void latch_conversion_unknown() noexcept {
+    if (failed_) {
+      return;
+    }
+    try {
+      latch(engine::error_code::custom,
+            "value conversion failed with an unknown exception");
+    } catch (const std::bad_alloc&) {
+      latch(engine::error_code::custom, "out of memory");
+    }
+  }
+
   bool ensure_value_slot() {
     if (failed_) {
       return false;
@@ -249,6 +276,15 @@ class builder {
     return true;
   }
 
+  static void reserve_first(frame& top) {
+    if (top.keys.capacity() == 0) {
+      top.keys.reserve(frame::initial_container_reserve);
+    }
+    if (top.items.capacity() == 0) {
+      top.items.reserve(frame::initial_container_reserve);
+    }
+  }
+
   void attach_ready(staged_node node) {
     if (stack_.empty()) {
       root_ = std::move(node);
@@ -256,6 +292,9 @@ class builder {
     }
     frame& top = stack_.back();
     if (!top.object) {
+      if (top.items.capacity() == 0) {
+        top.items.reserve(frame::initial_container_reserve);
+      }
       top.items.push_back(std::move(node));
       return;
     }
@@ -268,6 +307,7 @@ class builder {
       top.reset_key();
       return;
     }
+    reserve_first(top);
     top.keys.push_back(std::move(top.pending_key));
     top.items.push_back(std::move(node));
     top.reset_key();
@@ -283,6 +323,9 @@ class builder {
     }
     frame& top = stack_.back();
     if (!top.object) {
+      if (top.items.capacity() == 0) {
+        top.items.reserve(frame::initial_container_reserve);
+      }
       top.items.emplace_back();
       return &top.items.back();
     }
@@ -296,6 +339,7 @@ class builder {
       top.items[existing] = staged_node{};
       return &top.items[existing];
     }
+    reserve_first(top);
     top.keys.push_back(std::move(top.pending_key));
     top.items.emplace_back();
     top.reset_key();
@@ -478,9 +522,8 @@ inline builder& builder::open_container(bool object) {
     latch(engine::error_code::max_depth, "maximum nesting depth exceeded");
     return *this;
   }
-  frame next;
-  next.object = object;
-  stack_.push_back(std::move(next));
+  stack_.emplace_back();
+  stack_.back().object = object;
   return *this;
 }
 
@@ -508,19 +551,19 @@ inline builder& builder::close_container(bool object) {
   }
   frame finished = std::move(top);
   stack_.pop_back();
-  staged_node node;
-  if (object) {
-    node.type = engine::kind::object;
-    node.keys = std::move(finished.keys);
-    node.members = std::move(finished.items);
-  } else {
-    node.type = engine::kind::array;
-    node.elements = std::move(finished.items);
-  }
   if (!ensure_value_slot()) {
     return *this;
   }
-  attach_ready(std::move(node));
+  if (staged_node* slot = prepare_ready_slot()) {
+    if (object) {
+      slot->type = engine::kind::object;
+      slot->keys = std::move(finished.keys);
+      slot->members = std::move(finished.items);
+    } else {
+      slot->type = engine::kind::array;
+      slot->elements = std::move(finished.items);
+    }
+  }
   return *this;
 }
 
@@ -889,16 +932,14 @@ builder& builder::value(const T& input) {
         return *this;
       }
     } catch (const std::invalid_argument& exception) {
-      latch(engine::error_code::type_mismatch,
-            std::string{"value conversion failed: "} + exception.what());
+      latch_conversion_exception(engine::error_code::type_mismatch,
+                                 exception);
       return *this;
     } catch (const std::exception& exception) {
-      latch(engine::error_code::custom,
-            std::string{"value conversion failed: "} + exception.what());
+      latch_conversion_exception(engine::error_code::custom, exception);
       return *this;
     } catch (...) {
-      latch(engine::error_code::custom,
-            "value conversion failed with an unknown exception");
+      latch_conversion_unknown();
       return *this;
     }
     attach_ready(std::move(node));
@@ -994,15 +1035,15 @@ inline bool builder::convert_value(const engine::value& input,
               "duplicate object key '" + std::string{key_view} + "'");
           return false;
         }
+        if (duplicate && options_.duplicates ==
+                           engine::format::duplicate_keys::first_wins) {
+          continue;
+        }
         staged_node child;
         if (!convert_value(input[index], depth + 1, child, problem)) {
           return false;
         }
         if (duplicate) {
-          if (options_.duplicates ==
-              engine::format::duplicate_keys::first_wins) {
-            continue;
-          }
           out.members[existing] = std::move(child);
           continue;
         }
