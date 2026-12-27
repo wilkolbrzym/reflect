@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: fuzz-${{ github.ref }}
+  group: fuzz-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'needs fuzzing' && github.run_id || 'active' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -31,7 +31,9 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'needs fuzzing'))
+      contains(github.event.pull_request.labels.*.name, 'needs fuzzing') &&
+      (github.event.action != 'labeled' ||
+      github.event.label.name == 'needs fuzzing'))
     runs-on: ubuntu-24.04
     outputs:
       budget_fuzz: ${{ steps.validate.outputs.budget_fuzz }}
@@ -94,7 +96,9 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'needs fuzzing'))
+      contains(github.event.pull_request.labels.*.name, 'needs fuzzing') &&
+      (github.event.action != 'labeled' ||
+      github.event.label.name == 'needs fuzzing'))
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_fuzz || 80) }}
     strategy:
