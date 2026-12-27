@@ -172,6 +172,8 @@ path when compiled with AVX2 enabled.
 ### DOM mode
 
 ```cpp
+#include <string_view>
+
 import reflect;
 
 int main() {
@@ -198,6 +200,9 @@ input. `parse` validates the full document and builds a compact structural
 tape without materializing DOM nodes.
 
 ```cpp
+#include <string>
+#include <string_view>
+
 import reflect;
 
 int main() {
