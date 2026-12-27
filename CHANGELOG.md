@@ -130,6 +130,10 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, ci, docs, json, parser, reflection, serializer, tests, tooling:** Harden deep extraction, IO errors, duplicate fields, and builder limits ([#315](https://github.com/wilkolbrzym/reflect/pull/315)).
 - **json, serializer, tests:** Load SWAR words in little-endian lane order ([#327](https://github.com/wilkolbrzym/reflect/pull/327)).
 
+### Security
+
+- **docs, json, numbers, serializer, tests:** Bound pretty indentation and guard separator writes ([#352](https://github.com/wilkolbrzym/reflect/pull/352)).
+
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
 ### Added
