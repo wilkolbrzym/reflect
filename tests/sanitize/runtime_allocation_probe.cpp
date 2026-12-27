@@ -56,12 +56,18 @@ void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
   }
 }
 
-void operator delete(void* pointer) noexcept { std::free(pointer); }
-void operator delete[](void* pointer) noexcept { std::free(pointer); }
-void operator delete(void* pointer, std::size_t) noexcept {
+[[gnu::noinline]] void operator delete(void* pointer) noexcept {
   std::free(pointer);
 }
-void operator delete[](void* pointer, std::size_t) noexcept {
+[[gnu::noinline]] void operator delete[](void* pointer) noexcept {
+  std::free(pointer);
+}
+[[gnu::noinline]] void operator delete(void* pointer,
+                                        std::size_t) noexcept {
+  std::free(pointer);
+}
+[[gnu::noinline]] void operator delete[](void* pointer,
+                                          std::size_t) noexcept {
   std::free(pointer);
 }
 
