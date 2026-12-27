@@ -12,6 +12,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, ci, docs, json, tests, tooling:** Add JSON Pointer token and lookup API ([#242](https://github.com/wilkolbrzym/reflect/pull/242)).
 - **api, docs, json, reflection, tests:** Add checked value accessors and JSON pointer builders ([#226](https://github.com/wilkolbrzym/reflect/pull/226)).
 - **build, ci, docs, tests, tooling:** Add optional Clang pass plugin prototype ([#217](https://github.com/wilkolbrzym/reflect/pull/217)).
+- **build, ci, docs, tests, tooling:** Extend Clang pass prototype to signed overflow and shifts ([#235](https://github.com/wilkolbrzym/reflect/pull/235)).
 
 ### Changed
 
