@@ -79,6 +79,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, tests:** CI: Instrument fuzz targets for libFuzzer coverage ([#316](https://github.com/wilkolbrzym/reflect/pull/316)).
 - **api, build, ci, docs, json, parser, performance, tests, tooling:** Performance: Add borrowed DOM parse and reusable parse buffers ([#229](https://github.com/wilkolbrzym/reflect/pull/229)).
 - **json, performance, tests:** Performance: Speed up non-newline stream framing ([#257](https://github.com/wilkolbrzym/reflect/pull/257)).
+- **docs:** Docs: Make usage snippets compile as shown ([#386](https://github.com/wilkolbrzym/reflect/pull/386)).
 
 ### Fixed
 
