@@ -80,6 +80,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, ci, docs, json, parser, performance, tests, tooling:** Performance: Add borrowed DOM parse and reusable parse buffers ([#229](https://github.com/wilkolbrzym/reflect/pull/229)).
 - **json, performance, tests:** Performance: Speed up non-newline stream framing ([#257](https://github.com/wilkolbrzym/reflect/pull/257)).
 - **docs:** Docs: Make usage snippets compile as shown ([#386](https://github.com/wilkolbrzym/reflect/pull/386)).
+- **json, performance, serializer, tests:** Performance: Streamline serializer integer writing and small stringify latency ([#301](https://github.com/wilkolbrzym/reflect/pull/301)).
 
 ### Fixed
 
