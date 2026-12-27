@@ -176,7 +176,17 @@ def main() -> int:
         expect_full([path], path)
 
     # Documentation-only changes do not trigger a build.
-    for path in ("docs/usage.md", "docs/usage/README.md", "assets/logo.png", "README.md", "LICENSE"):
+    for path in (
+        "docs/usage.md",
+        "docs/usage/README.md",
+        "assets/logo.png",
+        "README.md",
+        "LICENSE",
+        "src/README.md",
+        "src/engine/README.md",
+        "src/formats/json/README.md",
+        "src/simd/README.md",
+    ):
         expect_doc_only([path], path)
     doc_and_source = run_selector(["docs/usage.md", "src/formats/json/patch.cppm"])
     check(doc_and_source.get("run_build") == "true", "docs + source must still build")
@@ -187,8 +197,11 @@ def main() -> int:
     expect_labels("tests/patch/test_patch.cpp", {"patch"})
     expect_labels("src/formats/json/pointer.cppm", {"api"})
     expect_labels("tests/pointer/test_pointer.cpp", {"api"})
-    expect_labels("tests/ondemand/test_dom_api.cpp", {"dom_api"})
+    expect_labels("src/formats/json/dom.cppm", {"dom", "parser", "stream", "validate"})
+    expect_labels("tests/dom/test_dom.cpp", {"dom"})
+    expect_labels("tests/ondemand/test_dom_api.cpp", {"dom_api", "ondemand"})
     expect_labels("tests/ondemand/test_perf_typed.cpp", {"perf_typed"})
+    expect_labels("tests/ondemand/test_lazy_scan.cpp", {"lazy_scan"})
 
     # Nested domain subfolders map to the same suites as the old flat layout.
     expect_labels("tests/engine/test_engine.cpp", {"engine"})
@@ -248,14 +261,17 @@ def main() -> int:
 
     # Remaining source module mappings.
     expect_labels("src/formats/json/ondemand.cppm", {"ondemand", "perf_typed", "reflection"})
+    expect_labels("src/formats/json/lazy_scan.cppm", {"lazy_scan", "ondemand", "scanner"})
     expect_labels("src/formats/json/scanner.cppm", {"scanner", "ondemand", "parser", "reflection", "perf_typed"})
     expect_labels("src/formats/json/stream.cppm", {"stream", "ondemand", "scanner", "validate"})
     expect_labels("src/formats/json/validate.cppm", {"validate", "stream", "clean", "scanner"})
+    expect_labels("src/formats/json/float_format.cppm", {"serializer", "builder", "io", "reflection"})
+    expect_labels("src/formats/json/float_format_tables.cpp", {"serializer", "builder", "io", "reflection"})
     expect_labels("src/formats/json/serializer.cppm", {"serializer", "builder", "io", "reflection"})
     expect_labels("src/formats/json/clean.cppm", {"clean", "parser", "scanner", "serializer"})
     expect_labels("src/formats/json/builder.cppm", {"builder", "perf_typed", "serializer"})
     expect_labels("src/formats/json/io.cppm", {"io", "perf_typed", "serializer"})
-    expect_labels("src/formats/json/json.cppm", {"scanner", "ondemand", "stream", "validate", "parser", "serializer", "reflection", "clean", "builder", "io", "patch", "dom_api", "perf_typed"})
+    expect_labels("src/formats/json/json.cppm", {"scanner", "ondemand", "lazy_scan", "stream", "validate", "parser", "serializer", "reflection", "clean", "builder", "io", "patch", "dom_api", "perf_typed"})
 
     # examples/ changes build and run the example tests; benchmarks/ changes
     # build but run only style/architecture.
@@ -474,7 +490,9 @@ def main() -> int:
         {
             "builder",
             "clean",
+            "dom",
             "io",
+            "lazy_scan",
             "ondemand",
             "parser",
             "patch",
@@ -914,7 +932,7 @@ def main() -> int:
             "normal": 5,
             "asan": 5,
             "ubsan": 5,
-            "reflectsan": 20,
+            "reflectsan": 15,
             "fuzz": 2,
             "stress": 20,
         },
@@ -922,7 +940,7 @@ def main() -> int:
             "normal": 5,
             "asan": 10,
             "ubsan": 10,
-            "reflectsan": 25,
+            "reflectsan": 20,
             "fuzz": 2,
             "stress": 30,
         },
@@ -930,7 +948,7 @@ def main() -> int:
             "normal": 10,
             "asan": 15,
             "ubsan": 15,
-            "reflectsan": 40,
+            "reflectsan": 30,
             "fuzz": 5,
             "stress": 45,
         },
@@ -938,7 +956,7 @@ def main() -> int:
             "normal": 15,
             "asan": 15,
             "ubsan": 15,
-            "reflectsan": 50,
+            "reflectsan": 40,
             "fuzz": 5,
             "stress": 60,
         },
@@ -946,7 +964,7 @@ def main() -> int:
             "normal": 10,
             "asan": 10,
             "ubsan": 10,
-            "reflectsan": 35,
+            "reflectsan": 25,
             "fuzz": 3,
             "stress": 30,
         },
@@ -955,7 +973,7 @@ def main() -> int:
         "normal": 5,
         "asan": 5,
         "ubsan": 5,
-        "reflectsan": 15,
+        "reflectsan": 10,
         "fuzz": 2,
         "stress": 15,
     }
@@ -963,7 +981,7 @@ def main() -> int:
         "normal": 20,
         "asan": 20,
         "ubsan": 20,
-        "reflectsan": 70,
+        "reflectsan": 60,
         "fuzz": 10,
         "stress": 120,
     }
@@ -1041,6 +1059,10 @@ def main() -> int:
         "README.md": "docs-only",
         "CHANGELOG.md": "docs-only",
         "NOTICE": "docs-only",
+        "src/README.md": "docs-only",
+        "src/engine/README.md": "docs-only",
+        "src/formats/json/README.md": "docs-only",
+        "src/simd/README.md": "docs-only",
         ".github/labels.json": "docs-only",
         ".github/dependabot.yml": "docs-only",
         ".github/ISSUE_TEMPLATE/bug.yml": "docs-only",
@@ -1664,7 +1686,7 @@ def main() -> int:
             f"{job}: flat timeout output mismatch",
         )
     check(
-        "budgets: normal=10m asan=15m ubsan=15m reflectsan=40m fuzz=5m stress=45m"
+        "budgets: normal=10m asan=15m ubsan=15m reflectsan=30m fuzz=5m stress=45m"
         in core_fuzz["summary"],
         f"core summary budget formatting: {core_fuzz['summary']!r}",
     )
@@ -1680,6 +1702,8 @@ def main() -> int:
         (["docs/usage.md"], [], "docs-only default"),
         (["README.md"], [], "README docs"),
         (["CHANGELOG.md"], [], "markdown suffix scope"),
+        (["src/README.md"], [], "src markdown docs scope"),
+        (["src/simd/README.md"], [], "src nested markdown docs scope"),
         (["NOTICE"], [], "NOTICE docs"),
         ([".github/labels.json"], [], "label catalog docs scope"),
         ([".github/dependabot.yml"], [], "dependabot docs scope"),
@@ -1696,6 +1720,10 @@ def main() -> int:
         (["tests/parser/test_parser.cpp"], [], "tests targeted scope"),
         (["examples/basic/dom.cpp"], [], "examples targeted scope"),
         (["src/formats/json/parser.cppm"], [], "core targeted scope"),
+        (["src/formats/json/pointer.cppm"], [], "pointer module targeted core scope"),
+        (["tests/pointer/test_pointer.cpp"], [], "pointer test targeted scope"),
+        (["src/formats/json/dom.cppm"], [], "dom module targeted core scope"),
+        (["tests/dom/test_dom.cpp"], [], "dom test targeted scope"),
         (["unknown/file.txt"], [], "unknown non-core scope"),
         (["docs/usage.md"], ["needs tests"], "docs label full"),
         (["docs/usage.md"], ["priority: high"], "docs inactive priority"),
@@ -1809,6 +1837,80 @@ def main() -> int:
             json.loads(result.get("job_timeout_minutes", "{}"))
             == expected_budget["job_timeout_minutes"],
             f"{path}: selector timeouts {result.get('job_timeout_minutes')!r}",
+        )
+
+    # Selector and manifest path rules must agree on build, full, and scope
+    # plans for every tracked file and every manifest path rule.
+    def selector_plan_for(path: str) -> dict[str, object]:
+        build, raw_labels = select_tests.labels_for_file(path)
+        full = select_tests.FULL in raw_labels
+        run_build = build or full
+        if full:
+            suites: set[str] = set()
+        elif run_build:
+            selected = set(raw_labels) | {"style", "architecture"}
+            suites = set()
+            for label in selected:
+                suites |= select_tests.dependencies(label)
+        else:
+            suites = set()
+        return {
+            "run_build": run_build,
+            "full": full,
+            "scope": select_tests.changed_scope([path]),
+            "suites": suites,
+        }
+
+    tracked = subprocess.check_output(
+        ["git", "-C", str(ROOT), "ls-files", "-z"], text=True
+    ).split("\0")
+    parity_probes = {path for path in tracked if path}
+    for rule in manifest["paths"]:
+        if "exact" in rule:
+            parity_probes.add(rule["exact"])
+            continue
+        prefix = rule.get("prefix", "")
+        for suffix in rule.get("suffixes") or [""]:
+            parity_probes.add(f"{prefix}probe{suffix}")
+    parity_probes.add("unknown/path.probe")
+
+    for path in sorted(parity_probes):
+        selector_plan = selector_plan_for(path)
+        manifest_plan = ci_gate.compute_plan(
+            manifest, [path], [], event="pull_request"
+        )
+        check(
+            selector_plan["run_build"] == manifest_plan["run_build"],
+            f"parity {path}: selector run_build {selector_plan['run_build']} "
+            f"!= manifest {manifest_plan['run_build']}",
+        )
+        check(
+            selector_plan["full"] == manifest_plan["full"],
+            f"parity {path}: selector full {selector_plan['full']} "
+            f"!= manifest {manifest_plan['full']}",
+        )
+        check(
+            selector_plan["scope"] == manifest_plan["scope"],
+            f"parity {path}: selector scope {selector_plan['scope']!r} "
+            f"!= manifest {manifest_plan['scope']!r}",
+        )
+        missing_suites = set(manifest_plan["suites"]) - set(selector_plan["suites"])
+        check(
+            not missing_suites,
+            f"parity {path}: manifest suites missing from selector "
+            f"{sorted(missing_suites)}",
+        )
+        if selector_plan["full"]:
+            executed = ci_gate.parse_executed_plan("__all__", "true")
+        else:
+            executed = ci_gate.parse_executed_plan(
+                "|".join(sorted(selector_plan["suites"])),
+                "true" if selector_plan["run_build"] else "false",
+            )
+        missing_coverage = ci_gate.coverage_missing(executed, manifest_plan)
+        check(
+            not missing_coverage,
+            f"parity {path}: selector coverage misses {missing_coverage}",
         )
 
     for failure in failures:

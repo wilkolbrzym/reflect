@@ -18,7 +18,7 @@ that points to the pages below.
 | --- | --- |
 | [getting-started.md](getting-started.md) | Requirements, CMake presets, examples, tests, and a quick tour |
 | [errors-and-options.md](errors-and-options.md) | `result<T>`, error codes, diagnostics, parse options, duplicate policies, limits |
-| [dom.md](dom.md) | DOM parsing, value access, checked access, JSON Pointer, parity helpers |
+| [dom.md](dom.md) | DOM parsing, value access, checked access, JSON Pointer, parity helpers, padded input and `dom::parser` facade |
 | [ondemand.md](ondemand.md) | Lazy on-demand parsing, views, lifetimes, checked getters, typed extraction |
 | [typed-reflection.md](typed-reflection.md) | `reflect_fields`, `reflect_enum`, `reflect_bases`, typed parse/stringify |
 | [serialization.md](serialization.md) | `write_options`, `stringify`, `stringify_to` |

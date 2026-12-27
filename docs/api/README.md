@@ -7,8 +7,8 @@ not part of the Reflect API surface.
 
 All library code under `src/` is consumed through C++26 named modules. The
 umbrella module is `import reflect;`, which exports `reflect.simd`,
-`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`, and
-`reflect.json`. A single format can also be imported directly, for example
+`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`,
+`reflect.format`, and `reflect.json`. A single format can also be imported directly, for example
 `import reflect.json.scanner;` or `import reflect.json.ondemand;`.
 
 ## Contents
@@ -23,6 +23,10 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   `to_document`/`from_document`/`from_value`, traits.
 - [format](core/format.md): `reflect.engine.format` - `parse_options`,
   duplicate policy, depth clamping, format frontend contract and adapters.
+- [unified format API](format-api.md): `reflect.format` - generic
+  `parse`/`stringify`/`validate`/typed/on-demand/stream entry points,
+  format-neutral stream framing options, compile-time `format_traits` and
+  concepts, and the `reflect.json` adapter.
 - [simd](core/simd.md): `reflect.simd` - ISA detection, dispatch and
   override, block masks, structural scans and integer parsing helpers.
 
@@ -45,6 +49,8 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   canonical, prune, merge, fingerprint, shape.
 - [on-demand](json/ondemand.md): `reflect.json.ondemand` - lazy tape-backed
   document/value, owning document, checked access, pointer lookup, typed get.
+- [lazy scan](json/lazy_scan.md): `reflect.json.lazy_scan` - experimental
+  stage-1-only lazy open, incremental cursor events, and canonical fallback.
 - [stream](json/stream.md): `reflect.json.stream` - multi-document streams,
   stream formats, owning and typed streams.
 - [validate](json/validate.md): `reflect.json.validate` - `validate`,
@@ -57,6 +63,8 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   deterministic `diff`/`diff_json`.
 - [pointer](json/pointer.md): `reflect.json.pointer` - RFC 6901 token
   parse/format and `resolve`/`find`/`contains` DOM lookup.
+- [DOM](json/dom.md): `reflect.json.dom` - padded input types and stateful DOM
+  parser facade.
 
 The module-level compatibility entry point is
 [api-reference.md](../api-reference.md).
@@ -70,6 +78,7 @@ The module-level compatibility entry point is
 | `reflect.engine` | `import reflect.engine;` | [core/engine.md](core/engine.md) |
 | `reflect.engine.reflection` | `import reflect.engine.reflection;` | [core/reflection.md](core/reflection.md) |
 | `reflect.engine.format` | `import reflect.engine.format;` | [core/format.md](core/format.md) |
+| `reflect.format` | `import reflect.format;` | [format-api.md](format-api.md) |
 | `reflect.sanitize` | `import reflect.sanitize;` | [sanitize.md](sanitize.md) |
 | `reflect.sanitize.core` | `import reflect.sanitize.core;` | [sanitize.md](sanitize.md) |
 | `reflect.sanitize.runtime` | `import reflect.sanitize.runtime;` | [sanitize.md](sanitize.md) |
@@ -78,6 +87,7 @@ The module-level compatibility entry point is
 | `reflect.json.scanner` | `import reflect.json.scanner;` | [json/scanner.md](json/scanner.md) |
 | `reflect.json.clean` | `import reflect.json.clean;` | [json/clean.md](json/clean.md) |
 | `reflect.json.ondemand` | `import reflect.json.ondemand;` | [json/ondemand.md](json/ondemand.md) |
+| `reflect.json.lazy_scan` | `import reflect.json.lazy_scan;` | [json/lazy_scan.md](json/lazy_scan.md) |
 | `reflect.json.lexer` | `import reflect.json.lexer;` | [json/lexer.md](json/lexer.md) |
 | `reflect.json.parser` | `import reflect.json.parser;` | [json/parser.md](json/parser.md) |
 | `reflect.json.serializer` | `import reflect.json.serializer;` | [json/serializer.md](json/serializer.md) |
@@ -86,8 +96,10 @@ The module-level compatibility entry point is
 | `reflect.json.io` | `import reflect.json.io;` | [json/io.md](json/io.md) |
 | `reflect.json.patch` | `import reflect.json.patch;` | [json/patch.md](json/patch.md) |
 | `reflect.json.pointer` | `import reflect.json.pointer;` | [json/pointer.md](json/pointer.md) |
+| `reflect.json.dom` | `import reflect.json.dom;` | [json/dom.md](json/dom.md) |
 | `reflect.json.stream` | `import reflect.json.stream;` | [json/stream.md](json/stream.md) |
 | `reflect.json.validate` | `import reflect.json.validate;` | [json/validate.md](json/validate.md) |
+| `reflect.json.format` | `import reflect.json.format;` | [format-api.md](format-api.md) |
 
 `reflect.json.lexer` is a standalone partition module and is not exported by
 the `reflect.json` umbrella.
@@ -132,8 +144,11 @@ optional 1-based `line`/`column`, and pointer-like `path`. Path segments use
 `~0` for `~` and `~1` for `/`. Parser, scanner, on-demand, stream, and clean
 errors locate positions with `locate_error` when source input is available;
 errors produced from DOM nodes that do not retain offsets have `offset == 0`,
-`line == 0`, `column == 0`, and a populated `path`. `format_error` renders a
-diagnostic with a caret line.
+`line == 0`, `column == 0`, and a populated `path`. `format_error(input,
+error)` renders a diagnostic with a caret line; `format_error(error)` renders
+the same header without a source snippet. `is_syntax_error(error_code)`
+classifies the input-syntax and structure codes exactly; see
+[core/engine.md](core/engine.md).
 
 ### Policy defaults
 
