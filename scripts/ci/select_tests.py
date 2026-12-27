@@ -412,6 +412,7 @@ def dependencies(label: str) -> set[str]:
             "clean",
             "final",
             "io",
+            "lazy_scan",
             "ondemand",
             "parser",
             "reflection",
@@ -432,6 +433,7 @@ def dependencies(label: str) -> set[str]:
             "validate",
             "perf_typed",
             "inheritance",
+            "lazy_scan",
         },
         "stream": {
             "api",
@@ -653,6 +655,7 @@ TEST_LABEL_MAP = {
     "tests/simd/test_simd_avx512.cpp": {"simd"},
     "tests/scanner/test_scanner.cpp": {"scanner"},
     "tests/ondemand/test_ondemand.cpp": {"ondemand"},
+    "tests/ondemand/test_lazy_scan.cpp": {"lazy_scan"},
     "tests/stream/test_stream.cpp": {"stream"},
     "tests/stream/test_validate.cpp": {"validate"},
     "tests/engine/test_format.cpp": {"format"},
@@ -721,6 +724,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"scanner", "ondemand", "parser", "reflection"}
     if path.startswith("src/formats/json/ondemand.cppm"):
         return True, {"ondemand"}
+    if path.startswith("src/formats/json/lazy_scan.cppm"):
+        return True, {"lazy_scan", "ondemand", "scanner"}
     if path.startswith("src/formats/json/stream.cppm"):
         return True, {"stream"}
     if path.startswith("src/formats/json/validate.cppm"):
@@ -753,6 +758,7 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {
             "scanner",
             "ondemand",
+            "lazy_scan",
             "stream",
             "validate",
             "parser",
@@ -802,6 +808,7 @@ AREA_LABEL_TESTS = {
         "clean",
         "dom",
         "io",
+        "lazy_scan",
         "ondemand",
         "parser",
         "patch",
