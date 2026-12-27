@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <source_location>
@@ -1266,6 +1267,14 @@ void expect_failure_at(
       check_eq(doc.absolute_offset(doc.root()["a"].offset()), std::size_t{8});
       check_eq(input.substr(doc.absolute_offset(6), 2),
                std::string_view{"42"});
+      const std::size_t document_end = doc.offset() + doc.source().size();
+      check_eq(doc.absolute_offset(doc.source().size()), document_end);
+      check_eq(doc.absolute_offset(doc.source().size() + 1U), document_end);
+      const std::size_t max_offset =
+          std::numeric_limits<std::size_t>::max();
+      check_eq(doc.absolute_offset(max_offset), document_end);
+      check_eq(doc.absolute_offset(max_offset - 1U), document_end);
+      check_eq(doc.absolute_offset(max_offset - 2U), document_end);
 
       auto second = stream.next();
       check(second.has_value() && second->has_value(), "meta second doc");
