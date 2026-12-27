@@ -88,6 +88,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, docs, tooling:** Docs: Update ReflectSan implemented and proposed status ([#414](https://github.com/wilkolbrzym/reflect/pull/414)).
 - **json, performance, simd, tests:** Performance: Optimize digit parsing, AVX2 classification, and whitespace skipping ([#314](https://github.com/wilkolbrzym/reflect/pull/314)).
 - **json, performance, tests:** Performance: Reduce shape inference allocations with a flat arena ([#307](https://github.com/wilkolbrzym/reflect/pull/307)).
+- **json, performance, tests:** Performance: Streamline clean canonical, merge, and small-document paths ([#308](https://github.com/wilkolbrzym/reflect/pull/308)).
 
 ### Fixed
 
