@@ -104,6 +104,9 @@ jobs:
       - name: Test workflow budget validator
         run: python3 scripts/ci/test_workflow_budget.py
 
+      - name: Test workflow runner policy
+        run: python3 scripts/ci/test_workflow_runners.py
+
       - name: Test CI gate
         run: python3 scripts/ci/test_ci_gate.py
 

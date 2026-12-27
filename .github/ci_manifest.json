@@ -1238,6 +1238,11 @@
       "job": "plan"
     },
     {
+      "path": "scripts/ci/test_workflow_runners.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
       "path": "scripts/ci/test_ci_gate.py",
       "workflow": "ci.yml",
       "job": "plan"
