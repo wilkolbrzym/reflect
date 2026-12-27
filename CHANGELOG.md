@@ -14,6 +14,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, ci, docs, tests, tooling:** Add optional Clang pass plugin prototype ([#217](https://github.com/wilkolbrzym/reflect/pull/217)).
 - **build, ci, docs, tests, tooling:** Extend Clang pass prototype to signed overflow and shifts ([#235](https://github.com/wilkolbrzym/reflect/pull/235)).
 - **api, build, ci, docs, json, parser, performance, tests, tooling:** Add padded input types and stateful DOM parser facade ([#214](https://github.com/wilkolbrzym/reflect/pull/214)).
+- **api, ci, docs, json, tests, tooling:** Add on-demand JSON Pointer queries and token-sequence setters ([#305](https://github.com/wilkolbrzym/reflect/pull/305)).
 
 ### Changed
 
