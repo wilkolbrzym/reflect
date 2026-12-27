@@ -91,6 +91,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, performance, tests:** Performance: Streamline clean canonical, merge, and small-document paths ([#308](https://github.com/wilkolbrzym/reflect/pull/308)).
 - **docs, json, parser, performance, tests:** Performance: Add direct small-document validation path and streamline newline setup ([#312](https://github.com/wilkolbrzym/reflect/pull/312)).
 - **api, docs, json, performance, tests:** Performance: Publish positional cache entries lock-free for at and rewind ([#311](https://github.com/wilkolbrzym/reflect/pull/311)).
+- **json, performance, tests:** Performance: Accelerate newline framing scans and build cleanly under GCC 16 ([#313](https://github.com/wilkolbrzym/reflect/pull/313)).
 
 ### Fixed
 
