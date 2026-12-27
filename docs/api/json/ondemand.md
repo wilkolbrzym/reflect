@@ -723,6 +723,9 @@ same value categories as engine reflection:
 ## Usage
 
 ```cpp
+#include <string>
+#include <string_view>
+
 import reflect;
 
 int main() {
