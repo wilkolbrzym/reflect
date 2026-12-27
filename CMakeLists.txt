@@ -152,62 +152,73 @@ if(REFLECT_ENABLE_AVX2_MODULES)
   target_compile_options(reflect PUBLIC -mavx2)
 endif()
 
-target_sources(
-  reflect
-  PUBLIC
-    FILE_SET CXX_MODULES
-    FILES ${REFLECT_MODULE_SOURCES}
-)
-
-target_sources(
-  reflect
-  PRIVATE
-    src/sanitize/runtime_impl.cpp
-    src/formats/json/scanner_impl.cpp
-)
-
-target_compile_features(reflect PUBLIC cxx_std_26)
-
-if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
-  target_compile_definitions(
-    reflect
+# Shared configuration for the default library and the instrumented fuzzer
+# build of the same sources. Keeping the source list and public build
+# properties in one place ensures both targets expose identical interfaces.
+function(reflect_configure_library target)
+  set(module_sources "")
+  foreach(source IN LISTS REFLECT_MODULE_SOURCES)
+    list(APPEND module_sources "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+  endforeach()
+  target_sources(
+    ${target}
     PUBLIC
-      REFLECTSAN_ENABLED=1
-      REFLECTSAN_DEFAULT_MODE="${REFLECTSAN_MODE}"
-      REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}
-      REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}
+      FILE_SET CXX_MODULES
+      FILES ${module_sources}
   )
-endif()
-if(REFLECTSAN_WITNESS)
-  target_compile_definitions(reflect PUBLIC REFLECTSAN_WITNESS=1)
-endif()
 
-if(MSVC)
-  target_compile_options(reflect PUBLIC /W4 /permissive- /Zc:__cplusplus /utf-8)
-  if(REFLECT_WARNINGS_AS_ERRORS)
-    target_compile_options(reflect PUBLIC /WX)
-  endif()
-else()
-  target_compile_options(
-    reflect
-    PUBLIC
-      -Wall
-      -Wextra
-      -Wpedantic
-      -Wconversion
-      -Wsign-conversion
-      -Wshadow
-      -Wold-style-cast
-      -Wnon-virtual-dtor
-      -Woverloaded-virtual
-      -Wformat=2
-      -Wimplicit-fallthrough
-      -Wundef
+  target_sources(
+    ${target}
+    PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/sanitize/runtime_impl.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/scanner_impl.cpp"
   )
-  if(REFLECT_WARNINGS_AS_ERRORS)
-    target_compile_options(reflect PUBLIC -Werror)
+
+  target_compile_features(${target} PUBLIC cxx_std_26)
+
+  if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
+    target_compile_definitions(
+      ${target}
+      PUBLIC
+        REFLECTSAN_ENABLED=1
+        REFLECTSAN_DEFAULT_MODE="${REFLECTSAN_MODE}"
+        REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}
+        REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}
+    )
   endif()
-endif()
+  if(REFLECTSAN_WITNESS)
+    target_compile_definitions(${target} PUBLIC REFLECTSAN_WITNESS=1)
+  endif()
+
+  if(MSVC)
+    target_compile_options(${target} PUBLIC /W4 /permissive- /Zc:__cplusplus /utf-8)
+    if(REFLECT_WARNINGS_AS_ERRORS)
+      target_compile_options(${target} PUBLIC /WX)
+    endif()
+  else()
+    target_compile_options(
+      ${target}
+      PUBLIC
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Wconversion
+        -Wsign-conversion
+        -Wshadow
+        -Wold-style-cast
+        -Wnon-virtual-dtor
+        -Woverloaded-virtual
+        -Wformat=2
+        -Wimplicit-fallthrough
+        -Wundef
+    )
+    if(REFLECT_WARNINGS_AS_ERRORS)
+      target_compile_options(${target} PUBLIC -Werror)
+    endif()
+  endif()
+endfunction()
+
+reflect_configure_library(reflect)
 
 if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
   add_library(reflectsan_rt STATIC runtime/reflectsan_rt.cpp)
@@ -275,5 +286,10 @@ if(REFLECT_BUILD_BENCHMARKS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/C
 endif()
 
 if(REFLECT_BUILD_FUZZERS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/CMakeLists.txt")
+  add_library(reflect_fuzz)
+  reflect_configure_library(reflect_fuzz)
+  if(REFLECT_ENABLE_AVX2_MODULES)
+    target_compile_options(reflect_fuzz PUBLIC -mavx2)
+  endif()
   add_subdirectory(tests/fuzz)
 endif()

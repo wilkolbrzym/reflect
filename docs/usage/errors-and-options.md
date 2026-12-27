@@ -165,7 +165,9 @@ value.
   throws `std::length_error` with message `maximum nesting depth exceeded`
   through `engine::to_document` / `reflect::json::stringify`. The fluent
   `json::builder::value` catches conversion exceptions and latches an error
-  value instead.
+  value instead. Raw `engine::builder` storage operations throw
+  `std::length_error` when a requested capacity, count, or append would exceed
+  the 32-bit document storage limit.
 - Benchmark comparison code may use third-party exceptions internally; that is
   outside the Reflect library.
 - Default parser depth limit is 512 (`parse_options::max_depth`), clamped to
