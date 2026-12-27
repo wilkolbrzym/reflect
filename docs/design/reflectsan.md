@@ -180,10 +180,11 @@ Components, all proposed unless marked implemented:
 - `src/sanitize/sanitize.cppm` (`reflect.sanitize`, implemented prototype):
   pure witness validators, diagnostic codes, and deterministic JSON report
   writer. It imports only `reflect.engine` and standard library facilities.
-- Clang 23 LLVM new-pass-manager plugin, proposed: a late pass after
-  inlining and most scalar optimization, before vectorization-sensitive
-  lowering decisions that could change checksum-visible output. It inserts
-  fused memory/arithmetic checks and optional witness calls.
+- Clang 23 LLVM new-pass-manager plugin prototype (`REFLECTSAN_PLUGIN=clang`,
+  implemented opt-in): a pipeline-start extension for scalar integer
+  division/remainder, signed overflow, and shift exponent checks. Fused
+  memory/arithmetic checks, automatic witness calls, and the full check
+  inventory remain proposed.
 - GCC 16 plugin, proposed and optional: a GIMPLE pass using the same proof
   rules and metadata contract. If the plugin is unavailable or unsupported on
   a platform, ReflectSan still provides witness checks and the runtime
@@ -767,9 +768,9 @@ Remaining proposed: full Clang check inventory beyond scalar integer
 arithmetic, signed shift-base checks, vector integer checks, automatic witness
 hook insertion, DOM/tape C ABI witness spans, GCC 16 plugin, runtime report or
 replay integration for pass-emitted sites, arithmetic `core::code` numeric
-assignment, CI jobs, fuzzer integration, and the full benchmark matrix against
-ASan, UBSan, and ASan+UBSan. No normal build target depends on ReflectSan
-instrumentation or changes behavior.
+assignment, and the full benchmark matrix against ASan, UBSan, and ASan+UBSan.
+No normal build target depends on ReflectSan instrumentation or changes
+behavior.
 
 Host feasibility check: `llvm-23-dev` from the configured apt.llvm.org
 repository installs LLVM 23 headers at `/usr/include/llvm-23`, CMake package
@@ -793,7 +794,6 @@ UBSan in the same target):
 | `REFLECTSAN_WITNESS` | `OFF` (default), `ON` | Adds Reflect-aware witness calls and builds `reflectsan_rt` |
 | `REFLECTSAN_QUARANTINE_BYTES` | size, default `1048576` | Compiled default FIFO quarantine capacity |
 | `REFLECTSAN_REPORT_LIMIT` | count, default `256` | Compiled default deterministic report entry cap |
-
 | `REFLECTSAN_PLUGIN` | `OFF` (default), `clang` | Build the optional Clang 23 pass plugin prototype (`reflectsan_plugin`) and its prototype runtime (`reflectsan_plugin_rt`) |
 
 `REFLECTSAN_PLUGIN=clang` requires LLVM 23 development headers and
@@ -829,8 +829,9 @@ implemented in `tools/reflectsan` and build with `REFLECT_BUILD_TOOLS=ON`
   injects the witness compile definitions (`REFLECTSAN_ENABLED`,
   `REFLECTSAN_WITNESS`, `REFLECTSAN_DEFAULT_MODE`) and runs the compiler;
   `--dry-run` prints the exact shell-quoted command without executing it.
-  Compiler pass/plugin flags remain future work until development headers are
-  available. Flags are never hidden from build logs.
+  `reflectsan compile` does not inject plugin flags yet; the Clang pass plugin
+  is built separately with `REFLECTSAN_PLUGIN=clang` and loaded with
+  `-fpass-plugin`. Flags are never hidden from build logs.
 - `reflectsan run [--mode <mode>] [--options <key=value>] [--dry-run] -- <binary> [args...]`:
   validates runtime options, sets `REFLECTSAN_OPTIONS` for the child, and
   returns the child exit code (128 plus signal for a terminated child);
@@ -917,22 +918,26 @@ Existing required jobs remain unchanged:
 | Four Clang libFuzzer targets with ASan+UBSan | required on labels/manual | corpus and crash evidence |
 | Clang 23 and GCC 16 sanitizer stress loops | required manual workflow | long-running ASan+UBSan ground truth |
 
-Proposed additions, all optional and separate from the rows above:
+Implemented opt-in workflow additions, separate from the required rows above:
 
-- Clang 23 ReflectSan `full` and `fuzz` jobs on selected and full test
-  suites, uploading report JSON and any replay artifacts.
+- `.github/workflows/reflectsan.yml` runs Clang 23 `full` and `fuzz` jobs on
+  selected and full test suites with report JSON and replay artifact uploads,
+  plus a GCC 16 witness-only build with `reflect.sanitize` tests, triggered by
+  the `needs reflectsan` pull request label or manual dispatch
+  (`suite=full|selected`).
+
+Still proposed, all optional and separate from the rows above:
+
 - Clang 23 ReflectSan `fast` job for benchmark and overhead measurement.
-- GCC 16 witness-only build with `reflect.sanitize` tests; GCC plugin job
-  only if the plugin is built in CI and marked non-blocking until proven
-  stable.
+- GCC plugin job only if the plugin is built in CI and marked non-blocking
+  until proven stable.
 - A differential fixture job that runs injected defect fixtures under
   ASan+UBSan and ReflectSan and records which tool reports each class. A
   class supported by both must be reported by both; Reflect-only fixtures
   must be documented and stable across repeated runs.
 
-Optional job wiring prototype (manual `workflow_dispatch` jobs, not enabled in
-the required PR workflow until the compiler pass and measurement gates are
-complete):
+Optional local workflow-equivalent command examples (the required PR workflow
+remains unchanged):
 
 ```sh
 # GCC 16 witness build and sanitize tests
