@@ -35,6 +35,7 @@ target_sources(
     stream/test_validate.cpp
     clean/test_clean.cpp
     api/test_api_modern.cpp
+    api/test_format_api.cpp
     clean/test_clean_edge.cpp
     api/test_api_edge.cpp
     stability/test_stability.cpp
