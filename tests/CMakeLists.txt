@@ -196,6 +196,25 @@ set_tests_properties(
 )
 
 add_executable(
+  reflect_allocation_failure_tests
+  sanitize/allocation_failure_test.cpp
+)
+target_link_libraries(
+  reflect_allocation_failure_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME sanitize.allocation_failure
+  COMMAND reflect_allocation_failure_tests
+)
+set_tests_properties(
+  sanitize.allocation_failure
+  PROPERTIES
+    LABELS "unit;sanitize"
+    TIMEOUT 120
+)
+
+add_executable(
   reflect_conversion_allocation_probe
   builder/conversion_allocation_probe.cpp
 )

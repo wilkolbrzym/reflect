@@ -53,6 +53,12 @@ engine-kind `check_dom` wrapper and re-exports the core API.
 
 All validators return the first violation in a documented fixed order. None
 consult the clock, random state, allocation addresses, or environment.
+`check_tape` keeps validation frames inline for depths up to 512 and falls back
+to a heap stack only when `max_depth` allows deeper containers; if the fallback
+allocation fails it returns `runtime_internal_failure` with detail
+`tape frame stack allocation failed`. The engine-kind
+`reflect.sanitize::check_dom` wrapper validates the witness spans directly
+without allocating.
 
 ## C ABI runtime library
 
