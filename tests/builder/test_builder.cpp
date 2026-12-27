@@ -3219,4 +3219,179 @@ void expect_builder_error(const builder& input, error_code code,
       }
     }};
 
+// @test builder.regression.wide_container_duplicates_and_nul_keys
+[[maybe_unused]] static const registrar
+    test_builder_regression_wide_container_duplicates_nul_keys{
+        "builder.regression.wide_container_duplicates_and_nul_keys", [] {
+          builder_options last_options;
+          last_options.duplicates = duplicate_keys::last_wins;
+          builder last(last_options);
+          const std::string nul_key{"a\0b", 3};
+          const std::string long_key(300, 'L');
+          last.begin_object();
+          for (int index = 0; index < 10; ++index) {
+            last.key("wide_" + std::to_string(index))
+                .begin_object()
+                .key("v")
+                .integer(index)
+                .end_object();
+          }
+          last.key(std::string_view{}).null();
+          last.key(nul_key).begin_array().integer(1).end_array();
+          last.key(long_key).string("long");
+          last.key("wide_0")
+              .begin_array()
+              .integer(7)
+              .integer(8)
+              .end_array();
+          last.key("wide_3").string("replaced");
+          last.key("wide_9")
+              .begin_object()
+              .key("inner")
+              .begin_object()
+              .key("v")
+              .boolean(true)
+              .end_object()
+              .end_object();
+          last.end_object();
+          const document replaced = build_ok(last);
+          check_eq(replaced.root().size(), std::size_t{13});
+          check_eq(replaced.root().key_at(0), std::string_view{"wide_0"});
+          check_eq(replaced.root().key_at(9), std::string_view{"wide_9"});
+          check_eq(replaced.root().key_at(10), std::string_view{});
+          check_eq(replaced.root().key_at(11), std::string_view{nul_key});
+          check_eq(replaced.root().key_at(12), std::string_view{long_key});
+          check_eq(replaced.root()["wide_0"].size(), std::size_t{2});
+          check_eq(replaced.root()["wide_0"][1].as_int64(),
+                   std::int64_t{8});
+          check_eq(replaced.root()["wide_3"].as_string(),
+                   std::string_view{"replaced"});
+          check(replaced.root()["wide_9"]["inner"]["v"].as_bool());
+          check_eq(replaced.root()[nul_key].size(), std::size_t{1});
+          check_eq(replaced.root()[long_key].as_string(),
+                   std::string_view{"long"});
+          const std::string text = reflect::json::stringify(replaced);
+          const document reparsed = parse_ok(text);
+          check_eq(reflect::json::stringify(reparsed), text);
+          check_eq(reparsed.root()[nul_key][0].as_int64(),
+                   std::int64_t{1});
+
+          builder_options first_options;
+          first_options.duplicates = duplicate_keys::first_wins;
+          builder first(first_options);
+          first.begin_object();
+          for (int index = 0; index < 10; ++index) {
+            first.key("k" + std::to_string(index)).integer(index);
+          }
+          first.key("k0")
+              .begin_object()
+              .key("ignored")
+              .integer(1)
+              .end_object();
+          first.key("k9").begin_array().integer(2).end_array();
+          first.key("extra")
+              .begin_object()
+              .key(long_key)
+              .begin_object()
+              .key("ok")
+              .boolean(true)
+              .end_object()
+              .end_object();
+          first.end_object();
+          const document kept = build_ok(first);
+          check_eq(kept.root().size(), std::size_t{11});
+          check_eq(kept.root()["k0"].as_int64(), std::int64_t{0});
+          check_eq(kept.root()["k9"].as_int64(), std::int64_t{9});
+          check(kept.root()["extra"][long_key]["ok"].as_bool());
+          check_eq(kept.root().key_at(10), std::string_view{"extra"});
+          const std::string kept_text = reflect::json::stringify(kept);
+          check_eq(reflect::json::stringify(parse_ok(kept_text)), kept_text);
+        }};
+
+
+// @test builder.regression.staged_entries_and_key_reuse
+[[maybe_unused]] static const registrar test_builder_staged_entries_reuse{
+    "builder.regression.staged_entries_and_key_reuse", [] {
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+      builder b(last_options);
+      b.begin_object();
+      for (int i = 0; i < 20; ++i) {
+        const std::string key = "k" + std::to_string(i);
+        b.key(key).begin_object().key("value").integer(i).end_object();
+      }
+      b.key("k0").begin_array().integer(1).integer(2).end_array();
+      b.key("k19").string("replaced");
+      b.key(std::string_view{"nul\0key", 7}).boolean(true);
+      b.end_object();
+      const document doc = build_ok(b);
+      check_eq(doc.root().size(), std::size_t{21});
+      check_eq(doc.root()["k0"].size(), std::size_t{2});
+      check_eq(doc.root()["k0"][std::size_t{1}].as_int64(),
+               std::int64_t{2});
+      check_eq(doc.root()["k19"].as_string(),
+               std::string_view{"replaced"});
+      check_eq(doc.root()["k7"]["value"].as_int64(), std::int64_t{7});
+      check(doc.root()[std::string_view{"nul\0key", 7}].as_bool());
+
+      const std::string text = reflect::json::stringify(doc);
+      const document reparsed = parse_ok(text);
+      check_eq(reparsed.root().size(), std::size_t{21});
+      check_eq(reparsed.root()["k0"][std::size_t{0}].as_int64(),
+               std::int64_t{1});
+      check_eq(reparsed.root()["k19"].as_string(),
+               std::string_view{"replaced"});
+      check(reparsed.root()[std::string_view{"nul\0key", 7}].as_bool());
+
+      builder nested(last_options);
+      nested.begin_object();
+      for (int i = 0; i < 12; ++i) {
+        const std::string key = "outer" + std::to_string(i);
+        nested.key(key).begin_array();
+        for (int j = 0; j < 10; ++j) {
+          nested.begin_object().key("n").integer(i * 10 + j).end_object();
+        }
+        nested.end_array();
+      }
+      nested.key("outer0").string("tail");
+      nested.key("outer11").begin_object().key("x").null().end_object();
+      nested.end_object();
+      const document nested_doc = build_ok(nested);
+      check_eq(nested_doc.root().size(), std::size_t{12});
+      check_eq(nested_doc.root()["outer0"].as_string(),
+               std::string_view{"tail"});
+      check_eq(nested_doc.root()["outer5"].size(), std::size_t{10});
+      check_eq(nested_doc.root()["outer5"][std::size_t{9}]["n"].as_int64(),
+               std::int64_t{59});
+      check(nested_doc.root()["outer11"]["x"].is_null());
+
+      builder_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      builder kept(first_options);
+      kept.begin_object();
+      for (int i = 0; i < 18; ++i) {
+        const std::string key = "w" + std::to_string(i);
+        kept.key(key).begin_object().key("id").integer(i).end_object();
+      }
+      kept.key("w3").integer(300);
+      kept.key("w0").begin_array().integer(9).end_array();
+      kept.end_object();
+      const document kept_doc = build_ok(kept);
+      check_eq(kept_doc.root().size(), std::size_t{18});
+      check_eq(kept_doc.root()["w3"]["id"].as_int64(), std::int64_t{3});
+      check_eq(kept_doc.root()["w0"]["id"].as_int64(), std::int64_t{0});
+      check_eq(kept_doc.root().key_at(0), std::string_view{"w0"});
+      check_eq(kept_doc.root().key_at(17), std::string_view{"w17"});
+
+      builder empty;
+      empty.begin_object().end_object();
+      const document empty_doc = build_ok(empty);
+      check_eq(reflect::json::stringify(empty_doc), std::string{"{}"});
+
+      builder malformed;
+      malformed.begin_array();
+      auto bad = malformed.build();
+      check(!bad.has_value());
+    }};
+
 }  // namespace

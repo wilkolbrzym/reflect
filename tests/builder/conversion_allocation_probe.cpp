@@ -269,6 +269,15 @@ int main() {
       "bbbbbbbbbbbbbbbbbbbb",
       "cccccccccccccccccccc",
   };
+  {
+    builder warmup;
+    reset_window();
+    warmup.value(values);
+    if (!warmup.complete()) {
+      std::fprintf(stderr, "FAIL: warmup value conversion failed\n");
+      return 1;
+    }
+  }
   const std::size_t count = count_value_allocations(values);
   if (count == 0) {
     std::fprintf(stderr, "FAIL: baseline conversion allocated nothing\n");
