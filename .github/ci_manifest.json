@@ -382,6 +382,15 @@
       "scope": "ci"
     },
     {
+      "prefix": "src/",
+      "suffixes": [
+        ".md"
+      ],
+      "build": false,
+      "suites": [],
+      "scope": "docs-only"
+    },
+    {
       "exact": "src/reflect.cppm",
       "build": true,
       "full": true,
@@ -530,6 +539,14 @@
       "build": true,
       "suites": [
         "patch"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/pointer.cppm",
+      "build": true,
+      "suites": [
+        "api"
       ],
       "scope": "core"
     },
@@ -779,6 +796,14 @@
       "build": true,
       "suites": [
         "patch"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/pointer/test_pointer.cpp",
+      "build": true,
+      "suites": [
+        "api"
       ],
       "scope": "tests"
     },

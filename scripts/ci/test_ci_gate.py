@@ -399,6 +399,28 @@ def main() -> int:
     check(patch_plan["scope"] == "core", "source scope")
     check(patch_plan["selection"] == "targeted", "source selection")
 
+    pointer_plan = plan_for(
+        base_manifest,
+        ["src/formats/json/pointer.cppm", "tests/pointer/test_pointer.cpp"],
+        [],
+    )
+    check(pointer_plan["run_build"] is True, "pointer plan builds")
+    check(pointer_plan["full"] is False, "pointer plan targeted")
+    check(
+        {"api", "style", "architecture"} <= set(pointer_plan["suites"]),
+        "pointer suites",
+    )
+    check(pointer_plan["scope"] == "core", "pointer scope")
+
+    src_docs_plan = plan_for(
+        base_manifest,
+        ["src/README.md", "src/simd/README.md"],
+        [],
+    )
+    check(src_docs_plan["run_build"] is False, "src markdown plan must not build")
+    check(src_docs_plan["full"] is False, "src markdown plan is targeted")
+    check(src_docs_plan["scope"] == "docs-only", "src markdown plan scope")
+
     ci_plan = plan_for(base_manifest, ["scripts/ci/ci_gate.py"], ["type: ci", "area: ci"])
     check(ci_plan["full"] is True, "CI change full suite")
     check(ci_plan["scope"] == "ci", "CI change scope")
