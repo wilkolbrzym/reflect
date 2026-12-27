@@ -560,10 +560,10 @@ instrumented with ReflectSan.
   diagnostic collection mode that is explicitly opted into) are appended
   with monotonic `sequence`. They never suppress abort behavior for memory
   and lifetime classes.
-- Dedup key: `(site_id, code, index, offset, length, detail)` with `detail`
-  compared byte-for-byte. First occurrence wins. `dropped_count` counts
-  duplicates, cap drops, and suppressed reports so totals remain
-  accountable.
+- Dedup key: `(site_id, thread_id, code, index, offset, length, limit, path,
+  detail, provenance)` with `detail`, `path`, and `provenance` compared
+  byte-for-byte. First occurrence wins. `dropped_count` counts duplicates, cap
+  drops, and suppressed reports so totals remain accountable.
 - Cap: `report_limit` defaults to 256 entries; once reached, further new
   entries increment `dropped_count` without changing retained entries.
 - Exit codes: 0 for no violation, 2 for a recorded violation in `ci`/report
@@ -610,8 +610,8 @@ order:
 Rules:
 
 - All fields are always present; unavailable optional values are `null`.
-- `category` is one of `address`, `temporal`, `arithmetic`, `type`, or
-  `reflect`.
+- `category` is one of `address`, `temporal`, `arithmetic`, `type`, `reflect`,
+  or `config`.
 - `code` is a stable numeric code from one catalog; `name` is its stable
   snake_case name. Codes are never reused.
 - `path` uses Reflect's existing `~0`/`~1` pointer-path escaping.
@@ -654,7 +654,7 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
 `reflect.sanitize`):
 
 - Range-based category catalog and frozen numeric code ranges, including
-  reflect witness codes 1027+, address codes 2000-2005, temporal codes
+  reflect witness codes 1027+, address codes 2000-2007, temporal codes
   3000-3007, and config/runtime codes 6000-6012.
 - `category`, `code`, `code_name`, `category_name`, `category_of`, and
   `diagnostic` with optional path and provenance plus owned report copies.
