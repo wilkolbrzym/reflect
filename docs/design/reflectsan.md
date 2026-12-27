@@ -525,7 +525,11 @@ instrumented with ReflectSan.
   duplicates, cap drops, and suppressed reports so totals remain
   accountable.
 - Cap: `report_limit` defaults to 256 entries; once reached, further new
-  entries increment `dropped_count` without changing retained entries.
+  entries increment `dropped_count` without changing retained entries. The
+  caller-owned `reflectsan_rt_report_state` C ABI struct has a fixed capacity
+  of `REFLECTSAN_RT_REPORT_ENTRY_CAPACITY` (32) retained entries; its init
+  clamps the requested limit to that capacity while `dropped_count` accounts
+  for entries beyond it.
 - Exit codes: 0 for no violation, 2 for a recorded violation in `ci`/report
   mode, 3 for configuration or runtime-internal failure, 134/SIGABRT style
   termination for abort-on-error modes as chosen by configuration. The CLI
