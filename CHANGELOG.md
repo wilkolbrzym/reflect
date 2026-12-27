@@ -104,6 +104,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, tooling:** CI: Enforce standard free GitHub-hosted runner labels ([#447](https://github.com/wilkolbrzym/reflect/pull/447)).
 - **api, json, performance, tests:** Performance: Eliminate staged tree allocations in large builder construction ([#320](https://github.com/wilkolbrzym/reflect/pull/320)).
 - **json, performance, tests:** Performance: Vectorize minify whitespace compaction ([#186](https://github.com/wilkolbrzym/reflect/pull/186)).
+- **api, docs, json, parser, performance, tests:** Performance: Speed up DOM object key lookup ([#219](https://github.com/wilkolbrzym/reflect/pull/219)).
 
 ### Fixed
 
