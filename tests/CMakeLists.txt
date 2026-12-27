@@ -163,3 +163,24 @@ if(TARGET reflectsan_rt)
       TIMEOUT 120
   )
 endif()
+
+if(TARGET reflectsan_rt)
+  add_executable(
+    reflectsan_rt_replay_allocation_tests
+    sanitize/replay_allocation_test.cpp
+  )
+  target_link_libraries(
+    reflectsan_rt_replay_allocation_tests
+    PRIVATE reflectsan_rt
+  )
+  add_test(
+    NAME sanitize.rt.replay_allocation
+    COMMAND reflectsan_rt_replay_allocation_tests
+  )
+  set_tests_properties(
+    sanitize.rt.replay_allocation
+    PROPERTIES
+      LABELS "unit;sanitize"
+      TIMEOUT 120
+  )
+endif()

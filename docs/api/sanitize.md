@@ -393,9 +393,12 @@ The same deterministic replay contracts are exposed by `reflectsan_rt`:
 `reflectsan_rt_options` and `reflectsan_rt_report_state` inputs, clears its
 fixed artifact and error outputs on entry, rejects an out-of-range
 `options.mode` as an invalid argument with detail `"invalid mode"`, and maps
-invalid arguments, an empty `artifact_dir`, and filesystem failures to stable
-replay error codes. The other replay helpers validate `options.mode` the same
-way and produce no output when it is outside the four documented modes.
+invalid arguments, an empty `artifact_dir`, filesystem failures, and allocation
+failures (reported as `REFLECTSAN_RT_REPLAY_ALLOCATION_FAILURE` with detail
+`"failed to allocate replay artifact memory"`) to stable replay error codes. No
+C++ exception escapes the C ABI writer. The other replay helpers validate
+`options.mode` the same way and produce no output when it is outside the four
+documented modes.
 
 ## CLI tool
 
