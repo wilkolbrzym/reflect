@@ -1084,6 +1084,99 @@ auto reflect_fields(const serializer_test_alias_parent&) {
       }
     }};
 
+// @test serializer.dom.stringify_to_borrowed_alias
+[[maybe_unused]] static const registrar test_serializer_dom_stringify_to_borrowed_alias{
+    "serializer.dom.stringify_to_borrowed_alias", [] {
+      const auto check_alias = [](std::string source,
+                                  const reflect::json::write_options& options,
+                                  bool value_overload) {
+        auto parsed = reflect::json::parser::parse_borrowed(source);
+        if (!parsed) {
+          fail("expected borrowed parse to succeed but got " +
+               reflect::test::describe(parsed.error()));
+        }
+        const std::string expected =
+            value_overload ? reflect::json::stringify(parsed->root(), options)
+                           : reflect::json::stringify(*parsed, options);
+        if (value_overload) {
+          reflect::json::stringify_to(source, parsed->root(), options);
+        } else {
+          reflect::json::stringify_to(source, *parsed, options);
+        }
+        check_eq(source, expected);
+      };
+
+      const auto long_root_string = [] {
+        return "\"" + std::string(40000, 'a') + "\"";
+      };
+      check_alias(long_root_string(), {}, false);
+      check_alias(long_root_string(), {}, true);
+
+      reflect::json::write_options pretty;
+      pretty.pretty = true;
+      const auto pretty_object = [] {
+        std::string source = "{\"a\":\"";
+        source.append(40000, 'p');
+        source += "\"}";
+        return source;
+      };
+      check_alias(pretty_object(), pretty, false);
+      check_alias(pretty_object(), pretty, true);
+
+      reflect::json::write_options escape;
+      escape.escape_non_ascii = true;
+      const auto non_ascii_string = [] {
+        std::string source = "\"";
+        for (int index = 0; index < 20000; ++index) {
+          source += "\xC3\xA9";
+        }
+        source.push_back('"');
+        return source;
+      };
+      check_alias(non_ascii_string(), escape, false);
+      check_alias(non_ascii_string(), escape, true);
+
+      reflect::json::write_options sorted;
+      sorted.sort_keys = true;
+      const auto reversed_object = [] {
+        std::string source = "{\"b\":\"";
+        source.append(20000, 'x');
+        source += "\",\"a\":\"";
+        source.append(20000, 'y');
+        source += "\"}";
+        return source;
+      };
+      check_alias(reversed_object(), sorted, false);
+      check_alias(reversed_object(), sorted, true);
+
+      {
+        std::string source = long_root_string();
+        source.reserve(200000);
+        auto parsed = reflect::json::parser::parse_borrowed(source);
+        if (!parsed) {
+          fail("expected borrowed parse to succeed but got " +
+               reflect::test::describe(parsed.error()));
+        }
+        const std::string expected = reflect::json::stringify(*parsed);
+        reflect::json::stringify_to(source, *parsed);
+        check_eq(source, expected);
+      }
+
+      {
+        std::string source = long_root_string();
+        document doc;
+        auto parsed =
+            reflect::json::parser::parse_into_borrowed(doc, source);
+        if (!parsed) {
+          fail("expected borrowed parse into document to succeed but got " +
+               reflect::test::describe(parsed.error()));
+        }
+        const std::string expected = reflect::json::stringify(doc);
+        reflect::json::stringify_to(source, doc);
+        check_eq(source, expected);
+      }
+    }};
+
 struct serializer_test_tree {
   int value = 0;
   std::vector<serializer_test_tree> children;

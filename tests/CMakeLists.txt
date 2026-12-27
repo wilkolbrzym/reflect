@@ -55,8 +55,16 @@ target_link_libraries(reflect_tests PRIVATE reflect::reflect)
 target_compile_definitions(
   reflect_tests
   PRIVATE
-    REFLECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    REFLECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
 )
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # GCC 16 snapshot builds (PPA 16-20260315) ICE in nonnull_arg_p during
+  # ealias when optimizing synthesized memcpy calls in test translation
+  # units. Disabling the memcpy builtin avoids the compiler bug for the test
+  # executable without affecting the Reflect library targets.
+  target_compile_options(reflect_tests PRIVATE -fno-builtin-memcpy)
+endif()
 
 # Discover focused test names from "// @test <name>" markers so CTest can
 # select individual tests or suites with -R.
@@ -83,6 +91,16 @@ if(reflect_test_count EQUAL 0)
   message(FATAL_ERROR "no REFLECT test markers were discovered")
 endif()
 
+# Differential scanner tests process millions of generated inputs and can
+# take several minutes under ASan+UBSan with concurrent CTest workers. Give
+# them a timeout budget that covers sanitizer overhead while preserving full
+# coverage.
+set(
+  reflect_extended_timeout_tests
+  scanner.fuzz_differential_matrix
+  scanner.fast_path_block_boundary_differential
+)
+
 set(seen_names "")
 foreach(test_name IN LISTS reflect_test_names)
   list(FIND seen_names "${test_name}" existing_index)
@@ -96,15 +114,105 @@ foreach(test_name IN LISTS reflect_test_names)
     NAME "${test_name}"
     COMMAND reflect_tests --run "${test_name}"
   )
+  set(test_timeout 120)
+  if(test_name IN_LIST reflect_extended_timeout_tests)
+    set(test_timeout 600)
+  endif()
   set_tests_properties(
     "${test_name}"
     PROPERTIES
       LABELS "unit;${suite_name}"
-      TIMEOUT 120
+      TIMEOUT ${test_timeout}
   )
 endforeach()
 
 message(STATUS "Registered ${reflect_test_count} focused Reflect tests with CTest")
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(
+    reflect_parse_into_allocation_probe
+    parser/parse_into_allocation_probe.cpp
+  )
+  target_link_libraries(
+    reflect_parse_into_allocation_probe
+    PRIVATE reflect::reflect
+  )
+  target_link_options(
+    reflect_parse_into_allocation_probe
+    PRIVATE -Wl,--wrap=malloc
+  )
+  add_test(
+    NAME parser.parse_into_allocation_failure
+    COMMAND reflect_parse_into_allocation_probe
+  )
+  set_tests_properties(
+    parser.parse_into_allocation_failure
+    PROPERTIES
+      LABELS "unit;parser"
+      TIMEOUT 120
+  )
+
+  add_executable(
+    reflect_scalar_allocation_probe
+    parser/scalar_allocation_probe.cpp
+  )
+  target_link_libraries(
+    reflect_scalar_allocation_probe
+    PRIVATE reflect::reflect
+  )
+  target_link_options(
+    reflect_scalar_allocation_probe
+    PRIVATE -Wl,--wrap=malloc
+  )
+  add_test(
+    NAME parser.scalar_allocation_failure
+    COMMAND reflect_scalar_allocation_probe
+  )
+  set_tests_properties(
+    parser.scalar_allocation_failure
+    PROPERTIES
+      LABELS "unit;parser"
+      TIMEOUT 120
+  )
+endif()
+
+add_executable(
+  reflect_runtime_allocation_probe
+  sanitize/runtime_allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_runtime_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME sanitize.runtime_allocation_failure
+  COMMAND reflect_runtime_allocation_probe
+)
+set_tests_properties(
+  sanitize.runtime_allocation_failure
+  PROPERTIES
+    LABELS "unit;sanitize"
+    TIMEOUT 120
+)
+
+add_executable(
+  reflect_conversion_allocation_probe
+  builder/conversion_allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_conversion_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME builder.conversion_allocation_failure
+  COMMAND reflect_conversion_allocation_probe
+)
+set_tests_properties(
+  builder.conversion_allocation_failure
+  PROPERTIES
+    LABELS "unit;builder"
+    TIMEOUT 120
+)
 
 if(TARGET reflectsan_rt)
   add_executable(

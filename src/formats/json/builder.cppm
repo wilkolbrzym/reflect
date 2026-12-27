@@ -10,6 +10,7 @@ module;
 #include <expected>
 #include <limits>
 #include <map>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -224,6 +225,31 @@ class builder {
     if (!failed_) {
       error_ = std::move(problem);
       failed_ = true;
+    }
+  }
+
+  void latch_conversion_exception(engine::error_code code,
+                                  const std::exception& exception) noexcept {
+    if (failed_) {
+      return;
+    }
+    try {
+      latch(code,
+            std::string{"value conversion failed: "} + exception.what());
+    } catch (const std::bad_alloc&) {
+      latch(code, "out of memory");
+    }
+  }
+
+  void latch_conversion_unknown() noexcept {
+    if (failed_) {
+      return;
+    }
+    try {
+      latch(engine::error_code::custom,
+            "value conversion failed with an unknown exception");
+    } catch (const std::bad_alloc&) {
+      latch(engine::error_code::custom, "out of memory");
     }
   }
 
@@ -889,16 +915,14 @@ builder& builder::value(const T& input) {
         return *this;
       }
     } catch (const std::invalid_argument& exception) {
-      latch(engine::error_code::type_mismatch,
-            std::string{"value conversion failed: "} + exception.what());
+      latch_conversion_exception(engine::error_code::type_mismatch,
+                                 exception);
       return *this;
     } catch (const std::exception& exception) {
-      latch(engine::error_code::custom,
-            std::string{"value conversion failed: "} + exception.what());
+      latch_conversion_exception(engine::error_code::custom, exception);
       return *this;
     } catch (...) {
-      latch(engine::error_code::custom,
-            "value conversion failed with an unknown exception");
+      latch_conversion_unknown();
       return *this;
     }
     attach_ready(std::move(node));
@@ -994,15 +1018,15 @@ inline bool builder::convert_value(const engine::value& input,
               "duplicate object key '" + std::string{key_view} + "'");
           return false;
         }
+        if (duplicate && options_.duplicates ==
+                           engine::format::duplicate_keys::first_wins) {
+          continue;
+        }
         staged_node child;
         if (!convert_value(input[index], depth + 1, child, problem)) {
           return false;
         }
         if (duplicate) {
-          if (options_.duplicates ==
-              engine::format::duplicate_keys::first_wins) {
-            continue;
-          }
           out.members[existing] = std::move(child);
           continue;
         }
