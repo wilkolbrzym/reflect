@@ -1,3 +1,4 @@
+#include <atomic>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -3311,6 +3313,246 @@ void expect_fast_slow_error_parity(std::string_view input,
       unterminated += ",\n    \"tail";
       expect_error(unterminated, unterminated.size(), "unterminated string");
       expect_fast_slow_error_parity(unterminated, "unterminated string");
+    }};
+
+// @test parser.alloc_path.scalar_lazy_source_parity
+[[maybe_unused]] static const registrar test_parser_alloc_path_scalar{
+    "parser.alloc_path.scalar_lazy_source_parity", [] {
+      using reflect::engine::format::duplicate_keys;
+      using reflect::engine::format::parse_options;
+      const std::string_view scalars[] = {
+          "0", "42", "-7", "true", "false", "null", "\"x\"", "[]",
+          "{}", "[1,2,3]", "{\"a\":1}", "1.5", "-0.0", "1e2",
+          "9223372036854775808", "[1.5,-2.5,3e2]"};
+      for (const std::string_view input : scalars) {
+        auto fast = reflect::json::parse(input);
+        check(fast.has_value(), "tiny fast parse succeeds");
+        if (!fast) {
+          continue;
+        }
+        parse_options reject_options;
+        reject_options.duplicates = duplicate_keys::reject;
+        auto slow = reflect::json::parse(input, reject_options);
+        check(slow.has_value(), "tiny slow parse succeeds");
+        if (!slow) {
+          continue;
+        }
+        check_eq(fast->node_count(), slow->node_count());
+        check_eq(reflect::json::stringify(*fast),
+                 reflect::json::stringify(*slow));
+        check(fast->capacity() >= fast->node_count(),
+              "tiny capacity covers nodes");
+      }
+
+      const document big_integer = parse_ok("9223372036854775808");
+      check_eq(big_integer.root().as_double(), 9223372036854775808.0);
+      check(big_integer.root().is_double(),
+            "out-of-range scalar integer stored as double");
+      check_eq(parse_ok("1.5").root().as_double(), 1.5);
+      check_eq(parse_ok("-0.0").root().as_double(), -0.0);
+      check(parse_ok("\"plain\"").root().as_string() == "plain",
+            "scalar string content");
+
+      const std::string_view mixed =
+          "[\"\\n\",\"raw\",{\"\\u0061\":\"v\",\"b\":\"w\"}]";
+      const document decoded_first = parse_ok(mixed);
+      check_eq(decoded_first.root()[std::size_t{0}].as_string(),
+               std::string_view{"\n"});
+      check_eq(decoded_first.root()[std::size_t{1}].as_string(),
+               std::string_view{"raw"});
+      check_eq(decoded_first.root()[std::size_t{2}]["a"].as_string(),
+               std::string_view{"v"});
+      check_eq(decoded_first.root()[std::size_t{2}]["b"].as_string(),
+               std::string_view{"w"});
+
+      const std::string unpadded_backing =
+          "{\"a\":[1,true,\"xy\"],\"b\":null} \tGARBAGE";
+      const std::string_view unpadded{unpadded_backing.data(),
+                                      unpadded_backing.size() - 9U};
+      const document viewed = parse_ok(unpadded);
+      check_eq(viewed.root()["a"][std::size_t{0}].as_int64(),
+               std::int64_t{1});
+      check_eq(viewed.root()["a"][std::size_t{2}].as_string(),
+               std::string_view{"xy"});
+      check_eq(unpadded_backing.substr(unpadded.size()),
+               std::string_view{" \tGARBAGE"});
+
+      for (const std::string_view invalid :
+           {std::string_view{"tru"}, std::string_view{"01"},
+            std::string_view{"\"abc"}, std::string_view{"\"a\\q\""},
+            std::string_view{"[1,"}, std::string_view{"{"},
+            std::string_view{"\"\\uD800\""},
+            std::string_view{"{\"a\":\"\\uD800\"}"}}) {
+        expect_fast_slow_error_parity(invalid);
+      }
+      expect_error("/**/", 0, "expected value");
+      expect_error("", 0, "unexpected end of input");
+    }};
+
+// @test parser.alloc_path.concurrent_reuse
+[[maybe_unused]] static const registrar test_parser_alloc_path_concurrent{
+    "parser.alloc_path.concurrent_reuse", [] {
+      const std::string object_input =
+          "{\"id\":42,\"name\":\"caf\xC3\xA9\",\"values\":[1,2.5,"
+          "true,null,\"tail\"],\"nested\":{\"a\":1}}";
+      const std::string array_input = "[1,2,3,4,5,6,7,8,9,10]";
+      std::atomic<bool> ok{true};
+      std::vector<std::thread> workers;
+      std::vector<document> held(8);
+      for (std::size_t worker = 0; worker < 8; ++worker) {
+        workers.emplace_back([&ok, &held, &object_input, &array_input,
+                              worker] {
+          for (int round = 0; round < 120; ++round) {
+            auto parsed = reflect::json::parse(object_input);
+            auto numbers = reflect::json::parse(array_input);
+            auto scalar = reflect::json::parse("1e2");
+            auto broken = reflect::json::parse("{");
+            if (!parsed || !numbers || !scalar || broken.has_value() ||
+                parsed->root()["id"].as_int64() != 42 ||
+                parsed->root()["name"].as_string() != "caf\xC3\xA9" ||
+                parsed->root()["values"][std::size_t{1}].as_double() !=
+                    2.5 ||
+                numbers->root().size() != 10 ||
+                scalar->root().as_double() != 100.0) {
+              ok.store(false, std::memory_order_relaxed);
+              return;
+            }
+            if (round == 0) {
+              // Keep documents from each thread to destroy on another thread.
+              held[worker] = std::move(*parsed);
+            }
+          }
+        });
+      }
+      for (std::thread& worker : workers) {
+        worker.join();
+      }
+      check(ok.load(std::memory_order_relaxed),
+            "concurrent tiny parses stay consistent");
+      for (const document& doc : held) {
+        check_eq(doc.root()["id"].as_int64(), std::int64_t{42});
+      }
+      held.clear();
+      const document after = parse_ok(object_input);
+      check_eq(after.root()["nested"]["a"].as_int64(), std::int64_t{1});
+    }};
+
+
+// @test parser.alloc_path.lazy_source_boundaries
+[[maybe_unused]] static const registrar test_parser_alloc_lazy_source{
+    "parser.alloc_path.lazy_source_boundaries", [] {
+      const std::string long_text(1500, 'x');
+      const std::string document_text =
+          "{\"raw\":\"plain text " + long_text + "\","
+          "\"escaped\":\"line\\nquote\\\"slash\\\\tab\\t\","
+          "\"unicode\":\"caf\xC3\xA9 \\u20ac\","
+          "\"nested\":{\"items\":[1,2.5,true,false,null,\"\",\"tail\"]},"
+          "\"empty\":\"\"}";
+      const document parsed = parse_ok(document_text);
+      check_eq(parsed.root()["raw"].as_string(),
+               std::string_view{"plain text " + long_text});
+      check_eq(parsed.root()["escaped"].as_string(),
+               std::string_view{"line\nquote\"slash\\tab\t"});
+      check_eq(parsed.root()["unicode"].as_string(),
+               std::string_view{"caf\xC3\xA9 \xE2\x82\xAC"});
+      check_eq(parsed.root()["nested"]["items"].size(), std::size_t{7});
+      check_eq(parsed.root()["empty"].as_string(), std::string_view{});
+      const std::string rendered = reflect::json::stringify(parsed);
+      check_eq(reflect::json::stringify(parse_ok(rendered)), rendered);
+
+      for (std::size_t length : {std::size_t{0}, std::size_t{1},
+                                 std::size_t{2}, std::size_t{7},
+                                 std::size_t{8}, std::size_t{63},
+                                 std::size_t{64}, std::size_t{65},
+                                 std::size_t{1023}, std::size_t{1024},
+                                 std::size_t{1025}, std::size_t{2048}}) {
+        std::string text;
+        std::string decoded;
+        text.reserve(length + 32);
+        decoded.reserve(length);
+        text += "{\"k";
+        text += std::to_string(length);
+        text += "\":\"";
+        for (std::size_t i = 0; i < length; ++i) {
+          if (i % 31 == 0 && i + 1 < length) {
+            text += "\\\"";
+            decoded.push_back('"');
+            ++i;
+          } else if (i % 47 == 0) {
+            text += "\\\\";
+            decoded.push_back('\\');
+          } else {
+            const char c = static_cast<char>('a' + (i % 26));
+            text.push_back(c);
+            decoded.push_back(c);
+          }
+        }
+        text += "\",\"kind\":";
+        text += std::to_string(static_cast<int>(length));
+        text.push_back('}');
+        const document doc = parse_ok(text);
+        const auto key = "k" + std::to_string(length);
+        check(doc.root().key_at(0) == std::string_view{key},
+              "lazy source key preserved");
+        check_eq(doc.root()[std::string_view{key}].as_string(),
+                 std::string_view{decoded});
+        check_eq(doc.root()["kind"].as_int64(),
+                 static_cast<std::int64_t>(length));
+        auto copied = reflect::json::parse(std::string{text});
+        check(copied.has_value(), "lazy source copied parse");
+        if (copied) {
+          check_eq(reflect::json::stringify(*copied),
+                   reflect::json::stringify(doc));
+        }
+
+        std::string backing = text + " \tTRAILING";
+        const std::string_view slice{backing.data(), text.size()};
+        auto sliced = reflect::json::parse(slice);
+        check(sliced.has_value(), "sliced lazy source parses");
+        if (sliced) {
+          check_eq(reflect::json::stringify(*sliced),
+                   reflect::json::stringify(doc));
+        }
+        check_eq(backing.substr(text.size()),
+                 std::string_view{" \tTRAILING"});
+        backing[0] = '{';
+      }
+
+      std::string raw_input = "{\"s\":\"";
+      std::string raw_decoded;
+      for (std::size_t i = 0; i < 512; ++i) {
+        if (i % 9 == 0) {
+          raw_input += "\\n";
+          raw_decoded.push_back('\n');
+        } else {
+          raw_input += "abcdefghij";
+          raw_decoded += "abcdefghij";
+        }
+      }
+      raw_input += "\"}";
+      for (int repeat = 0; repeat < 16; ++repeat) {
+        const document doc = parse_ok(raw_input);
+        check_eq(doc.root()["s"].as_string(),
+                 std::string_view{raw_decoded});
+        const std::string again = reflect::json::stringify(doc);
+        check(again.find("\\n") != std::string::npos,
+              "lazy source escapes retained");
+        check_eq(parse_ok(again).root()["s"].as_string(),
+                 doc.root()["s"].as_string());
+      }
+
+      for (std::size_t pad : {std::size_t{0}, std::size_t{1},
+                              std::size_t{7}, std::size_t{64}}) {
+        std::string scalar(pad, ' ');
+        scalar += "\"raw\\\"value\"";
+        const document raw_doc = parse_ok(scalar);
+        check_eq(raw_doc.root().as_string(),
+                 std::string_view{"raw\"value"});
+        std::string number(pad, ' ');
+        number += "12345.5e1";
+        const document num_doc = parse_ok(number);
+        check_eq(num_doc.root().as_double(), 123455.0);
+      }
     }};
 
 
