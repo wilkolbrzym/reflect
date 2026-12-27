@@ -88,8 +88,14 @@ class padded_string {
       }
       return;
     }
-    storage_.assign(bytes);
-    storage_.resize(bytes.size() + padding_bytes, '\0');
+    if (bytes.size() > storage_.max_size() - padding_bytes) {
+      throw std::length_error("padded_string capacity overflow");
+    }
+    const std::size_t padded_size = bytes.size() + padding_bytes;
+    storage_.resize(padded_size);
+    std::memcpy(storage_.data(), bytes.data(), bytes.size());
+    std::memset(storage_.data() + bytes.size(), 0, padding_bytes);
+    size_ = bytes.size();
   }
 
   // Ensures the next assign() of at most `bytes` bytes does not reallocate.

@@ -64,8 +64,9 @@ The aliases `reflect::json::padded_string` and
   logical content is exactly `size()` bytes; the padding is not part of
   `view()`. A default-constructed or cleared `padded_string` has size 0 and
   still exposes 64 readable zero padding bytes from a static zero buffer.
-- `padded_string::copy` and the `std::string_view` constructor allocate one
-  buffer for content plus padding.
+- `padded_string::copy` and the non-empty `std::string_view` constructor
+  allocate one buffer for content plus padding. An empty `std::string_view`
+  performs no allocation and uses the static zero padding.
 - `padded_string::take(std::string)` takes ownership of the string's buffer
   when its capacity already holds `size() + padding_bytes`, appending zero
   padding in place; otherwise it copies into a freshly padded allocation.
