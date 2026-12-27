@@ -54,6 +54,10 @@ struct digest {
 };
 ```
 
+`pretty_options::indent` must not exceed `reflect::json::max_pretty_indent`
+(65536); larger values return `out_of_range` with message
+`indent exceeds maximum supported value` at offset 0.
+
 ## Functions
 
 ```cpp

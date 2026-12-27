@@ -64,7 +64,7 @@ Focused test sources are organized by domain under `tests/<domain>/`
 so on). Tests are named with `// @test` markers and grouped by labels:
 `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`, `validate`,
 `parser`, `serializer`, `reflection`, `inheritance`, `format`, `clean`,
-`builder`, `io`, `patch`, `dom_api`, `stability`, `final`, `perf_dom`,
+`builder`, `io`, `patch`, `dom`, `dom_api`, `stability`, `final`, `perf_dom`,
 `perf_typed`, `perf_simd`, `api`, `style`, and `architecture`.
 
 Examples are registered with CTest as `examples.<name>` tests when both

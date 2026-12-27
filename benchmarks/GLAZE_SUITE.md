@@ -28,7 +28,7 @@ run through one timing/verification harness on identical input bytes.
 | `utf8_benchmark` whole-buffer WebSocket payloads | covered | `reflect::json::is_valid` | Reflect validates UTF-8 as part of full JSON validation; Glaze `glz::validate_utf8` validates raw bytes only. Not a pure raw-UTF-8 comparison. |
 | `utf8_benchmark` fragmented streaming validator | N/A | none | Reflect exposes no standalone streaming UTF-8 validator API. |
 | `string_write_benchmark` ASCII/escaped/UTF-8/high-byte/control cases | covered (subset) | `reflect::json::stringify(std::string)` | Glaze rows use `escape_control_characters = true` so both writers emit valid JSON for control bytes; Reflect always escapes controls. |
-| `float_write_benchmark` float/double 100k | covered | `reflect::json::stringify_to` | Reflect promotes `float` to `double` before formatting, so float output is longer; both outputs are verified to parse back to the input value. |
+| `float_write_benchmark` float/double 100k | covered | `reflect::json::stringify_to` | Reflect formats `float` with binary32 shortest formatting and `double` with binary64 shortest formatting; both outputs are verified to parse back to the input value. |
 | `simple_float_benchmark` float/double scalar parsing | adapted | `reflect::json::parse<T>` vs `glz::read_json` | Measures JSON scalar parsing, not Glaze's internal `from_chars` (Reflect has no public standalone `from_chars`). Inputs are the Glaze `to_chars` strings. |
 | `ordered_map_benchmark` | N/A | none | Reflect has no public ordered map container or hash-index API. |
 | `binary_search_benchmark` | N/A | none | Reflect has no hash-index/branchless lower-bound container API. |
@@ -62,8 +62,9 @@ run through one timing/verification harness on identical input bytes.
 - `Bytes` is the input payload size for parsing, traversal, string writing,
   scalar parsing, and whitespace skipping (the full skip buffer), and the
   validated payload bytes times repetitions for `utf8`. For float
-  writing, `Bytes` is the total produced output size for that library (Reflect's
-  `float` promotion produces a different size than Glaze's float formatter).
+  writing, `Bytes` is the total produced output size for that library; binary32
+  shortest formatting leaves Reflect at 1,253,681 bytes for
+  `float_write_100k` versus Glaze's 1,219,416 bytes.
 - `MiB/s` is computed from wall-clock median ns/op and `Bytes`; `ns/op` is the
   median wall time of one full benchmark operation (for example 100,000 number
   conversions for the float rows).
@@ -101,18 +102,22 @@ flock /tmp/reflect-build.lock bash -c 'nice -n 10 \
 
 ## Checksum and verification results
 
-All 43 benchmark rows passed on both compilers: every row reported stable
-checksums across warmup and measured calls and `Verified = yes`. Checksums are
-identical between Glaze and Reflect for 41 of 43 rows.
+The recorded run below passed all 43 benchmark rows on both compilers: every
+row reported stable checksums across warmup and measured calls and
+`Verified = yes`. Checksums were identical between Glaze and Reflect for 41 of
+43 rows.
 
 The two exceptions are `float_write_100k` and `double_write_100k`: their
-checksum is the total output byte count. Reflect promotes `float` to `double`
-before shortest formatting, producing 1,992,727 bytes versus Glaze's
-1,219,416 bytes for `float_write_100k`, and `std::to_chars` produces slightly
-different output sizes for `double_write_100k` (2,242,861 versus 2,196,394
-bytes). Both libraries' outputs were verified by parsing every generated number
-back with `std::from_chars` and confirming it equals the original input value
-(floats compared as `float`, doubles as `double`).
+checksum is the total output byte count. The recorded run used the earlier
+serializer that promoted `float` to `double`, producing 1,992,727 bytes versus
+Glaze's 1,219,416 bytes for `float_write_100k`, and `std::to_chars` produced
+slightly different output sizes for `double_write_100k` (2,242,861 versus
+2,196,394 bytes). Current Reflect emits binary32 shortest formatting for
+`float` (1,253,681 bytes on the same corpus) and preserves every `double`
+output byte from `std::to_chars` (2,242,861 bytes). Both libraries' outputs were
+verified by parsing every generated number back with `std::from_chars` and
+confirming it equals the original input value (floats compared as `float`,
+doubles as `double`).
 
 ## Results (median wall throughput, MiB/s)
 
@@ -232,13 +237,14 @@ GCC 16.0.1 (`-fno-builtin-memcpy -O3 -DNDEBUG -march=native`) and Clang 23.1.8
   options type; Reflect always escapes control characters. The upstream default
   would be faster on the control-heavy inputs but does not produce valid JSON
   for all of them.
-- Reflect's serializer converts `float` to `double` before shortest formatting;
-  Glaze formats `float` with its `zmij` float path. The `float_write_100k` row
-  therefore measures different output volumes and number-magnitude precision
-  semantics while both round-trip to the original `float`.
-- Reflect's number serializer uses `std::to_chars` on GCC/Clang libstdc++;
-  Glaze uses its `zmij` formatter. This is the dominant difference in the float
-  writing rows.
+- Reflect formats `float` with its own binary32 shortest formatting and `double`
+  with binary64 shortest formatting; Glaze uses its `zmij` formatter. The
+  `float_write_100k` row therefore measures different output volumes and
+  number-magnitude precision semantics while both round-trip to the original
+  `float`.
+- Reflect's number serializer uses its own shortest round-trip formatter;
+  Glaze uses its `zmij` formatter. The recorded run below predates the Reflect
+  formatter and used `std::to_chars` on GCC/Clang libstdc++.
 - The scalar parsing rows compare `glz::read_json` with `reflect::json::parse<T>`
   rather than Glaze's internal `from_chars`, because Reflect does not expose a
   standalone `from_chars` entry point. They still consume the exact Glaze

@@ -277,6 +277,29 @@ def main() -> int:
         ),
         "ci.yml must not cancel required runs",
     )
+    expect_error(
+        "disallowed workflow runner label",
+        lambda root: (root / ".github" / "workflows" / "benchmarks.yml").write_text(
+            (root / ".github" / "workflows" / "benchmarks.yml")
+            .read_text(encoding="utf-8")
+            .replace("runs-on: ubuntu-24.04", "runs-on: macos-latest", 1),
+            encoding="utf-8",
+        ),
+        "disallowed runner label 'macos-latest'",
+    )
+    expect_error(
+        "workflow runner self-test missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "python3 scripts/ci/test_workflow_runners.py",
+                "echo skipped",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml missing required self-test: scripts/ci/test_workflow_runners.py",
+    )
 
     def mutate_manifest(root, mutate) -> None:
         path = root / ".github" / "ci_manifest.json"
