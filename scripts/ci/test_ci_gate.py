@@ -412,6 +412,20 @@ def main() -> int:
     )
     check(pointer_plan["scope"] == "core", "pointer scope")
 
+    dom_plan = plan_for(
+        base_manifest,
+        ["src/formats/json/dom.cppm", "tests/dom/test_dom.cpp"],
+        [],
+    )
+    check(dom_plan["run_build"] is True, "dom plan builds")
+    check(dom_plan["full"] is False, "dom plan targeted")
+    check(
+        {"dom", "parser", "stream", "validate", "style", "architecture"}
+        <= set(dom_plan["suites"]),
+        "dom suites",
+    )
+    check(dom_plan["scope"] == "core", "dom scope")
+
     src_docs_plan = plan_for(
         base_manifest,
         ["src/README.md", "src/simd/README.md"],

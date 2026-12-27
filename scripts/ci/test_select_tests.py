@@ -197,6 +197,8 @@ def main() -> int:
     expect_labels("tests/patch/test_patch.cpp", {"patch"})
     expect_labels("src/formats/json/pointer.cppm", {"api"})
     expect_labels("tests/pointer/test_pointer.cpp", {"api"})
+    expect_labels("src/formats/json/dom.cppm", {"dom", "parser", "stream", "validate"})
+    expect_labels("tests/dom/test_dom.cpp", {"dom"})
     expect_labels("tests/ondemand/test_dom_api.cpp", {"dom_api", "ondemand"})
     expect_labels("tests/ondemand/test_perf_typed.cpp", {"perf_typed"})
 
@@ -484,6 +486,7 @@ def main() -> int:
         {
             "builder",
             "clean",
+            "dom",
             "io",
             "ondemand",
             "parser",
@@ -1714,6 +1717,8 @@ def main() -> int:
         (["src/formats/json/parser.cppm"], [], "core targeted scope"),
         (["src/formats/json/pointer.cppm"], [], "pointer module targeted core scope"),
         (["tests/pointer/test_pointer.cpp"], [], "pointer test targeted scope"),
+        (["src/formats/json/dom.cppm"], [], "dom module targeted core scope"),
+        (["tests/dom/test_dom.cpp"], [], "dom test targeted scope"),
         (["unknown/file.txt"], [], "unknown non-core scope"),
         (["docs/usage.md"], ["needs tests"], "docs label full"),
         (["docs/usage.md"], ["priority: high"], "docs inactive priority"),
