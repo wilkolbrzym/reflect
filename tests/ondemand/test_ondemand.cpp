@@ -5530,7 +5530,7 @@ std::string od_repeat_inner_message(int depth, std::string_view leaf) {
           valid = true;
           {
             allocation_failure_guard guard;
-            valid = root.at_pointer("/a~1b").valid();
+            valid = root.at_pointer("/abcdefghijklmnopqrstuvwxyz").valid();
           }
           check(!valid, "value::at_pointer allocation fallback invalid");
 
@@ -5558,7 +5558,7 @@ std::string od_repeat_inner_message(int depth, std::string_view leaf) {
           valid = true;
           {
             allocation_failure_guard guard;
-            valid = owned.at_pointer("/a~1b").valid();
+            valid = owned.at_pointer("/abcdefghijklmnopqrstuvwxyz").valid();
           }
           check(!valid, "owning_document::at_pointer allocation fallback invalid");
 
