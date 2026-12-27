@@ -27,6 +27,7 @@ existing links and as a module coverage map.
   - [json/reflect.md](api/json/reflect.md) - `reflect.json.reflect`
   - [json/clean.md](api/json/clean.md) - `reflect.json.clean`
   - [json/ondemand.md](api/json/ondemand.md) - `reflect.json.ondemand`
+  - [json/lazy_scan.md](api/json/lazy_scan.md) - `reflect.json.lazy_scan`
   - [json/stream.md](api/json/stream.md) - `reflect.json.stream`
   - [json/validate.md](api/json/validate.md) - `reflect.json.validate`
   - [json/builder.md](api/json/builder.md) - `reflect.json.builder`
@@ -40,9 +41,9 @@ existing links and as a module coverage map.
 The umbrella module is `reflect` (`import reflect;`), which exports
 `reflect.simd`, `reflect.engine`, `reflect.engine.reflection`,
 `reflect.engine.format`, `reflect.format`, and `reflect.json`. The `reflect.json` umbrella
-exports scanner, clean, on-demand, stream, validate, parser, serializer,
-reflection, builder, io, patch, pointer, and dom; `reflect.json.lexer` is
-imported directly.
+exports scanner, clean, on-demand, lazy scan, stream, validate, parser,
+serializer, reflection, builder, io, patch, pointer, and dom;
+`reflect.json.lexer` is imported directly.
 
 | Module | Documentation |
 | --- | --- |
@@ -60,6 +61,7 @@ imported directly.
 | `reflect.json.scanner` | [json/scanner.md](api/json/scanner.md) |
 | `reflect.json.clean` | [json/clean.md](api/json/clean.md) |
 | `reflect.json.ondemand` | [json/ondemand.md](api/json/ondemand.md) |
+| `reflect.json.lazy_scan` | [json/lazy_scan.md](api/json/lazy_scan.md) |
 | `reflect.json.lexer` | [json/lexer.md](api/json/lexer.md) |
 | `reflect.json.parser` | [json/parser.md](api/json/parser.md) |
 | `reflect.json.serializer` | [json/serializer.md](api/json/serializer.md) |
