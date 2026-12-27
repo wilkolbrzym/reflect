@@ -102,6 +102,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, ci, docs, json, performance, serializer, tests, tooling:** Performance: Streamline float and small/pretty serialization latency ([#297](https://github.com/wilkolbrzym/reflect/pull/297)).
 - **json, performance, tests:** Performance: Build JSON Patch diff paths lazily for unchanged subtrees ([#326](https://github.com/wilkolbrzym/reflect/pull/326)).
 - **ci, tooling:** CI: Enforce standard free GitHub-hosted runner labels ([#447](https://github.com/wilkolbrzym/reflect/pull/447)).
+- **api, json, performance, tests:** Performance: Eliminate staged tree allocations in large builder construction ([#320](https://github.com/wilkolbrzym/reflect/pull/320)).
 
 ### Fixed
 
