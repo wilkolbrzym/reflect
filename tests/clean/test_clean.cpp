@@ -136,6 +136,38 @@ std::string hex64(std::uint64_t value) {
       }
     }};
 
+// @test clean.minify.batch_and_string_whitespace
+[[maybe_unused]] static const registrar test_clean_minify_batch_whitespace{
+    "clean.minify.batch_and_string_whitespace", [] {
+      for (std::size_t pad = 0; pad <= 520; ++pad) {
+        std::string input{"{ \"key\" : [ \""};
+        input.append(pad, ' ');
+        input += "x\\\"y\\\\z\\tw space\\n end";
+        input += "\" , \"k2\" ] }\n";
+        std::string expected{"{\"key\":[\""};
+        expected.append(pad, ' ');
+        expected +=
+            "x\\\"y\\\\z\\tw space\\n end\",\"k2\"]}";
+        check_eq(clean_ok(minify(input), "minify"), expected);
+      }
+      for (std::size_t pad = 0; pad <= 520; ++pad) {
+        std::string input{"[\""};
+        input.append(pad, 'a');
+        input += "\\\"\\\\\\t";
+        input.append(96, 'b');
+        input += "\"]";
+        check_eq(clean_ok(minify(input), "minify"), input);
+      }
+      for (std::size_t gap : {std::size_t{0}, std::size_t{63}, std::size_t{64},
+                              std::size_t{511}, std::size_t{512},
+                              std::size_t{600}}) {
+        std::string input{" [ 1 ,"};
+        input.append(gap, ' ');
+        input += "2\t] ";
+        check_eq(clean_ok(minify(input), "minify"), std::string{"[1,2]"});
+      }
+    }};
+
 // @test clean.minify.preserves_lexemes
 [[maybe_unused]] static const registrar test_clean_minify_preserves_lexemes{
     "clean.minify.preserves_lexemes", [] {

@@ -571,8 +571,8 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_blocks_slow(
   }
   if constexpr (!EscapeNonAscii) {
     while (size - pos >= 8U) {
-      std::uint64_t word = 0;
-      std::memcpy(&word, data + pos, sizeof(word));
+      const std::uint64_t word =
+          reflect::simd::detail::load_u64_le(data + pos);
       const std::uint64_t special = escape_mask(word);
       if (special == 0U) {
         pos += 8U;
@@ -670,8 +670,8 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_slow(
     std::size_t run = 0;
     std::size_t pos = 0;
     while (size - pos >= 8U) {
-      std::uint64_t word = 0;
-      std::memcpy(&word, data + pos, sizeof(word));
+      const std::uint64_t word =
+          reflect::simd::detail::load_u64_le(data + pos);
       std::uint64_t special = escape_mask(word);
       while (special != 0U) {
         const std::size_t bit =
@@ -712,8 +712,8 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_plain_slow(
   std::size_t run = 0;
   std::size_t pos = 0;
   while (size - pos >= 8U) {
-    std::uint64_t word = 0;
-    std::memcpy(&word, data + pos, sizeof(word));
+    const std::uint64_t word =
+        reflect::simd::detail::load_u64_le(data + pos);
     const std::uint64_t special = escape_mask(word);
     if (special == 0U) {
       pos += 8U;

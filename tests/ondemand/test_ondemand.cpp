@@ -3287,6 +3287,134 @@ std::string od_simd_replace_utf8_e_acute(std::string_view text) {
       }
     }};
 
+// @test ondemand.direct_reader.word_lane_order
+[[maybe_unused]] static const registrar test_ondemand_direct_reader_word_lane{
+    "ondemand.direct_reader.word_lane_order", [] {
+      const auto wrap = [](std::string_view raw_body, int code) {
+        std::string input{"{\"text\":\""};
+        input.append(raw_body);
+        input += "\",\"code\":";
+        input += std::to_string(code);
+        input.push_back('}');
+        return input;
+      };
+      const auto expect_value = [&](std::string_view input,
+                                    std::string_view expected_text, int code) {
+        const od_text_record_t direct =
+            parse_typed<od_text_record_t>(input);
+        check_eq(direct.text, std::string{expected_text});
+        check_eq(direct.code, code);
+        const document doc = parse_doc(input);
+        const auto tape = doc.root().get<od_text_record_t>();
+        check(tape.has_value(), "tape lane-order string");
+        if (tape) {
+          check_eq(tape->text, std::string{expected_text});
+          check_eq(tape->code, code);
+        }
+      };
+      const auto expect_error = [&](std::string_view input) {
+        auto direct =
+            reflect::json::ondemand::parse<od_text_record_t>(input);
+        auto canonical = reflect::json::ondemand::parse(input);
+        check(!direct.has_value(), "raw control rejected by typed parse");
+        check(!canonical.has_value(),
+              "raw control rejected by document parse");
+        if (!direct && !canonical) {
+          check_eq(direct.error().offset, canonical.error().offset);
+        }
+      };
+      constexpr char control_bytes[] = {'\x01', '\x1f'};
+      for (std::size_t lane = 0; lane < 8; ++lane) {
+        for (const char special : {'"', '\\'}) {
+          std::string raw(32, 'b');
+          raw[lane] = '\\';
+          raw[lane + 1] = special;
+          std::string expected(32, 'b');
+          expected[lane] = special;
+          expected.erase(expected.begin() +
+                         static_cast<std::ptrdiff_t>(lane + 1));
+          expect_value(wrap(raw, 11), expected, 11);
+        }
+        for (const char control : control_bytes) {
+          static constexpr char digits[] = "0123456789abcdef";
+          const unsigned char byte = static_cast<unsigned char>(control);
+          std::string raw(24, 'c');
+          raw[lane] = '\\';
+          raw[lane + 1] = 'u';
+          raw[lane + 2] = '0';
+          raw[lane + 3] = '0';
+          raw[lane + 4] = digits[byte >> 4U];
+          raw[lane + 5] = digits[byte & 0x0FU];
+          std::string expected(19, 'c');
+          expected[lane] = control;
+          expect_value(wrap(raw, 12), expected, 12);
+        }
+      }
+      for (std::size_t lane = 0; lane < 6; ++lane) {
+        for (const char special : {'"', '\\'}) {
+          std::string raw(lane, 'a');
+          raw += '\\';
+          raw.push_back(special);
+          raw.append(5 - lane, 'b');
+          std::string expected(lane, 'a');
+          expected.push_back(special);
+          expected.append(5 - lane, 'b');
+          expect_value(wrap(raw, 15), expected, 15);
+        }
+      }
+      for (std::size_t lane = 0; lane < 2; ++lane) {
+        for (const char control : control_bytes) {
+          static constexpr char digits[] = "0123456789abcdef";
+          const unsigned char byte = static_cast<unsigned char>(control);
+          std::string raw(lane, 'a');
+          raw += "\\u00";
+          raw.push_back(digits[byte >> 4U]);
+          raw.push_back(digits[byte & 0x0FU]);
+          std::string expected(lane, 'a');
+          expected.push_back(control);
+          expect_value(wrap(raw, 16), expected, 16);
+        }
+      }
+      const std::string prefix(64, 'a');
+      for (std::size_t lane = 0; lane < 8; ++lane) {
+        std::string raw = prefix;
+        raw += "\xC3\xA9";
+        raw.append(lane, 'b');
+        raw += "\\\"";
+        std::string expected = prefix;
+        expected += "\xC3\xA9";
+        expected.append(lane, 'b');
+        expected.push_back('"');
+        expect_value(wrap(raw, 13), expected, 13);
+        std::string raw_control = prefix;
+        raw_control += "\xC3\xA9";
+        raw_control.append(lane, 'd');
+        raw_control += "\\u001f";
+        std::string expected_control = prefix;
+        expected_control += "\xC3\xA9";
+        expected_control.append(lane, 'd');
+        expected_control.push_back('\x1f');
+        expect_value(wrap(raw_control, 14), expected_control, 14);
+      }
+      for (std::size_t lane = 0; lane < 7; ++lane) {
+        for (const char control : control_bytes) {
+          std::string content(7, 'a');
+          content[lane] = control;
+          expect_error(wrap(content, 7));
+        }
+      }
+      for (std::size_t lane = 0; lane < 7; ++lane) {
+        for (const char control : control_bytes) {
+          std::string raw = prefix;
+          raw += "\xC3\xA9";
+          raw.append(lane, 'b');
+          raw.push_back(control);
+          raw.append(6 - lane, 'b');
+          expect_error(wrap(raw, 8));
+        }
+      }
+    }};
+
 // @test ondemand.simd.long_key_lookup
 [[maybe_unused]] static const registrar test_ondemand_simd_long_key_lookup{
     "ondemand.simd.long_key_lookup", [] {

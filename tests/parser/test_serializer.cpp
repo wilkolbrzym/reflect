@@ -1886,6 +1886,94 @@ auto reflect_fields(const serializer_test_tree&) {
       check_eq(reused, map_ascii);
     }};
 
+// @test serializer.string.word_lane_order_escaping
+[[maybe_unused]] static const registrar test_serializer_string_word_lane_order{
+    "serializer.string.word_lane_order_escaping", [] {
+      constexpr char specials[] = {'"', '\\', '\n', '\t', '\x01', '\x1f'};
+      isa_override_scope scope;
+      auto check_text = [](const std::string& text) {
+        const document doc = make_string_document(text);
+        const std::string expected_plain = reference_escape(text, false);
+        const std::string expected_ascii = reference_escape(text, true);
+        check_eq(reflect::json::stringify(doc), expected_plain);
+        check_eq(reflect::json::stringify(text), expected_plain);
+        reflect::json::write_options ascii;
+        ascii.escape_non_ascii = true;
+        check_eq(reflect::json::stringify(doc, ascii), expected_ascii);
+        check_eq(reflect::json::stringify(text, ascii), expected_ascii);
+      };
+      const auto select_isa = [](reflect::simd::isa candidate) {
+        if (!reflect::simd::is_isa_supported(candidate)) {
+          return false;
+        }
+        check(reflect::simd::set_isa_override(candidate),
+              "set lane-order ISA override");
+        return true;
+      };
+      for (const std::size_t length :
+           {std::size_t{8}, std::size_t{16}, std::size_t{40}}) {
+        for (std::size_t position = 0; position < length; ++position) {
+          for (const char special : specials) {
+            std::string text(length, 'a');
+            text[position] = special;
+            check_text(text);
+          }
+        }
+        for (std::size_t lane = 0; lane < 8; ++lane) {
+          std::string text(length, 'a');
+          text[lane] = '"';
+          text[lane + 8 < length ? lane + 8 : length - 1] = '\\';
+          check_text(text);
+        }
+      }
+      constexpr std::size_t long_lengths[] = {72, 80, 129};
+      const auto check_long_tail = [&]() {
+        for (const std::size_t length : long_lengths) {
+          check_text(std::string(length, 'a'));
+          for (std::size_t lane = 0; lane < 8; ++lane) {
+            for (const char special : specials) {
+              std::string text(length, 'a');
+              text[length - 8 + lane] = special;
+              check_text(text);
+            }
+            std::string pair(length, 'a');
+            pair[64 + lane] = '"';
+            pair[64 + ((lane + 3) % 8)] = '\\';
+            check_text(pair);
+          }
+          for (const char special : specials) {
+            std::string text(length, 'a');
+            text[0] = special;
+            text[64] = special;
+            check_text(text);
+          }
+        }
+      };
+      if (select_isa(reflect::simd::isa::avx2)) {
+        check_long_tail();
+        for (std::size_t lane = 0; lane < 8; ++lane) {
+          for (const char special : specials) {
+            std::string text(72, 'a');
+            text[64 + lane] = special;
+            const document doc = make_string_document(text);
+            const std::string expected = reference_escape(text, false);
+            check_eq(reflect::json::stringify(doc), expected);
+            reflect::json::write_options ascii;
+            ascii.escape_non_ascii = true;
+            check_eq(reflect::json::stringify(doc, ascii),
+                     reference_escape(text, true));
+          }
+        }
+      }
+      if (select_isa(reflect::simd::isa::swar)) {
+        check_long_tail();
+      }
+      if (select_isa(reflect::simd::isa::sse2)) {
+        check_long_tail();
+      }
+      reflect::simd::clear_isa_override();
+    }};
+
 // @test serializer.avx2.dispatch_parity
 [[maybe_unused]] static const registrar test_serializer_avx2_dispatch_parity{
     "serializer.avx2.dispatch_parity", [] {
