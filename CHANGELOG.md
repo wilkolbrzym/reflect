@@ -76,6 +76,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, ci, docs, tests, tooling:** CI: Add opt-in ReflectSan full/fuzz workflow and calibrate budgets ([#224](https://github.com/wilkolbrzym/reflect/pull/224)).
 - **api, json, parser, performance, tests:** Performance: Reduce small-document parse latency and avoid large-document probes ([#309](https://github.com/wilkolbrzym/reflect/pull/309)).
 - **docs, json, performance, tests:** Performance: Reuse mutable array and object slots for JSON Patch edits ([#310](https://github.com/wilkolbrzym/reflect/pull/310)).
+- **ci, tests:** CI: Instrument fuzz targets for libFuzzer coverage ([#316](https://github.com/wilkolbrzym/reflect/pull/316)).
 
 ### Fixed
 
