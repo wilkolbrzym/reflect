@@ -104,6 +104,25 @@ foreach(test_name IN LISTS reflect_test_names)
   )
 endforeach()
 
+add_executable(
+  reflect_dom_padded_allocation_tests
+  dom/allocation_test.cpp
+)
+target_link_libraries(
+  reflect_dom_padded_allocation_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME dom.padded_string.allocation
+  COMMAND reflect_dom_padded_allocation_tests
+)
+set_tests_properties(
+  dom.padded_string.allocation
+  PROPERTIES
+    LABELS "unit;dom"
+    TIMEOUT 120
+)
+
 message(STATUS "Registered ${reflect_test_count} focused Reflect tests with CTest")
 
 if(TARGET reflectsan_rt)
@@ -163,22 +182,3 @@ if(TARGET reflectsan_rt)
       TIMEOUT 120
   )
 endif()
-
-add_executable(
-  reflect_dom_padded_allocation_tests
-  dom/allocation_test.cpp
-)
-target_link_libraries(
-  reflect_dom_padded_allocation_tests
-  PRIVATE reflect::reflect
-)
-add_test(
-  NAME dom.padded_string.allocation
-  COMMAND reflect_dom_padded_allocation_tests
-)
-set_tests_properties(
-  dom.padded_string.allocation
-  PROPERTIES
-    LABELS "unit;dom"
-    TIMEOUT 120
-)
