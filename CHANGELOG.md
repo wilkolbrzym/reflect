@@ -99,6 +99,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, json, tests:** Performance: Reduce small builder allocation churn ([#304](https://github.com/wilkolbrzym/reflect/pull/304)).
 - **docs:** Docs: Document reflect.json.dom across API and layout guides ([#416](https://github.com/wilkolbrzym/reflect/pull/416)).
 - **api, build, ci, docs, json, performance, tests, tooling:** Performance: Add lazy stage1 cursor and lazy on-demand views ([#300](https://github.com/wilkolbrzym/reflect/pull/300)).
+- **build, ci, docs, json, performance, serializer, tests, tooling:** Performance: Streamline float and small/pretty serialization latency ([#297](https://github.com/wilkolbrzym/reflect/pull/297)).
 
 ### Fixed
 
