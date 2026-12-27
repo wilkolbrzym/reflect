@@ -3323,11 +3323,18 @@ inline bool contains(const owning_document& doc, std::string_view pointer) {
 }
 
 inline value value::at(std::string_view pointer) const noexcept {
-  engine::result<value> resolved = detail::resolve_pointer(*this, pointer);
-  if (!resolved) {
+  // Pointer decoding and diagnostic construction allocate; keep the noexcept
+  // accessor from terminating on allocation failure and fall back to an
+  // invalid handle instead.
+  try {
+    engine::result<value> resolved = detail::resolve_pointer(*this, pointer);
+    if (!resolved) {
+      return {};
+    }
+    return *resolved;
+  } catch (...) {
     return {};
   }
-  return *resolved;
 }
 
 inline std::string_view value::key_at(
@@ -3542,49 +3549,67 @@ inline bool object_lookup::key_matches(const scanner::token& key_token,
 template <std::size_t FixedSize>
 inline engine::result<value> object_lookup::find_field_impl(
     const char* key_data, std::size_t key_size, bool unordered) noexcept {
-  if (!object_valid_) {
-    return detail::fail_on(value(doc_, object_),
-                           engine::error_code::type_mismatch,
-                           "expected object");
-  }
-  const scanner::token* const resume = cursor_;
-  while (cursor_ < end_) {
-    if (cursor_ + 1 >= end_) {
+  // Missing-key diagnostics allocate both the message and the error strings.
+  // Catch allocation failure so the noexcept cursor reports a deterministic
+  // error result instead of terminating; the fallback leaves message/path
+  // empty and keeps the error code and source location intact.
+  try {
+    if (!object_valid_) {
+      return detail::fail_on(value(doc_, object_),
+                             engine::error_code::type_mismatch,
+                             "expected object");
+    }
+    const scanner::token* const resume = cursor_;
+    while (cursor_ < end_) {
+      if (cursor_ + 1 >= end_) {
+        cursor_ = end_;
+        position_ = count_;
+        break;
+      }
+      const scanner::token* const matched = cursor_;
+      if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
+        advance();
+        return value(doc_, matched + 1);
+      }
+      advance();
+    }
+    if (unordered) {
+      if (resume > first_) {
+        cursor_ = first_;
+        position_ = 0;
+        while (cursor_ < resume && cursor_ + 1 < end_) {
+          const scanner::token* const matched = cursor_;
+          if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
+            advance();
+            return value(doc_, matched + 1);
+          }
+          advance();
+        }
+      }
       cursor_ = end_;
       position_ = count_;
-      break;
     }
-    const scanner::token* const matched = cursor_;
-    if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
-      advance();
-      return value(doc_, matched + 1);
+    std::string message = "missing key '";
+    if (key_size != 0 && key_data != nullptr) {
+      message.append(key_data, key_size);
     }
-    advance();
+    message.push_back('\'');
+    return detail::fail_on(value(doc_, object_),
+                           engine::error_code::missing_key,
+                           std::move(message));
+  } catch (...) {
+    value at(doc_, object_);
+    engine::error fallback{
+        at.offset(),
+        std::string{},
+        object_valid_ ? engine::error_code::missing_key
+                      : engine::error_code::type_mismatch,
+        0,
+        0,
+        std::string{}};
+    engine::locate_error(at.source(), fallback);
+    return std::unexpected<engine::error>{std::move(fallback)};
   }
-  if (unordered) {
-    if (resume > first_) {
-      cursor_ = first_;
-      position_ = 0;
-      while (cursor_ < resume && cursor_ + 1 < end_) {
-        const scanner::token* const matched = cursor_;
-        if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
-          advance();
-          return value(doc_, matched + 1);
-        }
-        advance();
-      }
-    }
-    cursor_ = end_;
-    position_ = count_;
-  }
-  std::string message = "missing key '";
-  if (key_size != 0 && key_data != nullptr) {
-    message.append(key_data, key_size);
-  }
-  message.push_back('\'');
-  return detail::fail_on(value(doc_, object_),
-                         engine::error_code::missing_key,
-                         std::move(message));
 }
 
 inline object_lookup value::lookup() const noexcept {
