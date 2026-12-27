@@ -4092,7 +4092,7 @@ auto reflect_fields(const serializer_wide_entry&) {
             keys.reserve(member_count);
             for (std::size_t i = 0; i < member_count; ++i) {
               const std::size_t mixed =
-                  ((i * 17U) + 5U) % member_count;
+                  ((i * 7U) + 5U) % member_count;
               std::string key = "k";
               key += std::to_string(mixed);
               key += "_";
