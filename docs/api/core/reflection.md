@@ -250,11 +250,11 @@ result<T> from_value(const value& input);
 ## Usage
 
 ```cpp
-import reflect;
-
 #include <string>
 #include <tuple>
 #include <vector>
+
+import reflect;
 
 struct item {
   std::string name;

@@ -168,10 +168,12 @@ runtime_options witness_collect_options() {
         text_builder.append_text("abc");
         check(text_builder.text_view(10, 1).empty(),
               "out-of-range text view keeps fallback");
-        // Builder construction and text append also run pooled-allocation,
-        // size, and text-range witnesses in addition to the six fixtures.
+        // Text append runs the size and pooled-allocation witnesses and the
+        // text view runs the text-range witness, in addition to the six
+        // fixtures. Builder construction stays allocation-free until the
+        // first node or text is appended.
         constexpr std::size_t expected_entries = 7;
-        constexpr std::size_t expected_checks = 10;
+        constexpr std::size_t expected_checks = 9;
 #else
         constexpr std::size_t expected_entries = 6;
         constexpr std::size_t expected_checks = 6;

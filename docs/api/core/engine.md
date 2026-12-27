@@ -485,6 +485,8 @@ Semantics and caveats:
 ## Typical usage
 
 ```cpp
+#include <cstdint>
+
 import reflect;
 
 using namespace reflect;
