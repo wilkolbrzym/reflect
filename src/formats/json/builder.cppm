@@ -10,6 +10,7 @@ module;
 #include <expected>
 #include <limits>
 #include <map>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -228,6 +229,31 @@ class builder {
     }
   }
 
+  void latch_conversion_exception(engine::error_code code,
+                                  const std::exception& exception) noexcept {
+    if (failed_) {
+      return;
+    }
+    try {
+      latch(code,
+            std::string{"value conversion failed: "} + exception.what());
+    } catch (const std::bad_alloc&) {
+      latch(code, "out of memory");
+    }
+  }
+
+  void latch_conversion_unknown() noexcept {
+    if (failed_) {
+      return;
+    }
+    try {
+      latch(engine::error_code::custom,
+            "value conversion failed with an unknown exception");
+    } catch (const std::bad_alloc&) {
+      latch(engine::error_code::custom, "out of memory");
+    }
+  }
+
   bool ensure_value_slot() {
     if (failed_) {
       return false;
@@ -289,7 +315,10 @@ class builder {
 
   staged_node* prepare_ready_slot() {
     if (stack_.empty()) {
-      root_.emplace();
+      // Assign instead of optional::emplace(): Clang 23 with libstdc++ 16
+      // rejects the emplace() overload set here because is_constructible_v
+      // is evaluated as false for this recursive staged_node type.
+      root_ = staged_node{};
       return &*root_;
     }
     frame& top = stack_.back();
@@ -903,16 +932,14 @@ builder& builder::value(const T& input) {
         return *this;
       }
     } catch (const std::invalid_argument& exception) {
-      latch(engine::error_code::type_mismatch,
-            std::string{"value conversion failed: "} + exception.what());
+      latch_conversion_exception(engine::error_code::type_mismatch,
+                                 exception);
       return *this;
     } catch (const std::exception& exception) {
-      latch(engine::error_code::custom,
-            std::string{"value conversion failed: "} + exception.what());
+      latch_conversion_exception(engine::error_code::custom, exception);
       return *this;
     } catch (...) {
-      latch(engine::error_code::custom,
-            "value conversion failed with an unknown exception");
+      latch_conversion_unknown();
       return *this;
     }
     attach_ready(std::move(node));
@@ -1008,15 +1035,15 @@ inline bool builder::convert_value(const engine::value& input,
               "duplicate object key '" + std::string{key_view} + "'");
           return false;
         }
+        if (duplicate && options_.duplicates ==
+                           engine::format::duplicate_keys::first_wins) {
+          continue;
+        }
         staged_node child;
         if (!convert_value(input[index], depth + 1, child, problem)) {
           return false;
         }
         if (duplicate) {
-          if (options_.duplicates ==
-              engine::format::duplicate_keys::first_wins) {
-            continue;
-          }
           out.members[existing] = std::move(child);
           continue;
         }

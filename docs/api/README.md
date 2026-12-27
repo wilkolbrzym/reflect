@@ -7,8 +7,8 @@ not part of the Reflect API surface.
 
 All library code under `src/` is consumed through C++26 named modules. The
 umbrella module is `import reflect;`, which exports `reflect.simd`,
-`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`, and
-`reflect.json`. A single format can also be imported directly, for example
+`reflect.engine`, `reflect.engine.reflection`, `reflect.engine.format`,
+`reflect.format`, and `reflect.json`. A single format can also be imported directly, for example
 `import reflect.json.scanner;` or `import reflect.json.ondemand;`.
 
 ## Contents
@@ -23,6 +23,10 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   `to_document`/`from_document`/`from_value`, traits.
 - [format](core/format.md): `reflect.engine.format` - `parse_options`,
   duplicate policy, depth clamping, format frontend contract and adapters.
+- [unified format API](format-api.md): `reflect.format` - generic
+  `parse`/`stringify`/`validate`/typed/on-demand/stream entry points,
+  format-neutral stream framing options, compile-time `format_traits` and
+  concepts, and the `reflect.json` adapter.
 - [simd](core/simd.md): `reflect.simd` - ISA detection, dispatch and
   override, block masks, structural scans and integer parsing helpers.
 
@@ -70,6 +74,7 @@ The module-level compatibility entry point is
 | `reflect.engine` | `import reflect.engine;` | [core/engine.md](core/engine.md) |
 | `reflect.engine.reflection` | `import reflect.engine.reflection;` | [core/reflection.md](core/reflection.md) |
 | `reflect.engine.format` | `import reflect.engine.format;` | [core/format.md](core/format.md) |
+| `reflect.format` | `import reflect.format;` | [format-api.md](format-api.md) |
 | `reflect.sanitize` | `import reflect.sanitize;` | [sanitize.md](sanitize.md) |
 | `reflect.sanitize.core` | `import reflect.sanitize.core;` | [sanitize.md](sanitize.md) |
 | `reflect.sanitize.runtime` | `import reflect.sanitize.runtime;` | [sanitize.md](sanitize.md) |
@@ -88,6 +93,7 @@ The module-level compatibility entry point is
 | `reflect.json.pointer` | `import reflect.json.pointer;` | [json/pointer.md](json/pointer.md) |
 | `reflect.json.stream` | `import reflect.json.stream;` | [json/stream.md](json/stream.md) |
 | `reflect.json.validate` | `import reflect.json.validate;` | [json/validate.md](json/validate.md) |
+| `reflect.json.format` | `import reflect.json.format;` | [format-api.md](format-api.md) |
 
 `reflect.json.lexer` is a standalone partition module and is not exported by
 the `reflect.json` umbrella.
@@ -132,8 +138,11 @@ optional 1-based `line`/`column`, and pointer-like `path`. Path segments use
 `~0` for `~` and `~1` for `/`. Parser, scanner, on-demand, stream, and clean
 errors locate positions with `locate_error` when source input is available;
 errors produced from DOM nodes that do not retain offsets have `offset == 0`,
-`line == 0`, `column == 0`, and a populated `path`. `format_error` renders a
-diagnostic with a caret line.
+`line == 0`, `column == 0`, and a populated `path`. `format_error(input,
+error)` renders a diagnostic with a caret line; `format_error(error)` renders
+the same header without a source snippet. `is_syntax_error(error_code)`
+classifies the input-syntax and structure codes exactly; see
+[core/engine.md](core/engine.md).
 
 ### Policy defaults
 

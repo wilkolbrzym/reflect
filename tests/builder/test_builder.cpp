@@ -255,6 +255,148 @@ void expect_builder_error(const builder& input, error_code code,
       check(!b.complete());
     }};
 
+// @test builder.root.construction_and_reuse
+[[maybe_unused]] static const registrar test_builder_root_construction_reuse{
+    "builder.root.construction_and_reuse", [] {
+      const auto check_root = [](builder& b, std::string_view expected) {
+        check(!b.empty());
+        check(b.complete());
+        check_eq(b.depth(), std::size_t{0});
+        const std::string output = str_ok(b);
+        check_eq(output, std::string{expected});
+        check(b.ok());
+        check(b.empty());
+        check(!b.complete());
+      };
+
+      builder scalar;
+      scalar.null();
+      check_root(scalar, "null");
+      scalar.boolean(true);
+      check_root(scalar, "true");
+      scalar.integer(-42);
+      check_root(scalar, "-42");
+      scalar.number(1.5);
+      check_root(scalar, "1.5");
+      scalar.string("text");
+      check_root(scalar, "\"text\"");
+
+      scalar.begin_array().integer(1).string("two").null().end_array();
+      check_root(scalar, "[1,\"two\",null]");
+      scalar.begin_object()
+          .key("a")
+          .begin_object()
+          .key("b")
+          .boolean(false)
+          .end_object()
+          .key("c")
+          .begin_array()
+          .end_array()
+          .end_object();
+      check_root(scalar, R"({"a":{"b":false},"c":[]})");
+      scalar.begin_array().end_array();
+      check_root(scalar, "[]");
+      scalar.begin_object().end_object();
+      check_root(scalar, "{}");
+
+      builder nested;
+      nested.begin_object()
+          .key("empty_object")
+          .begin_object()
+          .end_object()
+          .key("empty_array")
+          .begin_array()
+          .end_array()
+          .key("deep")
+          .begin_object()
+          .key("array")
+          .begin_array()
+          .begin_object()
+          .end_object()
+          .end_array()
+          .end_object()
+          .end_object();
+      check_root(nested, R"({"empty_object":{},"empty_array":[],"deep":{"array":[{}]}})");
+
+      builder reused;
+      for (int round = 0; round < 4; ++round) {
+        reused.begin_object()
+            .key("round")
+            .integer(round)
+            .key("values")
+            .begin_array()
+            .integer(round)
+            .string("v")
+            .end_array()
+            .end_object();
+        const document doc = build_ok(reused);
+        const std::string expected =
+            R"({"round":)" + std::to_string(round) +
+            R"(,"values":[)" + std::to_string(round) + R"(,"v"]})";
+        check_eq(reflect::json::stringify(doc), expected);
+        check(reused.ok());
+        check(reused.empty());
+        check(!reused.complete());
+      }
+
+      builder moved;
+      moved.begin_object().key("x").integer(1).end_object();
+      builder destination{std::move(moved)};
+      check_root(destination, R"({"x":1})");
+    }};
+
+// @test builder.root.error_recovery_and_stringify
+[[maybe_unused]] static const registrar test_builder_root_error_recovery{
+    "builder.root.error_recovery_and_stringify", [] {
+      builder b;
+      auto incomplete = b.build();
+      expect_build_error(incomplete, error_code::syntax,
+                         "cannot build: document has no root value");
+      check(b.ok() && b.empty());
+      b.begin_array().integer(1).end_array();
+      check_eq(str_ok(b), std::string{"[1]"});
+      check(b.empty());
+
+      b.null();
+      check(b.complete());
+      b.boolean(true);
+      expect_builder_error(b, error_code::trailing_data,
+                           "a root value is already present; call clear() "
+                           "before building another");
+      auto trailing_build = b.build();
+      expect_build_error(trailing_build, error_code::trailing_data,
+                         "a root value is already present; call clear() "
+                         "before building another");
+      b.clear();
+      check(b.ok() && b.empty());
+
+      b.begin_object()
+          .key("empty")
+          .begin_object()
+          .end_object()
+          .key("value")
+          .number(-2.5)
+          .end_object();
+      write_options pretty;
+      pretty.pretty = true;
+      pretty.indent = 2;
+      check_eq(str_ok(b, pretty),
+               std::string{"{\n  \"empty\": {},\n  \"value\": -2.5\n}"});
+      check(b.empty());
+
+      b.begin_object().key("a").integer(1).end_object();
+      b.clear();
+      b.begin_array().begin_object().key("b").null().end_object().end_array();
+      check_eq(str_ok(b), std::string{R"([{"b":null}])"});
+
+      builder first;
+      first.begin_object().key("x").integer(1).end_object();
+      builder second;
+      second.begin_array().integer(2).end_array();
+      first = std::move(second);
+      check_eq(str_ok(first), std::string{"[2]"});
+    }};
+
 // @test builder.scalar.null
 [[maybe_unused]] static const registrar test_builder_scalar_null{
     "builder.scalar.null", [] {
@@ -2611,6 +2753,104 @@ void expect_builder_error(const builder& input, error_code code,
       check_eq(large_last_doc.root().size(), std::size_t{12});
       check_eq(large_last_doc.root().key_at(3), std::string_view{"k3"});
     }};
+
+// @test builder.value.first_wins_skips_discarded_duplicate_validation
+[[maybe_unused]] static const registrar
+    test_builder_value_first_wins_discarded_validation{
+        "builder.value.first_wins_skips_discarded_duplicate_validation", [] {
+          engine::builder raw;
+          const auto one = raw.make_int64(1);
+          std::uint32_t array_elements[1] = {raw.make_int64(2)};
+          const auto array =
+              raw.make_array_from(array_elements, 1);
+          std::vector<engine::builder::object_entry> entries{
+              {"a", one}, {"a", array}};
+          const document deep_duplicate =
+              raw.finish(raw.make_object(std::move(entries)));
+
+          builder_options first_options;
+          first_options.duplicates = duplicate_keys::first_wins;
+          first_options.max_depth = 1;
+          builder first(first_options);
+          first.value(deep_duplicate);
+          const document first_doc = build_ok(first);
+          check_eq(reflect::json::stringify(first_doc),
+                   std::string{R"json({"a":1})json"});
+
+          builder_options shallow_last_options;
+          shallow_last_options.duplicates = duplicate_keys::last_wins;
+          shallow_last_options.max_depth = 1;
+          builder shallow_last(shallow_last_options);
+          shallow_last.value(deep_duplicate);
+          expect_builder_error(shallow_last, error_code::max_depth,
+                               "maximum nesting depth exceeded");
+
+          builder_options last_options;
+          last_options.duplicates = duplicate_keys::last_wins;
+          last_options.max_depth = 2;
+          builder last(last_options);
+          last.value(deep_duplicate);
+          const document last_doc = build_ok(last);
+          check_eq(reflect::json::stringify(last_doc),
+                   std::string{R"json({"a":[2]})json"});
+
+          builder_options reject_options;
+          reject_options.max_depth = 1;
+          builder reject(reject_options);
+          reject.value(deep_duplicate);
+          expect_builder_error(reject, error_code::duplicate_key,
+                               "duplicate object key 'a'");
+
+          engine::builder nonfinite_raw;
+          const auto finite = nonfinite_raw.make_int64(7);
+          const auto nonfinite =
+              nonfinite_raw.make_double(std::numeric_limits<double>::quiet_NaN());
+          std::vector<engine::builder::object_entry> nonfinite_entries{
+              {"a", finite}, {"a", nonfinite}};
+          const document nonfinite_duplicate = nonfinite_raw.finish(
+              nonfinite_raw.make_object(std::move(nonfinite_entries)));
+
+          builder nonfinite_first(first_options);
+          nonfinite_first.value(nonfinite_duplicate);
+          const document nonfinite_first_doc = build_ok(nonfinite_first);
+          check_eq(reflect::json::stringify(nonfinite_first_doc),
+                   std::string{R"json({"a":7})json"});
+
+          builder nonfinite_last(last_options);
+          nonfinite_last.value(nonfinite_duplicate);
+          expect_builder_error(nonfinite_last, error_code::number_out_of_range,
+                               "value contains a non-finite number");
+
+          engine::builder nested_raw;
+          const auto nested_one = nested_raw.make_int64(1);
+          std::uint32_t nested_elements[1] = {nested_raw.make_int64(2)};
+          const auto nested_array =
+              nested_raw.make_array_from(nested_elements, 1);
+          std::vector<engine::builder::object_entry> nested_entries{
+              {"a", nested_one}, {"a", nested_array}};
+          const auto nested_object =
+              nested_raw.make_object(std::move(nested_entries));
+          std::vector<std::uint32_t> outer_elements{nested_object};
+          const auto outer_array =
+              nested_raw.make_array(std::move(outer_elements));
+          const document nested_document = nested_raw.finish(
+              nested_raw.make_object({{"items", outer_array}}));
+
+          builder_options nested_first_options = first_options;
+          nested_first_options.max_depth = 3;
+          builder nested_first(nested_first_options);
+          nested_first.value(nested_document);
+          const document nested_first_doc = build_ok(nested_first);
+          check_eq(reflect::json::stringify(nested_first_doc),
+                   std::string{R"json({"items":[{"a":1}]})json"});
+
+          builder_options nested_last_options = last_options;
+          nested_last_options.max_depth = 3;
+          builder nested_last(nested_last_options);
+          nested_last.value(nested_document);
+          expect_builder_error(nested_last, error_code::max_depth,
+                               "maximum nesting depth exceeded");
+        }};
 
 // @test builder.regression.scalar_replace_and_scratch_reuse
 [[maybe_unused]] static const registrar

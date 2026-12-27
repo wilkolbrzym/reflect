@@ -212,6 +212,20 @@ def check_fuzzing(root: Path, errors: list[str]) -> None:
         "fuzz_json_typed_builder",
     }
     fuzz_cmake = read(root / "tests" / "fuzz" / "CMakeLists.txt")
+    project_cmake = read(root / "CMakeLists.txt")
+    if "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)" in fuzz_cmake:
+        errors.append(
+            "tests/fuzz/CMakeLists.txt must not instrument the shared reflect target"
+        )
+    if "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)" not in fuzz_cmake:
+        errors.append(
+            "tests/fuzz/CMakeLists.txt must instrument reflect_fuzz for libFuzzer coverage"
+        )
+    if "target_link_libraries(${target} PRIVATE reflect_fuzz)" not in fuzz_cmake:
+        errors.append("fuzzer targets must link reflect_fuzz")
+    for token in ("add_library(reflect_fuzz)", "reflect_configure_library(reflect_fuzz)"):
+        if token not in project_cmake:
+            errors.append(f"CMakeLists.txt missing fuzzer library target setup: {token}")
     for target in sorted(expected):
         if not (root / "tests" / "fuzz" / f"{target}.cpp").is_file():
             errors.append(f"missing fuzzer source: tests/fuzz/{target}.cpp")
@@ -779,6 +793,71 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
                 errors.append(f"ci.yml reflectsan job missing budget wiring: {required}")
 
 
+def check_reflectsan_workflow(root: Path, errors: list[str]) -> None:
+    """Verify the opt-in ReflectSan workflow stays separate from the gate."""
+    path = root / ".github" / "workflows" / "reflectsan.yml"
+    workflow = read(path)
+    if not workflow:
+        errors.append("missing .github/workflows/reflectsan.yml")
+        return
+    blocks = job_blocks(workflow)
+    plan_block = blocks.get("plan", "")
+    target_block = blocks.get("reflectsan", "")
+    if not plan_block:
+        errors.append("reflectsan.yml missing plan job block: plan")
+    if not target_block:
+        errors.append("reflectsan.yml missing target job block: reflectsan")
+    for required in (
+        "needs reflectsan",
+        "workflow_dispatch:",
+        "pull_request:",
+        "fetch-depth: 0",
+        "scripts/ci/select_tests.py",
+        "--labels-file pr-labels.json",
+        "__all__",
+        "budget_reflectsan: ${{ steps.select.outputs.budget_reflectsan }}",
+        "job_timeout_reflectsan: ${{ steps.select.outputs.job_timeout_reflectsan }}",
+    ):
+        if required not in workflow:
+            errors.append(f"reflectsan.yml missing required item: {required}")
+    for required in (
+        "budget_reflectsan: ${{ steps.select.outputs.budget_reflectsan }}",
+        "job_timeout_reflectsan: ${{ steps.select.outputs.job_timeout_reflectsan }}",
+    ):
+        if required not in plan_block:
+            errors.append(f"reflectsan.yml plan job missing output: {required}")
+    for required in (
+        "if: needs.plan.outputs.run_build == 'true'",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+        "REFLECTSAN_BUDGET_MINUTES: ${{ needs.plan.outputs.budget_reflectsan }}",
+        "missing or malformed ReflectSan budget",
+        "budget_seconds=$((budget_minutes * 60))",
+        'timeout --signal=TERM --kill-after=10 "${budget_seconds}"',
+        "ReflectSan budget of ${budget_minutes} minutes was exceeded",
+        "REFLECTSAN_ENABLE=ON",
+        "REFLECTSAN_WITNESS=ON",
+        "REFLECTSAN_MODE=\"${MODE}\"",
+        "REFLECT_BUILD_FUZZERS=ON",
+        "mode=fuzz,artifact_dir=",
+        "Clang 23 ReflectSan full",
+        "Clang 23 ReflectSan fuzz",
+        "GCC 16 ReflectSan witness",
+        "reflectsan_artifact_probe",
+        "actions/upload-artifact@v7",
+        "if: always()",
+        "artifacts/",
+        "build/reflectsan/reflectsan-artifacts/",
+    ):
+        if required not in target_block:
+            errors.append(f"reflectsan.yml target job missing required item: {required}")
+    ci = read(root / ".github" / "workflows" / "ci.yml")
+    if "\n  reflectsan:\n" in ci:
+        errors.append(
+            "ci.yml must keep ReflectSan jobs in the opt-in workflow to preserve "
+            "trusted gate job expectations"
+        )
+
+
 def load_canary_release():
     path = Path(__file__).resolve().parent / "canary_release.py"
     spec = importlib.util.spec_from_file_location("reflect_canary_release", path)
@@ -962,6 +1041,21 @@ def check_avx2_fastpaths(root: Path, errors: list[str]) -> None:
             errors.append(message)
 
 
+def check_embedded_cmake_paths(root: Path, errors: list[str]) -> None:
+    """Keep project-owned CMake paths valid for add_subdirectory consumers."""
+    if "${CMAKE_SOURCE_DIR}" in read(root / "CMakeLists.txt"):
+        errors.append(
+            "CMakeLists.txt must not use CMAKE_SOURCE_DIR; use "
+            "CMAKE_CURRENT_SOURCE_DIR or PROJECT_SOURCE_DIR so embedded "
+            "add_subdirectory and FetchContent builds resolve Reflect sources"
+        )
+    if "${CMAKE_SOURCE_DIR}" in read(root / "tests" / "CMakeLists.txt"):
+        errors.append(
+            "tests/CMakeLists.txt must not use CMAKE_SOURCE_DIR; use "
+            "PROJECT_SOURCE_DIR so embedded builds resolve Reflect tests"
+        )
+
+
 def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
@@ -973,8 +1067,10 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_docs(root, errors)
     check_ci_manifest(root, errors)
     check_workflow_budgets(root, errors)
+    check_reflectsan_workflow(root, errors)
     check_release_policy(root, errors)
     check_avx2_fastpaths(root, errors)
+    check_embedded_cmake_paths(root, errors)
     check_ci(root, errors)
     return errors
 

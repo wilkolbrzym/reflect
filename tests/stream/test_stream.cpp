@@ -2313,6 +2313,326 @@ void expect_failure_at(
       }
     }};
 
+// @test stream.container.swar_boundaries
+[[maybe_unused]] static const registrar test_stream_container_swar_boundaries{
+    "stream.container.swar_boundaries", [] {
+      const auto make_object_doc = [](std::size_t pad) {
+        std::string doc = "{\"n\":";
+        doc += std::to_string(pad);
+        doc += ",\"pad\":\"";
+        doc.append(pad, 'a');
+        doc += "\",\"q\":\"";
+        doc.append(pad % 13, 'b');
+        doc += "\\\"}\\\\][\\n\\\"x";
+        doc += "\",\"nested\":[{\"k\":\"";
+        doc.append(pad % 9, 'c');
+        doc += "\",\"m\":[true,{\"z\":\"";
+        doc.append((pad * 3) % 17, 'd');
+        doc += "\"}]},2],\"end\":null}";
+        return doc;
+      };
+      const auto make_array_doc = [](std::size_t pad) {
+        std::string doc = "[";
+        doc.append(pad % 7, ' ');
+        doc += "{\"s\":\"";
+        doc.append(pad, 'e');
+        doc += "\\\"q\\\\\"},[1,2,{\"b\":\"";
+        doc.append(pad % 11, 'f');
+        doc += "\"}]]";
+        return doc;
+      };
+      const auto make_string_doc = [](std::size_t pad) {
+        std::string doc = "\"";
+        doc.append(pad, 'g');
+        doc += "\\\"}\\\\][\\n";
+        doc += "\"";
+        return doc;
+      };
+
+      for (std::size_t pad = 0; pad <= 80; ++pad) {
+        const std::string doc1 = make_object_doc(pad);
+        const std::string doc2 = make_array_doc(pad);
+        const std::string doc3 = make_string_doc(pad);
+        const std::string doc4 = std::to_string(pad);
+
+        std::string ws;
+        ws += doc1;
+        ws += (pad % 2 == 0 ? " \t" : "\r\n ");
+        ws += doc2;
+        ws += "\n";
+        ws += doc3;
+        ws += " \t\r\n";
+        ws += doc4;
+        ws += "  \t";
+        expect_ok(ws, stream_format::whitespace_delimited,
+                  {doc1, doc2, doc3, doc4},
+                  "swar whitespace container boundaries");
+
+        std::string nl = "\n";
+        nl += doc1;
+        nl += (pad % 2 == 0 ? "\r\n" : "  \t\n");
+        nl += doc2;
+        nl += "\n";
+        nl += doc3;
+        nl += "\r\n\n  ";
+        nl += doc4;
+        nl += "\r\n";
+        expect_ok(nl, stream_format::newline_delimited,
+                  {doc1, doc2, doc3, doc4},
+                  "swar newline container boundaries");
+
+        std::string comma = "  ";
+        comma += doc1;
+        comma += " ,\n";
+        comma += doc2;
+        comma += ", \t\r\n";
+        comma += doc3;
+        comma += "\r\n,\t";
+        comma += doc4;
+        comma += " \n";
+        expect_ok(comma, stream_format::comma_delimited,
+                  {doc1, doc2, doc3, doc4},
+                  "swar comma container boundaries");
+
+        std::string array = " [\n";
+        array += doc1;
+        array += " , ";
+        array += doc2;
+        array += ",\r\n";
+        array += doc3;
+        array += "\t, ";
+        array += doc4;
+        array += " \n] ";
+        expect_ok(array, stream_format::comma_delimited_array,
+                  {doc1, doc2, doc3, doc4},
+                  "swar array container boundaries");
+
+        std::string sequence = "\x1e ";
+        sequence += doc1;
+        sequence += "\n\x1e\t";
+        sequence += doc2;
+        sequence += "\r\n\x1e";
+        sequence += doc3;
+        sequence += "\x1e  ";
+        sequence += doc4;
+        sequence += "\n";
+        expect_ok(sequence, stream_format::json_sequence,
+                  {doc1, doc2, doc3, doc4},
+                  "swar sequence container boundaries");
+      }
+
+      const std::size_t pad = 37;
+      const std::string first_doc = make_object_doc(pad);
+      document_stream stream =
+          parse_many(first_doc, stream_format::whitespace_delimited);
+      auto next = stream.next();
+      if (!next || !*next) {
+        fail("swar container first document missing");
+      }
+      check_eq((*next)->get<int>("n").value_or(-1),
+               static_cast<int>(pad));
+      check_eq((*next)->get_path<std::string>("/nested/0/k").value_or(""),
+               std::string(pad % 9, 'c'));
+      check_eq((*next)->get_path<std::string>("/nested/0/m/1/z").value_or(""),
+               std::string((pad * 3) % 17, 'd'));
+    }};
+
+// @test stream.container.swar_truncated_parity
+[[maybe_unused]] static const registrar test_stream_container_swar_truncated_parity{
+    "stream.container.swar_truncated_parity", [] {
+      const auto check_parity = [](std::string_view input,
+                                   const stream_options& options,
+                                   std::string_view what) {
+        document_stream stream = parse_many(input, options);
+        std::size_t count = 0;
+        bool failed = false;
+        error streamed;
+        for (;;) {
+          auto next = stream.next();
+          if (!next) {
+            streamed = next.error();
+            failed = true;
+            break;
+          }
+          if (!*next) {
+            break;
+          }
+          ++count;
+        }
+        auto validated = reflect::json::validate_many(input, options);
+        if (validated.has_value() != !failed) {
+          fail(std::string{what} + " validity parity mismatch");
+        }
+        if (validated) {
+          check_eq(count, *validated);
+          return;
+        }
+        const error& got = validated.error();
+        check_eq(got.offset, streamed.offset);
+        check_eq(got.code, streamed.code);
+        check_eq(got.line, streamed.line);
+        check_eq(got.column, streamed.column);
+        check(std::string_view{got.path} == std::string_view{streamed.path},
+              "container parity path");
+        check(std::string_view{got.message} ==
+                  std::string_view{streamed.message},
+              "container parity message");
+      };
+      const auto options_for = [](stream_format format) {
+        stream_options options;
+        options.format = format;
+        return options;
+      };
+
+      const std::string document =
+          R"doc({"a":[1,{"b":"}]\"\\"}],"c":"x"})doc";
+      const stream_format formats[] = {
+          stream_format::whitespace_delimited,
+          stream_format::newline_delimited,
+          stream_format::comma_delimited,
+          stream_format::comma_delimited_array,
+          stream_format::json_sequence,
+      };
+      for (const stream_format format : formats) {
+        const stream_options options = options_for(format);
+        std::string input;
+        if (format == stream_format::comma_delimited_array) {
+          input = "[";
+          input += document;
+          input += "]";
+        } else if (format == stream_format::json_sequence) {
+          input = "\x1e";
+          input += document;
+          input += "\n";
+        } else {
+          input = document;
+        }
+        expect_ok(input, options, {document},
+                  "container wrapped valid document");
+
+        const std::string_view full{document};
+        for (std::size_t length = 0; length <= full.size(); ++length) {
+          const std::string_view prefix = full.substr(0, length);
+          std::string truncated;
+          if (format == stream_format::comma_delimited_array) {
+            truncated = "[";
+            truncated.append(prefix);
+          } else if (format == stream_format::json_sequence) {
+            truncated = "\x1e";
+            truncated.append(prefix);
+          } else {
+            truncated = prefix;
+          }
+          check_parity(truncated, options, "container truncated prefix");
+        }
+      }
+
+      const auto make_nested = [](std::size_t depth) {
+        std::string nested(depth, '[');
+        nested += "\"deep\"";
+        nested.append(depth, ']');
+        return nested;
+      };
+      const std::size_t depths[] = {1,  2,  7,  8,  9,  15, 16, 17,
+                                    63, 64, 65, 127, 128, 129, 256};
+      for (const std::size_t depth : depths) {
+        const std::string nested = make_nested(depth);
+        for (const stream_format format : formats) {
+          const stream_options options = options_for(format);
+          std::string input;
+          if (format == stream_format::comma_delimited_array) {
+            input = "[";
+            input += nested;
+            input += "]";
+          } else if (format == stream_format::json_sequence) {
+            input = "\x1e";
+            input += nested;
+          } else {
+            input = nested;
+          }
+          expect_ok(input, options, {nested},
+                    "container deep nesting boundaries");
+          auto validated = reflect::json::validate_many(input, options);
+          if (!validated) {
+            fail("container deep validate_many failed: " +
+                 reflect::test::describe(validated.error()));
+          }
+          check_eq(*validated, std::size_t{1});
+        }
+      }
+
+      // Duplicate-key rejection, strict UTF-8, and allow_trailing keep exact
+      // container framing diagnostics and stream/validate parity.
+      const std::string duplicate = "{\"o\":{\"a\":1,\"a\":2}}";
+      parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      std::string invalid_utf8 = "{\"s\":\"";
+      invalid_utf8.push_back(static_cast<char>(0xC3));
+      invalid_utf8.push_back('(');
+      invalid_utf8 += "\"}";
+      const std::size_t invalid_offset = invalid_utf8.find("\xC3(");
+      for (const stream_format format : formats) {
+        const stream_options options = options_for(format);
+        std::string dup_input;
+        std::string utf8_input;
+        if (format == stream_format::comma_delimited_array) {
+          dup_input = "[" + duplicate + "]";
+          utf8_input = "[" + invalid_utf8 + "]";
+        } else if (format == stream_format::json_sequence) {
+          dup_input = "\x1e" + duplicate + "\n";
+          utf8_input = "\x1e" + invalid_utf8 + "\n";
+        } else {
+          dup_input = duplicate;
+          utf8_input = invalid_utf8;
+        }
+        stream_options duplicate_options = options;
+        duplicate_options.value_options = reject;
+        check_parity(dup_input, duplicate_options,
+                     "container duplicate reject parity");
+        document_stream dup_stream = parse_many(dup_input, duplicate_options);
+        auto dup_next = dup_stream.next();
+        check(!dup_next.has_value(), "container duplicate reject error");
+        check_eq(dup_stream.error()->code, error_code::duplicate_key);
+        check_eq(dup_stream.error()->offset, dup_input.rfind("\"a\""));
+        check_eq(std::string_view{dup_stream.error()->path},
+                 std::string_view{"/0"});
+
+        check_parity(utf8_input, options, "container strict utf8 parity");
+        document_stream utf8_stream = parse_many(utf8_input, options);
+        auto utf8_next = utf8_stream.next();
+        check(!utf8_next.has_value(), "container strict utf8 error");
+        check_eq(utf8_stream.error()->code, error_code::invalid_utf8);
+        const std::size_t expected_utf8_offset =
+            format == stream_format::comma_delimited_array ||
+                    format == stream_format::json_sequence
+                ? invalid_offset + 1
+                : invalid_offset;
+        check_eq(utf8_stream.error()->offset, expected_utf8_offset);
+
+        stream_options lenient = options;
+        lenient.value_options.validate_utf8 = false;
+        document_stream lenient_stream = parse_many(utf8_input, lenient);
+        auto lenient_next = lenient_stream.next();
+        check(lenient_next.has_value() && lenient_next->has_value(),
+              "container lenient utf8 accepted");
+        check_eq((*lenient_next)->source(),
+                 std::string_view{invalid_utf8});
+
+        stream_options trailing = options;
+        trailing.value_options.allow_trailing = true;
+        std::string trailing_input;
+        if (format == stream_format::comma_delimited_array) {
+          trailing_input = "[{\"a\":1}]x";
+        } else if (format == stream_format::json_sequence) {
+          trailing_input = "\x1e{\"a\":1}x";
+        } else {
+          trailing_input = "{\"a\":1}x";
+        }
+        check_parity(trailing_input, trailing,
+                     "container allow_trailing precedence parity");
+      }
+    }};
+
 // @test stream.large.parity
 [[maybe_unused]] static const registrar test_stream_large_parity{
     "stream.large.parity", [] {
@@ -3347,4 +3667,405 @@ void check_clean_sources(std::string_view input, stream_format format,
       expect_error(bad.error(), 7, error_code::syntax, 1, 8, "/0",
                    "unexpected newline inside newline_delimited document",
                    "tiny embedded newline error");
+    }};
+
+// @test stream.container.simd_candidate_boundaries
+[[maybe_unused]] static const registrar
+    test_stream_container_simd_candidate_boundaries{
+        "stream.container.simd_candidate_boundaries", [] {
+          const auto expect_all_formats = [](const std::string& first,
+                                             const std::string& second,
+                                             const std::string& what) {
+            expect_ok(first + " \t" + second, stream_format::whitespace_delimited,
+                      {first, second}, what + " whitespace");
+            expect_ok(first + "," + second, stream_format::comma_delimited,
+                      {first, second}, what + " comma");
+            expect_ok("[" + first + "," + second + "]",
+                      stream_format::comma_delimited_array,
+                      {first, second}, what + " array");
+            expect_ok("\x1e" + first + "\n\x1e" + second + "\n",
+                      stream_format::json_sequence, {first, second},
+                      what + " sequence");
+            for (const stream_format format :
+                 {stream_format::whitespace_delimited,
+                  stream_format::comma_delimited,
+                  stream_format::comma_delimited_array,
+                  stream_format::json_sequence}) {
+              std::string input;
+              if (format == stream_format::comma_delimited_array) {
+                input = "[" + first + "," + second + "]";
+              } else if (format == stream_format::json_sequence) {
+                input = "\x1e" + first + "\n\x1e" + second + "\n";
+              } else if (format == stream_format::comma_delimited) {
+                input = first + "," + second;
+              } else {
+                input = first + " \t" + second;
+              }
+              auto count = reflect::json::validate_many(input, format);
+              if (!count) {
+                fail(what + " validate_many failed: " +
+                     reflect::test::describe(count.error()));
+              }
+              check_eq(*count, std::size_t{2});
+            }
+          };
+
+          for (std::size_t prefix = 55; prefix <= 80; ++prefix) {
+            std::string escaped = "\"";
+            escaped.append(prefix, 'a');
+            escaped += "\\\"";
+            escaped += "tail\"";
+            std::string escaped_object =
+                "{\"k\":\"" + escaped.substr(1, escaped.size() - 2) +
+                "\",\"n\":[1,{\"z\":\"}]\"}]}";
+            expect_all_formats(escaped, escaped_object,
+                               "escaped quote block boundary");
+
+            std::string even = "\"";
+            even.append(prefix, 'a');
+            even += "\\\\";
+            even += "\"";
+            std::string even_object =
+                "{\"k\":\"" + even.substr(1, even.size() - 2) +
+                "\",\"n\":1}";
+            expect_all_formats(even, even_object,
+                               "escaped backslash block boundary");
+          }
+
+          // Backslashes outside strings are invalid JSON; the candidate scan
+          // must fall back to exact framing and keep stream/validate parity.
+          const auto check_parity = [](std::string_view input,
+                                       const stream_options& options,
+                                       std::string_view what) {
+            document_stream stream = parse_many(input, options);
+            bool failed = false;
+            error streamed;
+            std::size_t count = 0;
+            for (;;) {
+              auto next = stream.next();
+              if (!next) {
+                streamed = next.error();
+                failed = true;
+                break;
+              }
+              if (!*next) {
+                break;
+              }
+              ++count;
+            }
+            auto validated = reflect::json::validate_many(input, options);
+            check(validated.has_value() == !failed,
+                  std::string{what} + " validity parity");
+            if (validated) {
+              check_eq(*validated, count);
+              return;
+            }
+            const error& got = validated.error();
+            check_eq(got.offset, streamed.offset);
+            check_eq(got.code, streamed.code);
+            check_eq(got.line, streamed.line);
+            check_eq(got.column, streamed.column);
+            check(std::string_view{got.path} ==
+                      std::string_view{streamed.path},
+                  std::string{what} + " parity path");
+            check(std::string_view{got.message} ==
+                      std::string_view{streamed.message},
+                  std::string{what} + " parity message");
+          };
+          for (const stream_format format :
+               {stream_format::whitespace_delimited,
+                stream_format::comma_delimited,
+                stream_format::comma_delimited_array,
+                stream_format::json_sequence}) {
+            stream_options options;
+            options.format = format;
+            const std::string malformed[] = {
+                "{\\\"}", "{\\\"a\\\":1}", "[1,{\\\"a\\\":\\\"}\\\"}]",
+                "{\"s\":\"abc", "{\"s\":\"abc\\\"", "[1,2"};
+            for (const std::string& document : malformed) {
+              std::string input;
+              if (format == stream_format::comma_delimited_array) {
+                input = "[" + document;
+              } else if (format == stream_format::json_sequence) {
+                input = "\x1e" + document;
+              } else {
+                input = document;
+              }
+              check_parity(input, options, "candidate malformed fallback");
+            }
+          }
+        }};
+// @test stream.newline.swar_scan_boundaries
+[[maybe_unused]] static const registrar test_stream_newline_swar_scan_boundaries{
+    "stream.newline.swar_scan_boundaries", [] {
+      const auto reference = [](std::string_view text,
+                                std::size_t pos) noexcept {
+        for (std::size_t index = pos; index < text.size(); ++index) {
+          if (text[index] == '\n') {
+            return index;
+          }
+        }
+        return text.size();
+      };
+      const auto check_scan = [&](std::string_view text) {
+        for (std::size_t pos = 0; pos <= text.size() + 3U; ++pos) {
+          check_eq(reflect::json::stream::detail::find_newline(
+                       text.data(), pos, text.size()),
+                   reference(text, pos));
+        }
+      };
+
+      check_scan("");
+      check_scan("\n");
+      check_scan("\n\n\n");
+      check_scan("0123456789abcdef");
+      check_scan("0123456789abcdefg");
+
+      constexpr std::size_t lengths[] = {
+          1U,  2U,  7U,  8U,  9U,  15U, 16U, 17U, 23U, 24U,
+          25U, 31U, 32U, 33U, 39U, 40U, 41U, 47U, 48U, 49U,
+          63U, 64U, 65U, 71U, 72U, 73U, 79U, 80U, 81U, 95U,
+          96U, 97U, 127U, 128U, 129U, 159U, 160U, 161U};
+      constexpr std::size_t positions[] = {
+          0U,  1U,  7U,  8U,  9U,  15U, 16U, 17U, 23U, 24U, 25U,
+          31U, 32U, 33U, 47U, 48U, 49U, 63U, 64U, 65U, 95U, 96U,
+          97U, 127U, 128U, 129U};
+      for (const std::size_t length : lengths) {
+        const std::string none(length, 'x');
+        check_scan(none);
+        for (const std::size_t position : positions) {
+          if (position >= length) {
+            continue;
+          }
+          std::string single(length, 'x');
+          single[position] = '\n';
+          check_scan(single);
+        }
+        std::string multiple(length, 'x');
+        for (std::size_t position = length; position > 0;) {
+          const std::size_t step = position > 19U ? 19U : position;
+          multiple[position - 1U] = '\n';
+          position -= step;
+        }
+        check_scan(multiple);
+        const std::string dense(length, '\n');
+        check_scan(dense);
+        if (length >= 4U) {
+          std::string tail_before(length - 1U, 'y');
+          tail_before.push_back('\n');
+          check_scan(tail_before);
+        }
+      }
+
+      std::string combined(37U, 'p');
+      combined.push_back('\n');
+      combined += "second\nthird";
+      combined.append(43U, 's');
+      check_scan(combined);
+    }};
+
+// @test stream.newline.swar_line_framing
+[[maybe_unused]] static const registrar test_stream_newline_swar_line_framing{
+    "stream.newline.swar_line_framing", [] {
+      stream_options newline;
+      newline.format = stream_format::newline_delimited;
+      const auto check_lines =
+          [&newline](std::string_view input,
+                     const std::vector<std::string>& expected) {
+            document_stream stream = parse_many(input, newline);
+            std::size_t index = 0;
+            std::size_t cursor = 0;
+            for (const stream_document& doc : stream) {
+              if (index >= expected.size()) {
+                fail("unexpected extra newline document");
+              }
+              const std::string_view want = expected[index];
+              if (doc.source() != want || doc.index() != index) {
+                fail("document slice mismatch at index " +
+                     std::to_string(index) + ": got " +
+                     quote(doc.source()));
+              }
+              const std::size_t found = input.find(want, cursor);
+              if (found == std::string_view::npos) {
+                fail("expected document slice missing: " + quote(want));
+              }
+              check_eq(doc.offset(), found);
+              cursor = found + want.size();
+              ++index;
+            }
+            if (stream.failed()) {
+              fail("newline stream failed: " +
+                   reflect::test::describe(*stream.error()));
+            }
+            check(stream.at_end(), "newline stream ended");
+            check_eq(index, expected.size());
+            auto validated = reflect::json::validate_many(input, newline);
+            if (!validated) {
+              fail("newline validation failed: " +
+                   reflect::test::describe(validated.error()));
+            }
+            check_eq(*validated, expected.size());
+          };
+
+      constexpr std::size_t pads[] = {
+          0U,   1U,   7U,   8U,   15U,  16U,  23U,  24U,  31U,  32U,
+          33U,  47U,  48U,  49U,  63U,  64U,  65U,  95U,  96U,  97U,
+          127U, 128U, 129U, 255U, 256U, 257U, 511U, 512U, 513U};
+      for (const std::size_t pad : pads) {
+        std::string doc = "{\"pad\":\"";
+        doc.append(pad, 'a');
+        doc += "\",\"n\":";
+        doc += std::to_string(pad);
+        doc.push_back('}');
+        std::string input = " \t";
+        input += doc;
+        input += " \r\n\r\n\n \t";
+        input += "true";
+        input += "\r\n\r\n";
+        input += doc;
+        input += "  ";
+        check_lines(input, {doc, "true", doc});
+      }
+
+      for (const std::size_t pad :
+           {26U,  27U,  28U,  29U,  30U,  31U,  32U,  33U,  60U,  61U,
+            62U,  63U,  64U,  65U,  90U,  91U,  92U,  93U,  94U,  95U,
+            96U,  97U,  124U, 125U, 126U, 127U, 128U, 129U, 252U, 253U,
+            254U, 255U, 256U, 257U, 508U, 509U, 510U, 511U, 512U, 513U}) {
+        std::string decoded(pad, 'a');
+        decoded += "\"b\\c\n\xC3\xA9";
+        std::string content(pad, 'a');
+        content += "\\\"b\\\\c\\n\\u00e9";
+        std::string doc = "{\"k\":\"";
+        doc += content;
+        doc += "\",\"n\":";
+        doc += std::to_string(pad);
+        doc.push_back('}');
+        std::string tail = "{\"k\":\"";
+        tail.append(pad, 'b');
+        tail += "\\\\\",\"n\":1}";
+        std::string input = doc;
+        input += "\r\n";
+        input += tail;
+        input += "\n";
+        check_lines(input, {doc, tail});
+        document_stream stream = parse_many(input, newline);
+        auto first = stream.next();
+        if (!first || !*first) {
+          fail("escaped quote document missing");
+        }
+        auto value = (*first)->get<std::string>("k");
+        if (!value) {
+          fail("escaped quote decode failed: " +
+               reflect::test::describe(value.error()));
+        }
+        check_eq(*value, decoded);
+        auto second = stream.next();
+        if (!second || !*second) {
+          fail("escaped trailing backslash document missing");
+        }
+        auto tail_value = (*second)->get<std::string>("k");
+        if (!tail_value) {
+          fail("escaped trailing backslash decode failed");
+        }
+        check_eq(*tail_value, std::string(pad, 'b') + "\\");
+      }
+
+      for (const std::size_t pad :
+           {27U,  28U,  29U,  30U,  31U,  32U,  33U,  60U,  61U,  62U,
+            63U,  64U,  65U,  124U, 125U, 126U, 127U, 128U, 129U}) {
+        std::string raw(pad, 'u');
+        raw += "\xC3\xA9\xE2\x82\xAC";
+        const std::string doc = "{\"u\":\"" + raw + "\"}";
+        const std::string input = doc + "\r\n" + doc + "\n";
+        check_lines(input, {doc, doc});
+        document_stream stream = parse_many(input, newline);
+        auto first = stream.next();
+        if (!first || !*first) {
+          fail("utf8 document missing");
+        }
+        auto value = (*first)->get<std::string>("u");
+        if (!value) {
+          fail("utf8 decode failed: " +
+               reflect::test::describe(value.error()));
+        }
+        check_eq(*value, raw);
+      }
+
+      constexpr std::size_t blank_lengths[] = {
+          31U,  32U,  33U,  63U,  64U,  65U,  95U,  96U,  97U,
+          127U, 128U, 129U, 255U, 256U, 257U, 511U, 512U, 513U};
+      constexpr char cycle[] = {' ', '\t', '\r', ' '};
+      for (const std::size_t blanks : blank_lengths) {
+        std::string whitespace(blanks, ' ');
+        for (std::size_t index = 0; index < whitespace.size(); ++index) {
+          whitespace[index] = cycle[index % 4U];
+        }
+        std::string input = whitespace;
+        input += "\n";
+        input += "{\"a\":1}";
+        input += "\r\n";
+        input += whitespace;
+        input += "\r\n";
+        input += "[1,2]";
+        input += "\n";
+        input.append(blanks, '\t');
+        check_lines(input, {"{\"a\":1}", "[1,2]"});
+      }
+
+      check_lines("{\"a\":1}\r\n[1,\r2]\r\n3",
+                  {"{\"a\":1}", "[1,\r2]", "3"});
+
+      constexpr std::size_t targets[] = {
+          30U,  31U,  32U,  33U,  34U,  62U,  63U,  64U,  65U,
+          66U,  94U,  95U,  96U,  97U,  98U,  126U, 127U, 128U,
+          129U, 130U, 158U, 159U, 160U, 161U, 162U};
+      for (const std::size_t target : targets) {
+        std::string raw = "{\"s\":\"";
+        raw.append(target - raw.size(), 'a');
+        raw.push_back('\n');
+        raw += "\"}\n";
+        document_stream raw_stream = parse_many(raw, newline);
+        auto raw_next = raw_stream.next();
+        check(!raw_next.has_value(), "raw lf string rejected");
+        expect_error(raw_stream.error(), target, error_code::syntax, 1,
+                     static_cast<std::uint32_t>(target + 1), "/0",
+                     "unexpected newline inside newline_delimited document",
+                     "swar raw lf boundary");
+        auto validated = reflect::json::validate_many(raw, newline);
+        check(!validated.has_value(), "validate raw lf rejected");
+        if (validated) {
+          fail("validate raw lf unexpectedly accepted");
+        }
+        check_eq(validated.error().offset, target);
+        check_eq(std::string_view{validated.error().message},
+                 std::string_view{
+                     "unexpected newline inside newline_delimited document"});
+        check_eq(std::string_view{validated.error().path},
+                 std::string_view{"/0"});
+
+        std::string escaped = "{\"s\":\"";
+        escaped.append(target - 1U - escaped.size(), 'a');
+        escaped += "\\\n";
+        escaped += "\"}\n";
+        document_stream escaped_stream = parse_many(escaped, newline);
+        auto escaped_next = escaped_stream.next();
+        check(!escaped_next.has_value(), "escaped lf string rejected");
+        expect_error(escaped_stream.error(), target, error_code::syntax, 1,
+                     static_cast<std::uint32_t>(target + 1), "/0",
+                     "unexpected newline inside newline_delimited document",
+                     "swar escaped lf boundary");
+
+        std::string doubled = "{\"s\":\"";
+        doubled.append(target - 2U - doubled.size(), 'a');
+        doubled += "\\\\\n";
+        doubled += "\"}\n";
+        document_stream doubled_stream = parse_many(doubled, newline);
+        auto doubled_next = doubled_stream.next();
+        check(!doubled_next.has_value(), "doubled backslash lf rejected");
+        expect_error(doubled_stream.error(), target, error_code::syntax, 1,
+                     static_cast<std::uint32_t>(target + 1), "/0",
+                     "unexpected newline inside newline_delimited document",
+                     "swar doubled backslash lf boundary");
+      }
     }};
