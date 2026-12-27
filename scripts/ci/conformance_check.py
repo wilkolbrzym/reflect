@@ -698,6 +698,8 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
         errors.append("stress workflow must remain dispatch-only")
     if "status" in stress_text and "124" not in stress_text:
         errors.append("stress workflow must handle timeout exit code 124")
+    if "status" in stress_text and "137" not in stress_text:
+        errors.append("stress workflow must handle timeout exit code 137")
     ci = read(root / ".github" / "workflows" / "ci.yml")
     ci_blocks = job_blocks(ci)
     plan_block = ci_blocks.get("plan", "")

@@ -618,6 +618,19 @@ def main() -> int:
         "hang_guard_seconds=$((budget_seconds + 60))",
     )
     expect_error(
+        "stress kill-after timeout wiring",
+        lambda root: (root / ".github" / "workflows" / "stress.yml").write_text(
+            (root / ".github" / "workflows" / "stress.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                'if [[ "${status}" -eq 124 || "${status}" -eq 137 ]]; then',
+                'if [[ "${status}" -eq 124 ]]; then',
+            ),
+            encoding="utf-8",
+        ),
+        "stress workflow must handle timeout exit code 137",
+    )
+    expect_error(
         "stress deadline wiring",
         lambda root: (root / ".github" / "workflows" / "stress.yml").write_text(
             (root / ".github" / "workflows" / "stress.yml")
