@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -965,6 +966,408 @@ std::string build_nested_arrays(std::size_t depth) {
       }
       expect_errors_equal(late_parsed.error(), late_baseline.error(),
                           "late invalid utf8 parity");
+    }};
+
+template <class P>
+concept borrows_temporary_input = requires(P& parser_ref) {
+  parser_ref.parse_borrowed(padded_string{std::string_view{"{}"}});
+};
+static_assert(!borrows_temporary_input<parser>);
+
+bool view_within_buffer(std::string_view view,
+                        const padded_string& buffer) noexcept {
+  if (view.data() == nullptr) {
+    return false;
+  }
+  const std::less<const char*> less;
+  const char* const begin = buffer.data();
+  const char* const end = begin + buffer.size();
+  return !less(view.data(), begin) &&
+         !less(end, view.data() + view.size());
+}
+
+void expect_borrowed_parity(const std::string& input,
+                            const parse_options& options, parser& facade,
+                            std::string_view what) {
+  auto baseline = reflect::json::parse(input, options);
+  const padded_string padded{input};
+  auto actual = facade.parse_borrowed(padded_string_view{padded}, options);
+  if (baseline.has_value() != actual.has_value()) {
+    fail(std::string{what} + ": borrowed success mismatch for " + quote(input));
+  }
+  if (baseline) {
+    expect_documents_equal(*actual, *baseline, what);
+    check_eq(reflect::json::stringify(*actual),
+             reflect::json::stringify(*baseline));
+  } else {
+    expect_errors_equal(actual.error(), baseline.error(), what);
+  }
+}
+
+// @test dom.borrowed.parse_parity
+[[maybe_unused]] static const registrar test_dom_borrowed_parse_parity{
+    "dom.borrowed.parse_parity", [] {
+      parser facade;
+      std::vector<std::string> inputs;
+      for (const std::string_view input : {
+               "null", "true", "false", "0", "-0", "42",
+               "-9223372036854775808", "9223372036854775807",
+               "18446744073709551616", "123.5", "-0.0", "1.5e10",
+               "0.0000001", "1e308", "[]", "{}", "[1,2,3]",
+               "{\"a\":1,\"b\":[true,false,null]}", "\"plain string\"",
+               "\"a\\nb\\t\\\"c\\\\d\\/e\"", "\"\\u00e9\"",
+               "\"\\ud83d\\ude00\"", "\"caf\xc3\xa9\"",
+               "{\"plain\":\"value\",\"esc\":\"line\\nbreak\","
+               "\"\\u006bey\":1}",
+               "{\"k\":1,\"k\":2}",
+               "{\"\\u006b\":1,\"k\":2}",
+               "{\"k\":1,\"\\u006b\":2}",
+               "{\"\\u006b\":1,\"\\u006b\":2}",
+               "{\"a\":1,\"a\":2,\"b\":3,\"b\":4}",
+               "[[[[[1]]]]]"}) {
+        inputs.emplace_back(input);
+      }
+      inputs.emplace_back("\"" + std::string(200, 'x') + "\"");
+      inputs.emplace_back("\"\\u0041" + std::string(200, 'b') + "\\n\"");
+      inputs.emplace_back(build_nested_arrays(127));
+      inputs.emplace_back(build_nested_arrays(130));
+      inputs.emplace_back(build_large_records(32));
+      inputs.emplace_back("{\"a\":\"" + std::string(4096, 'z') + "\"}");
+
+      std::string bad_utf8{"\""};
+      bad_utf8.append(80, 'a');
+      bad_utf8.push_back(static_cast<char>(0xC3));
+      bad_utf8.push_back('"');
+      inputs.push_back(bad_utf8);
+
+      for (const std::string& input : inputs) {
+        expect_borrowed_parity(input, parse_options{}, facade,
+                               "borrowed default parity");
+        parse_options first_wins;
+        first_wins.duplicates =
+            reflect::engine::format::duplicate_keys::first_wins;
+        expect_borrowed_parity(input, first_wins, facade,
+                               "borrowed first_wins parity");
+        parse_options reject;
+        reject.duplicates =
+            reflect::engine::format::duplicate_keys::reject;
+        expect_borrowed_parity(input, reject, facade,
+                               "borrowed reject parity");
+      }
+
+      for (const std::string_view invalid : {
+               "", " ", "[1,]", "{\"a\":1,", "\"unterminated",
+               "\"bad\\x\"", "\"unpaired\\ud800\"", "{\"a\":1} trailing",
+               "[1 2]", "tru", "01", "1e309", "{\"a\":\"\\uD83D\"}",
+               "{\"a\":1,}", "{]", "[1,2", "\t\n[]x"}) {
+        expect_borrowed_parity(std::string{invalid}, parse_options{}, facade,
+                               "borrowed error parity");
+      }
+
+      parse_options deep;
+      deep.max_depth = 4096;
+      expect_borrowed_parity(build_nested_arrays(1024), deep, facade,
+                             "borrowed depth 1024 parity");
+      expect_borrowed_parity(build_nested_arrays(1025), deep, facade,
+                             "borrowed depth 1025 parity");
+
+      // Stored options apply to parse_borrowed and are not modified by the
+      // explicit-options overload.
+      parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      facade.set_options(first_wins);
+      const padded_string duplicate{"{\"k\":1,\"k\":2}"};
+      auto stored = facade.parse_borrowed(padded_string_view{duplicate});
+      if (!stored) {
+        fail("stored-options borrowed parse failed");
+      }
+      check_eq(stored->root()["k"].as_int64(), std::int64_t{1});
+      const padded_string duplicate_again{"{\"k\":1,\"k\":2}"};
+      auto explicit_last =
+          facade.parse_borrowed(padded_string_view{duplicate_again},
+                                parse_options{});
+      if (!explicit_last) {
+        fail("explicit-options borrowed parse failed");
+      }
+      check_eq(explicit_last->root()["k"].as_int64(), std::int64_t{2});
+      check_eq(facade.options().duplicates,
+               reflect::engine::format::duplicate_keys::first_wins);
+
+      // validate_dom follows the borrowed path with identical diagnostics.
+      for (const std::string& input : inputs) {
+        auto baseline = reflect::json::parse(input);
+        const padded_string padded{input};
+        auto validated = facade.validate_dom(padded_string_view{padded});
+        if (baseline.has_value() != validated.has_value()) {
+          fail("borrowed validate_dom success mismatch for " + quote(input));
+        }
+        if (!baseline) {
+          expect_errors_equal(validated.error(), baseline.error(),
+                              "borrowed validate_dom error parity");
+        }
+      }
+    }};
+
+// @test dom.borrowed.zero_copy_lifetime
+[[maybe_unused]] static const registrar test_dom_borrowed_zero_copy_lifetime{
+    "dom.borrowed.zero_copy_lifetime", [] {
+      parser facade;
+      padded_string buffer;
+      buffer.reserve(128);
+      const std::string first =
+          "{\"a\":\"hello\",\"b\":\"x\\ny\",\"c\":12.5,"
+          "\"\\u0064\":\"owned\"}";
+      buffer.assign(first);
+      auto parsed = facade.parse_borrowed(padded_string_view{buffer});
+      if (!parsed) {
+        fail("zero-copy parse failed: " +
+             reflect::test::describe(parsed.error()));
+      }
+      document doc = std::move(*parsed);
+      check_eq(doc.root()["a"].as_string(), "hello");
+      check_eq(doc.root()["b"].as_string(), "x\ny");
+      check_eq(doc.root()["c"].as_double(), 12.5);
+      check_eq(doc.root()["d"].as_string(), "owned");
+      check(view_within_buffer(doc.root()["a"].as_string(), buffer),
+            "unescaped string borrows caller buffer");
+      check(view_within_buffer(doc.root().key_at(0), buffer),
+            "unescaped key borrows caller buffer");
+      check(!view_within_buffer(doc.root()["b"].as_string(), buffer),
+            "escaped string is decoded into document storage");
+      check(!view_within_buffer(doc.root().key_at(3), buffer),
+            "escaped key is decoded into document storage");
+
+      // Mutating the live buffer while the document exists is outside the
+      // stable-value contract; memory remains safe while the buffer lives,
+      // borrowed views follow the bytes, and decoded views keep their own
+      // storage. Callers must treat mutation as invalidating the document.
+      const std::string second =
+          "{\"a\":\"HELLO\",\"b\":\"x\\ny\",\"c\":12.5,"
+          "\"\\u0064\":\"owned\"}";
+      check_eq(second.size(), first.size());
+      buffer.assign(second);
+      check_eq(doc.root()["a"].as_string(), "HELLO");
+      check_eq(doc.root()["b"].as_string(), "x\ny");
+      check_eq(doc.root()["d"].as_string(), "owned");
+      auto second_baseline = reflect::json::parse(second);
+      if (!second_baseline) {
+        fail("baseline parse failed after mutation");
+      }
+      check_eq(reflect::json::stringify(doc),
+               reflect::json::stringify(*second_baseline));
+
+      // A document whose ranges are all decoded owns every byte it reads and
+      // stays valid after the caller buffer is destroyed.
+      document decoded_only;
+      {
+        padded_string scoped{
+            "{\"\\u0076alue\":\"line\\nbreak\"}"};
+        auto borrowed = facade.parse_borrowed(padded_string_view{scoped});
+        if (!borrowed) {
+          fail("scoped borrowed parse failed");
+        }
+        decoded_only = std::move(*borrowed);
+      }
+      check_eq(decoded_only.root()["value"].as_string(), "line\nbreak");
+      check_eq(reflect::json::stringify(decoded_only),
+               "{\"value\":\"line\\nbreak\"}");
+
+      // parse_into_borrowed reuses structural capacity and follows the same
+      // borrow contract; failure resets the document.
+      padded_string reused;
+      reused.reserve(128);
+      reused.assign("{\"borrowed\":\"text\",\"esc\":\"a\\nb\"}");
+      document slot;
+      auto into = facade.parse_into_borrowed(slot, padded_string_view{reused});
+      if (!into) {
+        fail("parse_into_borrowed failed");
+      }
+      check(view_within_buffer(slot.root()["borrowed"].as_string(), reused),
+            "parse_into_borrowed string borrows caller buffer");
+      check_eq(slot.root()["esc"].as_string(), "a\nb");
+      const padded_string broken{"["};
+      auto failed =
+          facade.parse_into_borrowed(slot, padded_string_view{broken});
+      if (failed) {
+        fail("parse_into_borrowed accepted broken input");
+      }
+      check_eq(slot.node_count(), std::size_t{0});
+      check(slot.empty(), "failed parse_into_borrowed resets document");
+    }};
+
+// @test dom.borrowed.reuse_and_workspace
+[[maybe_unused]] static const registrar test_dom_borrowed_reuse_and_workspace{
+    "dom.borrowed.reuse_and_workspace", [] {
+      parser facade;
+      padded_string first_input{
+          "{\"id\":1,\"name\":\"first\",\"tags\":[\"a\",\"b\"]}"};
+      padded_string second_input{
+          "{\"id\":2,\"name\":\"second\",\"nested\":[1,2,3],"
+          "\"escaped\":\"x\\ty\"}"};
+      auto first = facade.parse_borrowed(padded_string_view{first_input});
+      auto second = facade.parse_borrowed(padded_string_view{second_input});
+      if (!first || !second) {
+        fail("repeated borrowed parse failed");
+      }
+      check_eq(first->root()["id"].as_int64(), std::int64_t{1});
+      check_eq(first->root()["name"].as_string(), "first");
+      check_eq(second->root()["id"].as_int64(), std::int64_t{2});
+      check_eq(second->root()["name"].as_string(), "second");
+      check_eq(second->root()["escaped"].as_string(), "x\ty");
+
+      parse_options last_wins;
+      last_wins.duplicates =
+          reflect::engine::format::duplicate_keys::last_wins;
+      parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      parse_options reject;
+      reject.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+
+      padded_string bad{"{\"broken\":"};
+      for (int iteration = 0; iteration < 8; ++iteration) {
+        auto bad_result = facade.parse_borrowed(padded_string_view{bad});
+        auto bad_baseline = reflect::json::parse("{\"broken\":");
+        if (bad_result || bad_baseline) {
+          fail("malformed borrowed input accepted during reuse loop");
+        }
+        expect_errors_equal(bad_result.error(), bad_baseline.error(),
+                            "reuse loop error parity");
+        padded_string good{"{\"dup\":1,\"dup\":2,"
+                           "\"\\u006b\":3,\"k\":4,\"text\":\"ok\"}"};
+        const std::string good_text{good.data(), good.size()};
+        for (const parse_options& options :
+             {last_wins, first_wins, reject}) {
+          expect_borrowed_parity(good_text, options, facade,
+                                 "reuse loop borrowed parity");
+        }
+        auto actual =
+            facade.parse_borrowed(padded_string_view{good}, last_wins);
+        if (!actual) {
+          fail("good borrowed parse failed after failure");
+        }
+        check_eq(actual->root()["dup"].as_int64(), std::int64_t{2});
+        check_eq(actual->root()["k"].as_int64(), std::int64_t{4});
+      }
+
+      // A moved parser keeps its workspace and options.
+      parser moved = std::move(facade);
+      padded_string moved_input{"{\"moved\":true}"};
+      auto moved_doc =
+          moved.parse_borrowed(padded_string_view{moved_input});
+      if (!moved_doc) {
+        fail("moved parser borrowed parse failed");
+      }
+      check_eq(moved_doc->root()["moved"].as_bool(), true);
+      parser assigned;
+      assigned = std::move(moved);
+      padded_string assigned_input{"{\"assigned\":7}"};
+      auto assigned_doc =
+          assigned.parse_borrowed(padded_string_view{assigned_input});
+      if (!assigned_doc) {
+        fail("move-assigned parser borrowed parse failed");
+      }
+      check_eq(assigned_doc->root()["assigned"].as_int64(), std::int64_t{7});
+    }};
+
+// @test dom.parser.parse_into_reuse
+[[maybe_unused]] static const registrar test_dom_parser_parse_into_reuse{
+    "dom.parser.parse_into_reuse", [] {
+      parser facade;
+      const std::string first = build_large_records(64);
+      const std::string second =
+          "{\"name\":\"second\",\"values\":[1,2,3,4],\"esc\":\"a\\nb\"}";
+      auto baseline_first = reflect::json::parse(first);
+      if (!baseline_first) {
+        fail("baseline first parse failed");
+      }
+      document out;
+      auto first_result = facade.parse_into(out, first);
+      if (!first_result) {
+        fail("parse_into first failed: " +
+             reflect::test::describe(first_result.error()));
+      }
+      expect_documents_equal(out, *baseline_first, "parse_into first");
+      const std::size_t first_capacity = out.capacity();
+      check(first_capacity >= out.node_count(),
+            "parse_into capacity covers the document");
+
+      auto repeat_result = facade.parse_into(out, first);
+      if (!repeat_result) {
+        fail("parse_into repeat failed");
+      }
+      check_eq(out.capacity(), first_capacity);
+      check_eq(out.root().size(), std::size_t{64});
+      check_eq(out.root()[63]["id"].as_int64(), std::int64_t{63});
+      expect_documents_equal(out, *baseline_first, "parse_into repeat");
+
+      auto second_result = facade.parse_into(out, second);
+      if (!second_result) {
+        fail("parse_into second failed");
+      }
+      auto baseline_second = reflect::json::parse(second);
+      if (!baseline_second) {
+        fail("baseline second parse failed");
+      }
+      expect_documents_equal(out, *baseline_second, "parse_into second");
+      check_eq(out.root()["esc"].as_string(), "a\nb");
+
+      // Failure returns the exact error and resets out to an empty document.
+      auto failed = facade.parse_into(out, "{\"broken\":");
+      auto failed_baseline = reflect::json::parse("{\"broken\":");
+      if (failed || failed_baseline) {
+        fail("parse_into accepted broken input");
+      }
+      expect_errors_equal(failed.error(), failed_baseline.error(),
+                          "parse_into error parity");
+      check_eq(out.node_count(), std::size_t{0});
+      check(out.empty(), "failed parse_into resets document");
+
+      auto recovered = facade.parse_into(out, "{\"ok\":true}");
+      if (!recovered) {
+        fail("parse_into after failure failed");
+      }
+      check_eq(out.root()["ok"].as_bool(), true);
+
+      // Explicit options override stored options for that call only.
+      parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      auto explicit_result =
+          facade.parse_into(out, "{\"k\":1,\"k\":2}", first_wins);
+      if (!explicit_result) {
+        fail("parse_into explicit options failed");
+      }
+      check_eq(out.root()["k"].as_int64(), std::int64_t{1});
+      check_eq(facade.options().duplicates,
+               reflect::engine::format::duplicate_keys::last_wins);
+      facade.set_options(first_wins);
+      auto stored_result = facade.parse_into(out, "{\"k\":1,\"k\":2}");
+      if (!stored_result) {
+        fail("parse_into stored options failed");
+      }
+      check_eq(out.root()["k"].as_int64(), std::int64_t{1});
+      facade.set_options(parse_options{});
+
+      // Padded view overload parses owned text and keeps document ownership.
+      padded_string padded{"{\"padded\":\"value\"}"};
+      auto padded_result = facade.parse_into(out, padded_string_view{padded});
+      if (!padded_result) {
+        fail("parse_into padded view failed");
+      }
+      check_eq(out.root()["padded"].as_string(), "value");
+
+      // Move-assigned parser still reuses slots.
+      parser moved;
+      moved = std::move(facade);
+      auto moved_result = moved.parse_into(out, "[1,2,3]");
+      if (!moved_result) {
+        fail("moved parser parse_into failed");
+      }
+      check_eq(out.root().size(), std::size_t{3});
+      check_eq(out.root()[2].as_int64(), std::int64_t{3});
     }};
 
 }  // namespace
