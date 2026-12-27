@@ -9,6 +9,13 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <system_error>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 import reflect.sanitize.runtime;
 import reflect.sanitize.core;
@@ -73,6 +80,33 @@ const config_error& expect_config_error(const Result& result,
                         std::string{config_error_name(result.error().code_id)});
   }
   return result.error();
+}
+
+long process_identifier() noexcept {
+#if defined(_WIN32)
+  return static_cast<long>(::_getpid());
+#else
+  return static_cast<long>(::getpid());
+#endif
+}
+
+std::filesystem::path make_unique_replay_dir(std::string_view prefix) {
+  const std::filesystem::path base =
+      std::filesystem::temp_directory_path();
+  const std::string stem =
+      std::string{prefix} + "-" + std::to_string(process_identifier());
+  for (std::size_t attempt = 0;; ++attempt) {
+    const std::filesystem::path candidate =
+        base / (stem + "-" + std::to_string(attempt));
+    std::error_code error;
+    if (std::filesystem::create_directories(candidate, error)) {
+      return candidate;
+    }
+    if (error) {
+      reflect::test::fail("cannot create temporary directory '" +
+                          candidate.string() + "': " + error.message());
+    }
+  }
 }
 
 }  // namespace
@@ -566,12 +600,10 @@ const config_error& expect_config_error(const Result& result,
                    "1f20015ad"});
 
       const std::filesystem::path root =
-          std::filesystem::temp_directory_path() /
-          "reflectsan-replay-artifact-test";
+          make_unique_replay_dir("reflectsan-replay-artifact-test");
       std::error_code cleanup_error;
-      std::filesystem::remove_all(root, cleanup_error);
-      std::filesystem::create_directories(root, cleanup_error);
-      check(!cleanup_error, "temporary artifact root created");
+      check(std::filesystem::is_directory(root),
+            "temporary artifact root created");
 
       runtime_options options = collect_options();
       options.selected_mode = mode::fuzz;

@@ -10,7 +10,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "reflectsan_rt.h"
 
@@ -28,6 +35,35 @@ void check(bool condition, const char* what) {
   if (!condition) {
     std::fprintf(stderr, "FAIL: %s\n", what);
     ++failures;
+  }
+}
+
+long process_identifier() noexcept {
+#if defined(_WIN32)
+  return static_cast<long>(::_getpid());
+#else
+  return static_cast<long>(::getpid());
+#endif
+}
+
+std::filesystem::path make_unique_replay_root(std::string_view prefix) {
+  const std::filesystem::path base =
+      std::filesystem::temp_directory_path();
+  const std::string stem =
+      std::string{prefix} + "-" + std::to_string(process_identifier());
+  for (std::size_t attempt = 0;; ++attempt) {
+    const std::filesystem::path candidate =
+        base / (stem + "-" + std::to_string(attempt));
+    std::error_code error;
+    if (std::filesystem::create_directories(candidate, error)) {
+      return candidate;
+    }
+    if (error) {
+      std::fprintf(stderr, "FAIL: cannot create temporary directory '%s': %s\n",
+                   candidate.string().c_str(), error.message().c_str());
+      ++failures;
+      return {};
+    }
   }
 }
 
@@ -1263,12 +1299,12 @@ void test_replay_artifact_writer() {
             &option_error) == 1,
         "replay writer options parsed");
   const std::filesystem::path root =
-      std::filesystem::temp_directory_path() /
-      "reflectsan-rt-replay-parity-test";
+      make_unique_replay_root("reflectsan-rt-replay-parity-test");
   std::error_code cleanup_error;
-  std::filesystem::remove_all(root, cleanup_error);
-  std::filesystem::create_directories(root, cleanup_error);
-  check(!cleanup_error, "replay temp root created");
+  check(!root.empty(), "replay temp root created");
+  if (root.empty()) {
+    return;
+  }
   const std::string root_text = root.string();
   check(root_text.size() < REFLECTSAN_RT_ARTIFACT_DIR_CAPACITY,
         "replay temp root fits");
