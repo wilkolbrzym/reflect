@@ -16,6 +16,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, ci, docs, json, parser, performance, tests, tooling:** Add padded input types and stateful DOM parser facade ([#214](https://github.com/wilkolbrzym/reflect/pull/214)).
 - **api, ci, docs, json, tests, tooling:** Add on-demand JSON Pointer queries and token-sequence setters ([#305](https://github.com/wilkolbrzym/reflect/pull/305)).
 - **api, docs, json, reflection, tests:** Add DOM iteration views and diagnostic helpers ([#211](https://github.com/wilkolbrzym/reflect/pull/211)).
+- **api, build, ci, docs, json, tests, tooling:** Add unified cross-format facade over engine format contract ([#213](https://github.com/wilkolbrzym/reflect/pull/213)).
 
 ### Changed
 
