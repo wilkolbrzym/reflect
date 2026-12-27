@@ -80,6 +80,8 @@ Standard library headers appear only in the global module fragment.
 | `reflect.json.builder` | `src/formats/json/builder.cppm` |
 | `reflect.json.io` | `src/formats/json/io.cppm` |
 | `reflect.json.patch` | `src/formats/json/patch.cppm` |
+| `reflect.json.pointer` | `src/formats/json/pointer.cppm` |
+| `reflect.json.dom` | `src/formats/json/dom.cppm` |
 | `reflect.json.format` | `src/formats/json/format.cppm` |
 | `reflect.json` | `src/formats/json/json.cppm` |
 | `reflect` | `src/reflect.cppm` |
@@ -87,8 +89,8 @@ Standard library headers appear only in the global module fragment.
 The project umbrella `reflect` exports `reflect.simd`, `reflect.engine`,
 `reflect.engine.reflection`, `reflect.engine.format`, `reflect.format`, and
 `reflect.json`. The JSON umbrella exports scanner, clean, on-demand, stream,
-validate, parser, serializer, reflection, builder, io, patch, and format
-adapter modules.
+validate, parser, serializer, reflection, builder, io, patch, pointer, dom, and
+format adapter modules.
 
 ## Engine document model
 
@@ -358,7 +360,7 @@ made.
 ## Tests and CI
 
 - Tests are grouped by domain under `tests/<domain>/` (`engine`, `parser`,
-  `scanner`, `ondemand`, `clean`, `builder`, `stream`, `patch`, `api`,
+  `scanner`, `ondemand`, `clean`, `builder`, `stream`, `patch`, `api`, `dom`,
   `stability`, `simd`, `architecture`, `conformance`, plus `framework` and
   `fuzz` harness directories).
 - Each behavior has a named test registered with CTest via a `// @test` marker;
@@ -367,10 +369,9 @@ made.
   and currently reports 2.21x (41,520 test LOC / 18,775 library LOC).
 - Test labels match suite names such as `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
-  `reflection`, `inheritance`, `format`, `builder`, `io`, `patch`, `dom_api`,
-  `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`, `api`, `clean`,
-  `style`, and
-  `architecture`.
+  `reflection`, `inheritance`, `format`, `builder`, `io`, `patch`, `dom`,
+  `dom_api`, `stability`, `final`, `perf_dom`, `perf_typed`, `perf_simd`,
+  `api`, `clean`, `style`, and `architecture`.
 - `scripts/ci/select_tests.py` maps changed paths to labels and expands
   dependencies (for example, SIMD changes select scanner/on-demand/parser
   tests; format contract changes select format and reflection tests). Pull

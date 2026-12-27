@@ -63,6 +63,8 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   deterministic `diff`/`diff_json`.
 - [pointer](json/pointer.md): `reflect.json.pointer` - RFC 6901 token
   parse/format and `resolve`/`find`/`contains` DOM lookup.
+- [DOM](json/dom.md): `reflect.json.dom` - padded input types and stateful DOM
+  parser facade.
 
 The module-level compatibility entry point is
 [api-reference.md](../api-reference.md).
@@ -94,6 +96,7 @@ The module-level compatibility entry point is
 | `reflect.json.io` | `import reflect.json.io;` | [json/io.md](json/io.md) |
 | `reflect.json.patch` | `import reflect.json.patch;` | [json/patch.md](json/patch.md) |
 | `reflect.json.pointer` | `import reflect.json.pointer;` | [json/pointer.md](json/pointer.md) |
+| `reflect.json.dom` | `import reflect.json.dom;` | [json/dom.md](json/dom.md) |
 | `reflect.json.stream` | `import reflect.json.stream;` | [json/stream.md](json/stream.md) |
 | `reflect.json.validate` | `import reflect.json.validate;` | [json/validate.md](json/validate.md) |
 | `reflect.json.format` | `import reflect.json.format;` | [format-api.md](format-api.md) |

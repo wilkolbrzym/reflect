@@ -149,6 +149,7 @@ and aliases). `reflect.json.clean` also exposes the clean functions in
 - Clean imports engine, format, parser, scanner, and serializer.
 - Patch imports engine, format, parser.
 - Pointer imports engine only.
+- Dom imports engine, format, parser, stream, and validate.
 - Stream imports engine, format, reflection, and on-demand.
 - Validate imports engine, format, clean, scanner, stream.
 - Builder imports engine, format, reflection, serializer.
