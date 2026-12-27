@@ -85,6 +85,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs:** Docs: Align ReflectSan report contract with implementation ([#401](https://github.com/wilkolbrzym/reflect/pull/401)).
 - **ci, docs:** Docs: Align witness overhead range with benchmark matrix ([#403](https://github.com/wilkolbrzym/reflect/pull/403)).
 - **ci, docs, tooling:** Docs: Update ReflectSan implemented and proposed status ([#414](https://github.com/wilkolbrzym/reflect/pull/414)).
+- **json, performance, simd, tests:** Performance: Optimize digit parsing, AVX2 classification, and whitespace skipping ([#314](https://github.com/wilkolbrzym/reflect/pull/314)).
 
 ### Fixed
 
