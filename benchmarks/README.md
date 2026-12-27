@@ -113,9 +113,10 @@ GCC/Clang result tables.
 
 All benchmarks are compiled against `reflect::reflect` with warnings-as-errors
 when `REFLECT_WARNINGS_AS_ERRORS=ON`. The reproducible Release commands use
-`-O3 -DNDEBUG -march=native` (GCC 16 additionally needs `-fno-builtin-memcpy`
-for its scanner snapshot workaround; Clang 23 does not). No LTO is enabled;
-`--isa` still forces a specific SIMD path at runtime through `reflect.simd`.
+`-O3 -DNDEBUG -march=native` (GCC 16 additionally uses `-fno-builtin-memcpy`,
+applied automatically by the Reflect target and benchmark harnesses for its
+ealias snapshot workaround; Clang 23 does not). No LTO is enabled; `--isa`
+still forces a specific SIMD path at runtime through `reflect.simd`.
 
 ## Payloads and modes
 
@@ -294,8 +295,9 @@ ISA discovery list under QEMU excludes AVX-512 automatically.
 Native ARM64 runs use the `ubuntu-24.04-arm` GitHub runner with GCC 16
 (`arm64-neon-native` job). For a local emulated cross build, install
 `qemu-user` and the GCC 16 aarch64 cross toolchain
-(`g++-16-aarch64-linux-gnu`, `libstdc++-16-dev-arm64-cross`,
-`libc6-dev-arm64-cross`), then configure with the provided toolchain:
+(`gcc-16-aarch64-linux-gnu`, `g++-16-aarch64-linux-gnu`,
+`libstdc++-16-dev-arm64-cross`, `libc6-dev-arm64-cross`), then configure with
+the provided toolchain:
 
 ```bash
 cmake -S . -B build/bench-arm-cross -G Ninja \
@@ -310,10 +312,12 @@ BENCH_ARGS="--iterations 5" \
 bash scripts/ci/run_benchmarks.sh build/bench-arm-cross bench-results/arm-qemu
 ```
 
-Use a GCC 16 cross compiler for module cross-builds. The GCC 14 cross compiler
-available in the ubuntu-24.04 archive has a named-module TLS guard linking bug
-on this codebase, so the Actions workflow benchmarks NEON natively on the
-ARM64 runner instead.
+Use a GCC 16 cross compiler for module cross-builds. The toolchain selects
+matching C and C++ cross drivers (overridable with `AARCH64_CC` and
+`AARCH64_CXX`) and fails at configure time for GCC 14 and older. The GCC 14
+cross compiler available in the ubuntu-24.04 archive has a named-module TLS
+guard linking bug on this codebase, so the Actions workflow benchmarks NEON
+natively on the ARM64 runner instead.
 
 ## CI matrix
 

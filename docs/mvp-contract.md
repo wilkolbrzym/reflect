@@ -262,8 +262,8 @@ result.
 
 - CMake 4.0 or newer, Ninja generator.
 - `FILE_SET CXX_MODULES`; no headers in the library.
-- Presets: `gcc-debug`, `gcc-release` (`g++-16`), `clang-debug`, `clang-release`
-  (`clang++-23`).
+- Presets: `gcc-debug`, `gcc-release` (`gcc-16`/`g++-16`), `clang-debug`,
+  `clang-release` (`clang-23`/`clang++-23`).
 - Warnings are errors in presets.
 - Tests, examples, and benchmarks are separate targets linking `reflect::reflect`.
 

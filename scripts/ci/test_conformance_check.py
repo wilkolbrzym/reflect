@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -880,6 +882,207 @@ def main() -> int:
         "benchmarks.yml push path filter has positive pattern after "
         "negation: src/**",
     )
+    expect_error(
+        "preset missing C compiler",
+        lambda root: (root / "CMakePresets.json").write_text(
+            (root / "CMakePresets.json")
+            .read_text(encoding="utf-8")
+            .replace('        "CMAKE_C_COMPILER": "gcc-16",\n', "", 1),
+            encoding="utf-8",
+        ),
+        "CMakePresets.json preset gcc-debug must set CMAKE_C_COMPILER to gcc-16",
+    )
+    expect_error(
+        "preset mismatched C compiler",
+        lambda root: (root / "CMakePresets.json").write_text(
+            (root / "CMakePresets.json")
+            .read_text(encoding="utf-8")
+            .replace(
+                '        "CMAKE_C_COMPILER": "clang-23",\n'
+                '        "CMAKE_CXX_COMPILER": "clang++-23"',
+                '        "CMAKE_C_COMPILER": "gcc-16",\n'
+                '        "CMAKE_CXX_COMPILER": "clang++-23"',
+                1,
+            ),
+            encoding="utf-8",
+        ),
+        "CMakePresets.json preset clang-debug must set CMAKE_C_COMPILER to clang-23",
+    )
+    expect_error(
+        "missing GCC 16 library workaround",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "target_compile_options(${target} PUBLIC -fno-builtin-memcpy)",
+                "target_compile_options(${target} PUBLIC -O2)",
+                1,
+            ),
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt GCC 16 ealias workaround must apply "
+        "-fno-builtin-memcpy to the reflect library target",
+    )
+    expect_error(
+        "aarch64 C compiler set to C++ driver",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+            .read_text(encoding="utf-8")
+            .replace(
+                'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CC}")',
+                'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CXX}")',
+            ),
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must not set CMAKE_C_COMPILER to the C++ cross driver",
+    )
+    expect_error(
+        "aarch64 GCC 14 fallback",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+            .read_text(encoding="utf-8")
+            + "\nfind_program(X NAMES aarch64-linux-gnu-g++-14)\n",
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must not fall back to GCC 14 driver",
+    )
+    expect_error(
+        "aarch64 GCC version guard",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+            .read_text(encoding="utf-8")
+            .replace("if(major LESS 16)", "if(major LESS 14)"),
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must reject GCC 14 and older and require GCC 16",
+    )
+    expect_error(
+        "aarch64 mismatched C and C++ compilers",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+            .read_text(encoding="utf-8")
+            .replace(
+                'if(NOT "${REFLECT_AARCH64_CC_VERSION_MAJOR}" STREQUAL',
+                'if(NOT "${REFLECT_AARCH64_CC_MAJOR}" STREQUAL',
+            ),
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must reject mismatched C and C++ GCC major versions",
+    )
+
+    cmake = shutil.which("cmake")
+    check(cmake is not None, "cmake executable is required for toolchain self-test")
+    if cmake is not None:
+        toolchain_path = (
+            ROOT / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        )
+
+        def run_toolchain(
+            drivers: dict[str, str], extra_env: dict[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            with tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                bindir = base / "bin"
+                bindir.mkdir()
+                for name, version in drivers.items():
+                    driver = bindir / name
+                    driver.write_text(
+                        "#!/bin/sh\n"
+                        'if [ "$1" = "-dumpversion" ]; then\n'
+                        f"  echo {version}\n"
+                        "  exit 0\n"
+                        "fi\n"
+                        "exit 1\n",
+                        encoding="utf-8",
+                    )
+                    driver.chmod(0o755)
+                script = base / "check.cmake"
+                script.write_text(
+                    f'include("{toolchain_path}")\n'
+                    'message(STATUS "C=${CMAKE_C_COMPILER}")\n'
+                    'message(STATUS "CXX=${CMAKE_CXX_COMPILER}")\n',
+                    encoding="utf-8",
+                )
+                env = os.environ.copy()
+                env["PATH"] = str(bindir)
+                env.pop("AARCH64_CC", None)
+                env.pop("AARCH64_CXX", None)
+                if extra_env:
+                    env.update(extra_env)
+                return subprocess.run(
+                    [cmake, "-P", str(script)],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+
+        result = run_toolchain(
+            {
+                "aarch64-linux-gnu-gcc-16": "16.0.1",
+                "aarch64-linux-gnu-g++-16": "16.0.1",
+            }
+        )
+        check(
+            result.returncode == 0
+            and "C=" in result.stdout
+            and "aarch64-linux-gnu-gcc-16" in result.stdout
+            and "CXX=" in result.stdout
+            and "aarch64-linux-gnu-g++-16" in result.stdout,
+            "aarch64 toolchain must select separate GCC 16 C and C++ drivers: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
+        result = run_toolchain(
+            {
+                "aarch64-linux-gnu-gcc": "14.2.0",
+                "aarch64-linux-gnu-g++": "14.2.0",
+            }
+        )
+        check(
+            result.returncode != 0
+            and "GCC 16 or newer is required" in (result.stdout + result.stderr),
+            "aarch64 toolchain must reject an unversioned GCC 14 driver: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
+        result = run_toolchain({"aarch64-linux-gnu-g++-16": "16.0.1"})
+        check(
+            result.returncode != 0
+            and "No aarch64 GCC 16 C cross compiler found"
+            in (result.stdout + result.stderr),
+            "aarch64 toolchain must require a separate C cross compiler: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
+        result = run_toolchain(
+            {"custom-gcc": "16.0.1", "custom-g++": "16.0.1"},
+            {"AARCH64_CC": "custom-gcc", "AARCH64_CXX": "custom-g++"},
+        )
+        check(
+            result.returncode == 0
+            and "custom-gcc" in result.stdout
+            and "custom-g++" in result.stdout,
+            "aarch64 toolchain must honor AARCH64_CC and AARCH64_CXX overrides: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
+        result = run_toolchain(
+            {
+                "aarch64-linux-gnu-gcc-16": "16.0.1",
+                "aarch64-linux-gnu-g++-16": "17.0.0",
+            }
+        )
+        check(
+            result.returncode != 0
+            and "same GCC major version" in (result.stdout + result.stderr),
+            "aarch64 toolchain must reject mismatched C and C++ GCC versions: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
 
     if failures:
         for failure in failures:
