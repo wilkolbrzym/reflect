@@ -47,6 +47,7 @@ target_sources(
     stability/test_final_edge.cpp
     builder/test_builder.cpp
     builder/test_io.cpp
+    dom/test_dom.cpp
 )
 
 target_link_libraries(reflect_tests PRIVATE reflect::reflect)
@@ -134,6 +135,29 @@ if(TARGET reflectsan_rt)
   set_tests_properties(
     sanitize.rt.c_abi
     sanitize.rt.abi_parity
+    PROPERTIES
+      LABELS "unit;sanitize"
+      TIMEOUT 120
+  )
+
+  add_executable(
+    reflectsan_artifact_probe
+    sanitize/artifact_probe.cpp
+  )
+  target_link_libraries(reflectsan_artifact_probe PRIVATE reflect::reflect)
+  add_test(
+    NAME sanitize.artifacts.full
+    COMMAND reflectsan_artifact_probe
+      "${CMAKE_BINARY_DIR}/reflectsan-artifacts/full" full
+  )
+  add_test(
+    NAME sanitize.artifacts.fuzz
+    COMMAND reflectsan_artifact_probe
+      "${CMAKE_BINARY_DIR}/reflectsan-artifacts/fuzz" fuzz
+  )
+  set_tests_properties(
+    sanitize.artifacts.full
+    sanitize.artifacts.fuzz
     PROPERTIES
       LABELS "unit;sanitize"
       TIMEOUT 120

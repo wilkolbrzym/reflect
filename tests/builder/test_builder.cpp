@@ -255,6 +255,148 @@ void expect_builder_error(const builder& input, error_code code,
       check(!b.complete());
     }};
 
+// @test builder.root.construction_and_reuse
+[[maybe_unused]] static const registrar test_builder_root_construction_reuse{
+    "builder.root.construction_and_reuse", [] {
+      const auto check_root = [](builder& b, std::string_view expected) {
+        check(!b.empty());
+        check(b.complete());
+        check_eq(b.depth(), std::size_t{0});
+        const std::string output = str_ok(b);
+        check_eq(output, std::string{expected});
+        check(b.ok());
+        check(b.empty());
+        check(!b.complete());
+      };
+
+      builder scalar;
+      scalar.null();
+      check_root(scalar, "null");
+      scalar.boolean(true);
+      check_root(scalar, "true");
+      scalar.integer(-42);
+      check_root(scalar, "-42");
+      scalar.number(1.5);
+      check_root(scalar, "1.5");
+      scalar.string("text");
+      check_root(scalar, "\"text\"");
+
+      scalar.begin_array().integer(1).string("two").null().end_array();
+      check_root(scalar, "[1,\"two\",null]");
+      scalar.begin_object()
+          .key("a")
+          .begin_object()
+          .key("b")
+          .boolean(false)
+          .end_object()
+          .key("c")
+          .begin_array()
+          .end_array()
+          .end_object();
+      check_root(scalar, R"({"a":{"b":false},"c":[]})");
+      scalar.begin_array().end_array();
+      check_root(scalar, "[]");
+      scalar.begin_object().end_object();
+      check_root(scalar, "{}");
+
+      builder nested;
+      nested.begin_object()
+          .key("empty_object")
+          .begin_object()
+          .end_object()
+          .key("empty_array")
+          .begin_array()
+          .end_array()
+          .key("deep")
+          .begin_object()
+          .key("array")
+          .begin_array()
+          .begin_object()
+          .end_object()
+          .end_array()
+          .end_object()
+          .end_object();
+      check_root(nested, R"({"empty_object":{},"empty_array":[],"deep":{"array":[{}]}})");
+
+      builder reused;
+      for (int round = 0; round < 4; ++round) {
+        reused.begin_object()
+            .key("round")
+            .integer(round)
+            .key("values")
+            .begin_array()
+            .integer(round)
+            .string("v")
+            .end_array()
+            .end_object();
+        const document doc = build_ok(reused);
+        const std::string expected =
+            R"({"round":)" + std::to_string(round) +
+            R"(,"values":[)" + std::to_string(round) + R"(,"v"]})";
+        check_eq(reflect::json::stringify(doc), expected);
+        check(reused.ok());
+        check(reused.empty());
+        check(!reused.complete());
+      }
+
+      builder moved;
+      moved.begin_object().key("x").integer(1).end_object();
+      builder destination{std::move(moved)};
+      check_root(destination, R"({"x":1})");
+    }};
+
+// @test builder.root.error_recovery_and_stringify
+[[maybe_unused]] static const registrar test_builder_root_error_recovery{
+    "builder.root.error_recovery_and_stringify", [] {
+      builder b;
+      auto incomplete = b.build();
+      expect_build_error(incomplete, error_code::syntax,
+                         "cannot build: document has no root value");
+      check(b.ok() && b.empty());
+      b.begin_array().integer(1).end_array();
+      check_eq(str_ok(b), std::string{"[1]"});
+      check(b.empty());
+
+      b.null();
+      check(b.complete());
+      b.boolean(true);
+      expect_builder_error(b, error_code::trailing_data,
+                           "a root value is already present; call clear() "
+                           "before building another");
+      auto trailing_build = b.build();
+      expect_build_error(trailing_build, error_code::trailing_data,
+                         "a root value is already present; call clear() "
+                         "before building another");
+      b.clear();
+      check(b.ok() && b.empty());
+
+      b.begin_object()
+          .key("empty")
+          .begin_object()
+          .end_object()
+          .key("value")
+          .number(-2.5)
+          .end_object();
+      write_options pretty;
+      pretty.pretty = true;
+      pretty.indent = 2;
+      check_eq(str_ok(b, pretty),
+               std::string{"{\n  \"empty\": {},\n  \"value\": -2.5\n}"});
+      check(b.empty());
+
+      b.begin_object().key("a").integer(1).end_object();
+      b.clear();
+      b.begin_array().begin_object().key("b").null().end_object().end_array();
+      check_eq(str_ok(b), std::string{R"([{"b":null}])"});
+
+      builder first;
+      first.begin_object().key("x").integer(1).end_object();
+      builder second;
+      second.begin_array().integer(2).end_array();
+      first = std::move(second);
+      check_eq(str_ok(first), std::string{"[2]"});
+    }};
+
 // @test builder.scalar.null
 [[maybe_unused]] static const registrar test_builder_scalar_null{
     "builder.scalar.null", [] {

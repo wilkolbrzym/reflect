@@ -47,6 +47,7 @@
       "area: json": [
         "builder",
         "clean",
+        "dom",
         "io",
         "ondemand",
         "parser",
@@ -159,7 +160,7 @@
       "normal": 5,
       "asan": 5,
       "ubsan": 5,
-      "reflectsan": 15,
+      "reflectsan": 10,
       "fuzz": 2,
       "stress": 15
     },
@@ -167,7 +168,7 @@
       "normal": 20,
       "asan": 20,
       "ubsan": 20,
-      "reflectsan": 70,
+      "reflectsan": 60,
       "fuzz": 10,
       "stress": 120
     },
@@ -184,7 +185,7 @@
         "normal": 5,
         "asan": 5,
         "ubsan": 5,
-        "reflectsan": 20,
+        "reflectsan": 15,
         "fuzz": 2,
         "stress": 20
       },
@@ -192,7 +193,7 @@
         "normal": 5,
         "asan": 10,
         "ubsan": 10,
-        "reflectsan": 25,
+        "reflectsan": 20,
         "fuzz": 2,
         "stress": 30
       },
@@ -200,7 +201,7 @@
         "normal": 10,
         "asan": 15,
         "ubsan": 15,
-        "reflectsan": 40,
+        "reflectsan": 30,
         "fuzz": 5,
         "stress": 45
       },
@@ -208,7 +209,7 @@
         "normal": 15,
         "asan": 15,
         "ubsan": 15,
-        "reflectsan": 50,
+        "reflectsan": 40,
         "fuzz": 5,
         "stress": 60
       },
@@ -216,7 +217,7 @@
         "normal": 10,
         "asan": 10,
         "ubsan": 10,
-        "reflectsan": 35,
+        "reflectsan": 25,
         "fuzz": 3,
         "stress": 30
       }
@@ -382,6 +383,15 @@
       "scope": "ci"
     },
     {
+      "prefix": "src/",
+      "suffixes": [
+        ".md"
+      ],
+      "build": false,
+      "suites": [],
+      "scope": "docs-only"
+    },
+    {
       "exact": "src/reflect.cppm",
       "build": true,
       "full": true,
@@ -534,6 +544,25 @@
       "scope": "core"
     },
     {
+      "exact": "src/formats/json/pointer.cppm",
+      "build": true,
+      "suites": [
+        "api"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/dom.cppm",
+      "build": true,
+      "suites": [
+        "dom",
+        "parser",
+        "stream",
+        "validate"
+      ],
+      "scope": "core"
+    },
+    {
       "exact": "src/formats/json/json.cppm",
       "build": true,
       "suites": [
@@ -547,7 +576,8 @@
         "clean",
         "builder",
         "io",
-        "patch"
+        "patch",
+        "dom"
       ],
       "scope": "core"
     },
@@ -769,7 +799,8 @@
       "exact": "tests/ondemand/test_dom_api.cpp",
       "build": true,
       "suites": [
-        "dom_api"
+        "dom_api",
+        "ondemand"
       ],
       "scope": "tests"
     },
@@ -778,6 +809,22 @@
       "build": true,
       "suites": [
         "patch"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/pointer/test_pointer.cpp",
+      "build": true,
+      "suites": [
+        "api"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/dom/test_dom.cpp",
+      "build": true,
+      "suites": [
+        "dom"
       ],
       "scope": "tests"
     },
@@ -1116,6 +1163,11 @@
     },
     {
       "path": "scripts/ci/test_canary_release.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_run_external_compare.py",
       "workflow": "ci.yml",
       "job": "plan"
     },
