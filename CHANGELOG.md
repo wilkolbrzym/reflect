@@ -84,6 +84,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, json, performance, reflection, tests:** Performance: Close scalar float and double parse gap ([#303](https://github.com/wilkolbrzym/reflect/pull/303)).
 - **docs:** Docs: Align ReflectSan report contract with implementation ([#401](https://github.com/wilkolbrzym/reflect/pull/401)).
 - **ci, docs:** Docs: Align witness overhead range with benchmark matrix ([#403](https://github.com/wilkolbrzym/reflect/pull/403)).
+- **ci, docs, tooling:** Docs: Update ReflectSan implemented and proposed status ([#414](https://github.com/wilkolbrzym/reflect/pull/414)).
 
 ### Fixed
 
