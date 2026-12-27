@@ -24,8 +24,9 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
 - [format](core/format.md): `reflect.engine.format` - `parse_options`,
   duplicate policy, depth clamping, format frontend contract and adapters.
 - [unified format API](format-api.md): `reflect.format` - generic
-  `parse`/`stringify`/`validate`/typed/stream entry points, compile-time
-  `format_traits` and concepts, and the `reflect.json` adapter.
+  `parse`/`stringify`/`validate`/typed/on-demand/stream entry points,
+  format-neutral stream framing options, compile-time `format_traits` and
+  concepts, and the `reflect.json` adapter.
 - [simd](core/simd.md): `reflect.simd` - ISA detection, dispatch and
   override, block masks, structural scans and integer parsing helpers.
 
