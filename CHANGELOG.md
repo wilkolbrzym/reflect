@@ -101,6 +101,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, ci, docs, json, performance, tests, tooling:** Performance: Add lazy stage1 cursor and lazy on-demand views ([#300](https://github.com/wilkolbrzym/reflect/pull/300)).
 - **build, ci, docs, json, performance, serializer, tests, tooling:** Performance: Streamline float and small/pretty serialization latency ([#297](https://github.com/wilkolbrzym/reflect/pull/297)).
 - **json, performance, tests:** Performance: Build JSON Patch diff paths lazily for unchanged subtrees ([#326](https://github.com/wilkolbrzym/reflect/pull/326)).
+- **ci, tooling:** CI: Enforce standard free GitHub-hosted runner labels ([#447](https://github.com/wilkolbrzym/reflect/pull/447)).
 
 ### Fixed
 
