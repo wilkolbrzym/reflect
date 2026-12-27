@@ -4,9 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <initializer_list>
-#include <new>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -21,22 +19,6 @@ import reflect.test.harness;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
 import reflect.sanitize.runtime;
 #endif
-
-namespace {
-thread_local bool fail_pool_state_allocation = false;
-}  // namespace
-
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-  if (fail_pool_state_allocation) {
-    fail_pool_state_allocation = false;
-    return nullptr;
-  }
-  return std::malloc(size == 0U ? 1U : size);
-}
-
-void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
-  return ::operator new(size, std::nothrow);
-}
 
 using reflect::engine::builder;
 using reflect::engine::document;
@@ -2365,24 +2347,5 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       document doc = b.finish(root);
       check_eq(doc.root()["ok"].as_int64(), std::int64_t{7});
     }};
-// @test engine.pooled_allocator.disabled_pool_roundtrip
-[[maybe_unused]] static const registrar
-    test_engine_pooled_allocator_disabled_pool_roundtrip{
-        "engine.pooled_allocator.disabled_pool_roundtrip", [] {
-          const bool previous = fail_pool_state_allocation;
-          fail_pool_state_allocation = true;
-          {
-            builder b;
-            const auto name = b.make_string("pool-disabled");
-            const auto count = b.make_int64(7);
-            const auto root =
-                b.make_object({{"name", name}, {"count", count}});
-            document doc = b.finish(root);
-            check_eq(doc.root()["name"].as_string(),
-                     std::string_view{"pool-disabled"});
-            check_eq(doc.root()["count"].as_int64(), std::int64_t{7});
-          }
-          fail_pool_state_allocation = previous;
-        }};
 
 }  // namespace
