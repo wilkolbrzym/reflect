@@ -275,7 +275,10 @@ class builder {
 
   staged_node* prepare_ready_slot() {
     if (stack_.empty()) {
-      root_.emplace();
+      // Assign instead of optional::emplace(): Clang 23 with libstdc++ 16
+      // rejects the emplace() overload set here because is_constructible_v
+      // is evaluated as false for this recursive staged_node type.
+      root_ = staged_node{};
       return &*root_;
     }
     frame& top = stack_.back();

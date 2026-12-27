@@ -1,6 +1,7 @@
 // ReflectSan Clang 23 new-pass-manager prototype pass.
 //
-// Deterministic proof-based check elision for integer division and remainder
+// Deterministic proof-based check elision for scalar integer arithmetic:
+// division and remainder checks, signed overflow checks, and shift exponent
 // checks. See docs/design/reflectsan.md sections 6.1, 7.4, and 8 for the
 // contract; docs/design/reflectsan-benchmark.md records measurements.
 
@@ -102,21 +103,45 @@ struct rule_result {
 };
 
 // Named rules from docs/design/reflectsan.md section 8 in fixed order. This
-// prototype slice evaluates the three rules that apply to integer division
-// and remainder checks: const-range, known-bits, and dominating-bounds. The
+// prototype slice evaluates the three rules that apply to scalar integer
+// arithmetic checks: const-range, known-bits, and dominating-bounds. The
 // remaining rules keep their documented names and order and can only decide
 // once their corresponding check classes are implemented.
 constexpr const char* rule_const_range = "const-range";
 constexpr const char* rule_known_bits = "known-bits";
 constexpr const char* rule_dominating_bounds = "dominating-bounds";
 
-llvm::StringRef check_class_name(bool division_by_zero) {
-  return division_by_zero ? "ubsan_division_by_zero"
-                          : "ubsan_division_overflow";
+enum class check_kind : std::uint8_t {
+  division_by_zero,
+  division_overflow,
+  signed_overflow,
+  shift_exponent,
+};
+
+const char* check_kind_suffix(check_kind kind) {
+  switch (kind) {
+    case check_kind::division_by_zero:
+      return "division_by_zero";
+    case check_kind::division_overflow:
+      return "division_overflow";
+    case check_kind::signed_overflow:
+      return "signed_overflow";
+    case check_kind::shift_exponent:
+      return "shift_exponent";
+  }
+  return "division_by_zero";
+}
+
+std::string check_class_name(check_kind kind) {
+  return std::string("ubsan_") + check_kind_suffix(kind);
+}
+
+std::string handler_name(check_kind kind) {
+  return std::string("__reflectsan_") + check_kind_suffix(kind);
 }
 
 struct planned_check {
-  bool division_by_zero = true;
+  check_kind kind = check_kind::division_by_zero;
   proof_status status = proof_status::checked;
   std::string rule{};
   std::uint32_t ordinal = 0;
@@ -139,8 +164,8 @@ struct site_record {
 
 struct candidate {
   llvm::Instruction* inst = nullptr;
-  llvm::Value* dividend = nullptr;
-  llvm::Value* divisor = nullptr;
+  llvm::Value* lhs = nullptr;
+  llvm::Value* rhs = nullptr;
   std::string file{};
   std::uint32_t line = 0;
   std::uint32_t column = 0;
@@ -249,8 +274,9 @@ bool instruction_writes_memory(const llvm::Instruction& instruction) {
 // Proves that `use_value` holds the same value as `guard_operand` at
 // `guard_point`. Equal SSA values match directly. For non-volatile,
 // non-atomic loads from the same pointer, there must be no instruction that
-// may write memory between the guard load and the use on the straight-line
-// single-predecessor path. Any unsupported shape returns false (unknown).
+// may write memory between the guard load and the use along a straight-line
+// single-successor chain. Any unsupported shape or a chain longer than 16
+// blocks returns false (unknown).
 bool value_matches_at_use(llvm::Value* guard_operand,
                           llvm::Value* use_value,
                           llvm::Instruction* guard_point,
@@ -282,7 +308,7 @@ bool value_matches_at_use(llvm::Value* guard_operand,
       seen_guard_load = true;
     }
     if (&instruction == guard_point) {
-      seen_guard_point = true;
+      seen_guard_point = seen_guard_load;
       break;
     }
   }
@@ -290,6 +316,9 @@ bool value_matches_at_use(llvm::Value* guard_operand,
     return false;
   }
   llvm::BasicBlock* use_block = use.getParent();
+  if (use_block == nullptr) {
+    return false;
+  }
   if (use_block == guard_block) {
     bool after_guard_load = false;
     for (llvm::Instruction& instruction : *guard_block) {
@@ -297,10 +326,16 @@ bool value_matches_at_use(llvm::Value* guard_operand,
         after_guard_load = true;
         continue;
       }
-      if (&instruction == &use) {
-        return after_guard_load;
+      if (!after_guard_load) {
+        continue;
       }
-      if (after_guard_load && instruction_writes_memory(instruction)) {
+      if (&instruction == &use) {
+        return true;
+      }
+      if (instruction.isTerminator()) {
+        continue;
+      }
+      if (instruction_writes_memory(instruction)) {
         return false;
       }
     }
@@ -312,16 +347,60 @@ bool value_matches_at_use(llvm::Value* guard_operand,
       after_guard_load = true;
       continue;
     }
-    if (after_guard_load && instruction_writes_memory(instruction)) {
+    if (!after_guard_load || instruction.isTerminator()) {
+      continue;
+    }
+    if (instruction_writes_memory(instruction)) {
       return false;
     }
   }
-  if (use_block == nullptr || use_block->getSinglePredecessor() != guard_block) {
-    return false;
+  llvm::BasicBlock* current = guard_block;
+  unsigned int steps = 0;
+  while (current != use_block) {
+    if (++steps > 16U) {
+      return false;
+    }
+    llvm::Instruction* terminator = current->getTerminator();
+    if (terminator == nullptr) {
+      return false;
+    }
+    llvm::BasicBlock* next = nullptr;
+    for (unsigned int index = 0; index < terminator->getNumSuccessors();
+         ++index) {
+      llvm::BasicBlock* successor = terminator->getSuccessor(index);
+      if (successor->getSinglePredecessor() != current) {
+        continue;
+      }
+      if (!dominators.dominates(successor, use_block)) {
+        continue;
+      }
+      if (next != nullptr) {
+        return false;
+      }
+      next = successor;
+    }
+    if (next == nullptr) {
+      return false;
+    }
+    current = next;
+    if (current == use_block) {
+      break;
+    }
+    for (llvm::Instruction& instruction : *current) {
+      if (instruction.isTerminator()) {
+        continue;
+      }
+      if (instruction_writes_memory(instruction)) {
+        return false;
+      }
+    }
   }
   for (llvm::Instruction& instruction : *use_block) {
     if (&instruction == &use) {
       return true;
+    }
+    if (instruction.isTerminator()) {
+      continue;
     }
     if (instruction_writes_memory(instruction)) {
       return false;
@@ -479,6 +558,433 @@ bool dominating_implies_not_equal(llvm::Function& function,
          branch_implies_not_equal(use, value, bad, dominators);
 }
 
+// Signed bounds proven by a dominating condition. Missing bounds are unknown.
+struct range_facts {
+  bool has_lower = false;
+  bool has_upper = false;
+  llvm::APInt lower = llvm::APInt(1, 0U);
+  llvm::APInt upper = llvm::APInt(1, 0U);
+};
+
+// Both facts hold: intersect the bounds.
+range_facts intersect_range_facts(const range_facts& lhs,
+                                  const range_facts& rhs) {
+  range_facts result;
+  if (lhs.has_lower && rhs.has_lower) {
+    result.has_lower = true;
+    result.lower = lhs.lower.sgt(rhs.lower) ? lhs.lower : rhs.lower;
+  } else if (lhs.has_lower) {
+    result.has_lower = true;
+    result.lower = lhs.lower;
+  } else if (rhs.has_lower) {
+    result.has_lower = true;
+    result.lower = rhs.lower;
+  }
+  if (lhs.has_upper && rhs.has_upper) {
+    result.has_upper = true;
+    result.upper = lhs.upper.slt(rhs.upper) ? lhs.upper : rhs.upper;
+  } else if (lhs.has_upper) {
+    result.has_upper = true;
+    result.upper = lhs.upper;
+  } else if (rhs.has_upper) {
+    result.has_upper = true;
+    result.upper = rhs.upper;
+  }
+  return result;
+}
+
+// Either fact holds: keep only bounds proven by both alternatives.
+range_facts union_range_facts(const range_facts& lhs,
+                              const range_facts& rhs) {
+  range_facts result;
+  if (lhs.has_lower && rhs.has_lower) {
+    result.has_lower = true;
+    result.lower = lhs.lower.slt(rhs.lower) ? lhs.lower : rhs.lower;
+  }
+  if (lhs.has_upper && rhs.has_upper) {
+    result.has_upper = true;
+    result.upper = lhs.upper.sgt(rhs.upper) ? lhs.upper : rhs.upper;
+  }
+  return result;
+}
+
+range_facts comparison_range_facts(llvm::ICmpInst* compare, llvm::Value* value,
+                                   bool condition_value,
+                                   llvm::Instruction* guard_point,
+                                   llvm::Instruction& use,
+                                   llvm::DominatorTree& dominators) {
+  llvm::Value* lhs = compare->getOperand(0);
+  llvm::Value* rhs = compare->getOperand(1);
+  llvm::Value* other = nullptr;
+  bool swapped = false;
+  if (value_matches_at_use(lhs, value, guard_point, use, dominators)) {
+    other = rhs;
+  } else if (value_matches_at_use(rhs, value, guard_point, use, dominators)) {
+    other = lhs;
+    swapped = true;
+  } else {
+    return {};
+  }
+  const auto* constant = llvm::dyn_cast<llvm::ConstantInt>(other);
+  if (constant == nullptr) {
+    return {};
+  }
+  const unsigned int width = value->getType()->getIntegerBitWidth();
+  const llvm::APInt constant_value = constant->getValue();
+  if (constant_value.getBitWidth() != width) {
+    return {};
+  }
+  llvm::CmpInst::Predicate predicate = compare->getPredicate();
+  if (swapped) {
+    predicate = llvm::CmpInst::getSwappedPredicate(predicate);
+  }
+  const llvm::APInt zero(width, 0U);
+  const llvm::APInt one(width, 1U);
+  const llvm::APInt signed_min = llvm::APInt::getSignedMinValue(width);
+  const llvm::APInt signed_max = llvm::APInt::getSignedMaxValue(width);
+  range_facts facts;
+  auto set_lower_zero = [&facts, &zero]() {
+    facts.has_lower = true;
+    facts.lower = zero;
+  };
+  auto set_upper = [&facts](const llvm::APInt& bound) {
+    facts.has_upper = true;
+    facts.upper = bound;
+  };
+  auto set_lower = [&facts](const llvm::APInt& bound) {
+    facts.has_lower = true;
+    facts.lower = bound;
+  };
+  switch (predicate) {
+    case llvm::CmpInst::ICMP_SLT:
+      if (condition_value) {
+        if (constant_value == signed_min) {
+          return {};
+        }
+        set_upper(constant_value - one);
+      } else {
+        set_lower(constant_value);
+      }
+      break;
+    case llvm::CmpInst::ICMP_SLE:
+      if (condition_value) {
+        set_upper(constant_value);
+      } else {
+        if (constant_value == signed_max) {
+          return {};
+        }
+        set_lower(constant_value + one);
+      }
+      break;
+    case llvm::CmpInst::ICMP_SGT:
+      if (condition_value) {
+        if (constant_value == signed_max) {
+          return {};
+        }
+        set_lower(constant_value + one);
+      } else {
+        set_upper(constant_value);
+      }
+      break;
+    case llvm::CmpInst::ICMP_SGE:
+      if (condition_value) {
+        set_lower(constant_value);
+      } else {
+        if (constant_value == signed_min) {
+          return {};
+        }
+        set_upper(constant_value - one);
+      }
+      break;
+    case llvm::CmpInst::ICMP_ULT:
+      if (condition_value) {
+        if (constant_value.isSignBitSet() || constant_value.isZero()) {
+          return {};
+        }
+        set_lower_zero();
+        set_upper(constant_value - one);
+      }
+      break;
+    case llvm::CmpInst::ICMP_UGE:
+      if (!condition_value) {
+        if (constant_value.isSignBitSet() || constant_value.isZero()) {
+          return {};
+        }
+        set_lower_zero();
+        set_upper(constant_value - one);
+      }
+      break;
+    case llvm::CmpInst::ICMP_ULE:
+      if (condition_value) {
+        if (constant_value.isSignBitSet()) {
+          return {};
+        }
+        set_lower_zero();
+        set_upper(constant_value);
+      }
+      break;
+    case llvm::CmpInst::ICMP_UGT:
+      if (!condition_value) {
+        if (constant_value.isSignBitSet()) {
+          return {};
+        }
+        set_lower_zero();
+        set_upper(constant_value);
+      }
+      break;
+    default:
+      return {};
+  }
+  return facts;
+}
+
+// Involves a conjunction when the condition is true, or a disjunction when the
+// condition is false. The recursion depth cap is fixed and maps to unknown.
+range_facts condition_range_facts(llvm::Value* condition, llvm::Value* value,
+                                  bool condition_value,
+                                  llvm::Instruction* guard_point,
+                                  llvm::Instruction& use,
+                                  llvm::DominatorTree& dominators,
+                                  unsigned int depth) {
+  if (depth > 8U) {
+    return {};
+  }
+  if (auto* compare = llvm::dyn_cast<llvm::ICmpInst>(condition)) {
+    return comparison_range_facts(compare, value, condition_value, guard_point,
+                                  use, dominators);
+  }
+  if (auto* binary = llvm::dyn_cast<llvm::BinaryOperator>(condition)) {
+    llvm::Instruction::BinaryOps opcode = binary->getOpcode();
+    if (opcode == llvm::Instruction::And ||
+        opcode == llvm::Instruction::Or) {
+      const range_facts lhs =
+          condition_range_facts(binary->getOperand(0), value, condition_value,
+                                guard_point, use, dominators, depth + 1U);
+      const range_facts rhs =
+          condition_range_facts(binary->getOperand(1), value, condition_value,
+                                guard_point, use, dominators, depth + 1U);
+      const bool conjunction =
+          (opcode == llvm::Instruction::And && condition_value) ||
+          (opcode == llvm::Instruction::Or && !condition_value);
+      return conjunction ? intersect_range_facts(lhs, rhs)
+                         : union_range_facts(lhs, rhs);
+    }
+  }
+  return {};
+}
+
+range_facts dominating_range_for_value(llvm::Function& function,
+                                       llvm::Instruction& use,
+                                       llvm::Value* value,
+                                       llvm::DominatorTree& dominators) {
+  range_facts result;
+  for (llvm::BasicBlock& block : function) {
+    for (llvm::Instruction& instruction : block) {
+      auto* call = llvm::dyn_cast<llvm::CallInst>(&instruction);
+      if (call == nullptr || call->getCalledFunction() == nullptr ||
+          call->getCalledFunction()->getIntrinsicID() !=
+              llvm::Intrinsic::assume) {
+        continue;
+      }
+      if (call->arg_size() != 1U || !dominators.dominates(call, &use)) {
+        continue;
+      }
+      result = intersect_range_facts(
+          result,
+          condition_range_facts(call->getArgOperand(0), value, true, call, use,
+                                dominators, 0U));
+    }
+  }
+  llvm::BasicBlock* use_block = use.getParent();
+  if (use_block == nullptr) {
+    return result;
+  }
+  for (llvm::BasicBlock& block : *use_block->getParent()) {
+    auto* branch = llvm::dyn_cast<llvm::CondBrInst>(block.getTerminator());
+    if (branch == nullptr) {
+      continue;
+    }
+    for (unsigned int index = 0; index < 2U; ++index) {
+      llvm::BasicBlock* target = branch->getSuccessor(index);
+      if (target->getSinglePredecessor() != &block) {
+        continue;
+      }
+      if (target != use_block && !dominators.dominates(target, use_block)) {
+        continue;
+      }
+      result = intersect_range_facts(
+          result, condition_range_facts(branch->getCondition(), value,
+                                        index == 0U, branch, use, dominators,
+                                        0U));
+    }
+  }
+  return result;
+}
+
+struct signed_interval {
+  llvm::APInt min;
+  llvm::APInt max;
+};
+
+signed_interval full_signed_interval(unsigned int width) {
+  return {llvm::APInt::getSignedMinValue(width),
+          llvm::APInt::getSignedMaxValue(width)};
+}
+
+signed_interval known_bits_interval(const llvm::KnownBits& known) {
+  const unsigned int width = known.getBitWidth();
+  const llvm::APInt sign_bit = llvm::APInt::getSignMask(width);
+  if (known.isNonNegative() || known.isNegative()) {
+    return {known.One, ~known.Zero};
+  }
+  return {known.One | sign_bit, (~known.Zero) & (~sign_bit)};
+}
+
+signed_interval apply_range_facts(signed_interval base,
+                                  const range_facts& facts) {
+  if (facts.has_lower && facts.lower.sgt(base.min)) {
+    base.min = facts.lower;
+  }
+  if (facts.has_upper && facts.upper.slt(base.max)) {
+    base.max = facts.upper;
+  }
+  return base;
+}
+
+bool interval_operation_fits(llvm::Instruction::BinaryOps opcode,
+                             const signed_interval& lhs,
+                             const signed_interval& rhs,
+                             unsigned int width) {
+  const unsigned int extended_width = width * 2U;
+  const llvm::APInt lhs_min = lhs.min.sext(extended_width);
+  const llvm::APInt lhs_max = lhs.max.sext(extended_width);
+  const llvm::APInt rhs_min = rhs.min.sext(extended_width);
+  const llvm::APInt rhs_max = rhs.max.sext(extended_width);
+  llvm::APInt result_min;
+  llvm::APInt result_max;
+  switch (opcode) {
+    case llvm::Instruction::Add:
+      result_min = lhs_min + rhs_min;
+      result_max = lhs_max + rhs_max;
+      break;
+    case llvm::Instruction::Sub:
+      result_min = lhs_min - rhs_max;
+      result_max = lhs_max - rhs_min;
+      break;
+    case llvm::Instruction::Mul: {
+      const llvm::APInt products[4] = {
+          lhs_min * rhs_min,
+          lhs_min * rhs_max,
+          lhs_max * rhs_min,
+          lhs_max * rhs_max,
+      };
+      result_min = products[0];
+      result_max = products[0];
+      for (unsigned int index = 1U; index < 4U; ++index) {
+        if (products[index].slt(result_min)) {
+          result_min = products[index];
+        }
+        if (products[index].sgt(result_max)) {
+          result_max = products[index];
+        }
+      }
+      break;
+    }
+    default:
+      return false;
+  }
+  const llvm::APInt limit_min =
+      llvm::APInt::getSignedMinValue(width).sext(extended_width);
+  const llvm::APInt limit_max =
+      llvm::APInt::getSignedMaxValue(width).sext(extended_width);
+  return result_min.sge(limit_min) && result_max.sle(limit_max);
+}
+
+rule_result evaluate_shift_exponent(llvm::Instruction& inst,
+                                    llvm::Value* exponent,
+                                    llvm::Function& function,
+                                    llvm::DominatorTree& dominators) {
+  const unsigned int width = exponent->getType()->getIntegerBitWidth();
+  const llvm::APInt width_value(width, static_cast<std::uint64_t>(width));
+  // const-range: the exponent is the only operand of this check contract.
+  if (const auto* constant = llvm::dyn_cast<llvm::ConstantInt>(exponent)) {
+    if (constant->getValue().uge(width_value)) {
+      return {decision::proven_violation, rule_const_range};
+    }
+    return {decision::elided, rule_const_range};
+  }
+  // known-bits: the unsigned maximum consistent with known bits is below the
+  // operand width, which proves the exponent is in [0, width).
+  const llvm::KnownBits known =
+      llvm::computeKnownBits(exponent, inst.getModule()->getDataLayout());
+  const llvm::APInt unsigned_max = ~known.Zero;
+  if (unsigned_max.ult(width_value)) {
+    return {decision::elided, rule_known_bits};
+  }
+  // dominating-bounds: dominating guards prove 0 <= exponent < width.
+  const range_facts facts =
+      dominating_range_for_value(function, inst, exponent, dominators);
+  const llvm::APInt zero(width, 0U);
+  const llvm::APInt maximum_valid(width,
+                                  static_cast<std::uint64_t>(width - 1U));
+  if (facts.has_lower && facts.has_upper && facts.lower.sge(zero) &&
+      facts.upper.sle(maximum_valid)) {
+    return {decision::elided, rule_dominating_bounds};
+  }
+  return {};
+}
+
+rule_result evaluate_signed_overflow(llvm::Instruction& inst,
+                                     llvm::Instruction::BinaryOps opcode,
+                                     llvm::Value* lhs, llvm::Value* rhs,
+                                     llvm::Function& function,
+                                     llvm::DominatorTree& dominators) {
+  const unsigned int width = lhs->getType()->getIntegerBitWidth();
+  const auto* lhs_constant = llvm::dyn_cast<llvm::ConstantInt>(lhs);
+  const auto* rhs_constant = llvm::dyn_cast<llvm::ConstantInt>(rhs);
+  // const-range: both operands are constants evaluated at extended width.
+  if (lhs_constant != nullptr && rhs_constant != nullptr) {
+    const signed_interval left{lhs_constant->getValue(),
+                               lhs_constant->getValue()};
+    const signed_interval right{rhs_constant->getValue(),
+                                rhs_constant->getValue()};
+    if (!interval_operation_fits(opcode, left, right, width)) {
+      return {decision::proven_violation, rule_const_range};
+    }
+    return {decision::elided, rule_const_range};
+  }
+  // known-bits: derive a signed interval from known bits of both operands and
+  // prove the extended-width result range fits the destination width.
+  const llvm::DataLayout& layout = inst.getModule()->getDataLayout();
+  const signed_interval left_known =
+      known_bits_interval(llvm::computeKnownBits(lhs, layout));
+  const signed_interval right_known =
+      known_bits_interval(llvm::computeKnownBits(rhs, layout));
+  if (interval_operation_fits(opcode, left_known, right_known, width)) {
+    return {decision::elided, rule_known_bits};
+  }
+  // dominating-bounds: constants are exact and dominating guards narrow the
+  // remaining operand ranges before interval evaluation.
+  signed_interval left = full_signed_interval(width);
+  signed_interval right = full_signed_interval(width);
+  if (lhs_constant != nullptr) {
+    left = {lhs_constant->getValue(), lhs_constant->getValue()};
+  } else {
+    left = apply_range_facts(
+        left, dominating_range_for_value(function, inst, lhs, dominators));
+  }
+  if (rhs_constant != nullptr) {
+    right = {rhs_constant->getValue(), rhs_constant->getValue()};
+  } else {
+    right = apply_range_facts(
+        right, dominating_range_for_value(function, inst, rhs, dominators));
+  }
+  if (interval_operation_fits(opcode, left, right, width)) {
+    return {decision::elided, rule_dominating_bounds};
+  }
+  return {};
+}
+
 rule_result evaluate_division_by_zero(llvm::Instruction& inst,
                                       llvm::Value* divisor,
                                       llvm::Function& function,
@@ -491,8 +997,8 @@ rule_result evaluate_division_by_zero(llvm::Instruction& inst,
     return {decision::elided, rule_const_range};
   }
   // known-bits: a known-one bit proves the divisor is nonzero.
-  llvm::KnownBits known = llvm::computeKnownBits(divisor, inst.getModule()
-                                                               ->getDataLayout());
+  llvm::KnownBits known = llvm::computeKnownBits(
+      divisor, inst.getModule()->getDataLayout());
   if (known.isNonZero()) {
     return {decision::elided, rule_known_bits};
   }
@@ -586,6 +1092,52 @@ bool is_scalar_integer_division(const llvm::Instruction& instruction,
   }
 }
 
+bool is_signed_overflow_candidate(const llvm::Instruction& instruction,
+                                  llvm::Instruction::BinaryOps& opcode) {
+  const auto* binary = llvm::dyn_cast<llvm::BinaryOperator>(&instruction);
+  if (binary == nullptr || !binary->getType()->isIntegerTy() ||
+      !binary->hasNoSignedWrap()) {
+    return false;
+  }
+  switch (binary->getOpcode()) {
+    case llvm::Instruction::Add:
+    case llvm::Instruction::Sub:
+    case llvm::Instruction::Mul:
+      opcode = binary->getOpcode();
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool is_scalar_shift_candidate(const llvm::Instruction& instruction) {
+  const auto* binary = llvm::dyn_cast<llvm::BinaryOperator>(&instruction);
+  if (binary == nullptr || !binary->getType()->isIntegerTy()) {
+    return false;
+  }
+  switch (binary->getOpcode()) {
+    case llvm::Instruction::Shl:
+    case llvm::Instruction::LShr:
+    case llvm::Instruction::AShr:
+      return true;
+    default:
+      return false;
+  }
+}
+
+void apply_rule_result(planned_check& check, const rule_result& result) {
+  if (result.result == decision::elided) {
+    check.status = proof_status::elided;
+    check.rule = result.rule;
+  } else if (result.result == decision::proven_violation) {
+    check.status = proof_status::proven_violation;
+    check.rule = result.rule;
+  } else {
+    check.status = proof_status::checked;
+    check.rule.clear();
+  }
+}
+
 void assign_site_identities(std::vector<candidate>& candidates) {
   struct keyed_site {
     std::string file{};
@@ -608,7 +1160,7 @@ void assign_site_identities(std::vector<candidate>& candidates) {
           item.line,
           item.column,
           item.function,
-          check_class_name(item.checks[check_index].division_by_zero).str(),
+          check_class_name(item.checks[check_index].kind),
           candidate_index,
           check_index,
           item.order,
@@ -714,15 +1266,13 @@ void instrument_candidate(llvm::Module& module, candidate& item) {
       if (check.status != proof_status::proven_violation) {
         continue;
       }
-      const llvm::StringRef handler_name =
-          check.division_by_zero ? "__reflectsan_division_by_zero"
-                                 : "__reflectsan_division_overflow";
+      const std::string handler_text = handler_name(check.kind);
       llvm::BasicBlock* trap = llvm::BasicBlock::Create(
           module.getContext(),
           "reflectsan.trap." + std::to_string(check.site_id), function);
       llvm::IRBuilder<> trap_builder(trap);
       llvm::Function* handler =
-          get_or_declare_handler(module, handler_name);
+          get_or_declare_handler(module, handler_text);
       trap_builder.CreateCall(
           handler, {llvm::ConstantInt::get(
                        llvm::Type::getInt32Ty(module.getContext()),
@@ -765,35 +1315,72 @@ void instrument_candidate(llvm::Module& module, candidate& item) {
     llvm::BasicBlock* block = check_blocks[index];
     llvm::Instruction* terminator = block->getTerminator();
     llvm::IRBuilder<> builder(terminator);
-    const unsigned int width = item.divisor->getType()->getIntegerBitWidth();
+    const unsigned int width = item.lhs->getType()->getIntegerBitWidth();
     llvm::Value* condition = nullptr;
-    if (check.division_by_zero) {
-      condition = builder.CreateICmpEQ(
-          item.divisor, llvm::ConstantInt::get(item.divisor->getType(), 0U),
-          "reflectsan.divzero");
-    } else {
-      llvm::Value* divisor_is_minus_one = builder.CreateICmpEQ(
-          item.divisor,
-          llvm::ConstantInt::get(item.divisor->getType(),
-                                 llvm::APInt::getAllOnes(width)),
-          "reflectsan.divisor.minus1");
-      llvm::Value* dividend_is_int_min = builder.CreateICmpEQ(
-          item.dividend,
-          llvm::ConstantInt::get(item.dividend->getType(),
-                                 llvm::APInt::getSignedMinValue(width)),
-          "reflectsan.dividend.intmin");
-      condition = builder.CreateAnd(divisor_is_minus_one, dividend_is_int_min,
-                                    "reflectsan.divoverflow");
+    switch (check.kind) {
+      case check_kind::division_by_zero:
+        condition = builder.CreateICmpEQ(
+            item.rhs, llvm::ConstantInt::get(item.rhs->getType(), 0U),
+            "reflectsan.divzero");
+        break;
+      case check_kind::division_overflow: {
+        llvm::Value* divisor_is_minus_one = builder.CreateICmpEQ(
+            item.rhs,
+            llvm::ConstantInt::get(item.rhs->getType(),
+                                   llvm::APInt::getAllOnes(width)),
+            "reflectsan.divisor.minus1");
+        llvm::Value* dividend_is_int_min = builder.CreateICmpEQ(
+            item.lhs,
+            llvm::ConstantInt::get(item.lhs->getType(),
+                                   llvm::APInt::getSignedMinValue(width)),
+            "reflectsan.dividend.intmin");
+        condition = builder.CreateAnd(divisor_is_minus_one,
+                                      dividend_is_int_min,
+                                      "reflectsan.divoverflow");
+        break;
+      }
+      case check_kind::signed_overflow: {
+        const auto* binary =
+            llvm::cast<llvm::BinaryOperator>(item.inst);
+        llvm::Intrinsic::ID intrinsic_id = llvm::Intrinsic::not_intrinsic;
+        switch (binary->getOpcode()) {
+          case llvm::Instruction::Add:
+            intrinsic_id = llvm::Intrinsic::sadd_with_overflow;
+            break;
+          case llvm::Instruction::Sub:
+            intrinsic_id = llvm::Intrinsic::ssub_with_overflow;
+            break;
+          case llvm::Instruction::Mul:
+            intrinsic_id = llvm::Intrinsic::smul_with_overflow;
+            break;
+          default:
+            break;
+        }
+        llvm::Function* intrinsic = llvm::Intrinsic::getOrInsertDeclaration(
+            item.inst->getModule(), intrinsic_id, {item.lhs->getType()});
+        llvm::CallInst* overflow_value =
+            builder.CreateCall(intrinsic, {item.lhs, item.rhs},
+                               "reflectsan.overflow");
+        condition = builder.CreateExtractValue(
+            overflow_value, {1U}, "reflectsan.overflow.flag");
+        break;
+      }
+      case check_kind::shift_exponent:
+        condition = builder.CreateICmpUGE(
+            item.rhs,
+            llvm::ConstantInt::get(
+                item.rhs->getType(),
+                llvm::APInt(width, static_cast<std::uint64_t>(width))),
+            "reflectsan.shift.exponent");
+        break;
     }
-    const llvm::StringRef handler_name =
-        check.division_by_zero ? "__reflectsan_division_by_zero"
-                               : "__reflectsan_division_overflow";
+    const std::string handler_text = handler_name(check.kind);
     llvm::BasicBlock* trap = llvm::BasicBlock::Create(
         module.getContext(),
         "reflectsan.trap." + std::to_string(check.site_id), function,
         continuation);
     llvm::IRBuilder<> trap_builder(trap);
-    llvm::Function* handler = get_or_declare_handler(module, handler_name);
+    llvm::Function* handler = get_or_declare_handler(module, handler_text);
     trap_builder.CreateCall(
         handler, {llvm::ConstantInt::get(
                      llvm::Type::getInt32Ty(module.getContext()),
@@ -852,14 +1439,24 @@ class ReflectSanPass : public llvm::PassInfoMixin<ReflectSanPass> {
       for (llvm::BasicBlock& block : *function) {
         for (llvm::Instruction& instruction : block) {
           bool is_signed = false;
-          if (!is_scalar_integer_division(instruction, is_signed)) {
+          const bool is_division =
+              is_scalar_integer_division(instruction, is_signed);
+          llvm::Instruction::BinaryOps overflow_opcode =
+              llvm::Instruction::Add;
+          const bool is_signed_overflow =
+              !is_division &&
+              is_signed_overflow_candidate(instruction, overflow_opcode);
+          const bool is_shift =
+              !is_division && !is_signed_overflow &&
+              is_scalar_shift_candidate(instruction);
+          if (!is_division && !is_signed_overflow && !is_shift) {
             continue;
           }
           auto* binary = llvm::cast<llvm::BinaryOperator>(&instruction);
           candidate item;
           item.inst = &instruction;
-          item.dividend = binary->getOperand(0);
-          item.divisor = binary->getOperand(1);
+          item.lhs = binary->getOperand(0);
+          item.rhs = binary->getOperand(1);
           item.function = function->getName().str();
           const llvm::DebugLoc& debug_location = instruction.getDebugLoc();
           if (debug_location) {
@@ -875,39 +1472,41 @@ class ReflectSanPass : public llvm::PassInfoMixin<ReflectSanPass> {
             item.column = 0;
           }
           item.order = order++;
-          // Fixed check order: division/remainder by zero, then signed
-          // INT_MIN / -1 overflow for signed operations.
-          planned_check zero_check;
-          zero_check.division_by_zero = true;
-          const rule_result zero_result = evaluate_division_by_zero(
-              instruction, item.divisor, *function, dominators);
-          if (zero_result.result == decision::elided) {
-            zero_check.status = proof_status::elided;
-            zero_check.rule = zero_result.rule;
-          } else if (zero_result.result == decision::proven_violation) {
-            zero_check.status = proof_status::proven_violation;
-            zero_check.rule = zero_result.rule;
-          } else {
-            zero_check.status = proof_status::checked;
-          }
-          item.checks.push_back(std::move(zero_check));
-          if (is_signed) {
-            planned_check overflow_check;
-            overflow_check.division_by_zero = false;
-            const rule_result overflow_result = evaluate_division_overflow(
-                instruction, item.dividend, item.divisor, *function,
-                dominators);
-            if (overflow_result.result == decision::elided) {
-              overflow_check.status = proof_status::elided;
-              overflow_check.rule = overflow_result.rule;
-            } else if (overflow_result.result ==
-                       decision::proven_violation) {
-              overflow_check.status = proof_status::proven_violation;
-              overflow_check.rule = overflow_result.rule;
-            } else {
-              overflow_check.status = proof_status::checked;
+          if (is_division) {
+            // Fixed check order: division/remainder by zero, then signed
+            // INT_MIN / -1 overflow for signed operations.
+            planned_check zero_check;
+            zero_check.kind = check_kind::division_by_zero;
+            apply_rule_result(
+                zero_check,
+                evaluate_division_by_zero(instruction, item.rhs, *function,
+                                          dominators));
+            item.checks.push_back(std::move(zero_check));
+            if (is_signed) {
+              planned_check overflow_check;
+              overflow_check.kind = check_kind::division_overflow;
+              apply_rule_result(
+                  overflow_check,
+                  evaluate_division_overflow(instruction, item.lhs, item.rhs,
+                                             *function, dominators));
+              item.checks.push_back(std::move(overflow_check));
             }
+          } else if (is_signed_overflow) {
+            planned_check overflow_check;
+            overflow_check.kind = check_kind::signed_overflow;
+            apply_rule_result(
+                overflow_check,
+                evaluate_signed_overflow(instruction, overflow_opcode, item.lhs,
+                                         item.rhs, *function, dominators));
             item.checks.push_back(std::move(overflow_check));
+          } else {
+            planned_check shift_check;
+            shift_check.kind = check_kind::shift_exponent;
+            apply_rule_result(
+                shift_check,
+                evaluate_shift_exponent(instruction, item.rhs, *function,
+                                        dominators));
+            item.checks.push_back(std::move(shift_check));
           }
           candidates.push_back(std::move(item));
         }
@@ -924,7 +1523,7 @@ class ReflectSanPass : public llvm::PassInfoMixin<ReflectSanPass> {
         record.line = item.line;
         record.column = item.column;
         record.function = item.function;
-        record.check_class = check_class_name(check.division_by_zero).str();
+        record.check_class = check_class_name(check.kind);
         record.proof_status_text = proof_status_name(check.status);
         record.proof_rule = check.rule;
         record.witness_class = "";

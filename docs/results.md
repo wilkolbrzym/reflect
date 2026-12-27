@@ -86,8 +86,9 @@ Verified on 2026-12-23 in the current tree:
 - `scripts/ci/style_check.py` reports 2.20x test/library LOC (42,037 test LOC /
   19,112 library LOC) and enforces at least 2.0x.
 - CI covers GCC 16 and Clang 23 Debug/Release builds with warnings as errors,
-  GCC 16 and Clang 23 ASan+UBSan selected tests, native ARM64 NEON tests, and
-  conformance/style/selector self-tests.
+  GCC 16 and Clang 23 ASan+UBSan selected tests, Clang 23 ThreadSanitizer
+  coverage for the on-demand cache regression tests, native ARM64 NEON tests,
+  and conformance/style/selector self-tests.
 - Four Clang libFuzzer targets in `tests/fuzz/` are built with
   `REFLECT_BUILD_FUZZERS=ON`; the `Fuzz` workflow uses the manifest-validated
   adaptive `budget_fuzz` for label-triggered runs and keeps a 60-minute manual

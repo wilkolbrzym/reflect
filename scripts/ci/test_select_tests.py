@@ -914,7 +914,7 @@ def main() -> int:
             "normal": 5,
             "asan": 5,
             "ubsan": 5,
-            "reflectsan": 20,
+            "reflectsan": 15,
             "fuzz": 2,
             "stress": 20,
         },
@@ -922,7 +922,7 @@ def main() -> int:
             "normal": 5,
             "asan": 10,
             "ubsan": 10,
-            "reflectsan": 25,
+            "reflectsan": 20,
             "fuzz": 2,
             "stress": 30,
         },
@@ -930,7 +930,7 @@ def main() -> int:
             "normal": 10,
             "asan": 15,
             "ubsan": 15,
-            "reflectsan": 40,
+            "reflectsan": 30,
             "fuzz": 5,
             "stress": 45,
         },
@@ -938,7 +938,7 @@ def main() -> int:
             "normal": 15,
             "asan": 15,
             "ubsan": 15,
-            "reflectsan": 50,
+            "reflectsan": 40,
             "fuzz": 5,
             "stress": 60,
         },
@@ -946,7 +946,7 @@ def main() -> int:
             "normal": 10,
             "asan": 10,
             "ubsan": 10,
-            "reflectsan": 35,
+            "reflectsan": 25,
             "fuzz": 3,
             "stress": 30,
         },
@@ -955,7 +955,7 @@ def main() -> int:
         "normal": 5,
         "asan": 5,
         "ubsan": 5,
-        "reflectsan": 15,
+        "reflectsan": 10,
         "fuzz": 2,
         "stress": 15,
     }
@@ -963,7 +963,7 @@ def main() -> int:
         "normal": 20,
         "asan": 20,
         "ubsan": 20,
-        "reflectsan": 70,
+        "reflectsan": 60,
         "fuzz": 10,
         "stress": 120,
     }
@@ -1664,7 +1664,7 @@ def main() -> int:
             f"{job}: flat timeout output mismatch",
         )
     check(
-        "budgets: normal=10m asan=15m ubsan=15m reflectsan=40m fuzz=5m stress=45m"
+        "budgets: normal=10m asan=15m ubsan=15m reflectsan=30m fuzz=5m stress=45m"
         in core_fuzz["summary"],
         f"core summary budget formatting: {core_fuzz['summary']!r}",
     )
