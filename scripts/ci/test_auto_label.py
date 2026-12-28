@@ -229,6 +229,33 @@ def main() -> int:
     check(set(first) == {"area: simd", "area: tests"}, f"mixed simd: {first}")
     check(third == ["area: simd"], f"duplicates collapse: {third}")
 
+    # Manual and workflow-only labels stay in the catalog but are never
+    # derived from changed paths.
+    manual_labels = {
+        "skip-changelog",
+        "needs reflectsan",
+        "todo",
+        "accessibility",
+        "merge: later",
+    }
+    check(
+        manual_labels <= CATALOG,
+        f"catalog missing manual labels: {sorted(manual_labels - CATALOG)}",
+    )
+    for changed_path in (
+        "docs/usage.md",
+        "src/formats/json/parser.cppm",
+        "tests/parser/test_parser.cpp",
+        ".github/workflows/ci.yml",
+        "CHANGELOG.md",
+    ):
+        _, emitted, _ = run_auto([changed_path])
+        applied = manual_labels & set(emitted)
+        check(
+            not applied,
+            f"manual labels must not be auto-applied to {changed_path}: {sorted(applied)}",
+        )
+
     # Invalid label files and missing catalogs fail explicitly.
     with tempfile.TemporaryDirectory() as directory:
         bad = Path(directory) / "bad.json"

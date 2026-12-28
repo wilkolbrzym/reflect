@@ -378,6 +378,63 @@ def main() -> int:
         "missing required label: type: ci",
     )
     expect_error(
+        "missing skip-changelog label",
+        lambda root: (root / ".github" / "labels.json").write_text(
+            (root / ".github" / "labels.json")
+            .read_text(encoding="utf-8")
+            .replace(
+                '"name": "skip-changelog"',
+                '"name": "skip-changelog-removed"',
+            ),
+            encoding="utf-8",
+        ),
+        "missing required label: skip-changelog",
+    )
+    expect_error(
+        "duplicate catalog label",
+        lambda root: (root / ".github" / "labels.json").write_text(
+            (root / ".github" / "labels.json")
+            .read_text(encoding="utf-8")
+            .replace('"name": "todo"', '"name": "priority: low"', 1),
+            encoding="utf-8",
+        ),
+        "duplicate label: priority: low",
+    )
+    expect_error(
+        "invalid catalog label color",
+        lambda root: (root / ".github" / "labels.json").write_text(
+            (root / ".github" / "labels.json")
+            .read_text(encoding="utf-8")
+            .replace('"color": "ededed"', '"color": "zzz"', 1),
+            encoding="utf-8",
+        ),
+        "has invalid color",
+    )
+    expect_error(
+        "CONTRIBUTING documents missing catalog label",
+        lambda root: (root / "CONTRIBUTING.md").write_text(
+            (root / "CONTRIBUTING.md")
+            .read_text(encoding="utf-8")
+            .replace(
+                "| `area: simd`, `area: lexer`, `area: serializer`, `area: diagnostics` | Component areas. |",
+                "| `area: simd`, `area: scanner` | Component areas. |",
+            ),
+            encoding="utf-8",
+        ),
+        "CONTRIBUTING.md documents label missing from catalog: area: scanner",
+    )
+    expect_error(
+        "workflow references missing catalog label",
+        lambda root: (root / ".github" / "workflows" / "codeql.yml").write_text(
+            (root / ".github" / "workflows" / "codeql.yml")
+            .read_text(encoding="utf-8")
+            .replace("'codeql'", "'missing-workflow-label'"),
+            encoding="utf-8",
+        ),
+        "workflow codeql.yml references label missing from catalog: "
+        "missing-workflow-label",
+    )
+    expect_error(
         "missing label guard",
         lambda root: (root / ".github" / "pull_request_template.md").write_text(
             (root / ".github" / "pull_request_template.md")

@@ -522,6 +522,36 @@ def check_fuzzing(root: Path, errors: list[str]) -> None:
         errors.append("stress workflow must cover Clang and GCC sanitizers")
 
 
+LABEL_TOKEN_RE = re.compile(
+    r"^(?:"
+    r"(?:type|area|status|priority|review|compiler|platform|merge): "
+    r"[A-Za-z0-9][A-Za-z0-9 -]*"
+    r"|needs [A-Za-z][A-Za-z0-9 -]*"
+    r"|do not merge"
+    r"|merge when green"
+    r"|codeql"
+    r"|skip-changelog"
+    r"|todo"
+    r"|accessibility"
+    r"|regression"
+    r"|good first issue"
+    r"|help wanted"
+    r"|discussion"
+    r"|question"
+    r"|RFC"
+    r"|design"
+    r"|idea"
+    r"|c\+\+26"
+    r"|blocked upstream"
+    r")$"
+)
+WORKFLOW_LABEL_CONDITION_RE = re.compile(
+    r"contains\(\s*github\.event\.pull_request\.labels\.\*\.name\s*,\s*"
+    r"['\"]([^'\"]+)['\"]\s*\)"
+)
+WORKFLOW_CLI_LABEL_RE = re.compile(r"--(?:add-)?label\s+['\"]([^'\"]+)['\"]")
+
+
 def check_labels(root: Path, errors: list[str]) -> None:
     labels_path = root / ".github" / "labels.json"
     try:
@@ -532,11 +562,32 @@ def check_labels(root: Path, errors: list[str]) -> None:
     if not isinstance(labels, list):
         errors.append(".github/labels.json must be a JSON array")
         return
-    names = {
-        entry.get("name")
-        for entry in labels
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
-    }
+    names: set[str] = set()
+    for index, entry in enumerate(labels):
+        if not isinstance(entry, dict):
+            errors.append(f".github/labels.json entry {index} must be an object")
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f".github/labels.json entry {index} missing name")
+            continue
+        if name != name.strip():
+            errors.append(
+                f".github/labels.json label name has surrounding whitespace: {name!r}"
+            )
+        if name in names:
+            errors.append(f".github/labels.json duplicate label: {name}")
+        names.add(name)
+        color = entry.get("color")
+        if not isinstance(color, str) or re.fullmatch(r"[0-9a-fA-F]{6}", color) is None:
+            errors.append(
+                f".github/labels.json label {name} has invalid color: {color!r}"
+            )
+        description = entry.get("description")
+        if not isinstance(description, str) or not description.strip():
+            errors.append(
+                f".github/labels.json label {name} missing description"
+            )
     for required in (
         "type: bug",
         "type: feature",
@@ -548,6 +599,14 @@ def check_labels(root: Path, errors: list[str]) -> None:
         "area: docs",
         "area: reflection",
         "area: ci",
+        "skip-changelog",
+        "needs reflectsan",
+        "needs fuzzing",
+        "needs benchmark",
+        "codeql",
+        "do not merge",
+        "merge when green",
+        "todo",
     ):
         if required not in names:
             errors.append(f".github/labels.json missing required label: {required}")
@@ -555,12 +614,41 @@ def check_labels(root: Path, errors: list[str]) -> None:
         errors.append(".github/labels.json has no type:* labels")
     if not any(name.startswith("area:") for name in names):
         errors.append(".github/labels.json has no area:* labels")
-    contributing = " ".join(read(root / "CONTRIBUTING.md").split())
+    contributing_text = read(root / "CONTRIBUTING.md")
+    contributing = " ".join(contributing_text.split())
     for phrase in (
         "must carry at least one `type:` label and at least one `area:` label",
     ):
         if phrase not in contributing:
             errors.append(f"CONTRIBUTING.md missing label policy phrase: {phrase}")
+    labels_section = re.search(
+        r"(?ms)^## Labels\s*$(.*?)^## ", contributing_text
+    )
+    if labels_section is None:
+        errors.append("CONTRIBUTING.md missing Labels section")
+    else:
+        for raw_token in re.findall(r"`([^`]+)`", labels_section.group(1)):
+            token = " ".join(raw_token.split())
+            if "*" in token or token in {"type:", "area:"}:
+                continue
+            if LABEL_TOKEN_RE.match(token) and token not in names:
+                errors.append(
+                    f"CONTRIBUTING.md documents label missing from catalog: {token}"
+                )
+    for path in sorted((root / ".github" / "workflows").glob("*.yml")):
+        workflow_text = read(path)
+        referenced = set(WORKFLOW_LABEL_CONDITION_RE.findall(workflow_text))
+        referenced.update(WORKFLOW_CLI_LABEL_RE.findall(workflow_text))
+        for label in sorted(referenced):
+            if label and label not in names:
+                errors.append(
+                    f"workflow {path.name} references label missing from catalog: "
+                    f"{label}"
+                )
+    if "skip-changelog" not in read(root / "scripts" / "ci" / "update_changelog.py"):
+        errors.append(
+            "scripts/ci/update_changelog.py must honor the skip-changelog label"
+        )
     template = read(root / ".github" / "pull_request_template.md")
     if "Labels applied" not in template:
         errors.append("PR template missing mandatory labels checklist item")
