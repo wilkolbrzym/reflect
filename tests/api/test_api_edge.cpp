@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -360,6 +361,52 @@ auto reflect_fields(const edge_bag&) {
       reflect::engine::locate_error("a\n", after_newline);
       check_eq(after_newline.line, std::uint32_t{2});
       check_eq(after_newline.column, std::uint32_t{1});
+    }};
+
+// @test api.edge.error.locate_cache
+[[maybe_unused]] static const registrar test_api_edge_error_locate_cache{
+    "api.edge.error.locate_cache", [] {
+      const std::string input = "a\nbb\nccc\n";
+      reflect::engine::error_location_cache cache;
+      const auto expect_same = [&](std::string_view source,
+                                   std::size_t offset) {
+        reflect::engine::error direct{offset, "m"};
+        reflect::engine::locate_error(source, direct);
+        reflect::engine::error cached{offset, "m"};
+        reflect::engine::locate_error(source, cached, cache);
+        check_eq(cached.offset, direct.offset);
+        check_eq(cached.line, direct.line);
+        check_eq(cached.column, direct.column);
+      };
+      expect_same(input, 0);
+      expect_same(input, 2);
+      expect_same(input, 6);
+      expect_same(input, 4);
+      expect_same(input, 8);
+      expect_same(input, 6);
+      expect_same(input, 999);
+      expect_same("x\ny", 2);
+      expect_same(input, 3);
+      reflect::engine::error preset{0, "m", error_code::custom, 5, 7};
+      reflect::engine::locate_error(input, preset, cache);
+      check_eq(preset.line, std::uint32_t{5});
+      check_eq(preset.column, std::uint32_t{7});
+    }};
+
+// @test api.edge.error.locate_line_saturation
+[[maybe_unused]] static const registrar test_api_edge_error_locate_line_saturation{
+    "api.edge.error.locate_line_saturation", [] {
+      check_eq(reflect::engine::next_error_line(std::uint32_t{1}),
+               std::uint32_t{2});
+      const std::uint32_t maximum = std::numeric_limits<std::uint32_t>::max();
+      check_eq(reflect::engine::next_error_line(maximum - 1U), maximum);
+      check_eq(reflect::engine::next_error_line(maximum), maximum);
+      const std::string input = "a\n\nb";
+      reflect::engine::error error{input.size(), "m"};
+      reflect::engine::locate_error(input, error);
+      check_eq(error.line, std::uint32_t{3});
+      check_eq(error.column, std::uint32_t{2});
+      check_ne(error.line, std::uint32_t{0});
     }};
 
 // @test api.edge.error.locate_utf8_bytes

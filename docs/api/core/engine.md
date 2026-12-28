@@ -133,15 +133,29 @@ struct error {
 ### `locate_error`
 
 ```cpp
+inline constexpr std::uint32_t next_error_line(std::uint32_t line) noexcept;
 inline void locate_error(std::string_view input, error& value) noexcept;
+inline void locate_error(std::string_view input, error& value,
+                         error_location_cache& cache) noexcept;
 ```
 
 Fills `line` and `column` from `value.offset`. If `value.line != 0`, the call
 returns immediately and preserves existing location fields. Offsets beyond
 `input.size()` are treated as `input.size()` for line/column calculation; the
 stored `error::offset` itself is not modified. An empty input with offset 0
-locates at line 1, column 1. Column values saturate at
-`std::uint32_t` max. This function is pure and thread-safe.
+locates at line 1, column 1. Line increments saturate at `std::uint32_t` max
+(`next_error_line(max) == max`, never wrapping to 0 or 1); column values
+saturate at `std::uint32_t` max as well. The plain overload is pure and
+thread-safe.
+
+`error_location_cache` holds an incremental locator cursor for repeated
+diagnostics over one input view. Calls with the same input and non-decreasing
+offsets scan only newly covered bytes, so locating repeated failed accesses is
+linear in input size; repeated offsets scan nothing and earlier offsets rescan
+from byte 0 without moving the cursor backwards. Results for `offset`, `line`,
+and `column` are identical to the plain overload, and a different input view
+resets the cache. A cache tied to one input must not be shared across threads
+without external synchronization.
 
 ### `format_error`
 
