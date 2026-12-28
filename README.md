@@ -149,6 +149,7 @@ format contract modules) and `reflect.simd`.
 | `reflect.json.scanner` | SIMD structural pass, validation, compact token tape |
 | `reflect.json.clean` | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
 | `reflect.json.ondemand` | Lazy zero-copy document/value, paths, iteration, typed parse |
+| `reflect.json.lazy_scan` | Experimental SIMD stage-1 lazy scan cursor and views |
 | `reflect.json.lexer` | JSON scanning, escapes, UTF-8 validation, number grammar |
 | `reflect.json.parser` | Fast recursive-descent DOM parser |
 | `reflect.json.serializer` | Compact/pretty JSON output with `write_options` |
@@ -607,10 +608,10 @@ source formatting and module boundaries.
 │   ├── simd/               reflect.simd and ISA partitions
 │   ├── engine/             DOM engine, reflection, format contract
 │   ├── formats/json/       lexer.cppm, scanner.cppm, clean.cppm,
-│   │                       ondemand.cppm, stream.cppm, validate.cppm,
-│   │                       parser.cppm, serializer.cppm, reflect.cppm,
-│   │                       builder.cppm, io.cppm, patch.cppm, pointer.cppm,
-│   │                       dom.cppm, json.cppm
+│   │                       ondemand.cppm, lazy_scan.cppm, stream.cppm,
+│   │                       validate.cppm, parser.cppm, serializer.cppm,
+│   │                       reflect.cppm, builder.cppm, io.cppm, patch.cppm,
+│   │                       pointer.cppm, dom.cppm, json.cppm
 │   └── reflect.cppm        project umbrella module
 ├── tests/                  focused CTest suite, grouped by domain
 │   ├── engine/ parser/ scanner/ ondemand/ clean/ builder/ stream/

@@ -85,13 +85,16 @@ After `import reflect.json;` (or `import reflect;`), these names in namespace
   (module-specific namespace; see [pointer.md](pointer.md)).
 - From `reflect.json.dom`: aliases `padded_string` and `padded_string_view`;
   the stateful parser facade lives in `reflect::json::dom::parser`.
+- From `reflect.json.lazy_scan`: experimental lazy stage-1 cursor and on-demand
+  views in namespace `reflect::json::lazy`.
 
 Module-specific namespaces stay authoritative: `reflect::json::scanner`,
 `reflect::json::parser`, `reflect::json::lexer`, `reflect::json::clean`,
-`reflect::json::ondemand`, and `reflect::json::io`/`patch`/`pointer`/`dom`
-(with `io::`, `patch::`, `pointer::`, and `dom::` holding their own functions
-and aliases). `reflect.json.clean` also exposes the clean functions in
-`reflect::json::clean`; the top-level wrappers forward to them.
+`reflect::json::ondemand`, `reflect::json::lazy`, and
+`reflect::json::io`/`patch`/`pointer`/`dom` (with `io::`, `patch::`, `pointer::`,
+and `dom::` holding their own functions and aliases). `reflect.json.clean` also
+exposes the clean functions in `reflect::json::clean`; the top-level wrappers
+forward to them.
 
 ## Shared JSON behavior
 
@@ -143,6 +146,7 @@ and aliases). `reflect.json.clean` also exposes the clean functions in
 - Scanner imports engine, format, and SIMD.
 - Parser imports engine, format, lexer, and SIMD.
 - On-demand imports engine, format, scanner, SIMD, and reflection helpers.
+- Lazy scan imports engine, format, on-demand, scanner, and SIMD.
 - Serializer imports engine and engine reflection.
 - Reflect imports engine, format, reflection, on-demand, parser, and exports
   serializer.

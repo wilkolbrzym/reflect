@@ -29,6 +29,7 @@ src/
         ├── scanner.cppm      reflect.json.scanner
         ├── clean.cppm        reflect.json.clean
         ├── ondemand.cppm     reflect.json.ondemand
+        ├── lazy_scan.cppm    reflect.json.lazy_scan
         ├── stream.cppm       reflect.json.stream
         ├── validate.cppm     reflect.json.validate
         ├── lexer.cppm        reflect.json.lexer

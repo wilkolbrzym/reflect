@@ -88,9 +88,9 @@ Standard library headers appear only in the global module fragment.
 
 The project umbrella `reflect` exports `reflect.simd`, `reflect.engine`,
 `reflect.engine.reflection`, `reflect.engine.format`, `reflect.format`, and
-`reflect.json`. The JSON umbrella exports scanner, clean, on-demand, stream,
-validate, parser, serializer, reflection, builder, io, patch, pointer, dom, and
-format adapter modules.
+`reflect.json`. The JSON umbrella exports scanner, clean, on-demand, lazy scan,
+stream, validate, parser, serializer, reflection, builder, io, patch, pointer,
+dom, and format adapter modules.
 
 ## Engine document model
 
@@ -263,6 +263,9 @@ The JSON frontend is split into focused modules:
 - `reflect.json.ondemand`: lazy document and value views, key lookup, string
   decoding, and deferred number parsing over scanned tape; lookups honor the
   stored duplicate policy.
+- `reflect.json.lazy_scan`: experimental SIMD stage-1 lazy cursor and on-demand
+  views that validate incrementally and fall back to the canonical scanner for
+  exact diagnostics.
 - `reflect.json.lexer`: scalar cursor and lookup-table reference lexer used by
   differential tests and the DOM parser.
 - `reflect.json.parser`: recursive descent and DOM materialization using the
@@ -304,9 +307,11 @@ not imported by them and does not alter engine boundaries. `reflect.json.patch`
 imports the engine, format options, and parser. `reflect.json.stream`
 imports the engine, format options, engine reflection, and on-demand.
 `reflect.json.validate`
-imports the engine, format options, scanner, clean, and stream. `reflect.json.builder`
-imports the engine, format options, reflection, and serializer. `reflect.json.io`
-imports the engine, format options, parser, and serializer. These format-level
+imports the engine, format options, scanner, clean, and stream. `reflect.json.lazy_scan`
+imports the engine, format options, on-demand, scanner, and SIMD.
+`reflect.json.builder` imports the engine, format options, reflection, and
+serializer. `reflect.json.io` imports the engine, format options, parser, and
+serializer. These format-level
 modules stay above the parser/serializer/scanner layers and are exported by
 the JSON umbrella; no engine module imports JSON.
 
