@@ -132,12 +132,15 @@ Misuse and error codes:
   listed in reflect_enum`.
 - Duplicate reflected field name (runtime non-constexpr hooks): `duplicate_key`,
   `duplicate reflected field name '<name>'`.
-- Conversion exceptions thrown by user/home types during `value<T>` (for
-  example from allocation/container logic): `std::invalid_argument` maps to
-  `type_mismatch` with `value conversion failed: <what>`; other `std::exception`
-  types map to `custom` with `value conversion failed: <what>`, and unknown
-  exceptions map to `custom` with the fixed message
-  `value conversion failed with an unknown exception`. If formatting that
+- Conversion exceptions thrown by user/home types during `value<T>`, or
+  allocation/conversion exceptions while staging an embedded DOM value through
+  `value(engine::value)`/`value(engine::document)` (for example from
+  allocation/container logic): `std::invalid_argument` maps to `type_mismatch`
+  with `value conversion failed: <what>`; other `std::exception` types map to
+  `custom` with `value conversion failed: <what>`, and unknown exceptions map
+  to `custom` with the fixed message
+  `value conversion failed with an unknown exception`. Latching leaves the
+  builder failed with no partial staged value. If formatting that
   message fails with `std::bad_alloc`, the same error code is latched with the
   stable allocation-free fallback `out of memory`.
 
