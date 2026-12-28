@@ -16,6 +16,16 @@ module;
 #include <utility>
 #include <vector>
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+// GCC 16 in C++26 mode zero-initializes automatic storage by default
+// (P2795R5). The parser state objects and the returned document initialize
+// every member through their constructors, so opt out of the eager zero-fill
+// on the release compiler.
+#define REFLECT_PARSER_INDETERMINATE [[indeterminate]]
+#else
+#define REFLECT_PARSER_INDETERMINATE
+#endif
+
 export module reflect.json.parser;
 
 import reflect.engine;
@@ -240,7 +250,7 @@ class parser {
  public:
   parser(std::string_view input,
          const engine::format::parse_options& options, workspace& ws,
-         bool borrow_source, engine::document* reuse) noexcept
+         bool borrow_source, engine::document* reuse)
       : input_{input},
         cursor_{input},
         options_{options},
@@ -263,6 +273,7 @@ class parser {
       error_.code = engine::error_code::custom;
       return error_result();
     }
+    char root_char = 0;
     {
       std::size_t cursor = 0;
       std::size_t opened = 0;
@@ -274,6 +285,9 @@ class parser {
         }
         if (cursor >= input_.size()) {
           break;
+        }
+        if (root_char == 0) {
+          root_char = input_[cursor];
         }
         if (input_[cursor] != '[' && input_[cursor] != '{') {
           break;
@@ -289,19 +303,18 @@ class parser {
       }
     }
     const std::size_t input_size = input_.size();
-    const std::size_t text_reserve =
-        borrowed_source_ ? std::size_t{64}
-                         : input_size + input_size / 2 + 64;
     const bool has_array =
         std::memchr(input_.data(), '[', input_size) != nullptr;
     const bool has_object =
         std::memchr(input_.data(), '{', input_size) != nullptr;
-    builder_.reserve(input_size / 6 + 16, text_reserve,
+    const bool container_root = root_char == '[' || root_char == '{';
+    const std::size_t node_reserve =
+        container_root ? input_size / 6 + 16
+                       : (root_char == 0 ? 0 : 2);
+    builder_.reserve(node_reserve, 0,
                      has_array ? input_size / 8 + 16 : 0,
                      has_object ? input_size / 12 + 16 : 0);
     key_arena_.reserve(64);
-    source_base_ = borrowed_source_ ? builder_.bind_source_external(input_)
-                                    : builder_.bind_source(input_);
     skip_whitespace();
     std::uint32_t root = 0;
     if (!parse_value(root, 0)) {
@@ -332,6 +345,29 @@ class parser {
   std::unexpected<engine::error> error_result() {
     engine::locate_error(input_, error_);
     return std::unexpected<engine::error>{std::move(error_)};
+  }
+
+  // Copies the source arena only when a raw string, object key, or lazy
+  // double range actually needs input-backed offsets. Purely numeric and
+  // literal documents never allocate the text arena. The guard stays inline
+  // at each token site so bound documents pay only a predictable flag test;
+  // the cold helper keeps the arena setup out of the parser hot loops.
+  [[gnu::always_inline]] inline void ensure_source_bound() {
+    if (!source_bound_) {
+      bind_source_slow();
+    }
+  }
+
+  [[gnu::noinline]] void bind_source_slow() {
+    const std::size_t input_size = input_.size();
+    const std::size_t text_reserve =
+        borrowed_source_ ? std::size_t{64}
+                         : input_size + input_size / 2 + 64;
+    builder_.reserve(0, text_reserve, 0, 0);
+    source_base_ = borrowed_source_
+                       ? builder_.bind_source_external(input_)
+                       : builder_.bind_source(input_);
+    source_bound_ = true;
   }
 
   bool fail(std::size_t offset, const char* message) {
@@ -515,6 +551,7 @@ class parser {
     if (!engine::detail::validate_double_token(raw)) {
       return fail(offset, "number out of range");
     }
+    ensure_source_bound();
     out = builder_.make_double_range(
         static_cast<std::uint32_t>(source_base_ + offset),
         static_cast<std::uint32_t>(raw.size()));
@@ -529,6 +566,7 @@ class parser {
       return fail(start, "number out of range");
     }
     pos_ = end;
+    ensure_source_bound();
     out = builder_.make_double_range(
         static_cast<std::uint32_t>(source_base_ + start),
         static_cast<std::uint32_t>(end - start));
@@ -607,6 +645,7 @@ class parser {
     if (lead_exp >= -300 && lead_exp <= 300) {
       const std::size_t token_end = static_cast<std::size_t>(p - bytes);
       pos_ = token_end;
+      ensure_source_bound();
       out = builder_.make_double_range(
           static_cast<std::uint32_t>(source_base_ + start),
           static_cast<std::uint32_t>(token_end - start));
@@ -723,6 +762,7 @@ class parser {
                                                  stop - start});
       }
 #endif
+      ensure_source_bound();
       out = builder_.make_string_range(
           static_cast<std::uint32_t>(source_base_ + start),
           static_cast<std::uint32_t>(stop - start));
@@ -940,6 +980,7 @@ class parser {
 
       std::uint32_t key_text_offset = 0;
       if (key_from_input) {
+        ensure_source_bound();
         key_text_offset =
             static_cast<std::uint32_t>(source_base_ + key_offset);
       } else {
@@ -1077,6 +1118,7 @@ class parser {
   std::string& key_arena_;
   std::vector<pending_member>& pending_;
   std::vector<std::uint32_t>& element_scratch_;
+  bool source_bound_ = false;
 };
 
 // Valid-input fast parser. It builds the same document as parser using
@@ -1089,7 +1131,7 @@ class fast_parser {
   static constexpr std::size_t fast_depth_limit = 128;
   fast_parser(std::string_view input,
               const engine::format::parse_options& options, workspace& ws,
-              bool borrow_source, engine::document* reuse) noexcept
+              bool borrow_source, engine::document* reuse)
       : input_{input},
         options_{options},
         data_{input.data()},
@@ -1105,7 +1147,7 @@ class fast_parser {
     }
   }
 
-  bool run(engine::document& out) {
+  bool run() {
     if (size_ > std::numeric_limits<std::uint32_t>::max() ||
         options_.duplicates == engine::format::duplicate_keys::reject) {
       return false;
@@ -1127,13 +1169,17 @@ class fast_parser {
       const std::size_t probe =
           remaining < kCapacityProbeLimit ? remaining : kCapacityProbeLimit;
       const char root_byte = data_[pos_];
+      const bool container_root =
+          root_byte == '[' || root_byte == '{';
       const bool has_array =
           root_byte == '[' ||
           std::memchr(data_ + pos_, '[', probe) != nullptr;
       const bool has_object =
           root_byte == '{' ||
           std::memchr(data_ + pos_, '{', probe) != nullptr;
-      builder_.reserve(size_ / 6 + 16, text_reserve_,
+      const std::size_t node_reserve =
+          container_root ? size_ / 6 + 16 : 2;
+      builder_.reserve(node_reserve, text_reserve_,
                        has_array ? size_ / 8 + 16 : 0,
                        has_object ? size_ / 12 + 16 : 0);
       source_base_ = borrowed_source_ ? builder_.bind_source_external(input_)
@@ -1156,15 +1202,13 @@ class fast_parser {
                          has_object ? size_ / 12 + 16 : 0);
       }
     }
-    std::uint32_t root = 0;
-    if (!parse_value(root, 0)) {
+    if (!parse_value(root_, 0)) {
       return false;
     }
     skip_ws();
     if (pos_ != size_ && !options_.allow_trailing) {
       return false;
     }
-    out = builder_.finish(root);
     return true;
   }
 
@@ -1172,7 +1216,12 @@ class fast_parser {
     return builder_.release_document();
   }
 
+  engine::document finish() {
+    return builder_.finish(root_);
+  }
+
  private:
+
   void skip_ws() noexcept {
     if (pos_ >= size_) {
       return;
@@ -1237,7 +1286,7 @@ class fast_parser {
     return skip_ws_peek_slow(current);
   }
 
-  [[gnu::noinline]] void bind_source_on_demand() noexcept {
+  [[gnu::noinline]] void bind_source_on_demand() {
     if (text_reserve_ != 0) {
       builder_.reserve(0, text_reserve_, 0, 0);
     }
@@ -1246,7 +1295,7 @@ class fast_parser {
     source_bound_ = true;
   }
 
-  [[gnu::always_inline]] inline void ensure_source_bound() noexcept {
+  [[gnu::always_inline]] inline void ensure_source_bound() {
     if (!source_bound_) {
       bind_source_on_demand();
     }
@@ -1624,11 +1673,12 @@ class fast_parser {
   }
 
   [[gnu::always_inline]] inline void set_double_range(
-      std::uint32_t& out, const char* start, const char* stop) noexcept {
+      std::uint32_t& out, const char* start, const char* stop) {
     ensure_source_bound();
     const std::size_t offset = static_cast<std::size_t>(start - data_);
     const std::size_t length = static_cast<std::size_t>(stop - start);
     pos_ = static_cast<std::size_t>(stop - data_);
+    ensure_source_bound();
     out = builder_.make_double_range(
         static_cast<std::uint32_t>(source_base_ + offset),
         static_cast<std::uint32_t>(length));
@@ -2083,6 +2133,7 @@ class fast_parser {
   const char* data_ = nullptr;
   std::size_t size_ = 0;
   std::size_t pos_ = 0;
+  std::uint32_t root_ = 0;
   std::uint32_t source_base_ = 0;
   bool borrowed_source_ = false;
   std::string& scratch_;
@@ -2389,10 +2440,10 @@ inline engine::result<engine::document> parse_document(
   }
   ws.reset();
   if (options.duplicates != engine::format::duplicate_keys::reject) {
-    fast_parser state{input, options, ws, borrow_source, reuse};
-    engine::document document;
-    if (state.run(document)) {
-      return document;
+    REFLECT_PARSER_INDETERMINATE fast_parser state{
+        input, options, ws, borrow_source, reuse};
+    if (state.run()) {
+      return state.finish();
     }
     ws.reset();
     if (reuse != nullptr) {
@@ -2408,7 +2459,8 @@ inline engine::result<engine::document> parse_document(
       return std::unexpected<engine::error>{std::move(error)};
     }
   }
-  parser state{input, options, ws, borrow_source, reuse};
+  REFLECT_PARSER_INDETERMINATE parser state{
+      input, options, ws, borrow_source, reuse};
   return state.run();
 }
 
@@ -2417,14 +2469,21 @@ inline engine::result<void> parse_into_document(
     const engine::format::parse_options& options, workspace& ws,
     bool borrow_source) {
   engine::document storage = std::move(out);
-  engine::result<engine::document> parsed =
-      parse_document(input, options, ws, borrow_source, &storage);
-  if (!parsed) {
+  try {
+    engine::result<engine::document> parsed =
+        parse_document(input, options, ws, borrow_source, &storage);
+    if (!parsed) {
+      out = engine::document{};
+      return std::unexpected<engine::error>{std::move(parsed.error())};
+    }
+    out = std::move(*parsed);
+    return {};
+  } catch (...) {
+    // Keep the documented failure contract even when setup or parsing throws
+    // (for example std::bad_alloc from adopting a zero-capacity slot).
     out = engine::document{};
-    return std::unexpected<engine::error>{std::move(parsed.error())};
+    throw;
   }
-  out = std::move(*parsed);
-  return {};
 }
 }  // namespace reflect::json::parser::detail
 

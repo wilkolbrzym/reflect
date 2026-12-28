@@ -16,12 +16,22 @@ module;
 #include <new>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+// GCC 16 in C++26 mode zero-initializes automatic storage by default
+// (P2795R5). Builder node values assign every field that is read before the
+// node is stored, so opt out of the eager zero-fill on the release compiler.
+#define REFLECT_ENGINE_INDETERMINATE [[indeterminate]]
+#else
+#define REFLECT_ENGINE_INDETERMINATE
+#endif
 
 export module reflect.engine;
 
@@ -118,6 +128,30 @@ inline constexpr std::string_view error_code_name(error_code code) noexcept {
   return "custom";
 }
 
+// True for codes produced while scanning, parsing, or validating malformed
+// input: syntax, unexpected_eof, invalid_literal, invalid_string,
+// invalid_escape, invalid_utf8, invalid_number, number_out_of_range,
+// max_depth, trailing_data, and duplicate_key. Access, conversion, patch,
+// conflict, custom, and unknown numeric values return false.
+inline constexpr bool is_syntax_error(error_code code) noexcept {
+  switch (code) {
+    case error_code::syntax:
+    case error_code::unexpected_eof:
+    case error_code::invalid_literal:
+    case error_code::invalid_string:
+    case error_code::invalid_escape:
+    case error_code::invalid_utf8:
+    case error_code::invalid_number:
+    case error_code::number_out_of_range:
+    case error_code::max_depth:
+    case error_code::trailing_data:
+    case error_code::duplicate_key:
+      return true;
+    default:
+      return false;
+  }
+}
+
 struct error {
   std::size_t offset = 0;
   std::string message;
@@ -163,9 +197,10 @@ inline void locate_error(std::string_view input, error& value) noexcept {
       column > column_limit ? column_limit : column);
 }
 
-// Render a compact diagnostic with line/column, byte offset, optional path,
-// and a caret line. Format-neutral: the engine only locates the reported byte.
-inline std::string format_error(std::string_view input, const error& value) {
+// Render a compact diagnostic header without a source snippet:
+// `line L, column C (byte B): message` when located, otherwise
+// `byte B: message`, followed by ` at <path>` when path is nonempty.
+inline std::string format_error(const error& value) {
   std::string out;
   if (value.line != 0) {
     out += "line ";
@@ -185,6 +220,13 @@ inline std::string format_error(std::string_view input, const error& value) {
     out += " at ";
     out += value.path;
   }
+  return out;
+}
+
+// Render a compact diagnostic with line/column, byte offset, optional path,
+// and a caret line. Format-neutral: the engine only locates the reported byte.
+inline std::string format_error(std::string_view input, const error& value) {
+  std::string out = format_error(value);
   const std::size_t offset =
       value.offset > input.size() ? input.size() : value.offset;
   std::size_t line_start = 0;
@@ -213,6 +255,41 @@ using result = std::expected<T, error>;
 
 namespace detail {
 
+inline constexpr std::size_t max_document_storage =
+    std::numeric_limits<std::uint32_t>::max();
+inline constexpr const char* builder_node_limit_message =
+    "document nodes exceed 32-bit storage limit";
+inline constexpr const char* builder_text_limit_message =
+    "document text exceeds 32-bit storage limit";
+inline constexpr const char* builder_element_limit_message =
+    "document elements exceed 32-bit storage limit";
+inline constexpr const char* builder_member_limit_message =
+    "document members exceed 32-bit storage limit";
+
+[[gnu::noinline, gnu::cold]] inline void throw_builder_limit(
+    const char* message) {
+  throw std::length_error(message);
+}
+
+inline void check_builder_storage(std::size_t current, std::size_t add,
+                                  const char* message) {
+  if (__builtin_expect(add > max_document_storage ||
+                           current > max_document_storage - add,
+                       0)) {
+    throw_builder_limit(message);
+  }
+}
+
+// Hot append paths only need to reject growth past the uint32_t storage
+// ceiling; keep the cold throw out of line so parser and patch inner loops
+// stay compact.
+[[gnu::always_inline]] inline void check_builder_growth(
+    std::size_t current, const char* message) {
+  if (__builtin_expect(current >= max_document_storage, 0)) {
+    throw_builder_limit(message);
+  }
+}
+
 // Free lists for document storage. Repeated parses of similar documents reuse
 // the same blocks instead of returning pages to the system on every document
 // destruction, which avoids repeated page faults.
@@ -221,7 +298,10 @@ namespace detail {
 // class are kept in an exact-size cache of the most recent large allocations:
 // each large document owns at most one node, element, member, and text buffer,
 // so a repeated parse of the same document reuses its buffers without
-// reallocating or page-faulting them again. A large request with no exact
+// reallocating or page-faulting them again. Small classes up to
+// pool_thread_cache_classes are cached per thread first so repeated parses
+// and buffer teardown avoid the shared spinlock; thread exit flushes those
+// blocks back to the process-wide pool. A large request with no exact
 // cached block releases stale cached blocks before allocating fresh storage, so
 // cached memory stays bounded by one large document and the cache budget.
 inline constexpr std::size_t pool_min_bytes = 16;
@@ -231,6 +311,13 @@ inline constexpr std::size_t pool_max_class_bytes =
     pool_min_bytes << (pool_class_count - 1);
 inline constexpr std::size_t pool_large_slots = 8;
 inline constexpr std::size_t pool_large_budget_bytes = std::size_t{2} << 30;
+// Small-block free lists up to this many classes are cached per thread before
+// falling back to the process-wide pool. Two blocks per class bound the
+// per-thread cache to about 16 KiB while covering every buffer of a small
+// document, so repeated parses and buffer teardown avoid the shared spinlock.
+inline constexpr std::size_t pool_thread_cache_classes = 9;
+static_assert(pool_thread_cache_classes <= pool_class_count,
+              "thread cache classes must stay within the size-class table");
 
 struct large_pool_block {
   void* pointer = nullptr;
@@ -274,16 +361,102 @@ inline void unlock_pool(pool_state* state) noexcept {
   state->lock.clear(std::memory_order_release);
 }
 
+struct pool_cache {
+  void* heads[pool_thread_cache_classes] = {};
+  std::uint8_t counts[pool_thread_cache_classes] = {};
+};
+
+struct thread_pool_slot {
+  pool_cache* cache;
+  bool dead;
+};
+
+inline thread_pool_slot& thread_pool_cache_slot() noexcept {
+  static thread_local thread_pool_slot slot{nullptr, false};
+  return slot;
+}
+
+// Moves cached blocks back to the process-wide pool (or releases the excess)
+// when a thread exits.
+inline void release_pool_cache(pool_cache* cache) noexcept {
+  pool_state* const state = document_pool();
+  void* overflow[pool_thread_cache_classes * pool_blocks_per_class];
+  std::size_t overflow_count = 0;
+  if (state != nullptr) {
+    lock_pool(state);
+  }
+  for (std::size_t index = 0; index < pool_thread_cache_classes; ++index) {
+    void* block = cache->heads[index];
+    cache->heads[index] = nullptr;
+    cache->counts[index] = 0;
+    while (block != nullptr) {
+      void* const next = *static_cast<void**>(block);
+      if (state != nullptr && state->counts[index] < pool_blocks_per_class) {
+        *static_cast<void**>(block) = state->heads[index];
+        state->heads[index] = block;
+        ++state->counts[index];
+      } else {
+        overflow[overflow_count++] = block;
+      }
+      block = next;
+    }
+  }
+  if (state != nullptr) {
+    unlock_pool(state);
+  }
+  for (std::size_t index = 0; index < overflow_count; ++index) {
+    std::free(overflow[index]);
+  }
+}
+
+struct pool_cache_guard {
+  pool_cache_guard() noexcept = default;
+  ~pool_cache_guard() noexcept {
+    thread_pool_slot& slot = thread_pool_cache_slot();
+    pool_cache* const cache = slot.cache;
+    slot.cache = nullptr;
+    slot.dead = true;
+    if (cache != nullptr) {
+      release_pool_cache(cache);
+      delete cache;
+    }
+  }
+};
+
+inline void register_pool_cache_guard() noexcept {
+  thread_local pool_cache_guard guard;
+  static_cast<void>(guard);
+}
+
+inline pool_cache* thread_pool_cache() noexcept {
+  thread_pool_slot& slot = thread_pool_cache_slot();
+  if (slot.cache != nullptr) {
+    return slot.cache;
+  }
+  if (slot.dead) {
+    return nullptr;
+  }
+  pool_cache* const cache = new (std::nothrow) pool_cache();
+  if (cache == nullptr) {
+    return nullptr;
+  }
+  slot.cache = cache;
+  register_pool_cache_guard();
+  return cache;
+}
+
 // Returns the power-of-two size class index, or pool_class_count when the
 // request is larger than the largest pooled class.
 inline std::size_t pool_size_class(std::size_t bytes) noexcept {
-  std::size_t size = pool_min_bytes;
-  std::size_t index = 0;
-  while (size < bytes && index + 1 < pool_class_count) {
-    size <<= 1;
-    ++index;
+  if (bytes <= pool_min_bytes) {
+    return 0;
   }
-  return size >= bytes ? index : pool_class_count;
+  const std::size_t bits =
+      static_cast<std::size_t>(std::bit_width(bytes - 1U));
+  if (bits > 4U + (pool_class_count - 1U)) {
+    return pool_class_count;
+  }
+  return bits - 4U;
 }
 
 inline std::size_t pool_class_bytes(std::size_t index) noexcept {
@@ -420,6 +593,16 @@ class pooled_allocator {
           bytes, size_class, pool_min_bytes, pool_class_count,
           reflect::sanitize::runtime::site_engine_builder_pool_class);
 #endif
+      if (size_class < pool_thread_cache_classes) {
+        if (pool_cache* const cache = thread_pool_cache();
+            cache != nullptr) {
+          if (void* const block = cache->heads[size_class]) {
+            cache->heads[size_class] = *static_cast<void**>(block);
+            --cache->counts[size_class];
+            return static_cast<T*>(block);
+          }
+        }
+      }
       lock_pool(state);
       void* block = state->heads[size_class];
       if (block != nullptr) {
@@ -465,8 +648,19 @@ class pooled_allocator {
     const std::size_t bytes = count * sizeof(T);
     pool_state* const state = document_pool();
     if (bytes <= pool_max_class_bytes) {
+      const std::size_t size_class = pool_size_class(bytes);
+      if (state != nullptr && size_class < pool_thread_cache_classes) {
+        if (pool_cache* const cache = thread_pool_cache();
+            cache != nullptr &&
+            cache->counts[size_class] < pool_blocks_per_class) {
+          *reinterpret_cast<void**>(pointer) =
+              cache->heads[size_class];
+          cache->heads[size_class] = pointer;
+          ++cache->counts[size_class];
+          return;
+        }
+      }
       if (state != nullptr) {
-        const std::size_t size_class = pool_size_class(bytes);
         lock_pool(state);
         if (state->counts[size_class] < pool_blocks_per_class) {
           *reinterpret_cast<void**>(pointer) = state->heads[size_class];
@@ -1147,11 +1341,133 @@ inline double decode_double_token(std::string_view token) noexcept {
   return decode_double_slow(token);
 }
 
+// Short key comparisons for DOM object lookups. Reads only the exact key
+// bytes so arena slices and caller-owned views are both safe; the fixed-size
+// variants let string-literal lookups compile to one or two wide loads.
+[[gnu::always_inline]] inline bool key_bytes_equal(const char* left,
+                                                   const char* right,
+                                                   std::size_t size) noexcept {
+  if (size == 8) {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    std::memcpy(&a, left, 8);
+    std::memcpy(&b, right, 8);
+    return a == b;
+  }
+  if (size <= 8) {
+    if (size >= 4) {
+      std::uint32_t a = 0;
+      std::uint32_t b = 0;
+      std::memcpy(&a, left, 4);
+      std::memcpy(&b, right, 4);
+      if (a != b) {
+        return false;
+      }
+      if (size == 4) {
+        return true;
+      }
+      std::memcpy(&a, left + size - 4, 4);
+      std::memcpy(&b, right + size - 4, 4);
+      return a == b;
+    }
+    if (size >= 2) {
+      std::uint16_t a = 0;
+      std::uint16_t b = 0;
+      std::memcpy(&a, left, 2);
+      std::memcpy(&b, right, 2);
+      if (a != b) {
+        return false;
+      }
+      if (size == 2) {
+        return true;
+      }
+      return left[2] == right[2];
+    }
+    if (size == 1) {
+      return left[0] == right[0];
+    }
+    return true;
+  }
+  if (size <= 16) {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    std::memcpy(&a, left, 8);
+    std::memcpy(&b, right, 8);
+    if (a != b) {
+      return false;
+    }
+    std::memcpy(&a, left + size - 8, 8);
+    std::memcpy(&b, right + size - 8, 8);
+    return a == b;
+  }
+  return std::memcmp(left, right, size) == 0;
+}
+
+template <std::size_t Size>
+[[gnu::always_inline]] inline bool key_bytes_equal_fixed(
+    const char* left, const char* right) noexcept {
+  if constexpr (Size == 0) {
+    return true;
+  } else if constexpr (Size == 1) {
+    return left[0] == right[0];
+  } else if constexpr (Size == 2) {
+    std::uint16_t a = 0;
+    std::uint16_t b = 0;
+    std::memcpy(&a, left, 2);
+    std::memcpy(&b, right, 2);
+    return a == b;
+  } else if constexpr (Size == 3) {
+    std::uint16_t a = 0;
+    std::uint16_t b = 0;
+    std::memcpy(&a, left, 2);
+    std::memcpy(&b, right, 2);
+    return a == b && left[2] == right[2];
+  } else if constexpr (Size == 4) {
+    std::uint32_t a = 0;
+    std::uint32_t b = 0;
+    std::memcpy(&a, left, 4);
+    std::memcpy(&b, right, 4);
+    return a == b;
+  } else if constexpr (Size == 8) {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    std::memcpy(&a, left, 8);
+    std::memcpy(&b, right, 8);
+    return a == b;
+  } else if constexpr (Size < 8) {
+    std::uint32_t a = 0;
+    std::uint32_t b = 0;
+    std::memcpy(&a, left, 4);
+    std::memcpy(&b, right, 4);
+    if (a != b) {
+      return false;
+    }
+    std::memcpy(&a, left + Size - 4, 4);
+    std::memcpy(&b, right + Size - 4, 4);
+    return a == b;
+  } else if constexpr (Size <= 16) {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    std::memcpy(&a, left, 8);
+    std::memcpy(&b, right, 8);
+    if (a != b) {
+      return false;
+    }
+    std::memcpy(&a, left + Size - 8, 8);
+    std::memcpy(&b, right + Size - 8, 8);
+    return a == b;
+  } else {
+    return std::memcmp(left, right, Size) == 0;
+  }
+}
+
 struct value_access;
 
 }  // namespace detail
 
 class value;
+class array_view;
+class object_view;
 
 class document {
  public:
@@ -1169,6 +1485,9 @@ class document {
   kind type() const noexcept;
   bool contains(std::string_view key) const noexcept;
   value operator[](std::string_view key) const noexcept;
+  template <std::size_t N>
+  [[gnu::always_inline]] inline value operator[](const char (&key)[N])
+      const noexcept;
   value operator[](std::size_t index) const noexcept;
   template <std::integral I>
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
@@ -1178,6 +1497,11 @@ class document {
   result<std::int64_t> get_int64() const;
   result<double> get_double() const;
   result<std::string_view> get_string() const;
+  std::string_view key_at(std::size_t index) const noexcept;
+  std::optional<value> find(std::string_view key) const noexcept;
+  array_view elements() const noexcept;
+  object_view members() const noexcept;
+  object_view items() const noexcept;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   // Out-of-line hook bridge: builds the flat DOM witness and submits it to
   // the active ReflectSan runtime with the supplied static site id.
@@ -1190,8 +1514,8 @@ class document {
   friend struct detail::value_access;
 
   struct slice {
-    std::uint32_t offset = 0;
-    std::uint32_t length = 0;
+    std::uint32_t offset;
+    std::uint32_t length;
   };
 
   union payload {
@@ -1327,6 +1651,7 @@ class value {
   bool is_null() const noexcept;
   bool is_bool() const noexcept;
   bool is_int64() const noexcept;
+  bool is_integer() const noexcept { return is_int64(); }
   bool is_double() const noexcept;
   bool is_number() const noexcept;
   bool is_string() const noexcept;
@@ -1373,6 +1698,11 @@ class value {
   bool contains(std::string_view key) const noexcept;
 
   value operator[](std::string_view key) const noexcept;
+  template <std::size_t N>
+  [[gnu::always_inline]] inline value operator[](
+      const char (&key)[N]) const noexcept {
+    return find_key_fixed<N - 1>(key);
+  }
   value operator[](std::size_t index) const noexcept;
   template <std::integral I>
     requires(!std::same_as<std::remove_cv_t<I>, bool> &&
@@ -1382,13 +1712,17 @@ class value {
   }
   std::string_view key_at(std::size_t index) const noexcept;
   std::optional<value> find(std::string_view key) const noexcept;
+  array_view elements() const noexcept;
+  object_view members() const noexcept;
+  object_view items() const noexcept;
 
  private:
   friend class document;
   friend class builder;
   friend struct detail::value_access;
 
-  value(const document* doc, std::uint32_t index) noexcept
+  [[gnu::always_inline]] inline value(const document* doc,
+                                     std::uint32_t index) noexcept
       : doc_(doc) {
     if (doc != nullptr &&
         static_cast<std::size_t>(index) < doc->nodes_.size()) {
@@ -1407,9 +1741,102 @@ class value {
   [[gnu::always_inline]] inline std::string_view key_view(
       const document::member& member) const noexcept;
   const document::member* find_member(std::string_view key) const noexcept;
+  template <std::size_t FixedSize>
+  value find_key_fixed(const char* key_data) const noexcept;
 
   const document* doc_ = nullptr;
   const document::node* node_ = nullptr;
+};
+
+// Member entry produced by object_view iteration.
+struct member_view {
+  std::string_view key;
+  reflect::engine::value value;
+};
+
+// Non-owning iteration view over an array value. For non-array values and
+// invalid handles the view is empty. Element handles refer to the same
+// document and depend on its lifetime.
+class array_view {
+ public:
+  class iterator {
+   public:
+    value operator*() const noexcept { return container_[index_]; }
+    iterator& operator++() noexcept {
+      ++index_;
+      return *this;
+    }
+    bool operator==(const iterator& other) const noexcept {
+      return index_ == other.index_;
+    }
+    bool operator!=(const iterator& other) const noexcept {
+      return !(*this == other);
+    }
+
+   private:
+    friend class array_view;
+    iterator(value container, std::size_t index) noexcept
+        : container_(container), index_(index) {}
+    value container_;
+    std::size_t index_ = 0;
+  };
+
+  array_view() noexcept = default;
+  iterator begin() const noexcept { return iterator{container_, 0}; }
+  iterator end() const noexcept { return iterator{container_, size_}; }
+  std::size_t size() const noexcept { return size_; }
+  bool empty() const noexcept { return size_ == 0; }
+
+ private:
+  friend class value;
+  array_view(value container, std::size_t size) noexcept
+      : container_(container), size_(size) {}
+  value container_;
+  std::size_t size_ = 0;
+};
+
+// Non-owning iteration view over an object value. For non-object values and
+// invalid handles the view is empty. Members are visited in stored order,
+// preserving duplicate keys in low-level documents.
+class object_view {
+ public:
+  class iterator {
+   public:
+    member_view operator*() const noexcept {
+      return member_view{container_.key_at(index_),
+                         container_[std::size_t{index_}]};
+    }
+    iterator& operator++() noexcept {
+      ++index_;
+      return *this;
+    }
+    bool operator==(const iterator& other) const noexcept {
+      return index_ == other.index_;
+    }
+    bool operator!=(const iterator& other) const noexcept {
+      return !(*this == other);
+    }
+
+   private:
+    friend class object_view;
+    iterator(value container, std::size_t index) noexcept
+        : container_(container), index_(index) {}
+    value container_;
+    std::size_t index_ = 0;
+  };
+
+  object_view() noexcept = default;
+  iterator begin() const noexcept { return iterator{container_, 0}; }
+  iterator end() const noexcept { return iterator{container_, size_}; }
+  std::size_t size() const noexcept { return size_; }
+  bool empty() const noexcept { return size_ == 0; }
+
+ private:
+  friend class value;
+  object_view(value container, std::size_t size) noexcept
+      : container_(container), size_(size) {}
+  value container_;
+  std::size_t size_ = 0;
 };
 
 namespace detail {
@@ -1425,6 +1852,20 @@ struct value_access {
     std::uint32_t count = 0;
     bool valid = false;
   };
+
+  // Borrowed document source view, empty for owned documents and invalid
+  // handles. Serializers use it to detect destination aliasing before
+  // clearing the output buffer.
+  [[gnu::always_inline]] inline static std::string_view borrowed_source(
+      const document& doc) noexcept {
+    return doc.borrowed_source_;
+  }
+
+  [[gnu::always_inline]] inline static std::string_view borrowed_source(
+      const value& input) noexcept {
+    return input.doc_ == nullptr ? std::string_view{}
+                                 : input.doc_->borrowed_source_;
+  }
 
   [[gnu::always_inline]] inline static container array_children(
       const value& input) noexcept {
@@ -1662,28 +2103,82 @@ inline void builder::sanitize_size(std::size_t current_size,
   return string_view_for(member.key_offset, member.key_length);
 }
 
-inline const document::member* value::find_member(std::string_view key) const noexcept {
+inline const document::member* value::find_member(
+    std::string_view key) const noexcept {
   const auto* node = raw();
   if (doc_ == nullptr || node == nullptr || node->type != kind::object) {
     return nullptr;
   }
   const auto base = static_cast<std::size_t>(node->data.range.offset);
   const auto count = node->data.range.length;
-  if (count == 0 || base > doc_->members_.size() ||
-      count > doc_->members_.size() - base) {
+  const std::size_t total = doc_->members_.size();
+  if (count == 0 || base > total || count > total - base) {
     return nullptr;
   }
   const auto* entries = doc_->members_.data() + base;
+  const std::size_t key_size = key.size();
+  if (key_size == 0) {
+    for (std::uint32_t i = 0; i < count; ++i) {
+      if (entries[i].key_length == 0) {
+        return &entries[i];
+      }
+    }
+    return nullptr;
+  }
+  const char first = key[0];
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto& member = entries[i];
-    if (member.key_length != key.size()) {
+    if (member.key_length != key_size) {
       continue;
     }
-    if (member.key_length == 0 || key_view(member) == key) {
+    const std::string_view stored =
+        doc_->resolve_text(member.key_offset, member.key_length);
+    if (stored.size() != key_size) {
+      continue;
+    }
+    if (stored[0] == first &&
+        detail::key_bytes_equal(stored.data(), key.data(), key_size)) {
       return &member;
     }
   }
   return nullptr;
+}
+
+template <std::size_t FixedSize>
+[[gnu::always_inline]] inline value value::find_key_fixed(
+    const char* key_data) const noexcept {
+  const auto* node = raw();
+  if (doc_ == nullptr || node == nullptr || node->type != kind::object) {
+    return {};
+  }
+  const std::size_t total = doc_->members_.size();
+  const std::size_t base = node->data.range.offset;
+  const auto count = node->data.range.length;
+  if (count != 0 && base <= total &&
+      static_cast<std::size_t>(count) <= total - base) {
+    const auto* const entries = doc_->members_.data() + base;
+    for (std::uint32_t i = 0; i < count; ++i) {
+      const auto& member = entries[i];
+      if (member.key_length != FixedSize) {
+        continue;
+      }
+      if constexpr (FixedSize == 0) {
+        return value{doc_, member.value_index};
+      } else {
+        const std::string_view stored =
+            doc_->resolve_text(member.key_offset, member.key_length);
+        if (stored.size() != FixedSize) {
+          continue;
+        }
+        if (detail::key_bytes_equal_fixed<FixedSize>(
+                stored.data(), key_data)) {
+          return value{doc_, member.value_index};
+        }
+      }
+    }
+  }
+  // Valid object handles resolve missing keys to the stored null node.
+  return value{doc_, std::uint32_t{0}};
 }
 
 inline bool value::valid() const noexcept {
@@ -1918,6 +2413,24 @@ inline std::optional<value> value::find(std::string_view key) const noexcept {
   return std::nullopt;
 }
 
+inline array_view value::elements() const noexcept {
+  if (is_array()) {
+    return array_view{*this, size()};
+  }
+  return {};
+}
+
+inline object_view value::members() const noexcept {
+  if (is_object()) {
+    return object_view{*this, size()};
+  }
+  return {};
+}
+
+inline object_view value::items() const noexcept {
+  return members();
+}
+
 inline value document::root() const noexcept {
   if (nodes_.empty()) {
     return {};
@@ -1953,8 +2466,34 @@ inline value document::operator[](std::string_view key) const noexcept {
   return root()[key];
 }
 
+template <std::size_t N>
+[[gnu::always_inline]] inline value document::operator[](
+    const char (&key)[N]) const noexcept {
+  return root()[key];
+}
+
 inline value document::operator[](std::size_t index) const noexcept {
   return root()[index];
+}
+
+inline std::string_view document::key_at(std::size_t index) const noexcept {
+  return root().key_at(index);
+}
+
+inline std::optional<value> document::find(std::string_view key) const noexcept {
+  return root().find(key);
+}
+
+inline array_view document::elements() const noexcept {
+  return root().elements();
+}
+
+inline object_view document::members() const noexcept {
+  return root().members();
+}
+
+inline object_view document::items() const noexcept {
+  return root().items();
 }
 
 template <std::integral I>
@@ -2002,6 +2541,18 @@ inline document builder::release_document() {
 
 inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
                              std::size_t elements, std::size_t members) {
+  if (nodes > detail::max_document_storage) {
+    throw std::length_error(detail::builder_node_limit_message);
+  }
+  if (text_bytes > detail::max_document_storage) {
+    throw std::length_error(detail::builder_text_limit_message);
+  }
+  if (elements > detail::max_document_storage) {
+    throw std::length_error(detail::builder_element_limit_message);
+  }
+  if (members > detail::max_document_storage) {
+    throw std::length_error(detail::builder_member_limit_message);
+  }
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(0, nodes);
   sanitize_size(0, text_bytes);
@@ -2024,7 +2575,11 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 
 [[gnu::always_inline]] inline std::uint32_t builder::push(document::node node) {
   if (doc_.nodes_.empty()) {
-    doc_.nodes_.push_back(document::node{});
+    REFLECT_ENGINE_INDETERMINATE document::node placeholder;
+    placeholder.data.integer = 0;
+    placeholder.type = kind::null_value;
+    placeholder.flag = false;
+    doc_.nodes_.push_back(placeholder);
   }
   doc_.nodes_.push_back(node);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -2036,37 +2591,44 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_null() {
-  return push(document::node{});
+  REFLECT_ENGINE_INDETERMINATE document::node node;
+  node.data.integer = 0;
+  node.type = kind::null_value;
+  node.flag = false;
+  return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_bool(bool value) {
-  document::node node{};
+  REFLECT_ENGINE_INDETERMINATE document::node node;
+  node.data.integer = 0;
   node.type = kind::boolean;
   node.flag = value;
   return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_int64(std::int64_t value) {
-  document::node node{};
-  node.type = kind::integer;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.integer = value;
+  node.type = kind::integer;
+  node.flag = false;
   return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_double(double value) {
-  document::node node{};
-  node.type = kind::floating;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.floating = value;
+  node.type = kind::floating;
+  node.flag = false;
   return push(node);
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_double_range(std::uint32_t offset,
                                                 std::uint32_t length) {
-  document::node node{};
-  node.type = kind::floating;
-  node.flag = true;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = length;
+  node.type = kind::floating;
+  node.flag = true;
   return push(node);
 }
 
@@ -2077,14 +2639,17 @@ inline std::uint32_t builder::make_string(std::string_view value) {
   const auto offset = static_cast<std::uint32_t>(doc_.text_.size());
   detail::append_arena_text(doc_.text_, value);
 
-  document::node node{};
-  node.type = kind::string;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(value.size());
+  node.type = kind::string;
+  node.flag = false;
   return push(node);
 }
 
 inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
+  detail::check_builder_storage(doc_.elements_.size(), elements.size(),
+                                detail::builder_element_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.elements_.size(), elements.size());
 #endif
@@ -2096,14 +2661,17 @@ inline std::uint32_t builder::make_array(std::vector<std::uint32_t> elements) {
                           elements.end());
   }
 
-  document::node node{};
-  node.type = kind::array;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::array;
+  node.flag = false;
   return push(node);
 }
 
 inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
+  detail::check_builder_storage(doc_.members_.size(), members.size(),
+                                detail::builder_member_limit_message);
   const auto offset = static_cast<std::uint32_t>(doc_.members_.size());
   const char* const text_begin =
       doc_.text_.empty() ? nullptr : doc_.text_.data();
@@ -2112,10 +2680,14 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
   std::size_t key_bytes = 0;
   bool aliased = false;
   for (const auto& entry : members) {
+    detail::check_builder_storage(key_bytes, entry.key.size(),
+                                  detail::builder_text_limit_message);
     key_bytes += entry.key.size();
     aliased = aliased ||
               detail::aliases_text(entry.key, text_begin, text_end);
   }
+  detail::check_builder_storage(doc_.text_.size(), key_bytes,
+                                detail::builder_text_limit_message);
   std::vector<std::string> staged_keys;
   if (aliased) {
     staged_keys.reserve(members.size());
@@ -2142,10 +2714,11 @@ inline std::uint32_t builder::make_object(std::vector<object_entry> members) {
     doc_.members_.push_back(member);
   }
 
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(members.size());
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2154,6 +2727,8 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
   if (elements == nullptr) {
     count = 0;
   }
+  detail::check_builder_storage(doc_.elements_.size(), count,
+                                detail::builder_element_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.elements_.size(), count);
 #endif
@@ -2163,10 +2738,11 @@ inline std::uint32_t builder::make_array_from(const std::uint32_t* elements,
     doc_.elements_.insert(doc_.elements_.end(), elements, elements + count);
   }
 
-  document::node node{};
-  node.type = kind::array;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::array;
+  node.flag = false;
   return push(node);
 }
 
@@ -2175,6 +2751,8 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
   if (members == nullptr) {
     count = 0;
   }
+  detail::check_builder_storage(doc_.members_.size(), count,
+                                detail::builder_member_limit_message);
   const auto offset = static_cast<std::uint32_t>(doc_.members_.size());
   const char* const text_begin =
       doc_.text_.empty() ? nullptr : doc_.text_.data();
@@ -2183,10 +2761,14 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
   std::size_t key_bytes = 0;
   bool aliased = false;
   for (std::size_t i = 0; i < count; ++i) {
+    detail::check_builder_storage(key_bytes, members[i].key.size(),
+                                  detail::builder_text_limit_message);
     key_bytes += members[i].key.size();
     aliased = aliased ||
               detail::aliases_text(members[i].key, text_begin, text_end);
   }
+  detail::check_builder_storage(doc_.text_.size(), key_bytes,
+                                detail::builder_text_limit_message);
   std::vector<std::string> staged_keys;
   if (aliased) {
     staged_keys.reserve(count);
@@ -2212,10 +2794,11 @@ inline std::uint32_t builder::make_object_from(const object_entry* members,
     doc_.members_.push_back(member);
   }
 
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2239,10 +2822,11 @@ inline std::uint32_t builder::bind_source_external(std::string_view source) {
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_string_range(std::uint32_t offset,
                                                 std::uint32_t length) {
-  document::node node{};
-  node.type = kind::string;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = length;
+  node.type = kind::string;
+  node.flag = false;
   return push(node);
 }
 
@@ -2281,16 +2865,21 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_array_since(std::size_t mark) {
+  if (mark > detail::max_document_storage ||
+      doc_.elements_.size() > detail::max_document_storage) {
+    throw std::length_error(detail::builder_element_limit_message);
+  }
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_mark(mark, doc_.elements_.size(), true);
 #endif
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.elements_.size() ? doc_.elements_.size() - mark : 0;
-  document::node node{};
-  node.type = kind::array;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::array;
+  node.flag = false;
   return push(node);
 }
 
@@ -2299,6 +2888,8 @@ inline std::string_view builder::text_view(std::uint32_t offset,
 }
 
 inline void builder::push_member(std::string_view key, std::uint32_t value) {
+  detail::check_builder_storage(doc_.text_.size(), key.size(),
+                                detail::builder_text_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.text_.size(), key.size());
   sanitize_size(doc_.members_.size(), 1);
@@ -2326,16 +2917,24 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
 }
 
 [[gnu::always_inline]] inline std::uint32_t builder::make_object_since(std::size_t mark) {
+  if (mark > detail::max_document_storage ||
+      doc_.members_.size() > detail::max_document_storage) {
+    throw std::length_error(detail::builder_member_limit_message);
+  }
+  if (doc_.text_.size() > detail::max_document_storage) {
+    throw std::length_error(detail::builder_text_limit_message);
+  }
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_mark(mark, doc_.members_.size(), false);
 #endif
   const auto offset = static_cast<std::uint32_t>(mark);
   const std::size_t count =
       mark <= doc_.members_.size() ? doc_.members_.size() - mark : 0;
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2348,6 +2947,8 @@ inline std::uint32_t builder::make_object_from_ranges(
   if (entries == nullptr) {
     count = 0;
   }
+  detail::check_builder_storage(doc_.members_.size(), count,
+                                detail::builder_member_limit_message);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.members_.size(), count);
 #endif
@@ -2360,10 +2961,11 @@ inline std::uint32_t builder::make_object_from_ranges(
     entry.value_index = entries[i].value_index;
     doc_.members_.push_back(entry);
   }
-  document::node node{};
-  node.type = kind::object;
+  REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
   node.data.range.length = static_cast<std::uint32_t>(count);
+  node.type = kind::object;
+  node.flag = false;
   return push(node);
 }
 
@@ -2475,8 +3077,20 @@ inline void builder::set_member_value_index(std::size_t index,
 }
 
 inline document builder::finish(std::uint32_t root_index) {
+  detail::check_builder_storage(doc_.nodes_.size(), 0,
+                                detail::builder_node_limit_message);
+  detail::check_builder_storage(doc_.text_.size(), 0,
+                                detail::builder_text_limit_message);
+  detail::check_builder_storage(doc_.elements_.size(), 0,
+                                detail::builder_element_limit_message);
+  detail::check_builder_storage(doc_.members_.size(), 0,
+                                detail::builder_member_limit_message);
   if (doc_.nodes_.empty()) {
-    doc_.nodes_.push_back(document::node{});
+    REFLECT_ENGINE_INDETERMINATE document::node placeholder;
+    placeholder.data.integer = 0;
+    placeholder.type = kind::null_value;
+    placeholder.flag = false;
+    doc_.nodes_.push_back(placeholder);
   }
   doc_.root_ = root_index < doc_.nodes_.size() ? root_index : 0;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS

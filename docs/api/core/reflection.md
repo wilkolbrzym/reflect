@@ -123,13 +123,14 @@ Duplicate field name behavior:
 
 - When names are compile-time-inspectable and duplicated, typed serialization,
   parsing, and reflection traversal hit `static_assert`s.
-- With non-inspectable hooks, inherited DOM/on-demand parsing and
-  `json::builder::value<T>` reject duplicate declared names at runtime with
-  `error_code::duplicate_key`; direct `engine::to_document<T>` has no error
-  channel and requires constexpr-inspectable hooks for a duplicate guarantee.
-  Flat non-inherited runtime parsing follows the normal descriptor tuple; do
-  not declare duplicate names.
-- Runtime inherited duplicate errors use message
+- With non-inspectable hooks, DOM/value extraction, inherited on-demand
+  parsing, and `json::builder::value<T>` reject duplicate declared names at
+  runtime with `error_code::duplicate_key`; direct `engine::to_document<T>` has
+  no error channel and requires constexpr-inspectable hooks for a duplicate
+  guarantee. On-demand direct typed extraction of flat non-inherited
+  descriptors keeps descriptor-order matching; use DOM/value extraction when
+  duplicate detection is required.
+- Runtime duplicate errors use message
   `duplicate reflected field name '<name>'` and path `/<escaped name>`.
 
 ## Conversion API

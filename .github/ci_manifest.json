@@ -457,6 +457,16 @@
       "scope": "core"
     },
     {
+      "exact": "src/formats/json/lazy_scan.cppm",
+      "build": true,
+      "suites": [
+        "lazy_scan",
+        "ondemand",
+        "scanner"
+      ],
+      "scope": "core"
+    },
+    {
       "exact": "src/formats/json/stream.cppm",
       "build": true,
       "suites": [
@@ -493,6 +503,24 @@
     },
     {
       "exact": "src/formats/json/serializer.cppm",
+      "build": true,
+      "suites": [
+        "serializer",
+        "reflection"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/float_format.cppm",
+      "build": true,
+      "suites": [
+        "serializer",
+        "reflection"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/float_format_tables.cpp",
       "build": true,
       "suites": [
         "serializer",
@@ -559,6 +587,23 @@
         "parser",
         "stream",
         "validate"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/format/format.cppm",
+      "build": true,
+      "suites": [
+        "format"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/json/format.cppm",
+      "build": true,
+      "suites": [
+        "format",
+        "reflection"
       ],
       "scope": "core"
     },
@@ -684,6 +729,14 @@
       "scope": "tests"
     },
     {
+      "exact": "tests/ondemand/test_lazy_scan.cpp",
+      "build": true,
+      "suites": [
+        "lazy_scan"
+      ],
+      "scope": "tests"
+    },
+    {
       "exact": "tests/stream/test_stream.cpp",
       "build": true,
       "suites": [
@@ -792,6 +845,14 @@
       "build": true,
       "suites": [
         "api"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/api/test_format_api.cpp",
+      "build": true,
+      "suites": [
+        "format"
       ],
       "scope": "tests"
     },
@@ -1173,6 +1234,11 @@
     },
     {
       "path": "scripts/ci/test_workflow_budget.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_workflow_runners.py",
       "workflow": "ci.yml",
       "job": "plan"
     },
