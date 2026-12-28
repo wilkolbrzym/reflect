@@ -3480,4 +3480,218 @@ auto reflect_fields(const flat_rt_duplicate_t&) {
       }
     }};
 
+struct nested_flat_level_t {
+  std::vector<nested_flat_level_t> children;
+  std::optional<flat_rt_duplicate_t> leaf;
+};
+
+inline constexpr auto reflect_fields(const nested_flat_level_t&) {
+  return std::tuple{
+      field{"children", &nested_flat_level_t::children},
+      field{"leaf", &nested_flat_level_t::leaf},
+  };
+}
+
+#define REFLECT_LEGACY_TEST_FIELDS(X)                                      \
+  X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12)    \
+  X(13) X(14) X(15) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23)      \
+  X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31) X(32) X(33) X(34)      \
+  X(35) X(36) X(37) X(38) X(39) X(40) X(41) X(42) X(43) X(44) X(45)      \
+  X(46) X(47) X(48) X(49) X(50) X(51) X(52) X(53) X(54) X(55) X(56)      \
+  X(57) X(58) X(59) X(60) X(61) X(62) X(63) X(64)
+
+#define REFLECT_LEGACY_TEST_MEMBER(index) int field_##index = 0;
+
+struct flat_legacy_unique_t {
+  REFLECT_LEGACY_TEST_FIELDS(REFLECT_LEGACY_TEST_MEMBER)
+};
+
+struct flat_legacy_duplicate_t {
+  REFLECT_LEGACY_TEST_FIELDS(REFLECT_LEGACY_TEST_MEMBER)
+};
+
+#undef REFLECT_LEGACY_TEST_MEMBER
+
+#define REFLECT_LEGACY_UNIQUE_ENTRY(index) \
+  field{"field_" #index, &flat_legacy_unique_t::field_##index},
+
+auto reflect_fields(const flat_legacy_unique_t&) {
+  return std::tuple{
+      REFLECT_LEGACY_TEST_FIELDS(REFLECT_LEGACY_UNIQUE_ENTRY)};
+}
+
+#undef REFLECT_LEGACY_UNIQUE_ENTRY
+
+#define REFLECT_LEGACY_DUPLICATE_ENTRY(index)                              \
+  field{((index) < 2) ? "same" : "field_" #index,                          \
+        &flat_legacy_duplicate_t::field_##index},
+
+auto reflect_fields(const flat_legacy_duplicate_t&) {
+  return std::tuple{
+      REFLECT_LEGACY_TEST_FIELDS(REFLECT_LEGACY_DUPLICATE_ENTRY)};
+}
+
+#undef REFLECT_LEGACY_DUPLICATE_ENTRY
+#undef REFLECT_LEGACY_TEST_FIELDS
+
+// @test inheritance.extraction.flat_runtime_duplicate_slim_and_legacy
+[[maybe_unused]] static const registrar
+    test_inheritance_flat_runtime_duplicate_slim_and_legacy{
+        "inheritance.extraction.flat_runtime_duplicate_slim_and_legacy", [] {
+          auto flat_doc = reflect::json::parse(R"({"same":7})");
+          check(flat_doc.has_value(), "flat duplicate input parses");
+          if (flat_doc) {
+            auto slim_depth = reflect::engine::detail::read_node<
+                flat_rt_duplicate_t>(flat_doc->root(), 64);
+            check(!slim_depth.has_value(),
+                  "slim duplicate at depth bound rejected");
+            if (!slim_depth) {
+              check_eq(slim_depth.error().code,
+                       reflect::engine::error_code::duplicate_key);
+              check_eq(slim_depth.error().message,
+                       std::string{
+                           "duplicate reflected field name 'same'"});
+              check_eq(slim_depth.error().path, std::string{"/same"});
+              check_eq(slim_depth.error().offset, std::size_t{0});
+            }
+          }
+
+          std::string nested_input =
+              R"({"children":[],"leaf":{"same":7}})";
+          for (std::size_t level = 0; level < 32; ++level) {
+            nested_input =
+                std::string{R"({"children":[)"} + nested_input + "]}";
+          }
+          auto nested_doc = reflect::json::parse(nested_input);
+          check(nested_doc.has_value(), "nested slim duplicate parses");
+          if (nested_doc) {
+            std::string expected_path;
+            std::string expected_message;
+            for (std::size_t level = 0; level < 32; ++level) {
+              expected_path += "/children/0";
+              expected_message += "field 'children': ";
+            }
+            expected_path += "/leaf/same";
+            expected_message +=
+                "field 'leaf': duplicate reflected field name 'same'";
+            auto slim_doc = reflect::engine::from_document<
+                nested_flat_level_t>(*nested_doc);
+            check(!slim_doc.has_value(),
+                  "slim duplicate field names rejected");
+            if (!slim_doc) {
+              check_eq(slim_doc.error().code,
+                       reflect::engine::error_code::duplicate_key);
+              check_eq(slim_doc.error().message, expected_message);
+              check_eq(slim_doc.error().path, expected_path);
+              check_eq(slim_doc.error().offset, std::size_t{0});
+            }
+            auto slim_value = reflect::engine::from_value<
+                nested_flat_level_t>(nested_doc->root());
+            check(!slim_value.has_value(),
+                  "slim duplicate value rejected");
+            if (!slim_value) {
+              check_eq(slim_value.error().code,
+                       reflect::engine::error_code::duplicate_key);
+              check_eq(slim_value.error().message, expected_message);
+              check_eq(slim_value.error().path, expected_path);
+              check_eq(slim_value.error().offset, std::size_t{0});
+            }
+          }
+
+          auto duplicate_doc = reflect::json::parse(R"({"same":7})");
+          check(duplicate_doc.has_value(),
+                "legacy duplicate input parses");
+          if (duplicate_doc) {
+            auto legacy_doc = reflect::engine::from_document<
+                flat_legacy_duplicate_t>(*duplicate_doc);
+            check(!legacy_doc.has_value(),
+                  "legacy duplicate field names rejected");
+            if (!legacy_doc) {
+              check_eq(legacy_doc.error().code,
+                       reflect::engine::error_code::duplicate_key);
+              check_eq(legacy_doc.error().message,
+                       std::string{
+                           "duplicate reflected field name 'same'"});
+              check_eq(legacy_doc.error().path, std::string{"/same"});
+              check_eq(legacy_doc.error().offset, std::size_t{0});
+            }
+            auto legacy_value = reflect::engine::from_value<
+                flat_legacy_duplicate_t>(duplicate_doc->root());
+            check(!legacy_value.has_value(),
+                  "legacy duplicate value rejected");
+            if (!legacy_value) {
+              check_eq(legacy_value.error().code,
+                       reflect::engine::error_code::duplicate_key);
+              check_eq(legacy_value.error().message,
+                       std::string{
+                           "duplicate reflected field name 'same'"});
+              check_eq(legacy_value.error().path, std::string{"/same"});
+              check_eq(legacy_value.error().offset, std::size_t{0});
+            }
+          }
+
+          auto bad_doc = reflect::json::parse(R"({"same":"bad"})");
+          check(bad_doc.has_value(), "legacy bad-type input parses");
+          if (bad_doc) {
+            auto bad_doc_result = reflect::engine::from_document<
+                flat_legacy_duplicate_t>(*bad_doc);
+            check(!bad_doc_result.has_value(),
+                  "legacy first field error precedes duplicate");
+            if (!bad_doc_result) {
+              check_eq(bad_doc_result.error().code,
+                       reflect::engine::error_code::type_mismatch);
+              check_eq(bad_doc_result.error().message,
+                       std::string{"field 'same': expected integer"});
+              check_eq(bad_doc_result.error().path,
+                       std::string{"/same"});
+              check_eq(bad_doc_result.error().offset, std::size_t{0});
+            }
+            auto bad_value_result = reflect::engine::from_value<
+                flat_legacy_duplicate_t>(bad_doc->root());
+            check(!bad_value_result.has_value(),
+                  "legacy value first field error precedes duplicate");
+            if (!bad_value_result) {
+              check_eq(bad_value_result.error().code,
+                       reflect::engine::error_code::type_mismatch);
+              check_eq(bad_value_result.error().message,
+                       std::string{"field 'same': expected integer"});
+              check_eq(bad_value_result.error().path,
+                       std::string{"/same"});
+            }
+          }
+
+          std::string unique_input = "{";
+          for (int index = 0; index < 65; ++index) {
+            if (index != 0) {
+              unique_input += ",";
+            }
+            unique_input += "\"field_";
+            unique_input += std::to_string(index);
+            unique_input += "\":";
+            unique_input += std::to_string(index);
+          }
+          unique_input += "}";
+          auto unique_doc = reflect::json::parse(unique_input);
+          check(unique_doc.has_value(), "legacy unique input parses");
+          if (unique_doc) {
+            auto unique_result = reflect::engine::from_document<
+                flat_legacy_unique_t>(*unique_doc);
+            check(unique_result.has_value(),
+                  "legacy unique fields convert");
+            if (unique_result) {
+              check_eq(unique_result->field_0, 0);
+              check_eq(unique_result->field_32, 32);
+              check_eq(unique_result->field_64, 64);
+            }
+            auto unique_value = reflect::engine::from_value<
+                flat_legacy_unique_t>(unique_doc->root());
+            check(unique_value.has_value(),
+                  "legacy unique value converts");
+            if (unique_value) {
+              check_eq(unique_value->field_1, 1);
+              check_eq(unique_value->field_63, 63);
+            }
+          }
+        }};
+
 }  // namespace

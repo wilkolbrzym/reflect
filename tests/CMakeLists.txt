@@ -274,6 +274,44 @@ set_tests_properties(
     TIMEOUT 120
 )
 
+add_executable(
+  reflect_builder_allocation_failure_tests
+  builder/allocation_failure_test.cpp
+)
+target_link_libraries(
+  reflect_builder_allocation_failure_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME builder.allocation_failure
+  COMMAND reflect_builder_allocation_failure_tests
+)
+set_tests_properties(
+  builder.allocation_failure
+  PROPERTIES
+    LABELS "unit;builder"
+    TIMEOUT 120
+)
+
+add_executable(
+  reflect_io_allocation_failure_tests
+  builder/io_allocation_failure_test.cpp
+)
+target_link_libraries(
+  reflect_io_allocation_failure_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME builder.io_allocation_failure
+  COMMAND reflect_io_allocation_failure_tests
+)
+set_tests_properties(
+  builder.io_allocation_failure
+  PROPERTIES
+    LABELS "unit;builder"
+    TIMEOUT 120
+)
+
 if(TARGET reflectsan_rt)
   add_executable(
     reflectsan_rt_c_tests
