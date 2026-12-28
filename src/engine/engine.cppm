@@ -228,7 +228,10 @@ inline void locate_error(std::string_view input, error& value) noexcept {
 // locate_error(input, error, cache) produces exactly the same offsets, lines,
 // and columns as locate_error(input, error). Repeated or increasing offsets
 // scan each byte once; earlier offsets rescan from byte 0 without moving the
-// cached cursor backwards. A different input view resets the cache.
+// cached cursor backwards. The backing buffer must remain unchanged while the
+// cache is active: call reset() after mutating or rebinding it in place, even
+// when the data pointer and size are unchanged. Passing a different input
+// view resets the cache automatically.
 struct error_location_cache {
   const char* data = nullptr;
   std::size_t size = 0;
@@ -237,6 +240,7 @@ struct error_location_cache {
   std::uint32_t line = 1;
   bool active = false;
 
+  // Clear the cursor after changing the input buffer contents in place.
   void reset() noexcept {
     data = nullptr;
     size = 0;

@@ -393,6 +393,34 @@ auto reflect_fields(const edge_bag&) {
       check_eq(preset.column, std::uint32_t{7});
     }};
 
+// @test api.edge.error.locate_cache_inplace_mutation
+[[maybe_unused]] static const registrar test_api_edge_error_locate_cache_inplace_mutation{
+    "api.edge.error.locate_cache_inplace_mutation", [] {
+      std::string mutable_input = "aa\na";
+      const char* const original_data = mutable_input.data();
+      const std::size_t original_size = mutable_input.size();
+      reflect::engine::error_location_cache cache;
+      reflect::engine::error first{4, "m"};
+      reflect::engine::locate_error(mutable_input, first, cache);
+      check_eq(first.line, std::uint32_t{2});
+      check_eq(first.column, std::uint32_t{2});
+
+      mutable_input = "a\naa";
+      check(mutable_input.data() == original_data,
+            "mutation preserves backing address");
+      check_eq(mutable_input.size(), original_size);
+
+      cache.reset();
+      reflect::engine::error mutated{4, "m"};
+      reflect::engine::locate_error(mutable_input, mutated, cache);
+      reflect::engine::error direct{4, "m"};
+      reflect::engine::locate_error(mutable_input, direct);
+      check_eq(mutated.line, std::uint32_t{2});
+      check_eq(mutated.column, std::uint32_t{3});
+      check_eq(mutated.line, direct.line);
+      check_eq(mutated.column, direct.column);
+    }};
+
 // @test api.edge.error.locate_line_saturation
 [[maybe_unused]] static const registrar test_api_edge_error_locate_line_saturation{
     "api.edge.error.locate_line_saturation", [] {

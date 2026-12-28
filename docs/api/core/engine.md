@@ -153,9 +153,12 @@ diagnostics over one input view. Calls with the same input and non-decreasing
 offsets scan only newly covered bytes, so locating repeated failed accesses is
 linear in input size; repeated offsets scan nothing and earlier offsets rescan
 from byte 0 without moving the cursor backwards. Results for `offset`, `line`,
-and `column` are identical to the plain overload, and a different input view
-resets the cache. A cache tied to one input must not be shared across threads
-without external synchronization.
+and `column` are identical to the plain overload. The backing buffer contents
+must remain unchanged while the cache is active; passing a different data
+pointer or size resets the cache automatically, but callers must call
+`cache.reset()` after mutating or rebinding the buffer in place, including
+same-address same-size mutations. A cache tied to one input must not be shared
+across threads without external synchronization.
 
 ### `format_error`
 
