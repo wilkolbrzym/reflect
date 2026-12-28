@@ -6,6 +6,7 @@ module;
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <new>
 #include <span>
 #include <string>
 #include <string_view>
@@ -526,39 +527,51 @@ struct dom_witness {
   std::uint32_t root_index = 0;
 };
 
-// Validate a flat document witness in fixed order: degenerate empty
-// document, root index, node zero, then nodes, elements, and members in
-// ascending table order.
-[[nodiscard]] inline validation_result check_dom(
-    const dom_witness& witness) noexcept {
-  if (witness.nodes.empty()) {
-    return {};
-  }
-  const std::size_t node_total = witness.nodes.size();
-  const std::size_t root = static_cast<std::size_t>(witness.root_index);
-  if (root >= node_total) {
-    return std::unexpected(diagnostic{code::dom_root_out_of_range, no_value,
-                                      root, no_value, node_total,
-                                      "root index exceeds node table"});
-  }
-  if (witness.nodes[0].type != node_kind::null_value) {
-    return std::unexpected(diagnostic{code::dom_node_zero_not_null, 0,
-                                      no_value, no_value, node_total,
-                                      "node zero must be null"});
+namespace detail {
+
+template <class Node, class Member>
+[[nodiscard]] inline validation_result check_dom_impl(
+    std::span<const Node> nodes, std::span<const std::uint32_t> elements,
+    std::span<const Member> members, std::size_t text_size,
+    std::uint32_t root_index) noexcept {
+  const std::size_t node_total = nodes.size();
+  const std::size_t root = static_cast<std::size_t>(root_index);
+  const auto node_kind_of = [](const auto& node) noexcept {
+    return static_cast<node_kind>(
+        static_cast<std::uint8_t>(node.type));
+  };
+  if (node_total == 0) {
+    if (root != 0) {
+      return std::unexpected(diagnostic{code::dom_root_out_of_range,
+                                        no_value, root, no_value, node_total,
+                                        "root index exceeds node table"});
+    }
+  } else {
+    if (root >= node_total) {
+      return std::unexpected(diagnostic{code::dom_root_out_of_range,
+                                        no_value, root, no_value, node_total,
+                                        "root index exceeds node table"});
+    }
+    if (node_kind_of(nodes[0]) != node_kind::null_value) {
+      return std::unexpected(diagnostic{code::dom_node_zero_not_null, 0,
+                                        no_value, no_value, node_total,
+                                        "node zero must be null"});
+    }
   }
   constexpr std::uint8_t max_kind =
       static_cast<std::uint8_t>(node_kind::object);
   for (std::size_t index = 0; index < node_total; ++index) {
-    const node_witness& node = witness.nodes[index];
-    const std::uint8_t raw_kind = static_cast<std::uint8_t>(node.type);
+    const Node& node = nodes[index];
+    const node_kind kind = node_kind_of(node);
+    const std::uint8_t raw_kind = static_cast<std::uint8_t>(kind);
     if (raw_kind > max_kind) {
       return std::unexpected(diagnostic{code::dom_node_kind_invalid, index,
                                         raw_kind, no_value,
                                         static_cast<std::size_t>(max_kind),
                                         "node kind is outside the kind enum"});
     }
-    if (node.flag && node.type != node_kind::boolean &&
-        node.type != node_kind::floating) {
+    if (node.flag && kind != node_kind::boolean &&
+        kind != node_kind::floating) {
       return std::unexpected(diagnostic{code::dom_flag_invalid, index,
                                         no_value, no_value, no_value,
                                         "flag is only defined for boolean and "
@@ -566,23 +579,23 @@ struct dom_witness {
     }
     const std::size_t start = static_cast<std::size_t>(node.offset);
     const std::size_t extent = static_cast<std::size_t>(node.length);
-    switch (node.type) {
+    switch (kind) {
       case node_kind::string:
       case node_kind::array:
       case node_kind::object:
       case node_kind::floating: {
-        if (node.type == node_kind::floating && !node.flag) {
+        if (kind == node_kind::floating && !node.flag) {
           break;
         }
-        std::size_t total = witness.text_size;
+        std::size_t total = text_size;
         const char* detail = "node text range exceeds text arena";
-        if (node.type == node_kind::array) {
-          total = witness.elements.size();
+        if (kind == node_kind::array) {
+          total = elements.size();
           detail = "array slice exceeds element table";
-        } else if (node.type == node_kind::object) {
-          total = witness.members.size();
+        } else if (kind == node_kind::object) {
+          total = members.size();
           detail = "object slice exceeds member table";
-        } else if (node.type == node_kind::floating) {
+        } else if (kind == node_kind::floating) {
           detail = "raw floating token range exceeds text arena";
         }
         if (start > total || extent > total - start) {
@@ -598,30 +611,29 @@ struct dom_witness {
         break;
     }
   }
-  for (std::size_t index = 0; index < witness.elements.size(); ++index) {
-    const std::size_t child =
-        static_cast<std::size_t>(witness.elements[index]);
+  for (std::size_t index = 0; index < elements.size(); ++index) {
+    const std::size_t child = static_cast<std::size_t>(elements[index]);
     if (child >= node_total) {
       return std::unexpected(diagnostic{
           code::dom_child_index_out_of_range, index, child, no_value,
           node_total, "element child index exceeds node table"});
     }
   }
-  for (std::size_t index = 0; index < witness.members.size(); ++index) {
-    const member_witness& member = witness.members[index];
+  for (std::size_t index = 0; index < members.size(); ++index) {
+    const Member& member = members[index];
     const std::size_t key_offset =
         static_cast<std::size_t>(member.key_offset);
     const std::size_t key_length =
         static_cast<std::size_t>(member.key_length);
-    if (key_offset > witness.text_size) {
+    if (key_offset > text_size) {
       return std::unexpected(diagnostic{
           code::dom_key_offset_out_of_range, index, key_offset, key_length,
-          witness.text_size, "member key offset exceeds text arena"});
+          text_size, "member key offset exceeds text arena"});
     }
-    if (key_length > witness.text_size - key_offset) {
+    if (key_length > text_size - key_offset) {
       return std::unexpected(diagnostic{
           code::dom_key_range_out_of_bounds, index, key_offset, key_length,
-          witness.text_size, "member key range exceeds text arena"});
+          text_size, "member key range exceeds text arena"});
     }
     const std::size_t value_index =
         static_cast<std::size_t>(member.value_index);
@@ -632,6 +644,18 @@ struct dom_witness {
     }
   }
   return {};
+}
+
+}  // namespace detail
+
+// Validate a flat document witness in fixed order: degenerate empty
+// document, root index, node zero, then nodes, elements, and members in
+// ascending table order.
+[[nodiscard]] inline validation_result check_dom(
+    const dom_witness& witness) noexcept {
+  return detail::check_dom_impl(
+      witness.nodes, witness.elements, witness.members, witness.text_size,
+      witness.root_index);
 }
 
 enum class tape_kind : std::uint8_t {
@@ -660,6 +684,44 @@ struct frame {
   std::size_t expected_end = 0;
   std::size_t children = 0;
   bool object = false;
+};
+
+class frame_stack {
+ public:
+  [[nodiscard]] bool empty() const noexcept {
+    return inline_size_ == 0U && heap_.empty();
+  }
+
+  [[nodiscard]] std::size_t size() const noexcept {
+    return inline_size_ + heap_.size();
+  }
+
+  [[nodiscard]] frame& back() noexcept {
+    return heap_.empty() ? inline_[inline_size_ - 1U] : heap_.back();
+  }
+
+  void pop_back() noexcept {
+    if (!heap_.empty()) {
+      heap_.pop_back();
+    } else {
+      --inline_size_;
+    }
+  }
+
+  void push_back(const frame& item) {
+    if (inline_size_ < inline_capacity) {
+      inline_[inline_size_] = item;
+      ++inline_size_;
+      return;
+    }
+    heap_.push_back(item);
+  }
+
+ private:
+  static constexpr std::size_t inline_capacity = 512U;
+  std::array<frame, inline_capacity> inline_{};
+  std::size_t inline_size_ = 0U;
+  std::vector<frame> heap_;
 };
 
 }  // namespace tape_detail
@@ -696,7 +758,7 @@ struct frame {
     return true;
   };
 
-  std::vector<tape_detail::frame> stack;
+  tape_detail::frame_stack stack;
   const auto close_finished = [&](std::size_t position)
       -> validation_result {
     while (!stack.empty() && stack.back().expected_end == position) {
@@ -856,9 +918,15 @@ struct frame {
       ++parent.children;
     }
     if (is_container(token.kind)) {
-      stack.push_back(tape_detail::frame{
-          index, static_cast<std::size_t>(token.subtree_end), 0,
-          token.kind == tape_kind::object});
+      try {
+        stack.push_back(tape_detail::frame{
+            index, static_cast<std::size_t>(token.subtree_end), 0,
+            token.kind == tape_kind::object});
+      } catch (const std::bad_alloc&) {
+        return std::unexpected(diagnostic{
+            code::runtime_internal_failure, index, no_value, no_value,
+            max_depth, "tape frame stack allocation failed"});
+      }
     }
   }
   validation_result trailing = close_finished(token_total);

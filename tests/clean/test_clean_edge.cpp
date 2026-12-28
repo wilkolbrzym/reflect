@@ -1396,4 +1396,215 @@ std::string hex64(std::uint64_t value) {
       }
     }};
 
+
+// @test clean.edge.shape.arena_wide_fields
+[[maybe_unused]] static const registrar test_clean_edge_shape_arena_wide{
+    "clean.edge.shape.arena_wide_fields", [] {
+      constexpr std::size_t field_count = 24;
+      std::string input{"{"};
+      for (std::size_t step = 0; step < field_count; ++step) {
+        const std::size_t index = (step * 7U) % field_count;
+        if (step != 0) {
+          input.push_back(',');
+        }
+        input += "\"k";
+        input.push_back(static_cast<char>('0' + (index / 10U)));
+        input.push_back(static_cast<char>('0' + (index % 10U)));
+        input += "\":";
+        if (index == 3) {
+          input += "[]";
+        } else if (index == 4) {
+          input += "{}";
+        } else if (index == 18) {
+          input += "true";
+        } else if (index == 19) {
+          input += "null";
+        } else if (index == 20) {
+          input += "\"s\"";
+        } else if (index == 21) {
+          input += "1.5";
+        } else {
+          input += std::to_string(index);
+        }
+      }
+      input.push_back('}');
+
+      const auto append_wide_type = [](std::string& out, std::size_t index) {
+        if (index == 3) {
+          out += "\"array\"";
+        } else if (index == 4) {
+          out += "\"object\",\"fields\":{},\"required\":[]";
+        } else if (index == 18) {
+          out += "\"boolean\"";
+        } else if (index == 19) {
+          out += "\"null\"";
+        } else if (index == 20) {
+          out += "\"string\"";
+        } else if (index == 21) {
+          out += "\"number\"";
+        } else {
+          out += "\"integer\"";
+        }
+      };
+      const auto append_key = [](std::string& out, std::size_t index) {
+        out += "\"k";
+        out.push_back(static_cast<char>('0' + (index / 10U)));
+        out.push_back(static_cast<char>('0' + (index % 10U)));
+        out.push_back('"');
+      };
+
+      std::string expected{
+          "{\"type\":\"object\",\"fields\":{"};
+      for (std::size_t index = 0; index < field_count; ++index) {
+        if (index != 0) {
+          expected.push_back(',');
+        }
+        append_key(expected, index);
+        expected.push_back(':');
+        expected.push_back('{');
+        expected += "\"type\":";
+        append_wide_type(expected, index);
+        expected.push_back('}');
+      }
+      expected += "},\"required\":[";
+      for (std::size_t index = 0; index < field_count; ++index) {
+        if (index != 0) {
+          expected.push_back(',');
+        }
+        append_key(expected, index);
+      }
+      expected += "]}";
+      check_eq(clean_ok(shape(input), "wide shape"), expected);
+      check_eq(
+          clean_ok(shape(clean_ok(canonical(input), "wide canonical")),
+                   "wide canonical shape"),
+          expected);
+
+      std::string merged = "[";
+      merged += input;
+      merged += R"(,{"k00":true,"k12":"w","k23":null}])";
+      std::string merged_expected{
+          "{\"type\":\"array\",\"items\":{\"type\":\"object\","
+          "\"fields\":{"};
+      for (std::size_t index = 0; index < field_count; ++index) {
+        if (index != 0) {
+          merged_expected.push_back(',');
+        }
+        append_key(merged_expected, index);
+        merged_expected.push_back(':');
+        merged_expected.push_back('{');
+        merged_expected += "\"type\":";
+        if (index == 0 || index == 12 || index == 23) {
+          merged_expected += "\"mixed\"";
+        } else {
+          append_wide_type(merged_expected, index);
+        }
+        merged_expected.push_back('}');
+      }
+      merged_expected += "},\"required\":[\"k00\",\"k12\",\"k23\"]}}";
+      check_eq(clean_ok(shape(merged), "wide merged shape"),
+               merged_expected);
+    }};
+
+// @test clean.edge.shape.required_intersection
+[[maybe_unused]] static const registrar test_clean_edge_shape_required{
+    "clean.edge.shape.required_intersection", [] {
+      struct shape_case {
+        std::string_view input;
+        std::string_view expected;
+        std::string_view what;
+      };
+      const shape_case cases[] = {
+          {R"([{"a":1,"b":2,"c":3},{"a":4,"c":5},{"b":6,"c":7}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"}},"required":["c"]}})",
+           "shrink from both sides"},
+          {R"([{"a":1},{"a":2,"b":3},{"a":4}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a"]}})",
+           "optional stays optional"},
+          {R"([{"a":1,"b":2},{"c":3,"d":4}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"},"d":{"type":"integer"}},"required":[]}})",
+           "disjoint fields"},
+          {R"([{"a":1,"b":2},{}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":[]}})",
+           "empty object clears required"},
+          {R"([{},{"a":1}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"}},"required":[]}})",
+           "new field is optional"},
+          {R"([{"a":{"x":1,"y":2}},{"a":{"x":3,"z":4}},{"a":{"x":5}}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"object","fields":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"}},"required":["x"]}},"required":["a"]}})",
+           "nested intersection"},
+          {R"([{"a":[1]},{"a":[2.5]},{"a":[]}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"array","items":{"type":"number"}}},"required":["a"]}})",
+           "empty array ignored in merge"},
+          {R"([{"a":{}},{"a":[]}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"mixed"}},"required":["a"]}})",
+           "object replaced by array"},
+          {R"([{"a":1},[],{"a":2}])",
+           R"({"type":"array","items":{"type":"mixed"}})",
+           "array mixed stays mixed"},
+          {R"([[{"a":1}],[{"b":2}]])",
+           R"({"type":"array","items":{"type":"array","items":{"type":"object","fields":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":[]}}})",
+           "nested arrays merge objects"},
+          {R"({"":1,"a":2})",
+           R"({"type":"object","fields":{"":{"type":"integer"},"a":{"type":"integer"}},"required":["","a"]})",
+           "empty key ordering"},
+          {R"([{"\u0061":1},{"a":"x"}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"mixed"}},"required":["a"]}})",
+           "decoded keys match raw keys"},
+          {R"([{"a":1,"a":"x"},{"a":true}])",
+           R"({"type":"array","items":{"type":"object","fields":{"a":{"type":"mixed"}},"required":["a"]}})",
+           "duplicate object key last wins"},
+          {R"({"b":1,"a":2,"0":3})",
+           R"({"type":"object","fields":{"0":{"type":"integer"},"a":{"type":"integer"},"b":{"type":"integer"}},"required":["0","a","b"]})",
+           "digit key ordering"},
+      };
+      for (const shape_case& item : cases) {
+        check_eq(clean_ok(shape(item.input), item.what), item.expected);
+      }
+    }};
+
+// @test clean.edge.shape.insertion_points
+[[maybe_unused]] static const registrar test_clean_edge_shape_insertion{
+    "clean.edge.shape.insertion_points", [] {
+      const std::string input =
+          R"([{"b":1,"d":2},{"a":3,"c":4,"e":5},{"0":6,"f":7,"z":8},)"
+          R"({"a":true,"m":[1],"z":{"q":9}}])";
+      const std::string expected =
+          R"({"type":"array","items":{"type":"object","fields":{)"
+          R"("0":{"type":"integer"},)"
+          R"("a":{"type":"mixed"},)"
+          R"("b":{"type":"integer"},)"
+          R"("c":{"type":"integer"},)"
+          R"("d":{"type":"integer"},)"
+          R"("e":{"type":"integer"},)"
+          R"("f":{"type":"integer"},)"
+          R"("m":{"type":"array","items":{"type":"integer"}},)"
+          R"("z":{"type":"mixed"}},"required":[]}})";
+      check_eq(clean_ok(shape(input), "insertion shape"), expected);
+      const std::string pretty_input =
+          clean_ok(pretty(input), "insertion pretty");
+      check_eq(clean_ok(shape(pretty_input), "pretty insertion shape"),
+               expected);
+      check_eq(clean_ok(shape(pretty_input), "repeat insertion shape"),
+               expected);
+    }};
+
+// @test clean.edge.shape.byte_order_and_escapes
+[[maybe_unused]] static const registrar test_clean_edge_shape_byte_order{
+    "clean.edge.shape.byte_order_and_escapes", [] {
+      const std::string input =
+          "{\"\\u0080\":1,\"a\":2,\"\\u007f\":3,\"\\u0000\":4}";
+      const std::string expected =
+          "{\"type\":\"object\",\"fields\":{\"\\u0000\":{\"type\":\"integer\"},"
+          "\"a\":{\"type\":\"integer\"},"
+          "\"\x7f\":{\"type\":\"integer\"},"
+          "\"\xc2\x80\":{\"type\":\"integer\"}},"
+          "\"required\":[\"\\u0000\",\"a\",\"\x7f\",\"\xc2\x80\"]}";
+      check_eq(clean_ok(shape(input), "byte order shape"), expected);
+      auto reparsed = reflect::json::parse(expected);
+      check(reparsed.has_value(), "byte order shape parses");
+      check_eq(clean_ok(shape(expected), "byte order shape of shape"),
+               clean_ok(shape(expected), "byte order shape of shape repeat"));
+    }};
+
 }  // namespace

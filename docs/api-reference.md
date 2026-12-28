@@ -15,6 +15,7 @@ existing links and as a module coverage map.
   - [core/engine.md](api/core/engine.md) - `reflect.engine`
   - [core/reflection.md](api/core/reflection.md) - `reflect.engine.reflection`
   - [core/format.md](api/core/format.md) - `reflect.engine.format`
+  - [format-api.md](api/format-api.md) - `reflect.format` unified format API
   - [core/simd.md](api/core/simd.md) - `reflect.simd`
 - JSON format:
   - [json/README.md](api/json/README.md) - JSON overview and umbrella notes
@@ -22,9 +23,11 @@ existing links and as a module coverage map.
   - [json/parser.md](api/json/parser.md) - `reflect.json.parser`
   - [json/lexer.md](api/json/lexer.md) - `reflect.json.lexer`
   - [json/serializer.md](api/json/serializer.md) - `reflect.json.serializer`
+  - [json/float_format.md](api/json/float_format.md) - `reflect.json.float_format`
   - [json/reflect.md](api/json/reflect.md) - `reflect.json.reflect`
   - [json/clean.md](api/json/clean.md) - `reflect.json.clean`
   - [json/ondemand.md](api/json/ondemand.md) - `reflect.json.ondemand`
+  - [json/lazy_scan.md](api/json/lazy_scan.md) - `reflect.json.lazy_scan`
   - [json/stream.md](api/json/stream.md) - `reflect.json.stream`
   - [json/validate.md](api/json/validate.md) - `reflect.json.validate`
   - [json/builder.md](api/json/builder.md) - `reflect.json.builder`
@@ -37,10 +40,10 @@ existing links and as a module coverage map.
 
 The umbrella module is `reflect` (`import reflect;`), which exports
 `reflect.simd`, `reflect.engine`, `reflect.engine.reflection`,
-`reflect.engine.format`, and `reflect.json`. The `reflect.json` umbrella
-exports scanner, clean, on-demand, stream, validate, parser, serializer,
-reflection, builder, io, patch, pointer, and dom; `reflect.json.lexer` is
-imported directly.
+`reflect.engine.format`, `reflect.format`, and `reflect.json`. The `reflect.json` umbrella
+exports scanner, clean, on-demand, lazy scan, stream, validate, parser,
+serializer, reflection, builder, io, patch, pointer, and dom;
+`reflect.json.lexer` is imported directly.
 
 | Module | Documentation |
 | --- | --- |
@@ -49,6 +52,7 @@ imported directly.
 | `reflect.engine` | [core/engine.md](api/core/engine.md) |
 | `reflect.engine.reflection` | [core/reflection.md](api/core/reflection.md) |
 | `reflect.engine.format` | [core/format.md](api/core/format.md) |
+| `reflect.format` | [format-api.md](api/format-api.md) |
 | `reflect.sanitize` | [sanitize.md](api/sanitize.md) |
 | `reflect.sanitize.core` | [sanitize.md](api/sanitize.md) |
 | `reflect.sanitize.runtime` | [sanitize.md](api/sanitize.md) |
@@ -57,9 +61,11 @@ imported directly.
 | `reflect.json.scanner` | [json/scanner.md](api/json/scanner.md) |
 | `reflect.json.clean` | [json/clean.md](api/json/clean.md) |
 | `reflect.json.ondemand` | [json/ondemand.md](api/json/ondemand.md) |
+| `reflect.json.lazy_scan` | [json/lazy_scan.md](api/json/lazy_scan.md) |
 | `reflect.json.lexer` | [json/lexer.md](api/json/lexer.md) |
 | `reflect.json.parser` | [json/parser.md](api/json/parser.md) |
 | `reflect.json.serializer` | [json/serializer.md](api/json/serializer.md) |
+| `reflect.json.float_format` | [json/float_format.md](api/json/float_format.md) |
 | `reflect.json.reflect` | [json/reflect.md](api/json/reflect.md) |
 | `reflect.json.builder` | [json/builder.md](api/json/builder.md) |
 | `reflect.json.io` | [json/io.md](api/json/io.md) |
@@ -68,6 +74,7 @@ imported directly.
 | `reflect.json.dom` | [json/dom.md](api/json/dom.md) |
 | `reflect.json.stream` | [json/stream.md](api/json/stream.md) |
 | `reflect.json.validate` | [json/validate.md](api/json/validate.md) |
+| `reflect.json.format` | [format-api.md](api/format-api.md) |
 
 The opt-in standalone ReflectSan C ABI static library target `reflectsan_rt`
 is documented in [api/sanitize.md](api/sanitize.md) under "C ABI runtime
@@ -83,10 +90,11 @@ were stale or incomplete and are corrected there:
   and `is_isa_supported(isa::avx512)` / `set_isa_override(isa::avx512)`
   require both CPU support (AVX-512F and AVX-512BW) and
   `REFLECT_ENABLE_AVX512=1`. See [core/simd.md](api/core/simd.md).
-- Typed serialization uses a direct typed writer for default
-  `write_options` when the type is supported by the flat typed serializer;
-  non-default options and types with `reflect_bases` fall back to DOM
-  serialization. See [json/serializer.md](api/json/serializer.md).
+- Typed serialization uses a direct typed writer for types supported by the
+  flat typed serializer when `write_options` are at their defaults or when
+  `pretty` is enabled without `sort_keys`; other non-default option
+  combinations, unsupported direct types, and types with `reflect_bases` fall
+  back to DOM serialization. See [json/serializer.md](api/json/serializer.md).
 - On-demand `current_depth()` computes nesting from the compact tape in
   O(ancestors and preceding siblings), skipping complete sibling subtrees, and
   `value::find_field`/`find_field_unordered` are aliases of `find()`.

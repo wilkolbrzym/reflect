@@ -20,7 +20,8 @@ reflection observations.
 
 Pull requests are limited to the maintainer while the architecture is
 unsettled. Pull requests from other accounts are closed automatically by
-`.github/workflows/pr-guard.yml`.
+`.github/workflows/pr-guard.yml`; Dependabot pull requests are exempt so
+scheduled dependency and CI updates can be reviewed.
 
 If you want to propose code, open an issue first.
 
@@ -68,9 +69,11 @@ Tests are intentionally large and focused.
 - Test code must stay at least 2x the library code LOC.
 - Do not test only what cannot change. Test boundaries, errors, exact offsets,
   roundtrips, and regressions.
-- CI selects tests by changed paths and pull request labels; labels include
-  `engine`, `simd`, `scanner`, `ondemand`, `lexer`, `parser`, `serializer`,
-  `reflection`, `format`, `style`, and `architecture`.
+- CI selects tests by changed paths and pull request labels. Changed paths map
+  to CTest suites such as `engine`, `simd`, `scanner`, `ondemand`, `lexer`,
+  `parser`, `serializer`, `reflection`, `format`, `style`, and `architecture`;
+  catalog labels such as `area: json`, `area: parser`, `area: simd`, and
+  `area: reflection` add the matching suites.
 - Changed paths establish the baseline selection. Labels can add suites or
   force the full suite, but never remove coverage selected by changed paths.
 - The plan emits hints for benchmarks, fuzzing, documentation, CodeQL,
@@ -103,8 +106,13 @@ Label-driven CI rules:
 - `needs benchmark`, `type: performance`, and `area: performance` select the
   performance suites and set the benchmark hint. The benchmark matrix remains a
   manual or path-triggered workflow.
-- `needs fuzzing` runs the Fuzz workflow for 2 minutes per target on the pull
-  request. Manual dispatches keep the 60-minute default.
+- `needs fuzzing` runs the Fuzz workflow for pull requests with an adaptive
+  per-target budget: 0 minutes for docs-only plans, 2 for benchmark-only or
+  targeted plans, 3 for CI or tooling full plans, and 5 for core-targeted or
+  full-core-build plans. `priority: high` or `priority: critical` adds 3
+  minutes, with a 10-minute ceiling. Manual dispatches keep the 60-minute
+  default and accept up to 120 minutes. See
+  [docs/usage/development.md](docs/usage/development.md) for the budget table.
 - `needs docs`, `codeql`, `compiler:*`, `platform:*`, `priority:*`, and merge
   labels produce plan outputs and guidance. Higher priority wins when several
   `priority:*` labels are present; conflicting `merge:*` labels report a
