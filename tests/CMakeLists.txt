@@ -241,6 +241,44 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 add_executable(
+  reflect_ondemand_allocation_probe
+  ondemand/ondemand_allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_ondemand_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME ondemand.allocation_failure
+  COMMAND reflect_ondemand_allocation_probe
+)
+set_tests_properties(
+  ondemand.allocation_failure
+  PROPERTIES
+    LABELS "unit;ondemand"
+    TIMEOUT 120
+)
+
+add_executable(
+  reflect_dom_allocation_probe
+  dom/dom_allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_dom_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME dom.padded_string_allocation_failure
+  COMMAND reflect_dom_allocation_probe
+)
+set_tests_properties(
+  dom.padded_string_allocation_failure
+  PROPERTIES
+    LABELS "unit;dom"
+    TIMEOUT 120
+)
+
+add_executable(
   reflect_runtime_allocation_probe
   sanitize/runtime_allocation_probe.cpp
 )
