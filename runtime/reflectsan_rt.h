@@ -356,7 +356,8 @@ typedef enum reflectsan_rt_replay_error_code {
   REFLECTSAN_RT_REPLAY_OK = 0,
   REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT = 1,
   REFLECTSAN_RT_REPLAY_ARTIFACT_DIR_REQUIRED = 2,
-  REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR = 3
+  REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR = 3,
+  REFLECTSAN_RT_REPLAY_ALLOCATION_FAILURE = 4
 } reflectsan_rt_replay_error_code;
 
 /* Fixed-capacity result of writing a replay artifact directory. */
@@ -656,8 +657,10 @@ int reflectsan_rt_replay_write_meta_json(
  * full, fuzz, or ci. The artifact and error outputs are cleared on entry.
  * Returns 1 on success and 0 on invalid arguments (including an out-of-range
  * mode, reported with INVALID_ARGUMENT and detail "invalid mode"), an empty
- * artifact_dir, or filesystem failure, filling error with a stable code and
- * detail.
+ * artifact_dir, filesystem failure, or allocation failure (reported with
+ * ALLOCATION_FAILURE and detail "failed to allocate replay artifact memory"),
+ * filling error with a stable code and detail. No C++ exception escapes this C
+ * ABI entry point.
  */
 int reflectsan_rt_replay_write_artifact(
     const reflectsan_rt_options* options,
