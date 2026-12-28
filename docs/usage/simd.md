@@ -72,5 +72,4 @@ Compiler notes: on GCC x86 ISA partitions are compiled with per-source flags
 target attributes. NEON is compiled when targeting AArch64. The AVX-512 path
 requires AVX-512F + AVX-512BW; the SSE2 path is the x86-64 baseline.
 
-See `examples/simd/simd.cpp` and
-[../api-reference.md](../api-reference.md#reflectsimd---originalexperimental).
+See `examples/simd/simd.cpp` and [../api/core/simd.md](../api/core/simd.md).

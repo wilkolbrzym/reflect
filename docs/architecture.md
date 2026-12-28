@@ -75,6 +75,7 @@ Standard library headers appear only in the global module fragment.
 | `reflect.json.lazy_scan` | `src/formats/json/lazy_scan.cppm` |
 | `reflect.json.lexer` | `src/formats/json/lexer.cppm` |
 | `reflect.json.parser` | `src/formats/json/parser.cppm` |
+| `reflect.json.float_format` | `src/formats/json/float_format.cppm` |
 | `reflect.json.serializer` | `src/formats/json/serializer.cppm` |
 | `reflect.json.reflect` | `src/formats/json/reflect.cppm` |
 | `reflect.json.builder` | `src/formats/json/builder.cppm` |
@@ -88,9 +89,9 @@ Standard library headers appear only in the global module fragment.
 
 The project umbrella `reflect` exports `reflect.simd`, `reflect.engine`,
 `reflect.engine.reflection`, `reflect.engine.format`, `reflect.format`, and
-`reflect.json`. The JSON umbrella exports scanner, clean, on-demand, stream,
-validate, parser, serializer, reflection, builder, io, patch, pointer, dom, and
-format adapter modules.
+`reflect.json`. The JSON umbrella exports scanner, clean, on-demand, lazy scan,
+stream, validate, parser, float_format, serializer, reflection, builder, io,
+patch, pointer, dom, and format adapter modules.
 
 ## Engine document model
 
@@ -134,8 +135,15 @@ column, and path. Parser, scanner, lexer, on-demand, clean, and reflection
 layers populate codes; parse-style paths also locate line/column using the
 input, while DOM conversion errors carry `offset == 0` with a populated path.
 `format_error(input, error)` renders line/column/byte, message, optional path,
-and a source-line caret. Parsing and reflection return `std::expected`, not
-exceptions.
+and a source-line caret. Parsing and the `from_document`/`from_value`
+conversion entry points return `std::expected` error values for malformed input
+and conversion failures. Serializing through `engine::to_document` throws the
+documented conversion exceptions: `std::invalid_argument` for an enum value
+absent from `reflect_enum`, and `std::length_error` with message
+`maximum nesting depth exceeded` beyond `engine::reflection_max_depth`;
+`json::stringify<T>`/`stringify_to<T>` propagate those exceptions through the
+`to_document` fallback path. Allocation failures can also propagate as
+`std::bad_alloc`.
 
 ### Parse options and duplicate policy
 
@@ -186,7 +194,11 @@ serialized sorted by key bytes. Enums use underlying integers by default or
 listed string names through an ADL `reflect_enum` table of
 `engine::enum_entry<E>` descriptors. Missing non-optional fields, wrong types,
 wrong fixed lengths, unknown enum names, and out-of-range integers return
-errors.
+errors when converting from documents; serializing an enum value absent from
+its `reflect_enum` table throws `std::invalid_argument` through
+`engine::to_document` as described in the error model above.
+`engine::try_to_document` returns `type_mismatch` with the same field/index
+path diagnostics as `from_document`.
 
 Inheritance is opt-in through ADL `reflect_bases(const T&)` returning
 `std::tuple` of `engine::base<Base>` descriptors. Listed bases are traversed
@@ -261,13 +273,19 @@ The JSON frontend is split into focused modules:
 - `reflect.json.clean`: deterministic minify, pretty, canonical, prune, merge,
   fingerprint, and shape operations over validated JSON.
 - `reflect.json.ondemand`: lazy document and value views, key lookup, string
-  decoding, and deferred number parsing over scanned tape; lookups honor the
-  stored duplicate policy.
+  decoding, deferred number parsing, and RFC 6901 JSON Pointer `resolve`/`find`/
+  `contains` queries over scanned tape; lookups honor the stored duplicate
+  policy.
+- `reflect.json.lazy_scan`: experimental SIMD stage-1 lazy cursor and on-demand
+  views that validate incrementally and fall back to the canonical scanner for
+  exact diagnostics.
 - `reflect.json.lexer`: scalar cursor and lookup-table reference lexer used by
   differential tests and the DOM parser.
 - `reflect.json.parser`: recursive descent and DOM materialization using the
   engine builder, with configurable depth/trailing/UTF-8/duplicate options and
   located errors.
+- `reflect.json.float_format`: deterministic shortest round-trip binary32 and
+  binary64 decimal formatting primitives imported by the serializer.
 - `reflect.json.serializer`: compact, pretty, sorted, ASCII-escaped output with
   `write_options`, `stringify_to` buffer reuse, and custom shortest float/double
   formatting.
@@ -290,25 +308,46 @@ The JSON frontend is split into focused modules:
   `diff`/`diff_json` over a copied node representation, using the parser and
   engine builder; semantic errors carry zero location and operation/pointer
   paths.
+- `reflect.json.pointer`: RFC 6901 token parse/format, DOM `resolve`/`find`/
+  `contains` lookup, and `set` into a copied document with pointer or decoded
+  token-sequence overloads.
+- `reflect.json.dom`: padded input types (`padded_string`, `padded_string_view`)
+  and a stateful DOM parser facade with owning and borrowed parse, validation,
+  and stream entry points.
+- `reflect.json.format`: `reflect.json` adapter tag and ADL hooks for the
+  `reflect.format` facade.
 
 Parser semantics include strict RFC 8259 syntax by default, UTF-8 validation
 (disableable for raw bytes only), configurable duplicate policy (default
 last-value-wins with first-position retention; `first_wins` and `reject` also
 supported), and non-throwing error values. Errors carry code, byte offset,
-1-based line/column, and paths where applicable. The scanner and on-demand
-modules import the engine and SIMD layers but do not import the parser or
-serializer; the parser builds on the lexer and SIMD layers, while scanner and
-on-demand form the separate tape path. `reflect.json.clean` imports the
-engine and format policy types plus the scanner, parser, and serializer; it is
-not imported by them and does not alter engine boundaries. `reflect.json.patch`
-imports the engine, format options, and parser. `reflect.json.stream`
-imports the engine, format options, engine reflection, and on-demand.
-`reflect.json.validate`
-imports the engine, format options, scanner, clean, and stream. `reflect.json.builder`
-imports the engine, format options, reflection, and serializer. `reflect.json.io`
-imports the engine, format options, parser, and serializer. These format-level
-modules stay above the parser/serializer/scanner layers and are exported by
-the JSON umbrella; no engine module imports JSON.
+1-based line/column, and paths where applicable. The scanner imports the engine,
+format options, SIMD, and sanitize core/runtime (witness builds); the on-demand
+module imports the engine, format options, engine reflection, scanner, pointer,
+SIMD, and sanitize runtime (witness builds); neither imports the parser or
+serializer. The parser builds on the lexer, SIMD, and sanitize core/runtime
+layers, while scanner and on-demand form the separate tape path;
+`reflect.json.lexer` imports the engine and SIMD and is not re-exported by the
+JSON umbrella. `reflect.json.reflect` imports the engine, format options,
+engine reflection, on-demand, and parser, and re-exports the serializer.
+`reflect.json.clean` imports the engine and format policy types plus SIMD,
+scanner, parser, and serializer; it is not imported by them and does not alter
+engine boundaries. `reflect.json.patch` imports the engine, format options,
+parser, and sanitize core/runtime (witness builds). `reflect.json.stream`
+imports the engine, format options, engine reflection, on-demand, SIMD, and
+sanitize core/runtime (witness builds). `reflect.json.validate` imports the
+engine, format options, SIMD, clean, scanner, and stream.
+`reflect.json.builder` imports the engine, format options, reflection, and
+serializer. `reflect.json.io` imports the engine, format options, parser, and
+serializer. `reflect.json.lazy_scan` imports the engine, format options,
+on-demand, scanner, and SIMD. `reflect.json.pointer` imports only the engine;
+`reflect.json.dom` imports the engine, format options, parser, stream, and
+validate; `reflect.json.format` imports the engine, format contract,
+`reflect.format`, on-demand, parser, serializer, stream, and validate;
+`reflect.json.float_format` has no Reflect module imports and is imported by the
+serializer. These format-level modules stay above the
+parser/serializer/scanner layers and are exported by the JSON umbrella; no
+engine module imports JSON.
 
 ### JSON clean toolkit
 
@@ -365,9 +404,9 @@ made.
   `stability`, `simd`, `architecture`, `conformance`, plus `framework` and
   `fuzz` harness directories).
 - Each behavior has a named test registered with CTest via a `// @test` marker;
-  the current tree registers 1231 focused tests.
+  the current tree registers 1611 focused tests (verified 2026-12-28).
 - Test code must be at least 2x library code LOC; the style check enforces it
-  and currently reports 2.21x (41,520 test LOC / 18,775 library LOC).
+  and currently reports 2.08x (75,865 test LOC / 36,540 library LOC).
 - Test labels match suite names such as `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
   `reflection`, `inheritance`, `format`, `builder`, `io`, `patch`, `dom`,
@@ -400,10 +439,12 @@ made.
 - Documentation-only changes run style and conformance checks; code changes
   run selected labels plus style/architecture; label-selected suites and full
   triggers expand that baseline; pushes to `main` run everything.
-- The `Fuzz` workflow runs 2 minutes per target on pull requests labeled
-  `needs fuzzing`, or 60 minutes per target on manual dispatch. Four Clang
-  libFuzzer targets under `tests/fuzz/` and two long-running ASan+UBSan stress
-  workflows are configured as described in the repository workflows.
+- The `Fuzz` workflow runs with adaptive per-target budgets on pull requests
+  labeled `needs fuzzing` (0, 2, 3, or 5 minutes depending on scope, plus a
+  priority bonus capped at 10 minutes), or 60 minutes per target on manual
+  dispatch. Four Clang libFuzzer targets under `tests/fuzz/` and two
+  long-running ASan+UBSan stress workflows are configured as described in the
+  repository workflows.
 - CodeQL scans `actions`, `c-cpp`, and `python` on pushes to `main`, in a full
   repository run every Sunday (03:23 UTC), and on pull requests carrying the
   `codeql` label; Dependabot checks GitHub Actions and the CI CMake requirement
@@ -412,6 +453,49 @@ made.
   (native x86 GCC 16/Clang 23, Intel SDE AVX-512, QEMU x86 CPU models, native
   ARM64 NEON) and recorded in `benchmarks/`; see the repository workflow and
   benchmark README for the current command matrix.
+
+## Module ABI and layout policy
+
+Reflect's public C++ surface is delivered as C++26 named modules. The project
+does not currently provide a stable C++ module ABI, and the layout of exported
+C++ classes is explicitly outside release compatibility guarantees and freeze
+scope:
+
+- Source-level API changes are tracked in `CHANGELOG.md` and release notes.
+  Reflect is Canary/pre-1.0 and does not yet promise a source-compatibility
+  contract; additive changes are preferred, and breaking source changes are
+  documented when they land.
+- C++ module binary compatibility is not promised. The size, alignment, and
+  member offsets of exported classes, their mangled names, and their aggregate
+  or calling-convention ABI are implementation details of the exact Reflect
+  source, compiler, standard library, and build configuration. They may change
+  between releases without an ABI version bump.
+- There is no `reflect` module ABI version. The only versioned binary
+  interface is the separate opt-in ReflectSan C ABI (`reflectsan_rt`, ABI
+  version 1, documented in [api/sanitize.md](api/sanitize.md)); C++ module
+  types are never part of that C ABI.
+- Consumers must rebuild every C++ module interface unit (BMI), object file,
+  and binary that uses Reflect against matching Reflect sources and version,
+  compiler, standard library, and compile definitions or flags (including
+  sanitizer and AVX2-module options). Mixing BMIs or objects built against
+  different Reflect revisions is unsupported even when source-level signatures
+  are unchanged.
+- If a future release adds a stable module ABI, it will be an explicit,
+  versioned contract with documented supported toolchains and rebuild rules.
+  Until then, `sizeof`, `alignof`, offsets, and binary layout must not be
+  treated as API.
+
+The on-demand positional-cache update (PR #311) is a concrete example. It
+changed private storage in exported classes: `ondemand::document` grew its
+inline positional cache from 8 to 16 seqlock-published atomic slots and
+removed `position_cache_next_`, and `ondemand::array_view` gained a private
+`array_token_` member. `ondemand::owning_document` embeds `document`, and
+`stream::stream_document`, `stream::document_stream`, and
+`stream::owning_document_stream` embed the affected classes transitively, so
+their layouts changed as well. The change is source-level additive but not
+layout-compatible; consumers must rebuild. Class-specific notes are in
+[api/json/ondemand.md](api/json/ondemand.md#module-abi-and-class-layout) and
+[api/json/stream.md](api/json/stream.md#module-abi-and-class-layout).
 
 ## Open questions
 

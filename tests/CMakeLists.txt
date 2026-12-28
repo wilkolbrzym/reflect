@@ -278,6 +278,25 @@ set_tests_properties(
     TIMEOUT 120
 )
 
+add_executable(
+  reflect_lazy_scan_allocation_probe
+  ondemand/lazy_scan_allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_lazy_scan_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME ondemand.lazy_scan_allocation_failure
+  COMMAND reflect_lazy_scan_allocation_probe
+)
+set_tests_properties(
+  ondemand.lazy_scan_allocation_failure
+  PROPERTIES
+    LABELS "unit;ondemand"
+    TIMEOUT 120
+)
+
 if(TARGET reflectsan_rt)
   add_executable(
     reflectsan_rt_c_tests

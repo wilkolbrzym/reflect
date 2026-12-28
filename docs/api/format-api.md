@@ -199,7 +199,8 @@ constexpr std::string_view format_name();
 - `stringify_typed<T, Format>` converts a C++ value with `engine::to_document`
   and then serializes it through the format. Conversion exceptions (for
   example an unlisted named enum value) are not caught here, matching
-  `engine::format::stringify`.
+  `engine::format::stringify`; use `engine::try_to_document` for the fallible
+  conversion path.
 - `validate<Format>` validates one input under the selected format. If
   `native_validate_format<Format>` holds, it calls the `format_validate` hook
   and returns its result unchanged. Otherwise it calls `parse<Format>` and

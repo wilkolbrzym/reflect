@@ -9,13 +9,18 @@ without notice. This page indexes the project documentation.
   Reflect and using DOM, on-demand, typed reflection, errors, options,
   serializer options, clean, patch, streams, validation, builder, I/O, SIMD
   controls, formats, benchmarks, and tests.
-- [usage.md](usage.md): single-page usage guide covering the same public
-  surface.
+- [usage.md](usage.md): compatibility index for existing links to the focused
+  pages under [usage/](usage/README.md).
 - [api/README.md](api/README.md): structured API reference with
   original/experimental, derived, and standard classification and exact clean,
   patch, stream, builder, I/O, and validate contracts.
-- [api-reference.md](api-reference.md): single-page symbol reference for every
-  exported module.
+- [api/sanitize.md](api/sanitize.md): ReflectSan modules (`reflect.sanitize`,
+  `reflect.sanitize.core`, `reflect.sanitize.runtime`, and
+  `reflect.sanitize.shadow`), standalone `reflectsan_rt` C ABI library, and
+  optional `reflectsan` CLI.
+- [api-reference.md](api-reference.md): compatibility index and module
+  coverage map that links every exported module to its domain page under
+  [api/](api/README.md).
 - [api/format-api.md](api/format-api.md): unified cross-format `reflect.format`
   API, traits, concepts, on-demand and stream framing adapters, JSON adapter,
   and format opt-in hooks.
