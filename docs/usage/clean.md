@@ -102,4 +102,4 @@ int main() {
 `reflect.json.clean`.
 
 See `examples/clean/clean.cpp` for a runnable tour and
-[../api-reference.md](../api-reference.md) for the complete contract table.
+[../api/json/clean.md](../api/json/clean.md) for the complete contract table.

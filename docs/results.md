@@ -79,12 +79,13 @@ claim.
 
 ## Test and CI facts
 
-Verified on 2026-12-23 in the current tree:
+Verified on 2026-12-28 in the current tree:
 
-- The suite contains 1239 `// @test` markers, grouped by domain under
-  `tests/<domain>/` and registered with CTest by `tests/CMakeLists.txt`.
-- `scripts/ci/style_check.py` reports 2.20x test/library LOC (42,037 test LOC /
-  19,112 library LOC) and enforces at least 2.0x.
+- CMake configure registers 1606 focused Reflect tests with CTest. The suite
+  contains 1606 `// @test` markers, grouped by domain under `tests/<domain>/`
+  and registered with CTest by `tests/CMakeLists.txt`.
+- `scripts/ci/style_check.py` reports 2.05x test/library LOC (74,678 test LOC /
+  36,390 library LOC) and enforces at least 2.0x.
 - CI covers GCC 16 and Clang 23 Debug/Release builds with warnings as errors,
   GCC 16 and Clang 23 ASan+UBSan selected tests, Clang 23 ThreadSanitizer
   coverage for the on-demand cache regression tests, native ARM64 NEON tests,

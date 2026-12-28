@@ -185,4 +185,6 @@ labelled `unit;<suite>`. Scripts and CI map changed paths to those labels; see
 - [errors-and-options.md](errors-and-options.md) explains `result<T>`,
   diagnostics, and parse options.
 - [cookbook.md](cookbook.md) maps common tasks to the API and an example.
-- [../api-reference.md](../api-reference.md) lists every public symbol.
+- [../api-reference.md](../api-reference.md) is the compatibility index and
+  module map; see [../api/README.md](../api/README.md) for module signatures
+  and contracts.

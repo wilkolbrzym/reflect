@@ -14,8 +14,9 @@ without notice. This page indexes the project documentation.
 - [api/README.md](api/README.md): structured API reference with
   original/experimental, derived, and standard classification and exact clean,
   patch, stream, builder, I/O, and validate contracts.
-- [api-reference.md](api-reference.md): single-page symbol reference for every
-  exported module.
+- [api-reference.md](api-reference.md): compatibility index and module
+  coverage map that links every exported module to its domain page under
+  [api/](api/README.md).
 - [api/format-api.md](api/format-api.md): unified cross-format `reflect.format`
   API, traits, concepts, on-demand and stream framing adapters, JSON adapter,
   and format opt-in hooks.
