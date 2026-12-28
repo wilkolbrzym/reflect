@@ -147,6 +147,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, tests, tooling:** Freeze and document the C ABI report capacity ([#366](https://github.com/wilkolbrzym/reflect/pull/366)).
 - **api, build, docs, json, tests:** Latch conversion exceptions for embedded DOM values ([#365](https://github.com/wilkolbrzym/reflect/pull/365)).
 - **api, build, docs, json, tests:** Avoid terminating on allocation failure in noexcept lookups ([#368](https://github.com/wilkolbrzym/reflect/pull/368)).
+- **api, build, docs, tests:** Contain exceptions in replay artifact writer ([#379](https://github.com/wilkolbrzym/reflect/pull/379)).
 
 ### Security
 
