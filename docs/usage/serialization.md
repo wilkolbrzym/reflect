@@ -74,8 +74,11 @@ int main() {
   typed values use a direct typed writer with default options or with `pretty`
   enabled and `sort_keys` false; other non-default option combinations,
   unsupported direct types, and `reflect_bases` types go through
-  `engine::to_document` and the document serializer. Unlisted `reflect_enum`
-  values and reflection depth overflow throw from `stringify<T>`;
+  `engine::to_document` and the document serializer. Options are validated
+  before output, so an `indent` above `max_pretty_indent` throws
+  `std::invalid_argument` and `stringify_to` leaves the target unchanged.
+  Unlisted `reflect_enum` values and reflection depth overflow throw from
+  `stringify<T>`;
   `reflect::json::try_stringify<T>` returns the same failures as
   `engine::result<std::string>` errors with field/index paths.
 - `stringify` accepts `engine::document`, `engine::value`, and typed values.
