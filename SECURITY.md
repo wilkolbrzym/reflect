@@ -2,8 +2,10 @@
 
 ## Supported versions
 
-Reflect is experimental and has no releases. Only the current `main` branch is
-supported.
+Reflect has no stable release yet. Pre-release canary builds are published from
+`main` as `v0.1.0-canary.N` GitHub prereleases, and the current `main` branch is
+supported. Only the latest canary prerelease and the current `main` branch
+receive security fixes; earlier canary builds are superseded.
 
 ## Reporting a vulnerability
 
@@ -28,8 +30,12 @@ Relevant reports include:
 - Build or CI supply-chain weaknesses.
 - Accidental disclosure of credentials or private data.
 
-The parser is experimental and has not been fuzzed yet. Reports about
-malformed input handling are welcome.
+Malformed input handling is covered by four Clang libFuzzer targets under
+`tests/fuzz/`: DOM/clean, on-demand, stream/patch, and typed/builder/inheritance
+surfaces. They are built with ASan+UBSan through `REFLECT_BUILD_FUZZERS=ON`,
+run by the `Fuzz` workflow on manual dispatch and on pull requests labeled
+`needs fuzzing`, and exercised with bounded seed smoke runs by the opt-in
+ReflectSan workflow. Reports about malformed input handling are welcome.
 
 ## Automated security
 
