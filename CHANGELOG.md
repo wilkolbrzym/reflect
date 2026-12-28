@@ -134,6 +134,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 ### Security
 
 - **docs, json, numbers, serializer, tests:** Bound pretty indentation and guard separator writes ([#352](https://github.com/wilkolbrzym/reflect/pull/352)).
+- **api, build, json, tests:** Free small pool allocations through the large header ([#417](https://github.com/wilkolbrzym/reflect/pull/417)).
 
 ## 2026-12-23 - Conformance, fuzzing, and stability hardening
 
