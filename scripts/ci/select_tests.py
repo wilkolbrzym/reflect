@@ -211,6 +211,8 @@ def scope_for_path(path: str) -> str:
         return "build"
     if path.startswith("scripts/"):
         return "tooling"
+    if path.startswith("benchmarks/") and path.endswith(".md"):
+        return "docs-only"
     if path.startswith("benchmarks/"):
         return "benchmark-only"
     if path.startswith("tests/"):
@@ -705,7 +707,10 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
     if (
         path in DOC_FILES
         or path.startswith(DOC_PREFIXES)
-        or (path.startswith("src/") and path.endswith(".md"))
+        or (
+            path.startswith(("src/", "benchmarks/"))
+            and path.endswith(".md")
+        )
     ):
         return False, set()
     if path.startswith("src/engine/engine.cppm"):

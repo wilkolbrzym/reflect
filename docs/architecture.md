@@ -404,9 +404,9 @@ made.
   `stability`, `simd`, `architecture`, `conformance`, plus `framework` and
   `fuzz` harness directories).
 - Each behavior has a named test registered with CTest via a `// @test` marker;
-  the current tree registers 1606 focused tests (verified 2026-12-28).
+  the current tree registers 1611 focused tests (verified 2026-12-28).
 - Test code must be at least 2x library code LOC; the style check enforces it
-  and currently reports 2.05x (74,678 test LOC / 36,390 library LOC).
+  and currently reports 2.08x (75,865 test LOC / 36,540 library LOC).
 - Test labels match suite names such as `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
   `reflection`, `inheritance`, `format`, `builder`, `io`, `patch`, `dom`,
@@ -439,10 +439,12 @@ made.
 - Documentation-only changes run style and conformance checks; code changes
   run selected labels plus style/architecture; label-selected suites and full
   triggers expand that baseline; pushes to `main` run everything.
-- The `Fuzz` workflow runs 2 minutes per target on pull requests labeled
-  `needs fuzzing`, or 60 minutes per target on manual dispatch. Four Clang
-  libFuzzer targets under `tests/fuzz/` and two long-running ASan+UBSan stress
-  workflows are configured as described in the repository workflows.
+- The `Fuzz` workflow runs with adaptive per-target budgets on pull requests
+  labeled `needs fuzzing` (0, 2, 3, or 5 minutes depending on scope, plus a
+  priority bonus capped at 10 minutes), or 60 minutes per target on manual
+  dispatch. Four Clang libFuzzer targets under `tests/fuzz/` and two
+  long-running ASan+UBSan stress workflows are configured as described in the
+  repository workflows.
 - CodeQL scans `actions`, `c-cpp`, and `python` on pushes to `main`, in a full
   repository run every Sunday (03:23 UTC), and on pull requests carrying the
   `codeql` label; Dependabot checks GitHub Actions and the CI CMake requirement

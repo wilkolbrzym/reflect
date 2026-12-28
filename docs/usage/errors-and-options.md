@@ -46,9 +46,11 @@ The error codes are `syntax`, `unexpected_eof`, `invalid_literal`,
 is reserved for schema extensions; current reflection ignores unknown object
 fields. Parser, scanner, lexer, on-demand, clean, and reflection paths
 populate codes; parser, scanner, on-demand, and clean errors locate line and
-column against the input, while DOM reflection and DOM checked getters
-populate paths with offset 0 and line/column 0 because DOM nodes do not retain
-source offsets. Reflection traversal reports `max_depth` with message
+column against the input, except clean `pretty` option-validation errors,
+which are returned before input parsing with offset 0 and line/column 0. DOM
+reflection and DOM checked getters populate paths with offset 0 and line/column
+0 because DOM nodes do not retain source offsets. Reflection traversal reports
+`max_depth` with message
 `maximum nesting depth exceeded` beyond `reflect::engine::reflection_max_depth`
 (4096), with offset 0, line/column 0, and a populated path.
 
@@ -62,8 +64,10 @@ mismatch.
 
 - Parser, scanner, on-demand, clean parse/serialization errors, patch textual
   parse, and stream errors locate byte offset, line, and column against the
-  source input. Clean `merge` conflicts are semantic errors and carry offset
-  0/line 0/column 0 with the conflict path.
+  source input. Clean `pretty` option-validation errors (`out_of_range`,
+  `indent exceeds maximum supported value`) and `merge` conflicts are
+  validation/semantic errors and carry offset 0/line 0/column 0; conflicts also
+  carry the conflict path.
 - DOM checked getters, DOM reflection conversion, and JSON Patch semantic
   operation failures have offset/line/column 0 and carry a populated `path`;
   DOM parity free helpers (`get_array`, `get_object`, `get_bool`, `get_int64`,
@@ -78,7 +82,7 @@ mismatch.
   optional `max_bytes` argument), and read allocation failures; JSON parse
   errors from `parse_file` remain parser errors unchanged.
 
-Diagnostics from parser, scanner, on-demand, and clean paths include
+Located diagnostics from parser, scanner, on-demand, and clean paths include
 1-based line and column. `locate_error` only fills location when `line == 0`,
 clamps offsets past the end of input to `input.size()`, and counts columns in
 bytes from the start of the line; only `\n` starts a new line.
@@ -158,8 +162,17 @@ value.
 ## Exceptions, threads, and limits
 
 - Normal APIs do not throw for malformed input; errors are returned in
-  `std::expected`. Documented reflection exceptions: serializing an enum value
-  that is not listed in its `reflect_enum` table through `engine::to_document`
+  `std::expected`. Pretty-printing options are bounded by
+  `reflect::json::max_pretty_indent` (65536): `write_options` with
+  `pretty = true` throws `std::invalid_argument` with message
+  `write_options::indent exceeds maximum supported value` when `indent` is
+  larger, and `clean::pretty` returns `out_of_range` with message
+  `indent exceeds maximum supported value` at offset 0, line 0, and column 0
+  before reading input. The DOM serializer's `stringify_to` validates options
+  before clearing `out`, and callers such as `json::io::write_file` and
+  `json::builder::str` propagate the serializer exception. Documented
+  reflection exceptions: serializing an enum value that is not listed in its
+  `reflect_enum` table through `engine::to_document`
   / `reflect::json::stringify` throws `std::invalid_argument`; a reflected
   value whose container nesting exceeds `engine::reflection_max_depth` (4096)
   throws `std::length_error` with message `maximum nesting depth exceeded`

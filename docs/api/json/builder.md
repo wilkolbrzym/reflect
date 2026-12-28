@@ -158,7 +158,11 @@ Misuse and error codes:
     concurrent reads.
 - `str(options)`: calls `build()`, then `reflect::json::stringify(doc,
   options)` on success. Successful calls consume the value/reset the builder;
-  failed validation returns the same errors as `build()`.
+  failed validation returns the same errors as `build()`. If `options.pretty`
+  is true and `options.indent > reflect::json::max_pretty_indent` (65536),
+  `str` throws `std::invalid_argument` with message
+  `write_options::indent exceeds maximum supported value` after `build()` has
+  reset the builder.
 - `clear()`: resets all state including a latched error, keeps `options`.
 - `ok()` == `!failed()`. `failed()` reports a latched error.
   `error()` returns the stored error (default error when none).

@@ -762,8 +762,9 @@ same value categories as engine reflection:
   relocating storage with identical layout. Values, views, keys, and decoded
   string views remain valid while the document is alive.
 - Unescaped strings and keys are zero-copy views into the input. Escaped
-  strings are decoded once into a per-document deque-backed cache with stable
-  element addresses; views remain valid until the document is destroyed.
+  strings are decoded once into a per-document cache of uniquely owned entries
+  kept at stable addresses and indexed by an open-addressing table; views
+  remain valid until the document is destroyed.
 - `owning_document` owns its input string; default-constructed owning
   documents are invalid/empty.
 - `document` and `owning_document` are move-only; default move/copy rules
