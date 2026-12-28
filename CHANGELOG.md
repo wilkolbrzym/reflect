@@ -116,6 +116,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, repo:** Docs: Align contribution policies and JSON contracts ([#550](https://github.com/wilkolbrzym/reflect/pull/550)).
 - **docs:** Docs: Refresh test metrics and on-demand cache description ([#554](https://github.com/wilkolbrzym/reflect/pull/554)).
 - **docs:** Docs: Fix usage and error contract documentation ([#522](https://github.com/wilkolbrzym/reflect/pull/522)).
+- **docs:** Docs: Require maintainer commit authorship ([#559](https://github.com/wilkolbrzym/reflect/pull/559)).
 
 ### Fixed
 
