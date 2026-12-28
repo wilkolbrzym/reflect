@@ -45,8 +45,6 @@ measurements are recorded in [CHANGELOG.md](CHANGELOG.md),
   [#521](https://github.com/wilkolbrzym/reflect/issues/521).
 - Deterministic JSON conformance corpus:
   [#494](https://github.com/wilkolbrzym/reflect/issues/494).
-- Enum serialization contract for unlisted `reflect_enum` values:
-  [#490](https://github.com/wilkolbrzym/reflect/issues/490).
 
 ## API, compile time, and tests
 
@@ -59,14 +57,8 @@ measurements are recorded in [CHANGELOG.md](CHANGELOG.md),
 - Selector, CI manifest, and new test mapping parity:
   [#441](https://github.com/wilkolbrzym/reflect/issues/441),
   [#484](https://github.com/wilkolbrzym/reflect/issues/484).
-- Keep the test-to-library LOC ratio at or above 2.0x:
-  [#325](https://github.com/wilkolbrzym/reflect/issues/325).
 
 ## CI and documentation
 
 - Format-specific CI labels for verifying format-agnostic engine boundaries:
   [#496](https://github.com/wilkolbrzym/reflect/issues/496).
-- Current test count and LOC ratio documentation claims:
-  [#347](https://github.com/wilkolbrzym/reflect/issues/347).
-- Roadmap updates for implemented modules and features:
-  [#478](https://github.com/wilkolbrzym/reflect/issues/478).
