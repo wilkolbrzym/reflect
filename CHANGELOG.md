@@ -107,6 +107,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, json, parser, performance, tests:** Performance: Speed up DOM object key lookup ([#219](https://github.com/wilkolbrzym/reflect/pull/219)).
 - **json, parser, performance, simd:** Performance: Append stage2 tokens without zero-filling tape ([#221](https://github.com/wilkolbrzym/reflect/pull/221)).
 - **docs:** Docs: Clarify API reference index and refresh test metrics ([#539](https://github.com/wilkolbrzym/reflect/pull/539)).
+- **docs:** Docs: Align architecture and design docs with implementation ([#527](https://github.com/wilkolbrzym/reflect/pull/527)).
 
 ### Fixed
 
