@@ -75,8 +75,8 @@ roadmap records what exists and what comes next.
 ## Phase 3: test and CI hardening
 
 - [x] Named CTest tests for every component, grouped by domain under
-      `tests/<domain>/` (1231 tests at the time of this update).
-- [x] Test LOC at least 2x library LOC (currently 2.21x, enforced by style
+      `tests/<domain>/` (1606 focused tests as of 2026-12-28).
+- [x] Test LOC at least 2x library LOC (currently 2.05x, enforced by style
       checks).
 - [x] Style, architecture, and repository conformance checks.
 - [x] Smart path-based test selection in CI.

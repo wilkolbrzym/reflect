@@ -216,5 +216,5 @@ to guarantee duplicate detection. On-demand direct typed extraction of flat
 use DOM/value extraction when duplicate detection is required.
 
 See the runnable example `examples/typed/reflection.cpp` and
-[../api-reference.md](../api-reference.md) for the complete reflection
-surface.
+[../api/core/reflection.md](../api/core/reflection.md) for the complete
+reflection surface.

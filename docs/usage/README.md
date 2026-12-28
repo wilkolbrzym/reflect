@@ -5,9 +5,10 @@ on-demand, typed reflection, diagnostics and parse options, checked access,
 serialization options, the deterministic `reflect.json.clean` toolkit, JSON
 Patch, streams, validation, the fluent builder, file I/O, and SIMD controls.
 All Reflect-specific APIs are experimental; see
-[../api-reference.md](../api-reference.md) for the complete symbol list, exact
-clean/patch/stream contracts, and the original/derived/standard
-classification.
+[../api-reference.md](../api-reference.md) for the compatibility index and
+module map, and the [API reference](../api/README.md) domain pages for
+signatures, exact clean/patch/stream contracts, and the
+original/derived/standard classification.
 
 The single-page [../usage.md](../usage.md) is kept as a compatibility index
 that points to the pages below.
