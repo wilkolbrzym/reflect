@@ -110,6 +110,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs:** Docs: Align architecture and design docs with implementation ([#527](https://github.com/wilkolbrzym/reflect/pull/527)).
 - **docs:** Docs: Align lazy scan contract with implementation ([#532](https://github.com/wilkolbrzym/reflect/pull/532)).
 - **docs:** Docs: Align validate_many, owning_document, and sanitize contracts ([#535](https://github.com/wilkolbrzym/reflect/pull/535)).
+- **docs:** Docs: Define module ABI and class layout policy ([#542](https://github.com/wilkolbrzym/reflect/pull/542)).
 
 ### Fixed
 
