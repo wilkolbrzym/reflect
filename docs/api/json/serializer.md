@@ -28,8 +28,10 @@ inline constexpr std::size_t max_pretty_indent = 65536U;
   indentation spaces. When `pretty` is true, `indent` must not exceed
   `max_pretty_indent` (65536); larger values throw `std::invalid_argument`
   with message `write_options::indent exceeds maximum supported value`.
-  `stringify_to` validates options before clearing `out`. When `pretty` is
-  false, `indent` is ignored.
+  `stringify_to` validates options before clearing `out`. If indentation
+  multiplication overflows `std::size_t`, the serializer throws
+  `std::length_error` with message `indentation size overflow`. When `pretty`
+  is false, `indent` is ignored.
 - `sort_keys`: sort object keys recursively by decoded UTF-8 byte order
   (unsigned byte comparison); stable for duplicate keys.
 - `escape_non_ascii`: emit non-ASCII code points as lowercase `\uXXXX`
@@ -129,6 +131,11 @@ For `stringify(const T&)` and `stringify_to(out, const T&)`:
   `reflect_fields` types whose members are supported. Types with
   `reflect_bases` are deliberately excluded from the flat path and use the DOM
   path, preserving inherited field order.
+- All typed paths validate `write_options` before writing. When `pretty` is
+  true and `indent` exceeds `max_pretty_indent`, `stringify` and `stringify_to`
+  throw `std::invalid_argument` with message
+  `write_options::indent exceeds maximum supported value`, and `stringify_to`
+  leaves `out` unchanged.
 - Other non-default `write_options` combinations (compact output with any
   non-default option, or `sort_keys == true`), unsupported direct types, and
   `reflect_bases` types use `engine::to_document(input)` followed by DOM
@@ -145,9 +152,10 @@ For `stringify(const T&)` and `stringify_to(out, const T&)`:
   message `maximum nesting depth exceeded` when serialization uses the
   `to_document` conversion path. The same exception propagates from
   `stringify_to`.
-- `stringify_to` validates enum tables before clearing `out` on the direct
-  path and builds the document before clearing `out` on the DOM path, so `out`
-  is not partially overwritten when an enum or depth exception is thrown.
+- `stringify_to` validates `write_options` and enum tables before clearing
+  `out` on the direct paths and builds the document before clearing `out` on
+  the DOM path, so `out` is not partially overwritten when an option, enum, or
+  depth exception is thrown.
 - Allocation failures can propagate as `std::bad_alloc`.
 
 ## Ownership and threading
