@@ -176,6 +176,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       LABELS "unit;parser"
       TIMEOUT 120
   )
+
+  add_executable(
+    reflect_ondemand_allocation_failure_tests
+    ondemand/allocation_failure_test.cpp
+  )
+  target_link_libraries(
+    reflect_ondemand_allocation_failure_tests
+    PRIVATE reflect::reflect
+  )
+  target_link_options(
+    reflect_ondemand_allocation_failure_tests
+    PRIVATE -Wl,--wrap=_Znwm -Wl,--wrap=_Znam
+  )
+  add_test(
+    NAME ondemand.allocation_failure.noexcept_lookups
+    COMMAND reflect_ondemand_allocation_failure_tests
+  )
+  set_tests_properties(
+    ondemand.allocation_failure.noexcept_lookups
+    PROPERTIES
+      LABELS "unit;ondemand"
+      TIMEOUT 120
+  )
 endif()
 
 add_executable(
@@ -192,6 +215,25 @@ add_test(
 )
 set_tests_properties(
   sanitize.runtime_allocation_failure
+  PROPERTIES
+    LABELS "unit;sanitize"
+    TIMEOUT 120
+)
+
+add_executable(
+  reflect_allocation_failure_tests
+  sanitize/allocation_failure_test.cpp
+)
+target_link_libraries(
+  reflect_allocation_failure_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME sanitize.allocation_failure
+  COMMAND reflect_allocation_failure_tests
+)
+set_tests_properties(
+  sanitize.allocation_failure
   PROPERTIES
     LABELS "unit;sanitize"
     TIMEOUT 120
@@ -216,30 +258,25 @@ set_tests_properties(
     TIMEOUT 120
 )
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_executable(
-    reflect_ondemand_allocation_failure_tests
-    ondemand/allocation_failure_test.cpp
-  )
-  target_link_libraries(
-    reflect_ondemand_allocation_failure_tests
-    PRIVATE reflect::reflect
-  )
-  target_link_options(
-    reflect_ondemand_allocation_failure_tests
-    PRIVATE -Wl,--wrap=_Znwm -Wl,--wrap=_Znam
-  )
-  add_test(
-    NAME ondemand.allocation_failure.noexcept_lookups
-    COMMAND reflect_ondemand_allocation_failure_tests
-  )
-  set_tests_properties(
-    ondemand.allocation_failure.noexcept_lookups
-    PROPERTIES
-      LABELS "unit;ondemand"
-      TIMEOUT 120
-  )
-endif()
+add_executable(
+  reflect_pooled_allocator_probe
+  engine/pooled_allocator_probe.cpp
+  engine/pooled_allocator_probe_alloc.cpp
+)
+target_link_libraries(
+  reflect_pooled_allocator_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME engine.pooled_allocator.disabled_pool_roundtrip
+  COMMAND reflect_pooled_allocator_probe
+)
+set_tests_properties(
+  engine.pooled_allocator.disabled_pool_roundtrip
+  PROPERTIES
+    LABELS "unit;engine"
+    TIMEOUT 120
+)
 
 if(TARGET reflectsan_rt)
   add_executable(
