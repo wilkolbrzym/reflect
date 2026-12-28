@@ -958,6 +958,9 @@ std::expected<std::string, std::string> render_manifest() {
 }
 
 bool read_file(std::string_view path, std::string& out) {
+  if (path.find('\0') != std::string_view::npos) {
+    return false;
+  }
   try {
     const std::filesystem::path file_path{std::string{path}};
     std::error_code status_error;
