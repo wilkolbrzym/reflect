@@ -15,8 +15,10 @@
 
 > [!NOTE]
 > Reflect is currently in **Canary** status: an early pre-release preview.
-> The API, module layout, and performance claims may still change without
-> notice. There are no stability or compatibility guarantees yet.
+> The API, module layout, module binary layouts, and performance claims may
+> still change without notice. There are no stability or compatibility
+> guarantees yet; see the
+> [module ABI and layout policy](docs/architecture.md#module-abi-and-layout-policy).
 
 Reflect is a Canary-stage C++26 project for one format-agnostic engine with
 many format frontends. JSON is the first format, with both a DOM mode and an
