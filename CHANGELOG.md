@@ -113,6 +113,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs:** Docs: Define module ABI and class layout policy ([#542](https://github.com/wilkolbrzym/reflect/pull/542)).
 - **docs:** Docs: Align usage index, ReflectSan surface, and design contracts ([#547](https://github.com/wilkolbrzym/reflect/pull/547)).
 - **docs:** Docs: Correct API overview and module maps ([#540](https://github.com/wilkolbrzym/reflect/pull/540)).
+- **docs, repo:** Docs: Align contribution policies and JSON contracts ([#550](https://github.com/wilkolbrzym/reflect/pull/550)).
 
 ### Fixed
 
