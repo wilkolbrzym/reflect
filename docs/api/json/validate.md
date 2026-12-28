@@ -35,9 +35,12 @@ bool is_valid_utf8(std::string_view input);
 - `validate(input, options)` validates one complete JSON text through the
   scanner grammar and validation rules. Inputs within the fast-path limits
   (at most 64 MiB, no `allow_trailing`, and no duplicate-key rejection) are
-  accepted without building a structural tape; any fast-path rejection falls
-  back to `scanner::structural_index::build(input, options)` so diagnostics are
-  exact. On failure the returned error carries the absolute byte `offset`,
+  accepted without building a structural tape; documents up to 512 bytes use a
+  compact direct validator that avoids the thread-local stage buffers, and
+  whitespace-only input reports the scanner end-of-input diagnostic directly.
+  Any fast-path rejection falls back to
+  `scanner::structural_index::build(input, options)` so diagnostics are exact.
+  On failure the returned error carries the absolute byte `offset`,
   1-based located `line`/`column`, scanner diagnostic `message`, and `code`;
   `path` is empty. On success returns `result<void>` with no value.
 - Because validation is scanner-based, number range is not checked: inputs such
@@ -46,13 +49,18 @@ bool is_valid_utf8(std::string_view input);
   UTF-8, duplicate reject).
 - `is_valid` is a boolean wrapper over `validate` and shares its fast path;
   prefer `validate()` when the diagnostic is needed.
-- `validate_many(input, options)` creates a `stream::parse_many` stream and
-  consumes every document, returning the document count. Empty/whitespace input
-  returns 0. On the first error it returns the stream diagnostic: absolute in
-  the stream input, located line/column, and path `/<document-index>...` for a
-  malformed document or `/<next-document-index>` for a framing error, followed
-  by any nested pointer segments. Format/value options are forwarded through
-  `stream_options`.
+- `validate_many(input, options)` iterates stream framing directly through
+  `stream::detail::frame_state` and the framing helpers
+  (`try_frame_newline_line`, `try_frame_fast`, and `frame_next`), validating
+  each document slice with `validate_detail::validate_impl`; the
+  newline-delimited fast path uses the tiny/fast scanner validators with
+  scanner fallback. It does not construct a `stream::parse_many` or
+  `document_stream` and never invokes on-demand parsing. It returns the
+  document count; empty/whitespace input returns 0. On the first error it
+  returns the stream diagnostic: absolute in the stream input, located
+  line/column, and path `/<document-index>...` for a malformed document or
+  `/<next-document-index>` for a framing error, followed by any nested pointer
+  segments. Format/value options are forwarded through `stream_options`.
 - The `(input, format, options)` overloads construct `stream_options` from the
   format and per-document `parse_options`.
 - `is_valid_many` is the boolean wrapper over `validate_many`.
@@ -123,6 +131,8 @@ engine::result<std::string> shape(std::string_view input);
 
 All functions use local state and return new values; concurrent calls are
 safe. Validation uses tape-free thread-local scratch storage for common
-accepted inputs; fallback validation and per-document on-demand parsing for
-`validate_many` allocate a structural tape. Malformed input does not throw;
-allocation failures can propagate as `std::bad_alloc`.
+accepted inputs, while the small-document direct path needs no shared scratch;
+`validate()` and `validate_many()` validate slices directly without building a
+per-document structural tape on their fast paths. Scanner fallback paths build
+the structural index for exact diagnostics as needed. Malformed input does not
+throw; allocation failures can propagate as `std::bad_alloc`.

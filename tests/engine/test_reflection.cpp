@@ -1589,6 +1589,369 @@ static_assert(
       check(threw, "unlisted named enum serialization throws");
     }};
 
+struct reflection_enum_record_t {
+  reflection_mode mode = reflection_mode::fast;
+  std::optional<reflection_mode> fallback;
+  std::vector<reflection_mode> modes;
+};
+
+auto reflect_fields(const reflection_enum_record_t&) {
+  return std::tuple{
+      field{"mode", &reflection_enum_record_t::mode},
+      field{"fallback", &reflection_enum_record_t::fallback},
+      field{"modes", &reflection_enum_record_t::modes},
+  };
+}
+
+// @test reflection.enum.fallible_serialization_contract
+[[maybe_unused]] static const registrar test_reflection_enum_fallible_serialization{
+    "reflection.enum.fallible_serialization_contract", [] {
+      const reflect::engine::error_code type_mismatch =
+          reflect::engine::error_code::type_mismatch;
+      const reflection_mode bad = static_cast<reflection_mode>(99);
+      const auto root_ok =
+          reflect::engine::try_to_document(reflection_mode::safe);
+      check(root_ok.has_value(),
+            "valid named enum try_to_document succeeds");
+      if (root_ok) {
+        check_eq(reflect::json::stringify(*root_ok),
+                 std::string{"\"safe\""});
+      }
+
+      const auto root_bad = reflect::engine::try_to_document(bad);
+      check(!root_bad.has_value(),
+            "unlisted enum try_to_document returns error");
+      if (!root_bad) {
+        check_eq(root_bad.error().code, type_mismatch);
+        check_eq(root_bad.error().offset, std::size_t{0});
+        check_eq(root_bad.error().line, std::uint32_t{0});
+        check_eq(root_bad.error().column, std::uint32_t{0});
+        check(root_bad.error().path.empty(),
+              "root enum error has empty path");
+        check_eq(root_bad.error().message,
+                 std::string{"enum value is not listed in reflect_enum"});
+      }
+
+      const reflection_breadth_t breadth{
+          {1, 2, 3}, {"k", 4}, {5, false, "z"}, bad};
+      const auto nested_bad = reflect::engine::try_to_document(breadth);
+      check(!nested_bad.has_value(),
+            "nested unlisted enum try_to_document returns error");
+      if (!nested_bad) {
+        check_eq(nested_bad.error().code, type_mismatch);
+        check_eq(nested_bad.error().message,
+                 std::string{"field 'mode': enum value is not listed in "
+                             "reflect_enum"});
+        check_eq(nested_bad.error().path, std::string{"/mode"});
+      }
+
+      const std::vector<reflection_mode> vector_bad{
+          reflection_mode::fast, bad};
+      const auto vector_bad_result =
+          reflect::engine::try_to_document(vector_bad);
+      check(!vector_bad_result.has_value(),
+            "vector element enum error is returned");
+      if (!vector_bad_result) {
+        check_eq(vector_bad_result.error().code, type_mismatch);
+        check_eq(vector_bad_result.error().message,
+                 std::string{"enum value is not listed in reflect_enum"});
+        check_eq(vector_bad_result.error().path, std::string{"/1"});
+      }
+
+      const std::map<std::string, reflection_mode> map_bad{
+          {"a~b/c", bad}};
+      const auto map_bad_result =
+          reflect::engine::try_to_document(map_bad);
+      check(!map_bad_result.has_value(), "map value enum error is returned");
+      if (!map_bad_result) {
+        check_eq(map_bad_result.error().code, type_mismatch);
+        check_eq(map_bad_result.error().message,
+                 std::string{"field 'a~b/c': enum value is not listed in "
+                             "reflect_enum"});
+        check_eq(map_bad_result.error().path,
+                 std::string{"/a~0b~1c"});
+      }
+
+      const std::unordered_map<std::string, reflection_mode> unordered_bad{
+          {"a", bad}, {"z", bad}};
+      const auto unordered_bad_result =
+          reflect::engine::try_to_document(unordered_bad);
+      check(!unordered_bad_result.has_value(),
+            "unordered map enum error is returned");
+      if (!unordered_bad_result) {
+        check_eq(unordered_bad_result.error().code, type_mismatch);
+        check_eq(unordered_bad_result.error().message,
+                 std::string{"field 'a': enum value is not listed in "
+                             "reflect_enum"});
+        check_eq(unordered_bad_result.error().path, std::string{"/a"});
+      }
+      const auto unordered_stringify =
+          reflect::json::try_stringify(unordered_bad);
+      check(!unordered_stringify.has_value(),
+            "unordered map try_stringify returns enum error");
+      if (!unordered_stringify) {
+        check_eq(unordered_stringify.error().code, type_mismatch);
+        check_eq(unordered_stringify.error().message,
+                 std::string{"field 'a': enum value is not listed in "
+                             "reflect_enum"});
+        check_eq(unordered_stringify.error().path, std::string{"/a"});
+      }
+
+      const std::optional<reflection_mode> optional_bad{bad};
+      const auto optional_bad_result =
+          reflect::engine::try_to_document(optional_bad);
+      check(!optional_bad_result.has_value(),
+            "optional enum error is returned");
+      if (!optional_bad_result) {
+        check_eq(optional_bad_result.error().code, type_mismatch);
+        check_eq(optional_bad_result.error().message,
+                 std::string{"enum value is not listed in reflect_enum"});
+        check(optional_bad_result.error().path.empty(),
+              "optional root enum error has empty path");
+      }
+
+      const auto json_root_bad = reflect::json::try_to_document(bad);
+      check(!json_root_bad.has_value(),
+            "json try_to_document returns enum error");
+      if (!json_root_bad) {
+        check_eq(json_root_bad.error().code, type_mismatch);
+        check_eq(json_root_bad.error().message,
+                 std::string{"enum value is not listed in reflect_enum"});
+      }
+
+      const auto stringify_bad = reflect::json::try_stringify(bad);
+      check(!stringify_bad.has_value(),
+            "try_stringify returns enum error");
+      if (!stringify_bad) {
+        check_eq(stringify_bad.error().code, type_mismatch);
+        check_eq(stringify_bad.error().message,
+                 std::string{"enum value is not listed in reflect_enum"});
+        check(stringify_bad.error().path.empty(),
+              "root try_stringify enum error has empty path");
+      }
+
+      const auto stringify_nested_bad =
+          reflect::json::try_stringify(breadth);
+      check(!stringify_nested_bad.has_value(),
+            "nested try_stringify returns enum error");
+      if (!stringify_nested_bad) {
+        check_eq(stringify_nested_bad.error().code, type_mismatch);
+        check_eq(stringify_nested_bad.error().message,
+                 std::string{"field 'mode': enum value is not listed in "
+                             "reflect_enum"});
+        check_eq(stringify_nested_bad.error().path,
+                 std::string{"/mode"});
+      }
+
+      const auto stringify_valid =
+          reflect::json::try_stringify(reflection_mode::balanced);
+      check(stringify_valid.has_value() &&
+                *stringify_valid == "\"balanced\"",
+            "try_stringify valid enum output");
+      const reflect::json::write_options pretty_options{.pretty = true};
+      const reflection_breadth_t valid_breadth{
+          {1, 2, 3}, {"k", 4}, {5, false, "z"}, reflection_mode::safe};
+      const auto stringify_pretty =
+          reflect::json::try_stringify(valid_breadth, pretty_options);
+      check(stringify_pretty.has_value(), "try_stringify pretty succeeds");
+      if (stringify_pretty) {
+        check_eq(*stringify_pretty,
+                 reflect::json::stringify(valid_breadth, pretty_options));
+      }
+
+      reflect::json::write_options oversized;
+      oversized.pretty = true;
+      oversized.indent = reflect::json::max_pretty_indent + 1;
+      const auto bad_options = reflect::json::try_stringify(
+          reflection_mode::safe, oversized);
+      check(!bad_options.has_value(),
+            "try_stringify rejects oversized indentation");
+      if (!bad_options) {
+        check_eq(bad_options.error().code,
+                 reflect::engine::error_code::out_of_range);
+        check_eq(bad_options.error().message,
+                 std::string{"write_options::indent exceeds maximum "
+                             "supported value"});
+        check(bad_options.error().path.empty(),
+              "invalid options error has empty path");
+      }
+
+      bool engine_threw = false;
+      try {
+        static_cast<void>(reflect::engine::to_document(bad));
+      } catch (const std::invalid_argument& problem) {
+        engine_threw = std::string_view{problem.what()} ==
+                       "enum value is not listed in reflect_enum";
+      }
+      check(engine_threw,
+            "engine to_document keeps throwing enum contract");
+      bool json_threw = false;
+      try {
+        static_cast<void>(reflect::json::to_document(bad));
+      } catch (const std::invalid_argument& problem) {
+        json_threw = std::string_view{problem.what()} ==
+                     "enum value is not listed in reflect_enum";
+      }
+      check(json_threw,
+            "json to_document keeps throwing enum contract");
+      bool stringify_threw = false;
+      try {
+        static_cast<void>(reflect::json::stringify(bad));
+      } catch (const std::invalid_argument& problem) {
+        stringify_threw = std::string_view{problem.what()} ==
+                          "enum value is not listed in reflect_enum";
+      }
+      check(stringify_threw,
+            "json stringify keeps throwing enum contract");
+
+      reflect::json::builder enum_builder;
+      enum_builder.value(bad);
+      check(enum_builder.failed(), "builder latches invalid enum");
+      check_eq(enum_builder.error().code, type_mismatch);
+      check_eq(enum_builder.error().message,
+               std::string{"enum value is not listed in reflect_enum"});
+    }};
+
+// @test reflection.enum.conversion_contract
+[[maybe_unused]] static const registrar test_reflection_enum_conversion_contract{
+    "reflection.enum.conversion_contract", [] {
+      const std::string valid =
+          R"({"mode":"balanced","fallback":null,)"
+          R"("modes":["fast","safe"]})";
+      auto parsed = reflect::json::parse<reflection_enum_record_t>(valid);
+      check(parsed.has_value(), "named enum record parses");
+      if (parsed) {
+        check(parsed->mode == reflection_mode::balanced,
+              "parsed required enum name");
+        check(!parsed->fallback.has_value(),
+              "parsed null optional enum");
+        check_eq(parsed->modes.size(), std::size_t{2});
+        check_eq(static_cast<int>(parsed->modes[0]),
+                 static_cast<int>(reflection_mode::fast));
+        check_eq(static_cast<int>(parsed->modes[1]),
+                 static_cast<int>(reflection_mode::safe));
+      }
+
+      const auto valid_doc = reflect::json::parse(valid);
+      check(valid_doc.has_value(), "valid enum document parses");
+      if (valid_doc) {
+        auto from_doc =
+            reflect::engine::from_document<reflection_enum_record_t>(
+                *valid_doc);
+        check(from_doc.has_value(), "from_document named enum succeeds");
+        auto from_val =
+            reflect::engine::from_value<reflection_enum_record_t>(
+                valid_doc->root());
+        check(from_val.has_value(), "from_value named enum succeeds");
+        if (from_doc) {
+          const auto rebuilt =
+              reflect::engine::try_to_document(*from_doc);
+          check(rebuilt.has_value(), "try_to_document roundtrip succeeds");
+          if (rebuilt) {
+            check_eq(reflect::json::stringify(*rebuilt), valid);
+          }
+        }
+      }
+
+      auto missing = reflect::json::parse<reflection_enum_record_t>(
+          R"({"modes":[]})");
+      check(!missing.has_value(), "missing enum field rejected");
+      if (!missing) {
+        check_eq(missing.error().code,
+                 reflect::engine::error_code::missing_field);
+        check_eq(missing.error().message,
+                 std::string{"missing field 'mode'"});
+        check_eq(missing.error().path, std::string{"/mode"});
+      }
+
+      auto optional_absent = reflect::json::parse<reflection_enum_record_t>(
+          R"({"mode":"fast","modes":[]})");
+      check(optional_absent.has_value() &&
+                !optional_absent->fallback.has_value() &&
+                optional_absent->modes.empty(),
+            "absent optional enum field accepted");
+
+      auto unknown = reflect::json::parse<reflection_enum_record_t>(
+          R"({"mode":"oops","modes":[]})");
+      check(!unknown.has_value(), "unknown enum name rejected");
+      if (!unknown) {
+        check_eq(unknown.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(unknown.error().message,
+                 std::string{"field 'mode': unknown enum value 'oops'"});
+        check_eq(unknown.error().path, std::string{"/mode"});
+      }
+
+      auto wrong_type = reflect::json::parse<reflection_enum_record_t>(
+          R"({"mode":3,"modes":[]})");
+      check(!wrong_type.has_value(), "non-string enum rejected");
+      if (!wrong_type) {
+        check_eq(wrong_type.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(wrong_type.error().message,
+                 std::string{"field 'mode': expected enum name"});
+        check_eq(wrong_type.error().path, std::string{"/mode"});
+      }
+
+      auto optional_unknown =
+          reflect::json::parse<reflection_enum_record_t>(
+              R"({"mode":"fast","fallback":"oops"})");
+      check(!optional_unknown.has_value(),
+            "unknown optional enum name rejected");
+      if (!optional_unknown) {
+        check_eq(optional_unknown.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(optional_unknown.error().message,
+                 std::string{"field 'fallback': unknown enum value 'oops'"});
+        check_eq(optional_unknown.error().path,
+                 std::string{"/fallback"});
+      }
+
+      auto vector_unknown =
+          reflect::json::parse<reflection_enum_record_t>(
+              R"({"mode":"fast","modes":["safe","oops"]})");
+      check(!vector_unknown.has_value(),
+            "unknown vector enum name rejected");
+      if (!vector_unknown) {
+        check_eq(vector_unknown.error().code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(vector_unknown.error().message,
+                 std::string{"field 'modes': unknown enum value 'oops'"});
+        check_eq(vector_unknown.error().path,
+                 std::string{"/modes/1"});
+      }
+
+      const auto unknown_doc = reflect::json::parse(std::string_view{
+          R"({"mode":"oops","fallback":"fast","modes":[]})"});
+      check(unknown_doc.has_value(), "unknown enum document parses");
+      if (unknown_doc) {
+        auto failed_doc =
+            reflect::engine::from_document<reflection_enum_record_t>(
+                *unknown_doc);
+        check(!failed_doc.has_value(),
+              "from_document rejects unknown enum name");
+        if (!failed_doc) {
+          check_eq(failed_doc.error().code,
+                   reflect::engine::error_code::type_mismatch);
+          check_eq(failed_doc.error().message,
+                   std::string{"field 'mode': unknown enum value 'oops'"});
+          check_eq(failed_doc.error().path, std::string{"/mode"});
+        }
+        auto failed_val =
+            reflect::engine::from_value<reflection_enum_record_t>(
+                unknown_doc->root());
+        check(!failed_val.has_value(),
+              "from_value rejects unknown enum name");
+        if (!failed_val) {
+          check_eq(failed_val.error().code,
+                   reflect::engine::error_code::type_mismatch);
+          check_eq(failed_val.error().message,
+                   std::string{"field 'mode': unknown enum value 'oops'"});
+          check_eq(failed_val.error().path, std::string{"/mode"});
+        }
+      }
+    }};
+
 // @test reflection.breadth.api_symmetry
 [[maybe_unused]] static const registrar test_reflection_breadth_api{
     "reflection.breadth.api_symmetry", [] {
@@ -1920,10 +2283,14 @@ auto reflect_fields(const w3_dynamic_dup_t& input) {
       if (dup_doc) {
         const auto dup_engine =
             reflect::engine::from_document<w3_dynamic_dup_t>(*dup_doc);
-        check(dup_engine.has_value(), "engine duplicate live extract");
-        if (dup_engine) {
-          check(dup_engine->first.has_value() && *dup_engine->first == 6,
-                "engine duplicate live first match");
+        check(!dup_engine.has_value(),
+              "engine duplicate live extract rejected");
+        if (!dup_engine) {
+          check_eq(dup_engine.error().code,
+                   reflect::engine::error_code::duplicate_key);
+          check_eq(dup_engine.error().message,
+                   std::string{"duplicate reflected field name 'y'"});
+          check_eq(dup_engine.error().path, std::string{"/y"});
         }
       }
       w3_dup_a = "x";
@@ -2160,6 +2527,50 @@ void check_reflection_depth_error(const reflect::engine::error& problem) {
       }
     }};
 
+// @test reflection.depth_bound.slim_type_error_diagnostics
+[[maybe_unused]] static const registrar test_reflection_depth_bound_slim_error{
+    "reflection.depth_bound.slim_type_error_diagnostics", [] {
+      const std::size_t levels = 80;
+      reflect::engine::builder raw;
+      std::uint32_t root =
+          raw.make_object({{"children", raw.make_string("bad")}});
+      for (std::size_t level = 0; level < levels; ++level) {
+        const std::uint32_t array = raw.make_array({root});
+        root = raw.make_object({{"children", array}});
+      }
+      const document doc = raw.finish(root);
+      std::string expected_path;
+      for (std::size_t level = 0; level < levels; ++level) {
+        expected_path += "/children/0";
+      }
+      expected_path += "/children";
+
+      auto check_error = [&](const reflect::engine::error& problem) {
+        check_eq(problem.code,
+                 reflect::engine::error_code::type_mismatch);
+        check_eq(problem.offset, std::size_t{0});
+        check_eq(problem.line, std::uint32_t{0});
+        check_eq(problem.column, std::uint32_t{0});
+        check_eq(problem.path, expected_path);
+        check(problem.message.ends_with("expected array"),
+              "deep type error keeps leaf diagnostic");
+        check_eq(problem.message.find("field 'children':"),
+                 std::size_t{0});
+      };
+      const auto from_doc =
+          reflect::engine::from_document<reflection_recursive_node_t>(doc);
+      check(!from_doc.has_value(), "deep malformed document fails");
+      if (!from_doc) {
+        check_error(from_doc.error());
+      }
+      const auto from_val =
+          reflect::engine::from_value<reflection_recursive_node_t>(doc.root());
+      check(!from_val.has_value(), "deep malformed value fails");
+      if (!from_val) {
+        check_error(from_val.error());
+      }
+    }};
+
 // @test reflection.depth_bound.value_serialization
 [[maybe_unused]] static const registrar test_reflection_depth_bound_serialization{
     "reflection.depth_bound.value_serialization", [] {
@@ -2199,6 +2610,31 @@ void check_reflection_depth_error(const reflect::engine::error& problem) {
       }
       check(stringify_threw,
             "deep stringify throws deterministic length_error");
+
+      auto fallible_depth = reflect::engine::try_to_document(value);
+      check(!fallible_depth.has_value(),
+            "deep try_to_document returns error");
+      if (!fallible_depth) {
+        check_eq(fallible_depth.error().code,
+                 reflect::engine::error_code::max_depth);
+        check(std::string_view{fallible_depth.error().message}.ends_with(
+                  "maximum nesting depth exceeded"),
+              "fallible depth error keeps deterministic message suffix");
+        check(!fallible_depth.error().path.empty(),
+              "fallible depth error carries a path");
+      }
+      auto fallible_stringify = reflect::json::try_stringify(value);
+      check(!fallible_stringify.has_value(),
+            "deep try_stringify returns error");
+      if (!fallible_stringify) {
+        check_eq(fallible_stringify.error().code,
+                 reflect::engine::error_code::max_depth);
+        check(std::string_view{fallible_stringify.error().message}.ends_with(
+                  "maximum nesting depth exceeded"),
+              "fallible stringify depth error keeps message suffix");
+        check(!fallible_stringify.error().path.empty(),
+              "fallible stringify depth error carries a path");
+      }
     }};
 
 

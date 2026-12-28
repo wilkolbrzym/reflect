@@ -43,6 +43,15 @@ inline std::uint16_t load_u16_le(const char* data) noexcept {
   return value;
 }
 
+inline std::uint32_t load_u32_le(const char* data) noexcept {
+  std::uint32_t value = 0;
+  std::memcpy(&value, data, sizeof(value));
+  if constexpr (std::endian::native == std::endian::big) {
+    value = std::byteswap(value);
+  }
+  return value;
+}
+
 inline std::uint64_t load_u64_le(const char* data) noexcept {
   std::uint64_t value = 0;
   std::memcpy(&value, data, sizeof(value));
