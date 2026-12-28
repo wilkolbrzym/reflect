@@ -22,20 +22,35 @@ src/
 │   ├── reflection.cppm       reflect.engine.reflection: ADL descriptors
 │   ├── format.cppm           reflect.engine.format: format contract and options
 │   └── README.md
+├── format/
+│   └── format.cppm           reflect.format: unified cross-format public API
+├── sanitize/
+│   ├── core.cppm             reflect.sanitize.core
+│   ├── runtime.cppm          reflect.sanitize.runtime
+│   ├── runtime_impl.cpp      ReflectSan runtime implementation unit
+│   ├── shadow.cppm           reflect.sanitize.shadow
+│   └── sanitize.cppm         reflect.sanitize umbrella
 └── formats/
     └── json/
         ├── scanner.cppm      reflect.json.scanner
+        ├── scanner_impl.cpp  Scanner implementation unit
         ├── clean.cppm        reflect.json.clean
         ├── ondemand.cppm     reflect.json.ondemand
+        ├── lazy_scan.cppm    reflect.json.lazy_scan
         ├── stream.cppm       reflect.json.stream
         ├── validate.cppm     reflect.json.validate
         ├── lexer.cppm        reflect.json.lexer
         ├── parser.cppm       reflect.json.parser
+        ├── float_format.cppm reflect.json.float_format
+        ├── float_format_tables.cpp Float formatting tables implementation unit
         ├── serializer.cppm   reflect.json.serializer
         ├── reflect.cppm      reflect.json.reflect
         ├── builder.cppm      reflect.json.builder
         ├── io.cppm           reflect.json.io
         ├── patch.cppm        reflect.json.patch
+        ├── pointer.cppm      reflect.json.pointer
+        ├── dom.cppm          reflect.json.dom
+        ├── format.cppm       reflect.json.format adapter for reflect.format
         ├── json.cppm         reflect.json umbrella
         └── README.md
 ```

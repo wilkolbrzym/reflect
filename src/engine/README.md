@@ -7,7 +7,8 @@
   `locate_error`, and `format_error`.
 - `reflection.cppm`: ADL `reflect_fields`/`reflect_bases`/`reflect_enum`
   descriptors (`field`, `base`, `enum_entry`) plus `to_document`,
-  `from_document`, and `from_value` for scalars, strings, vectors, optionals,
+  `try_to_document`, `from_document`, and `from_value` for scalars, strings,
+  vectors, optionals,
   `std::array`, `std::pair`, `std::tuple`, string-keyed
   maps/unordered_maps, enums, and nested reflectable structs (including
   inherited and diamond bases).
@@ -67,7 +68,8 @@ line/column because DOM nodes do not retain source offsets. Reflection supports
 exact-length `std::array`/`std::pair`/`std::tuple` arrays, string-keyed
 `std::map`/`std::unordered_map` objects (unordered maps serialize sorted by key
 bytes), numeric enums, and named enums via `reflect_enum` (unlisted values
-throw `std::invalid_argument` on serialization).
+throw `std::invalid_argument` on `to_document`, or return `type_mismatch` from
+the fallible `try_to_document`).
 
 ## Format contract and parse options
 

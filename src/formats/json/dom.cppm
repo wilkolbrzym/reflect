@@ -208,12 +208,14 @@ class padded_string_view {
 
 // Stateful DOM parser facade with the same validation, document model, error
 // codes, diagnostics, and options as reflect::json::parse / the parser module.
-// The facade stores only its parse_options: parse() delegates directly to
-// reflect::json::parser::parse, so semantics and diagnostics stay identical
-// and no parsing logic is duplicated. Returned documents own all storage; the
-// engine's bounded allocation pool recycles their node/member/text blocks for
-// subsequent parses, so iterative parse loops reuse allocations without a
-// borrowed-document lifetime contract.
+// The facade stores its parse_options and reusable parse scratch buffers:
+// parse(), parse_borrowed(), and parse_into() delegate directly to
+// reflect::json::parser, so semantics and diagnostics stay identical and no
+// parsing logic is duplicated. parse() returns documents that own all storage.
+// parse_borrowed() returns a document whose unescaped string, key, and raw
+// number ranges reference the caller's padded buffer under an explicit lifetime
+// contract; use parse_into() to reuse an existing document's structural
+// capacity across parses.
 class parser {
  public:
   using parse_options = engine::format::parse_options;
@@ -231,15 +233,16 @@ class parser {
     options_ = options;
   }
 
-  // Parse one complete JSON document with the stored options.
+  // Parse one complete JSON document with the stored options. Returned
+  // documents own their node, element, member, text, and source storage.
   engine::result<document> parse(std::string_view input) const {
-    return reflect::json::parser::parse(input, options_);
+    return reflect::json::parser::parse(input, options_, workspace_);
   }
   // Parse one complete JSON document with explicit options; the stored
   // options are not modified.
   engine::result<document> parse(std::string_view input,
                                  const parse_options& options) const {
-    return reflect::json::parser::parse(input, options);
+    return reflect::json::parser::parse(input, options, workspace_);
   }
   engine::result<document> parse(const padded_string& input) const {
     return parse(input.view());
@@ -254,6 +257,59 @@ class parser {
   engine::result<document> parse(padded_string_view input,
                                  const parse_options& options) const {
     return parse(input.view(), options);
+  }
+
+  // Zero-copy parse from a caller-owned padded buffer. Unescaped strings,
+  // keys, and raw floating-point tokens reference the caller's bytes instead
+  // of being copied into the document text arena; escaped or decoded text is
+  // decoded into document-owned storage. The caller must keep the backing
+  // buffer alive and unmodified until the returned document is destroyed;
+  // destroying or modifying it earlier invalidates all borrowed views.
+  // padded_string_view rejects temporaries, so accidental dangling buffers
+  // are caught at compile time.
+  engine::result<document> parse_borrowed(padded_string_view input) const {
+    return reflect::json::parser::parse_borrowed(input.view(), options_,
+                                                 workspace_);
+  }
+  engine::result<document> parse_borrowed(
+      padded_string_view input, const parse_options& options) const {
+    return reflect::json::parser::parse_borrowed(input.view(), options,
+                                                 workspace_);
+  }
+
+  // Parse into an existing document slot, reusing its node, element, member,
+  // and text capacity. `out` is moved from before parsing: on success it holds
+  // the new owning document, and on failure it is reset to an empty document
+  // while the exact parse error is returned.
+  engine::result<void> parse_into(document& out,
+                                  std::string_view input) const {
+    return reflect::json::parser::parse_into(out, input, options_, workspace_);
+  }
+  engine::result<void> parse_into(document& out, std::string_view input,
+                                  const parse_options& options) const {
+    return reflect::json::parser::parse_into(out, input, options, workspace_);
+  }
+  engine::result<void> parse_into(document& out,
+                                  padded_string_view input) const {
+    return parse_into(out, input.view());
+  }
+  engine::result<void> parse_into(document& out, padded_string_view input,
+                                  const parse_options& options) const {
+    return parse_into(out, input.view(), options);
+  }
+  // Borrowed variant of parse_into(): `out` references the caller's buffer
+  // under the same lifetime contract as parse_borrowed() while reusing `out`'s
+  // structural capacity. On failure `out` is reset to an empty document.
+  engine::result<void> parse_into_borrowed(document& out,
+                                           padded_string_view input) const {
+    return reflect::json::parser::parse_into_borrowed(out, input.view(),
+                                                      options_, workspace_);
+  }
+  engine::result<void> parse_into_borrowed(
+      document& out, padded_string_view input,
+      const parse_options& options) const {
+    return reflect::json::parser::parse_into_borrowed(out, input.view(),
+                                                      options, workspace_);
   }
 
   // Scanner-based validation with the stored options. Semantics match
@@ -292,7 +348,8 @@ class parser {
   }
   engine::result<void> validate_dom(std::string_view input,
                                     const parse_options& options) const {
-    engine::result<document> parsed = parse(input, options);
+    engine::result<document> parsed = reflect::json::parser::parse_borrowed(
+        input, options, workspace_);
     if (!parsed) {
       return std::unexpected<engine::error>{std::move(parsed.error())};
     }
@@ -342,6 +399,10 @@ class parser {
 
  private:
   parse_options options_{};
+  // Scratch buffers reused across parse/validate calls. Mutable so const
+  // parse methods can reuse them; one parser instance is therefore not safe
+  // for concurrent calls without external synchronization.
+  mutable reflect::json::parser::workspace workspace_{};
 };
 
 }  // namespace reflect::json::dom
