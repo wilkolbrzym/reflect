@@ -74,7 +74,9 @@ class lazy_document {
   outlive the document and every cursor built from it.
 - When fast-path gates reject the input or stage 1 fails, `scan` validates and
   expands the canonical scanner tape up front. Success and diagnostics match
-  `scanner::build` exactly.
+  `scanner::build` exactly. Stage-1 failure includes raw control bytes inside
+  quoted strings, so those inputs report the canonical diagnostic from `scan`
+  rather than deferring it to traversal.
 - `stage1_only()` is true only for the lazy stage-1 representation.
   `stage1_events()`, `stage1_closes()`, and their counts expose the raw
   stage-1 arrays and are empty/zero for canonical-tape documents.
@@ -127,20 +129,31 @@ class cursor {
 
 ## Exactness and fallback contract
 
-1. `scan` decides only lexical stage-1 facts (quote/escape parity, control
-   bytes outside strings, non-ASCII outside strings, unterminated strings).
-   Grammatically invalid documents are reported when traversal reaches the
-   offending item.
+1. When the fast-path gates hold, `scan` runs only lexical stage-1 checks:
+   quote/escape parity, unterminated strings, non-ASCII bytes outside strings,
+   and raw control bytes (`< 0x20`) anywhere except JSON whitespace outside
+   strings. Raw control bytes inside quoted strings are therefore rejected by
+   stage 1 as well. A stage-1 rejection is not deferred: `scan` falls back to
+   `scanner::build` immediately, returns its canonical error when validation
+   fails, and otherwise produces a canonical-tape document. Documents accepted
+   by stage 1 may still be grammatically invalid (for example `{"a":}` or
+   `[1,2,oops]`); those errors, and string escape/UTF-8 validation, are
+   reported when traversal reaches the offending item.
 2. `next` applies the scanner's grammar action table, depth limit
    (`max_depth` clamped to `hard_max_depth`), string escape/UTF-8 validation
-   (`validate_utf8`), duplicate-key handling, and scalar classification to each
-   item in traversal order.
+   (`validate_utf8`), and scalar classification to each item in traversal
+   order. It preserves every duplicate-key event in document order and does
+   not apply the `duplicates` policy.
 3. On the first item the incremental fast path declines, the cursor discards
    local state and runs `scanner::build` over the complete input. A canonical
    failure is returned verbatim; a canonical success is expanded into the same
    event stream and replayed from the current position.
 4. Draining the cursor validates the complete input with the same acceptance
    and diagnostics as `scanner::build`.
+5. `duplicates == reject` is applied eagerly by `scan` through the canonical
+   scanner. Cursor events and `view` member/element iteration preserve every
+   duplicate key in document order; `first_wins` / `last_wins` resolution is
+   applied only by `view` key lookup (`find_field` / `find_field_unordered`).
 
 
 ## `view`
@@ -244,14 +257,19 @@ engine::result<view> lazy_document::root() const noexcept;
   by the container opening offset). It records each direct child's compact key
   span and value event offsets and, for container children, a compact resume
   point (stage-1 position or canonical tape ordinal) instead of a full cursor
-  copy. The first lookup or iteration validates and indexes the children it
-  needs; later lookups, `at_index`, `count_elements`, and iteration reuse those
-  entries instead of rescanning earlier siblings. `first_wins` indexes
-  incrementally and still stops at the first match, while `last_wins` completes
-  the container before returning the last match. Folded errors are replayed
-  verbatim for later operations on the same container; cached prefix entries
-  remain available to `first_wins` lookups and `at_index` targets that precede
-  the failing position.
+  copy. `find_field`, `find_field_unordered`, `at_index`, and `count_elements`
+  create or extend the slot for the container they operate on, so later
+  operations on that container reuse its direct-child entries instead of
+  rescanning earlier siblings. Streaming `for_each_member` and
+  `for_each_element` do not create a slot for the container being iterated;
+  they populate slots only for visited container-valued children, so a later
+  lookup, `at_index`, `count_elements`, or iteration on the iterated container
+  rescans it from its start. `first_wins` indexes incrementally and still stops
+  at the first match, while `last_wins` completes the container before
+  returning the last match. Folded errors are replayed verbatim for later
+  operations on the same container; cached prefix entries remain available to
+  `first_wins` lookups and `at_index` targets that precede the failing
+  position.
 - `at_index` scans an array up to the requested zero-based element, reusing
   the shared child index for repeated or ordered indexing. Missing indices and
   non-array values return `nullopt`; malformed input reached before the target
