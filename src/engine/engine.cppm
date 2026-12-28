@@ -31,7 +31,6 @@ module;
 #include <expected>
 #include <functional>
 #include <limits>
-#include <memory>
 #include <new>
 #include <optional>
 #include <span>
@@ -1712,8 +1711,9 @@ class document {
 
   // Stable view metadata published by a finished document. Handles refer to
   // this control object rather than to the document object itself, so moving
-  // the document transfers the control with its storage. The generation tag
-  // invalidates handles deterministically when a slot is reused.
+  // the document transfers the control with its storage. Controls are recycled
+  // through a process-wide pool; every publication receives a fresh generation
+  // tag so invalidated handles stay invalid even when a control slot is reused.
   struct control {
     const node* nodes = nullptr;
     std::size_t node_count = 0;
@@ -1728,7 +1728,7 @@ class document {
     std::uint32_t root = 0;
     std::uint32_t generation = 1;
     const document* owner = nullptr;
-    std::shared_ptr<control> retired_next{};
+    control* pool_next = nullptr;
 
     std::string_view resolve_text(std::uint32_t offset,
                                   std::uint32_t length) const noexcept {
@@ -1750,10 +1750,21 @@ class document {
     }
   };
 
+  struct control_pool_state {
+    std::atomic_flag lock = ATOMIC_FLAG_INIT;
+    control* free_head = nullptr;
+  };
+
+  static control_pool_state* control_pool() noexcept;
+  static void lock_control_pool(control_pool_state* state) noexcept;
+  static void unlock_control_pool(control_pool_state* state) noexcept;
+  static control* acquire_control();
+  static void release_control(control* entry) noexcept;
+  static std::uint32_t next_control_generation() noexcept;
+
   void publish_control();
   void bump_active_generation() noexcept;
   void retire_active_control() noexcept;
-  void merge_retired_controls(std::shared_ptr<control>&& other) noexcept;
   bool owns_active_control() const noexcept {
     return active_control_ != nullptr && active_control_->owner == this;
   }
@@ -1770,8 +1781,7 @@ class document {
   std::string_view borrowed_source_{};
   bool text_external_ = false;
   std::uint32_t root_ = 0;
-  std::shared_ptr<control> active_control_{};
-  std::shared_ptr<control> retired_controls_{};
+  control* active_control_ = nullptr;
 };
 
 inline document::document(document&& other) noexcept
@@ -1783,8 +1793,7 @@ inline document::document(document&& other) noexcept
       text_external_(other.text_external_),
       root_(other.root_),
       active_control_(other.owns_active_control() ? other.active_control_
-                                                  : std::shared_ptr<control>{}),
-      retired_controls_(std::move(other.retired_controls_)) {
+                                                  : nullptr) {
   if (active_control_ != nullptr) {
     active_control_->owner = this;
   }
@@ -1801,15 +1810,10 @@ inline document& document::operator=(document&& other) noexcept {
   if (this == &other) {
     return *this;
   }
-  const bool other_owns = other.owns_active_control();
-  std::shared_ptr<control> incoming =
-      other_owns ? other.active_control_ : std::shared_ptr<control>{};
-  if (incoming != nullptr && active_control_ != nullptr &&
-      incoming.get() == active_control_.get()) {
-    merge_retired_controls(std::move(other.retired_controls_));
-  } else {
+  control* incoming =
+      other.owns_active_control() ? other.active_control_ : nullptr;
+  if (incoming == nullptr || incoming != active_control_) {
     retire_active_control();
-    merge_retired_controls(std::move(other.retired_controls_));
     active_control_ = incoming;
   }
   if (active_control_ != nullptr) {
@@ -1829,35 +1833,90 @@ inline document& document::operator=(document&& other) noexcept {
   other.borrowed_source_ = {};
   other.text_external_ = false;
   other.root_ = 0;
-  if (other_owns) {
-    other.active_control_ = active_control_;
-  }
   return *this;
 }
 
 inline document::~document() {
   if (active_control_ != nullptr && active_control_->owner == this) {
-    active_control_->owner = nullptr;
-    ++active_control_->generation;
-    if (active_control_->generation == 0) {
-      active_control_->generation = 1;
+    release_control(active_control_);
+  }
+  active_control_ = nullptr;
+}
+
+inline document::control_pool_state* document::control_pool() noexcept {
+  static control_pool_state* const state =
+      new (std::nothrow) control_pool_state();
+  return state;
+}
+
+inline void document::lock_control_pool(control_pool_state* state) noexcept {
+  while (state->lock.test_and_set(std::memory_order_acquire)) {
+  }
+}
+
+inline void document::unlock_control_pool(
+    control_pool_state* state) noexcept {
+  state->lock.clear(std::memory_order_release);
+}
+
+inline std::uint32_t document::next_control_generation() noexcept {
+  static std::atomic<std::uint32_t> counter{0};
+  std::uint32_t next =
+      counter.fetch_add(1U, std::memory_order_relaxed) + 1U;
+  if (next == 0) {
+    next = counter.fetch_add(1U, std::memory_order_relaxed) + 1U;
+    if (next == 0) {
+      next = 1U;
     }
   }
-  auto current = std::move(retired_controls_);
-  while (current != nullptr) {
-    auto next = std::move(current->retired_next);
-    current->retired_next.reset();
-    current = std::move(next);
+  return next;
+}
+
+inline document::control* document::acquire_control() {
+  control_pool_state* const state = control_pool();
+  if (state != nullptr) {
+    lock_control_pool(state);
+    if (control* entry = state->free_head) {
+      state->free_head = entry->pool_next;
+      unlock_control_pool(state);
+      entry->pool_next = nullptr;
+      return entry;
+    }
+    unlock_control_pool(state);
   }
-  active_control_.reset();
+  return new control();
+}
+
+inline void document::release_control(control* entry) noexcept {
+  if (entry == nullptr) {
+    return;
+  }
+  entry->nodes = nullptr;
+  entry->node_count = 0;
+  entry->elements = nullptr;
+  entry->element_count = 0;
+  entry->members = nullptr;
+  entry->member_count = 0;
+  entry->text = nullptr;
+  entry->text_size = 0;
+  entry->borrowed_source = {};
+  entry->text_external = false;
+  entry->root = 0;
+  entry->generation = next_control_generation();
+  entry->owner = nullptr;
+  control_pool_state* const state = control_pool();
+  if (state == nullptr) {
+    return;
+  }
+  lock_control_pool(state);
+  entry->pool_next = state->free_head;
+  state->free_head = entry;
+  unlock_control_pool(state);
 }
 
 inline void document::bump_active_generation() noexcept {
   if (active_control_ != nullptr) {
-    ++active_control_->generation;
-    if (active_control_->generation == 0) {
-      active_control_->generation = 1;
-    }
+    active_control_->generation = next_control_generation();
   }
 }
 
@@ -1866,52 +1925,18 @@ inline void document::retire_active_control() noexcept {
     return;
   }
   if (active_control_->owner == this) {
-    active_control_->owner = nullptr;
-    ++active_control_->generation;
-    if (active_control_->generation == 0) {
-      active_control_->generation = 1;
-    }
-    active_control_->retired_next = std::move(retired_controls_);
-    retired_controls_ = std::move(active_control_);
-  } else if (active_control_->owner == nullptr) {
-    // Orphaned invalidation holder left by a failed reuse or a retired
-    // document. Keep the control alive so stale handles keep reading the
-    // invalidated generation instead of dereferencing freed memory.
-    ++active_control_->generation;
-    if (active_control_->generation == 0) {
-      active_control_->generation = 1;
-    }
-    active_control_->retired_next = std::move(retired_controls_);
-    retired_controls_ = std::move(active_control_);
-  } else {
-    active_control_.reset();
+    release_control(active_control_);
   }
-}
-
-inline void document::merge_retired_controls(
-    std::shared_ptr<control>&& other) noexcept {
-  if (other == nullptr) {
-    return;
-  }
-  if (retired_controls_ == nullptr) {
-    retired_controls_ = std::move(other);
-    return;
-  }
-  control* tail = other.get();
-  while (tail->retired_next != nullptr) {
-    tail = tail->retired_next.get();
-  }
-  tail->retired_next = std::move(retired_controls_);
-  retired_controls_ = std::move(other);
+  active_control_ = nullptr;
 }
 
 inline void document::publish_control() {
   if (!owns_active_control()) {
-    active_control_ = std::make_shared<control>();
-    active_control_->generation = 1;
+    active_control_ = acquire_control();
     active_control_->owner = this;
   }
   control& published = *active_control_;
+  published.generation = next_control_generation();
   published.nodes = nodes_.data();
   published.node_count = nodes_.size();
   published.elements = elements_.data();
@@ -2829,7 +2854,7 @@ inline value document::root() const noexcept {
   if (nodes_.empty() || !owns_active_control()) {
     return {};
   }
-  return value{active_control_.get(), root_};
+  return value{active_control_, root_};
 }
 
 inline std::size_t document::node_count() const noexcept {
@@ -2931,7 +2956,7 @@ inline void builder::adopt(document&& storage) {
 }
 
 inline document builder::release_document() {
-  if (doc_.owns_active_control()) {
+  if (!doc_.nodes_.empty()) {
     doc_.publish_control();
   }
   document out = std::move(doc_);

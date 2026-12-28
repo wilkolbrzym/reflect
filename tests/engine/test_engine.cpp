@@ -2612,4 +2612,70 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       check_eq(result.node_count(), std::size_t{2});
     }};
 
+
+// @test engine.builder.release_document_publishes_root
+[[maybe_unused]] static const registrar test_engine_builder_release_document_publishes_root{
+    "engine.builder.release_document_publishes_root", [] {
+      builder b;
+      const auto text = b.make_string("released");
+      const auto number = b.make_int64(9);
+      static_cast<void>(b.make_array({text, number}));
+      document released = b.release_document();
+      check_eq(released.node_count(), std::size_t{4});
+      check(released.root().valid(),
+            "fresh builder release_document publishes a valid root handle");
+      check(released.root().is_null(),
+            "unfinished root is the initial null node");
+      check_eq(released.type(), kind::null_value);
+
+      document moved{std::move(released)};
+      check_eq(moved.node_count(), std::size_t{4});
+      check(moved.root().valid(), "moved released root remains valid");
+
+      builder reused;
+      reused.adopt(std::move(moved));
+      const auto replacement = reused.make_string("continued");
+      document finished = reused.finish(replacement);
+      check_eq(finished.root().as_string(), std::string_view{"continued"});
+    }};
+
+// @test engine.document.move_assign_repeated_reuse_bounded
+[[maybe_unused]] static const registrar test_engine_document_move_assign_repeated_reuse{
+    "engine.document.move_assign_repeated_reuse_bounded", [] {
+      document target;
+      value source_handle;
+      value previous_target;
+      constexpr int iterations = 2000;
+      for (int iteration = 0; iteration < iterations; ++iteration) {
+        builder b;
+        const std::string text =
+            "iteration-" + std::to_string(iteration);
+        const auto node = b.make_string(text);
+        document next = b.finish(node);
+        if (iteration == 0) {
+          source_handle = next.root();
+        }
+        previous_target = target.root();
+        target = std::move(next);
+        check_eq(target.root().as_string(), std::string_view{text});
+        if (iteration == 0) {
+          check(source_handle.valid(),
+                "first source handle follows moved storage");
+          check_eq(source_handle.as_string(),
+                   std::string_view{"iteration-0"});
+        } else {
+          check(!source_handle.valid(),
+                "source handle stays invalid after storage reuse");
+          check_eq(source_handle.type(), kind::null_value);
+          check_eq(source_handle.as_string(), std::string_view{});
+          check(!previous_target.valid(),
+                "previous target handle invalidated on reuse");
+          check_eq(previous_target.type(), kind::null_value);
+          check_eq(previous_target.as_string(), std::string_view{});
+        }
+      }
+      check_eq(target.root().as_string(),
+               std::string_view{"iteration-1999"});
+    }};
+
 }  // namespace
