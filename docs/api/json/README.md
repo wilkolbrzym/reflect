@@ -103,8 +103,6 @@ After `import reflect.json;` (or `import reflect;`), these names in namespace
   hooks in namespace `reflect::json`; see [../format-api.md](../format-api.md).
 - From `reflect.json.dom`: aliases `padded_string` and `padded_string_view`;
   the stateful parser facade lives in `reflect::json::dom::parser`.
-- From `reflect.json.lazy_scan`: experimental lazy stage-1 cursor and on-demand
-  views in namespace `reflect::json::lazy`.
 
 Module-specific namespaces stay authoritative: `reflect::json::scanner`,
 `reflect::json::parser`, `reflect::json::lexer`, `reflect::json::clean`,
