@@ -148,6 +148,10 @@ format contract modules) and `reflect.simd`.
 | `reflect.engine` | Flat arena document, compact nodes, `value`, `builder`, errors |
 | `reflect.engine.reflection` | ADL `reflect_fields` descriptors and `to_document` / `try_to_document` / `from_document` |
 | `reflect.engine.format` | Format frontend concept, ADL hooks, generic parse/stringify adapters |
+| `reflect.sanitize` | Engine-kind `check_dom` wrapper and re-export layer over `reflect.sanitize.core` |
+| `reflect.sanitize.core` | Std-only witness validators, diagnostic codes, and deterministic JSON report writer |
+| `reflect.sanitize.runtime` | Modes, option layers, runtime state, and witness hook entry points |
+| `reflect.sanitize.shadow` | Deterministic fixed-capacity shadow, allocation, provenance, and quarantine slice |
 | `reflect.json.scanner` | SIMD structural pass, validation, compact token tape |
 | `reflect.json.clean` | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
 | `reflect.json.ondemand` | Lazy zero-copy document/value, paths, iteration, typed parse |
@@ -165,6 +169,9 @@ format contract modules) and `reflect.simd`.
 | `reflect.json.validate` | `validate`, `is_valid`, `validate_many`, and top-level clean wrappers |
 | `reflect.json` | JSON umbrella module |
 | `reflect` | Project umbrella module |
+
+The `reflect.sanitize.*` modules are opt-in ReflectSan layers and are not
+exported by the `reflect` umbrella.
 
 All library sources under `src/` are written as C++26 named modules; there are
 no project headers. Examples and test translation units are ordinary `.cpp`
@@ -235,6 +242,7 @@ owning documents via `parse_owning`, options via `parse_options`, checked
 conversion:
 
 ```cpp
+reflect::json::parse_options options;
 auto user = reflect::json::ondemand::parse<person>(text, options);
 auto age = doc->get<int>("age");
 auto tag = doc->get_path<std::string>("/tags/1");
@@ -368,8 +376,8 @@ if (built) {
 }
 ```
 
-See [docs/usage.md](docs/usage.md) for full contracts, the patch error table,
-stream framing rules, and examples.
+See [docs/usage/README.md](docs/usage/README.md) for full contracts, the
+patch error table, stream framing rules, and examples.
 
 ### Reflection
 
@@ -428,7 +436,7 @@ Compiler-specific reflection backends can be added later without changing
 format modules. Inherited and diamond members are supported experimentally
 through the opt-in ADL `reflect_bases` hook returning
 `reflect::engine::base<Base>` descriptors (experimental, opt-in API; see
-`docs/usage.md`).
+[docs/usage/typed-reflection.md](docs/usage/typed-reflection.md)).
 
 ## SIMD and ISA dispatch
 
@@ -508,7 +516,8 @@ Clang 23), AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`,
 - [docs/usage/README.md](docs/usage/README.md): structured usage guide for DOM,
   on-demand, typed reflection, error diagnostics, options, serializer options,
   clean toolkit, SIMD controls, formats, benchmarks, and tests. The
-  single-page [docs/usage.md](docs/usage.md) covers the same material.
+  [docs/usage.md](docs/usage.md) file is a compatibility index for existing
+  links to the focused pages under [docs/usage/](docs/usage/README.md).
 - [docs/api/README.md](docs/api/README.md): structured API reference with
   original/experimental, derived, and standard classification and exact clean,
   patch, stream, builder, io, and validate contracts. The compatibility
@@ -610,10 +619,12 @@ source formatting and module boundaries.
 ├── cmake/toolchains/       aarch64 cross-compilation toolchain file
 ├── docs/                   architecture, roadmap, format guide, design docs
 ├── examples/               buildable usage examples
+├── runtime/                ReflectSan standalone C ABI runtime library
 ├── scripts/ci/             test selection, style checks, benchmark runners
 ├── src/
 │   ├── simd/               reflect.simd and ISA partitions
 │   ├── engine/             DOM engine, reflection, format contract
+│   ├── sanitize/           reflect.sanitize core, runtime, shadow, and wrapper
 │   ├── formats/json/       lexer.cppm, scanner.cppm, clean.cppm,
 │   │                       ondemand.cppm, lazy_scan.cppm, stream.cppm,
 │   │                       validate.cppm, parser.cppm, serializer.cppm,
@@ -623,7 +634,9 @@ source formatting and module boundaries.
 ├── tests/                  focused CTest suite, grouped by domain
 │   ├── engine/ parser/ scanner/ ondemand/ clean/ builder/ stream/
 │   ├── patch/ api/ dom/ stability/ simd/ architecture/ conformance/
+│   ├── sanitize/
 │   └── framework/ fuzz/
+├── tools/                  optional reflectsan CLI and Clang pass prototype
 ├── CMakeLists.txt
 ├── CMakePresets.json
 ├── CONTRIBUTING.md
