@@ -176,6 +176,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       LABELS "unit;parser"
       TIMEOUT 120
   )
+
+  add_executable(
+    reflect_ondemand_allocation_failure_tests
+    ondemand/allocation_failure_test.cpp
+  )
+  target_link_libraries(
+    reflect_ondemand_allocation_failure_tests
+    PRIVATE reflect::reflect
+  )
+  target_link_options(
+    reflect_ondemand_allocation_failure_tests
+    PRIVATE -Wl,--wrap=_Znwm -Wl,--wrap=_Znam
+  )
+  add_test(
+    NAME ondemand.allocation_failure.noexcept_lookups
+    COMMAND reflect_ondemand_allocation_failure_tests
+  )
+  set_tests_properties(
+    ondemand.allocation_failure.noexcept_lookups
+    PROPERTIES
+      LABELS "unit;ondemand"
+      TIMEOUT 120
+  )
 endif()
 
 add_executable(
@@ -326,6 +349,25 @@ if(TARGET reflectsan_rt)
   set_tests_properties(
     sanitize.artifacts.full
     sanitize.artifacts.fuzz
+    PROPERTIES
+      LABELS "unit;sanitize"
+      TIMEOUT 120
+  )
+
+  add_executable(
+    reflectsan_rt_replay_allocation_tests
+    sanitize/replay_allocation_test.cpp
+  )
+  target_link_libraries(
+    reflectsan_rt_replay_allocation_tests
+    PRIVATE reflectsan_rt
+  )
+  add_test(
+    NAME sanitize.rt.replay_allocation
+    COMMAND reflectsan_rt_replay_allocation_tests
+  )
+  set_tests_properties(
+    sanitize.rt.replay_allocation
     PROPERTIES
       LABELS "unit;sanitize"
       TIMEOUT 120
