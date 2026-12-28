@@ -6,6 +6,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 import reflect;
@@ -104,6 +105,16 @@ using reflect::json::ondemand::member_view;
 using reflect::json::ondemand::owning_document;
 using reflect::json::ondemand::value;
 
+struct allocation_record {
+  std::string text;
+};
+
+auto reflect_fields(const allocation_record&) {
+  return std::tuple{
+      reflect::engine::field{"text", &allocation_record::text},
+  };
+}
+
 bool parse_document(std::string_view input, document& out) {
   auto parsed = reflect::json::ondemand::parse(input);
   if (!parsed) {
@@ -181,6 +192,68 @@ void expect_bad_alloc_propagation(std::string_view input,
     bool retry_threw = false;
     try {
       retry_ok = operation(doc);
+    } catch (...) {
+      retry_threw = true;
+    }
+    check_at(retry_ok && !retry_threw, what, index, false);
+  }
+}
+
+template <class Operation>
+std::size_t count_callable_allocations(Operation&& operation,
+                                       const char* what) {
+  reset_window();
+  armed = true;
+  count_only = true;
+  bool baseline_ok = false;
+  bool baseline_threw = false;
+  try {
+    baseline_ok = operation();
+  } catch (...) {
+    baseline_threw = true;
+  }
+  armed = false;
+  count_only = false;
+  if (baseline_threw || !baseline_ok || allocation_calls == 0) {
+    check(false, what);
+    return 0;
+  }
+  return allocation_calls;
+}
+
+template <class Operation>
+void expect_no_argument_bad_alloc_propagation(std::size_t first_index,
+                                              Operation&& operation,
+                                              const char* what) {
+  const std::size_t count = count_callable_allocations(operation, what);
+  if (count == 0) {
+    return;
+  }
+  if (first_index >= count) {
+    check(false, what);
+    return;
+  }
+  for (std::size_t index = first_index; index < count; ++index) {
+    reset_window();
+    armed = true;
+    fail_at = index;
+    bool threw_bad_alloc = false;
+    bool threw_other = false;
+    bool succeeded = false;
+    try {
+      succeeded = operation();
+    } catch (const std::bad_alloc&) {
+      threw_bad_alloc = true;
+    } catch (...) {
+      threw_other = true;
+    }
+    armed = false;
+    check_at(threw_bad_alloc && !threw_other && !succeeded, what, index,
+             false);
+    bool retry_ok = false;
+    bool retry_threw = false;
+    try {
+      retry_ok = operation();
     } catch (...) {
       retry_threw = true;
     }
@@ -471,6 +544,152 @@ void check_noexcept_string_paths() {
                    retried.value.as_int64() == 42,
                "member iteration retry succeeds", index, false);
     }
+  }
+}
+
+void check_high_level_propagation() {
+  constexpr std::string_view escaped_string_input =
+      R"("top\nsecret-long-string-0123456789abcdef")";
+  constexpr std::string_view expected =
+      "top\nsecret-long-string-0123456789abcdef";
+  constexpr std::string_view object_input =
+      R"({"text":"top\nsecret-long-string-0123456789abcdef"})";
+  constexpr std::string_view nested_input =
+      R"({"nested":{"text":"top\nsecret-long-string-0123456789abcdef"}})";
+
+  {
+    std::size_t count = count_allocations(
+        object_input,
+        [&](document& doc) {
+          auto result =
+              doc.root().get<std::string>(std::string_view{"text"});
+          return result.has_value() && *result == expected;
+        },
+        "baseline get(key) escaped value");
+    check(count > 0, "get(key) escaped value allocates");
+    expect_bad_alloc_propagation(
+        object_input, count,
+        [&](document& doc) {
+          auto result =
+              doc.root().get<std::string>(std::string_view{"text"});
+          return result.has_value() && *result == expected;
+        },
+        "get(key) propagates bad_alloc");
+
+    count = count_allocations(
+        object_input,
+        [&](document& doc) {
+          auto result =
+              doc.get<std::string>(std::string_view{"text"});
+          return result.has_value() && *result == expected;
+        },
+        "baseline document::get(key) escaped value");
+    expect_bad_alloc_propagation(
+        object_input, count,
+        [&](document& doc) {
+          auto result =
+              doc.get<std::string>(std::string_view{"text"});
+          return result.has_value() && *result == expected;
+        },
+        "document::get(key) propagates bad_alloc");
+  }
+
+  {
+    std::size_t count = count_allocations(
+        nested_input,
+        [&](document& doc) {
+          auto result = doc.root().get_path<std::string>("/nested/text");
+          return result.has_value() && *result == expected;
+        },
+        "baseline get_path<T> escaped value");
+    check(count > 0, "get_path<T> escaped value allocates");
+    expect_bad_alloc_propagation(
+        nested_input, count,
+        [&](document& doc) {
+          auto result = doc.root().get_path<std::string>("/nested/text");
+          return result.has_value() && *result == expected;
+        },
+        "get_path<T> propagates bad_alloc");
+
+    count = count_allocations(
+        nested_input,
+        [&](document& doc) {
+          auto result = doc.get_path<std::string>("/nested/text");
+          return result.has_value() && *result == expected;
+        },
+        "baseline document::get_path<T> escaped value");
+    expect_bad_alloc_propagation(
+        nested_input, count,
+        [&](document& doc) {
+          auto result = doc.get_path<std::string>("/nested/text");
+          return result.has_value() && *result == expected;
+        },
+        "document::get_path<T> propagates bad_alloc");
+  }
+
+  {
+    std::size_t count = count_allocations(
+        escaped_string_input,
+        [&](document& doc) {
+          auto result = doc.root().to<std::string>();
+          return result.has_value() && *result == expected;
+        },
+        "baseline to() escaped value");
+    check(count > 0, "to() escaped value allocates");
+    expect_bad_alloc_propagation(
+        escaped_string_input, count,
+        [&](document& doc) {
+          auto result = doc.root().to<std::string>();
+          return result.has_value() && *result == expected;
+        },
+        "to() propagates bad_alloc");
+
+    count = count_allocations(
+        escaped_string_input,
+        [&](document& doc) {
+          auto result = doc.to<std::string>();
+          return result.has_value() && *result == expected;
+        },
+        "baseline document::to() escaped value");
+    expect_bad_alloc_propagation(
+        escaped_string_input, count,
+        [&](document& doc) {
+          auto result = doc.to<std::string>();
+          return result.has_value() && *result == expected;
+        },
+        "document::to() propagates bad_alloc");
+  }
+
+  {
+    const std::size_t root_scan_count = count_callable_allocations(
+        [&] {
+          auto parsed = reflect::json::ondemand::parse(escaped_string_input);
+          return parsed.has_value();
+        },
+        "baseline root escaped scan");
+    expect_no_argument_bad_alloc_propagation(
+        root_scan_count,
+        [&] {
+          auto result = reflect::json::ondemand::parse<std::string>(
+              escaped_string_input);
+          return result.has_value() && *result == expected;
+        },
+        "parse<T> propagates bad_alloc through escaped decode");
+
+    const std::size_t object_scan_count = count_callable_allocations(
+        [&] {
+          auto parsed = reflect::json::ondemand::parse(object_input);
+          return parsed.has_value();
+        },
+        "baseline object escaped scan");
+    expect_no_argument_bad_alloc_propagation(
+        object_scan_count,
+        [&] {
+          auto result = reflect::json::ondemand::parse<allocation_record>(
+              object_input);
+          return result.has_value() && result->text == expected;
+        },
+        "parse<reflected> propagates bad_alloc through escaped decode");
   }
 }
 
@@ -916,6 +1135,7 @@ void check_lookup_paths() {
 int main() {
   check_root_string_paths();
   check_noexcept_string_paths();
+  check_high_level_propagation();
   check_decode_cache_growth();
   check_lookup_paths();
   if (failures != 0) {

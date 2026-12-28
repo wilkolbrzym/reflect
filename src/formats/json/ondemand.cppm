@@ -2440,6 +2440,18 @@ struct value_access {
   return std::unexpected<engine::error>{std::move(out)};
 }
 
+// Copies a short fixed diagnostic without attempting a heap allocation. The
+// copy is performed only when the empty string's existing inline capacity can
+// hold the literal; otherwise the result stays empty. Used by noexcept
+// allocation-failure fallbacks so they never allocate a message.
+inline std::string allocation_free_message(std::string_view text) noexcept {
+  std::string out;
+  if (text.size() <= out.capacity()) {
+    out.assign(text.data(), text.size());
+  }
+  return out;
+}
+
 template <class Int>
 inline engine::result<Int> narrow_signed_integer(
     const value& input, engine::result<std::int64_t> raw) {
@@ -3523,7 +3535,7 @@ inline value value::at(std::string_view pointer) const noexcept {
       return {};
     }
     return *resolved;
-  } catch (...) {
+  } catch (const std::bad_alloc&) {
     return {};
   }
 }
@@ -3780,16 +3792,17 @@ template <std::size_t FixedSize>
 inline engine::result<value> object_lookup::find_field_impl(
     const char* key_data, std::size_t key_size, bool unordered) noexcept {
   // Decoding escaped keys and building missing-key diagnostics can allocate.
-  // Keep the noexcept cursor from terminating on allocation failure and fall
-  // back to a deterministic error result with the source location preserved.
-  // The fallback messages themselves are allocation-free: type_mismatch keeps
-  // "expected object", while missing_key uses "missing key" when the full
-  // "missing key '<key>'" diagnostic cannot be allocated.
+  // Keep the noexcept cursor from terminating on std::bad_alloc and fall back
+  // to a deterministic error result with the source location preserved. The
+  // fallback messages are short fixed literals copied without attempting a
+  // heap allocation: type_mismatch keeps "expected object", while missing_key
+  // uses "missing key" when the full "missing key '<key>'" diagnostic cannot
+  // be allocated.
   try {
     if (!object_valid_) {
-      return detail::fail_on(value(doc_, object_),
-                             engine::error_code::type_mismatch,
-                             "expected object");
+      return detail::fail_on(
+          value(doc_, object_), engine::error_code::type_mismatch,
+          detail::allocation_free_message("expected object"));
     }
     const scanner::token* const resume = cursor_;
     while (cursor_ < end_) {
@@ -3829,13 +3842,13 @@ inline engine::result<value> object_lookup::find_field_impl(
     return detail::fail_on(value(doc_, object_),
                            engine::error_code::missing_key,
                            std::move(message));
-  } catch (...) {
+  } catch (const std::bad_alloc&) {
     value at(doc_, object_);
     const bool valid_object = object_valid_;
     engine::error fallback{
         at.offset(),
-        valid_object ? std::string{"missing key"}
-                     : std::string{"expected object"},
+        detail::allocation_free_message(valid_object ? "missing key"
+                                                     : "expected object"),
         valid_object ? engine::error_code::missing_key
                      : engine::error_code::type_mismatch,
         0,
@@ -3999,7 +4012,7 @@ inline bool document::try_decode_token(
     const scanner::token& item, std::string_view& decoded) const noexcept {
   try {
     decoded = decode_token(item);
-  } catch (...) {
+  } catch (const std::bad_alloc&) {
     return false;
   }
   // A validated escaped token decodes to at least one byte; an empty result

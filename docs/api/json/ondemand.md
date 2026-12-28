@@ -95,8 +95,10 @@ per-document decoded cache. Unescaped strings and keys remain zero-copy.
   `find_field*`, and `at`/`at_pointer`) treat an escaped key that cannot be
   decoded as a non-match rather than comparing it as an empty key. They
   return an invalid handle, `nullopt`/`false`, or a deterministic
-  `missing_key` error (with the allocation-free fallback message `missing key`
-  when the full key diagnostic cannot be allocated) instead of terminating.
+  `missing_key` error (with the fixed fallback message `missing key` when the
+  full key diagnostic cannot be allocated) instead of terminating. The
+  noexcept fallback paths catch only `std::bad_alloc` and never attempt a heap
+  allocation for fallback messages.
   Dereferencing an `object_view` iterator whose escaped key cannot be decoded
   yields an empty key and an invalid value.
 - Non-noexcept pointer queries (`resolve`, `find`, `contains`) and diagnostic
@@ -622,12 +624,14 @@ Semantics:
 
   Errors include located 1-based line/column from the owning document and an
   empty `path`. Error returns leave the cursor unchanged for non-object
-  handles; misses on a valid object leave the cursor at the end. When an
-  allocation failure prevents building the full `missing key '<key>'`
-  diagnostic, the noexcept cursor reports `missing_key` with the deterministic
-  allocation-free message `missing key`; `type_mismatch` always keeps the
-  allocation-free message `expected object`. Code, offset, line/column, and
-  empty path are preserved in both fallbacks.
+  handles; misses on a valid object leave the cursor at the end. The noexcept
+  cursor fallback handles only `std::bad_alloc`; when it prevents building the
+  full `missing key '<key>'` diagnostic, the cursor reports `missing_key` with
+  the deterministic fallback message `missing key`, while `type_mismatch`
+  keeps `expected object`. Fallback messages are short fixed literals copied
+  only into existing inline string capacity (or left empty when that capacity
+  is insufficient), so fallback paths never attempt a heap allocation. Code,
+  offset, line/column, and empty path are preserved in both fallbacks.
 
 ## `class owning_document`
 
