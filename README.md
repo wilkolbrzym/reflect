@@ -114,7 +114,7 @@ are unavailable/unsafe and marked N/A.
 | Reflection inheritance | Experimental opt-in `reflect_bases` support |
 | Focused CTest suite | Named per-behavior tests, including modern API, clean, patch, parity, stream, builder, io, stability, inheritance, and conformance suites |
 | CI matrix and test selection | GCC 16 and Clang 23 (Debug/Release), x86_64 and ARM64, path-selected tests, conformance checks, ASan+UBSan |
-| Focused test metrics | 1239 CTest tests; 2.20x test/library LOC (42,037 / 19,112 code lines) |
+| Focused test metrics | 1606 focused CTest tests; 2.05x test/library LOC (74,678 / 36,390 code lines) |
 | Multi-ISA benchmark CI | Native x86 GCC 16 and Clang 23, AVX-512 under Intel SDE, QEMU x86 CPU models, ARM64 NEON |
 | Additional formats | Planned (see `docs/format-guide.md`) |
 
@@ -307,7 +307,7 @@ auto summary = reflect::json::clean::shape(raw);
 and normalizes numbers; `merge` supports conflict policies and optional array
 concatenation; `fingerprint` is FNV-1a 64-bit over canonical output; `shape`
 emits a deterministic structural JSON summary. See
-[docs/api-reference.md](docs/api-reference.md) for exact contracts.
+[docs/api/json/clean.md](docs/api/json/clean.md) for exact contracts.
 
 ### DOM parity helpers, JSON Patch, streams, validation, builder, and I/O
 
@@ -506,8 +506,9 @@ Clang 23), AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`,
   single-page [docs/usage.md](docs/usage.md) covers the same material.
 - [docs/api/README.md](docs/api/README.md): structured API reference with
   original/experimental, derived, and standard classification and exact clean,
-  patch, stream, builder, io, and validate contracts. The single-page
-  [docs/api-reference.md](docs/api-reference.md) lists every symbol.
+  patch, stream, builder, io, and validate contracts. The compatibility
+  index [docs/api-reference.md](docs/api-reference.md) maps each exported
+  module to its domain page under [docs/api/](docs/api/README.md).
 - [docs/architecture.md](docs/architecture.md): engine, SIMD, scanner,
   on-demand, clean toolkit, reflection, and format boundaries.
 - [docs/format-guide.md](docs/format-guide.md): how to add a new format.
@@ -539,13 +540,14 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 
 ## Tests and CI
 
-- 1239 named per-behavior CTest tests (verified in the current tree), grouped
-  by domain under `tests/<domain>/`, including `api.*`, `clean.*`, `patch.*`,
-  `dom.*`, `dom_api.*`, `stability.*`, `stream.*`, `validate.*`, `builder.*`,
-  `io.*`, `inheritance.*`, and `conformance.*` suites
+- 1606 named per-behavior CTest tests (verified in the current tree on
+  2026-12-28), grouped by domain under `tests/<domain>/`, including `api.*`,
+  `clean.*`, `patch.*`, `dom.*`, `dom_api.*`, `stability.*`, `stream.*`,
+  `validate.*`, `builder.*`, `io.*`, `inheritance.*`, and `conformance.*`
+  suites
 - AArch64 NEON tests and benchmarks run natively on ARM64 CI runners
 - test code must stay at least 2x library code LOC; the style check currently
-  reports 2.20x (42,037 test LOC / 19,112 library LOC)
+  reports 2.05x (74,678 test LOC / 36,390 library LOC)
 - every behavior has a named focused test registered with CTest
 - labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`,
   `validate`, `parser`, `serializer`, `reflection`, `inheritance`, `format`,
