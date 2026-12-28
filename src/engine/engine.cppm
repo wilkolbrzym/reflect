@@ -1844,9 +1844,8 @@ inline document::~document() {
 }
 
 inline document::control_pool_state* document::control_pool() noexcept {
-  static control_pool_state* const state =
-      new (std::nothrow) control_pool_state();
-  return state;
+  static control_pool_state state;
+  return &state;
 }
 
 inline void document::lock_control_pool(control_pool_state* state) noexcept {
@@ -1874,16 +1873,14 @@ inline std::uint32_t document::next_control_generation() noexcept {
 
 inline document::control* document::acquire_control() {
   control_pool_state* const state = control_pool();
-  if (state != nullptr) {
-    lock_control_pool(state);
-    if (control* entry = state->free_head) {
-      state->free_head = entry->pool_next;
-      unlock_control_pool(state);
-      entry->pool_next = nullptr;
-      return entry;
-    }
+  lock_control_pool(state);
+  if (control* entry = state->free_head) {
+    state->free_head = entry->pool_next;
     unlock_control_pool(state);
+    entry->pool_next = nullptr;
+    return entry;
   }
+  unlock_control_pool(state);
   return new control();
 }
 
@@ -1905,9 +1902,6 @@ inline void document::release_control(control* entry) noexcept {
   entry->generation = next_control_generation();
   entry->owner = nullptr;
   control_pool_state* const state = control_pool();
-  if (state == nullptr) {
-    return;
-  }
   lock_control_pool(state);
   entry->pool_next = state->free_head;
   state->free_head = entry;

@@ -299,6 +299,25 @@ set_tests_properties(
 )
 
 add_executable(
+  reflect_engine_allocation_failure_test
+  engine/allocation_failure_test.cpp
+)
+target_link_libraries(
+  reflect_engine_allocation_failure_test
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME engine.allocation_failure
+  COMMAND reflect_engine_allocation_failure_test
+)
+set_tests_properties(
+  engine.allocation_failure
+  PROPERTIES
+    LABELS "unit;engine"
+    TIMEOUT 120
+)
+
+add_executable(
   reflect_runtime_allocation_probe
   sanitize/runtime_allocation_probe.cpp
 )
