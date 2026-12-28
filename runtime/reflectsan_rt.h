@@ -543,10 +543,11 @@ int reflectsan_rt_witness_check_utf8(
 
 /*
  * Witness hook entry points mirroring the in-process runtime check_*_witness
- * functions for one-thread collection. init clears state and applies the
- * report limit using the reflectsan_rt_report_init rules. Hooks return 1 when
- * the witness holds, 0 when the witness fails or state is null, and 0 without
- * recording when a parser or SIMD block witness pointer is null.
+ * functions for one-thread collection. init clears state and clamps the
+ * report limit to the fixed 32-entry capacity using the
+ * reflectsan_rt_report_init rules. Hooks return 1 when the witness holds, 0
+ * when the witness fails or state is null, and 0 without recording when a
+ * parser or SIMD block witness pointer is null.
  */
 int reflectsan_rt_witness_init(reflectsan_rt_witness_state* state,
                                size_t report_limit);
