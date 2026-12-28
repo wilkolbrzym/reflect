@@ -152,7 +152,8 @@ constexpr std::string_view format_name();
 - `stringify<Format>` converts a C++ value with `engine::to_document` before
   calling `format_stringify`. Conversion exceptions from `to_document` (for
   example an enum value absent from its `reflect_enum` table) are not caught
-  here.
+  here; use `engine::try_to_document` or `json::try_stringify` when conversion
+  failures must be returned as `result` errors.
 - `format_name<Format>` invokes `format_name(tag)` at compile time when the
   hook is constexpr-evaluable; it returns `std::string_view`.
 

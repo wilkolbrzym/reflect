@@ -14,10 +14,13 @@ Reflect-aware witness hooks compile only
 when `REFLECTSAN_WITNESS=ON`; normal builds do not import or run them. The
 optional `reflectsan` CLI builds only when `REFLECT_BUILD_TOOLS=ON` and
 provides deterministic `inspect`, `manifest`, `compile`, `run`, and `help`
-subcommands. The compiler pass, automatic hook insertion, and CI/fuzz
-integration described in [../design/reflectsan.md](../design/reflectsan.md)
-remain proposed; LLVM 23 plugin development headers are not installed on the
-current host.
+subcommands. The optional Clang compiler pass prototype builds only when
+`REFLECTSAN_PLUGIN=clang` (default `OFF`), which requires LLVM 23 development
+headers and `clang++-23`, and does not change the `reflect` target or enable
+witness hooks. The full Clang check inventory beyond the implemented scalar
+integer arithmetic slice, automatic hook insertion, the GCC plugin, and
+CI/fuzz integration described in
+[../design/reflectsan.md](../design/reflectsan.md) remain proposed.
 
 ## Modules and exports
 
@@ -267,10 +270,17 @@ then runtime configuration precedence; `resolve_from_environment` reads
 `REFLECTSAN_OPTIONS` and returns `invalid_value` with key `variable` when the
 environment variable name is null or empty.
 
-Build mode fixes the compiled check set: a `fast` build accepts only `fast`
-runtime options while `full`, `fuzz`, and `ci` builds share full
-instrumentation and accept every runtime mode. Normal builds without
-ReflectSan definitions do not enforce a compiled restriction.
+Build mode constrains runtime mode compatibility: a `fast` build accepts only
+`fast` runtime options while `full`, `fuzz`, and `ci` builds accept every
+runtime mode. The witness hook set is identical across modes: with
+`REFLECTSAN_WITNESS=ON`, CMake compiles the same hooks for every
+`REFLECTSAN_MODE` value, and hook entry points do not inspect the selected
+mode. For the current witness surface, `fast` differs only in option
+compatibility (`unsigned_overflow=true` is rejected), the default
+`quarantine_bytes` of 0 for `fast` (versus the compiled default, normally
+1048576), compiled/runtime mode constraints, and the mode name in reports.
+Normal builds without ReflectSan definitions do not enforce a compiled
+restriction.
 
 `runtime_state::policy(code)` is per category. Configuration codes fail closed
 with exit code 3. In `continue_mode` or with `exit_on_error=false`, only
@@ -429,7 +439,9 @@ deterministic and emit no timestamps, hostnames, or absolute paths:
 - `reflectsan compile [--mode <mode>] [--dry-run] -- <compiler command>`:
   validates the mode, prepends the witness compile definitions, and executes
   the command. `--dry-run` prints the exact shell-quoted command line without
-  executing it. The compiler pass is not injected until plugin headers exist.
+  executing it. `reflectsan compile` does not inject compiler pass flags; the
+  optional Clang plugin is built with `REFLECTSAN_PLUGIN=clang` and loaded
+  explicitly with `-fpass-plugin`.
 - `reflectsan run [--mode <mode>] [--options <key=value>] [--dry-run] -- <binary> [args...]`:
   validates runtime options with the runtime parser, composes
   `REFLECTSAN_OPTIONS` from the mode and options, and runs the child; it
@@ -464,3 +476,22 @@ without changing library return values; valid inputs keep identical
 serialization and checksums. Normal builds compile the hooks out. The same
 scalar, parser, SIMD block, stream, patch, builder, UTF-8, and escape decode
 witness validators and hook entry points are exported by `reflectsan_rt`.
+
+## Compiler pass prototype
+
+`REFLECTSAN_PLUGIN=clang` (default `OFF`) enables the optional Clang 23
+new-pass-manager plugin prototype in `tools/reflectsan_plugin` and requires
+LLVM 23 development headers and `clang++-23`; CMake fails with a clear message
+when either is missing. The option builds the `reflectsan_plugin` module and
+the `reflectsan_plugin_rt` prototype runtime without enabling witness hooks or
+changing the `reflect` target. The prototype instruments scalar integer
+division-by-zero, division-overflow, signed-overflow, and shift-exponent
+checks, emits the deterministic `reflectsan.manifest.v1` site table (embedded
+as `__reflectsan_plugin_manifest` and optionally written to a path through
+`-mllvm -reflectsan-manifest=<path>` or
+`REFLECTSAN_PLUGIN_MANIFEST=<path>`), and reports failures through the
+prototype runtime. Build it in a separate build directory, load it with
+`-fpass-plugin=<path>`, and run the opt-in `sanitize.plugin.check` self-test
+when `REFLECT_BUILD_TESTS=ON`; see section 8.1 of
+[../design/reflectsan.md](../design/reflectsan.md) for the rule slice, manifest
+format, and workflow. `reflectsan compile` does not inject plugin flags.

@@ -74,7 +74,9 @@ class lazy_document {
   outlive the document and every cursor built from it.
 - When fast-path gates reject the input or stage 1 fails, `scan` validates and
   expands the canonical scanner tape up front. Success and diagnostics match
-  `scanner::build` exactly.
+  `scanner::build` exactly. Stage-1 failure includes raw control bytes inside
+  quoted strings, so those inputs report the canonical diagnostic from `scan`
+  rather than deferring it to traversal.
 - `stage1_only()` is true only for the lazy stage-1 representation.
   `stage1_events()`, `stage1_closes()`, and their counts expose the raw
   stage-1 arrays and are empty/zero for canonical-tape documents.
@@ -87,9 +89,12 @@ class lazy_document {
 ```cpp
 class cursor {
  public:
+  cursor() noexcept = default;
   explicit cursor(const lazy_document& document) noexcept;
-  cursor(cursor&&) noexcept = default;
-  cursor& operator=(cursor&&) noexcept = default;
+  cursor(const cursor&) = default;
+  cursor& operator=(const cursor&) = default;
+  cursor(cursor&&) noexcept;
+  cursor& operator=(cursor&&) noexcept;
 
   cursor_status next(event& out);
   const engine::error& error() const noexcept;
@@ -100,6 +105,10 @@ class cursor {
 };
 ```
 
+- A default-constructed cursor is detached from every document. `next()`
+  returns `cursor_status::end` without updating `out` or setting an error;
+  `emitted()` is zero, `has_error()`/`canonical_tape()`/`fell_back()` are false,
+  and `error()` is a default-constructed error.
 - `next` emits the next traversal event. After `error`, every call returns
   `error` and `error()` stays valid until the cursor is destroyed.
 - `emitted()` is the number of events emitted so far.
@@ -109,25 +118,42 @@ class cursor {
 - `fell_back()` is true if an incremental fast-path check failed and the
   cursor invoked the canonical scanner, regardless of whether that scan
   succeeded.
-- A cursor that has switched to a local canonical fallback tape remains valid
-  after being moved; copy construction and copy assignment are deleted.
+- Cursors are copyable value handles: copy construction and copy assignment
+  copy the traversal position, inline/overflow frames, and any local fallback
+  tape, so copies advance independently. Moving transfers all traversal state
+  and resets the source cursor to the detached default state, including after
+  deep nesting (more than eight frames); `next()` on a moved-from cursor
+  returns `cursor_status::end` without touching moved-out frame storage. A
+  cursor that has switched to a local canonical fallback tape remains valid
+  after being moved.
 
 ## Exactness and fallback contract
 
-1. `scan` decides only lexical stage-1 facts (quote/escape parity, control
-   bytes outside strings, non-ASCII outside strings, unterminated strings).
-   Grammatically invalid documents are reported when traversal reaches the
-   offending item.
+1. When the fast-path gates hold, `scan` runs only lexical stage-1 checks:
+   quote/escape parity, unterminated strings, non-ASCII bytes outside strings,
+   and raw control bytes (`< 0x20`) anywhere except JSON whitespace outside
+   strings. Raw control bytes inside quoted strings are therefore rejected by
+   stage 1 as well. A stage-1 rejection is not deferred: `scan` falls back to
+   `scanner::build` immediately, returns its canonical error when validation
+   fails, and otherwise produces a canonical-tape document. Documents accepted
+   by stage 1 may still be grammatically invalid (for example `{"a":}` or
+   `[1,2,oops]`); those errors, and string escape/UTF-8 validation, are
+   reported when traversal reaches the offending item.
 2. `next` applies the scanner's grammar action table, depth limit
    (`max_depth` clamped to `hard_max_depth`), string escape/UTF-8 validation
-   (`validate_utf8`), duplicate-key handling, and scalar classification to each
-   item in traversal order.
+   (`validate_utf8`), and scalar classification to each item in traversal
+   order. It preserves every duplicate-key event in document order and does
+   not apply the `duplicates` policy.
 3. On the first item the incremental fast path declines, the cursor discards
    local state and runs `scanner::build` over the complete input. A canonical
    failure is returned verbatim; a canonical success is expanded into the same
    event stream and replayed from the current position.
 4. Draining the cursor validates the complete input with the same acceptance
    and diagnostics as `scanner::build`.
+5. `duplicates == reject` is applied eagerly by `scan` through the canonical
+   scanner. Cursor events and `view` member/element iteration preserve every
+   duplicate key in document order; `first_wins` / `last_wins` resolution is
+   applied only by `view` key lookup (`find_field` / `find_field_unordered`).
 
 
 ## `view`
@@ -176,7 +202,7 @@ class view {
   std::string_view raw() const noexcept;
   std::string_view raw_json() const noexcept;
   std::string_view raw_string() const noexcept;
-  std::string_view as_string() const noexcept;
+  std::string_view as_string() const;
   bool as_bool() const noexcept;
   std::int64_t as_int64() const noexcept;
   double as_double() const noexcept;
@@ -208,16 +234,18 @@ class view {
 
   engine::result<std::size_t> count_elements() const noexcept;
   template <class F>
-  engine::result<void> for_each_member(F&& fn) const noexcept;
+  engine::result<void> for_each_member(F&& fn) const;
   template <class F>
-  engine::result<void> for_each_element(F&& fn) const noexcept;
+  engine::result<void> for_each_element(F&& fn) const;
 };
 
 engine::result<view> lazy_document::root() const noexcept;
 ```
 
 - `root()` consumes the root event; malformed root input returns the canonical
-  scanner error. The returned view must not outlive the document.
+  scanner error. The returned view must not outlive the document. Allocation
+  failures on the canonical fallback/end-of-input branches return
+  `error_code::custom` with message `out of memory` instead of terminating.
 - `find_field` / `find_field_unordered` are order-insensitive aliases like the
   on-demand equivalents. They compare decoded key bytes (unescaped keys
   compare zero-copy; escaped keys decode through the document cache) and honor
@@ -229,14 +257,19 @@ engine::result<view> lazy_document::root() const noexcept;
   by the container opening offset). It records each direct child's compact key
   span and value event offsets and, for container children, a compact resume
   point (stage-1 position or canonical tape ordinal) instead of a full cursor
-  copy. The first lookup or iteration validates and indexes the children it
-  needs; later lookups, `at_index`, `count_elements`, and iteration reuse those
-  entries instead of rescanning earlier siblings. `first_wins` indexes
-  incrementally and still stops at the first match, while `last_wins` completes
-  the container before returning the last match. Folded errors are replayed
-  verbatim for later operations on the same container; cached prefix entries
-  remain available to `first_wins` lookups and `at_index` targets that precede
-  the failing position.
+  copy. `find_field`, `find_field_unordered`, `at_index`, and `count_elements`
+  create or extend the slot for the container they operate on, so later
+  operations on that container reuse its direct-child entries instead of
+  rescanning earlier siblings. Streaming `for_each_member` and
+  `for_each_element` do not create a slot for the container being iterated;
+  they populate slots only for visited container-valued children, so a later
+  lookup, `at_index`, `count_elements`, or iteration on the iterated container
+  rescans it from its start. `first_wins` indexes incrementally and still stops
+  at the first match, while `last_wins` completes the container before
+  returning the last match. Folded errors are replayed verbatim for later
+  operations on the same container; cached prefix entries remain available to
+  `first_wins` lookups and `at_index` targets that precede the failing
+  position.
 - `at_index` scans an array up to the requested zero-based element, reusing
   the shared child index for repeated or ordered indexing. Missing indices and
   non-array values return `nullopt`; malformed input reached before the target
@@ -251,10 +284,23 @@ engine::result<view> lazy_document::root() const noexcept;
   validated entries without copying a cursor. If an existing index is present
   for the container, iteration replays it directly. Iteration stops at the
   first malformed item and returns the canonical scanner error. Non-object /
-  non-array views iterate zero items and succeed.
+  non-array views iterate zero items and succeed. Exceptions thrown by `fn`
+  are never caught or retried: they propagate unchanged from both the cached
+  and streaming paths, so an already-delivered member/element is not replayed.
 - `count_elements()` drains and validates the complete container subtree,
   filling its child index, and returns its arity (`0` for scalars). It returns
   the canonical scanner error on malformed input.
+- Allocation failures inside the `noexcept` operations (`root()`, `find_field`,
+  `find_field_unordered`, `at_index`, `count_elements`) invalidate any partial
+  child index and return `error_code::custom` with message `out of memory`
+  instead of terminating. Escaped string/key decode allocation failures are
+  never converted into empty string views or empty-key matches: `get_string()`
+  propagates `std::bad_alloc`, `as_string()` propagates `std::bad_alloc`
+  (decode failures are rejected before a view is created and throw
+  `std::runtime_error` defensively), and escaped key lookup/iteration returns
+  an error instead of comparing or invoking callbacks with an empty key.
+  Allocation failures during iteration return the same `out of memory` error
+  before invoking the affected callback.
 - `raw()` returns the full token lexeme for scalars and strings; container
   views do not retain a closing offset, so `raw()` is empty for arrays and
   objects. `raw_string()` returns the bytes between quotes with escapes

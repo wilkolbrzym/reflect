@@ -15,8 +15,10 @@
 
 > [!NOTE]
 > Reflect is currently in **Canary** status: an early pre-release preview.
-> The API, module layout, and performance claims may still change without
-> notice. There are no stability or compatibility guarantees yet.
+> The API, module layout, module binary layouts, and performance claims may
+> still change without notice. There are no stability or compatibility
+> guarantees yet; see the
+> [module ABI and layout policy](docs/architecture.md#module-abi-and-layout-policy).
 
 Reflect is a Canary-stage C++26 project for one format-agnostic engine with
 many format frontends. JSON is the first format, with both a DOM mode and an
@@ -114,7 +116,7 @@ are unavailable/unsafe and marked N/A.
 | Reflection inheritance | Experimental opt-in `reflect_bases` support |
 | Focused CTest suite | Named per-behavior tests, including modern API, clean, patch, parity, stream, builder, io, stability, inheritance, and conformance suites |
 | CI matrix and test selection | GCC 16 and Clang 23 (Debug/Release), x86_64 and ARM64, path-selected tests, conformance checks, ASan+UBSan |
-| Focused test metrics | 1239 CTest tests; 2.20x test/library LOC (42,037 / 19,112 code lines) |
+| Focused test metrics | 1611 focused CTest tests; 2.08x test/library LOC (75,865 / 36,540 code lines) |
 | Multi-ISA benchmark CI | Native x86 GCC 16 and Clang 23, AVX-512 under Intel SDE, QEMU x86 CPU models, ARM64 NEON |
 | Additional formats | Planned (see `docs/format-guide.md`) |
 
@@ -144,11 +146,16 @@ format contract modules) and `reflect.simd`.
 | --- | --- |
 | `reflect.simd` | ISA detection, runtime dispatch, override, SIMD/SWAR kernels |
 | `reflect.engine` | Flat arena document, compact nodes, `value`, `builder`, errors |
-| `reflect.engine.reflection` | ADL `reflect_fields` descriptors and `to_document` / `from_document` |
+| `reflect.engine.reflection` | ADL `reflect_fields` descriptors and `to_document` / `try_to_document` / `from_document` |
 | `reflect.engine.format` | Format frontend concept, ADL hooks, generic parse/stringify adapters |
+| `reflect.sanitize` | Engine-kind `check_dom` wrapper and re-export layer over `reflect.sanitize.core` |
+| `reflect.sanitize.core` | Std-only witness validators, diagnostic codes, and deterministic JSON report writer |
+| `reflect.sanitize.runtime` | Modes, option layers, runtime state, and witness hook entry points |
+| `reflect.sanitize.shadow` | Deterministic fixed-capacity shadow, allocation, provenance, and quarantine slice |
 | `reflect.json.scanner` | SIMD structural pass, validation, compact token tape |
 | `reflect.json.clean` | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
 | `reflect.json.ondemand` | Lazy zero-copy document/value, paths, iteration, typed parse |
+| `reflect.json.lazy_scan` | Experimental SIMD stage-1 lazy scan cursor and views |
 | `reflect.json.lexer` | JSON scanning, escapes, UTF-8 validation, number grammar |
 | `reflect.json.parser` | Fast recursive-descent DOM parser |
 | `reflect.json.serializer` | Compact/pretty JSON output with `write_options` |
@@ -162,6 +169,9 @@ format contract modules) and `reflect.simd`.
 | `reflect.json.validate` | `validate`, `is_valid`, `validate_many`, and top-level clean wrappers |
 | `reflect.json` | JSON umbrella module |
 | `reflect` | Project umbrella module |
+
+The `reflect.sanitize.*` modules are opt-in ReflectSan layers and are not
+exported by the `reflect` umbrella.
 
 All library sources under `src/` are written as C++26 named modules; there are
 no project headers. Examples and test translation units are ordinary `.cpp`
@@ -232,6 +242,7 @@ owning documents via `parse_owning`, options via `parse_options`, checked
 conversion:
 
 ```cpp
+reflect::json::parse_options options;
 auto user = reflect::json::ondemand::parse<person>(text, options);
 auto age = doc->get<int>("age");
 auto tag = doc->get_path<std::string>("/tags/1");
@@ -306,7 +317,7 @@ auto summary = reflect::json::clean::shape(raw);
 and normalizes numbers; `merge` supports conflict policies and optional array
 concatenation; `fingerprint` is FNV-1a 64-bit over canonical output; `shape`
 emits a deterministic structural JSON summary. See
-[docs/api-reference.md](docs/api-reference.md) for exact contracts.
+[docs/api/json/clean.md](docs/api/json/clean.md) for exact contracts.
 
 ### DOM parity helpers, JSON Patch, streams, validation, builder, and I/O
 
@@ -365,8 +376,8 @@ if (built) {
 }
 ```
 
-See [docs/usage.md](docs/usage.md) for full contracts, the patch error table,
-stream framing rules, and examples.
+See [docs/usage/README.md](docs/usage/README.md) for full contracts, the
+patch error table, stream framing rules, and examples.
 
 ### Reflection
 
@@ -403,6 +414,9 @@ Reflection also supports `std::array`, `std::pair`, `std::tuple`, string-keyed
 `reflect_enum` table returning `engine::enum_entry<E>` values. Fixed-size
 sequences map to exact-length arrays; unordered maps serialize sorted by key
 bytes. Typed `parse<T>` rejects `string_view` members at compile time.
+Unlisted `reflect_enum` values throw from `to_document`/`stringify`; use
+`engine::try_to_document`, `json::try_to_document`, or `json::try_stringify`
+to receive deterministic `result` errors instead.
 
 ```cpp
 enum class color { red = 1, green = 2 };
@@ -422,7 +436,7 @@ Compiler-specific reflection backends can be added later without changing
 format modules. Inherited and diamond members are supported experimentally
 through the opt-in ADL `reflect_bases` hook returning
 `reflect::engine::base<Base>` descriptors (experimental, opt-in API; see
-`docs/usage.md`).
+[docs/usage/typed-reflection.md](docs/usage/typed-reflection.md)).
 
 ## SIMD and ISA dispatch
 
@@ -502,11 +516,13 @@ Clang 23), AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`,
 - [docs/usage/README.md](docs/usage/README.md): structured usage guide for DOM,
   on-demand, typed reflection, error diagnostics, options, serializer options,
   clean toolkit, SIMD controls, formats, benchmarks, and tests. The
-  single-page [docs/usage.md](docs/usage.md) covers the same material.
+  [docs/usage.md](docs/usage.md) file is a compatibility index for existing
+  links to the focused pages under [docs/usage/](docs/usage/README.md).
 - [docs/api/README.md](docs/api/README.md): structured API reference with
   original/experimental, derived, and standard classification and exact clean,
-  patch, stream, builder, io, and validate contracts. The single-page
-  [docs/api-reference.md](docs/api-reference.md) lists every symbol.
+  patch, stream, builder, io, and validate contracts. The compatibility
+  index [docs/api-reference.md](docs/api-reference.md) maps each exported
+  module to its domain page under [docs/api/](docs/api/README.md).
 - [docs/architecture.md](docs/architecture.md): engine, SIMD, scanner,
   on-demand, clean toolkit, reflection, and format boundaries.
 - [docs/format-guide.md](docs/format-guide.md): how to add a new format.
@@ -538,13 +554,14 @@ Release presets are `gcc-release` and `clang-release`. The presets use
 
 ## Tests and CI
 
-- 1239 named per-behavior CTest tests (verified in the current tree), grouped
-  by domain under `tests/<domain>/`, including `api.*`, `clean.*`, `patch.*`,
-  `dom.*`, `dom_api.*`, `stability.*`, `stream.*`, `validate.*`, `builder.*`,
-  `io.*`, `inheritance.*`, and `conformance.*` suites
+- 1611 named per-behavior CTest tests (verified in the current tree on
+  2026-12-28), grouped by domain under `tests/<domain>/`, including `api.*`,
+  `clean.*`, `patch.*`, `dom.*`, `dom_api.*`, `stability.*`, `stream.*`,
+  `validate.*`, `builder.*`, `io.*`, `inheritance.*`, and `conformance.*`
+  suites
 - AArch64 NEON tests and benchmarks run natively on ARM64 CI runners
 - test code must stay at least 2x library code LOC; the style check currently
-  reports 2.20x (42,037 test LOC / 19,112 library LOC)
+  reports 2.08x (75,865 test LOC / 36,540 library LOC)
 - every behavior has a named focused test registered with CTest
 - labels include `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`,
   `validate`, `parser`, `serializer`, `reflection`, `inheritance`, `format`,
@@ -602,20 +619,24 @@ source formatting and module boundaries.
 ├── cmake/toolchains/       aarch64 cross-compilation toolchain file
 ├── docs/                   architecture, roadmap, format guide, design docs
 ├── examples/               buildable usage examples
+├── runtime/                ReflectSan standalone C ABI runtime library
 ├── scripts/ci/             test selection, style checks, benchmark runners
 ├── src/
 │   ├── simd/               reflect.simd and ISA partitions
 │   ├── engine/             DOM engine, reflection, format contract
+│   ├── sanitize/           reflect.sanitize core, runtime, shadow, and wrapper
 │   ├── formats/json/       lexer.cppm, scanner.cppm, clean.cppm,
-│   │                       ondemand.cppm, stream.cppm, validate.cppm,
-│   │                       parser.cppm, serializer.cppm, reflect.cppm,
-│   │                       builder.cppm, io.cppm, patch.cppm, pointer.cppm,
-│   │                       dom.cppm, json.cppm
+│   │                       ondemand.cppm, lazy_scan.cppm, stream.cppm,
+│   │                       validate.cppm, parser.cppm, serializer.cppm,
+│   │                       reflect.cppm, builder.cppm, io.cppm, patch.cppm,
+│   │                       pointer.cppm, dom.cppm, json.cppm
 │   └── reflect.cppm        project umbrella module
 ├── tests/                  focused CTest suite, grouped by domain
 │   ├── engine/ parser/ scanner/ ondemand/ clean/ builder/ stream/
 │   ├── patch/ api/ dom/ stability/ simd/ architecture/ conformance/
+│   ├── sanitize/
 │   └── framework/ fuzz/
+├── tools/                  optional reflectsan CLI and Clang pass prototype
 ├── CMakeLists.txt
 ├── CMakePresets.json
 ├── CONTRIBUTING.md

@@ -320,14 +320,21 @@ ARM64 runner instead.
 `.github/workflows/benchmarks.yml` runs:
 
 - `x86-native`: GCC 16 Release on ubuntu-24.04, forced swar/sse2/sse42/avx2
-  plus auto, across all payload shapes.
-- `x86-avx512-sde`: same build under Intel SDE 10.17 `-spr --`, including a direct
-  `--isa avx512` check and the full emulated ISA matrix.
+  plus auto, on the standard payloads (`records`, `strings`, `numbers`,
+  `nested`).
+- `x86-clang-native`: Clang 23 Release on ubuntu-24.04 on the standard payloads
+  (`records`, `strings`, `numbers`, `nested`), plus the Clang 23 external
+  comparison.
+- `x86-avx512-sde`: same GCC 16 build under Intel SDE 10.17 `-spr --`,
+  including a direct `--isa avx512` check and the emulated ISA matrix on the
+  `records` payload.
 - `x86-qemu-cpu-models`: QEMU user-mode with `qemu64`, `max`, `Skylake-Server`,
-  and `Nehalem` CPU models.
-- `arm64-neon-native`: native ubuntu-24.04-arm runner, GCC 16, neon plus auto.
+  and `Nehalem` CPU models on the `records` payload.
+- `arm64-neon-native`: native ubuntu-24.04-arm runner, GCC 16, neon plus auto,
+  on the standard payloads (`records`, `strings`, `numbers`, `nested`).
 - `aggregate`: downloads artifacts and prints a combined Markdown table to the
-  workflow summary, then checks that required jobs passed.
+  workflow summary, then checks that required jobs passed (including
+  `x86-clang-native`).
 
 Artifacts are uploaded as JSON results plus `summary.md` per job.
 

@@ -29,7 +29,7 @@ The design has three deliberately separate layers:
 1. Pure, deterministic witness validators that check data-structure
    invariants from explicit values without relying on allocator state, timing,
    addresses, or randomness. The first slice is implemented in
-   `reflect.sanitize` and tested.
+   `reflect.sanitize.core`, re-exported through `reflect.sanitize`, and tested.
 2. An opt-in instrumentation pass and runtime for memory, arithmetic, and
    lifetime checks, with proof-based check elision and a compact shadow model.
 3. Reflect-aware hooks and modes that call the witness validators at engine,
@@ -155,7 +155,8 @@ fixed option set:
    violation in the documented check order. It never consults allocation
    state or the current time.
 8. Quarantine is deterministic: a fixed-capacity FIFO ring configured at
-   startup; eviction order is allocation order, never time-based.
+   startup; eviction order is free order (oldest freed entry first), never
+   time-based.
 
 Standard sanitizer libraries may print symbolizer-dependent text or use
 addresses in their own reports. ReflectSan reports keep addresses out of
@@ -178,8 +179,9 @@ flowchart LR
 Components, all proposed unless marked implemented:
 
 - `src/sanitize/sanitize.cppm` (`reflect.sanitize`, implemented prototype):
-  pure witness validators, diagnostic codes, and deterministic JSON report
-  writer. It imports only `reflect.engine` and standard library facilities.
+  engine-kind `check_dom` witness wrapper and re-export layer over
+  `reflect.sanitize.core`. It imports `reflect.engine`,
+  `reflect.sanitize.core`, and standard library facilities.
 - Clang 23 LLVM new-pass-manager plugin prototype (`REFLECTSAN_PLUGIN=clang`,
   implemented opt-in): a pipeline-start extension for scalar integer
   division/remainder, signed overflow, and shift exponent checks. Fused
@@ -304,10 +306,10 @@ sanitizer builds.
 
 - One shadow byte per 8 application bytes, aligned to 8 bytes, covers the
   process address space range registered at init. Values 0..7 mean the
-  number of addressable bytes in that 8-byte granule; `0xF1` marks a redzone
-  or freed/quarantined region; `0xF2` marks stack-use-after-scope; `0xF3`
-  marks stack-use-after-return; values above 0xF3 are reserved for
-  Reflect-aware arena state.
+  number of addressable bytes in that 8-byte granule; `0xF1` marks a redzone,
+  freed, or recycled cell; `0xF2` marks stack-use-after-scope (scope exit);
+  `0xF3` marks stack-use-after-return (frame return); `0xF4` marks a
+  quarantined record.
 - A compact allocation table indexed by allocation id stores base, size,
   region kind (heap, stack, global, arena, return-slot), state, generation,
   allocator tag, and fixed-size provenance links. The shadow cell stores the
@@ -317,10 +319,12 @@ sanitizer builds.
   registration owns a thread-local metadata block, and records are
   immutable once published except for state transitions.
 - Quarantine: a fixed-capacity FIFO ring of freed allocation records. The
-  default size is configurable at startup; eviction is strict allocation
-  order. Disabling quarantine is allowed for `fast` and must be recorded in
-  the report options field because it changes which use-after-free cases are
-  observed.
+  default size is configurable at startup; oldest entries are evicted in free
+  order (FIFO) until a new entry fits, never by time. Allocations larger than
+  the quarantine capacity bypass quarantine and are recycled immediately; a
+  zero capacity leaves freed records in the `freed` state. Disabling
+  quarantine is allowed for `fast` and must be recorded in the report options
+  field because it changes which use-after-free cases are observed.
 
 ### 7.2 Allocation state machine
 
@@ -330,11 +334,14 @@ Each allocation record moves through deterministic states:
 
 with stack frames adding `scope_entered -> scope_left` and
 `frame_returned`. Every transition is idempotent and checked: a second free
-in `freed` or `quarantined` is `double_free`; freeing an address not matching
-a live record base is `invalid_free`; freeing with a different allocator tag
-is `mismatched_free`; access while state is `freed` or `quarantined` is
-`use_after_free`; access after the owning scope token ends is
-`use_after_scope`; access to a returned frame slot is `use_after_return`.
+in `freed` or `quarantined` reports `shadow_double_free`; freeing an address
+not matching a live record base reports `shadow_invalid_free`; freeing with a
+different allocator tag reports `shadow_mismatched_free`; access while state
+is `freed` reports `shadow_use_after_free`, while access to a quarantined
+record reports `shadow_quarantine_access`; access to a recycled record or
+with a stale generation reports `shadow_stale_generation`; access after the
+owning scope token ends reports `shadow_use_after_scope`; access to a
+returned frame slot reports `shadow_use_after_return`.
 
 ### 7.3 Provenance
 
@@ -538,7 +545,9 @@ follow-up work.
   only `fast` runtime options; `full`, `fuzz`, and `ci` share full
   instrumentation and accept every runtime mode. Incompatible combinations
   are configuration errors with exit code 3. `unsigned_overflow=true` is
-  accepted in `full`, `fuzz`, and `ci` and rejected in `fast`.
+  accepted in `full`, `fuzz`, and `ci` and rejected in `fast`. The opt-in
+  witness hook set is compiled identically for every mode; see section 12 for
+  the complete implemented mode differences.
 
 ### 9.2 Options and initialization
 
@@ -590,7 +599,7 @@ order:
       "thread_id": 0,
       "site_id": 17,
       "category": "reflect",
-      "code": 1004,
+      "code": 1007,
       "name": "dom_child_index_out_of_range",
       "index": 2,
       "offset": 3,
@@ -601,7 +610,7 @@ order:
       "column": 5,
       "function": "reflect::engine::detail::value_access::array_child",
       "path": null,
-      "detail": "element index is outside the node table",
+      "detail": "element child index exceeds node table",
       "provenance": null
     }
   ]
@@ -903,9 +912,15 @@ pointer/frame/node checks. The scanner has no separate row-level helper; the
 64-byte block classifier is the SIMD boundary. Hook site constants use
 repository-relative source paths and 1-based source lines;
 site location lookup attaches file, line, column, and function to report
-entries. In `fast` mode only the highest-value checks are enabled (DOM ranges
-and tape token bounds), and the set is documented and fixed rather than chosen
-by cost heuristics.
+entries. Witness hooks are not gated by mode: `REFLECTSAN_WITNESS=ON`
+compiles the same documented hook set for every `REFLECTSAN_MODE` value, and
+every hook entry point increments `checks_checked` and reports through
+`active_runtime()` without inspecting `options.selected_mode`. For the current
+witness surface, `fast` differs from `full` only in option compatibility
+(`unsigned_overflow=true` is rejected), the default `quarantine_bytes` of 0
+(versus the compiled default, normally 1048576), compiled/runtime mode
+constraints (`fast` builds accept only `fast` runtime options), and the mode
+name recorded in reports.
 
 ## 13. CI matrix and ground truth
 
@@ -997,8 +1012,10 @@ Methodology (committed before any speed claim):
 - Use existing benchmark drivers (`bench_parse`, `bench_typed`,
   `bench_ondemand`, `bench_workloads`, `bench_clean`, and the fair
   comparison harness) with fixed payloads; run with fixed `REFLECT_ISA`
-  where applicable (scalar, SSE2, SSE4.2, AVX2); AVX-512 stays developer-only
-  and is not auto-dispatched.
+  where applicable using accepted lowercase names (`swar`, `sse2`, `sse42`
+  or `sse4.2`, `avx2`). The parser is case-sensitive and silently falls back
+  to the best available ISA for malformed or unsupported values; AVX-512
+  stays developer-only and is not auto-dispatched.
 - For each workload and configuration: warm up, run at least 10 measured
   iterations, report median, minimum, maximum, and relative ratio. Keep raw
   logs and a checksum of every produced output; reject a run if normal and
@@ -1128,8 +1145,9 @@ required.
   unsigned wraparound, and what is the report category for it?
 - How should site ids remain stable across compiler upgrades and LTO, and
   should an explicit site manifest be versioned alongside the report schema?
-- Should Reflect-aware hooks be enabled in `fast` mode beyond the documented
-  high-value set, and what is the acceptable witness-call overhead budget?
+- Given that `fast` currently runs the same witness hook set as `full`, what
+  is the acceptable witness-call overhead budget, and should a future
+  mode-specific hook subset be introduced?
 - How should the report schema evolve when new check classes or provenance
   fields are added without breaking replay tooling?
 
@@ -1144,8 +1162,10 @@ required.
   depth, and builder integration.
 - `src/formats/json/patch.cppm`: pointer paths and frame traversal.
 - `src/formats/json/stream.cppm`: framing and rebased document offsets.
-- `src/sanitize/sanitize.cppm`: implemented prototype validators and report
-  writer.
+- `src/sanitize/core.cppm`: std-only implemented prototype validators,
+  diagnostic code catalog, and deterministic JSON report writer.
+- `src/sanitize/sanitize.cppm`: engine-kind `check_dom` wrapper and re-export
+  layer over `reflect.sanitize.core`.
 - `tests/sanitize/test_sanitize.cpp`: prototype tests.
 - `tools/reflectsan_plugin/reflectsan_pass.cpp`: optional Clang 23
   new-pass-manager prototype for scalar integer division/remainder, signed

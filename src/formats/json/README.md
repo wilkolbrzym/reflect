@@ -6,18 +6,22 @@ The JSON format is built on top of `reflect.engine` and `reflect.simd`.
 | --- | --- |
 | `reflect.json.scanner` | SIMD structural scan, mask/tape construction, UTF-8 checks, duplicate rejection, diagnostics |
 | `reflect.json.clean` | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
-| `reflect.json.ondemand` | Lazy document/value view, parity helpers, key lookup, deferred decode, checked get/path |
+| `reflect.json.ondemand` | Lazy document/value view, parity helpers, key/pointer lookup, deferred decode, checked get/path |
 | `reflect.json.lazy_scan` | Experimental stage-1-only lazy scan, incremental event cursor, canonical fallback |
 | `reflect.json.lexer` | Scalar cursor, SWAR ASCII scanning, escapes, number grammar |
 | `reflect.json.parser` | Recursive descent DOM parser, configurable options, located errors |
+| `reflect.json.float_format` | Shortest round-trip float/double formatting primitives |
 | `reflect.json.serializer` | Compact/pretty output, key sorting, ASCII escaping, buffer reuse |
 | `reflect.json.reflect` | JSON aliases, checked DOM access, parity helpers, typed `parse<T>` and `stringify<T>` |
 | `reflect.json.builder` | Fluent, exception-free `json::builder` with staged frames and reflection `value<T>` |
 | `reflect.json.io` | Binary-safe text file helpers, `parse_file`, `write_file` |
 | `reflect.json.patch` | RFC 6902 `apply_patch`, deterministic `diff`/`diff_json` |
+| `reflect.json.pointer` | RFC 6901 token parse/format, `resolve`/`find`/`contains` lookup, and `set` |
+| `reflect.json.dom` | Padded input types and stateful DOM parser facade |
+| `reflect.json.format` | JSON format adapter tags and parse/stringify/validate/stream hooks |
 | `reflect.json.stream` | Multi-document streams (`parse_many`, owning, typed) over on-demand/scanner |
 | `reflect.json.validate` | `validate`, `is_valid`, `validate_many`, `is_valid_many`, top-level clean wrappers |
-| `reflect.json` | Umbrella exporting scanner, clean, on-demand, lazy scan, stream, validate, parser, serializer, reflect, builder, io, patch |
+| `reflect.json` | Umbrella exporting scanner, clean, on-demand, lazy scan, stream, validate, parser, float_format, serializer, reflect, builder, io, patch, pointer, dom, format adapter |
 
 The DOM parser is the eager path: it scans and materializes a flat engine
 document for general access and typed conversion. The on-demand path keeps a
@@ -29,7 +33,9 @@ applicable (`/address/zip`, `/scores/1`, `~0`/`~1` escaped).
 
 Public entry points live in `reflect.json`: `parse`, `parse<T>`, `stringify`,
 and `stringify<T>`, plus aliases `document`, `value`, `parse_options`, DOM
-parity helpers, stream/validate aliases, and clean wrappers.
+parity helpers, DOM padded input aliases (`padded_string`,
+`padded_string_view`), the format adapter surface (`tag`, `frontend`, and
+format hooks), stream/validate aliases, and clean wrappers.
 `parse`, `parse<T>`, `ondemand::parse`, `ondemand::parse<T>`,
 `ondemand::document::parse` (and the two-argument `ondemand::parse_owning`
 overload; one-argument `parse_owning` uses defaults), and `scanner::build`
@@ -122,20 +128,30 @@ between quotes with escapes intact; `raw()` returns the full token slice.
 
 ## Boundaries
 
-The scanner imports the engine, format options, and SIMD layers; the on-demand
-module imports the engine, format options, engine reflection, scanner, and
-SIMD; neither imports the parser or serializer. `reflect.json.lexer` imports
-the engine and SIMD layers and is not re-exported by the `reflect.json`
-umbrella. `reflect.json.parser` imports the engine, format options, lexer, and
-SIMD. `reflect.json.reflect` imports the engine, format options, engine
-reflection, on-demand, and parser, and re-exports the serializer.
-`reflect.json.clean` sits above the scanner, parser, and serializer and is not
-imported by them. `reflect.json.patch` imports the engine, format options, and
-parser; `reflect.json.stream` imports engine, format, engine reflection, and
-on-demand; `validate` imports engine, format options, scanner, clean, and
-stream; `builder` imports engine, format options, engine reflection, and
-serializer; `io` imports engine, format options, parser, and serializer. The
-engine never imports JSON or mentions format syntax. RFC 6902/6901, RFC 7464,
-NDJSON, and simdjson-like accessor names are external conventions;
-Reflect-specific error messages, deterministic diff ordering, and
+The scanner imports the engine, format options, SIMD, and sanitize
+core/runtime (witness builds); the on-demand module imports the engine, format
+options, engine reflection, scanner, pointer, SIMD, and sanitize runtime
+(witness builds); neither imports the parser or serializer.
+`reflect.json.lexer` imports the engine and SIMD layers and is not re-exported
+by the `reflect.json` umbrella. `reflect.json.parser` imports the engine,
+format options, lexer, SIMD, and sanitize core/runtime (witness builds).
+`reflect.json.serializer` imports the engine, engine reflection, SIMD, and
+`reflect.json.float_format`. `reflect.json.reflect` imports the engine, format
+options, engine reflection, on-demand, and parser, and re-exports the
+serializer. `reflect.json.clean` sits above the scanner, parser, and serializer,
+imports SIMD, and is not imported by them. `reflect.json.patch` imports the
+engine, format options, parser, and sanitize core/runtime (witness builds);
+`reflect.json.stream` imports engine, format, engine reflection, on-demand,
+SIMD, and sanitize core/runtime (witness builds); `validate` imports engine,
+format options, SIMD, clean, scanner, and stream; `builder` imports engine,
+format options, engine reflection, and serializer; `io` imports engine, format
+options, parser, and serializer; `reflect.json.pointer` imports engine only;
+`reflect.json.dom` imports engine, format options, parser, stream, and validate;
+`reflect.json.lazy_scan` imports engine, format options, on-demand, scanner,
+and SIMD; `reflect.json.float_format` has no Reflect module imports and is
+imported by the serializer; `reflect.json.format` imports engine, format
+contract, `reflect.format`, on-demand, parser, serializer, stream, and
+validate. The engine never imports JSON or mentions format syntax. RFC
+6902/6901, RFC 7464, NDJSON, and simdjson-like accessor names are external
+conventions; Reflect-specific error messages, deterministic diff ordering, and
 canonical/clean output are project decisions.

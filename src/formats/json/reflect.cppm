@@ -261,6 +261,11 @@ engine::document to_document(const T& input) {
 }
 
 template <class T>
+engine::result<engine::document> try_to_document(const T& input) {
+  return engine::try_to_document(input);
+}
+
+template <class T>
 engine::result<T> from_document(const engine::document& doc) {
   return engine::from_document<T>(doc);
 }

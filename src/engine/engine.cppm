@@ -647,9 +647,9 @@ class pooled_allocator {
     }
     const std::size_t bytes = count * sizeof(T);
     pool_state* const state = document_pool();
-    if (bytes <= pool_max_class_bytes) {
+    if (bytes <= pool_max_class_bytes && state != nullptr) {
       const std::size_t size_class = pool_size_class(bytes);
-      if (state != nullptr && size_class < pool_thread_cache_classes) {
+      if (size_class < pool_thread_cache_classes) {
         if (pool_cache* const cache = thread_pool_cache();
             cache != nullptr &&
             cache->counts[size_class] < pool_blocks_per_class) {
@@ -660,30 +660,26 @@ class pooled_allocator {
           return;
         }
       }
-      if (state != nullptr) {
-        lock_pool(state);
-        if (state->counts[size_class] < pool_blocks_per_class) {
-          *reinterpret_cast<void**>(pointer) = state->heads[size_class];
-          state->heads[size_class] = pointer;
-          ++state->counts[size_class];
-          unlock_pool(state);
-          return;
-        }
+      lock_pool(state);
+      if (state->counts[size_class] < pool_blocks_per_class) {
+        *reinterpret_cast<void**>(pointer) = state->heads[size_class];
+        state->heads[size_class] = pointer;
+        ++state->counts[size_class];
         unlock_pool(state);
-      }
-    } else {
-      auto* const header = reinterpret_cast<large_pool_header*>(
-          static_cast<char*>(static_cast<void*>(pointer)) -
-          large_pool_header_bytes);
-      if (state != nullptr &&
-          pool_put_large(state, static_cast<void*>(pointer),
-                         header->capacity)) {
         return;
       }
-      std::free(header);
+      unlock_pool(state);
+      std::free(pointer);
       return;
     }
-    std::free(pointer);
+    auto* const header = reinterpret_cast<large_pool_header*>(
+        static_cast<char*>(static_cast<void*>(pointer)) -
+        large_pool_header_bytes);
+    if (state != nullptr &&
+        pool_put_large(state, static_cast<void*>(pointer), header->capacity)) {
+      return;
+    }
+    std::free(header);
   }
 
   template <class U>
