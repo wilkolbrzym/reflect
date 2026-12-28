@@ -62,6 +62,7 @@ class FakeGitHubAPI:
         self.pull_files: dict[int, list[str]] = {}
         self.file_calls: list[int] = []
         self.commit_shas: dict[str, str] = {}
+        self.file_texts: dict[tuple[str, str], str] = {}
         self.created: list[dict[str, Any]] = []
         self.create_error: Exception | None = None
         self.main_sha_provider = None
@@ -99,6 +100,12 @@ class FakeGitHubAPI:
         if ref in self.commit_shas:
             return self.commit_shas[ref]
         raise canary_release.GitHubError(404, f"unknown ref {ref}")
+
+    def get_file_text(self, path: str, ref: str) -> str:
+        key = (path, ref)
+        if key in self.file_texts:
+            return self.file_texts[key]
+        return (ROOT / path).read_text(encoding="utf-8")
 
     def create_release(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self.create_error is not None:
@@ -556,6 +563,35 @@ def main() -> int:
     )
     check_result(not api.created, "failed main check creates nothing")
 
+    # A cancelled or failed check on an old SHA after main advances is not a
+    # release failure: restart the bounded wait on the new main.
+    for conclusion in ("cancelled", "failure"):
+        api = configured_api()
+        api.main_shas = [MAIN_SHA, MAIN_SHA, MOVED_SHA]
+        api.check_runs[MAIN_SHA] = [
+            check("CI gate"),
+            check("Analyze (actions)"),
+            check("Analyze (c-cpp)", conclusion=conclusion),
+            check("Analyze (python)"),
+        ]
+        api.check_runs[MOVED_SHA] = green_checks()
+        result = canary_release.run_release(
+            api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
+        )
+        check_result(
+            result.created and result.sha == MOVED_SHA,
+            f"old main {conclusion} check restarts and releases new main",
+        )
+        check_result(
+            api.check_calls == [MAIN_SHA, MOVED_SHA],
+            f"old main {conclusion} check fetches old then new main",
+        )
+        check_result(
+            len(api.created) == 1
+            and api.created[0]["target_commitish"] == MOVED_SHA,
+            f"old main {conclusion} check targets new main once",
+        )
+
     # Main moves during polling: restart the wait on the latest main.
     api = configured_api()
     api.main_shas = [MAIN_SHA, MOVED_SHA]
@@ -684,6 +720,55 @@ def main() -> int:
         "moved main failure still blocks release",
     )
     check_result(not api.created, "moved main failure creates nothing")
+
+    # Main moving to a commit with a different project version reloads the
+    # version and policy from that commit before planning the release.
+    api = configured_api()
+    api.main_shas = [MAIN_SHA, MAIN_SHA, MOVED_SHA]
+    api.check_runs[MOVED_SHA] = green_checks()
+    api.file_texts[("CMakeLists.txt", MOVED_SHA)] = (
+        "cmake_minimum_required(VERSION 3.28)\n"
+        "project(Reflect VERSION 0.2.0 LANGUAGES CXX)\n"
+    )
+    result = canary_release.run_release(
+        api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
+    )
+    check_result(
+        result.created and result.tag == "v0.2.0-canary.1",
+        "moved main version bump plans new version tag",
+    )
+    check_result(
+        result.name == "Reflect v0.2.0 Canary 1",
+        "moved main version bump plans new version name",
+    )
+    check_result(
+        len(api.created) == 1
+        and api.created[0]["target_commitish"] == MOVED_SHA,
+        "moved main version bump targets new main",
+    )
+    check_result(
+        "v0.1.0-canary.1...v0.2.0-canary.1" in api.created[0]["body"],
+        "moved main version bump compares across versions",
+    )
+
+    api = configured_api()
+    api.main_shas = [MAIN_SHA, MAIN_SHA, MOVED_SHA]
+    api.file_texts[(".github/release-policy.json", MOVED_SHA)] = json.dumps(
+        {
+            "schema_version": 1,
+            "schedule_utc": "22:00",
+            "interval_hours": 96,
+            "sequence": ["canary"],
+        }
+    )
+    result = canary_release.run_release(
+        api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
+    )
+    check_result(
+        not result.created and "96 hours" in result.reason,
+        "moved main policy change reloads cadence policy",
+    )
+    check_result(not api.created, "moved main policy skip creates nothing")
 
     # Main moving to an already released SHA skips without duplicating.
     api = configured_api()
@@ -831,6 +916,47 @@ def main() -> int:
     check_result(result.created and result.tag == "v0.1.0-canary.1", "first release canary.1")
     check_result("releases/tag/v0.1.0-canary.1" in api.created[0]["body"], "first release link")
     check_result("Initial canary feature" in api.created[0]["body"], "first release includes PR")
+
+    # First release after a project version bump uses the previous sequence
+    # release across versions to bound history and compare links.
+    api = configured_api()
+    api.file_texts[("CMakeLists.txt", MAIN_SHA)] = (
+        "project(Reflect VERSION 0.2.0 LANGUAGES CXX)\n"
+    )
+    result = canary_release.run_release(
+        api, REPO, now=NOW, settle_polls=1, log=lambda _msg: None
+    )
+    check_result(
+        result.created and result.tag == "v0.2.0-canary.1",
+        "version bump first release uses new version",
+    )
+    payload = api.created[0]
+    check_result(
+        "v0.1.0-canary.1...v0.2.0-canary.1" in payload["body"],
+        "version bump first release compares from previous version",
+    )
+    check_result(
+        "Add streaming parser" in payload["body"],
+        "version bump release includes PRs after previous release",
+    )
+    check_result(
+        "remove dead helper" not in payload["body"].lower(),
+        "version bump release excludes PRs before previous release",
+    )
+    check_result(
+        "releases/tag/v0.2.0-canary.1" not in payload["body"],
+        "version bump release does not self-link",
+    )
+
+    allowed, reason = canary_release.cadence_decision(
+        [release("v0.1.0-canary.1", OLD_SHA, "2026-12-22T23:00:00Z")],
+        datetime(2026, 12, 23, 0, 0, 0, tzinfo=timezone.utc),
+        version="0.2.0",
+    )
+    check_result(
+        not allowed and "24 hours" in reason,
+        "version bump cadence still respects previous release across versions",
+    )
 
     # Release policy defaults, loading, and strict validation.
     default_policy = canary_release.load_release_policy()

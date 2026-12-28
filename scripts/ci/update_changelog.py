@@ -6,18 +6,25 @@ Keep a Changelog style entry from labels, changed files, title, and body, and
 updates ``CHANGELOG.md`` idempotently. It also exposes helpers used to build
 Canary release notes from the same metadata.
 
-No network access is performed here. Callers supply the pull request metadata.
+The core helpers perform no network access; callers supply the pull request
+metadata. The optional ``--reconcile`` CLI mode queries the GitHub API to
+record all merged pull requests missing from the changelog so a cancelled
+queued run cannot drop entries.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 DEFAULT_CHANGELOG_HEADER = (
     "# Changelog\n"
@@ -165,6 +172,22 @@ class UpdateResult:
     updated: bool
     reason: str
     entry: ChangelogEntry | None
+
+
+@dataclass(frozen=True)
+class BatchUpdateResult:
+    updated: bool
+    entries: tuple[ChangelogEntry, ...]
+    skipped: tuple[tuple[int, str], ...]
+    reason: str
+
+
+class GitHubClientError(RuntimeError):
+    """Raised when the GitHub REST API returns an error."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def sanitize_text(value: Any, limit: int = 0) -> str:
@@ -639,6 +662,35 @@ def changelog_contains_pr(text: str, number: int) -> bool:
     return bool(pr_reference_pattern(number).search(text))
 
 
+def recorded_pr_numbers(text: str) -> set[int]:
+    numbers: set[int] = set()
+    pattern = re.compile(r"\[#(\d+)\]\([^)]*/pull/(\d+)\)|\(#(\d+)\)")
+    for match in pattern.finditer(text):
+        if match.group(1) is not None:
+            if match.group(1) == match.group(2):
+                numbers.add(int(match.group(1)))
+        elif match.group(3) is not None:
+            numbers.add(int(match.group(3)))
+    return numbers
+
+
+def parse_merged_timestamp(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 def _insert_into_unreleased(lines: list[str], category: str, entry_line: str) -> list[str]:
     start = None
     for index, line in enumerate(lines):
@@ -762,6 +814,151 @@ def update_changelog(
     return UpdateResult(updated=True, reason="recorded", entry=entry)
 
 
+def update_changelog_batch(
+    changelog_path: Path,
+    prs: Iterable[dict[str, Any]],
+    repository: str | None = None,
+    dry_run: bool = False,
+) -> BatchUpdateResult:
+    if changelog_path.exists():
+        existing = changelog_path.read_text(encoding="utf-8")
+    else:
+        existing = DEFAULT_CHANGELOG_HEADER
+    if not existing.strip():
+        existing = DEFAULT_CHANGELOG_HEADER
+    entries, skipped = collect_entries(prs, repository=repository)
+    skipped_list = list(skipped)
+    recorded = recorded_pr_numbers(existing)
+    added: list[ChangelogEntry] = []
+    for entry in entries:
+        if entry.number > 0:
+            if entry.number in recorded:
+                skipped_list.append((entry.number, "already recorded"))
+                continue
+        elif entry.line in existing.splitlines():
+            skipped_list.append((entry.number, "already recorded"))
+            continue
+        existing = insert_entry(existing, entry)
+        if entry.number > 0:
+            recorded.add(entry.number)
+        added.append(entry)
+    if not added:
+        return BatchUpdateResult(
+            updated=False,
+            entries=(),
+            skipped=tuple(skipped_list),
+            reason="no new entries",
+        )
+    if not dry_run:
+        changelog_path.write_text(existing, encoding="utf-8")
+    return BatchUpdateResult(
+        updated=True,
+        entries=tuple(added),
+        skipped=tuple(skipped_list),
+        reason="recorded",
+    )
+
+
+def raw_pr_metadata(
+    pr: dict[str, Any],
+    repository: str | None,
+    files: list[Any] | None = None,
+) -> dict[str, Any]:
+    meta = dict(pr)
+    meta["files"] = list(files) if files is not None else []
+    if repository:
+        meta["repository"] = repository
+    return meta
+
+
+def reconcile_merged_prs(
+    changelog_path: Path,
+    pulls: Iterable[dict[str, Any]],
+    *,
+    repository: str | None = None,
+    since: datetime | None = None,
+    fetch_files: Callable[[int], list[str]] | None = None,
+    extra_prs: Iterable[dict[str, Any]] = (),
+    dry_run: bool = False,
+) -> BatchUpdateResult:
+    if changelog_path.exists():
+        existing = changelog_path.read_text(encoding="utf-8")
+    else:
+        existing = DEFAULT_CHANGELOG_HEADER
+    if not existing.strip():
+        existing = DEFAULT_CHANGELOG_HEADER
+    recorded = recorded_pr_numbers(existing)
+
+    merged_entries: list[tuple[int, datetime, dict[str, Any]]] = []
+    for pr in pulls:
+        if not isinstance(pr, dict):
+            continue
+        base = (pr.get("base") or {}).get("ref")
+        if base not in (None, "main"):
+            continue
+        number = int(pr.get("number") or 0)
+        if number <= 0:
+            continue
+        merged_at = parse_merged_timestamp(pr.get("merged_at"))
+        if merged_at is None:
+            continue
+        merged_entries.append((number, merged_at, pr))
+
+    cutoff = since
+    if cutoff is None:
+        recorded_times = [
+            merged_at
+            for number, merged_at, _pr in merged_entries
+            if number in recorded
+        ]
+        if recorded_times:
+            cutoff = min(recorded_times)
+        elif merged_entries:
+            cutoff = min(merged_at for _number, merged_at, _pr in merged_entries)
+
+    extra_list: list[dict[str, Any]] = []
+    for meta in extra_prs:
+        if not isinstance(meta, dict):
+            continue
+        copy = dict(meta)
+        if repository:
+            copy.setdefault("repository", repository)
+        if "files" not in copy:
+            copy["files"] = []
+        extra_list.append(copy)
+    extra_numbers = {
+        int(meta.get("number") or 0)
+        for meta in extra_list
+        if int(meta.get("number") or 0) > 0
+    }
+
+    metadata: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    if cutoff is not None:
+        for number, merged_at, pr in sorted(
+            merged_entries, key=lambda item: (item[1], item[0])
+        ):
+            if number in recorded or number in extra_numbers or number in seen:
+                continue
+            if merged_at < cutoff:
+                continue
+            raw_files = pr.get("files")
+            if isinstance(raw_files, list):
+                files = list(raw_files)
+            else:
+                partial = raw_pr_metadata(pr, repository)
+                if fetch_files is not None and skip_reason(partial) is None:
+                    files = list(fetch_files(number))
+                else:
+                    files = []
+            metadata.append(raw_pr_metadata(pr, repository, files))
+            seen.add(number)
+    metadata.extend(extra_list)
+    return update_changelog_batch(
+        changelog_path, metadata, repository=repository, dry_run=dry_run
+    )
+
+
 def collect_entries(
     prs: Iterable[dict[str, Any]], repository: str | None = None
 ) -> tuple[list[ChangelogEntry], list[tuple[int, str]]]:
@@ -837,6 +1034,91 @@ def build_release_body(
     return f"{warning}\n\n{compare_line}\n\n{sections}\n"
 
 
+class GitHubClient:
+    def __init__(
+        self,
+        repository: str,
+        token: str,
+        base_url: str = "https://api.github.com",
+        timeout: int = 30,
+    ) -> None:
+        self.repository = repository
+        self.token = token
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+
+    def request(self, method: str, path: str) -> Any:
+        url = f"{self.base_url}{path}"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {self.token}",
+            "User-Agent": "reflect-changelog",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        request = urllib.request.Request(url, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            message = raw
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict) and parsed.get("message"):
+                    message = str(parsed["message"])
+            except json.JSONDecodeError:
+                pass
+            raise GitHubClientError(
+                exc.code,
+                f"{method} {path} failed with HTTP {exc.code}: {message}",
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise GitHubClientError(
+                0, f"{method} {path} failed: {exc.reason}"
+            ) from exc
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise GitHubClientError(
+                0, f"{method} {path} returned invalid JSON"
+            ) from exc
+
+    def paginate(self, path: str, per_page: int = 100) -> list[Any]:
+        separator = "&" if "?" in path else "?"
+        results: list[Any] = []
+        page = 1
+        while page <= 100:
+            data = self.request(
+                "GET",
+                f"{path}{separator}per_page={per_page}&page={page}",
+            )
+            items = data if isinstance(data, list) else []
+            results.extend(items)
+            if len(items) < per_page:
+                break
+            page += 1
+        return results
+
+    def list_closed_pulls(self) -> list[dict[str, Any]]:
+        items = self.paginate(
+            f"/repos/{self.repository}/pulls?state=closed&base=main"
+            "&sort=updated&direction=desc"
+        )
+        return [item for item in items if isinstance(item, dict)]
+
+    def list_pull_files(self, number: int) -> list[str]:
+        items = self.paginate(f"/repos/{self.repository}/pulls/{number}/files")
+        files: list[str] = []
+        for item in items:
+            if isinstance(item, dict) and item.get("filename"):
+                files.append(str(item["filename"]))
+            elif isinstance(item, str) and item:
+                files.append(item)
+        return files
+
+
 def load_metadata(path: str) -> dict[str, Any]:
     if path == "-":
         data = json.load(sys.stdin)
@@ -865,16 +1147,74 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Compute the entry without writing the changelog",
     )
+    parser.add_argument(
+        "--reconcile",
+        action="store_true",
+        help=(
+            "also record merged pull requests missing from the changelog "
+            "through the GitHub API"
+        ),
+    )
+    parser.add_argument(
+        "--since",
+        default="",
+        help="optional ISO timestamp lower bound for --reconcile",
+    )
     args = parser.parse_args(argv)
     try:
         meta = load_metadata(args.input)
+        if args.reconcile:
+            token = str(
+                os.environ.get("GITHUB_TOKEN")
+                or os.environ.get("GH_TOKEN")
+                or ""
+            )
+            if not token:
+                raise ValueError(
+                    "GITHUB_TOKEN or GH_TOKEN is required for --reconcile"
+                )
+            repository = args.repository or repository_name(meta, None)
+            if not repository:
+                raise ValueError(
+                    "--repository or metadata repository is required for --reconcile"
+                )
+            since = None
+            if args.since:
+                since = parse_merged_timestamp(args.since)
+                if since is None:
+                    raise ValueError(
+                        f"invalid --since timestamp: {args.since}"
+                    )
+            client = GitHubClient(repository, token)
+            pulls = client.list_closed_pulls()
+            result = reconcile_merged_prs(
+                Path(args.changelog),
+                pulls,
+                repository=repository,
+                since=since,
+                fetch_files=client.list_pull_files,
+                extra_prs=[meta],
+                dry_run=args.dry_run,
+            )
+            if not result.updated:
+                print(f"unchanged: {result.reason}")
+                return 0
+            numbers = ", ".join(f"#{entry.number}" for entry in result.entries)
+            action = "would update" if args.dry_run else "updated"
+            print(f"{action} pull requests: {numbers}")
+            return 0
         result = update_changelog(
             Path(args.changelog),
             meta,
             repository=args.repository or None,
             dry_run=args.dry_run,
         )
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (
+        OSError,
+        ValueError,
+        json.JSONDecodeError,
+        GitHubClientError,
+    ) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     number = int(meta.get("number") or 0)

@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+# GitHub keeps only one running and one pending run per concurrency group, so
+# rapid merges can replace a queued changelog run. Each run reconciles every
+# merged pull request missing from the pending changelog, so replacing queued
+# runs cannot drop entries.
 concurrency:
   group: changelog-updates
   cancel-in-progress: false
@@ -119,10 +123,11 @@ jobs:
             python3 scripts/ci/update_changelog.py \
               --input "${RUNNER_TEMP}/pr-metadata.json" \
               --changelog CHANGELOG.md \
-              --repository "${REPOSITORY}"
+              --repository "${REPOSITORY}" \
+              --reconcile
             if ! git diff --quiet -- CHANGELOG.md; then
               git add CHANGELOG.md
-              git commit -m "docs(changelog): add entry for #${PR_NUMBER}"
+              git commit -m "docs(changelog): record merged pull requests (#${PR_NUMBER})"
               changed=1
             fi
             if [[ "${changed}" -eq 0 ]]; then
