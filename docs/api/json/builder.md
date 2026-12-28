@@ -137,12 +137,12 @@ Misuse and error codes:
   `value(engine::value)`/`value(engine::document)` (for example from
   allocation/container logic): `std::invalid_argument` maps to `type_mismatch`
   with `value conversion failed: <what>`; other `std::exception` types map to
-  `custom` with `value conversion failed: <what>`, and unknown exceptions map to
-  `custom` with the fixed message
+  `custom` with `value conversion failed: <what>`, and unknown exceptions map
+  to `custom` with the fixed message
   `value conversion failed with an unknown exception`. Latching leaves the
-  builder failed with no partial staged value. If formatting that message fails
-  with `std::bad_alloc`, the same error code is latched with the stable
-  allocation-free fallback `out of memory`.
+  builder failed with no partial staged value. If formatting that
+  message fails with `std::bad_alloc`, the same error code is latched with the
+  stable allocation-free fallback `out of memory`.
 
 ### Build, reuse, and state
 
