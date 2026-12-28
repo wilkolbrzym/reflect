@@ -22,7 +22,8 @@ which exposes tokens incrementally and avoids touching unread tokens.
   `scanner::detail::stage1_indexer` when the same gates as the scanner fast
   path hold (`input.size() <= scanner::detail::kMaxFastInput`,
   `!allow_trailing`, `duplicates != reject`). The document owns the stage-1
-  event and closing-quote arrays; it does not build a token tape.
+  event and closing-quote arrays; it does not build a token tape. If stage 1
+  rejects the input, `scan` falls back to `scanner::build` immediately.
 - `cursor::next(event&)` walks the stage-1 positions left to right and applies
   the same grammar action table, depth limit, string body validation, and
   scalar classification as `fast_stage2`. It emits `event` records:
@@ -42,14 +43,21 @@ which exposes tokens incrementally and avoids touching unread tokens.
 The prototype keeps Reflect's deterministic guarantees without changing the
 existing APIs:
 
-1. **Stage-1 scope.** `scan` decides only lexical stage-1 facts: quote/escape
-   parity, control bytes outside strings, non-ASCII bytes outside strings, and
-   unterminated strings. It accepts grammatically invalid documents such as
-   `{"a":}` or `[1,2,oops]`; those errors surface when traversal reaches them.
+1. **Stage-1 scope.** When the fast-path gates hold, `scan` runs only lexical
+   stage-1 checks: quote/escape parity, unterminated strings, non-ASCII bytes
+   outside strings, and raw control bytes (`< 0x20`) anywhere except JSON
+   whitespace outside strings. Raw control bytes inside quoted strings are
+   therefore rejected by stage 1. A stage-1 rejection is not deferred: `scan`
+   falls back to `scanner::build` immediately, returns its canonical error if
+   validation fails, and otherwise produces a canonical-tape document. Still,
+   documents accepted by stage 1 can be grammatically invalid, such as
+   `{"a":}` or `[1,2,oops]`; those errors, and string escape/UTF-8 validation,
+   surface when traversal reaches them.
 2. **Incremental validation.** `cursor::next` validates each item in traversal
    order: object/array grammar, trailing-comma rules, depth against
    `effective_max_depth(options)`, string escapes and UTF-8 (honoring
-   `validate_utf8`), and number/literal syntax.
+   `validate_utf8`), and number/literal syntax. Events preserve every duplicate
+   key in document order; `next` does not apply the `duplicates` policy.
 3. **Canonical fallback.** On the first item the incremental fast path
    declines, the cursor discards local state and runs `scanner::build` over the
    full input:
@@ -61,27 +69,29 @@ existing APIs:
      legacy path accepts), the cursor expands the canonical tape into the same
      event stream and replays the remaining events. This keeps accepted output
      identical to the eager scanner.
-4. **Lazy suffix.** Input not visited before the caller stops is not validated
-   and cannot report an error. Draining the cursor to `cursor_status::end`
-   validates the complete document; its acceptance and failure agree with
-   `scanner::build` for every option set.
+4. **Lazy suffix.** For stage-1-accepted input, unvisited input is not
+   validated and cannot report an error. Draining the cursor to
+   `cursor_status::end` validates the complete document; its acceptance and
+   failure agree with `scanner::build` for every option set.
 5. **Eager gates.** `allow_trailing`, `duplicates == reject`, and inputs above
    `kMaxFastInput` are validated eagerly by `scan` into the canonical event
    stream, preserving those policies and their error precedence. Stage-1
-   failure likewise falls back to `scanner::build` immediately.
-   `first_wins`/`last_wins` key resolution happens in the traversal layer;
-   events preserve duplicate keys in document order. `reject` stays on the
-   eager gate because its error must be known before any value access.
+   failure likewise falls back to `scanner::build` immediately. `reject` stays
+   on the eager gate because its error must be known before any value access.
+   Cursor events and `view` member/element iteration preserve duplicate keys in
+   document order; `first_wins`/`last_wins` key resolution is applied only by
+   `view` key lookup (`find_field` / `find_field_unordered`).
 6. **No heuristics.** The fast path is the scanner's existing stage-1 data and
    action tables; it never guesses or repairs input. Every disagreement falls
    back to the canonical scanner deterministically.
 
 The explicit tradeoff is error timing: the existing parse API rejects the
-whole document before value access, while the lazy API reports an error only
-when the cursor reaches the offending item. Callers that need the existing
-"validate everything first" contract must keep using `scanner::build`,
-`ondemand::parse`, or `validate`, or call `lazy_document::validate()` before
-traversing.
+whole document before value access, while for stage-1-accepted input the lazy
+API reports an error only when the cursor reaches the offending item. Stage-1
+lexical failures and the eager gates above are still decided by `scan` through
+the canonical scanner. Callers that need the existing "validate everything
+first" contract must keep using `scanner::build`, `ondemand::parse`, or
+`validate`, or call `lazy_document::validate()` before traversing.
 
 ## Tradeoffs
 
@@ -176,9 +186,12 @@ opening offset; lookup compares key length and first byte before the byte
 comparison, and escaped keys still decode through the document cache.
 `first_wins` indexes incrementally and still returns before the remaining
 suffix, while `last_wins` completes the container. Fresh iteration streams
-through an independent cursor, indexes each visited container child once
-before its callback, and advances the parent cursor from the child scan's
-final position without rescanning the child subtree.
+through an independent cursor and, for each visited container-valued child,
+populates that child's own index slot before invoking the callback, advancing
+the parent cursor from the child scan's final position without rescanning the
+child subtree. Fresh streaming iteration does not create a slot for the
+container being iterated itself, so a later lookup, `at_index`,
+`count_elements`, or iteration on that container rescans it from its start.
 
 This reduced the full-traversal slowdown from 7.22x in the initial view
 prototype to 2.92x in the first cache round and to 2.58x in this round
