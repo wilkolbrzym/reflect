@@ -20,12 +20,19 @@ int main() {
     {"op":"replace","path":"/name","value":"Bob"}
   ])";
 
-  auto patched = reflect::json::patch::apply_patch(target, patch_text);
+  // Parse target and patch separately so parse errors render against the
+  // text that failed: target for target parse errors, patch_text for patch
+  // parse errors. Semantic patch failures have offset/line/column 0 and carry
+  // path plus code.
+  auto target_doc = reflect::json::parse(target);
+  if (!target_doc) {
+    std::println(stderr, "{}",
+                 reflect::engine::format_error(target, target_doc.error()));
+    return 1;
+  }
+
+  auto patched = reflect::json::patch::apply_patch(*target_doc, patch_text);
   if (!patched) {
-    // Parse failures carry offset/line/column relative to the text that was
-    // parsed (target for target parse errors, patch_text for patch parse
-    // errors); semantic patch failures have offset/line/column 0 and carry
-    // path plus code. Render against whichever text actually failed to parse.
     std::println(stderr, "{}",
                  reflect::engine::format_error(patch_text, patched.error()));
     return 1;
@@ -38,10 +45,9 @@ int main() {
     return 1;
   }
 
-  // In-memory overloads:
-  auto target_doc = reflect::json::parse(target);
+  // In-memory overload:
   auto patch_doc = reflect::json::parse(patch_text);
-  if (!target_doc || !patch_doc) {
+  if (!patch_doc) {
     return 1;
   }
   auto applied = reflect::json::patch::apply_patch(*target_doc, *patch_doc);
@@ -74,9 +80,9 @@ be an object`, field type errors), `missing_key` (`missing op/path/value/from`,
 `invalid_pointer`, `out_of_range` (`array index out of range`), `conflict`
 (`test failed: values are not equal`, `move destination is inside source`),
 and parser codes for malformed patch/target text. See
-[../api-reference.md](../api-reference.md) for the complete
-code/message/path table and validation order. `diff` emits `add`, `remove`,
-and `replace` only; object member order differences alone produce no
+[patch.md](../api/json/patch.md) for the complete code/message/path table and
+validation order. `diff` emits `add`, `remove`, and `replace` only; object
+member order differences alone produce no
 operations; array prefixes recurse, extra left elements are removed in
 descending index order, and extra right elements are added with path `-` in
 ascending order. `diff_json` parses left first, then right, using the same
@@ -84,12 +90,14 @@ ascending order. `diff_json` parses left first, then right, using the same
 
 The overloads are:
 
-- `apply_patch` on `(document, document)` or `(document, patch_json_view)`
-  plus optional `parse_options`, returning `result<document>`.
-- `apply_patch(target_json, patch_json, parse_options = {})` returning
-  `result<document>`.
-- `diff(left_document, right_document)` and `diff_json(left_json, right_json,
-  parse_options = {})`, returning `result<document>` containing the patch
-  array.
+- `apply_patch(const document&, const document&)` on two in-memory documents,
+  returning `result<document>`.
+- `apply_patch(const document&, std::string_view patch_json,
+  const parse_options& = {})` and `apply_patch(std::string_view target_json,
+  std::string_view patch_json, const parse_options& = {})`, returning
+  `result<document>`; `parse_options` applies only to the textual overloads.
+- `diff(const document&, const document&)` and `diff_json(std::string_view,
+  std::string_view, const parse_options& = {})`, returning `result<document>`
+  containing the patch array.
 
 See `examples/patch/patch.cpp`.
