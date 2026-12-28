@@ -4,12 +4,16 @@
 > This is the original design proposal, kept for design rationale. Unless a
 > section is explicitly marked as implemented, its signatures, snippets, and
 > semantics are historical sketches, not the current public API. Proposed items
-> such as `padded_input`, `borrow`, `verify()`, `at_path`, DOM
-> `as_object`/`as_array` views, `value::get<T>()` on DOM values, streaming
-> `engine::builder` methods, `unknown_keys`/`missing_keys` policies, and the
-> section 5 `parse_options` sketch are not part of the implemented API. Use
-> `docs/api-reference.md` and the exported modules as the authoritative
-> reference; the status section below records the main differences.
+> such as an engine-level `padded_input` type, `verify()`, `at_path`, DOM
+> `as_object`/`as_array` result views, `value::get<T>()` on DOM values,
+> streaming `engine::builder` methods, `unknown_keys`/`missing_keys` policies,
+> and the section 5 `parse_options` sketch are not part of the implemented API.
+> Implemented alternatives live in `reflect.json.dom` (`padded_string` and
+> `padded_string_view` with `copy`, `take`, and `borrow`, plus borrowed parse
+> entry points) and `reflect.engine` DOM iteration views (`value::elements()`,
+> `members()`, and `items()`). Use `docs/api-reference.md` and the exported
+> modules as the authoritative reference; the status section below records the
+> main differences.
 
 Proposed scope: on-demand JSON, DOM, reflection, modules, migration. The
 proposal assumed C++26 named modules, no project headers, standard library
@@ -94,20 +98,28 @@ Implemented:
 
 Not implemented in this slice, or intentionally different from the proposal:
 
-- `padded_input`, `borrow`, `verify()`, `at_path` naming (`at`/`at_pointer`
-  exist for unchecked lookup), DOM `as_object`/`as_array` result views
-  (on-demand exposes `get_array`/`get_object` and `as_array`/`as_object`;
-  DOM uses parity helpers and `value` indexing), and a streaming
-  `engine::builder::finish()` overload remain proposals. The fluent
-  streaming-style builder exists as `reflect::json::builder` with `build()`,
-  not as an engine method. `document::source()` and DOM `value::source()` are
-  not exposed; on-demand `value::source()` exists. DOM conversion errors
-  retain only code/path, not source offsets.
+- `verify()`, `at_path` naming (`at`/`at_pointer` exist for unchecked lookup),
+  and a streaming `engine::builder::finish()` overload remain proposals. The
+  fluent streaming-style builder exists as `reflect::json::builder` with
+  `build()`, not as an engine method. `document::source()` and DOM
+  `value::source()` are not exposed; on-demand `value::source()` exists. DOM
+  conversion errors retain only code/path, not source offsets.
+- The proposed engine-level `padded_input` type and DOM `as_object`/`as_array`
+  result views are implemented under different names: `reflect.json.dom`
+  provides `padded_string` (`copy`, `take`, padding) and `padded_string_view`
+  (`borrow`), `dom::parser::parse_borrowed` and `parse_into_borrowed` for
+  borrowed parses, and `reflect.engine` provides iteration views via
+  `value::elements()`, `members()`, and `items()` returning `array_view`,
+  `object_view`, and `member_view`. DOM also keeps parity helpers and `value`
+  indexing; on-demand exposes `get_array`/`get_object` and `as_array`/
+  `as_object`.
 - On-demand validation is eager over the complete input, not root-only/lazy;
   `parse<T>` uses the direct typed reader with fallback to on-demand/DOM paths
-  rather than a single schema-only pass. DOM strings remain arena-copied rather
-  than zero-copy views into input (on-demand unescaped strings are zero-copy).
-  DOM lookup is linear, not an O(1) object index.
+  rather than a single schema-only pass. Owning DOM strings remain arena-copied
+  rather than zero-copy views into input (on-demand unescaped strings are
+  zero-copy; borrowed DOM parses expose unescaped strings, keys, and raw
+  floating-point tokens as views into the caller's padded buffer). DOM lookup
+  is linear, not an O(1) object index.
 - Reflection field policies (`field_policy`, `type_options`, `reflect_options`),
   unknown-field rejection, missing-key defaults, automatic P2996 reflection,
   and integral/enum map keys remain unimplemented. `unknown_field` is reserved
@@ -130,7 +142,11 @@ Not implemented in this slice, or intentionally different from the proposal:
   validated JSON; `validate_utf8 = false` only turns off raw UTF-8 validation.
 - Named enum serialization through `engine::to_document` throws
   `std::invalid_argument` for values absent from `reflect_enum`;
+  the additive `engine::try_to_document` / `json::try_to_document` /
+  `json::try_stringify` helpers return `type_mismatch` with message
+  `enum value is not listed in reflect_enum` instead, and
   `json::builder::value` catches conversion exceptions and latches an error.
+  The throwing signatures remain unchanged for API compatibility.
 
 ## 1. Design rules
 
@@ -146,7 +162,9 @@ Not implemented in this slice, or intentionally different from the proposal:
 - Format owns syntax/path syntax; engine owns storage, input ownership, errors, ISA
   scanning, reflection, generic traversal. Views stay valid while document (and
   borrowed input) lives. On-demand strings are zero-copy when unescaped and
-  scratch-backed when escaped; DOM strings are arena-copied.
+  scratch-backed when escaped; owning DOM strings are arena-copied, while
+  `reflect.json.dom` borrowed parses expose unescaped strings, keys, and raw
+  floating tokens as views into the caller's padded buffer.
 
 ## 2. Error model
 
@@ -176,8 +194,11 @@ parse and uses RFC 6901 escaping (`~0`, `~1`).
 
 ### 3.1 Input ownership
 
-Proposed design sketch (not implemented; the current API takes a
-`std::string_view` without padding and validates the complete input eagerly):
+Proposed design sketch (historical; the engine-level type was not implemented.
+The on-demand API takes a `std::string_view` without padding and validates the
+complete input eagerly. Padded input and borrowed parse support are implemented
+separately in `reflect.json.dom` as `padded_string`/`padded_string_view` with
+`dom::parser::parse_borrowed` and `parse_into_borrowed`):
 
 ```cpp
 export namespace reflect::engine {
@@ -196,17 +217,21 @@ class padded_input {
 ```
 
 `padded_input` was proposed to guarantee 64 readable bytes past `size()` so
-block scanners could load a full SIMD block without tail masking. The current
-scanner uses bounded loads for unpadded `std::string_view` input, and
-`parse_owning` owns a copy of the input for callers that need an owning
-document.
+block scanners could load a full SIMD block without tail masking.
+`reflect.json.dom` now provides that 64-byte padding guarantee through
+`padded_string` and `padded_string_view`; the general scanner still uses
+bounded loads for unpadded `std::string_view` input, and owning `parse`/
+`parse_owning` copies input as needed.
 
 ### 3.2 Documents and cursors
 
 The implemented subset below is abridged; see `docs/api-reference.md` for the
-complete surface. Proposed `padded_input`, `borrow`, `at_path`, and `verify()`
-members were not implemented: `parse` validates the complete input eagerly,
-pointer lookup is `at`/`at_pointer`/`get_path`, and `parse_owning` owns input.
+complete surface. Proposed on-demand `at_path` and `verify()` members and a
+padded `document::parse` overload were not added: on-demand `parse` takes
+`std::string_view` and validates the complete input eagerly, pointer lookup is
+`at`/`at_pointer`/`get_path`, and `parse_owning` owns input. Padded input and
+borrow support live in `reflect.json.dom` (`padded_string`/`padded_string_view`
+and `parse_borrowed`).
 
 ```cpp
 export namespace reflect::json::ondemand {
@@ -318,12 +343,17 @@ members are allowed in `value::get<T>()` because the document outlives the view;
 
 The proposal originally described a zero-copy DOM with views and a streaming
 `engine::builder`. The implemented DOM is the arena-backed `reflect.engine`
-document: it has no DOM `as_object`/`as_array` views, no `value::get<T>()`
-member, no `document::source()`, and no streaming `engine::builder` methods.
-Checked access and parity helpers live in `reflect::json` free functions; the
-fluent, streaming-style builder is `reflect::json::builder`; DOM strings are
-arena-copied and valid while the document lives. See `docs/api-reference.md`
-for exact signatures.
+document. It exposes iteration views (`value::elements()` returning
+`array_view`; `value::members()`/`items()` returning `object_view` with
+`member_view` entries) but no `as_object`/`as_array` result views, no
+`value::get<T>()` member, no `document::source()`, and no streaming
+`engine::builder` methods. Checked access and parity helpers live in
+`reflect::json` free functions; the fluent, streaming-style builder is
+`reflect::json::builder`. Owning `parse` copies strings into the document
+arena; `reflect.json.dom::parser::parse_borrowed`/`parse_into_borrowed` return
+documents whose unescaped strings, keys, and raw floating-point tokens
+reference the caller's padded buffer under an explicit lifetime contract. See
+`docs/api-reference.md` for exact signatures.
 
 ```cpp
 export namespace reflect::json {
@@ -357,17 +387,23 @@ engine::result<engine::value> find_path(const engine::value&,
 }
 ```
 
-- Parsed DOM stores strings and keys in a document-owned arena; views stay
-  valid while the document lives. Object lookup is linear (the proposed
-  `padded_input`-backed DOM and O(1) object index were not implemented).
+- Owning parsed DOM stores strings and keys in a document-owned arena; views
+  stay valid while the document lives. `dom::parser::parse_borrowed` and
+  `parse_into_borrowed` instead expose unescaped strings, keys, and raw
+  floating-point tokens as views into the caller's padded buffer (keep it alive
+  and unmodified while the document lives); escaped text is still decoded into
+  document-owned storage. Object lookup is linear; the proposed O(1) object
+  index was not implemented.
 - Checked `get<T>`/`get_path<T>`/`find_path` are JSON-layer free functions that
   convert through `engine::from_value<T>`; parity helpers
   (`get_array`/`get_object`/`get_bool`/`get_int64`/`get_double`/`get_string`/
   `count_elements`) are also free functions in `reflect::json`.
-- Proposed DOM object/array views and streaming `engine::builder` methods
-  (`begin_object`/`begin_array`/`value`/`finish()`) were not implemented.
-  Iteration and streaming construction are provided by the JSON modules
-  (`reflect.json.ondemand` views and `reflect.json.builder`).
+- DOM iteration is provided by `value::elements()`/`members()`/`items()` with
+  `array_view`/`object_view`/`member_view`; the proposed `as_object`/`as_array`
+  result views and streaming `engine::builder` methods (`begin_object`/
+  `begin_array`/`value`/`finish()`) were not implemented under those names.
+  Streaming construction is provided by `reflect.json.builder`, and on-demand
+  also exposes its own views.
 
 ## 5. Reflection and typed API
 
@@ -401,7 +437,8 @@ unknown-key rejection were not implemented. Enums without `reflect_enum` use
 their underlying integer (including boolean underlying types); enums with it
 emit and accept only listed string names, with unknown names/non-strings
 failing with `type_mismatch`. An unlisted enum value passed to
-`engine::to_document` throws `std::invalid_argument`.
+`engine::to_document` throws `std::invalid_argument`;
+`engine::try_to_document` returns `type_mismatch` instead.
 
 The implemented shared options type is:
 
@@ -446,12 +483,14 @@ options and report codes plus paths.
 
 The proposed generic `reflect.engine.scan` and `reflect.engine.ondemand` split
 was not implemented. The implemented module layout is listed in
-`docs/architecture.md`: `reflect.simd`, `reflect.engine`,
-`reflect.engine.reflection`, `reflect.engine.format`, and the format-owned
-`reflect.json.*` modules (`lexer`, `parser`, `serializer`, `reflect`,
-`scanner`, `ondemand`, `clean`, `stream`, `validate`, `builder`, `io`,
-`patch`). The sketches below remain design rationale for a future generic
-format layer.
+`docs/architecture.md`: `reflect.simd`; `reflect.engine`,
+`reflect.engine.reflection`, `reflect.engine.format`; the unified facade
+`reflect.format`; and the format-owned `reflect.json.*` modules (`scanner`,
+`clean`, `ondemand`, `lazy_scan`, `stream`, `validate`, `lexer`, `parser`,
+`float_format`, `serializer`, `reflect`, `builder`, `io`, `patch`, `pointer`,
+`dom`, and `format`), exported by `reflect.json` (except `lexer`) and the
+top-level `reflect` umbrella. The sketches below remain design rationale for a
+future generic format layer.
 
 Pseudo-code of the proposed scan interface (not current API; ISA scanning is
 implemented in `reflect.simd`):
@@ -483,7 +522,7 @@ status section and `docs/api-reference.md` describe the implemented branch.
 | Existing API | Status | Notes |
 | --- | --- | --- |
 | `engine::error{offset, message}` | Kept | Appended `code`, `line`, `column`, `path` defaults |
-| DOM `json::parse(string_view)` | Kept | Returns `result<document>`; DOM strings are arena-copied; lazy mode is `ondemand::parse` |
+| DOM `json::parse(string_view)` | Kept | Returns `result<document>`; owning DOM strings are arena-copied; borrowed zero-copy parsing is `reflect.json.dom::parser::parse_borrowed`; lazy mode is `ondemand::parse` |
 | `doc->root()`, `root["key"]`, `as_string()` | Kept | Views stay valid while the document lives (DOM arena; on-demand input) |
 | `operator[]` missing key, `as_*` | Kept | Null view / unchecked values; `find`, DOM `reflect::json::get<T>`, and pointer helpers return errors |
 | `builder::make_*`, `finish(index)` | Kept | Engine builder unchanged; fluent construction is `reflect::json::builder` with `build()`/`str()` |
@@ -491,8 +530,8 @@ status section and `docs/api-reference.md` describe the implemented branch.
 | ADL `reflect_fields` | Kept | Optional third policy argument was proposed, not implemented; `reflect_enum`/`enum_entry` added |
 | `json::parse<T>(text)` | Kept | Direct typed reader with DOM/on-demand fallback; adds `path`/`code`; optional `parse_options` |
 | `parse<T>` with `string_view` field | Compile-time error | Lifetime bug removed; use `std::string` or `value.get<U>()` |
-| `reflect.json` umbrella | Extended | Also exports on-demand, clean, stream, validate, builder, io, and patch modules |
-| `engine::document`, `engine::value` | Kept | Same names; added parity methods and JSON-layer checked/parity helpers (no DOM views or `value::get<T>`) |
+| `reflect.json` umbrella | Extended | Also exports scanner, clean, on-demand, lazy_scan, stream, validate, parser, float_format, serializer, reflect, builder, io, patch, pointer, dom, and format adapter modules |
+| `engine::document`, `engine::value` | Kept | Same names; added parity methods, DOM iteration views (`elements()`/`members()`/`items()`), and JSON-layer checked/parity helpers (no `value::get<T>`) |
 
 ## 8. Usage gallery
 
@@ -595,13 +634,14 @@ Historical design rationale, not a measured performance claim; see
 `docs/results.md` and `benchmarks/COMPARISON.md` for current measurements,
 including where Reflect leads or trails each library by operation and payload.
 
-- vs simdjson: no `padded_string` ceremony (`ondemand::parse(string_view)`
-  validates without requiring padding); no `simdjson_result` wrapper at every
-  call: chains yield one error-aware `value` and `get<T>()` produces
-  `std::expected<T, error>`; `get<string_view>` always works (zero-copy or
-  stable decoded cache); restartable lookups avoid single-pass traps; errors
-  carry byte offset, line/column, code, JSON Pointer path; reflection is built
-  in. Proposed `take`/`borrow` input helpers were not implemented.
+- vs simdjson: on-demand `parse(string_view)` validates without requiring
+  padding, while padded input is opt-in through `reflect.json.dom`'s
+  `padded_string` (`copy`/`take`) and `padded_string_view` (`borrow`) for
+  borrowed DOM parses; no `simdjson_result` wrapper at every call: chains yield
+  one error-aware `value` and `get<T>()` produces `std::expected<T, error>`;
+  `get<string_view>` always works (zero-copy or stable decoded cache);
+  restartable lookups avoid single-pass traps; errors carry byte offset,
+  line/column, code, JSON Pointer path; reflection is built in.
 - vs glaze: lazy schema-less inspection and typed mapping share one API/diagnostic
   model; on-demand skips unread subtrees; typed parse avoids DOM materialization
   on the direct path (with DOM fallback); module-only, shallow templates keep

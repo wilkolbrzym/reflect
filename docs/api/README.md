@@ -40,6 +40,9 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   parse options.
 - [lexer](json/lexer.md): `reflect.json.lexer` - low-level cursor and token
   kinds.
+- [float format](json/float_format.md): `reflect.json.float_format` -
+  deterministic shortest round-trip float/double formatting primitives used by
+  the serializer.
 - [serializer](json/serializer.md): `reflect.json.serializer` -
   `write_options`, DOM and typed serialization.
 - [JSON reflection](json/reflect.md): `reflect.json.reflect` - JSON aliases,
@@ -90,6 +93,7 @@ The module-level compatibility entry point is
 | `reflect.json.lazy_scan` | `import reflect.json.lazy_scan;` | [json/lazy_scan.md](json/lazy_scan.md) |
 | `reflect.json.lexer` | `import reflect.json.lexer;` | [json/lexer.md](json/lexer.md) |
 | `reflect.json.parser` | `import reflect.json.parser;` | [json/parser.md](json/parser.md) |
+| `reflect.json.float_format` | `import reflect.json.float_format;` | [json/float_format.md](json/float_format.md) |
 | `reflect.json.serializer` | `import reflect.json.serializer;` | [json/serializer.md](json/serializer.md) |
 | `reflect.json.reflect` | `import reflect.json.reflect;` | [json/reflect.md](json/reflect.md) |
 | `reflect.json.builder` | `import reflect.json.builder;` | [json/builder.md](json/builder.md) |
@@ -136,8 +140,10 @@ reflection conversion exceptions are serializing an enum value absent from its
 `reflect_enum` table (`std::invalid_argument`) and serializing a value nested
 beyond `engine::reflection_max_depth` (4096) (`std::length_error` with
 `maximum nesting depth exceeded`) through `engine::to_document` or the
-fallback serialization paths; see [reflection](core/reflection.md) and
-[serializer](json/serializer.md).
+fallback serialization paths; `engine::try_to_document`,
+`reflect::json::try_to_document`, and `reflect::json::try_stringify` return
+the same failures as documented `result` errors with field/index paths; see
+[reflection](core/reflection.md) and [serializer](json/serializer.md).
 
 `error` carries a byte `offset`, human-readable `message`, `error_code code`,
 optional 1-based `line`/`column`, and pointer-like `path`. Path segments use

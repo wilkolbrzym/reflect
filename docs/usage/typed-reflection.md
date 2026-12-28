@@ -78,9 +78,14 @@ int main() {
 With `reflect_enum`, parsing accepts only listed names (`type_mismatch` for
 non-strings or unknown names, message `unknown enum value '<x>'`); an unlisted
 value passed to `to_document`/`stringify` throws `std::invalid_argument`.
-`json::builder::value` catches that conversion exception and latches an error
-instead. Typed `parse<T>` and `ondemand::parse<T>` reject types containing
-`string_view` members at compile time.
+Use the additive fallible helpers `engine::try_to_document`,
+`json::try_to_document`, or `json::try_stringify` to receive a documented
+`result` error (`type_mismatch`, message
+`enum value is not listed in reflect_enum`, with field/index path prefixes)
+instead of an exception. `json::builder::value` catches that conversion
+exception and latches an error instead. Typed `parse<T>` and
+`ondemand::parse<T>` reject types containing `string_view` members at compile
+time.
 
 ## Typed parse errors and options
 
@@ -137,7 +142,10 @@ with `~0`/`~1` escaping. DOM conversion errors use offset 0 because DOM nodes
 do not retain source offsets; on-demand typed parsing locates errors against
 its source input. `reflect::json::to_document<T>`, `from_document<T>`, and
 `from_value<T>` are convenience wrappers over the engine reflection functions
-`reflect::engine::to_document`, `from_document`, and `from_value`.
+`reflect::engine::to_document`, `from_document`, and `from_value`;
+`reflect::json::try_to_document<T>` wraps `reflect::engine::try_to_document`
+for fallible document conversion, and `reflect::json::try_stringify<T>` wraps
+the same fallible conversion path for typed JSON output.
 
 ## Depth limit
 
@@ -216,5 +224,5 @@ to guarantee duplicate detection. On-demand direct typed extraction of flat
 use DOM/value extraction when duplicate detection is required.
 
 See the runnable example `examples/typed/reflection.cpp` and
-[../api-reference.md](../api-reference.md) for the complete reflection
-surface.
+[../api/core/reflection.md](../api/core/reflection.md) for the complete
+reflection surface.
