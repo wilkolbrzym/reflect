@@ -108,6 +108,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **json, parser, performance, simd:** Performance: Append stage2 tokens without zero-filling tape ([#221](https://github.com/wilkolbrzym/reflect/pull/221)).
 - **docs:** Docs: Clarify API reference index and refresh test metrics ([#539](https://github.com/wilkolbrzym/reflect/pull/539)).
 - **docs:** Docs: Align architecture and design docs with implementation ([#527](https://github.com/wilkolbrzym/reflect/pull/527)).
+- **docs:** Docs: Align lazy scan contract with implementation ([#532](https://github.com/wilkolbrzym/reflect/pull/532)).
 
 ### Fixed
 
