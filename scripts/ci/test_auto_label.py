@@ -94,6 +94,17 @@ def main() -> int:
         {"area: docs", "type: docs"},
         "benchmark markdown plus JSON docs",
     )
+    expect(["tests/README.md"], {"area: docs", "type: docs"}, "tests markdown")
+    expect(
+        ["tests/framework/README.md"],
+        {"area: docs", "type: docs"},
+        "nested tests markdown",
+    )
+    expect(
+        ["examples/README.md"],
+        {"area: docs", "type: docs"},
+        "examples markdown",
+    )
 
     # Source mappings.
     expect(["src/formats/json/parser.cppm"], {"area: parser"}, "json parser")
