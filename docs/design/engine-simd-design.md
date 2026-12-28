@@ -441,9 +441,9 @@ class value {
 
 - Escaped strings: `as_string()` returns decoded string content. Unescaped
   strings and keys are zero-copy views into the input; escaped strings are
-  decoded once into a per-document decoded cache (deque-backed with stable
-  element addresses). There is no public `decode_string` member; DOM uses its
-  own decoder into its arena.
+  decoded once into a per-document cache of uniquely owned entries kept at
+  stable addresses and indexed by an open-addressing table. There is no public
+  `decode_string` member; DOM uses its own decoder into its arena.
 - Numbers parse on access with the Eisel-Lemire and SWAR fast paths and a
   `std::from_chars` fallback; grammar was checked at build, so lazy conversion
   errors are only `not_an_integer` / `number_out_of_range` with the lexeme
