@@ -781,6 +781,38 @@ same value categories as engine reflection:
   function-local enum/metadata caches and the synchronized per-document caches
   described above.
 
+## Module ABI and class layout
+
+`reflect.json.ondemand` exports C++26 module types, not a stable binary ABI.
+Under the project [module ABI and layout policy](../../architecture.md#module-abi-and-layout-policy),
+the size, alignment, and member offsets of exported classes are implementation
+details of the exact source, compiler, standard library, and build
+configuration. They may change between releases and are not part of any
+compatibility freeze:
+
+- `document` owns the structural tape and mutable lookup/position caches;
+  changing cache capacity or synchronization strategy changes its layout.
+  The positional-cache update (PR #311) changed its inline cache from 8 to 16
+  seqlock-published atomic slots and removed `position_cache_next_`.
+- `owning_document` embeds `document`, so it inherits every `document` layout
+  change.
+- `array_view` holds pointers into the document and its tape; adding internal
+  positional-cache state such as the private `array_token_` member changes its
+  layout.
+- `value`, `raw_json_string`, and `object_lookup` are handle/cursor types whose
+  layouts are likewise not ABI-stable.
+
+Consumers must rebuild all module interface units (BMIs) and object files that
+use these types whenever Reflect, the compiler, the standard library, or the
+build configuration changes. Do not mix prebuilt BMIs or objects from different
+Reflect revisions. No module ABI version is currently defined.
+
+Exact sizes and alignments are intentionally not recorded here because they are
+not contract and change with internal implementation choices; for example,
+positional-cache or error-location cache additions change `document` and every
+type that embeds it. Consumers should never treat an observed `sizeof` or
+`alignof` value as a compatibility promise.
+
 ## Usage
 
 ```cpp
