@@ -1603,12 +1603,14 @@ def check_embedded_cmake_paths(root: Path, errors: list[str]) -> None:
         )
 
 
-def workflow_event_path_filters(workflow_text: str) -> dict[str, list[str]]:
-    """Extract ``on.<event>.paths`` patterns from a workflow definition."""
-    filters: dict[str, list[str]] = {}
+def workflow_event_path_filters(
+    workflow_text: str,
+) -> dict[str, dict[str, list[str]]]:
+    """Extract ``on.<event>.paths`` and ``paths-ignore`` patterns."""
+    filters: dict[str, dict[str, list[str]]] = {}
     in_on = False
     event: str | None = None
-    in_paths = False
+    filter_key: str | None = None
     for raw_line in workflow_text.splitlines():
         line = raw_line.rstrip()
         stripped = line.lstrip()
@@ -1618,22 +1620,23 @@ def workflow_event_path_filters(workflow_text: str) -> dict[str, list[str]]:
         if indent == 0:
             in_on = stripped == "on:"
             event = None
-            in_paths = False
+            filter_key = None
             continue
         if not in_on:
             continue
         if indent == 2 and stripped.endswith(":"):
             event = stripped[:-1].strip()
-            in_paths = False
+            filter_key = None
             continue
         if indent == 4:
-            in_paths = event is not None and stripped == "paths:"
-            if in_paths:
-                filters[event] = []
+            filter_key = None
+            if event is not None and stripped in {"paths:", "paths-ignore:"}:
+                filter_key = stripped[:-1]
+                filters.setdefault(event, {})[filter_key] = []
             continue
         if (
             event is not None
-            and in_paths
+            and filter_key is not None
             and indent == 6
             and stripped.startswith("- ")
         ):
@@ -1644,7 +1647,7 @@ def workflow_event_path_filters(workflow_text: str) -> dict[str, list[str]]:
                 and value[0] in {"'", '"'}
             ):
                 value = value[1:-1]
-            filters[event].append(value)
+            filters[event][filter_key].append(value)
     return filters
 
 
@@ -1659,7 +1662,12 @@ def check_benchmark_workflow_paths(root: Path, errors: list[str]) -> None:
     required_positive = ("src/**", "benchmarks/**")
     required_negative = ("!src/**/*.md", "!benchmarks/**/*.md")
     for event in ("push", "pull_request"):
-        paths = filters.get(event)
+        event_filters = filters.get(event, {})
+        if "paths" in event_filters and "paths-ignore" in event_filters:
+            errors.append(
+                f"{workflow_name} {event} must not define both paths and paths-ignore"
+            )
+        paths = event_filters.get("paths")
         if not paths:
             errors.append(
                 f"{workflow_name} {event} path filters missing"

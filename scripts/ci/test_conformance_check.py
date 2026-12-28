@@ -1555,6 +1555,20 @@ def main() -> int:
             encoding="utf-8",
         ),
     )
+    expect_error(
+        "benchmark workflow paths and paths-ignore",
+        lambda root: (root / ".github" / "workflows" / "benchmarks.yml").write_text(
+            (root / ".github" / "workflows" / "benchmarks.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "  pull_request:\n    paths:\n",
+                "  pull_request:\n    paths-ignore:\n      - \"docs/**\"\n    paths:\n",
+                1,
+            ),
+            encoding="utf-8",
+        ),
+        "benchmarks.yml pull_request must not define both paths and paths-ignore",
+    )
 
     if failures:
         for failure in failures:
