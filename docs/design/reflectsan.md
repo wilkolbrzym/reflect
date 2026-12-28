@@ -652,7 +652,10 @@ A fatal violation in `fuzz` mode or via the CLI writes:
 - `command.txt`: replay command line with the same options.
 
 The implemented `write_replay_artifact` emits these four files deterministically
-and is called by the fatal handler in `fuzz` mode before aborting.
+and is called by the fatal handler in `fuzz` mode before aborting. Files are
+staged in a temporary sibling directory and published by rename only after all
+four writes succeed; failures remove the staging directory and leave no partial
+artifact directory.
 
 The artifact name is derived from the content hash, so identical violations
 deduplicate deterministically. Corpus promotion is manual: reduced inputs and

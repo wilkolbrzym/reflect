@@ -149,7 +149,8 @@ renderers use the same buffer contract, and `reflectsan_rt_replay_sha256`
 writes 64 lowercase hex digits plus a NUL terminator. Replay artifact writing
 uses fixed `reflectsan_rt_replay_artifact` and `reflectsan_rt_replay_error`
 outputs and writes the same four files under `<artifact_dir>/<sha256>/` as the
-module writer; error details are deterministic and exclude absolute paths.
+module writer with the same staging, publication, and cleanup contract; error
+details are deterministic and exclude absolute paths.
 
 Tests are `tests/sanitize/reflectsan_rt_c_test.c`, a C11 executable linked
 only against `reflectsan_rt` to prove independent use without the module, and
@@ -420,6 +421,22 @@ regardless of where artifacts are written. `write_replay_artifact` writes
 input size, SHA-256, the first error entry or `null`, and a deterministic
 replay command. No timestamps, hostnames, or absolute paths are included. A
 fatal violation in `fuzz` mode writes the artifact before aborting.
+
+Both writers stage all four files in a temporary sibling directory
+`<artifact_dir>/.<sha256>.tmp/` and publish the completed directory by renaming
+it to `<artifact_dir>/<sha256>/`. If any write, validation, or rename fails,
+the staging directory is removed and no partial artifact directory is left
+behind; an existing artifact directory is unchanged when validation fails
+before publication. Before publishing over an existing artifact directory, an
+existing entry at any of the four artifact file paths is accepted only when it
+is a regular file; directories and symlinks fail with detail
+`failed to write <name>` without publishing staged files. On success an
+existing artifact directory for the same hash is replaced as a whole.
+Directory creation or publication failures report
+`REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR` with detail
+`failed to create artifact directory` or
+`failed to publish artifact directory`; the module writer returns an empty
+result on any filesystem failure.
 
 The same deterministic replay contracts are exposed by `reflectsan_rt`:
 `reflectsan_rt_replay_canonical_options`, `reflectsan_rt_replay_command`,
