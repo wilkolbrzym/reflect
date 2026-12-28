@@ -211,12 +211,16 @@ def scope_for_path(path: str) -> str:
         return "build"
     if path.startswith("scripts/"):
         return "tooling"
+    if path.startswith("benchmarks/") and path.endswith(".md"):
+        return "docs-only"
     if path.startswith("benchmarks/"):
         return "benchmark-only"
     if path.startswith("tests/"):
         return "tests"
     if path.startswith("examples/"):
         return "examples"
+    if path.startswith("src/") and path.endswith(".md"):
+        return "docs-only"
     if path.startswith("src/"):
         return "core"
     if is_doc_scope_path(path):
@@ -410,6 +414,7 @@ def dependencies(label: str) -> set[str]:
             "clean",
             "final",
             "io",
+            "lazy_scan",
             "ondemand",
             "parser",
             "reflection",
@@ -430,6 +435,7 @@ def dependencies(label: str) -> set[str]:
             "validate",
             "perf_typed",
             "inheritance",
+            "lazy_scan",
         },
         "stream": {
             "api",
@@ -651,6 +657,7 @@ TEST_LABEL_MAP = {
     "tests/simd/test_simd_avx512.cpp": {"simd"},
     "tests/scanner/test_scanner.cpp": {"scanner"},
     "tests/ondemand/test_ondemand.cpp": {"ondemand"},
+    "tests/ondemand/test_lazy_scan.cpp": {"lazy_scan"},
     "tests/stream/test_stream.cpp": {"stream"},
     "tests/stream/test_validate.cpp": {"validate"},
     "tests/engine/test_format.cpp": {"format"},
@@ -672,7 +679,8 @@ TEST_LABEL_MAP = {
     "tests/builder/test_io.cpp": {"io"},
     "tests/api/test_api_modern.cpp": {"api"},
     "tests/api/test_api_edge.cpp": {"api"},
-    "tests/ondemand/test_dom_api.cpp": {"dom_api"},
+    "tests/api/test_format_api.cpp": {"format"},
+    "tests/ondemand/test_dom_api.cpp": {"dom_api", "ondemand"},
     "tests/patch/test_patch.cpp": {"patch"},
     "tests/pointer/test_pointer.cpp": {"api"},
     "tests/stability/test_stability.cpp": {"stability"},
@@ -696,7 +704,14 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         or path.startswith("cmake/")
     ):
         return True, {FULL}
-    if path in DOC_FILES or path.startswith(DOC_PREFIXES):
+    if (
+        path in DOC_FILES
+        or path.startswith(DOC_PREFIXES)
+        or (
+            path.startswith(("src/", "benchmarks/"))
+            and path.endswith(".md")
+        )
+    ):
         return False, set()
     if path.startswith("src/engine/engine.cppm"):
         return True, {FULL}
@@ -714,6 +729,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"scanner", "ondemand", "parser", "reflection"}
     if path.startswith("src/formats/json/ondemand.cppm"):
         return True, {"ondemand"}
+    if path.startswith("src/formats/json/lazy_scan.cppm"):
+        return True, {"lazy_scan", "ondemand", "scanner"}
     if path.startswith("src/formats/json/stream.cppm"):
         return True, {"stream"}
     if path.startswith("src/formats/json/validate.cppm"):
@@ -722,6 +739,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"lexer", "parser", "reflection"}
     if path.startswith("src/formats/json/parser.cppm"):
         return True, {"parser", "reflection"}
+    if path.startswith("src/formats/json/float_format"):
+        return True, {"serializer", "reflection"}
     if path.startswith("src/formats/json/serializer.cppm"):
         return True, {"serializer", "reflection"}
     if path.startswith("src/formats/json/reflect.cppm"):
@@ -738,10 +757,15 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"api"}
     if path.startswith("src/formats/json/dom.cppm"):
         return True, {"dom", "parser", "stream", "validate"}
+    if path.startswith("src/format/format.cppm"):
+        return True, {"format"}
+    if path.startswith("src/formats/json/format.cppm"):
+        return True, {"format", "reflection"}
     if path.startswith("src/formats/json/json.cppm"):
         return True, {
             "scanner",
             "ondemand",
+            "lazy_scan",
             "stream",
             "validate",
             "parser",
@@ -762,7 +786,7 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"examples"}
     if path.startswith("benchmarks/"):
         return True, set()
-    if path.startswith("src/") and path.endswith((".cppm", ".cpp", ".hpp", ".h")):
+    if path.startswith("src/"):
         return True, {FULL}
     return False, set()
 
@@ -791,6 +815,7 @@ AREA_LABEL_TESTS = {
         "clean",
         "dom",
         "io",
+        "lazy_scan",
         "ondemand",
         "parser",
         "patch",

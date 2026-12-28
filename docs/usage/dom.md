@@ -33,6 +33,32 @@ int main() {
 }
 ```
 
+## Padded input and stateful parser facade
+
+`reflect.json.dom` provides `padded_string` and `padded_string_view` for
+callers that stage inputs with the required trailing padding, plus a stateful
+`reflect::json::dom::parser` facade:
+
+```cpp
+#include <string_view>
+import reflect;
+
+int main() {
+  const reflect::json::dom::padded_string input =
+      reflect::json::dom::padded_string::copy("{\"a\":1}");
+  reflect::json::dom::parser parser;
+  auto doc = parser.parse(input);
+  return doc && parser.is_valid(input) ? 0 : 1;
+}
+```
+
+`dom::parser::parse` accepts both `std::string_view` and `padded_string` /
+`padded_string_view`, while `parse_many`, `validate`, and `is_valid` forward
+to the same parser/stream contracts as the top-level APIs. `padded_string` is
+move-only, exposes zero-filled readable padding, and reuses its allocation
+through `assign()` and `reserve()`. See [dom.md](../api/json/dom.md) for the
+full facade contract.
+
 ## DOM value API
 
 `document::root()` returns a `value`. Missing keys and out-of-range indices

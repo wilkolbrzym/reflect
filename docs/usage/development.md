@@ -64,7 +64,7 @@ Focused test sources are organized by domain under `tests/<domain>/`
 so on). Tests are named with `// @test` markers and grouped by labels:
 `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`, `validate`,
 `parser`, `serializer`, `reflection`, `inheritance`, `format`, `clean`,
-`builder`, `io`, `patch`, `dom_api`, `stability`, `final`, `perf_dom`,
+`builder`, `io`, `patch`, `dom`, `dom_api`, `stability`, `final`, `perf_dom`,
 `perf_typed`, `perf_simd`, `api`, `style`, and `architecture`.
 
 Examples are registered with CTest as `examples.<name>` tests when both
@@ -89,8 +89,10 @@ number validator.
 Changes under `examples/` require a build and select the `examples` label
 (plus the always-on `style` and `architecture` labels); changes under
 `benchmarks/` require a build but select only `style` and `architecture`.
-Documentation changes under `docs/`, including `docs/usage/`, do not trigger a
-build. `scripts/ci/test_select_tests.py` verifies these mappings.
+Markdown documentation files under `src/` and `benchmarks/` are docs-only and
+do not trigger a build. Documentation changes under `docs/`, including
+`docs/usage/`, do not trigger a build. `scripts/ci/test_select_tests.py`
+verifies these mappings.
 
 Pull request labels are part of the same plan and take precedence only by
 adding coverage: changed files set the baseline, and labels can add suites or
@@ -99,12 +101,15 @@ the matching suites; `needs tests`, `regression`, `area: build`, and `type:
 breaking`, `type: build`, `type: revert`, or `type: security` select the full
 suite. `needs benchmark`, `type: performance`, and `area: performance` select the
 performance suites and set the benchmark hint. `needs fuzzing` runs the Fuzz
-workflow for 2 minutes per target on pull requests. `needs docs`, `codeql`,
-`compiler:*`, `platform:*`, `priority:*`, and merge labels produce deterministic
-plan outputs consumed by the `Label guidance` job; conflicting priorities select
-the highest (`critical`, `high`, `medium`, `low`, `backlog`), conflicting
-`merge:*` labels report `conflict`, and `do not merge` sets `hold_merge` and
-`merge_when_green=false` without skipping CI. Unknown labels are ignored with a plan note.
+workflow for pull requests with the adaptive per-target budget described below
+(0, 2, 3, or 5 minutes depending on scope; `priority: high` or
+`priority: critical` adds 3 minutes, with a 10-minute ceiling). `needs docs`,
+`codeql`, `compiler:*`, `platform:*`, `priority:*`, and merge labels produce
+deterministic plan outputs consumed by the `Label guidance` job; conflicting
+priorities select the highest (`critical`, `high`, `medium`, `low`, `backlog`),
+conflicting `merge:*` labels report `conflict`, and `do not merge` sets
+`hold_merge` and `merge_when_green=false` without skipping CI. Unknown labels
+are ignored with a plan note.
 
 ### Adaptive test and sanitizer budgets
 
@@ -212,7 +217,7 @@ CTest run on the same tree:
 | Label-triggered Fuzz run, 4 targets at 2 min each (run 51579196934) | 121-122 s per target; build 26-46 s |
 | Manual Sanitizer stress runs, 60 min budget (runs 51369046365, 51343336701, 51323265322) | 61-65 min job time, success at deadline |
 | ReflectSan `full` witness Release build, GCC 16, all tests and tools (local shared 4 vCPU host, 2026-12-24) | 1675.9 s (27.9 min) build; reflect core library 2.0 min |
-| ReflectSan witness overhead over normal Release, 2026-12-24 benchmark protocol | 1.28-1.49x on parse/ondemand workloads |
+| ReflectSan witness overhead over normal Release, 2026-12-25 matrix (revision cfda1b1; docs/design/reflectsan-benchmark.md) | 1.08-2.16x overall; 1.23-2.16x on parse/ondemand workloads |
 
 Calibration rules:
 
@@ -244,8 +249,10 @@ Calibration rules:
   `job_timeout_reflectsan`. The measured full witness Release build took
   27.9 min on the shared 4 vCPU host, while the existing normal full-suite
   CTest baselines are 85.7 s locally and 8.9-24.5 s on CI; witness overhead is
-  1.28-1.49x on parse/ondemand workloads. The 10-minute floor is about 7x the
-  slowest normal full-suite local baseline and bounds targeted selections;
+  1.08-2.16x overall and 1.23-2.16x on parse/ondemand workloads
+  (docs/design/reflectsan-benchmark.md, revision cfda1b1). The 10-minute floor
+  is about 7x the slowest normal full-suite local baseline and bounds targeted
+  selections;
   rows are 15/20/30/40/25 minutes (benchmark-only, targeted, core-targeted,
   full, CI/tooling full), giving a 60-minute job ceiling for the full row that
   covers the measured 27.9-minute build, setup, and suite with margin. The
@@ -253,10 +260,11 @@ Calibration rules:
   60-minute ceiling; the maximum job timeout ceiling is 80 minutes).
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
-changed paths and preserves existing labels. The `Auto-label pull requests`
-workflow runs in the base branch context and never executes pull request code.
-`scripts/ci/test_auto_label.py` verifies path mappings, Dependabot labels,
-existing-label handling, and fallbacks.
+changed paths and preserves existing labels. Markdown files under `src/` and
+`benchmarks/` receive `area: docs` labels instead of source or benchmark
+labels. The `Auto-label pull requests` workflow runs in the base branch context
+and never executes pull request code. `scripts/ci/test_auto_label.py` verifies
+path mappings, Dependabot labels, existing-label handling, and fallbacks.
 
 `scripts/ci/style_check.py` enforces no emoji, no tabs/trailing whitespace,
 modules-only library sources, format-agnostic engine/SIMD layers, umbrella
@@ -281,7 +289,8 @@ CI workflows:
   in the base branch context without checking out pull request code.
 - `.github/workflows/benchmarks.yml`: native x86 ISA matrix, AVX-512 under
   Intel SDE 10.17, QEMU x86 CPU models, native ARM64 NEON, and aggregate
-  benchmark summary.
+  benchmark summary; path filters exclude markdown documentation under `src/`
+  and `benchmarks/`.
 - `.github/workflows/fuzz.yml`: label-triggered libFuzzer runs with validated
   adaptive `budget_fuzz`/`job_timeout_fuzz` bounds and manual 60-minute
   dispatches validated through the same plan contract.

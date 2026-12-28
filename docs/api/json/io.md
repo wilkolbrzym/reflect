@@ -116,9 +116,14 @@ All filesystem and read-limit failures return `engine::error` with
 - Write/flush failure: `failed while writing file '<path>'`.
 - Close failure: `failed while closing file '<path>'`.
 
-Parse/serialize errors are propagated unchanged (parser diagnostics for
-`parse_file`; `stringify` is non-failing for valid DOM values except resource
-exceptions such as `std::bad_alloc`).
+Parse errors are propagated unchanged (parser diagnostics for `parse_file`).
+`write_file` serializes with `reflect::json::stringify(doc_or_value, options)`
+without catching option-validation failures: `write_options` with
+`pretty = true` and `indent > reflect::json::max_pretty_indent` (65536) throws
+`std::invalid_argument` with message
+`write_options::indent exceeds maximum supported value`, and no file is opened.
+Otherwise `stringify` is non-failing for valid DOM values except resource
+exceptions such as `std::bad_alloc`.
 
 ## Ownership and thread safety
 

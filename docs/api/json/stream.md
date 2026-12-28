@@ -270,3 +270,24 @@ using stream::stream_options;
   iterators concurrently from multiple threads on the same stream. Separate
   streams and parsed documents are independent. String views returned from
   documents refer to the shared input; keep it alive for their lifetime.
+
+## Module ABI and class layout
+
+Stream classes embed on-demand document state, so they follow the project
+[module ABI and layout policy](../../architecture.md#module-abi-and-layout-policy)
+and are not binary-layout-stable:
+
+- `stream_document` embeds `ondemand::document`, so a layout change to
+  `ondemand::document` changes `stream_document`.
+- `document_stream` stores `std::optional<stream_document>`, and
+  `owning_document_stream` embeds `document_stream`; both inherit those layout
+  changes transitively.
+
+The positional-cache update (PR #311) changed `ondemand::document` and
+therefore changed the layouts of all three stream classes; later internal cache
+additions to `ondemand::document` change them again. Exact sizes and
+alignments are intentionally not recorded because they are not contract.
+Consumers must rebuild BMIs and object files against matching Reflect sources,
+compiler, standard library, and build flags; do not mix prebuilt artifacts
+across Reflect revisions or treat observed `sizeof` or `alignof` values as
+compatibility promises.

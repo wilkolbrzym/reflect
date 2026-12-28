@@ -3287,6 +3287,134 @@ std::string od_simd_replace_utf8_e_acute(std::string_view text) {
       }
     }};
 
+// @test ondemand.direct_reader.word_lane_order
+[[maybe_unused]] static const registrar test_ondemand_direct_reader_word_lane{
+    "ondemand.direct_reader.word_lane_order", [] {
+      const auto wrap = [](std::string_view raw_body, int code) {
+        std::string input{"{\"text\":\""};
+        input.append(raw_body);
+        input += "\",\"code\":";
+        input += std::to_string(code);
+        input.push_back('}');
+        return input;
+      };
+      const auto expect_value = [&](std::string_view input,
+                                    std::string_view expected_text, int code) {
+        const od_text_record_t direct =
+            parse_typed<od_text_record_t>(input);
+        check_eq(direct.text, std::string{expected_text});
+        check_eq(direct.code, code);
+        const document doc = parse_doc(input);
+        const auto tape = doc.root().get<od_text_record_t>();
+        check(tape.has_value(), "tape lane-order string");
+        if (tape) {
+          check_eq(tape->text, std::string{expected_text});
+          check_eq(tape->code, code);
+        }
+      };
+      const auto expect_error = [&](std::string_view input) {
+        auto direct =
+            reflect::json::ondemand::parse<od_text_record_t>(input);
+        auto canonical = reflect::json::ondemand::parse(input);
+        check(!direct.has_value(), "raw control rejected by typed parse");
+        check(!canonical.has_value(),
+              "raw control rejected by document parse");
+        if (!direct && !canonical) {
+          check_eq(direct.error().offset, canonical.error().offset);
+        }
+      };
+      constexpr char control_bytes[] = {'\x01', '\x1f'};
+      for (std::size_t lane = 0; lane < 8; ++lane) {
+        for (const char special : {'"', '\\'}) {
+          std::string raw(32, 'b');
+          raw[lane] = '\\';
+          raw[lane + 1] = special;
+          std::string expected(32, 'b');
+          expected[lane] = special;
+          expected.erase(expected.begin() +
+                         static_cast<std::ptrdiff_t>(lane + 1));
+          expect_value(wrap(raw, 11), expected, 11);
+        }
+        for (const char control : control_bytes) {
+          static constexpr char digits[] = "0123456789abcdef";
+          const unsigned char byte = static_cast<unsigned char>(control);
+          std::string raw(24, 'c');
+          raw[lane] = '\\';
+          raw[lane + 1] = 'u';
+          raw[lane + 2] = '0';
+          raw[lane + 3] = '0';
+          raw[lane + 4] = digits[byte >> 4U];
+          raw[lane + 5] = digits[byte & 0x0FU];
+          std::string expected(19, 'c');
+          expected[lane] = control;
+          expect_value(wrap(raw, 12), expected, 12);
+        }
+      }
+      for (std::size_t lane = 0; lane < 6; ++lane) {
+        for (const char special : {'"', '\\'}) {
+          std::string raw(lane, 'a');
+          raw += '\\';
+          raw.push_back(special);
+          raw.append(5 - lane, 'b');
+          std::string expected(lane, 'a');
+          expected.push_back(special);
+          expected.append(5 - lane, 'b');
+          expect_value(wrap(raw, 15), expected, 15);
+        }
+      }
+      for (std::size_t lane = 0; lane < 2; ++lane) {
+        for (const char control : control_bytes) {
+          static constexpr char digits[] = "0123456789abcdef";
+          const unsigned char byte = static_cast<unsigned char>(control);
+          std::string raw(lane, 'a');
+          raw += "\\u00";
+          raw.push_back(digits[byte >> 4U]);
+          raw.push_back(digits[byte & 0x0FU]);
+          std::string expected(lane, 'a');
+          expected.push_back(control);
+          expect_value(wrap(raw, 16), expected, 16);
+        }
+      }
+      const std::string prefix(64, 'a');
+      for (std::size_t lane = 0; lane < 8; ++lane) {
+        std::string raw = prefix;
+        raw += "\xC3\xA9";
+        raw.append(lane, 'b');
+        raw += "\\\"";
+        std::string expected = prefix;
+        expected += "\xC3\xA9";
+        expected.append(lane, 'b');
+        expected.push_back('"');
+        expect_value(wrap(raw, 13), expected, 13);
+        std::string raw_control = prefix;
+        raw_control += "\xC3\xA9";
+        raw_control.append(lane, 'd');
+        raw_control += "\\u001f";
+        std::string expected_control = prefix;
+        expected_control += "\xC3\xA9";
+        expected_control.append(lane, 'd');
+        expected_control.push_back('\x1f');
+        expect_value(wrap(raw_control, 14), expected_control, 14);
+      }
+      for (std::size_t lane = 0; lane < 7; ++lane) {
+        for (const char control : control_bytes) {
+          std::string content(7, 'a');
+          content[lane] = control;
+          expect_error(wrap(content, 7));
+        }
+      }
+      for (std::size_t lane = 0; lane < 7; ++lane) {
+        for (const char control : control_bytes) {
+          std::string raw = prefix;
+          raw += "\xC3\xA9";
+          raw.append(lane, 'b');
+          raw.push_back(control);
+          raw.append(6 - lane, 'b');
+          expect_error(wrap(raw, 8));
+        }
+      }
+    }};
+
 // @test ondemand.simd.long_key_lookup
 [[maybe_unused]] static const registrar test_ondemand_simd_long_key_lookup{
     "ondemand.simd.long_key_lookup", [] {
@@ -3773,6 +3901,163 @@ std::string od_simd_replace_utf8_e_acute(std::string_view text) {
       const document empty_array = parse_doc("[]");
       check(!empty_array.root()[0].valid(), "empty array index invalid");
       check_eq(empty_array.root().size(), std::size_t{0});
+    }};
+
+
+// @test ondemand.positional.at_rewind_parity
+[[maybe_unused]] static const registrar test_ondemand_positional_at_rewind_parity{
+    "ondemand.positional.at_rewind_parity", [] {
+      const std::string input =
+          "[0,[10,11,{\"deep\":12}],{\"a\":1,\"b\":[2,3]},\"s\","
+          "[4,[5,6]],99,{\"k\":7},8,9,10,11,[12,13]]";
+      const document doc = parse_doc(input);
+      const value root = doc.root();
+      const auto array_result = doc.get_array();
+      check(array_result.has_value(), "document array view");
+      if (!array_result) {
+        return;
+      }
+      const auto array = *array_result;
+      const std::size_t count = array.count_elements();
+      check_eq(count, root.size());
+      check_eq(count, std::size_t{12});
+
+      // Repeated rewind plus document.at, value.at, and array.at must match
+      // operator[] in forward and reverse order across cached positions.
+      for (int round = 0; round < 4; ++round) {
+        for (int direction = 0; direction < 2; ++direction) {
+          doc.rewind();
+          for (std::size_t step = 0; step < count; ++step) {
+            const std::size_t index =
+                direction == 0 ? step : count - 1U - step;
+            const value via_doc = doc.at(index);
+            const value via_value = root.at(index);
+            const value via_array = array.at(index);
+            const value via_subscript = root[index];
+            check_eq(via_doc.valid(), via_subscript.valid());
+            check_eq(via_value.valid(), via_subscript.valid());
+            check_eq(via_array.valid(), via_subscript.valid());
+            if (!via_subscript.valid()) {
+              continue;
+            }
+            check_eq(via_doc.offset(), via_subscript.offset());
+            check_eq(via_value.offset(), via_subscript.offset());
+            check_eq(via_array.offset(), via_subscript.offset());
+            check_eq(via_doc.type(), via_subscript.type());
+            check_eq(via_doc.current_depth(), via_subscript.current_depth());
+            check_eq(via_doc.size(), via_subscript.size());
+            if (via_subscript.is_int64()) {
+              check_eq(via_doc.as_int64(), via_subscript.as_int64());
+            }
+          }
+        }
+      }
+      check_eq(*doc.at(1).at(2)["deep"].get_int64(), std::int64_t{12});
+      check_eq(*root.at(1).at(2)["deep"].get_int64(), std::int64_t{12});
+      check_eq(*array.at(2)["b"].at(1).get_int64(), std::int64_t{3});
+      const auto nested_array_result = doc.at(1).get_array();
+      check(nested_array_result.has_value(), "nested array view");
+      if (nested_array_result) {
+        const auto nested_array = *nested_array_result;
+        check_eq(*nested_array.at(2)["deep"].get_int64(), std::int64_t{12});
+        check(!nested_array.at(3).valid(), "nested array at out of range");
+        check(!nested_array.at(std::size_t{1000}).valid(),
+              "nested array at large out of range");
+      }
+
+      // Bounds, type, pointer overload, and integral conversion semantics.
+      doc.rewind();
+      check(!doc.at(count).valid(), "document at out of range");
+      check(!array.at(count).valid(), "array at out of range");
+      check(!doc.at(std::size_t{1000}).valid(), "document at large index");
+      check(!root.at(std::size_t{1000}).valid(), "value at large index");
+      check(!doc.at(-1).valid(), "negative document index");
+      check(!root.at(-1).valid(), "negative value index");
+      for (int round = 0; round < 3; ++round) {
+        doc.rewind();
+        check(!doc.at(count + 4U).valid(), "repeated out of range");
+        check(!array.at(count + 4U).valid(), "repeated array out of range");
+      }
+      check_eq(*doc.at(std::string_view{"/1/2/deep"}).get_int64(),
+               std::int64_t{12});
+      check_eq(*doc.at("/5").get_int64(), std::int64_t{99});
+      check(!doc.at("/99").valid(), "document pointer out of range");
+      check(doc.at(std::string_view{}).valid(), "empty pointer root");
+
+      const document object_doc = parse_doc("{\"a\":1}");
+      const value object_root = object_doc.root();
+      object_doc.rewind();
+      check(!object_doc.at(0).valid(), "document at on object root");
+      check(!object_root.at(0).valid(), "value at on object");
+      check_eq(*object_doc.at("/a").get_int64(), std::int64_t{1});
+      const document scalar_doc = parse_doc("42");
+      scalar_doc.rewind();
+      check(!scalar_doc.at(0).valid(), "document at on scalar root");
+      check(!scalar_doc.root().at(0).valid(), "value at on scalar");
+      const auto scalar_view = scalar_doc.root().elements();
+      check(scalar_view.empty(), "scalar elements view empty");
+      check(!scalar_view.at(0).valid(), "empty elements view at");
+      const document empty_doc = parse_doc("[]");
+      empty_doc.rewind();
+      check(!empty_doc.at(0).valid(), "empty array document at");
+      check(!empty_doc.root().elements().at(0).valid(),
+            "empty array view at");
+      document invalid_doc;
+      invalid_doc.rewind();
+      check(!invalid_doc.at(0).valid(), "invalid document at");
+      check(!invalid_doc.root().elements().at(0).valid(),
+            "invalid document array view at");
+
+      auto owned = reflect::json::ondemand::parse_owning(input);
+      check(owned.has_value(), "owning positional parse");
+      if (owned) {
+        owned->rewind();
+        check_eq(*owned->at(5).get_int64(), std::int64_t{99});
+        check_eq(*owned->at(1).at(2)["deep"].get_int64(),
+                 std::int64_t{12});
+        const auto owned_array_result = owned->get_array();
+        check(owned_array_result.has_value(), "owning array view");
+        if (owned_array_result) {
+          check_eq(owned_array_result->count_elements(), count);
+          check_eq(*owned_array_result->at(11).at(1).get_int64(),
+                   std::int64_t{13});
+          check(!owned_array_result->at(count).valid(),
+                "owning array at out of range");
+        }
+        check(!owned->at(count).valid(), "owning document at out of range");
+      }
+
+      std::string deep;
+      deep.reserve(256);
+      for (int level = 0; level < 128; ++level) {
+        deep.push_back('[');
+      }
+      deep.push_back('7');
+      for (int level = 0; level < 128; ++level) {
+        deep.push_back(']');
+      }
+      const document deep_doc = parse_doc(deep);
+      for (int round = 0; round < 3; ++round) {
+        deep_doc.rewind();
+        value nested = deep_doc.at(0);
+        int descended = 0;
+        while (nested.is_array()) {
+          const auto view = *nested.get_array();
+          check_eq(view.size(), std::size_t{1});
+          nested = view.at(0);
+          ++descended;
+        }
+        check_eq(descended, 127);
+        check_eq(*nested.get_int64(), std::int64_t{7});
+        check_eq(nested.current_depth(), std::size_t{128});
+      }
+
+      const std::string malformed_inputs[] = {
+          "[1,2", "[1,2,]", "[1 2]", "[1,,2]", "{\"a\":[1,}"};
+      for (const std::string& malformed : malformed_inputs) {
+        auto parsed = reflect::json::ondemand::parse(malformed);
+        check(!parsed.has_value(), "malformed at/rewind input rejected");
+      }
     }};
 
 
