@@ -876,6 +876,42 @@ static void test_report_state(void) {
   }
 }
 
+static void test_report_default_limit_capacity(void) {
+  const size_t default_limit = reflectsan_rt_compiled_default_report_limit();
+  const size_t capacity =
+      (size_t)REFLECTSAN_RT_REPORT_ENTRY_CAPACITY;
+  const size_t expected_limit =
+      default_limit < capacity ? default_limit : capacity;
+  CHECK(default_limit >= 1U);
+  CHECK(expected_limit <= capacity);
+  CHECK(capacity == 32U);
+
+  reflectsan_rt_report_state state;
+  memset(&state, 0x5A, sizeof(state));
+  CHECK(reflectsan_rt_report_init(&state, default_limit) == 1);
+  CHECK(reflectsan_rt_report_limit(&state) == expected_limit);
+
+  const unsigned entry_total = 40U;
+  for (unsigned index = 0U; index < entry_total; ++index) {
+    reflectsan_rt_report_error error;
+    memset(&error, 0, sizeof(error));
+    error.code = (uint16_t)(1000U + index);
+    error.index = index;
+    error.offset = REFLECTSAN_RT_NO_VALUE;
+    error.length = REFLECTSAN_RT_NO_VALUE;
+    error.limit = REFLECTSAN_RT_NO_VALUE;
+    error.detail = "probe";
+    CHECK(reflectsan_rt_report_add(&state, 1U, 0U, &error, NULL) ==
+          (index < expected_limit ? 1 : 0));
+  }
+  const size_t expected_entries =
+      expected_limit < entry_total ? expected_limit : entry_total;
+  CHECK(reflectsan_rt_report_entry_count(&state) == expected_entries);
+  CHECK(reflectsan_rt_report_dropped_count(&state) ==
+        (size_t)entry_total - expected_entries);
+  CHECK(reflectsan_rt_report_limit(&state) <= capacity);
+}
+
 static void test_report_rendering(void) {
   reflectsan_rt_report_state state;
   const char* expected =
@@ -1588,6 +1624,7 @@ int main(void) {
   test_shadow_provenance_and_arena();
   test_shadow_quarantine_and_capacity();
   test_report_state();
+  test_report_default_limit_capacity();
   test_report_rendering();
   test_report_utf8_escaping();
   test_replay_helpers();
