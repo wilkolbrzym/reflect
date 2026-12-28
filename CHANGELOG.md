@@ -151,6 +151,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, docs, tests:** Contain exceptions in replay artifact writer ([#379](https://github.com/wilkolbrzym/reflect/pull/379)).
 - **build, ci, tests:** Pass empty option layer to fuzz environment resolution ([#385](https://github.com/wilkolbrzym/reflect/pull/385)).
 - **docs, serializer, tests:** Validate options on typed stringify paths ([#546](https://github.com/wilkolbrzym/reflect/pull/546)).
+- **json, tests:** Make temporary directories unique across processes ([#545](https://github.com/wilkolbrzym/reflect/pull/545)).
 
 ### Security
 
