@@ -89,6 +89,10 @@ Implemented:
   `escape_non_ascii`, `trailing_newline`), `stringify` for document/value/T,
   `stringify_to` clearing and reusing a target buffer, recursive decoded-byte
   key sorting, `\uXXXX`/surrogate escaping, and invalid-byte `\u00XX` escaping.
+  With `pretty = true`, `indent` must not exceed `max_pretty_indent` (65536);
+  larger values throw `std::invalid_argument` with message
+  `write_options::indent exceeds maximum supported value`, and the DOM
+  `stringify_to` validates options before clearing the target buffer.
 - `reflect.json.clean` (not in the original proposal): deterministic
   `minify`, `pretty`, `canonical`, `prune`, `merge`, `fingerprint`, and
   `shape` over validated strict JSON, exported by `reflect.json`; top-level
@@ -130,7 +134,10 @@ Not implemented in this slice, or intentionally different from the proposal:
 - `get<std::optional<T>>` treats explicit JSON `null` as `nullopt`, but a
   missing key is still `missing_key` (not `nullopt`) in DOM and on-demand
   checked access.
-- `write_options` uses `std::size_t indent` and has no `indent_char`.
+- `write_options` uses `std::size_t indent` and has no `indent_char`. With
+  `pretty = true`, `indent` is bounded by `max_pretty_indent` (65536) and larger
+  values throw `std::invalid_argument`; `clean::pretty_options::indent` shares
+  the bound and returns `out_of_range` at zero location.
 - Section 5's JSON `parse_options` sketch and its `reject_duplicate_keys`
   "first occurrence wins" default are superseded by the shared
   `reflect.engine.format::parse_options` with a `duplicates` enum whose default
@@ -357,6 +364,7 @@ reference the caller's padded buffer under an explicit lifetime contract. See
 
 ```cpp
 export namespace reflect::json {
+inline constexpr std::size_t max_pretty_indent = 65536U;
 struct write_options {
   bool pretty = false;
   std::size_t indent = 2;

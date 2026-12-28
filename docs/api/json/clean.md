@@ -56,7 +56,8 @@ struct digest {
 
 `pretty_options::indent` must not exceed `reflect::json::max_pretty_indent`
 (65536); larger values return `out_of_range` with message
-`indent exceeds maximum supported value` at offset 0.
+`indent exceeds maximum supported value` at offset 0, line 0, and column 0.
+This validation runs before input parsing.
 
 ## Functions
 
@@ -203,6 +204,9 @@ Example: `shape(R"({"b":1,"a":"x"})")` returns
 
 - Structural/syntax errors originate from the scanner or parser and carry
   `code`, byte `offset`, `message`, and located 1-based `line`/`column`.
+- `pretty` option validation returns `out_of_range`, message
+  `indent exceeds maximum supported value`, offset 0, line 0, and column 0
+  before reading the input.
 - `canonical` number overflow/non-finite failures use `number_out_of_range`,
   message `number out of range`, at the offending number offset (located).
 - `canonical` duplicate `reject` failures use `duplicate_key`, message
