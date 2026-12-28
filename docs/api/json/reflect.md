@@ -46,6 +46,8 @@ engine::result<T> parse(std::string_view input);
 template <class T>
 engine::document to_document(const T& input);
 template <class T>
+engine::result<engine::document> try_to_document(const T& input);
+template <class T>
 engine::result<T> from_document(const engine::document& doc);
 template <class T>
 engine::result<T> from_value(const engine::value& input);
@@ -53,7 +55,9 @@ engine::result<T> from_value(const engine::value& input);
 
 These delegate to `reflect::engine`. See
 [core/reflection.md](../core/reflection.md) for supported types, errors, and
-`to_document` enum exception behavior.
+the throwing `to_document` contract; use `try_to_document` when unlisted
+`reflect_enum` values or depth failures must be returned as documented
+`result` errors instead of exceptions.
 
 ## Checked DOM access
 

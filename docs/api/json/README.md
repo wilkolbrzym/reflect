@@ -69,13 +69,15 @@ After `import reflect.json;` (or `import reflect;`), these names in namespace
 `reflect::json` are directly available:
 
 - From `reflect.json.reflect`: aliases `parse_options`, `document`, `value`;
-  functions `parse` and `parse<T>`; `to_document`/`from_document`/`from_value`;
-  checked `get`/`get_path`/`find_path`; DOM parity helpers `get_array`,
-  `get_object`, `get_bool`, `get_int64`, `get_double`, `get_string`, and
-  `count_elements`; pointer token helpers `escape_pointer_token`,
-  `unescape_pointer_token`, `build_pointer`, and `parse_pointer_tokens`.
+  functions `parse` and `parse<T>`; `to_document`, `try_to_document`,
+  `from_document`, `from_value`; checked `get`/`get_path`/`find_path`; DOM
+  parity helpers `get_array`, `get_object`, `get_bool`, `get_int64`,
+  `get_double`, `get_string`, and `count_elements`; pointer token helpers
+  `escape_pointer_token`, `unescape_pointer_token`, `build_pointer`, and
+  `parse_pointer_tokens`.
 - From `reflect.json.serializer` (also export-imported by
-  `reflect.json.reflect`): `write_options`, `stringify`, and `stringify_to`.
+  `reflect.json.reflect`): `write_options`, `stringify`, `stringify_to`, and
+  `try_stringify`.
 - From `reflect.json.float_format`: `write_float_decimal` and
   `write_double_decimal` in namespace `reflect::json::detail` (serializer
   primitives, not general JSON entry points).
