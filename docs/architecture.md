@@ -75,6 +75,7 @@ Standard library headers appear only in the global module fragment.
 | `reflect.json.lazy_scan` | `src/formats/json/lazy_scan.cppm` |
 | `reflect.json.lexer` | `src/formats/json/lexer.cppm` |
 | `reflect.json.parser` | `src/formats/json/parser.cppm` |
+| `reflect.json.float_format` | `src/formats/json/float_format.cppm` |
 | `reflect.json.serializer` | `src/formats/json/serializer.cppm` |
 | `reflect.json.reflect` | `src/formats/json/reflect.cppm` |
 | `reflect.json.builder` | `src/formats/json/builder.cppm` |
@@ -89,8 +90,8 @@ Standard library headers appear only in the global module fragment.
 The project umbrella `reflect` exports `reflect.simd`, `reflect.engine`,
 `reflect.engine.reflection`, `reflect.engine.format`, `reflect.format`, and
 `reflect.json`. The JSON umbrella exports scanner, clean, on-demand, lazy scan,
-stream, validate, parser, serializer, reflection, builder, io, patch, pointer,
-dom, and format adapter modules.
+stream, validate, parser, float_format, serializer, reflection, builder, io,
+patch, pointer, dom, and format adapter modules.
 
 ## Engine document model
 
@@ -134,8 +135,15 @@ column, and path. Parser, scanner, lexer, on-demand, clean, and reflection
 layers populate codes; parse-style paths also locate line/column using the
 input, while DOM conversion errors carry `offset == 0` with a populated path.
 `format_error(input, error)` renders line/column/byte, message, optional path,
-and a source-line caret. Parsing and reflection return `std::expected`, not
-exceptions.
+and a source-line caret. Parsing and the `from_document`/`from_value`
+conversion entry points return `std::expected` error values for malformed input
+and conversion failures. Serializing through `engine::to_document` throws the
+documented conversion exceptions: `std::invalid_argument` for an enum value
+absent from `reflect_enum`, and `std::length_error` with message
+`maximum nesting depth exceeded` beyond `engine::reflection_max_depth`;
+`json::stringify<T>`/`stringify_to<T>` propagate those exceptions through the
+`to_document` fallback path. Allocation failures can also propagate as
+`std::bad_alloc`.
 
 ### Parse options and duplicate policy
 
@@ -186,7 +194,9 @@ serialized sorted by key bytes. Enums use underlying integers by default or
 listed string names through an ADL `reflect_enum` table of
 `engine::enum_entry<E>` descriptors. Missing non-optional fields, wrong types,
 wrong fixed lengths, unknown enum names, and out-of-range integers return
-errors.
+errors when converting from documents; serializing an enum value absent from
+its `reflect_enum` table throws `std::invalid_argument` through
+`engine::to_document` as described in the error model above.
 
 Inheritance is opt-in through ADL `reflect_bases(const T&)` returning
 `std::tuple` of `engine::base<Base>` descriptors. Listed bases are traversed
@@ -261,8 +271,9 @@ The JSON frontend is split into focused modules:
 - `reflect.json.clean`: deterministic minify, pretty, canonical, prune, merge,
   fingerprint, and shape operations over validated JSON.
 - `reflect.json.ondemand`: lazy document and value views, key lookup, string
-  decoding, and deferred number parsing over scanned tape; lookups honor the
-  stored duplicate policy.
+  decoding, deferred number parsing, and RFC 6901 JSON Pointer `resolve`/`find`/
+  `contains` queries over scanned tape; lookups honor the stored duplicate
+  policy.
 - `reflect.json.lazy_scan`: experimental SIMD stage-1 lazy cursor and on-demand
   views that validate incrementally and fall back to the canonical scanner for
   exact diagnostics.
@@ -271,6 +282,8 @@ The JSON frontend is split into focused modules:
 - `reflect.json.parser`: recursive descent and DOM materialization using the
   engine builder, with configurable depth/trailing/UTF-8/duplicate options and
   located errors.
+- `reflect.json.float_format`: deterministic shortest round-trip binary32 and
+  binary64 decimal formatting primitives imported by the serializer.
 - `reflect.json.serializer`: compact, pretty, sorted, ASCII-escaped output with
   `write_options`, `stringify_to` buffer reuse, and custom shortest float/double
   formatting.
@@ -293,27 +306,46 @@ The JSON frontend is split into focused modules:
   `diff`/`diff_json` over a copied node representation, using the parser and
   engine builder; semantic errors carry zero location and operation/pointer
   paths.
+- `reflect.json.pointer`: RFC 6901 token parse/format, DOM `resolve`/`find`/
+  `contains` lookup, and `set` into a copied document with pointer or decoded
+  token-sequence overloads.
+- `reflect.json.dom`: padded input types (`padded_string`, `padded_string_view`)
+  and a stateful DOM parser facade with owning and borrowed parse, validation,
+  and stream entry points.
+- `reflect.json.format`: `reflect.json` adapter tag and ADL hooks for the
+  `reflect.format` facade.
 
 Parser semantics include strict RFC 8259 syntax by default, UTF-8 validation
 (disableable for raw bytes only), configurable duplicate policy (default
 last-value-wins with first-position retention; `first_wins` and `reject` also
 supported), and non-throwing error values. Errors carry code, byte offset,
-1-based line/column, and paths where applicable. The scanner and on-demand
-modules import the engine and SIMD layers but do not import the parser or
-serializer; the parser builds on the lexer and SIMD layers, while scanner and
-on-demand form the separate tape path. `reflect.json.clean` imports the
-engine and format policy types plus the scanner, parser, and serializer; it is
-not imported by them and does not alter engine boundaries. `reflect.json.patch`
-imports the engine, format options, and parser. `reflect.json.stream`
-imports the engine, format options, engine reflection, and on-demand.
-`reflect.json.validate`
-imports the engine, format options, scanner, clean, and stream. `reflect.json.lazy_scan`
-imports the engine, format options, on-demand, scanner, and SIMD.
+1-based line/column, and paths where applicable. The scanner imports the engine,
+format options, SIMD, and sanitize core/runtime (witness builds); the on-demand
+module imports the engine, format options, engine reflection, scanner, pointer,
+SIMD, and sanitize runtime (witness builds); neither imports the parser or
+serializer. The parser builds on the lexer, SIMD, and sanitize core/runtime
+layers, while scanner and on-demand form the separate tape path;
+`reflect.json.lexer` imports the engine and SIMD and is not re-exported by the
+JSON umbrella. `reflect.json.reflect` imports the engine, format options,
+engine reflection, on-demand, and parser, and re-exports the serializer.
+`reflect.json.clean` imports the engine and format policy types plus SIMD,
+scanner, parser, and serializer; it is not imported by them and does not alter
+engine boundaries. `reflect.json.patch` imports the engine, format options,
+parser, and sanitize core/runtime (witness builds). `reflect.json.stream`
+imports the engine, format options, engine reflection, on-demand, SIMD, and
+sanitize core/runtime (witness builds). `reflect.json.validate` imports the
+engine, format options, SIMD, clean, scanner, and stream.
 `reflect.json.builder` imports the engine, format options, reflection, and
 serializer. `reflect.json.io` imports the engine, format options, parser, and
-serializer. These format-level
-modules stay above the parser/serializer/scanner layers and are exported by
-the JSON umbrella; no engine module imports JSON.
+serializer. `reflect.json.lazy_scan` imports the engine, format options,
+on-demand, scanner, and SIMD. `reflect.json.pointer` imports only the engine;
+`reflect.json.dom` imports the engine, format options, parser, stream, and
+validate; `reflect.json.format` imports the engine, format contract,
+`reflect.format`, on-demand, parser, serializer, stream, and validate;
+`reflect.json.float_format` has no Reflect module imports and is imported by the
+serializer. These format-level modules stay above the
+parser/serializer/scanner layers and are exported by the JSON umbrella; no
+engine module imports JSON.
 
 ### JSON clean toolkit
 

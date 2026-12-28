@@ -16,7 +16,8 @@ roadmap records what exists and what comes next.
 
 - [x] Flat arena document, value views, and builder.
 - [x] Error values with byte offsets, structured codes, located line/column,
-      and pointer-like paths, plus `locate_error` and `format_error`.
+      and pointer-like paths, plus `error_code_name`, `is_syntax_error`,
+      `locate_error`, and `format_error`.
 - [x] Parse options and shared duplicate-key policy (`last_wins`,
       `first_wins`, `reject`) across DOM, scanner, and on-demand parsing.
 - [x] ADL reflection descriptors and generic `to_document` / `from_document` /
@@ -29,6 +30,8 @@ roadmap records what exists and what comes next.
 - [x] Depth hard cap (`engine::format::hard_max_depth = 4096`) and
       `effective_max_depth`.
 - [x] Move-only document ownership.
+- [x] Engine DOM iteration views (`value::elements()` returning `array_view`,
+      `value::members()`/`items()` returning `object_view` with `member_view`).
 - [x] Format extension contract (`reflect.engine.format`) with ADL hooks and
       generic parse/stringify adapters.
 - [x] Reflection inheritance/diamond support through ADL `reflect_bases`
@@ -36,8 +39,12 @@ roadmap records what exists and what comes next.
       includes virtual/non-virtual diamonds, base-only derived types,
       duplicate-name diagnostics, and DOM/on-demand/builder parity.
 - [ ] Allocator customization for large documents.
-- [ ] Zero-copy string views for unescaped input in DOM storage
-      (on-demand already returns zero-copy views for unescaped input).
+- [x] Zero-copy string views for unescaped input in DOM storage: borrowed DOM
+      parses (`reflect.json.dom::parser::parse_borrowed` and
+      `parse_into_borrowed`) expose unescaped strings, keys, and raw floating
+      tokens as views into the caller's padded buffer; owning `parse` still
+      copies strings into the document arena (on-demand already returns
+      zero-copy views for unescaped input).
 
 ## Phase 2: JSON format
 
@@ -64,6 +71,16 @@ roadmap records what exists and what comes next.
 - [x] JSON Patch (`reflect.json.patch`): RFC 6902 `apply_patch` with RFC 6901
       pointers and deterministic `diff`/`diff_json`.
 - [x] DOM/on-demand parity and typed on-demand scalar accessors.
+- [x] Additional public modules: `reflect.format` (unified cross-format API),
+      `reflect.json.format` (JSON adapter for `reflect.format`),
+      `reflect.json.float_format` (shortest round-trip float/double
+      formatting), `reflect.json.lazy_scan` (experimental incremental stage-1
+      scan), `reflect.json.pointer` (RFC 6901 token parse/format and lookup),
+      and `reflect.json.dom` (`padded_string`/`padded_string_view` and
+      stateful DOM parser facade, including borrowed parse paths).
+- [x] On-demand JSON Pointer queries (`reflect.json.ondemand::resolve`, `find`,
+      and `contains`) and decoded token-sequence setters
+      (`reflect.json.pointer::set` pointer and `token_sequence` overloads).
 - [x] Stability and final-edge regression suites.
 - [x] Repository conformance suite and deterministic CI checker self-tests.
 - [ ] Expanded conformance corpus.
@@ -100,7 +117,7 @@ roadmap records what exists and what comes next.
 ## Phase 5: advanced experiments
 
 - [ ] Evaluate P2996 compiler reflection as a GCC backend.
-- [ ] Evaluate allocator and zero-copy input strategies.
+- [ ] Evaluate allocator customization and further zero-copy input strategies.
 - [x] Add fuzzing for scanners, parsers, and format frontends (four Clang
       libFuzzer targets under `tests/fuzz/`).
 - [x] Publish reproducible benchmark methodology and comparisons
