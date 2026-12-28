@@ -139,6 +139,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, docs, tests, tooling:** Keep noexcept validators allocation-free ([#354](https://github.com/wilkolbrzym/reflect/pull/354)).
 - **api, build, docs, json, tests:** Harden lazy scan cursor and allocation failure paths ([#519](https://github.com/wilkolbrzym/reflect/pull/519)).
 - **api, docs, reflection, serializer:** Add fallible enum serialization contract ([#533](https://github.com/wilkolbrzym/reflect/pull/533)).
+- **api, tests, tooling:** Re-export the core API from the sanitize umbrella ([#353](https://github.com/wilkolbrzym/reflect/pull/353)).
 
 ### Security
 
