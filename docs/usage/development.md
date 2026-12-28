@@ -64,7 +64,7 @@ Focused test sources are organized by domain under `tests/<domain>/`
 so on). Tests are named with `// @test` markers and grouped by labels:
 `engine`, `simd`, `lexer`, `scanner`, `ondemand`, `stream`, `validate`,
 `parser`, `serializer`, `reflection`, `inheritance`, `format`, `clean`,
-`builder`, `io`, `patch`, `dom_api`, `stability`, `final`, `perf_dom`,
+`builder`, `io`, `patch`, `dom`, `dom_api`, `stability`, `final`, `perf_dom`,
 `perf_typed`, `perf_simd`, `api`, `style`, and `architecture`.
 
 Examples are registered with CTest as `examples.<name>` tests when both
@@ -212,7 +212,7 @@ CTest run on the same tree:
 | Label-triggered Fuzz run, 4 targets at 2 min each (run 51579196934) | 121-122 s per target; build 26-46 s |
 | Manual Sanitizer stress runs, 60 min budget (runs 51369046365, 51343336701, 51323265322) | 61-65 min job time, success at deadline |
 | ReflectSan `full` witness Release build, GCC 16, all tests and tools (local shared 4 vCPU host, 2026-12-24) | 1675.9 s (27.9 min) build; reflect core library 2.0 min |
-| ReflectSan witness overhead over normal Release, 2026-12-24 benchmark protocol | 1.28-1.49x on parse/ondemand workloads |
+| ReflectSan witness overhead over normal Release, 2026-12-25 matrix (revision cfda1b1; docs/design/reflectsan-benchmark.md) | 1.08-2.16x overall; 1.23-2.16x on parse/ondemand workloads |
 
 Calibration rules:
 
@@ -244,8 +244,10 @@ Calibration rules:
   `job_timeout_reflectsan`. The measured full witness Release build took
   27.9 min on the shared 4 vCPU host, while the existing normal full-suite
   CTest baselines are 85.7 s locally and 8.9-24.5 s on CI; witness overhead is
-  1.28-1.49x on parse/ondemand workloads. The 10-minute floor is about 7x the
-  slowest normal full-suite local baseline and bounds targeted selections;
+  1.08-2.16x overall and 1.23-2.16x on parse/ondemand workloads
+  (docs/design/reflectsan-benchmark.md, revision cfda1b1). The 10-minute floor
+  is about 7x the slowest normal full-suite local baseline and bounds targeted
+  selections;
   rows are 15/20/30/40/25 minutes (benchmark-only, targeted, core-targeted,
   full, CI/tooling full), giving a 60-minute job ceiling for the full row that
   covers the measured 27.9-minute build, setup, and suite with margin. The
