@@ -36,6 +36,10 @@ def load_select_tests():
     return load_module("reflect_select_tests", "select_tests.py")
 
 
+def load_workflow_runners():
+    return load_module("reflect_workflow_runners", "workflow_runners.py")
+
+
 MARKER_RE = re.compile(r"^// @test ([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)$")
 MODULE_RE = re.compile(r"^export module\s+([A-Za-z0-9_.:]+);", re.MULTILINE)
 CMAKE_SRC_RE = re.compile(r"src/[A-Za-z0-9_./-]+\.cppm")
@@ -933,6 +937,16 @@ def check_release_policy(root: Path, errors: list[str]) -> None:
         )
 
 
+def check_workflow_runners(root: Path, errors: list[str]) -> None:
+    """Reject runners outside the standard free GitHub-hosted allowlist."""
+    try:
+        workflow_runners = load_workflow_runners()
+    except Exception as problem:
+        errors.append(f"cannot load workflow runner policy check: {problem}")
+        return
+    errors.extend(workflow_runners.check_workflow_runners(root))
+
+
 def check_ci(root: Path, errors: list[str]) -> None:
     ci = read(root / ".github" / "workflows" / "ci.yml")
     for required in (
@@ -946,6 +960,7 @@ def check_ci(root: Path, errors: list[str]) -> None:
         "test_style_check.py",
         "test_conformance_check.py",
         "test_workflow_budget.py",
+        "test_workflow_runners.py",
         "test_ci_gate.py",
         "conformance_check.py",
         "scripts/ci/ci_gate.py",
@@ -1067,6 +1082,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_docs(root, errors)
     check_ci_manifest(root, errors)
     check_workflow_budgets(root, errors)
+    check_workflow_runners(root, errors)
     check_reflectsan_workflow(root, errors)
     check_release_policy(root, errors)
     check_avx2_fastpaths(root, errors)

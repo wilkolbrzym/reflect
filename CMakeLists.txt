@@ -79,6 +79,7 @@ set(REFLECT_MODULE_SOURCES
   src/engine/engine.cppm
   src/engine/reflection.cppm
   src/engine/format.cppm
+  src/format/format.cppm
   src/sanitize/core.cppm
   src/sanitize/runtime.cppm
   src/sanitize/shadow.cppm
@@ -88,8 +89,10 @@ set(REFLECT_MODULE_SOURCES
   src/formats/json/ondemand.cppm
   src/formats/json/stream.cppm
   src/formats/json/validate.cppm
+  src/formats/json/lazy_scan.cppm
   src/formats/json/lexer.cppm
   src/formats/json/parser.cppm
+  src/formats/json/float_format.cppm
   src/formats/json/serializer.cppm
   src/formats/json/reflect.cppm
   src/formats/json/builder.cppm
@@ -97,6 +100,7 @@ set(REFLECT_MODULE_SOURCES
   src/formats/json/patch.cppm
   src/formats/json/pointer.cppm
   src/formats/json/dom.cppm
+  src/formats/json/format.cppm
   src/formats/json/json.cppm
   src/reflect.cppm
 )
@@ -171,6 +175,7 @@ function(reflect_configure_library target)
     PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/src/sanitize/runtime_impl.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/scanner_impl.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/float_format_tables.cpp"
   )
 
   target_compile_features(${target} PUBLIC cxx_std_26)

@@ -2911,4 +2911,487 @@ void expect_builder_error(const builder& input, error_code code,
           check_eq(reflect::json::stringify(parsed), text);
         }};
 
+
+// @test builder.regression.small_container_reserve_paths
+[[maybe_unused]] static const registrar test_builder_small_container_reserve{
+    "builder.regression.small_container_reserve_paths", [] {
+      {
+        builder empty_object;
+        empty_object.begin_object().end_object();
+        const document doc = build_ok(empty_object);
+        check_eq(reflect::json::stringify(doc), std::string{"{}"});
+      }
+      {
+        builder empty_array;
+        empty_array.begin_array().end_array();
+        const document doc = build_ok(empty_array);
+        check_eq(reflect::json::stringify(doc), std::string{"[]"});
+      }
+      {
+        builder nested;
+        nested.begin_array()
+            .begin_object().end_object()
+            .begin_array().end_array()
+            .begin_object().key("empty").begin_array().end_array().end_object()
+            .begin_array().begin_object().end_object().end_array()
+            .end_array();
+        const document doc = build_ok(nested);
+        check_eq(reflect::json::stringify(doc),
+                 std::string{"[{},[],{\"empty\":[]},[{}]]"});
+      }
+      for (std::size_t count = 1; count <= 20; ++count) {
+        builder arrays;
+        arrays.begin_array();
+        for (std::size_t i = 0; i < count; ++i) {
+          arrays.integer(static_cast<std::int64_t>(i));
+        }
+        arrays.end_array();
+        const document array_doc = build_ok(arrays);
+        check_eq(array_doc.root().size(), count);
+        check_eq(array_doc.root()[0].as_int64(), std::int64_t{0});
+        check_eq(array_doc.root()[count - 1].as_int64(),
+                 static_cast<std::int64_t>(count - 1));
+        const std::string array_text = reflect::json::stringify(array_doc);
+        check_eq(reflect::json::stringify(parse_ok(array_text)), array_text);
+      }
+      for (std::size_t count = 1; count <= 20; ++count) {
+        builder objects;
+        objects.begin_object();
+        for (std::size_t i = 0; i < count; ++i) {
+          const std::string key = "k" + std::to_string(i);
+          if (i % 3 == 0) {
+            objects.key(key).begin_object().key("v").integer(
+                static_cast<std::int64_t>(i)).end_object();
+          } else if (i % 3 == 1) {
+            objects.key(key).begin_array().integer(
+                static_cast<std::int64_t>(i)).end_array();
+          } else {
+            objects.key(key).integer(static_cast<std::int64_t>(i));
+          }
+        }
+        objects.end_object();
+        const document object_doc = build_ok(objects);
+        check_eq(object_doc.root().size(), count);
+        check_eq(object_doc.root().key_at(0), std::string_view{"k0"});
+        const auto last_key = "k" + std::to_string(count - 1);
+        check_eq(object_doc.root().key_at(count - 1),
+                 std::string_view{last_key});
+        const std::string object_text = reflect::json::stringify(object_doc);
+        check_eq(reflect::json::stringify(parse_ok(object_text)), object_text);
+        check(object_doc.root()[std::string_view{"k0"}]["v"].as_int64() == 0);
+      }
+      {
+        builder reused;
+        for (std::size_t count = 0; count <= 12; ++count) {
+          reused.clear();
+          reused.begin_object();
+          for (std::size_t i = 0; i < count; ++i) {
+            const std::string key = "r" + std::to_string(i);
+            reused.key(key).integer(static_cast<std::int64_t>(i * 3));
+          }
+          reused.end_object();
+          const document doc = build_ok(reused);
+          check_eq(doc.root().size(), count);
+          if (count != 0) {
+            check_eq(doc.root().key_at(count - 1),
+                     std::string_view{"r" + std::to_string(count - 1)});
+            check_eq(doc.root()["r0"].as_int64(), std::int64_t{0});
+          }
+        }
+      }
+      {
+        builder deep;
+        for (std::size_t depth = 0; depth < 16; ++depth) {
+          if (depth % 2 == 0) {
+            deep.begin_object().key("next");
+          } else {
+            deep.begin_array();
+          }
+        }
+        deep.integer(42);
+        for (std::size_t depth = 0; depth < 16; ++depth) {
+          if ((15 - depth) % 2 == 0) {
+            deep.end_object();
+          } else {
+            deep.end_array();
+          }
+        }
+        const document doc = build_ok(deep);
+        const std::string text = reflect::json::stringify(doc);
+        check_eq(reflect::json::stringify(parse_ok(text)), text);
+      }
+    }};
+
+// @test builder.regression.pending_key_slot_reuse_and_wide_cases
+[[maybe_unused]] static const registrar test_builder_pending_key_reuse{
+    "builder.regression.pending_key_slot_reuse_and_wide_cases", [] {
+      builder_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+
+      builder first(first_options);
+      first.begin_object();
+      for (int i = 0; i < 12; ++i) {
+        const std::string key = "f" + std::to_string(i);
+        first.key(key)
+            .begin_object()
+            .key("id")
+            .integer(i)
+            .end_object();
+      }
+      first.key("f0").begin_array().integer(99).end_array();
+      first.key("f11").string("ignored");
+      first.key("extra").begin_object().key("nested").boolean(true).end_object();
+      first.end_object();
+      const document first_doc = build_ok(first);
+      check_eq(first_doc.root().size(), std::size_t{13});
+      check_eq(first_doc.root()["f0"]["id"].as_int64(), std::int64_t{0});
+      check_eq(first_doc.root()["f11"]["id"].as_int64(), std::int64_t{11});
+      check(first_doc.root()["extra"]["nested"].as_bool());
+      check_eq(first_doc.root().key_at(12), std::string_view{"extra"});
+      const std::string first_text = reflect::json::stringify(first_doc);
+      check_eq(reflect::json::stringify(parse_ok(first_text)), first_text);
+
+      builder last(last_options);
+      last.begin_object();
+      for (int i = 0; i < 12; ++i) {
+        const std::string key = "l" + std::to_string(i);
+        if (i % 2 == 0) {
+          last.key(key).integer(i);
+        } else {
+          last.key(key).begin_object().key("id").integer(i).end_object();
+        }
+      }
+      last.key("l0").begin_array().begin_object().key("x").null().end_object()
+          .end_array();
+      last.key("l1").integer(111);
+      last.key("l11").begin_object().key("last").integer(11).end_object();
+      last.end_object();
+      const document last_doc = build_ok(last);
+      check_eq(last_doc.root().size(), std::size_t{12});
+      check_eq(last_doc.root()["l0"].size(), std::size_t{1});
+      check(last_doc.root()["l0"][0]["x"].is_null());
+      check_eq(last_doc.root()["l1"].as_int64(), std::int64_t{111});
+      check_eq(last_doc.root()["l11"]["last"].as_int64(),
+               std::int64_t{11});
+      check_eq(last_doc.root().key_at(0), std::string_view{"l0"});
+      const std::string last_text = reflect::json::stringify(last_doc);
+      check_eq(reflect::json::stringify(parse_ok(last_text)), last_text);
+
+      builder wide(last_options);
+      wide.begin_object();
+      for (int i = 0; i < 24; ++i) {
+        const std::string key = "w" + std::to_string(i);
+        switch (i % 4) {
+          case 0:
+            wide.key(key).integer(i);
+            break;
+          case 1:
+            wide.key(key).begin_array().integer(i).end_array();
+            break;
+          case 2:
+            wide.key(key).begin_object().key("v").string("s").end_object();
+            break;
+          default:
+            wide.key(key).null();
+            break;
+        }
+      }
+      wide.key("w0").boolean(true);
+      wide.key("w23").begin_object().key("tail").integer(23).end_object();
+      wide.key("").string("empty-key");
+      wide.key(std::string_view{"nul\0key", 7}).integer(7);
+      wide.end_object();
+      const document wide_doc = build_ok(wide);
+      check_eq(wide_doc.root().size(), std::size_t{26});
+      check(wide_doc.root()["w0"].as_bool());
+      check_eq(wide_doc.root()["w23"]["tail"].as_int64(), std::int64_t{23});
+      check_eq(wide_doc.root()[""].as_string(),
+               std::string_view{"empty-key"});
+      check_eq(wide_doc.root()[std::string_view{"nul\0key", 7}].as_int64(),
+               std::int64_t{7});
+      const std::string wide_text = reflect::json::stringify(wide_doc);
+      check_eq(reflect::json::stringify(parse_ok(wide_text)), wide_text);
+    }};
+
+// @test builder.regression.malformed_and_pending_key_errors
+[[maybe_unused]] static const registrar test_builder_malformed_pending{
+    "builder.regression.malformed_and_pending_key_errors", [] {
+      {
+        builder b;
+        b.end_object();
+        check(b.failed());
+        check_eq(b.error().code, error_code::type_mismatch);
+        b.clear();
+        b.begin_array().integer(1).end_array();
+        const document doc = build_ok(b);
+        check_eq(reflect::json::stringify(doc), std::string{"[1]"});
+      }
+      {
+        builder b;
+        b.end_array();
+        check(b.failed());
+        check_eq(b.error().code, error_code::type_mismatch);
+      }
+      {
+        builder b;
+        b.begin_array().end_object();
+        check(b.failed());
+        check_eq(b.error().code, error_code::type_mismatch);
+        b.clear();
+        b.begin_object().key("a").integer(1).end_object();
+        check_eq(str_ok(b), std::string{"{\"a\":1}"});
+      }
+      {
+        builder b;
+        b.begin_object().key("a").end_object();
+        check(b.failed());
+        check_eq(b.error().code, error_code::syntax);
+        b.clear();
+        b.begin_array().end_array();
+        check_eq(str_ok(b), std::string{"[]"});
+      }
+      {
+        builder b;
+        b.begin_object().integer(1);
+        check(b.failed());
+        check_eq(b.error().code, error_code::syntax);
+        b.clear();
+        b.null();
+        check_eq(str_ok(b), std::string{"null"});
+      }
+      {
+        builder b;
+        b.begin_object().key("a").integer(1).end_object();
+        b.integer(2);
+        check(b.failed());
+        check_eq(b.error().code, error_code::trailing_data);
+        b.clear();
+        b.begin_object();
+        for (int i = 0; i < 10; ++i) {
+          const std::string key = "m" + std::to_string(i);
+          b.key(key).integer(i);
+        }
+        b.end_object();
+        const document doc = build_ok(b);
+        check_eq(doc.root().size(), std::size_t{10});
+      }
+      {
+        builder_options reject_options;
+        reject_options.duplicates = duplicate_keys::reject;
+        builder b(reject_options);
+        b.begin_object();
+        for (int i = 0; i < 9; ++i) {
+          const std::string key = "d" + std::to_string(i);
+          b.key(key).integer(i);
+        }
+        b.key("d3").integer(300);
+        b.end_object();
+        expect_builder_error(b, error_code::duplicate_key,
+                             "duplicate object key 'd3'");
+        b.clear();
+        b.begin_object().key("ok").boolean(true).end_object();
+        check_eq(str_ok(b), std::string{"{\"ok\":true}"});
+      }
+      {
+        builder b;
+        b.begin_object();
+        for (int i = 0; i < 9; ++i) {
+          const std::string key = "e" + std::to_string(i);
+          b.key(key).begin_object().key("v").integer(i).end_object();
+        }
+        b.end_array();
+        check(b.failed());
+        check_eq(b.error().code, error_code::type_mismatch);
+      }
+      {
+        builder_options shallow;
+        shallow.max_depth = 2;
+        builder b(shallow);
+        b.begin_array().begin_array().begin_array();
+        check(b.failed());
+        check_eq(b.error().code, error_code::max_depth);
+        b.clear();
+        b.begin_array().begin_object().end_object().end_array();
+        const document doc = build_ok(b);
+        check_eq(reflect::json::stringify(doc), std::string{"[{}]"});
+      }
+    }};
+
+// @test builder.regression.wide_container_duplicates_and_nul_keys
+[[maybe_unused]] static const registrar
+    test_builder_regression_wide_container_duplicates_nul_keys{
+        "builder.regression.wide_container_duplicates_and_nul_keys", [] {
+          builder_options last_options;
+          last_options.duplicates = duplicate_keys::last_wins;
+          builder last(last_options);
+          const std::string nul_key{"a\0b", 3};
+          const std::string long_key(300, 'L');
+          last.begin_object();
+          for (int index = 0; index < 10; ++index) {
+            last.key("wide_" + std::to_string(index))
+                .begin_object()
+                .key("v")
+                .integer(index)
+                .end_object();
+          }
+          last.key(std::string_view{}).null();
+          last.key(nul_key).begin_array().integer(1).end_array();
+          last.key(long_key).string("long");
+          last.key("wide_0")
+              .begin_array()
+              .integer(7)
+              .integer(8)
+              .end_array();
+          last.key("wide_3").string("replaced");
+          last.key("wide_9")
+              .begin_object()
+              .key("inner")
+              .begin_object()
+              .key("v")
+              .boolean(true)
+              .end_object()
+              .end_object();
+          last.end_object();
+          const document replaced = build_ok(last);
+          check_eq(replaced.root().size(), std::size_t{13});
+          check_eq(replaced.root().key_at(0), std::string_view{"wide_0"});
+          check_eq(replaced.root().key_at(9), std::string_view{"wide_9"});
+          check_eq(replaced.root().key_at(10), std::string_view{});
+          check_eq(replaced.root().key_at(11), std::string_view{nul_key});
+          check_eq(replaced.root().key_at(12), std::string_view{long_key});
+          check_eq(replaced.root()["wide_0"].size(), std::size_t{2});
+          check_eq(replaced.root()["wide_0"][1].as_int64(),
+                   std::int64_t{8});
+          check_eq(replaced.root()["wide_3"].as_string(),
+                   std::string_view{"replaced"});
+          check(replaced.root()["wide_9"]["inner"]["v"].as_bool());
+          check_eq(replaced.root()[nul_key].size(), std::size_t{1});
+          check_eq(replaced.root()[long_key].as_string(),
+                   std::string_view{"long"});
+          const std::string text = reflect::json::stringify(replaced);
+          const document reparsed = parse_ok(text);
+          check_eq(reflect::json::stringify(reparsed), text);
+          check_eq(reparsed.root()[nul_key][0].as_int64(),
+                   std::int64_t{1});
+
+          builder_options first_options;
+          first_options.duplicates = duplicate_keys::first_wins;
+          builder first(first_options);
+          first.begin_object();
+          for (int index = 0; index < 10; ++index) {
+            first.key("k" + std::to_string(index)).integer(index);
+          }
+          first.key("k0")
+              .begin_object()
+              .key("ignored")
+              .integer(1)
+              .end_object();
+          first.key("k9").begin_array().integer(2).end_array();
+          first.key("extra")
+              .begin_object()
+              .key(long_key)
+              .begin_object()
+              .key("ok")
+              .boolean(true)
+              .end_object()
+              .end_object();
+          first.end_object();
+          const document kept = build_ok(first);
+          check_eq(kept.root().size(), std::size_t{11});
+          check_eq(kept.root()["k0"].as_int64(), std::int64_t{0});
+          check_eq(kept.root()["k9"].as_int64(), std::int64_t{9});
+          check(kept.root()["extra"][long_key]["ok"].as_bool());
+          check_eq(kept.root().key_at(10), std::string_view{"extra"});
+          const std::string kept_text = reflect::json::stringify(kept);
+          check_eq(reflect::json::stringify(parse_ok(kept_text)), kept_text);
+        }};
+
+
+// @test builder.regression.staged_entries_and_key_reuse
+[[maybe_unused]] static const registrar test_builder_staged_entries_reuse{
+    "builder.regression.staged_entries_and_key_reuse", [] {
+      builder_options last_options;
+      last_options.duplicates = duplicate_keys::last_wins;
+      builder b(last_options);
+      b.begin_object();
+      for (int i = 0; i < 20; ++i) {
+        const std::string key = "k" + std::to_string(i);
+        b.key(key).begin_object().key("value").integer(i).end_object();
+      }
+      b.key("k0").begin_array().integer(1).integer(2).end_array();
+      b.key("k19").string("replaced");
+      b.key(std::string_view{"nul\0key", 7}).boolean(true);
+      b.end_object();
+      const document doc = build_ok(b);
+      check_eq(doc.root().size(), std::size_t{21});
+      check_eq(doc.root()["k0"].size(), std::size_t{2});
+      check_eq(doc.root()["k0"][std::size_t{1}].as_int64(),
+               std::int64_t{2});
+      check_eq(doc.root()["k19"].as_string(),
+               std::string_view{"replaced"});
+      check_eq(doc.root()["k7"]["value"].as_int64(), std::int64_t{7});
+      check(doc.root()[std::string_view{"nul\0key", 7}].as_bool());
+
+      const std::string text = reflect::json::stringify(doc);
+      const document reparsed = parse_ok(text);
+      check_eq(reparsed.root().size(), std::size_t{21});
+      check_eq(reparsed.root()["k0"][std::size_t{0}].as_int64(),
+               std::int64_t{1});
+      check_eq(reparsed.root()["k19"].as_string(),
+               std::string_view{"replaced"});
+      check(reparsed.root()[std::string_view{"nul\0key", 7}].as_bool());
+
+      builder nested(last_options);
+      nested.begin_object();
+      for (int i = 0; i < 12; ++i) {
+        const std::string key = "outer" + std::to_string(i);
+        nested.key(key).begin_array();
+        for (int j = 0; j < 10; ++j) {
+          nested.begin_object().key("n").integer(i * 10 + j).end_object();
+        }
+        nested.end_array();
+      }
+      nested.key("outer0").string("tail");
+      nested.key("outer11").begin_object().key("x").null().end_object();
+      nested.end_object();
+      const document nested_doc = build_ok(nested);
+      check_eq(nested_doc.root().size(), std::size_t{12});
+      check_eq(nested_doc.root()["outer0"].as_string(),
+               std::string_view{"tail"});
+      check_eq(nested_doc.root()["outer5"].size(), std::size_t{10});
+      check_eq(nested_doc.root()["outer5"][std::size_t{9}]["n"].as_int64(),
+               std::int64_t{59});
+      check(nested_doc.root()["outer11"]["x"].is_null());
+
+      builder_options first_options;
+      first_options.duplicates = duplicate_keys::first_wins;
+      builder kept(first_options);
+      kept.begin_object();
+      for (int i = 0; i < 18; ++i) {
+        const std::string key = "w" + std::to_string(i);
+        kept.key(key).begin_object().key("id").integer(i).end_object();
+      }
+      kept.key("w3").integer(300);
+      kept.key("w0").begin_array().integer(9).end_array();
+      kept.end_object();
+      const document kept_doc = build_ok(kept);
+      check_eq(kept_doc.root().size(), std::size_t{18});
+      check_eq(kept_doc.root()["w3"]["id"].as_int64(), std::int64_t{3});
+      check_eq(kept_doc.root()["w0"]["id"].as_int64(), std::int64_t{0});
+      check_eq(kept_doc.root().key_at(0), std::string_view{"w0"});
+      check_eq(kept_doc.root().key_at(17), std::string_view{"w17"});
+
+      builder empty;
+      empty.begin_object().end_object();
+      const document empty_doc = build_ok(empty);
+      check_eq(reflect::json::stringify(empty_doc), std::string{"{}"});
+
+      builder malformed;
+      malformed.begin_array();
+      auto bad = malformed.build();
+      check(!bad.has_value());
+    }};
+
 }  // namespace

@@ -7,6 +7,7 @@ The JSON format is built on top of `reflect.engine` and `reflect.simd`.
 | `reflect.json.scanner` | SIMD structural scan, mask/tape construction, UTF-8 checks, duplicate rejection, diagnostics |
 | `reflect.json.clean` | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
 | `reflect.json.ondemand` | Lazy document/value view, parity helpers, key lookup, deferred decode, checked get/path |
+| `reflect.json.lazy_scan` | Experimental stage-1-only lazy scan, incremental event cursor, canonical fallback |
 | `reflect.json.lexer` | Scalar cursor, SWAR ASCII scanning, escapes, number grammar |
 | `reflect.json.parser` | Recursive descent DOM parser, configurable options, located errors |
 | `reflect.json.serializer` | Compact/pretty output, key sorting, ASCII escaping, buffer reuse |
@@ -16,7 +17,7 @@ The JSON format is built on top of `reflect.engine` and `reflect.simd`.
 | `reflect.json.patch` | RFC 6902 `apply_patch`, deterministic `diff`/`diff_json` |
 | `reflect.json.stream` | Multi-document streams (`parse_many`, owning, typed) over on-demand/scanner |
 | `reflect.json.validate` | `validate`, `is_valid`, `validate_many`, `is_valid_many`, top-level clean wrappers |
-| `reflect.json` | Umbrella exporting scanner, clean, on-demand, stream, validate, parser, serializer, reflect, builder, io, patch |
+| `reflect.json` | Umbrella exporting scanner, clean, on-demand, lazy scan, stream, validate, parser, serializer, reflect, builder, io, patch |
 
 The DOM parser is the eager path: it scans and materializes a flat engine
 document for general access and typed conversion. The on-demand path keeps a
