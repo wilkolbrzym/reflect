@@ -101,12 +101,15 @@ the matching suites; `needs tests`, `regression`, `area: build`, and `type:
 breaking`, `type: build`, `type: revert`, or `type: security` select the full
 suite. `needs benchmark`, `type: performance`, and `area: performance` select the
 performance suites and set the benchmark hint. `needs fuzzing` runs the Fuzz
-workflow for 2 minutes per target on pull requests. `needs docs`, `codeql`,
-`compiler:*`, `platform:*`, `priority:*`, and merge labels produce deterministic
-plan outputs consumed by the `Label guidance` job; conflicting priorities select
-the highest (`critical`, `high`, `medium`, `low`, `backlog`), conflicting
-`merge:*` labels report `conflict`, and `do not merge` sets `hold_merge` and
-`merge_when_green=false` without skipping CI. Unknown labels are ignored with a plan note.
+workflow for pull requests with the adaptive per-target budget described below
+(0, 2, 3, or 5 minutes depending on scope; `priority: high` or
+`priority: critical` adds 3 minutes, with a 10-minute ceiling). `needs docs`,
+`codeql`, `compiler:*`, `platform:*`, `priority:*`, and merge labels produce
+deterministic plan outputs consumed by the `Label guidance` job; conflicting
+priorities select the highest (`critical`, `high`, `medium`, `low`, `backlog`),
+conflicting `merge:*` labels report `conflict`, and `do not merge` sets
+`hold_merge` and `merge_when_green=false` without skipping CI. Unknown labels
+are ignored with a plan note.
 
 ### Adaptive test and sanitizer budgets
 
