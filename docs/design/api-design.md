@@ -142,7 +142,11 @@ Not implemented in this slice, or intentionally different from the proposal:
   validated JSON; `validate_utf8 = false` only turns off raw UTF-8 validation.
 - Named enum serialization through `engine::to_document` throws
   `std::invalid_argument` for values absent from `reflect_enum`;
+  the additive `engine::try_to_document` / `json::try_to_document` /
+  `json::try_stringify` helpers return `type_mismatch` with message
+  `enum value is not listed in reflect_enum` instead, and
   `json::builder::value` catches conversion exceptions and latches an error.
+  The throwing signatures remain unchanged for API compatibility.
 
 ## 1. Design rules
 
@@ -433,7 +437,8 @@ unknown-key rejection were not implemented. Enums without `reflect_enum` use
 their underlying integer (including boolean underlying types); enums with it
 emit and accept only listed string names, with unknown names/non-strings
 failing with `type_mismatch`. An unlisted enum value passed to
-`engine::to_document` throws `std::invalid_argument`.
+`engine::to_document` throws `std::invalid_argument`;
+`engine::try_to_document` returns `type_mismatch` instead.
 
 The implemented shared options type is:
 

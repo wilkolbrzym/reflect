@@ -134,9 +134,11 @@ progress. Details and measurements are in the Progress log at the bottom.
       4/5).
 - [ ] `read_plain_string` UTF-8 fast path; `current_depth()` O(tokens before)
       performance; linear member scans in key lookup (see P0 on-demand).
-- [ ] API consistency: enum serialization throws `std::invalid_argument` for
-      unlisted `reflect_enum` values while adjacent APIs return `result`
-      errors; decide/document or add fallible variant.
+- [x] API consistency: enum serialization throws `std::invalid_argument` for
+      unlisted `reflect_enum` values; additive fallible helpers
+      (`engine::try_to_document`, `json::try_to_document`, `json::try_stringify`)
+      return documented `result` errors while preserving throwing contracts
+      (#490).
 - [ ] Audit every module for bounds, overflow/underflow, UTF-8 and escape
       validation, duplicate policies, max_depth clamp, trailing data,
       malformed numbers, and error-path consistency.
