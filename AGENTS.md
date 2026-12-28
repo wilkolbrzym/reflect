@@ -20,6 +20,15 @@ All public repository artifacts must read as ordinary maintainer work:
 - Public history must look indistinguishable from work written directly by the
   project maintainers.
 
+## Commit authorship
+
+- Every commit must be authored and committed only as
+  `Marko Bernatskyi <wilkolbrzym@gmail.com>`.
+- Never use a local machine identity, another contributor's name, a co-author
+  trailer, or a generated-by trailer in commits.
+- Verify the author and committer identity before every push and rewrite any
+  commit that uses another identity.
+
 ## Issue tracking
 
 - Every TODO, defect, parity gap, optimization idea, benchmark follow-up, or
