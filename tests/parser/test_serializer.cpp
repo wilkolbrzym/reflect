@@ -4312,4 +4312,144 @@ auto reflect_fields(const serializer_wide_entry&) {
       check_eq(reflect::json::stringify(doc, options), "[1,2]");
     }};
 
+struct serializer_typed_indent_payload {
+  int value = 0;
+  std::string name;
+};
+
+auto reflect_fields(const serializer_typed_indent_payload&) {
+  return std::tuple{
+      field{"value", &serializer_typed_indent_payload::value},
+      field{"name", &serializer_typed_indent_payload::name},
+  };
+}
+
+// @test serializer.typed.pretty_indent_limit
+[[maybe_unused]] static const registrar
+    test_serializer_typed_pretty_indent_limit{
+        "serializer.typed.pretty_indent_limit", [] {
+          reflect::json::write_options max_options;
+          max_options.pretty = true;
+          max_options.indent = reflect::json::max_pretty_indent;
+          const std::string pad(reflect::json::max_pretty_indent, ' ');
+
+          const int scalar = 7;
+          const std::string text = "alias";
+          const std::string non_ascii = "\xC3\xA9";
+          const std::vector<int> vector_value{1, 2};
+          const std::map<std::string, int> map_value{{"k", 1}};
+          const std::unordered_map<std::string, int> unordered_value{{"k", 1}};
+          const serializer_typed_indent_payload reflected{3, "x"};
+
+          const std::string expected_vector =
+              "[\n" + pad + "1,\n" + pad + "2\n]";
+          const std::string expected_map = "{\n" + pad + "\"k\": 1\n}";
+          const std::string expected_reflected =
+              "{\n" + pad + "\"value\": 3,\n" + pad +
+              "\"name\": \"x\"\n}";
+          check_eq(reflect::json::stringify(scalar, max_options), "7");
+          check_eq(reflect::json::stringify(text, max_options),
+                   "\"alias\"");
+          check_eq(reflect::json::stringify(vector_value, max_options),
+                   expected_vector);
+          check_eq(reflect::json::stringify(map_value, max_options),
+                   expected_map);
+          check_eq(reflect::json::stringify(unordered_value, max_options),
+                   expected_map);
+          check_eq(reflect::json::stringify(reflected, max_options),
+                   expected_reflected);
+          std::string max_out = "stale";
+          reflect::json::stringify_to(max_out, vector_value, max_options);
+          check_eq(max_out, expected_vector);
+          max_out = "stale";
+          reflect::json::stringify_to(max_out, reflected, max_options);
+          check_eq(max_out, expected_reflected);
+
+          reflect::json::write_options ascii_options = max_options;
+          ascii_options.escape_non_ascii = true;
+          ascii_options.trailing_newline = true;
+          check_eq(reflect::json::stringify(non_ascii, ascii_options),
+                   "\"\\u00e9\"\n");
+          std::string ascii_out = "stale";
+          reflect::json::stringify_to(ascii_out, non_ascii, ascii_options);
+          check_eq(ascii_out, "\"\\u00e9\"\n");
+
+          const std::size_t rejected_indents[] = {
+              reflect::json::max_pretty_indent + 1U,
+              std::numeric_limits<std::size_t>::max() / 2U,
+              std::numeric_limits<std::size_t>::max() - 1U,
+              std::numeric_limits<std::size_t>::max(),
+          };
+          const auto expect_rejected =
+              [](const auto& value,
+                 const reflect::json::write_options& options) {
+                bool rejected = false;
+                try {
+                  (void)reflect::json::stringify(value, options);
+                } catch (const std::invalid_argument& error) {
+                  rejected =
+                      std::string_view{error.what()} ==
+                      "write_options::indent exceeds maximum supported value";
+                }
+                check(rejected,
+                      "typed stringify rejects oversized pretty indent");
+                std::string out = "preserved";
+                rejected = false;
+                try {
+                  reflect::json::stringify_to(out, value, options);
+                } catch (const std::invalid_argument& error) {
+                  rejected =
+                      std::string_view{error.what()} ==
+                      "write_options::indent exceeds maximum supported value";
+                }
+                check(rejected,
+                      "typed stringify_to rejects oversized pretty indent");
+                check_eq(out, std::string{"preserved"});
+              };
+          const auto check_value = [&](const auto& value) {
+            for (const std::size_t indent : rejected_indents) {
+              reflect::json::write_options options;
+              options.pretty = true;
+              options.indent = indent;
+              expect_rejected(value, options);
+              options.escape_non_ascii = true;
+              options.trailing_newline = true;
+              expect_rejected(value, options);
+              options.sort_keys = true;
+              expect_rejected(value, options);
+            }
+          };
+          check_value(scalar);
+          check_value(text);
+          check_value(vector_value);
+          check_value(map_value);
+          check_value(unordered_value);
+          check_value(reflected);
+
+          reflect::json::write_options invalid;
+          invalid.pretty = true;
+          invalid.indent = reflect::json::max_pretty_indent + 1U;
+          std::string aliased = "preserved";
+          bool rejected = false;
+          try {
+            reflect::json::stringify_to(aliased, aliased, invalid);
+          } catch (const std::invalid_argument& error) {
+            rejected =
+                std::string_view{error.what()} ==
+                "write_options::indent exceeds maximum supported value";
+          }
+          check(rejected, "aliased stringify_to rejects oversized indent");
+          check_eq(aliased, std::string{"preserved"});
+
+          reflect::json::write_options ignored_indent;
+          ignored_indent.indent = std::numeric_limits<std::size_t>::max();
+          ignored_indent.trailing_newline = true;
+          check_eq(reflect::json::stringify(vector_value, ignored_indent),
+                   "[1,2]\n");
+          std::string ignored_out = "stale";
+          reflect::json::stringify_to(ignored_out, vector_value,
+                                      ignored_indent);
+          check_eq(ignored_out, "[1,2]\n");
+        }};
+
 }  // namespace
