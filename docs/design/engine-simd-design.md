@@ -53,10 +53,11 @@ imports the engine, format contract, and reflection; scanner, parser, lexer,
 lazy_scan, and clean import SIMD (with their engine/format/lexer/scanner
 siblings as documented in `docs/api/json/README.md`); on-demand imports the
 engine, format options, engine reflection, scanner, pointer, and SIMD;
-serializer imports the engine, reflection, SIMD, and float format; stream,
-validate, reflect, builder, io, patch, pointer, dom, and format build on the
-scanner/parser/serializer layers; and `reflect.json` / `reflect` are the
-umbrella modules. No engine or SIMD module imports a format.
+serializer imports the engine, reflection, SIMD, float format, and sanitize
+runtime (witness builds); stream, validate, reflect, builder, io, patch,
+pointer, dom, and format build on the scanner/parser/serializer layers; and
+`reflect.json` / `reflect` are the umbrella modules. No engine or SIMD module
+imports a format.
 
 Rules:
 - Compiler intrinsic headers (`<immintrin.h>`, `<arm_neon.h>`, MSVC

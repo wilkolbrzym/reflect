@@ -332,7 +332,9 @@ SIMD, and sanitize runtime (witness builds); neither imports the parser or
 serializer. The parser builds on the lexer, SIMD, and sanitize core/runtime
 layers, while scanner and on-demand form the separate tape path;
 `reflect.json.lexer` imports the engine and SIMD and is not re-exported by the
-JSON umbrella. `reflect.json.reflect` imports the engine, format options,
+JSON umbrella. `reflect.json.serializer` imports the engine, engine reflection,
+SIMD, `reflect.json.float_format`, and sanitize runtime (witness builds).
+`reflect.json.reflect` imports the engine, format options,
 engine reflection, on-demand, and parser, and re-exports the serializer.
 `reflect.json.clean` imports the engine and format policy types plus SIMD,
 scanner, parser, and serializer; it is not imported by them and does not alter
@@ -444,11 +446,12 @@ made.
   run selected labels plus style/architecture; label-selected suites and full
   triggers expand that baseline; pushes to `main` run everything.
 - The `Fuzz` workflow runs with adaptive per-target budgets on pull requests
-  labeled `needs fuzzing` (0, 2, 3, or 5 minutes depending on scope, plus a
-  priority bonus capped at 10 minutes), or 60 minutes per target on manual
-  dispatch. Four Clang libFuzzer targets under `tests/fuzz/` and two
-  long-running ASan+UBSan stress workflows are configured as described in the
-  repository workflows.
+  labeled `needs fuzzing` (2 minutes for non-build, benchmark-only, or
+  targeted plans, 3 for CI or tooling full plans, and 5 for core-targeted or
+  full-core-build plans, plus a priority bonus capped at 10 minutes), or 60
+  minutes per target on manual dispatch. Four Clang libFuzzer targets under
+  `tests/fuzz/` and two long-running ASan+UBSan stress workflows are configured
+  as described in the repository workflows.
 - CodeQL scans `actions`, `c-cpp`, and `python` on pushes to `main`, in a full
   repository run every Sunday (03:23 UTC), and on pull requests carrying the
   `codeql` label; Dependabot checks GitHub Actions and the CI CMake requirement

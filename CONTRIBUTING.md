@@ -107,12 +107,13 @@ Label-driven CI rules:
   performance suites and set the benchmark hint. The benchmark matrix remains a
   manual or path-triggered workflow.
 - `needs fuzzing` runs the Fuzz workflow for pull requests with an adaptive
-  per-target budget: 0 minutes for docs-only plans, 2 for benchmark-only or
-  targeted plans, 3 for CI or tooling full plans, and 5 for core-targeted or
-  full-core-build plans. `priority: high` or `priority: critical` adds 3
-  minutes, with a 10-minute ceiling. Manual dispatches keep the 60-minute
-  default and accept up to 120 minutes. See
-  [docs/usage/development.md](docs/usage/development.md) for the budget table.
+  per-target budget: 2 minutes for non-build, benchmark-only, or targeted
+  plans (including docs-only plans carrying the label), 3 for CI or tooling
+  full plans, and 5 for core-targeted or full-core-build plans.
+  `priority: high` or `priority: critical` adds 3 minutes, with a 10-minute
+  ceiling. Manual dispatches keep the 60-minute default and accept up to 120
+  minutes. See [docs/usage/development.md](docs/usage/development.md) for the
+  budget table.
 - `needs reflectsan` selects the sanitize suite and requires a build with a
   positive ReflectSan budget, so the opt-in ReflectSan workflow runs for any
   pull request, including documentation-only changes. Plans without the label

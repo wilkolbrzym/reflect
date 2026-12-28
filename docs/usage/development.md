@@ -86,14 +86,14 @@ the `scanner` and `parser` CTest suites to exercise the AVX2 event writer and
 number validator.
 
 `scripts/ci/select_tests.py` maps changed paths to labels for smart CI.
-Changes under `examples/` require a build and select the `examples` label
-(plus the always-on `style` and `architecture` labels); changes under
+Code changes under `examples/` require a build and select the `examples` label
+(plus the always-on `style` and `architecture` labels); code changes under
 `benchmarks/` require a build but select only `style` and `architecture`.
-Markdown documentation files under `src/` and `benchmarks/` are docs-only and
-do not trigger a build. Changes under `tests/framework/` require a full build
-with `build` scope. Documentation changes under `docs/`, including
-`docs/usage/`, do not trigger a build. `scripts/ci/test_select_tests.py`
-verifies these mappings.
+Markdown documentation files under `src/`, `benchmarks/`, `tests/`, and
+`examples/` are docs-only and do not trigger a build. Changes under
+`tests/framework/` require a full build with `build` scope. Documentation
+changes under `docs/`, including `docs/usage/`, do not trigger a build.
+`scripts/ci/test_select_tests.py` verifies these mappings.
 
 Pull request labels are part of the same plan and take precedence only by
 adding coverage: changed files set the baseline, and labels can add suites or
@@ -103,12 +103,13 @@ breaking`, `type: build`, `type: revert`, or `type: security` select the full
 suite. `needs benchmark`, `type: performance`, and `area: performance` select the
 performance suites and set the benchmark hint. `needs fuzzing` runs the Fuzz
 workflow for pull requests with the adaptive per-target budget described below
-(0, 2, 3, or 5 minutes depending on scope; `priority: high` or
-`priority: critical` adds 3 minutes, with a 10-minute ceiling). `needs
-reflectsan` selects the sanitize suite and a positive ReflectSan budget with a
-targeted build, so the opt-in ReflectSan workflow runs even for
-documentation-only pull requests; without the label, docs-only changes keep
-their docs-only plan. `needs docs`, `codeql`, `compiler:*`, `platform:*`,
+(2 minutes for non-build, benchmark-only, or targeted plans, 3 for CI or
+tooling full plans, and 5 for core-targeted or full-core-build plans;
+`priority: high` or `priority: critical` adds 3 minutes, with a 10-minute
+ceiling). `needs reflectsan` selects the sanitize suite and requires a build
+with a positive ReflectSan budget, so the opt-in ReflectSan workflow runs even
+for documentation-only pull requests; without the label, docs-only changes
+keep their docs-only plan. `needs docs`, `codeql`, `compiler:*`, `platform:*`,
 `priority:*`, and merge labels produce deterministic plan outputs consumed by
 the `Label guidance` job; conflicting priorities select the highest
 (`critical`, `high`, `medium`, `low`, `backlog`), conflicting `merge:*` labels
@@ -143,12 +144,16 @@ budget means no build or test job runs.
 | CI or tooling full | 10 | 15 | 15 | 25 | 3 | 30 |
 | `priority: high` or `priority: critical` bonus | +5 | +5 | +5 | +10 | +3 | +30 |
 
+The docs-only row above is unlabelled; a docs-only plan carrying
+`needs fuzzing` uses the 2-minute fuzz floor.
+
 Floors are 5 minutes for normal and sanitizer budgets, 10 for ReflectSan, 15
 for stress, and 2 for fuzz PR runs. Ceilings are 20 for normal and sanitizer,
 60 for ReflectSan, 120 for stress, and 10 for fuzz. Clamping applies only to
-active budgets; docs-only zero budgets stay zero. Priority bonuses also apply
-only to active budgets, so a docs-only change with `priority: critical` still
-schedules no build. Measurements and the rules used to calibrate these values
+active budgets; docs-only zero budgets stay zero unless `needs fuzzing`
+activates the 2-minute fuzz floor. Priority bonuses also apply only to active
+budgets, so a docs-only change with `priority: critical` alone still schedules
+no build. Measurements and the rules used to calibrate these values
 are recorded under [Budget calibration](#budget-calibration).
 
 Precedence is deterministic:
@@ -160,7 +165,8 @@ Precedence is deterministic:
 2. Full selection from any path trigger or label uses the full selection row;
    `ci` and `tooling` full selections use the CI/tooling row.
 3. Otherwise a build uses the core, benchmark-only, or targeted row;
-   docs-only changes with label-driven suites use the targeted row.
+   docs-only changes with label-driven suites use the targeted row, and
+   non-build plans use the docs-only row.
 4. `priority: high` or `priority: critical` adds the bonus after the row is
    chosen. Conflicting priority labels select the highest priority and add a
    `label_notes` entry. Medium, low, and backlog priorities add nothing.
@@ -255,10 +261,11 @@ Calibration rules:
   (one measured full-suite pass), the priority bonus adds 5 minutes, and the
   20-minute ceiling caps boosted plans at about 2.5x.
 - Fuzz PR budgets: a 2-minute target run measured 121-122 s wall time with a
-  26-46 s build. The floor is 2 minutes, matching that run; targeted rows use 2
-  minutes, CI/tooling full uses 3 minutes, core/full rows use 5 minutes, the
-  high/critical bonus adds 3 minutes, and the 10-minute ceiling bounds PR plans.
-  Manual dispatches keep the 60-minute default and 120-minute maximum.
+  26-46 s build. The floor is 2 minutes, matching that run; non-build plans use
+  the floor when `needs fuzzing` is present, benchmark-only and targeted rows
+  use 2 minutes, CI/tooling full uses 3 minutes, core/full rows use 5 minutes,
+  the high/critical bonus adds 3 minutes, and the 10-minute ceiling bounds PR
+  plans. Manual dispatches keep the 60-minute default and 120-minute maximum.
 - Stress budgets: measured 60-minute dispatch runs completed successfully at
   their deadline in 61-65 minute jobs. Rows are 20/30/45/60 minutes
   (4x/6x/9x/12x the measured 5-minute full sanitizer pass), the floor is 15
@@ -281,11 +288,12 @@ Calibration rules:
   60-minute ceiling; the maximum job timeout ceiling is 80 minutes).
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
-changed paths and preserves existing labels. Markdown files under `src/` and
-`benchmarks/` receive `area: docs` labels instead of source or benchmark
-labels. The `Auto-label pull requests` workflow runs in the base branch context
-and never executes pull request code. `scripts/ci/test_auto_label.py` verifies
-path mappings, Dependabot labels, existing-label handling, and fallbacks.
+changed paths and preserves existing labels. Markdown files under `src/`,
+`benchmarks/`, `tests/`, and `examples/` receive `area: docs` labels instead of
+source, benchmark, test, or example labels. The `Auto-label pull requests`
+workflow runs in the base branch context and never executes pull request code.
+`scripts/ci/test_auto_label.py` verifies path mappings, Dependabot labels,
+existing-label handling, and fallbacks.
 
 `scripts/ci/style_check.py` enforces no emoji, no tabs/trailing whitespace,
 modules-only library sources, format-agnostic engine/SIMD layers, umbrella
