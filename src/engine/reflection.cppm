@@ -803,6 +803,10 @@ inline constexpr bool field_names_unique_v = [] {
 }();
 
 template <class T>
+inline constexpr bool field_names_need_runtime_check_v =
+    !field_names_inspectable<bare_t<T>>;
+
+template <class T>
 constexpr bool inheritance_names_unique() {
   return field_names_unique_v<bare_t<T>>;
 }
@@ -1313,6 +1317,195 @@ std::uint32_t build_node(builder& out, const T& input,
   }
 }
 
+inline bool set_serialization_error(error& problem, error_code code,
+                                    std::string_view message) {
+  problem = error{0, std::string{message}, code, 0, 0, {}};
+  return false;
+}
+
+inline void prefix_serialization_field_error(error& problem,
+                                             std::string_view name) {
+  std::string detail = std::move(problem.message);
+  problem.message = "field '";
+  problem.message.append(name.data(), name.size());
+  problem.message += "': ";
+  problem.message += detail;
+  problem.path = "/" + escape_token(name) + problem.path;
+}
+
+template <class T>
+bool validate_serializable_node(const T& input, std::size_t depth,
+                                error& problem) {
+  using bare = bare_t<T>;
+  if constexpr (std::is_same_v<bare, bool> ||
+                std::is_integral_v<bare> ||
+                std::is_floating_point_v<bare> ||
+                std::is_same_v<bare, std::string> ||
+                std::is_same_v<bare, std::string_view>) {
+    return true;
+  } else if constexpr (is_optional_v<bare>) {
+    if (!input.has_value()) {
+      return true;
+    }
+    return validate_serializable_node(*input, depth, problem);
+  } else if constexpr (is_vector_v<bare>) {
+    if (depth >= reflection_max_depth) {
+      return set_serialization_error(
+          problem, error_code::max_depth, "maximum nesting depth exceeded");
+    }
+    using element_type = typename vector_traits<bare>::value_type;
+    if constexpr (std::is_same_v<element_type, bool>) {
+      return true;
+    } else {
+      std::size_t index = 0;
+      for (const auto& item : input) {
+        if (!validate_serializable_node(item, depth + 1, problem)) {
+          problem.path = "/" + std::to_string(index) + problem.path;
+          return false;
+        }
+        ++index;
+      }
+      return true;
+    }
+  } else if constexpr (is_fixed_sequence_v<bare>) {
+    if (depth >= reflection_max_depth) {
+      return set_serialization_error(
+          problem, error_code::max_depth, "maximum nesting depth exceeded");
+    }
+    bool ok = true;
+    for_each_index<std::tuple_size_v<bare>>([&](auto constant) {
+      if (!ok) {
+        return;
+      }
+      constexpr std::size_t Index = decltype(constant)::value;
+      if (!validate_serializable_node(std::get<Index>(input), depth + 1,
+                                      problem)) {
+        problem.path = "/" + std::to_string(Index) + problem.path;
+        ok = false;
+      }
+    });
+    return ok;
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    if constexpr (!is_string_key_v<key_type>) {
+      static_assert(unsupported<key_type>,
+                    "map key type must be std::string or std::string_view");
+      return true;
+    } else {
+      if (depth >= reflection_max_depth) {
+        return set_serialization_error(
+            problem, error_code::max_depth, "maximum nesting depth exceeded");
+      }
+      if constexpr (map_traits<bare>::is_unordered) {
+        std::vector<const typename bare::value_type*> ordered;
+        ordered.reserve(input.size());
+        for (const auto& entry : input) {
+          ordered.push_back(&entry);
+        }
+        std::sort(ordered.begin(), ordered.end(),
+                  [](const auto* left, const auto* right) {
+                    return map_key_view(left->first) <
+                           map_key_view(right->first);
+                  });
+        for (const auto* entry : ordered) {
+          if (!validate_serializable_node(entry->second, depth + 1,
+                                          problem)) {
+            prefix_serialization_field_error(problem,
+                                             map_key_view(entry->first));
+            return false;
+          }
+        }
+      } else {
+        for (const auto& entry : input) {
+          if (!validate_serializable_node(entry.second, depth + 1, problem)) {
+            prefix_serialization_field_error(problem,
+                                             map_key_view(entry.first));
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+  } else if constexpr (std::is_enum_v<bare>) {
+    if constexpr (has_enum_table<bare>) {
+      const auto& entries = enum_table<bare>();
+      bool found = false;
+      std::apply(
+          [&](const auto&... entry) {
+            ((!found && entry.value == input ? (found = true) : false),
+             ...);
+          },
+          entries);
+      if (!found) {
+        return set_serialization_error(
+            problem, error_code::type_mismatch,
+            "enum value is not listed in reflect_enum");
+      }
+    }
+    return true;
+  } else if constexpr (reflected_object<bare>) {
+    if (depth >= reflection_max_depth) {
+      return set_serialization_error(
+          problem, error_code::max_depth, "maximum nesting depth exceeded");
+    }
+    if constexpr (reflectable<bare> && !has_bases<bare>) {
+      static_assert(
+          inheritance_names_unique<bare>(),
+          "reflect.engine.reflection: duplicate serialized field name across "
+          "inherited and own reflected fields; every field name must be unique "
+          "across the base hierarchy and the derived type");
+      const auto& descriptors = reflect_fields(std::as_const(input));
+      using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
+      if constexpr (!tuple_like_type<descriptors_type>) {
+        static_assert(
+            unsupported<descriptors_type>,
+            "reflect.engine.reflection: reflect_fields(const T&) must return "
+            "std::tuple of reflect::engine::field descriptors");
+        return true;
+      } else {
+        constexpr std::size_t field_count =
+            std::tuple_size_v<descriptors_type>;
+        bool ok = true;
+        for_each_index<field_count>([&](auto constant) {
+          if (!ok) {
+            return;
+          }
+          constexpr std::size_t Index = decltype(constant)::value;
+          const auto& descriptor = std::get<Index>(descriptors);
+          using descriptor_type = std::remove_cvref_t<decltype(descriptor)>;
+          using member_type = field_member_t<bare, descriptor_type>;
+          static_assert(reflection_supported<member_type>(),
+                        unsupported_field_message<bare, member_type>());
+          if (!validate_serializable_node(input.*(descriptor.member),
+                                          depth + 1, problem)) {
+            prefix_serialization_field_error(problem, descriptor.name);
+            ok = false;
+          }
+        });
+        return ok;
+      }
+    } else {
+      bool ok = true;
+      for_each_field(input, [&](std::string_view name, const auto& item) {
+        if (!ok) {
+          return;
+        }
+        using member_type = bare_t<decltype(item)>;
+        static_assert(reflection_supported<member_type>(),
+                      unsupported_field_message<bare, member_type>());
+        if (!validate_serializable_node(item, depth + 1, problem)) {
+          prefix_serialization_field_error(problem, name);
+          ok = false;
+        }
+      });
+      return ok;
+    }
+  } else {
+    static_assert(unsupported<bare>, unsupported_type_message<bare>());
+    return true;
+  }
+}
+
 inline std::uint16_t load_le16(const char* bytes) noexcept {
   return static_cast<std::uint16_t>(
       static_cast<std::uint16_t>(
@@ -1535,6 +1728,19 @@ inline void wrap_reflected_field_error(error& problem,
   problem.path = "/" + escape_token(name) + problem.path;
 }
 
+inline void set_reflection_field_error(
+    error& problem, error_code code, std::string_view name) {
+  problem = error{};
+  problem.offset = 0;
+  problem.code = code;
+  problem.message = code == error_code::duplicate_key
+                        ? "duplicate reflected field name '"
+                        : "missing field '";
+  problem.message.append(name.data(), name.size());
+  problem.message += "'";
+  problem.path = "/" + escape_token(name);
+}
+
 template <class T>
 bool read_scalar_value(const value& input, T& out, error& problem) {
   using bare = bare_t<T>;
@@ -1612,6 +1818,178 @@ bool read_scalar_value(const value& input, T& out, error& problem) {
   }
 }
 
+// Deep reflection extraction uses a type-erased slot loop so nested
+// containers do not keep the variadic field visitor frames on the stack.
+inline constexpr std::size_t reflection_slot_threshold = 64;
+
+inline constexpr std::size_t object_no_field = static_cast<std::size_t>(-1);
+
+struct object_field_slot {  std::string_view name;
+  void* destination = nullptr;
+  bool optional = false;
+  bool (*read)(const value&, void*, std::size_t, error&) = nullptr;
+};
+
+template <class Member>
+bool read_object_field_member(const value& input, void* destination,
+                              std::size_t depth, error& problem) {
+  using member_type = std::remove_cvref_t<Member>;
+  member_type& member = *static_cast<member_type*>(destination);
+  if constexpr (is_reflected_scalar_v<member_type>) {
+    return read_scalar_value(input, member, problem);
+  } else {
+    result<member_type> parsed = read_node<member_type>(input, depth + 1);
+    if (!parsed) {
+      problem = std::move(parsed.error());
+      return false;
+    }
+    member = std::move(*parsed);
+    return true;
+  }
+}
+
+template <class T, class Tuple, std::size_t... Index>
+void fill_object_field_slots(
+    T& out, const Tuple& descriptors, object_field_slot* slots,
+    std::index_sequence<Index...>) {
+  auto fill = [&]<std::size_t I>() {
+    const auto& descriptor = std::get<I>(descriptors);
+    using descriptor_type = std::remove_cvref_t<decltype(descriptor)>;
+    using member_type = field_member_t<T, descriptor_type>;
+    object_field_slot& slot = slots[I];
+    slot.name = descriptor.name;
+    slot.destination =
+        static_cast<void*>(std::addressof(out.*(descriptor.member)));
+    slot.optional = is_optional_v<member_type>;
+    slot.read = &read_object_field_member<member_type>;
+  };
+  (fill.template operator()<Index>(), ...);
+}
+
+inline std::size_t lookup_object_field_slim(
+    const field_metadata& meta, const object_field_slot* slots,
+    std::size_t field_count, bool names_match,
+    std::string_view key) noexcept {
+  if (field_count == 0) {
+    return object_no_field;
+  }
+  if (key.empty()) {
+    for (std::size_t index = 0; index < field_count; ++index) {
+      if (slots[index].name.empty()) {
+        return index;
+      }
+    }
+    return object_no_field;
+  }
+  const std::int8_t hint =
+      meta.unique_first[static_cast<unsigned char>(key.front())];
+  if (names_match && hint != -2) {
+    if (hint < 0 || static_cast<std::size_t>(hint) >= field_count) {
+      return object_no_field;
+    }
+    const std::size_t index = static_cast<std::size_t>(hint);
+    const std::string_view name = slots[index].name;
+    if (name.size() == key.size() && !name.empty() &&
+        name.front() == key.front() &&
+        bytes_equal(name.data(), key.data(), key.size())) {
+      return index;
+    }
+    return object_no_field;
+  }
+  for (std::size_t index = 0; index < field_count; ++index) {
+    const std::string_view name = slots[index].name;
+    if (name.size() == key.size() && !name.empty() &&
+        name.front() == key.front() &&
+        bytes_equal(name.data(), key.data(), key.size())) {
+      return index;
+    }
+  }
+  return object_no_field;
+}
+
+inline void map_object_fields_slim(
+    const value& input, const object_field_slot* slots,
+    std::size_t field_count, const field_metadata& meta,
+    std::size_t* member_indices) noexcept {
+  bool names_match = meta.count == field_count;
+  if (names_match) {
+    for (std::size_t index = 0; index < field_count; ++index) {
+      if (field_name_shape(slots[index].name) != meta.name_shapes[index]) {
+        names_match = false;
+        break;
+      }
+    }
+  }
+  const std::size_t count = input.size();
+  const value_access::container view = value_access::object_children(input);
+  for (std::size_t member_index = 0; member_index < count; ++member_index) {
+    const std::string_view key = value_access::object_key(view, member_index);
+    const std::size_t found = lookup_object_field_slim(
+        meta, slots, field_count, names_match, key);
+    if (found != object_no_field && member_indices[found] ==
+                                           std::numeric_limits<std::size_t>::max()) {
+      member_indices[found] = member_index;
+    }
+  }
+}
+
+template <std::size_t Count>
+struct slim_object_state {
+  std::array<object_field_slot, Count == 0 ? 1 : Count> slots{};
+  std::array<std::size_t, Count> member_indices{};
+};
+
+template <class T, class Tuple, std::size_t... Index>
+bool read_object_fields_slim(
+    const value& input, T& out, const Tuple& descriptors,
+    const field_metadata& meta, std::size_t depth, error& problem,
+    std::index_sequence<Index...>) {
+  constexpr std::size_t field_count = sizeof...(Index);
+  constexpr std::size_t no_member = static_cast<std::size_t>(-1);
+  std::unique_ptr<slim_object_state<field_count>> state =
+      std::make_unique<slim_object_state<field_count>>();
+  state->member_indices.fill(no_member);
+  if constexpr (field_count > 0) {
+    fill_object_field_slots<T>(out, descriptors, state->slots.data(),
+                               std::index_sequence<Index...>{});
+  }
+  map_object_fields_slim(input, state->slots.data(), field_count, meta,
+                         state->member_indices.data());
+  const value_access::container view = value_access::object_children(input);
+  for (std::size_t index = 0; index < field_count; ++index) {
+    const object_field_slot& slot = state->slots[index];
+    if constexpr (field_names_need_runtime_check_v<T>) {
+      for (std::size_t previous = 0; previous < index; ++previous) {
+        if (state->slots[previous].name == slot.name) {
+          set_reflection_field_error(
+              problem, error_code::duplicate_key, slot.name);
+          return false;
+        }
+      }
+    }
+    const std::size_t member_index = state->member_indices[index];
+    if (member_index == no_member) {
+      if (!slot.optional) {
+        problem = error{};
+        problem.offset = 0;
+        problem.code = error_code::missing_field;
+        problem.message = "missing field '";
+        problem.message.append(slot.name.data(), slot.name.size());
+        problem.message += "'";
+        problem.path = "/" + escape_token(slot.name);
+        return false;
+      }
+      continue;
+    }
+    const value member = value_access::object_child(view, member_index);
+    if (!slot.read(member, slot.destination, depth, problem)) {
+      wrap_reflected_field_error(problem, slot.name);
+      return false;
+    }
+  }
+  return true;
+}
+
 template <class T, class Tuple, std::size_t... Index>
 bool read_object_fields_in_order_into(
     const value& input, T& out, const Tuple& descriptors,
@@ -1623,8 +2001,8 @@ bool read_object_fields_in_order_into(
   member_indices.fill(no_member);
   const std::size_t count = input.size();
   const value_access::container view = value_access::object_children(input);
+  const auto names = collect_field_names(descriptors);
   if (count > 0) {
-    const auto names = collect_field_names(descriptors);
     const bool names_match = field_names_match_metadata(meta, names);
     for (std::size_t member_index = 0; member_index < count; ++member_index) {
       const std::string_view key =
@@ -1648,6 +2026,16 @@ bool read_object_fields_in_order_into(
     const auto& descriptor = std::get<I>(descriptors);
     using descriptor_type = std::remove_cvref_t<decltype(descriptor)>;
     using member_type = field_member_t<T, descriptor_type>;
+    if constexpr (field_names_need_runtime_check_v<T> && I > 0) {
+      for (std::size_t previous = 0; previous < I; ++previous) {
+        if (names[previous] == descriptor.name) {
+          set_reflection_field_error(
+              problem, error_code::duplicate_key, descriptor.name);
+          ok = false;
+          return;
+        }
+      }
+    }
     const std::size_t member_index = member_indices[I];
     if (member_index == no_member) {
       if constexpr (!is_optional_v<member_type>) {
@@ -1740,6 +2128,11 @@ bool read_direct_object_into(const value& input, T& out, std::size_t depth,
   using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
   constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
   const field_metadata& meta = metadata_for(descriptors);
+  if (depth >= reflection_slot_threshold) {
+    return read_object_fields_slim<T>(
+        input, out, descriptors, meta, depth, problem,
+        std::make_index_sequence<field_count>{});
+  }
   return read_object_fields_in_order_into<T>(
       input, out, descriptors, meta, depth, problem,
       std::make_index_sequence<field_count>{});
@@ -1751,6 +2144,7 @@ result<T> read_object_fields_legacy(const value& input, std::size_t depth) {
   const auto& descriptors = reflect_fields(out);
   error current;
   bool ok = true;
+  [[maybe_unused]] std::vector<std::string_view> seen_names;
   std::apply(
       [&](const auto&... descriptor) {
         auto convert_field = [&](const auto& item) {
@@ -1761,6 +2155,17 @@ result<T> read_object_fields_legacy(const value& input, std::size_t depth) {
               std::remove_cvref_t<decltype(out.*(item.member))>;
           static_assert(reflection_supported<member_type>(),
                         unsupported_field_message<T, member_type>());
+          if constexpr (field_names_need_runtime_check_v<T>) {
+            for (const std::string_view existing : seen_names) {
+              if (existing == item.name) {
+                set_reflection_field_error(
+                    current, error_code::duplicate_key, item.name);
+                ok = false;
+                return;
+              }
+            }
+            seen_names.push_back(item.name);
+          }
           const std::optional<value> found = input.find(item.name);
           if (!found) {
             if constexpr (!is_optional_v<member_type>) {
@@ -1924,18 +2329,19 @@ inline std::size_t lookup_inherited_field(
   }
 }
 
-template <class T>
-result<T> read_inherited_object(const value& input, std::size_t depth) {
-  if (!input.is_object()) {
-    return failure(error_code::type_mismatch, "expected object");
-  }
-  if (depth >= reflection_max_depth) {
-    return reflection_depth_failure();
-  }
-  using bare = bare_t<T>;
-  constexpr std::size_t field_count = inherited_layout_counts_v<bare>.fields;
+template <class T, std::size_t Count>
+struct inherited_object_state {
   T out{};
-  std::array<inherited_field_slot, field_count> slots{};
+  std::array<inherited_field_slot, Count> slots{};
+  std::array<std::size_t, Count> member_indices{};
+  value_access::container view{};
+  error problem;
+  std::size_t index = 0;
+};
+
+template <class T, std::size_t Count>
+void collect_inherited_slots(
+    T& out, std::array<inherited_field_slot, Count>& slots) {
   std::size_t slot_count = 0;
   (void)for_each_field_while(
       out, [&](std::string_view name, auto& member) -> bool {
@@ -1950,16 +2356,22 @@ result<T> read_inherited_object(const value& input, std::size_t depth) {
         slot.optional = is_optional_v<member_type>;
         return true;
       });
-  constexpr std::size_t no_member = static_cast<std::size_t>(-1);
-  std::array<std::size_t, field_count> member_indices;
-  member_indices.fill(no_member);
-  const std::size_t member_count = input.size();
-  const value_access::container view = value_access::object_children(input);
-  if constexpr (field_count > 0) {
+}
+
+template <class T, std::size_t Count>
+void map_inherited_members(
+    const value& input,
+    const std::array<inherited_field_slot, Count>& slots,
+    std::array<std::size_t, Count>& member_indices,
+    value_access::container& view) {
+  member_indices.fill(inherited_no_field);
+  if constexpr (Count > 0) {
+    const std::size_t member_count = input.size();
     if (member_count > 0) {
-      const inherited_field_metadata<field_count>& meta =
-          inherited_metadata_for<bare, field_count>(slots);
+      const inherited_field_metadata<Count>& meta =
+          inherited_metadata_for<bare_t<T>, Count>(slots);
       const bool names_match = inherited_names_match_metadata(meta, slots);
+      view = value_access::object_children(input);
       for (std::size_t member_index = 0; member_index < member_count;
            ++member_index) {
         const std::string_view key =
@@ -1967,49 +2379,62 @@ result<T> read_inherited_object(const value& input, std::size_t depth) {
         const std::size_t found =
             lookup_inherited_field(meta, slots, names_match, key);
         if (found != inherited_no_field &&
-            member_indices[found] == no_member) {
+            member_indices[found] == inherited_no_field) {
           member_indices[found] = member_index;
         }
       }
     }
   }
-  for (std::size_t index = 0; index < field_count; ++index) {
-    const inherited_field_slot& slot = slots[index];
-    const std::string_view name = slot.name;
-    for (std::size_t previous = 0; previous < index; ++previous) {
-      if (slots[previous].name == name) {
-        error current;
-        current.offset = 0;
-        current.code = error_code::duplicate_key;
-        current.message = "duplicate reflected field name '";
-        current.message.append(name.data(), name.size());
-        current.message += "'";
-        current.path = "/" + escape_token(name);
-        return std::unexpected<error>{std::move(current)};
-      }
+}
+
+inline bool has_earlier_inherited_name(
+    const inherited_field_slot* slots, std::size_t index) noexcept {
+  for (std::size_t previous = 0; previous < index; ++previous) {
+    if (slots[previous].name == slots[index].name) {
+      return true;
     }
-    const std::size_t member_index = member_indices[index];
-    if (member_index == no_member) {
+  }
+  return false;
+}
+
+template <class T>
+result<T> read_inherited_object(const value& input, std::size_t depth) {
+  if (!input.is_object()) {
+    return failure(error_code::type_mismatch, "expected object");
+  }
+  if (depth >= reflection_max_depth) {
+    return reflection_depth_failure();
+  }
+  using bare = bare_t<T>;
+  constexpr std::size_t field_count = inherited_layout_counts_v<bare>.fields;
+  std::unique_ptr<inherited_object_state<T, field_count>> state =
+      std::make_unique<inherited_object_state<T, field_count>>();
+  collect_inherited_slots<T>(state->out, state->slots);
+  map_inherited_members<T>(
+      input, state->slots, state->member_indices, state->view);
+  for (; state->index < field_count; ++state->index) {
+    const inherited_field_slot& slot = state->slots[state->index];
+    if (has_earlier_inherited_name(state->slots.data(), state->index)) {
+      set_reflection_field_error(
+          state->problem, error_code::duplicate_key, slot.name);
+      return std::unexpected<error>{std::move(state->problem)};
+    }
+    const std::size_t member_index = state->member_indices[state->index];
+    if (member_index == inherited_no_field) {
       if (!slot.optional) {
-        error current;
-        current.offset = 0;
-        current.code = error_code::missing_field;
-        current.message = "missing field '";
-        current.message.append(name.data(), name.size());
-        current.message += "'";
-        current.path = "/" + escape_token(name);
-        return std::unexpected<error>{std::move(current)};
+        set_reflection_field_error(
+            state->problem, error_code::missing_field, slot.name);
+        return std::unexpected<error>{std::move(state->problem)};
       }
       continue;
     }
-    const value member = value_access::object_child(view, member_index);
-    error problem;
-    if (!slot.reader(member, slot.destination, depth, problem)) {
-      wrap_reflected_field_error(problem, name);
-      return std::unexpected<error>{std::move(problem)};
+    const value member = value_access::object_child(state->view, member_index);
+    if (!slot.reader(member, slot.destination, depth, state->problem)) {
+      wrap_reflected_field_error(state->problem, slot.name);
+      return std::unexpected<error>{std::move(state->problem)};
     }
   }
-  return out;
+  return std::move(state->out);
 }
 
 template <class T>
@@ -2193,6 +2618,15 @@ result<T> read_node(const value& input, std::size_t depth) {
     constexpr std::size_t field_count = std::tuple_size_v<descriptors_type>;
     if constexpr (field_count <= 64) {
       const field_metadata& meta = metadata_for(descriptors);
+      if (depth >= reflection_slot_threshold) {
+        error problem;
+        if (!read_object_fields_slim<T>(
+                input, out, descriptors, meta, depth, problem,
+                std::make_index_sequence<field_count>{})) {
+          return std::unexpected<error>{std::move(problem)};
+        }
+        return out;
+      }
       return read_object_fields_in_order<T>(
           input, out, descriptors, meta, depth,
           std::make_index_sequence<field_count>{});
@@ -2233,6 +2667,20 @@ document to_document(const T& input) {
   out.reserve(stats.nodes + 1, stats.text_bytes, stats.elements, stats.members);
   const std::uint32_t root = detail::build_node(out, input);
   return out.finish(root);
+}
+
+// Fallible counterpart to to_document. Returns the same document on success
+// and reports unlisted reflect_enum values and container nesting beyond
+// reflection_max_depth as error values (type_mismatch / max_depth) with the
+// same field/index path prefixes used by from_document/from_value. Allocation
+// failures can still propagate as std::bad_alloc.
+template <class T>
+result<document> try_to_document(const T& input) {
+  error problem;
+  if (!detail::validate_serializable_node(input, 0, problem)) {
+    return std::unexpected<error>{std::move(problem)};
+  }
+  return to_document(input);
 }
 
 template <class T>

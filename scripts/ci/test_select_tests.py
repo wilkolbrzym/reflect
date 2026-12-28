@@ -176,8 +176,39 @@ def main() -> int:
         expect_full([path], path)
 
     # Documentation-only changes do not trigger a build.
-    for path in ("docs/usage.md", "docs/usage/README.md", "assets/logo.png", "README.md", "LICENSE"):
+    for path in (
+        "docs/usage.md",
+        "docs/usage/README.md",
+        "assets/logo.png",
+        "README.md",
+        "LICENSE",
+        "src/README.md",
+        "src/engine/README.md",
+        "src/formats/json/README.md",
+        "src/simd/README.md",
+        "benchmarks/README.md",
+        "benchmarks/glaze_suite/ATTRIBUTION.md",
+    ):
         expect_doc_only([path], path)
+    for path in (
+        "benchmarks/README.md",
+        "benchmarks/glaze_suite/ATTRIBUTION.md",
+    ):
+        build, raw_labels = select_tests.labels_for_file(path)
+        check(not build, f"{path}: expected no build")
+        check(
+            raw_labels == set(),
+            f"{path}: expected no raw labels, got {sorted(raw_labels)}",
+        )
+    expect_doc_only(
+        [
+            "benchmarks/README.md",
+            "docs/api/json/builder.md",
+            "docs/api/json/serializer.md",
+            "docs/usage/patch.md",
+        ],
+        "benchmark markdown mixed with JSON docs",
+    )
     doc_and_source = run_selector(["docs/usage.md", "src/formats/json/patch.cppm"])
     check(doc_and_source.get("run_build") == "true", "docs + source must still build")
     check("patch" in doc_and_source.get("labels", "").split("|"), "docs + source must keep source labels")
@@ -187,8 +218,11 @@ def main() -> int:
     expect_labels("tests/patch/test_patch.cpp", {"patch"})
     expect_labels("src/formats/json/pointer.cppm", {"api"})
     expect_labels("tests/pointer/test_pointer.cpp", {"api"})
-    expect_labels("tests/ondemand/test_dom_api.cpp", {"dom_api"})
+    expect_labels("src/formats/json/dom.cppm", {"dom", "parser", "stream", "validate"})
+    expect_labels("tests/dom/test_dom.cpp", {"dom"})
+    expect_labels("tests/ondemand/test_dom_api.cpp", {"dom_api", "ondemand"})
     expect_labels("tests/ondemand/test_perf_typed.cpp", {"perf_typed"})
+    expect_labels("tests/ondemand/test_lazy_scan.cpp", {"lazy_scan"})
 
     # Nested domain subfolders map to the same suites as the old flat layout.
     expect_labels("tests/engine/test_engine.cpp", {"engine"})
@@ -248,14 +282,17 @@ def main() -> int:
 
     # Remaining source module mappings.
     expect_labels("src/formats/json/ondemand.cppm", {"ondemand", "perf_typed", "reflection"})
+    expect_labels("src/formats/json/lazy_scan.cppm", {"lazy_scan", "ondemand", "scanner"})
     expect_labels("src/formats/json/scanner.cppm", {"scanner", "ondemand", "parser", "reflection", "perf_typed"})
     expect_labels("src/formats/json/stream.cppm", {"stream", "ondemand", "scanner", "validate"})
     expect_labels("src/formats/json/validate.cppm", {"validate", "stream", "clean", "scanner"})
+    expect_labels("src/formats/json/float_format.cppm", {"serializer", "builder", "io", "reflection"})
+    expect_labels("src/formats/json/float_format_tables.cpp", {"serializer", "builder", "io", "reflection"})
     expect_labels("src/formats/json/serializer.cppm", {"serializer", "builder", "io", "reflection"})
     expect_labels("src/formats/json/clean.cppm", {"clean", "parser", "scanner", "serializer"})
     expect_labels("src/formats/json/builder.cppm", {"builder", "perf_typed", "serializer"})
     expect_labels("src/formats/json/io.cppm", {"io", "perf_typed", "serializer"})
-    expect_labels("src/formats/json/json.cppm", {"scanner", "ondemand", "stream", "validate", "parser", "serializer", "reflection", "clean", "builder", "io", "patch", "dom_api", "perf_typed"})
+    expect_labels("src/formats/json/json.cppm", {"scanner", "ondemand", "lazy_scan", "stream", "validate", "parser", "serializer", "reflection", "clean", "builder", "io", "patch", "dom_api", "perf_typed"})
 
     # examples/ changes build and run the example tests; benchmarks/ changes
     # build but run only style/architecture.
@@ -284,6 +321,26 @@ def main() -> int:
     check(
         output_labels == {"style", "architecture"},
         f"benchmarks/bench_parse.cpp: got {result.get('labels')!r}",
+    )
+    benchmark_docs_and_code = run_selector(
+        ["benchmarks/README.md", "benchmarks/bench_parse.cpp"]
+    )
+    check(
+        benchmark_docs_and_code.get("run_build") == "true",
+        "benchmarks markdown + code: expected run_build=true",
+    )
+    benchmark_docs_and_code_labels = (
+        set(benchmark_docs_and_code.get("labels", "").split("|"))
+        if benchmark_docs_and_code.get("labels")
+        else set()
+    )
+    check(
+        benchmark_docs_and_code_labels == {"style", "architecture"},
+        f"benchmarks markdown + code: got {benchmark_docs_and_code.get('labels')!r}",
+    )
+    check(
+        benchmark_docs_and_code.get("scope") == "benchmark-only",
+        "benchmarks markdown + code: expected benchmark-only scope",
     )
 
     # Every existing focused test file must map to its own suite labels.
@@ -474,7 +531,9 @@ def main() -> int:
         {
             "builder",
             "clean",
+            "dom",
             "io",
+            "lazy_scan",
             "ondemand",
             "parser",
             "patch",
@@ -1041,6 +1100,12 @@ def main() -> int:
         "README.md": "docs-only",
         "CHANGELOG.md": "docs-only",
         "NOTICE": "docs-only",
+        "src/README.md": "docs-only",
+        "src/engine/README.md": "docs-only",
+        "src/formats/json/README.md": "docs-only",
+        "src/simd/README.md": "docs-only",
+        "benchmarks/README.md": "docs-only",
+        "benchmarks/glaze_suite/ATTRIBUTION.md": "docs-only",
         ".github/labels.json": "docs-only",
         ".github/dependabot.yml": "docs-only",
         ".github/ISSUE_TEMPLATE/bug.yml": "docs-only",
@@ -1056,7 +1121,7 @@ def main() -> int:
         "tests/framework/test_main.cpp": "build",
         "cmake/toolchains/aarch64-linux-gnu.cmake": "build",
         "benchmarks/bench_parse.cpp": "benchmark-only",
-        "benchmarks/README.md": "benchmark-only",
+        "benchmarks/CMakeLists.txt": "benchmark-only",
         "tests/parser/test_parser.cpp": "tests",
         "tests/simd/test_simd.cpp": "tests",
         "examples/basic/dom.cpp": "examples",
@@ -1085,6 +1150,15 @@ def main() -> int:
     scope_combinations = [
         (["docs/usage.md"], "docs-only"),
         (["docs/usage.md", "README.md"], "docs-only"),
+        (["docs/usage.md", "benchmarks/README.md"], "docs-only"),
+        (
+            ["benchmarks/README.md", "docs/api/json/builder.md"],
+            "docs-only",
+        ),
+        (
+            ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+            "benchmark-only",
+        ),
         (["docs/usage.md", "unknown/file.txt"], "non-core"),
         (["docs/usage.md", "benchmarks/bench_parse.cpp"], "benchmark-only"),
         (["docs/usage.md", "tests/parser/test_parser.cpp"], "tests"),
@@ -1198,6 +1272,55 @@ def main() -> int:
         == "scope=docs-only; selection=targeted; no build tests selected",
         f"docs-only reasons formatting: {docs_budget['budget_reasons']!r}",
     )
+    benchmark_docs_budget = expect_budget_plan(
+        ["benchmarks/README.md"],
+        None,
+        "docs-only",
+        "targeted",
+        "docs-only",
+        expected_rows["docs-only"],
+        "benchmark markdown docs budget",
+    )
+    check(
+        benchmark_docs_budget["run_build"] == "false",
+        "benchmark markdown must not build",
+    )
+    check(
+        benchmark_docs_budget["labels"] == "",
+        f"benchmark markdown labels: {benchmark_docs_budget['labels']!r}",
+    )
+    check(
+        parsed_budgets(benchmark_docs_budget)["asan"] == 0
+        and parsed_budgets(benchmark_docs_budget)["ubsan"] == 0,
+        "benchmark markdown must not allocate sanitizer budget",
+    )
+    benchmark_docs_mixed_budget = expect_budget_plan(
+        [
+            "benchmarks/README.md",
+            "docs/api/json/builder.md",
+            "docs/api/json/serializer.md",
+            "docs/usage/patch.md",
+        ],
+        None,
+        "docs-only",
+        "targeted",
+        "docs-only",
+        expected_rows["docs-only"],
+        "benchmark markdown mixed with JSON docs budget",
+    )
+    check(
+        benchmark_docs_mixed_budget["run_build"] == "false",
+        "benchmark markdown mixed with JSON docs must not build",
+    )
+    check(
+        benchmark_docs_mixed_budget["labels"] == "",
+        f"benchmark markdown mixed labels: {benchmark_docs_mixed_budget['labels']!r}",
+    )
+    check(
+        parsed_budgets(benchmark_docs_mixed_budget)["asan"] == 0
+        and parsed_budgets(benchmark_docs_mixed_budget)["ubsan"] == 0,
+        "benchmark markdown mixed with JSON docs must not allocate sanitizer budget",
+    )
     docs_high = run_selector(["docs/usage.md"], label_list=["priority: critical"])
     check(parsed_budgets(docs_high) == expected_rows["docs-only"], "inactive docs priority must stay zero")
     check(
@@ -1247,6 +1370,19 @@ def main() -> int:
     check(
         "benchmark-only change" in bench_budget["budget_reasons"],
         "benchmark-only reason missing",
+    )
+    benchmark_docs_and_code_budget = expect_budget_plan(
+        ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+        None,
+        "benchmark-only",
+        "targeted",
+        "benchmark-only",
+        expected_rows["benchmark-only"],
+        "benchmark markdown plus code budget",
+    )
+    check(
+        benchmark_docs_and_code_budget["run_build"] == "true",
+        "benchmark markdown plus code must still build",
     )
     bench_labeled = expect_budget_plan(
         ["benchmarks/bench_parse.cpp"],
@@ -1680,6 +1816,8 @@ def main() -> int:
         (["docs/usage.md"], [], "docs-only default"),
         (["README.md"], [], "README docs"),
         (["CHANGELOG.md"], [], "markdown suffix scope"),
+        (["src/README.md"], [], "src markdown docs scope"),
+        (["src/simd/README.md"], [], "src nested markdown docs scope"),
         (["NOTICE"], [], "NOTICE docs"),
         ([".github/labels.json"], [], "label catalog docs scope"),
         ([".github/dependabot.yml"], [], "dependabot docs scope"),
@@ -1693,9 +1831,23 @@ def main() -> int:
         (["tests/framework/test_harness.cpp"], [], "framework build scope"),
         (["benchmarks/bench_parse.cpp"], [], "benchmark scope"),
         (["benchmarks/README.md"], [], "benchmark markdown scope"),
+        (
+            ["benchmarks/README.md", "docs/api/json/builder.md"],
+            [],
+            "benchmark markdown with JSON docs scope",
+        ),
+        (
+            ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+            [],
+            "benchmark markdown plus code scope",
+        ),
         (["tests/parser/test_parser.cpp"], [], "tests targeted scope"),
         (["examples/basic/dom.cpp"], [], "examples targeted scope"),
         (["src/formats/json/parser.cppm"], [], "core targeted scope"),
+        (["src/formats/json/pointer.cppm"], [], "pointer module targeted core scope"),
+        (["tests/pointer/test_pointer.cpp"], [], "pointer test targeted scope"),
+        (["src/formats/json/dom.cppm"], [], "dom module targeted core scope"),
+        (["tests/dom/test_dom.cpp"], [], "dom test targeted scope"),
         (["unknown/file.txt"], [], "unknown non-core scope"),
         (["docs/usage.md"], ["needs tests"], "docs label full"),
         (["docs/usage.md"], ["priority: high"], "docs inactive priority"),
@@ -1750,6 +1902,52 @@ def main() -> int:
         )
         if why in {"workflow full trigger", "manifest full trigger", "cmake full trigger"}:
             check(result.get("labels") == "__all__", f"{why}: expected full suite")
+
+    benchmark_docs_plan = ci_gate.compute_plan(
+        manifest,
+        ["benchmarks/README.md", "docs/api/json/builder.md"],
+        [],
+        event="pull_request",
+    )
+    check(
+        benchmark_docs_plan["run_build"] is False,
+        "benchmark markdown gate plan must not build",
+    )
+    check(
+        benchmark_docs_plan["full"] is False,
+        "benchmark markdown gate plan must be targeted",
+    )
+    check(
+        benchmark_docs_plan["scope"] == "docs-only",
+        f"benchmark markdown gate scope: {benchmark_docs_plan['scope']!r}",
+    )
+    benchmark_docs_expected = ci_gate.compute_expected_budget(
+        manifest, benchmark_docs_plan
+    )
+    check(
+        benchmark_docs_expected["budget_row"] == "docs-only",
+        "benchmark markdown gate budget row",
+    )
+    check(
+        all(value == 0 for value in benchmark_docs_expected["budgets"].values()),
+        f"benchmark markdown gate budgets: {benchmark_docs_expected['budgets']!r}",
+    )
+    benchmark_code_plan = ci_gate.compute_plan(
+        manifest,
+        ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+        [],
+        event="pull_request",
+    )
+    check(benchmark_code_plan["run_build"] is True, "benchmark code gate plan builds")
+    check(benchmark_code_plan["full"] is False, "benchmark code gate plan targeted")
+    check(
+        benchmark_code_plan["scope"] == "benchmark-only",
+        f"benchmark code gate scope: {benchmark_code_plan['scope']!r}",
+    )
+    check(
+        set(benchmark_code_plan["suites"]) == {"style", "architecture"},
+        f"benchmark code gate suites: {sorted(benchmark_code_plan['suites'])}",
+    )
 
     # Sanitize surfaces must stay targeted in both the selector and the
     # manifest planner; a full-suite mismatch makes the gate reject targeted
@@ -1809,6 +2007,80 @@ def main() -> int:
             json.loads(result.get("job_timeout_minutes", "{}"))
             == expected_budget["job_timeout_minutes"],
             f"{path}: selector timeouts {result.get('job_timeout_minutes')!r}",
+        )
+
+    # Selector and manifest path rules must agree on build, full, and scope
+    # plans for every tracked file and every manifest path rule.
+    def selector_plan_for(path: str) -> dict[str, object]:
+        build, raw_labels = select_tests.labels_for_file(path)
+        full = select_tests.FULL in raw_labels
+        run_build = build or full
+        if full:
+            suites: set[str] = set()
+        elif run_build:
+            selected = set(raw_labels) | {"style", "architecture"}
+            suites = set()
+            for label in selected:
+                suites |= select_tests.dependencies(label)
+        else:
+            suites = set()
+        return {
+            "run_build": run_build,
+            "full": full,
+            "scope": select_tests.changed_scope([path]),
+            "suites": suites,
+        }
+
+    tracked = subprocess.check_output(
+        ["git", "-C", str(ROOT), "ls-files", "-z"], text=True
+    ).split("\0")
+    parity_probes = {path for path in tracked if path}
+    for rule in manifest["paths"]:
+        if "exact" in rule:
+            parity_probes.add(rule["exact"])
+            continue
+        prefix = rule.get("prefix", "")
+        for suffix in rule.get("suffixes") or [""]:
+            parity_probes.add(f"{prefix}probe{suffix}")
+    parity_probes.add("unknown/path.probe")
+
+    for path in sorted(parity_probes):
+        selector_plan = selector_plan_for(path)
+        manifest_plan = ci_gate.compute_plan(
+            manifest, [path], [], event="pull_request"
+        )
+        check(
+            selector_plan["run_build"] == manifest_plan["run_build"],
+            f"parity {path}: selector run_build {selector_plan['run_build']} "
+            f"!= manifest {manifest_plan['run_build']}",
+        )
+        check(
+            selector_plan["full"] == manifest_plan["full"],
+            f"parity {path}: selector full {selector_plan['full']} "
+            f"!= manifest {manifest_plan['full']}",
+        )
+        check(
+            selector_plan["scope"] == manifest_plan["scope"],
+            f"parity {path}: selector scope {selector_plan['scope']!r} "
+            f"!= manifest {manifest_plan['scope']!r}",
+        )
+        missing_suites = set(manifest_plan["suites"]) - set(selector_plan["suites"])
+        check(
+            not missing_suites,
+            f"parity {path}: manifest suites missing from selector "
+            f"{sorted(missing_suites)}",
+        )
+        if selector_plan["full"]:
+            executed = ci_gate.parse_executed_plan("__all__", "true")
+        else:
+            executed = ci_gate.parse_executed_plan(
+                "|".join(sorted(selector_plan["suites"])),
+                "true" if selector_plan["run_build"] else "false",
+            )
+        missing_coverage = ci_gate.coverage_missing(executed, manifest_plan)
+        check(
+            not missing_coverage,
+            f"parity {path}: selector coverage misses {missing_coverage}",
         )
 
     for failure in failures:

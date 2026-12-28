@@ -16,6 +16,8 @@ struct write_options {
   bool escape_non_ascii = false;
   bool trailing_newline = false;
 };
+
+inline constexpr std::size_t max_pretty_indent = 65536U;
 ```
 
 - `pretty`: when false, emit compact JSON. When true, emit newline-separated
@@ -23,7 +25,11 @@ struct write_options {
   `indent * depth` spaces; objects use `"key": value` (one space after the
   colon); empty containers stay `{}`/`[]`; a scalar root is emitted as-is.
 - `indent`: spaces per pretty-printing depth level. `0` emits newlines with no
-  indentation spaces.
+  indentation spaces. When `pretty` is true, `indent` must not exceed
+  `max_pretty_indent` (65536); larger values throw `std::invalid_argument`
+  with message `write_options::indent exceeds maximum supported value`.
+  `stringify_to` validates options before clearing `out`. When `pretty` is
+  false, `indent` is ignored.
 - `sort_keys`: sort object keys recursively by decoded UTF-8 byte order
   (unsigned byte comparison); stable for duplicate keys.
 - `escape_non_ascii`: emit non-ASCII code points as lowercase `\uXXXX`
@@ -49,6 +55,9 @@ std::string stringify(const T& input, const write_options& options = {});
 template <class T>
 void stringify_to(std::string& out, const T& input,
                   const write_options& options = {});
+template <class T>
+engine::result<std::string> try_stringify(
+    const T& input, const write_options& options = {});
 ```
 
 - `stringify(document)` serializes the root; a default-constructed document
@@ -69,6 +78,18 @@ void stringify_to(std::string& out, const T& input,
   `vector<bool>`), `std::array`, `std::pair`, `std::tuple`, string-keyed
   `std::map`/`std::unordered_map`, enums (numeric or `reflect_enum`), and
   `reflect_fields` types (optionally with `reflect_bases`).
+- `try_stringify(const T&, options)` is the additive fallible counterpart to
+  `stringify<T>`. It produces the same bytes as `stringify<T>` on valid input,
+  and returns `engine::result<std::string>` errors instead of throwing for
+  unlisted `reflect_enum` values (`type_mismatch`,
+  `enum value is not listed in reflect_enum`), container nesting beyond
+  `engine::reflection_max_depth` (`max_depth`, `maximum nesting depth
+  exceeded`), and oversized pretty indentation (`out_of_range`,
+  `write_options::indent exceeds maximum supported value`). Conversion errors
+  preserve the field/index message prefixes and paths of
+  `engine::try_to_document`; allocation failures can still propagate as
+  `std::bad_alloc`. Error selection follows the same deterministic traversal
+  order as serialization, including sorted keys for `std::unordered_map`.
 - Every call uses local buffers; the serializer has no shared mutable state.
 
 ## Encoding rules
@@ -79,10 +100,10 @@ void stringify_to(std::string& out, const T& input,
 - Numbers:
   - Integers are emitted in decimal. A parsed integer `-0` stored as integer
     zero emits `0`.
-  - Floating values are emitted with `std::to_chars` (shortest round-trip).
-    Floating negative zero emits `-0`; non-finite doubles emit `null`.
-    Integral double values emit their shortest spell (for example `1.0`
-    parses as double 1 and emits `1`).
+  - Floating values are emitted with the deterministic shortest round-trip
+    formatter (`reflect.json.float_format`). Floating negative zero emits `-0`;
+    non-finite doubles emit `null`. Integral double values emit their shortest
+    spell (for example `1.0` parses as double 1 and emits `1`).
   - The serializer normalizes spellings; it does not preserve source lexemes
     such as `1.0`, `1e+2`, or `\u00e9`. Use `clean::minify` or `clean::pretty`
     for lexeme-preserving formatting.
@@ -95,20 +116,26 @@ void stringify_to(std::string& out, const T& input,
 
 For `stringify(const T&)` and `stringify_to(out, const T&)`:
 
-- When `T` is supported by the flat typed serializer and all `write_options`
-  are at their defaults, the serializer writes directly from the C++ value
-  without creating an intermediate `engine::document`. The flat typed
-  serializer supports `bool`, integrals, floating point, `std::string`/
+- When `T` is supported by the flat typed serializer, the serializer writes
+  directly from the C++ value without creating an intermediate
+  `engine::document` in two cases: all `write_options` are at their defaults
+  (`pretty == false`, `indent == 2`, `sort_keys == false`,
+  `escape_non_ascii == false`, `trailing_newline == false`), or `pretty` is
+  true with `sort_keys` false (the direct typed pretty writer honors
+  non-default `indent`, `trailing_newline`, and `escape_non_ascii`). The flat
+  typed serializer supports `bool`, integrals, floating point, `std::string`/
   `std::string_view`, `std::optional`, `std::vector`/`std::array`/`std::pair`/
   `std::tuple`, string-keyed `std::map`/`std::unordered_map`, enums, and flat
   `reflect_fields` types whose members are supported. Types with
   `reflect_bases` are deliberately excluded from the flat path and use the DOM
   path, preserving inherited field order.
-- Non-default `write_options`, unsupported direct types, and `reflect_bases`
-  types use `engine::to_document(input)` followed by DOM serialization. This
-  preserves the same value encoding (non-finite floating values become `null`,
-  unsigned integers above `INT64_MAX` become finite doubles converted to JSON
-  numbers, unordered maps are sorted by key bytes, and map order is preserved).
+- Other non-default `write_options` combinations (compact output with any
+  non-default option, or `sort_keys == true`), unsupported direct types, and
+  `reflect_bases` types use `engine::to_document(input)` followed by DOM
+  serialization. This preserves the same value encoding (non-finite floating
+  values become `null`, unsigned integers above `INT64_MAX` become finite
+  doubles converted to JSON numbers, unordered maps are sorted by key bytes,
+  and map order is preserved).
 - Enum values with a `reflect_enum` table must be listed. An unlisted enum
   value throws `std::invalid_argument` with message
   `enum value is not listed in reflect_enum` in both the direct typed path and
@@ -130,3 +157,13 @@ provided by the caller and may retain its capacity after clearing. Inputs are
 read-only; concurrent serialization of immutable documents or separate values
 is safe. Typed enum table caches are function-local statics initialized in a
 thread-safe manner.
+
+## Number formatting
+
+Finite numbers are emitted as shortest round-trip JSON numbers without
+allocations or locale dependence. Typed `float` values use binary32 shortest
+formatting rather than being promoted to `double`, so `float{0.1}` emits `0.1`
+while a DOM number (`double`) emits `0.1` from binary64 rules. Negative zero
+keeps its sign (`-0`), and non-finite `float`/`double`/`long double` values
+serialize as `null`. The `reflect.json.float_format` module exposes the
+underlying fixed-buffer primitives.

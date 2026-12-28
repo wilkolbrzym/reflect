@@ -9,15 +9,65 @@ The parser materializes a validated JSON input into an owning
 ## Functions
 
 ```cpp
+class workspace;  // move-only reusable parse scratch buffers
+
 engine::result<engine::document> parse(
     std::string_view input,
     const engine::format::parse_options& options);
-
+engine::result<engine::document> parse(
+    std::string_view input,
+    const engine::format::parse_options& options, workspace& ws);
 engine::result<engine::document> parse(std::string_view input);
+
+engine::result<engine::document> parse_borrowed(
+    std::string_view input,
+    const engine::format::parse_options& options);
+engine::result<engine::document> parse_borrowed(
+    std::string_view input,
+    const engine::format::parse_options& options, workspace& ws);
+engine::result<engine::document> parse_borrowed(std::string_view input);
+
+engine::result<void> parse_into(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options);
+engine::result<void> parse_into(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws);
+engine::result<void> parse_into(engine::document& out,
+                                std::string_view input);
+
+engine::result<void> parse_into_borrowed(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options);
+engine::result<void> parse_into_borrowed(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws);
+engine::result<void> parse_into_borrowed(engine::document& out,
+                                         std::string_view input);
 ```
 
 `parse(input)` uses default `parse_options`. The options overload applies all
 options directly; the one-argument overload forwards a default options object.
+The `workspace&` overloads reuse the workspace's pending-member, element,
+key-decode, and string-decode capacities across calls; `workspace::reset()`
+clears sizes without releasing capacity. A `workspace` is move-only and must
+not be used by concurrent parses.
+
+`parse_borrowed` builds the same document as `parse` but resolves unescaped
+string bodies, object keys, and raw floating-point tokens directly against
+`input` instead of copying them into the document text arena. Escaped and
+decoded text still uses document-owned storage. The caller must keep `input`
+alive and unmodified until the returned document is destroyed; modifying or
+destroying it earlier invalidates borrowed values and views. Inputs of 2 GiB
+or more fall back to owned copying with identical results.
+
+`parse_into(out, input)` moves from `out` before parsing, reuses its existing
+node, element, member, and text capacity, and on success stores the new
+document in `out`. On failure `out` is reset to a valid empty document
+(`node_count() == 0`, `empty() == true`) and the exact parse error is returned.
+`parse_into_borrowed` combines slot reuse with the borrowed lifetime contract.
+`input` must not reference storage owned by `out`; copy such views before
+reusing their slot.
 
 ## Behavior contract
 
@@ -84,10 +134,12 @@ options directly; the one-argument overload forwards a default options object.
 ## Ownership, lifetime, and thread safety
 
 - The returned `engine::document` owns all node/element/member/text storage and
-  is move-only. `engine::value` views keep referring to that document; views
+  is move-only (borrowed parses share caller text ranges under the lifetime
+  contract above). `engine::value` views keep referring to that document; views
   are invalid once the document is destroyed or moved away.
-- `parse` uses only local state and a local `engine::builder`; concurrent calls
-  are safe. The returned document is immutable and safe for concurrent
-  read-only access.
+- `parse` without a workspace uses only local state and a local
+  `engine::builder`; concurrent calls are safe. Calls sharing a `workspace` are
+  not synchronized and require external synchronization. The returned document
+  is immutable and safe for concurrent read-only access.
 - Allocation failures can propagate as `std::bad_alloc`; malformed input does
   not throw.

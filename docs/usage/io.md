@@ -61,7 +61,11 @@ int main() {
   parses, and returns an owning `engine::document`; parser errors are
   preserved unchanged.
 - `write_file(path, doc_or_value, write_options = {})` serializes a document
-  or value with `write_options` and writes the exact bytes.
+  or value with `write_options` and writes the exact bytes. With `pretty = true`
+  and `indent > reflect::json::max_pretty_indent` (65536), serialization throws
+  `std::invalid_argument` with message
+  `write_options::indent exceeds maximum supported value` before the file is
+  opened.
 - Filesystem and read-limit failures return `engine::error_code::custom` with
   a descriptive message and zero location.
 

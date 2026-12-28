@@ -3,7 +3,8 @@
 Status: design proposal for issue #68 with implemented core, runtime, shadow,
 report, replay, and standalone `reflectsan_rt` C ABI layers, the opt-in
 `reflectsan` CLI, opt-in witness hooks, and an opt-in Clang 23 pass plugin
-prototype for scalar integer division and remainder checks. This document
+prototype for scalar integer division/remainder, signed overflow, and shift
+exponent checks. This document
 separates the implemented `reflect.sanitize.core`, `reflect.sanitize.runtime`,
 `reflect.sanitize.shadow`, complete `reflectsan.report.v1` writer with
 allocation-free fatal output, deterministic shadow/quarantine slice, replay
@@ -28,7 +29,7 @@ The design has three deliberately separate layers:
 1. Pure, deterministic witness validators that check data-structure
    invariants from explicit values without relying on allocator state, timing,
    addresses, or randomness. The first slice is implemented in
-   `reflect.sanitize` and tested.
+   `reflect.sanitize.core`, re-exported through `reflect.sanitize`, and tested.
 2. An opt-in instrumentation pass and runtime for memory, arithmetic, and
    lifetime checks, with proof-based check elision and a compact shadow model.
 3. Reflect-aware hooks and modes that call the witness validators at engine,
@@ -154,7 +155,8 @@ fixed option set:
    violation in the documented check order. It never consults allocation
    state or the current time.
 8. Quarantine is deterministic: a fixed-capacity FIFO ring configured at
-   startup; eviction order is allocation order, never time-based.
+   startup; eviction order is free order (oldest freed entry first), never
+   time-based.
 
 Standard sanitizer libraries may print symbolizer-dependent text or use
 addresses in their own reports. ReflectSan reports keep addresses out of
@@ -177,12 +179,14 @@ flowchart LR
 Components, all proposed unless marked implemented:
 
 - `src/sanitize/sanitize.cppm` (`reflect.sanitize`, implemented prototype):
-  pure witness validators, diagnostic codes, and deterministic JSON report
-  writer. It imports only `reflect.engine` and standard library facilities.
-- Clang 23 LLVM new-pass-manager plugin, proposed: a late pass after
-  inlining and most scalar optimization, before vectorization-sensitive
-  lowering decisions that could change checksum-visible output. It inserts
-  fused memory/arithmetic checks and optional witness calls.
+  engine-kind `check_dom` witness wrapper and re-export layer over
+  `reflect.sanitize.core`. It imports `reflect.engine`,
+  `reflect.sanitize.core`, and standard library facilities.
+- Clang 23 LLVM new-pass-manager plugin prototype (`REFLECTSAN_PLUGIN=clang`,
+  implemented opt-in): a pipeline-start extension for scalar integer
+  division/remainder, signed overflow, and shift exponent checks. Fused
+  memory/arithmetic checks, automatic witness calls, and the full check
+  inventory remain proposed.
 - GCC 16 plugin, proposed and optional: a GIMPLE pass using the same proof
   rules and metadata contract. If the plugin is unavailable or unsupported on
   a platform, ReflectSan still provides witness checks and the runtime
@@ -302,10 +306,10 @@ sanitizer builds.
 
 - One shadow byte per 8 application bytes, aligned to 8 bytes, covers the
   process address space range registered at init. Values 0..7 mean the
-  number of addressable bytes in that 8-byte granule; `0xF1` marks a redzone
-  or freed/quarantined region; `0xF2` marks stack-use-after-scope; `0xF3`
-  marks stack-use-after-return; values above 0xF3 are reserved for
-  Reflect-aware arena state.
+  number of addressable bytes in that 8-byte granule; `0xF1` marks a redzone,
+  freed, or recycled cell; `0xF2` marks stack-use-after-scope (scope exit);
+  `0xF3` marks stack-use-after-return (frame return); `0xF4` marks a
+  quarantined record.
 - A compact allocation table indexed by allocation id stores base, size,
   region kind (heap, stack, global, arena, return-slot), state, generation,
   allocator tag, and fixed-size provenance links. The shadow cell stores the
@@ -315,10 +319,12 @@ sanitizer builds.
   registration owns a thread-local metadata block, and records are
   immutable once published except for state transitions.
 - Quarantine: a fixed-capacity FIFO ring of freed allocation records. The
-  default size is configurable at startup; eviction is strict allocation
-  order. Disabling quarantine is allowed for `fast` and must be recorded in
-  the report options field because it changes which use-after-free cases are
-  observed.
+  default size is configurable at startup; oldest entries are evicted in free
+  order (FIFO) until a new entry fits, never by time. Allocations larger than
+  the quarantine capacity bypass quarantine and are recycled immediately; a
+  zero capacity leaves freed records in the `freed` state. Disabling
+  quarantine is allowed for `fast` and must be recorded in the report options
+  field because it changes which use-after-free cases are observed.
 
 ### 7.2 Allocation state machine
 
@@ -328,11 +334,14 @@ Each allocation record moves through deterministic states:
 
 with stack frames adding `scope_entered -> scope_left` and
 `frame_returned`. Every transition is idempotent and checked: a second free
-in `freed` or `quarantined` is `double_free`; freeing an address not matching
-a live record base is `invalid_free`; freeing with a different allocator tag
-is `mismatched_free`; access while state is `freed` or `quarantined` is
-`use_after_free`; access after the owning scope token ends is
-`use_after_scope`; access to a returned frame slot is `use_after_return`.
+in `freed` or `quarantined` reports `shadow_double_free`; freeing an address
+not matching a live record base reports `shadow_invalid_free`; freeing with a
+different allocator tag reports `shadow_mismatched_free`; access while state
+is `freed` reports `shadow_use_after_free`, while access to a quarantined
+record reports `shadow_quarantine_access`; access to a recycled record or
+with a stale generation reports `shadow_stale_generation`; access after the
+owning scope token ends reports `shadow_use_after_scope`; access to a
+returned frame slot reports `shadow_use_after_return`.
 
 ### 7.3 Provenance
 
@@ -418,27 +427,52 @@ a certificate names the single deciding rule.
 ### 8.1 Implemented prototype rule slice
 
 The optional Clang 23 new-pass-manager plugin in `tools/reflectsan_plugin`
-implements the `ubsan_division_by_zero` (scalar integer `sdiv`, `udiv`,
-`srem`, `urem`) and `ubsan_division_overflow` (signed `sdiv`/`srem` with
-`dividend == INT_MIN && divisor == -1`) checks. Every candidate site starts
-`checked`; the plugin evaluates the rules below in this fixed order and stops
-at the first deciding rule. Only the three rules applicable to these integer
-checks can decide in this slice; `dominating-lifetime`, `nonnull`,
-`alignment`, `alias-not-lifetime`, and `witness-static` keep their documented
-names and order and return unknown.
+implements four scalar integer arithmetic check classes:
+
+- `ubsan_division_by_zero` (`sdiv`, `udiv`, `srem`, `urem` divisor nonzero)
+  and `ubsan_division_overflow` (signed `sdiv`/`srem` with
+  `dividend == INT_MIN && divisor == -1`);
+- `ubsan_signed_overflow` for scalar `add`, `sub`, and `mul` instructions with
+  the `nsw` flag, including unary negation lowered as `sub nsw 0, x`; unsigned
+  wrapping operations without `nsw` are deliberate and are not candidates;
+- `ubsan_shift_exponent` for scalar `shl`, `lshr`, and `ashr` when the
+  unsigned exponent is not below the operand bit width, which rejects both
+  negative and too-large counts with one unsigned comparison. Negative left
+  operands of signed left shifts are not instrumented in this slice because
+  scalar shift IR does not encode signedness; that check class remains open.
+
+Every candidate site starts `checked`; the plugin evaluates the rules below in
+this fixed order and stops at the first deciding rule. Only the three rules
+applicable to these integer checks can decide in this slice;
+`dominating-lifetime`, `nonnull`, `alignment`, `alias-not-lifetime`, and
+`witness-static` keep their documented names and order and return unknown.
 
 - `const-range`: for `ubsan_division_by_zero` the check operand is the
   divisor; a `ConstantInt` divisor decides directly (zero is
   `proven_violation`, nonzero is `elided`). For `ubsan_division_overflow`
   both dividend and divisor must be `ConstantInt`; `INT_MIN / -1` is
-  `proven_violation`, every other constant pair is `elided`.
+  `proven_violation`, every other constant pair is `elided`. For
+  `ubsan_signed_overflow` both operands must be `ConstantInt`; the operation is
+  evaluated at twice the operand width as a signed interval and is
+  `proven_violation` when the exact result is outside the signed width, else
+  `elided`. For `ubsan_shift_exponent` the exponent must be `ConstantInt`; a
+  value at least the operand width is `proven_violation`, otherwise `elided`.
 - `known-bits`: `llvm::computeKnownBits(value, DataLayout)` is evaluated with
   no assumption cache, profile data, or context instruction. For division by
   zero, any known-one divisor bit proves nonzero (`elided`). For signed
   overflow, the check is `elided` when the divisor is a constant other than
   `-1`, the dividend is a constant other than `INT_MIN`, the divisor has any
   known-zero bit (ruling out all-ones `-1`), or the dividend has its sign bit
-  known zero or any non-sign bit known one (ruling out `INT_MIN`).
+  known zero or any non-sign bit known one (ruling out `INT_MIN`). The
+  prototype `ubsan_signed_overflow` rule converts each operand's known bits
+  into an exact signed interval: a known nonnegative or known negative value
+  ranges from its known-one bits to the negation of its known-zero mask, and a
+  value with unknown sign ranges from those known-one bits plus the sign bit
+  to the inverse known-zero mask without the sign bit. The interval is
+  propagated through `add`/`sub`/`mul` at twice the operand width and elides
+  the check when both bounds fit the signed width. For `ubsan_shift_exponent`,
+  the maximum unsigned value consistent with the known bits (`~Known.Zero`)
+  must be below the operand width to elide the check.
 - `dominating-bounds`: an `llvm.assume` operand or conditional branch
   condition must imply `v != bad` at the use for `bad` equal to `0` (divisor),
   `-1` (divisor), or `INT_MIN` (dividend). Exact supported patterns are
@@ -447,18 +481,32 @@ names and order and return unknown.
   `and` on the true path, and `or` on the false path, with a fixed recursion
   depth cap of 8 that maps to unknown. Operand matching is exact SSA equality,
   or non-volatile non-atomic loads from the same pointer with no instruction
-  that may write memory between the guard and the use on the straight-line
-  path: the guard block suffix after the guard load must not write, and the
-  use must be in the guard block or in a block whose single predecessor is the
-  guard block with no writes before the use. A conditional branch guard is
-  accepted only when the guarded target has that branch block as its single
-  predecessor and dominates the use block. `llvm.assume` calls are treated as
-  non-writing.
+  that may write memory between the guard and the use along a unique
+  single-successor chain. The guard block suffix after the guard load must not
+  write, each intermediate block must be the single successor of the previous
+  block that dominates the use with no writes, the chain is capped at 16
+  blocks, and the use block prefix before the use must not write. A conditional
+  branch guard is accepted only when the guarded target has that branch block
+  as its single predecessor and dominates the use block. `llvm.assume` calls
+  are treated as non-writing. For `ubsan_signed_overflow` and
+  `ubsan_shift_exponent`, the same dominance and operand-matching rules collect
+  signed range facts from `slt`/`sle`/`sgt`/`sge` on the true or false path and
+  from unsigned `ult`/`ule`/`uge`/`ugt` when the constant threshold has a clear
+  sign bit, with `and` on the true path and `or` on the false path intersecting
+  facts and the dual paths intersecting only facts proven by both sides. Each
+  dominated operand starts from its full signed type range (or its exact value
+  when constant) and is narrowed by the collected facts; `ubsan_signed_overflow`
+  is elided when the resulting interval operation fits the signed width, and
+  `ubsan_shift_exponent` is elided when the exponent interval is inside
+  `[0, width - 1]`.
 
 `proven_violation` emits an unconditional trap before the operation and moves
 the operation to an unreachable continuation; `checked` emits a guard in fixed
 order (division by zero before signed overflow) that calls the fatal runtime
-handler; `elided` emits no runtime call. The pass runs at the pipeline start
+handler; `elided` emits no runtime call. Signed overflow guards call
+`llvm.sadd.with.overflow`, `llvm.ssub.with.overflow`, or
+`llvm.smul.with.overflow` and test the overflow result; shift exponent guards
+test `exponent >= bitwidth` unsigned. The pass runs at the pipeline start
 extension point so proof decisions see source-order IR before optimization;
 the manifest records the resulting decisions. Site tuples are
 `(file, line, column, function, check_class)` plus an ordinal assigned in
@@ -497,7 +545,9 @@ follow-up work.
   only `fast` runtime options; `full`, `fuzz`, and `ci` share full
   instrumentation and accept every runtime mode. Incompatible combinations
   are configuration errors with exit code 3. `unsigned_overflow=true` is
-  accepted in `full`, `fuzz`, and `ci` and rejected in `fast`.
+  accepted in `full`, `fuzz`, and `ci` and rejected in `fast`. The opt-in
+  witness hook set is compiled identically for every mode; see section 12 for
+  the complete implemented mode differences.
 
 ### 9.2 Options and initialization
 
@@ -520,10 +570,10 @@ instrumented with ReflectSan.
   diagnostic collection mode that is explicitly opted into) are appended
   with monotonic `sequence`. They never suppress abort behavior for memory
   and lifetime classes.
-- Dedup key: `(site_id, code, index, offset, length, detail)` with `detail`
-  compared byte-for-byte. First occurrence wins. `dropped_count` counts
-  duplicates, cap drops, and suppressed reports so totals remain
-  accountable.
+- Dedup key: `(site_id, thread_id, code, index, offset, length, limit, path,
+  detail, provenance)` with `detail`, `path`, and `provenance` compared
+  byte-for-byte. First occurrence wins. `dropped_count` counts duplicates, cap
+  drops, and suppressed reports so totals remain accountable.
 - Cap: `report_limit` defaults to 256 entries; once reached, further new
   entries increment `dropped_count` without changing retained entries. The
   caller-owned `reflectsan_rt_report_state` C ABI struct has a fixed capacity
@@ -553,7 +603,7 @@ order:
       "thread_id": 0,
       "site_id": 17,
       "category": "reflect",
-      "code": 1004,
+      "code": 1007,
       "name": "dom_child_index_out_of_range",
       "index": 2,
       "offset": 3,
@@ -564,7 +614,7 @@ order:
       "column": 5,
       "function": "reflect::engine::detail::value_access::array_child",
       "path": null,
-      "detail": "element index is outside the node table",
+      "detail": "element child index exceeds node table",
       "provenance": null
     }
   ]
@@ -574,8 +624,8 @@ order:
 Rules:
 
 - All fields are always present; unavailable optional values are `null`.
-- `category` is one of `address`, `temporal`, `arithmetic`, `type`, or
-  `reflect`.
+- `category` is one of `address`, `temporal`, `arithmetic`, `type`, `reflect`,
+  or `config`.
 - `code` is a stable numeric code from one catalog; `name` is its stable
   snake_case name. Codes are never reused.
 - `path` uses Reflect's existing `~0`/`~1` pointer-path escaping.
@@ -618,7 +668,7 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
 `reflect.sanitize`):
 
 - Range-based category catalog and frozen numeric code ranges, including
-  reflect witness codes 1027+, address codes 2000-2005, temporal codes
+  reflect witness codes 1027+, address codes 2000-2007, temporal codes
   3000-3007, and config/runtime codes 6000-6012.
 - `category`, `code`, `code_name`, `category_name`, `category_of`, and
   `diagnostic` with optional path and provenance plus owned report copies.
@@ -714,23 +764,26 @@ the fatal handler stub. The plugin emits a sorted
 manifest fields, embeds the canonical JSON in an internal constant global
 `__reflectsan_plugin_manifest`, and can write the same bytes to a path through
 `-mllvm -reflectsan-manifest=<path>` or `REFLECTSAN_PLUGIN_MANIFEST=<path>`.
-Checked sites call `__reflectsan_division_by_zero` or
-`__reflectsan_division_overflow` with the `site_id`; the prototype runtime
+Checked sites call `__reflectsan_division_by_zero`,
+`__reflectsan_division_overflow`, `__reflectsan_signed_overflow`, or
+`__reflectsan_shift_exponent` with the `site_id`; the prototype runtime
 writes deterministic
 `{"schema":"reflectsan.plugin.report.v1","check_class":"...","site_id":N}` to
 stderr and exits with code 2. Self-test `sanitize.plugin.check` runs only when
 `REFLECTSAN_PLUGIN=clang` and `REFLECT_BUILD_TESTS=ON`; it verifies proof
-statuses and rules, IR call counts, byte-identical repeated IR and manifest
-output, no-debug location fallback, runtime reports, deterministic checksums
-for normal and optimized builds, and site-key recomputation. See section 8.1
-for the exact prototype contract.
+statuses and rules for division, signed overflow, and shift exponent sites,
+IR call counts, byte-identical repeated IR and manifest output, no-debug
+location fallback, runtime reports, deterministic checksums for normal and
+optimized builds, and site-key recomputation. See section 8.1 for the exact
+prototype contract.
 
-Remaining proposed: full Clang check inventory beyond scalar integer division
-and remainder, automatic witness hook insertion, DOM/tape C ABI witness spans,
-GCC 16 plugin, runtime report or replay integration for pass-emitted sites,
-arithmetic `core::code` numeric assignment, CI jobs, fuzzer integration, and
-the full benchmark matrix against ASan, UBSan, and ASan+UBSan. No normal build
-target depends on ReflectSan instrumentation or changes behavior.
+Remaining proposed: full Clang check inventory beyond scalar integer
+arithmetic, signed shift-base checks, vector integer checks, automatic witness
+hook insertion, DOM/tape C ABI witness spans, GCC 16 plugin, runtime report or
+replay integration for pass-emitted sites, arithmetic `core::code` numeric
+assignment, and the full benchmark matrix against ASan, UBSan, and ASan+UBSan.
+No normal build target depends on ReflectSan instrumentation or changes
+behavior.
 
 Host feasibility check: `llvm-23-dev` from the configured apt.llvm.org
 repository installs LLVM 23 headers at `/usr/include/llvm-23`, CMake package
@@ -754,7 +807,6 @@ UBSan in the same target):
 | `REFLECTSAN_WITNESS` | `OFF` (default), `ON` | Adds Reflect-aware witness calls and builds `reflectsan_rt` |
 | `REFLECTSAN_QUARANTINE_BYTES` | size, default `1048576` | Compiled default FIFO quarantine capacity |
 | `REFLECTSAN_REPORT_LIMIT` | count, default `256` | Compiled default deterministic report entry cap |
-
 | `REFLECTSAN_PLUGIN` | `OFF` (default), `clang` | Build the optional Clang 23 pass plugin prototype (`reflectsan_plugin`) and its prototype runtime (`reflectsan_plugin_rt`) |
 
 `REFLECTSAN_PLUGIN=clang` requires LLVM 23 development headers and
@@ -777,7 +829,7 @@ A translation unit is compiled with
 `-fpass-plugin=<build>/tools/reflectsan_plugin/libreflectsan_plugin.so` (the
 pass is added at the pipeline start extension point), and linked against the
 prototype runtime library; the runtime is built without the plugin. The
-prototype only instruments scalar integer division and remainder checks with
+prototype only instruments scalar integer arithmetic checks with
 fatal handlers and a deterministic site manifest; it does not replace ASan or
 UBSan and is not enabled by any default target. `reflectsan compile` still
 does not inject plugin flags.
@@ -790,8 +842,9 @@ implemented in `tools/reflectsan` and build with `REFLECT_BUILD_TOOLS=ON`
   injects the witness compile definitions (`REFLECTSAN_ENABLED`,
   `REFLECTSAN_WITNESS`, `REFLECTSAN_DEFAULT_MODE`) and runs the compiler;
   `--dry-run` prints the exact shell-quoted command without executing it.
-  Compiler pass/plugin flags remain future work until development headers are
-  available. Flags are never hidden from build logs.
+  `reflectsan compile` does not inject plugin flags yet; the Clang pass plugin
+  is built separately with `REFLECTSAN_PLUGIN=clang` and loaded with
+  `-fpass-plugin`. Flags are never hidden from build logs.
 - `reflectsan run [--mode <mode>] [--options <key=value>] [--dry-run] -- <binary> [args...]`:
   validates runtime options, sets `REFLECTSAN_OPTIONS` for the child, and
   returns the child exit code (128 plus signal for a terminated child);
@@ -863,9 +916,15 @@ pointer/frame/node checks. The scanner has no separate row-level helper; the
 64-byte block classifier is the SIMD boundary. Hook site constants use
 repository-relative source paths and 1-based source lines;
 site location lookup attaches file, line, column, and function to report
-entries. In `fast` mode only the highest-value checks are enabled (DOM ranges
-and tape token bounds), and the set is documented and fixed rather than chosen
-by cost heuristics.
+entries. Witness hooks are not gated by mode: `REFLECTSAN_WITNESS=ON`
+compiles the same documented hook set for every `REFLECTSAN_MODE` value, and
+every hook entry point increments `checks_checked` and reports through
+`active_runtime()` without inspecting `options.selected_mode`. For the current
+witness surface, `fast` differs from `full` only in option compatibility
+(`unsigned_overflow=true` is rejected), the default `quarantine_bytes` of 0
+(versus the compiled default, normally 1048576), compiled/runtime mode
+constraints (`fast` builds accept only `fast` runtime options), and the mode
+name recorded in reports.
 
 ## 13. CI matrix and ground truth
 
@@ -878,22 +937,26 @@ Existing required jobs remain unchanged:
 | Four Clang libFuzzer targets with ASan+UBSan | required on labels/manual | corpus and crash evidence |
 | Clang 23 and GCC 16 sanitizer stress loops | required manual workflow | long-running ASan+UBSan ground truth |
 
-Proposed additions, all optional and separate from the rows above:
+Implemented opt-in workflow additions, separate from the required rows above:
 
-- Clang 23 ReflectSan `full` and `fuzz` jobs on selected and full test
-  suites, uploading report JSON and any replay artifacts.
+- `.github/workflows/reflectsan.yml` runs Clang 23 `full` and `fuzz` jobs on
+  selected and full test suites with report JSON and replay artifact uploads,
+  plus a GCC 16 witness-only build with `reflect.sanitize` tests, triggered by
+  the `needs reflectsan` pull request label or manual dispatch
+  (`suite=full|selected`).
+
+Still proposed, all optional and separate from the rows above:
+
 - Clang 23 ReflectSan `fast` job for benchmark and overhead measurement.
-- GCC 16 witness-only build with `reflect.sanitize` tests; GCC plugin job
-  only if the plugin is built in CI and marked non-blocking until proven
-  stable.
+- GCC plugin job only if the plugin is built in CI and marked non-blocking
+  until proven stable.
 - A differential fixture job that runs injected defect fixtures under
   ASan+UBSan and ReflectSan and records which tool reports each class. A
   class supported by both must be reported by both; Reflect-only fixtures
   must be documented and stable across repeated runs.
 
-Optional job wiring prototype (manual `workflow_dispatch` jobs, not enabled in
-the required PR workflow until the compiler pass and measurement gates are
-complete):
+Optional local workflow-equivalent command examples (the required PR workflow
+remains unchanged):
 
 ```sh
 # GCC 16 witness build and sanitize tests
@@ -953,8 +1016,10 @@ Methodology (committed before any speed claim):
 - Use existing benchmark drivers (`bench_parse`, `bench_typed`,
   `bench_ondemand`, `bench_workloads`, `bench_clean`, and the fair
   comparison harness) with fixed payloads; run with fixed `REFLECT_ISA`
-  where applicable (scalar, SSE2, SSE4.2, AVX2); AVX-512 stays developer-only
-  and is not auto-dispatched.
+  where applicable using accepted lowercase names (`swar`, `sse2`, `sse42`
+  or `sse4.2`, `avx2`). The parser is case-sensitive and silently falls back
+  to the best available ISA for malformed or unsupported values; AVX-512
+  stays developer-only and is not auto-dispatched.
 - For each workload and configuration: warm up, run at least 10 measured
   iterations, report median, minimum, maximum, and relative ratio. Keep raw
   logs and a checksum of every produced output; reject a run if normal and
@@ -997,8 +1062,9 @@ target; its acceptance is correctness and bounded, reported overhead.
 ## 15. Staged milestones
 
 Status: Phase 0 is complete. Phase 1 has an opt-in Clang 23 pass prototype
-slice for scalar integer division/remainder checks with deterministic proof
-rules, site manifest, and self-tests; the full check inventory remains open.
+slice for scalar integer division/remainder, signed overflow, and shift
+exponent checks with deterministic proof rules, site manifest, and
+self-tests; the full check inventory remains open.
 Phase 2's opt-in witness hooks, replay artifacts, and CLI and part of Phase 4
 (witness-overhead measurements and the benchmark protocol) are implemented as
 opt-in slices; the full Phase 1 check inventory and automatic hook insertion,
@@ -1083,8 +1149,9 @@ required.
   unsigned wraparound, and what is the report category for it?
 - How should site ids remain stable across compiler upgrades and LTO, and
   should an explicit site manifest be versioned alongside the report schema?
-- Should Reflect-aware hooks be enabled in `fast` mode beyond the documented
-  high-value set, and what is the acceptable witness-call overhead budget?
+- Given that `fast` currently runs the same witness hook set as `full`, what
+  is the acceptable witness-call overhead budget, and should a future
+  mode-specific hook subset be introduced?
 - How should the report schema evolve when new check classes or provenance
   fields are added without breaking replay tooling?
 
@@ -1099,12 +1166,15 @@ required.
   depth, and builder integration.
 - `src/formats/json/patch.cppm`: pointer paths and frame traversal.
 - `src/formats/json/stream.cppm`: framing and rebased document offsets.
-- `src/sanitize/sanitize.cppm`: implemented prototype validators and report
-  writer.
+- `src/sanitize/core.cppm`: std-only implemented prototype validators,
+  diagnostic code catalog, and deterministic JSON report writer.
+- `src/sanitize/sanitize.cppm`: engine-kind `check_dom` wrapper and re-export
+  layer over `reflect.sanitize.core`.
 - `tests/sanitize/test_sanitize.cpp`: prototype tests.
 - `tools/reflectsan_plugin/reflectsan_pass.cpp`: optional Clang 23
-  new-pass-manager prototype for division/remainder checks, deterministic
-  proof rules, site certificates, and manifest embedding.
+  new-pass-manager prototype for scalar integer division/remainder, signed
+  overflow, and shift exponent checks, deterministic proof rules, site
+  certificates, and manifest embedding.
 - `tools/reflectsan_plugin/runtime/reflectsan_plugin_rt.cpp`: fatal prototype
   handlers for pass-emitted sites.
 - `tools/reflectsan_plugin/tests/check_plugin.py`: optional plugin self-test
