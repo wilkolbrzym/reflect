@@ -54,7 +54,8 @@ roadmap records what exists and what comes next.
       canonical, prune, merge, fingerprint, shape. Heuristic repair is
       intentionally not provided.
 - [x] Typed `parse<T>` and `stringify<T>` (with options and error paths).
-- [x] Fluent, exception-free JSON builder (`reflect.json.builder`).
+- [x] Fluent JSON builder (`reflect.json.builder`) emitting directly into
+      engine document storage with sticky errors and shared 32-bit limits.
 - [x] Multi-document streams (`reflect.json.stream`: whitespace/NDJSON,
       newline, comma, comma-delimited array, RFC 7464-style sequence).
 - [x] Validation APIs (`reflect.json.validate`: `validate`, `is_valid`,

@@ -40,10 +40,10 @@ existing links and as a module coverage map.
 
 The umbrella module is `reflect` (`import reflect;`), which exports
 `reflect.simd`, `reflect.engine`, `reflect.engine.reflection`,
-`reflect.engine.format`, `reflect.format`, and `reflect.json`. The `reflect.json` umbrella
-exports scanner, clean, on-demand, lazy scan, stream, validate, parser,
-serializer, reflection, builder, io, patch, pointer, and dom;
-`reflect.json.lexer` is imported directly.
+`reflect.engine.format`, `reflect.format`, and `reflect.json`. The
+`reflect.json` umbrella exports scanner, clean, on-demand, lazy scan, stream,
+validate, parser, float_format, serializer, reflection, builder, io, patch,
+pointer, dom, and format; `reflect.json.lexer` is imported directly.
 
 | Module | Documentation |
 | --- | --- |

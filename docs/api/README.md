@@ -55,8 +55,9 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   stream formats, owning and typed streams.
 - [validate](json/validate.md): `reflect.json.validate` - `validate`,
   `is_valid`, `validate_many`, `is_valid_many`, top-level clean wrappers.
-- [builder](json/builder.md): `reflect.json.builder` - fluent,
-  exception-free construction with `builder_options`.
+- [builder](json/builder.md): `reflect.json.builder` - fluent construction with
+  `builder_options`, direct engine document emission, sticky misuse/conversion
+  errors, and shared 32-bit storage limits.
 - [I/O](json/io.md): `reflect.json.io` - binary-safe text and JSON file
   helpers.
 - [patch](json/patch.md): `reflect.json.patch` - RFC 6902 `apply_patch` and
@@ -204,8 +205,13 @@ syntax. See each domain page for exact per-function behavior.
   it. `stream_document` owns its per-document on-demand tape; string views
   refer into the stream input and stay valid while the document and input are
   alive.
-- `json::builder` stages values in frames and compiles to a document only in
-  `build()` or `str()`. Keys and strings are copied into staging. Successful
+- `json::builder` emits values directly into an `engine::builder` document
+  arena while container frames and temporary entry, element, and key-byte
+  buffers track pending state; `build()` finishes and transfers the document
+  and `str()` builds then serializes. Structural/scalar misuse and `value<T>`
+  conversion failures latch an error, while shared engine 32-bit storage limits
+  can throw `std::length_error` during container finalization or
+  `build()`/`str()`, and allocation failures can propagate. Successful
   `build()`/`str()` resets the builder for reuse; `clear()` discards state,
   including a latched error, while keeping options.
 - `clean` and `validate` functions return new strings or counts and share no

@@ -12,7 +12,7 @@ The JSON format is built on top of `reflect.engine` and `reflect.simd`.
 | `reflect.json.parser` | Recursive descent DOM parser, configurable options, located errors |
 | `reflect.json.serializer` | Compact/pretty output, key sorting, ASCII escaping, buffer reuse |
 | `reflect.json.reflect` | JSON aliases, checked DOM access, parity helpers, typed `parse<T>` and `stringify<T>` |
-| `reflect.json.builder` | Fluent, exception-free `json::builder` with staged frames and reflection `value<T>` |
+| `reflect.json.builder` | Fluent `json::builder` emitting directly into engine document storage with temporary frame/key staging, sticky errors, reflection `value<T>`, and shared 32-bit storage limits |
 | `reflect.json.io` | Binary-safe text file helpers, `parse_file`, `write_file` |
 | `reflect.json.patch` | RFC 6902 `apply_patch`, deterministic `diff`/`diff_json` |
 | `reflect.json.stream` | Multi-document streams (`parse_many`, owning, typed) over on-demand/scanner |
