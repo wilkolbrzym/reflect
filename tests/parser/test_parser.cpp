@@ -3647,4 +3647,150 @@ void expect_fast_slow_error_parity(std::string_view input,
     }};
 
 
+
+// @test parser.misc.parse_into_reuse_invalidates_handles
+[[maybe_unused]] static const registrar test_parser_misc_parse_into_reuse_invalidates{
+    "parser.misc.parse_into_reuse_invalidates_handles", [] {
+      document slot;
+      auto first = reflect::json::parser::parse_into(
+          slot, std::string_view{R"({"name":"first","items":[1,2]})"});
+      check(first.has_value(), "initial parse_into succeeds");
+      const value stale_name = slot.root()["name"];
+      const value stale_items = slot.root()["items"];
+      const reflect::engine::array_view stale_elements =
+          stale_items.elements();
+      const reflect::engine::object_view stale_members =
+          slot.root().members();
+      const reflect::engine::member_view stale_member =
+          *stale_members.begin();
+      const std::string_view stale_slice = stale_name.as_string();
+
+      const std::string second =
+          R"({"name":"second replacement value with additional bytes","items":[9,8,7,6,5]})";
+      auto replacement =
+          reflect::json::parser::parse_into(slot, std::string_view{second});
+      check(replacement.has_value(), "replacement parse_into succeeds");
+      check(!stale_name.valid(), "reused slot value handle invalidated");
+      check_eq(stale_name.type(), reflect::engine::kind::null_value);
+      check_eq(stale_name.as_string(), std::string_view{});
+      check_eq(stale_name.get_string().error().code,
+               reflect::engine::error_code::type_mismatch);
+      check(!stale_items.valid(), "reused slot container handle invalidated");
+      check(stale_elements.empty(), "reused slot array view empty");
+      check_eq(stale_elements.size(), std::size_t{0});
+      check(stale_elements.begin() == stale_elements.end(),
+            "reused slot array view iterators equal");
+      check(stale_members.empty(), "reused slot object view empty");
+      check_eq(stale_members.size(), std::size_t{0});
+      check(stale_members.begin() == stale_members.end(),
+            "reused slot object view iterators equal");
+      check(!stale_member.value.valid(), "reused slot member value invalid");
+      (void)stale_slice;
+
+      check_eq(slot.root()["name"].as_string(),
+               std::string_view{"second replacement value with additional bytes"});
+      check_eq(slot.root()["items"].size(), std::size_t{5});
+      check_eq(slot.root()["items"][4].as_int64(), std::int64_t{5});
+      const value fresh = slot.root()["name"];
+      check(fresh.valid(), "fresh handle after reuse is valid");
+      check_eq(fresh.as_string(),
+               std::string_view{"second replacement value with additional bytes"});
+
+      document borrowed_slot;
+      std::string borrowed_first =
+          R"({"text":"borrowed one","values":[1,2]})";
+      auto borrowed_initial = reflect::json::parser::parse_into_borrowed(
+          borrowed_slot, std::string_view{borrowed_first});
+      check(borrowed_initial.has_value(),
+            "initial parse_into_borrowed succeeds");
+      const value stale_borrowed_text = borrowed_slot.root()["text"];
+      const std::string_view stale_borrowed_slice =
+          stale_borrowed_text.as_string();
+      const reflect::engine::array_view stale_borrowed_values =
+          borrowed_slot.root()["values"].elements();
+      check(stale_borrowed_slice.data() >= borrowed_first.data() &&
+                stale_borrowed_slice.data() <
+                    borrowed_first.data() + borrowed_first.size(),
+            "initial borrowed view aliases caller input");
+
+      std::string borrowed_second =
+          R"({"text":"borrowed two","values":[3,4,5,6]})";
+      auto borrowed_reused = reflect::json::parser::parse_into_borrowed(
+          borrowed_slot, std::string_view{borrowed_second});
+      check(borrowed_reused.has_value(),
+            "reused parse_into_borrowed succeeds");
+      check(!stale_borrowed_text.valid(),
+            "borrowed reuse invalidates prior handle");
+      check(stale_borrowed_values.empty(),
+            "borrowed reuse invalidates prior array view");
+      (void)stale_borrowed_slice;
+      const value fresh_borrowed = borrowed_slot.root()["text"];
+      const std::string_view fresh_borrowed_slice =
+          fresh_borrowed.as_string();
+      check(fresh_borrowed.valid(), "fresh borrowed handle is valid");
+      check_eq(fresh_borrowed_slice, std::string_view{"borrowed two"});
+      check(fresh_borrowed_slice.data() >= borrowed_second.data() &&
+                fresh_borrowed_slice.data() <
+                    borrowed_second.data() + borrowed_second.size(),
+            "fresh borrowed view aliases new caller input");
+      check_eq(borrowed_slot.root()["values"].size(), std::size_t{4});
+
+      document borrowed_moved{std::move(borrowed_slot)};
+      check(borrowed_slot.empty(), "moved-from borrowed slot is empty");
+      check(!borrowed_slot.root().valid(),
+            "moved-from borrowed slot root invalid");
+      check(fresh_borrowed.valid(), "borrowed handle follows move");
+      check_eq(fresh_borrowed.as_string(),
+               std::string_view{"borrowed two"});
+      check_eq(fresh_borrowed_slice.data(), borrowed_second.data() + 9);
+      check_eq(borrowed_moved.root()["text"].as_string(),
+               std::string_view{"borrowed two"});
+    }};
+
+// @test parser.misc.parse_into_failure_invalidates_handles_safely
+[[maybe_unused]] static const registrar test_parser_misc_parse_into_failure_invalidates{
+    "parser.misc.parse_into_failure_invalidates_handles_safely", [] {
+      document slot;
+      auto initial = reflect::json::parser::parse_into(
+          slot, std::string_view{R"({"keep":"value"})"});
+      check(initial.has_value(), "setup parse_into succeeds");
+      const value stale = slot.root()["keep"];
+      const reflect::engine::object_view stale_members =
+          slot.root().members();
+      const std::string_view stale_slice = stale.as_string();
+
+      auto failed = reflect::json::parser::parse_into(
+          slot, std::string_view{R"({"broken":)"});
+      check(!failed.has_value(), "malformed parse_into returns error");
+      check(slot.empty(), "failed parse_into leaves empty slot");
+      check_eq(slot.node_count(), std::size_t{0});
+      check(!stale.valid(), "failed parse_into invalidates prior handle");
+      check_eq(stale.type(), reflect::engine::kind::null_value);
+      check_eq(stale.as_string(), std::string_view{});
+      check(stale_members.empty(), "failed parse_into invalidates views");
+      (void)stale_slice;
+
+      auto recovered = reflect::json::parser::parse_into(
+          slot, std::string_view{R"({"ok":true})"});
+      check(recovered.has_value(), "parse_into recovers after failure");
+      check(!stale.valid(), "prior handle stays invalid after recovery");
+      check(slot.root()["ok"].as_bool(), "recovered document has new root");
+
+      document borrowed_slot;
+      std::string borrowed_input = R"({"keep":"borrowed"})";
+      auto borrowed = reflect::json::parser::parse_into_borrowed(
+          borrowed_slot, std::string_view{borrowed_input});
+      check(borrowed.has_value(), "borrowed setup succeeds");
+      const value stale_borrowed = borrowed_slot.root()["keep"];
+      auto borrowed_failed = reflect::json::parser::parse_into_borrowed(
+          borrowed_slot, std::string_view{R"({"broken":)"});
+      check(!borrowed_failed.has_value(),
+            "malformed parse_into_borrowed returns error");
+      check(borrowed_slot.empty(),
+            "failed parse_into_borrowed leaves empty slot");
+      check(!stale_borrowed.valid(),
+            "failed borrowed reuse invalidates prior handle");
+      check_eq(stale_borrowed.as_string(), std::string_view{});
+    }};
+
 }  // namespace

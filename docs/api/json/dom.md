@@ -239,11 +239,13 @@ reuse differ.
   owning document, and on failure it is reset to a valid empty document
   (`node_count() == 0`, `empty() == true`) while the exact parse error is
   returned. `parse_into_borrowed(out, padded_string_view)` combines slot reuse
-  with the borrowed lifetime contract. Earlier documents are never affected;
-  reuse applies only to the explicit `out` slot. `input` must not reference
-  storage owned by `out` (for example a string view obtained from `out`'s
-  previous document); copy such views into independent storage before parsing
-  into the same slot.
+  with the borrowed lifetime contract. Reusing the slot invalidates all
+  `engine::value` handles, iteration views, and string/key views of `out`'s
+  previous document; handles obtained after the call refer to the new document.
+  Earlier documents are never affected; reuse applies only to the explicit
+  `out` slot. `input` must not reference storage owned by `out` (for example a
+  string view obtained from `out`'s previous document); copy such views into
+  independent storage before parsing into the same slot.
 - **`validate`:** delegates to `reflect::json::validate`, a scanner-based
   grammar check with the stored options. It validates syntax, escapes, raw
   UTF-8, depth up to the clamped `hard_max_depth`, duplicate policy, and

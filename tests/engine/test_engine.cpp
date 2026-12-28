@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -2386,6 +2388,228 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       document final_doc = b.finish(final_root);
       check_eq(final_doc.root()["ok"].as_int64(), std::int64_t{9});
       check_eq(final_doc.root().size(), std::size_t{1});
+    }};
+
+
+// @test engine.document.move_construct_handles_follow_storage
+[[maybe_unused]] static const registrar test_engine_document_move_construct_handles_follow{
+    "engine.document.move_construct_handles_follow_storage", [] {
+      builder b;
+      const auto text = b.make_string("moved text");
+      const auto count = b.make_int64(17);
+      const auto array = b.make_array({text, count});
+      const auto root = b.make_object({{"text", text}, {"array", array}});
+      auto source = std::make_unique<document>(b.finish(root));
+      const value text_handle = (*source)["text"];
+      const value array_handle = (*source)["array"];
+      const value count_handle = array_handle[1];
+      const value missing_handle = (*source)["missing"];
+      const std::string_view text_slice = text_handle.as_string();
+      const std::string_view key_slice = source->root().key_at(0);
+      const reflect::engine::array_view elements = array_handle.elements();
+      const reflect::engine::object_view members = source->root().members();
+      const reflect::engine::member_view first_member = *members.begin();
+      const std::string_view first_member_key = first_member.key;
+      document moved{std::move(*source)};
+      source.reset();
+
+      check(moved.root().is_object(), "moved-to root remains object");
+      check_eq(moved.root()["text"].as_string(), std::string_view{"moved text"});
+      check_eq(moved.root()["array"][1].as_int64(), std::int64_t{17});
+
+      check(text_handle.valid(), "moved string handle remains valid");
+      check(text_handle.is_string(), "moved string handle keeps kind");
+      check_eq(text_handle.as_string(), std::string_view{"moved text"});
+      check_eq(text_slice, std::string_view{"moved text"});
+      check_eq(key_slice, std::string_view{"text"});
+      check(array_handle.valid(), "moved array handle remains valid");
+      check_eq(array_handle.size(), std::size_t{2});
+      check(count_handle.valid(), "moved child handle remains valid");
+      check_eq(count_handle.as_int64(), std::int64_t{17});
+      check(missing_handle.valid(), "moved missing-key handle stays valid null");
+      check(missing_handle.is_null(), "moved missing-key handle is null");
+      check_eq(elements.size(), std::size_t{2});
+      check_eq((*elements.begin()).as_string(), std::string_view{"moved text"});
+      check_eq(members.size(), std::size_t{2});
+      check_eq(first_member_key, std::string_view{"text"});
+      check(first_member.value.valid(), "moved member value remains valid");
+      check_eq(first_member.value.as_string(),
+               std::string_view{"moved text"});
+
+      std::size_t visited = 0;
+      for (const auto& member : members) {
+        if (visited == 0) {
+          check_eq(member.key, std::string_view{"text"});
+          check_eq(member.value.as_string(), std::string_view{"moved text"});
+        } else {
+          check_eq(member.key, std::string_view{"array"});
+          check_eq(member.value.size(), std::size_t{2});
+        }
+        ++visited;
+      }
+      check_eq(visited, std::size_t{2});
+      std::size_t total = 0;
+      for (const value item : elements) {
+        if (total == 1) {
+          check_eq(item.as_int64(), std::int64_t{17});
+        }
+        ++total;
+      }
+      check_eq(total, std::size_t{2});
+    }};
+
+// @test engine.document.move_assign_invalidates_target_handles
+[[maybe_unused]] static const registrar test_engine_document_move_assign_invalidates_target{
+    "engine.document.move_assign_invalidates_target_handles", [] {
+      builder target_builder;
+      const auto old_text = target_builder.make_string("old target");
+      const auto old_number = target_builder.make_int64(3);
+      const auto old_array =
+          target_builder.make_array({old_number, old_number});
+      const auto old_root = target_builder.make_object(
+          {{"old", old_text}, {"items", old_array}});
+      document target = target_builder.finish(old_root);
+      const value old_handle = target.root()["old"];
+      const value old_array_handle = target.root()["items"];
+      const reflect::engine::array_view old_elements =
+          old_array_handle.elements();
+      const reflect::engine::object_view old_members =
+          target.root().members();
+      const reflect::engine::member_view old_first = *old_members.begin();
+      const std::string_view old_slice = old_handle.as_string();
+
+      value source_handle;
+      value source_child;
+      reflect::engine::array_view source_elements;
+      reflect::engine::object_view source_members;
+      std::string_view source_slice;
+      std::string_view source_key_slice;
+      {
+        builder source_builder;
+        const auto new_text = source_builder.make_string("new source");
+        const auto new_array = source_builder.make_array(
+            {source_builder.make_int64(5), source_builder.make_int64(6),
+             source_builder.make_int64(7)});
+        const auto source_root = source_builder.make_object(
+            {{"new", new_text}, {"list", new_array}});
+        document source = source_builder.finish(source_root);
+        source_handle = source.root()["new"];
+        source_child = source.root()["list"][2];
+        source_elements = source.root()["list"].elements();
+        source_members = source.root().members();
+        source_slice = source_handle.as_string();
+        source_key_slice = source.root().key_at(0);
+
+        target = std::move(source);
+      }
+
+      check_eq(target.root()["new"].as_string(), std::string_view{"new source"});
+      check_eq(target.root()["list"][2].as_int64(), std::int64_t{7});
+
+      check(!old_handle.valid(), "overwritten target handle invalidated");
+      check_eq(old_handle.type(), kind::null_value);
+      check(old_handle.is_null(), "invalidated target handle reports null");
+      check(old_handle.failed(), "invalidated target handle failed()");
+      check_eq(old_handle.as_string(), std::string_view{});
+      check_eq(old_handle.as_int64(), std::int64_t{0});
+      check_eq(old_handle.as_double(), 0.0);
+      check_eq(old_handle.as_bool(), false);
+      check_eq(old_handle.size(), std::size_t{0});
+      check(old_handle.empty(), "invalidated handle is empty");
+      check(!old_handle.contains("x"), "invalidated handle contains nothing");
+      check(!old_handle["old"].valid(), "invalidated child lookup invalid");
+      check(!old_handle[std::size_t{0}].valid(),
+            "invalidated index lookup invalid");
+      check_eq(old_handle.key_at(0), std::string_view{});
+      check(!old_handle.find("old").has_value(),
+            "invalidated find returns nullopt");
+      const auto failed = old_handle.get_string();
+      check(!failed.has_value(), "invalidated checked access fails");
+      check_eq(failed.error().code, reflect::engine::error_code::type_mismatch);
+      check(old_handle.elements().empty(), "invalidated elements empty");
+      check(old_handle.members().empty(), "invalidated members empty");
+      check(old_handle.items().empty(), "invalidated items empty");
+      check_eq(old_handle.elements().size(), std::size_t{0});
+      check_eq(old_handle.members().size(), std::size_t{0});
+      check(old_handle.elements().begin() == old_handle.elements().end(),
+            "invalidated array iterators equal");
+      check(old_handle.members().begin() == old_handle.members().end(),
+            "invalidated object iterators equal");
+
+      check(old_elements.empty(), "prior array view invalidated");
+      check_eq(old_elements.size(), std::size_t{0});
+      check(old_elements.begin() == old_elements.end(),
+            "prior array view iterators collapse");
+      check(old_members.empty(), "prior object view invalidated");
+      check_eq(old_members.size(), std::size_t{0});
+      check(old_members.begin() == old_members.end(),
+            "prior object view iterators collapse");
+      check(!old_first.value.valid(), "prior member value invalidated");
+      check_eq(old_first.value.type(), kind::null_value);
+      (void)old_slice;
+
+      check(source_handle.valid(), "source handle follows target");
+      check_eq(source_handle.as_string(), std::string_view{"new source"});
+      check_eq(source_slice, std::string_view{"new source"});
+      check_eq(source_key_slice, std::string_view{"new"});
+      check(source_child.valid(), "source child handle follows target");
+      check_eq(source_child.as_int64(), std::int64_t{7});
+      check_eq(source_elements.size(), std::size_t{3});
+      check_eq((*source_elements.begin()).as_int64(), std::int64_t{5});
+      check_eq(source_members.size(), std::size_t{2});
+      check_eq((*source_members.begin()).key, std::string_view{"new"});
+      check_eq((*source_members.begin()).value.as_string(),
+               std::string_view{"new source"});
+    }};
+
+// @test engine.document.move_assign_empty_target_follows_source
+[[maybe_unused]] static const registrar test_engine_document_move_assign_empty_target{
+    "engine.document.move_assign_empty_target_follows_source", [] {
+      document moved;
+      value stale;
+      reflect::engine::array_view stale_elements;
+      std::string_view stale_slice;
+      {
+        builder b;
+        const auto text = b.make_string("follow me");
+        const auto number = b.make_int64(41);
+        const auto root = b.make_object(
+            {{"text", text}, {"values", b.make_array({number})}});
+        document source = b.finish(root);
+        stale = source.root()["text"];
+        stale_elements = source.root()["values"].elements();
+        stale_slice = stale.as_string();
+        moved = std::move(source);
+      }
+      check(moved.root().is_object(), "moved-to document owns content");
+      check(stale.valid(), "stale source handle remains valid");
+      check_eq(stale.as_string(), std::string_view{"follow me"});
+      check_eq(stale_slice, std::string_view{"follow me"});
+      check_eq(stale_elements.size(), std::size_t{1});
+      check_eq((*stale_elements.begin()).as_int64(), std::int64_t{41});
+    }};
+
+// @test engine.builder.adopt_invalidates_prior_handles
+[[maybe_unused]] static const registrar test_engine_builder_adopt_invalidates_handles{
+    "engine.builder.adopt_invalidates_prior_handles", [] {
+      builder first_builder;
+      const auto first_text = first_builder.make_string("adopted");
+      document first = first_builder.finish(first_text);
+      const value stale = first.root();
+      const std::string_view stale_slice = stale.as_string();
+
+      builder reused;
+      reused.adopt(std::move(first));
+      check(!stale.valid(), "adopted document handles invalidated");
+      check_eq(stale.type(), kind::null_value);
+      check_eq(stale.as_string(), std::string_view{});
+      (void)stale_slice;
+
+      const auto replacement = reused.make_string("replacement");
+      document result = reused.finish(replacement);
+      check(!stale.valid(), "adopted handles stay invalid after finish");
+      check_eq(result.root().as_string(), std::string_view{"replacement"});
+      check_eq(result.node_count(), std::size_t{2});
     }};
 
 }  // namespace

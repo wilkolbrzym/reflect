@@ -66,8 +66,10 @@ node, element, member, and text capacity, and on success stores the new
 document in `out`. On failure `out` is reset to a valid empty document
 (`node_count() == 0`, `empty() == true`) and the exact parse error is returned.
 `parse_into_borrowed` combines slot reuse with the borrowed lifetime contract.
-`input` must not reference storage owned by `out`; copy such views before
-reusing their slot.
+Reusing the slot invalidates all `engine::value` handles, iteration views, and
+string/key views that referred to the previous contents of `out`; handles
+obtained after the call refer to the new document. `input` must not reference
+storage owned by `out`; copy such views before reusing their slot.
 
 ## Behavior contract
 
@@ -135,8 +137,11 @@ reusing their slot.
 
 - The returned `engine::document` owns all node/element/member/text storage and
   is move-only (borrowed parses share caller text ranges under the lifetime
-  contract above). `engine::value` views keep referring to that document; views
-  are invalid once the document is destroyed or moved away.
+  contract above). `engine::value` views keep referring to that document and
+  follow its storage across document moves. Move assignment and
+  `parse_into`/`parse_into_borrowed` slot reuse invalidate views of overwritten
+  storage as documented in [core/engine.md](../core/engine.md); views are
+  invalid once the owning document is destroyed.
 - `parse` without a workspace uses only local state and a local
   `engine::builder`; concurrent calls are safe. Calls sharing a `workspace` are
   not synchronized and require external synchronization. The returned document
