@@ -129,6 +129,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, json, tests:** Construct builder root without optional::emplace ([#295](https://github.com/wilkolbrzym/reflect/pull/295)).
 - **api, build, ci, docs, json, parser, reflection, serializer, tests, tooling:** Harden deep extraction, IO errors, duplicate fields, and builder limits ([#315](https://github.com/wilkolbrzym/reflect/pull/315)).
 - **json, serializer, tests:** Load SWAR words in little-endian lane order ([#327](https://github.com/wilkolbrzym/reflect/pull/327)).
+- **api, build, docs, tests, tooling:** Keep noexcept validators allocation-free ([#354](https://github.com/wilkolbrzym/reflect/pull/354)).
 
 ### Security
 
