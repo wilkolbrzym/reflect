@@ -37,8 +37,9 @@ Start with the guide index: [usage/README.md](usage/README.md).
 
 ## Other references
 
-- [api-reference.md](api-reference.md): complete symbol reference and
-  original/derived/standard classification.
+- [api-reference.md](api-reference.md): compatibility index and module map
+  with original/derived/standard classification; see
+  [api/README.md](api/README.md) for per-module signatures and contracts.
 - [architecture.md](architecture.md): engine, SIMD, scanner, on-demand,
   clean, patch, stream, validation, builder, io, reflection, and format
   boundaries.

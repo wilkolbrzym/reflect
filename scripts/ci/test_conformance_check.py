@@ -186,6 +186,19 @@ def main() -> int:
         "missing fuzzer source",
     )
     expect_error(
+        "fuzzer coverage instruments shared library",
+        lambda root: (root / "tests" / "fuzz" / "CMakeLists.txt").write_text(
+            (root / "tests" / "fuzz" / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)",
+                "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)",
+            ),
+            encoding="utf-8",
+        ),
+        "must not instrument the shared reflect target",
+    )
+    expect_error(
         "missing mandatory label",
         lambda root: (root / ".github" / "labels.json").write_text(
             (root / ".github" / "labels.json")
@@ -263,6 +276,29 @@ def main() -> int:
             encoding="utf-8",
         ),
         "ci.yml must not cancel required runs",
+    )
+    expect_error(
+        "disallowed workflow runner label",
+        lambda root: (root / ".github" / "workflows" / "benchmarks.yml").write_text(
+            (root / ".github" / "workflows" / "benchmarks.yml")
+            .read_text(encoding="utf-8")
+            .replace("runs-on: ubuntu-24.04", "runs-on: macos-latest", 1),
+            encoding="utf-8",
+        ),
+        "disallowed runner label 'macos-latest'",
+    )
+    expect_error(
+        "workflow runner self-test missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "python3 scripts/ci/test_workflow_runners.py",
+                "echo skipped",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml missing required self-test: scripts/ci/test_workflow_runners.py",
     )
 
     def mutate_manifest(root, mutate) -> None:
@@ -782,6 +818,32 @@ def main() -> int:
         "reflectsan.yml target job missing required item: actions/upload-artifact@v7",
     )
     expect_error(
+        "cmake embedded module source path",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                '"${CMAKE_CURRENT_SOURCE_DIR}/${source}"',
+                '"${CMAKE_SOURCE_DIR}/${source}"',
+            ),
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt must not use CMAKE_SOURCE_DIR",
+    )
+    expect_error(
+        "cmake embedded test source path",
+        lambda root: (root / "tests" / "CMakeLists.txt").write_text(
+            (root / "tests" / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                'REFLECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}"',
+                'REFLECT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"',
+            ),
+            encoding="utf-8",
+        ),
+        "tests/CMakeLists.txt must not use CMAKE_SOURCE_DIR",
+    )
+    expect_error(
         "reflectsan workflow gate isolation",
         lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
             (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -789,6 +851,34 @@ def main() -> int:
             encoding="utf-8",
         ),
         "ci.yml must keep ReflectSan jobs in the opt-in workflow",
+    )
+    expect_error(
+        "benchmark workflow missing markdown exclusion",
+        lambda root: (root / ".github" / "workflows" / "benchmarks.yml").write_text(
+            (root / ".github" / "workflows" / "benchmarks.yml")
+            .read_text(encoding="utf-8")
+            .replace('      - "!src/**/*.md"\n', ""),
+            encoding="utf-8",
+        ),
+        "benchmarks.yml push path filters missing markdown exclusion: "
+        "!src/**/*.md",
+    )
+    expect_error(
+        "benchmark workflow positive path after negation",
+        lambda root: (root / ".github" / "workflows" / "benchmarks.yml").write_text(
+            (root / ".github" / "workflows" / "benchmarks.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                '      - "src/**"\n      - "benchmarks/**"\n',
+                '      - "!src/**/*.md"\n'
+                '      - "src/**"\n'
+                '      - "benchmarks/**"\n',
+                1,
+            ),
+            encoding="utf-8",
+        ),
+        "benchmarks.yml push path filter has positive pattern after "
+        "negation: src/**",
     )
 
     if failures:

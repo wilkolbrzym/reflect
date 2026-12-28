@@ -1,7 +1,9 @@
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,8 +13,18 @@ import reflect.engine;
 import reflect.sanitize;
 import reflect.test.harness;
 
+using reflect::sanitize::append_report_entry_json;
 using reflect::sanitize::category;
+using reflect::sanitize::check_builder_node_index;
+using reflect::sanitize::check_builder_pool_class;
+using reflect::sanitize::check_builder_size;
 using reflect::sanitize::check_dom;
+using reflect::sanitize::check_escape_decode;
+using reflect::sanitize::check_patch_frame_next;
+using reflect::sanitize::check_patch_node;
+using reflect::sanitize::check_patch_path_token;
+using reflect::sanitize::check_stream_rebase;
+using reflect::sanitize::check_stream_segment;
 using reflect::sanitize::check_tape;
 using reflect::sanitize::check_text_range;
 using reflect::sanitize::check_utf8;
@@ -39,6 +51,8 @@ using reflect::sanitize::simd_block_witness;
 using reflect::sanitize::report_builder;
 using reflect::sanitize::render_report_json;
 using reflect::sanitize::render_report_json_fixed;
+using reflect::sanitize::sha256_hasher;
+using reflect::sanitize::sha256_hex;
 using reflect::sanitize::write_report_json;
 using reflect::sanitize::tape_kind;
 using reflect::sanitize::tape_token;
@@ -221,6 +235,63 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
                   "member value past node count");
       check_eq(value.error().index, std::size_t{0});
       check_eq(value.error().offset, std::size_t{6});
+    }};
+
+// @test sanitize.dom.empty_node_table_nonempty_tables
+[[maybe_unused]] static const registrar test_sanitize_dom_empty_nodes{
+    "sanitize.dom.empty_node_table_nonempty_tables", [] {
+      expect_ok(check_dom(dom_witness{}), "degenerate empty document");
+
+      dom_witness witness{};
+      witness.root_index = 7;
+      const auto root = check_dom(witness);
+      expect_code(root, code::dom_root_out_of_range,
+                  "empty node table with non-zero root");
+      check_eq(root.error().offset, std::size_t{7});
+      check_eq(root.error().limit, std::size_t{0});
+
+      std::uint32_t elements[1] = {99};
+      witness = dom_witness{};
+      witness.elements = elements;
+      const auto child = check_dom(witness);
+      expect_code(child, code::dom_child_index_out_of_range,
+                  "empty node table with element table");
+      check_eq(child.error().index, std::size_t{0});
+      check_eq(child.error().offset, std::size_t{99});
+      check_eq(child.error().limit, std::size_t{0});
+
+      member_witness members[1] = {member_witness{5, 5, 99}};
+      witness = dom_witness{};
+      witness.members = members;
+      const auto key_offset = check_dom(witness);
+      expect_code(key_offset, code::dom_key_offset_out_of_range,
+                  "empty node table with member key offset");
+      check_eq(key_offset.error().index, std::size_t{0});
+      check_eq(key_offset.error().offset, std::size_t{5});
+      check_eq(key_offset.error().length, std::size_t{5});
+      check_eq(key_offset.error().limit, std::size_t{0});
+
+      members[0] = member_witness{0, 5, 99};
+      const auto key_range = check_dom(witness);
+      expect_code(key_range, code::dom_key_range_out_of_bounds,
+                  "empty node table with member key length");
+      check_eq(key_range.error().index, std::size_t{0});
+      check_eq(key_range.error().offset, std::size_t{0});
+      check_eq(key_range.error().length, std::size_t{5});
+      check_eq(key_range.error().limit, std::size_t{0});
+
+      members[0] = member_witness{0, 0, 99};
+      const auto value = check_dom(witness);
+      expect_code(value, code::dom_child_index_out_of_range,
+                  "empty node table with member value index");
+      check_eq(value.error().index, std::size_t{0});
+      check_eq(value.error().offset, std::size_t{99});
+      check_eq(value.error().limit, std::size_t{0});
+
+      witness.root_index = 1;
+      const auto root_and_tables = check_dom(witness);
+      expect_code(root_and_tables, code::dom_root_out_of_range,
+                  "empty node table root checked before tables");
     }};
 
 // @test sanitize.tape.valid_documents
@@ -925,6 +996,67 @@ void expect_code(const std::expected<void, diagnostic>& result, code expected,
       check_eq(observed.error().offset, std::size_t{0});
       check_eq(observed.error().length, std::size_t{1});
       check_eq(observed.error().limit, std::size_t{4});
+    }};
+
+// @test sanitize.umbrella.core_reexports
+[[maybe_unused]] static const registrar test_sanitize_umbrella_core_reexports{
+    "sanitize.umbrella.core_reexports", [] {
+      expect_ok(check_stream_segment(4, 1, 3), "stream segment in range");
+      expect_code(check_stream_segment(4, 3, 2),
+                  code::stream_segment_bounds_invalid,
+                  "stream segment reversed");
+      expect_ok(check_stream_rebase(8, 2, 6), "stream rebase in range");
+      expect_code(check_stream_rebase(8, 6, 3), code::stream_rebase_overflow,
+                  "stream rebase overflow");
+
+      expect_ok(check_patch_path_token("ok"), "patch token utf8");
+      expect_code(check_patch_path_token(make_bytes({0xFF})),
+                  code::patch_path_decode_invalid, "patch token invalid");
+      expect_ok(check_patch_frame_next(3, 2), "patch frame next in range");
+      expect_code(check_patch_frame_next(3, 4),
+                  code::patch_frame_next_out_of_range,
+                  "patch frame next past size");
+      expect_ok(check_patch_node(6), "patch node in kind range");
+      expect_code(check_patch_node(7), code::patch_copy_node_invalid,
+                  "patch node outside kind range");
+
+      expect_ok(check_builder_node_index(1, 0), "builder node index");
+      expect_code(check_builder_node_index(0, 0),
+                  code::builder_node_index_overflow,
+                  "builder node index on empty table");
+      expect_ok(check_builder_size(10, 20), "builder size in range");
+      expect_code(
+          check_builder_size(
+              static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()),
+              1),
+          code::builder_size_truncated, "builder size overflow");
+      expect_ok(check_builder_pool_class(8, 0, 8, 8),
+                "builder pool class exact");
+      expect_code(check_builder_pool_class(0, 0, 8, 8),
+                  code::builder_pool_class_invalid,
+                  "builder pool class zero bytes");
+
+      expect_ok(check_escape_decode("ok"), "escape decode utf8");
+      expect_code(check_escape_decode(make_bytes({0xFF})),
+                  code::escape_decode_invalid, "escape decode invalid");
+
+      check_eq(sha256_hex("abc"),
+               std::string{"ba7816bf8f01cfea414140de5dae2223b00361a396177a9"
+                           "cb410ff61f20015ad"});
+      sha256_hasher hasher;
+      hasher.update("a");
+      hasher.update("bc");
+      const std::array<std::uint8_t, 32> digest = hasher.finish();
+      check_eq(digest[0], std::uint8_t{0xBA});
+      check_eq(digest[31], std::uint8_t{0xAD});
+
+      report_builder report(1);
+      report.add(7, diagnostic{code::tape_empty, no_value, no_value, no_value,
+                               no_value, "empty tape"});
+      std::string entry;
+      append_report_entry_json(entry, report.entries().front());
+      check(entry.find("\"name\":\"tape_empty\"") != std::string::npos,
+            "rendered report entry includes code name");
     }};
 
 }  // namespace

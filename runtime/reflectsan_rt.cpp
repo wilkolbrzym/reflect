@@ -406,6 +406,13 @@ bool shadow_ranges_overlap(
          right.base < left.base + left.size;
 }
 
+bool shadow_reusable_state(std::uint8_t state) noexcept {
+  return state ==
+             static_cast<std::uint8_t>(REFLECTSAN_RT_ALLOCATION_FREED) ||
+         state ==
+             static_cast<std::uint8_t>(REFLECTSAN_RT_ALLOCATION_RECYCLED);
+}
+
 bool shadow_is_power_of_two(std::size_t value) noexcept {
   return value != 0U && (value & (value - 1U)) == 0U;
 }
@@ -2582,15 +2589,23 @@ const reflectsan_rt_allocation_record* reflectsan_rt_shadow_allocate(
   probe.arena_epoch = arena_epoch;
   probe.provenance = provenance;
   std::size_t reusable_slot = shadow_allocation_capacity;
-  if (state->record_count >= shadow_allocation_capacity) {
-    for (std::size_t index = 0; index < state->record_count; ++index) {
-      if (state->records[index].state ==
-          static_cast<uint8_t>(REFLECTSAN_RT_ALLOCATION_RECYCLED)) {
-        reusable_slot = index;
-        break;
-      }
+  std::size_t first_reusable_slot = shadow_allocation_capacity;
+  for (std::size_t index = 0; index < state->record_count; ++index) {
+    const reflectsan_rt_allocation_record& existing = state->records[index];
+    if (!shadow_reusable_state(existing.state)) {
+      continue;
     }
-    if (reusable_slot == shadow_allocation_capacity) {
+    if (first_reusable_slot == shadow_allocation_capacity) {
+      first_reusable_slot = index;
+    }
+    if (reusable_slot == shadow_allocation_capacity &&
+        shadow_ranges_overlap(probe, existing)) {
+      reusable_slot = index;
+    }
+  }
+  if (reusable_slot == shadow_allocation_capacity &&
+      state->record_count >= shadow_allocation_capacity) {
+    if (first_reusable_slot == shadow_allocation_capacity) {
       set_shadow_diagnostic(
           error,
           static_cast<uint16_t>(
@@ -2599,13 +2614,15 @@ const reflectsan_rt_allocation_record* reflectsan_rt_shadow_allocate(
           "allocation table capacity is exhausted");
       return nullptr;
     }
+    reusable_slot = first_reusable_slot;
   }
   for (std::size_t index = 0; index < state->record_count; ++index) {
     if (index == reusable_slot) {
       continue;
     }
     const reflectsan_rt_allocation_record& existing = state->records[index];
-    if (shadow_ranges_overlap(probe, existing)) {
+    if (!shadow_reusable_state(existing.state) &&
+        shadow_ranges_overlap(probe, existing)) {
       set_shadow_diagnostic(
           error,
           static_cast<uint16_t>(
