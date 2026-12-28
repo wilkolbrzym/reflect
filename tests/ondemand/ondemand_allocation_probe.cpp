@@ -113,6 +113,17 @@ bool parse_document(std::string_view input, document& out) {
   return true;
 }
 
+void check_error_fields(const reflect::engine::error& error,
+                        std::size_t offset, std::string_view message,
+                        error_code code, std::uint32_t line,
+                        std::uint32_t column, const char* what,
+                        std::size_t index, bool fail_from) {
+  const bool ok = error.offset == offset && error.message == message &&
+                  error.code == code && error.line == line &&
+                  error.column == column && error.path.empty();
+  check_at(ok, what, index, fail_from);
+}
+
 template <class Operation>
 std::size_t count_allocations(std::string_view input,
                               Operation&& operation, const char* what) {
@@ -667,25 +678,106 @@ void check_lookup_paths() {
         fail_from_index = fail_from;
         bool found = true;
         bool threw = false;
-        error_code code = error_code::syntax;
+        bool has_error = false;
+        reflect::engine::error captured;
         try {
           auto result =
               doc.root().lookup().find_field(std::string_view{});
           found = result.has_value();
           if (!found) {
-            code = result.error().code;
+            captured = std::move(result).error();
+            has_error = true;
           }
         } catch (...) {
           threw = true;
         }
         armed = false;
-        check_at(!threw && !found && code == error_code::missing_key,
+        check_at(!threw && !found && has_error,
                  "empty-key object_lookup never matches escaped key", index,
                  fail_from);
+        if (has_error) {
+          check_error_fields(captured, 0, "missing key ''",
+                             error_code::missing_key, 1, 1,
+                             "empty-key object_lookup exact error fields",
+                             index, fail_from);
+        }
         auto actual = doc.root().lookup().find_field(actual_key);
         check_at(actual.has_value() &&
                      actual->as_int64() == actual_value,
                  "object_lookup retry finds escaped key", index, fail_from);
+      }
+    }
+
+    const std::string absent_long_key(64, 'x');
+    const std::string full_absent_message =
+        "missing key '" + absent_long_key + "'";
+    count = count_allocations(
+        input,
+        [&](document& doc) {
+          auto result = doc.root().lookup().find_field(
+              std::string_view{absent_long_key});
+          return !result &&
+                 result.error().code == error_code::missing_key &&
+                 result.error().message == full_absent_message &&
+                 result.error().offset == 0 &&
+                 result.error().line == std::uint32_t{1} &&
+                 result.error().column == std::uint32_t{1} &&
+                 result.error().path.empty();
+        },
+        "baseline long-key object_lookup");
+    for (const bool fail_from : {false, true}) {
+      for (std::size_t index = 0; index < count; ++index) {
+        document doc;
+        if (!parse_document(input, doc)) {
+          check(false, "lookup parse");
+          return;
+        }
+        reset_window();
+        armed = true;
+        fail_at = index;
+        fail_from_index = fail_from;
+        bool found = true;
+        bool threw = false;
+        bool has_error = false;
+        reflect::engine::error captured;
+        try {
+          auto result = doc.root().lookup().find_field(
+              std::string_view{absent_long_key});
+          found = result.has_value();
+          if (!found) {
+            captured = std::move(result).error();
+            has_error = true;
+          }
+        } catch (...) {
+          threw = true;
+        }
+        armed = false;
+        check_at(!threw && !found && has_error,
+                 "long-key object_lookup keeps noexcept under failure",
+                 index, fail_from);
+        if (has_error) {
+          check_at(captured.offset == 0 &&
+                       captured.code == error_code::missing_key &&
+                       captured.line == std::uint32_t{1} &&
+                       captured.column == std::uint32_t{1} &&
+                       captured.path.empty(),
+                   "long-key object_lookup exact error shape", index,
+                   fail_from);
+          if (fail_from) {
+            check_at(captured.message == "missing key",
+                     "long-key object_lookup fallback message", index,
+                     fail_from);
+          } else {
+            check_at(captured.message == full_absent_message ||
+                         captured.message == "missing key",
+                     "long-key object_lookup deterministic message", index,
+                     fail_from);
+          }
+        }
+        auto actual = doc.root().lookup().find_field(actual_key);
+        check_at(actual.has_value() &&
+                     actual->as_int64() == actual_value,
+                 "long-key lookup retry finds escaped key", index, fail_from);
       }
     }
 
@@ -763,6 +855,58 @@ void check_lookup_paths() {
         check_at(actual.valid() && actual.as_int64() == actual_value,
                  "pointer at retry finds escaped key", index, fail_from);
       }
+    }
+  }
+
+  {
+    constexpr std::string_view non_object_input = "\n[1,2]";
+    document baseline_doc;
+    check(parse_document(non_object_input, baseline_doc),
+          "type mismatch baseline parse");
+    auto baseline =
+        baseline_doc.root().lookup().find_field(std::string_view{"x"});
+    check(!baseline.has_value(), "baseline type mismatch lookup fails");
+    if (!baseline.has_value()) {
+      const reflect::engine::error& error = baseline.error();
+      check(error.offset == std::size_t{1} &&
+                error.message == std::string{"expected object"} &&
+                error.code == error_code::type_mismatch &&
+                error.line == std::uint32_t{2} &&
+                error.column == std::uint32_t{1} && error.path.empty(),
+            "baseline type mismatch exact error fields");
+    }
+    document doc;
+    check(parse_document(non_object_input, doc),
+          "type mismatch probe parse");
+    reset_window();
+    armed = true;
+    fail_at = 0;
+    fail_from_index = true;
+    bool found = true;
+    bool threw = false;
+    bool has_error = false;
+    reflect::engine::error captured;
+    try {
+      auto result = doc.root().lookup().find_field(std::string_view{"x"});
+      found = result.has_value();
+      if (!found) {
+        captured = std::move(result).error();
+        has_error = true;
+      }
+    } catch (...) {
+      threw = true;
+    }
+    armed = false;
+    check(!threw && !found && has_error,
+          "type_mismatch lookup keeps noexcept under allocation failure");
+    if (has_error) {
+      const bool exact =
+          captured.offset == std::size_t{1} &&
+          captured.message == std::string{"expected object"} &&
+          captured.code == error_code::type_mismatch &&
+          captured.line == std::uint32_t{2} &&
+          captured.column == std::uint32_t{1} && captured.path.empty();
+      check(exact, "type_mismatch fallback exact error fields");
     }
   }
 }

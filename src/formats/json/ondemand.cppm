@@ -3782,6 +3782,9 @@ inline engine::result<value> object_lookup::find_field_impl(
   // Decoding escaped keys and building missing-key diagnostics can allocate.
   // Keep the noexcept cursor from terminating on allocation failure and fall
   // back to a deterministic error result with the source location preserved.
+  // The fallback messages themselves are allocation-free: type_mismatch keeps
+  // "expected object", while missing_key uses "missing key" when the full
+  // "missing key '<key>'" diagnostic cannot be allocated.
   try {
     if (!object_valid_) {
       return detail::fail_on(value(doc_, object_),
@@ -3828,11 +3831,13 @@ inline engine::result<value> object_lookup::find_field_impl(
                            std::move(message));
   } catch (...) {
     value at(doc_, object_);
+    const bool valid_object = object_valid_;
     engine::error fallback{
         at.offset(),
-        std::string{},
-        object_valid_ ? engine::error_code::missing_key
-                      : engine::error_code::type_mismatch,
+        valid_object ? std::string{"missing key"}
+                     : std::string{"expected object"},
+        valid_object ? engine::error_code::missing_key
+                     : engine::error_code::type_mismatch,
         0,
         0,
         std::string{}};

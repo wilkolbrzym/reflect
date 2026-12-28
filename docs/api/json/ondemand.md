@@ -95,9 +95,10 @@ per-document decoded cache. Unescaped strings and keys remain zero-copy.
   `find_field*`, and `at`/`at_pointer`) treat an escaped key that cannot be
   decoded as a non-match rather than comparing it as an empty key. They
   return an invalid handle, `nullopt`/`false`, or a deterministic
-  `missing_key` error instead of terminating. Dereferencing an `object_view`
-  iterator whose escaped key cannot be decoded yields an empty key and an
-  invalid value.
+  `missing_key` error (with the allocation-free fallback message `missing key`
+  when the full key diagnostic cannot be allocated) instead of terminating.
+  Dereferencing an `object_view` iterator whose escaped key cannot be decoded
+  yields an empty key and an invalid value.
 - Non-noexcept pointer queries (`resolve`, `find`, `contains`) and diagnostic
   construction may propagate `std::bad_alloc`; noexcept `value::at` and
   `document::at` return an invalid handle on allocation failure.
@@ -621,7 +622,12 @@ Semantics:
 
   Errors include located 1-based line/column from the owning document and an
   empty `path`. Error returns leave the cursor unchanged for non-object
-  handles; misses on a valid object leave the cursor at the end.
+  handles; misses on a valid object leave the cursor at the end. When an
+  allocation failure prevents building the full `missing key '<key>'`
+  diagnostic, the noexcept cursor reports `missing_key` with the deterministic
+  allocation-free message `missing key`; `type_mismatch` always keeps the
+  allocation-free message `expected object`. Code, offset, line/column, and
+  empty path are preserved in both fallbacks.
 
 ## `class owning_document`
 
