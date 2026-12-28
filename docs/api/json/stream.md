@@ -280,11 +280,10 @@ and are not binary-layout-stable:
   changes transitively.
 
 The positional-cache update (PR #311) changed `ondemand::document` and
-therefore changed the layouts of all three stream classes. Consumers must
-rebuild BMIs and object files against matching Reflect sources, compiler,
-standard library, and build flags; do not mix prebuilt artifacts across
-Reflect revisions. For reference only, the observed sizes and alignments on
-x86_64 Linux with GCC 16.0.1 and libstdc++ in C++26 mode are:
-`stream_document` 704/8, `document_stream` 880/8, and
-`owning_document_stream` 888/8 (`sizeof`/`alignof` in bytes). These are
-non-contractual observations, not compatibility promises.
+therefore changed the layouts of all three stream classes; later internal cache
+additions to `ondemand::document` change them again. Exact sizes and
+alignments are intentionally not recorded because they are not contract.
+Consumers must rebuild BMIs and object files against matching Reflect sources,
+compiler, standard library, and build flags; do not mix prebuilt artifacts
+across Reflect revisions or treat observed `sizeof` or `alignof` values as
+compatibility promises.

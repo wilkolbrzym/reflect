@@ -807,12 +807,11 @@ use these types whenever Reflect, the compiler, the standard library, or the
 build configuration changes. Do not mix prebuilt BMIs or objects from different
 Reflect revisions. No module ABI version is currently defined.
 
-For reference only, the observed sizes and alignments on x86_64 Linux with GCC
-16.0.1 and libstdc++ in C++26 mode are: `document` 672/8,
-`owning_document` 704/8, `array_view` 40/8, `value` 16/8, `raw_json_string`
-16/8, and `object_lookup` 72/8 (`sizeof`/`alignof` in bytes). These are
-non-contractual observations, not compatibility promises, and should not be
-asserted by consumers.
+Exact sizes and alignments are intentionally not recorded here because they are
+not contract and change with internal implementation choices; for example,
+positional-cache or error-location cache additions change `document` and every
+type that embeds it. Consumers should never treat an observed `sizeof` or
+`alignof` value as a compatibility promise.
 
 ## Usage
 
