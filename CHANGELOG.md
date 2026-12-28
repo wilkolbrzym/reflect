@@ -109,6 +109,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs:** Docs: Clarify API reference index and refresh test metrics ([#539](https://github.com/wilkolbrzym/reflect/pull/539)).
 - **docs:** Docs: Align architecture and design docs with implementation ([#527](https://github.com/wilkolbrzym/reflect/pull/527)).
 - **docs:** Docs: Align lazy scan contract with implementation ([#532](https://github.com/wilkolbrzym/reflect/pull/532)).
+- **docs:** Docs: Align validate_many, owning_document, and sanitize contracts ([#535](https://github.com/wilkolbrzym/reflect/pull/535)).
 
 ### Fixed
 
