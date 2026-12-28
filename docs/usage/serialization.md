@@ -70,12 +70,14 @@ int main() {
 - The serializer works from DOM values with its shortest round-trip float and
   double formatter; it normalizes number and string spellings. Use `reflect.json.clean` when lexeme or token
   preservation is required.
-- `stringify<T>` and `stringify_to<T>` accept the same options after converting
-  the value with `engine::to_document`. With default options, typed values use
-  a direct writer; non-default options go through the document serializer.
-  Unlisted `reflect_enum` values and reflection depth overflow throw from
-  `stringify<T>`; `reflect::json::try_stringify<T>` returns the same failures
-  as `engine::result<std::string>` errors with field/index paths.
+- `stringify<T>` and `stringify_to<T>` accept the same options. Supported flat
+  typed values use a direct typed writer with default options or with `pretty`
+  enabled and `sort_keys` false; other non-default option combinations,
+  unsupported direct types, and `reflect_bases` types go through
+  `engine::to_document` and the document serializer. Unlisted `reflect_enum`
+  values and reflection depth overflow throw from `stringify<T>`;
+  `reflect::json::try_stringify<T>` returns the same failures as
+  `engine::result<std::string>` errors with field/index paths.
 - `stringify` accepts `engine::document`, `engine::value`, and typed values.
   Non-finite doubles serialize as `null`.
 

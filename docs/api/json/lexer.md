@@ -64,7 +64,7 @@ struct cursor {
   - `invalid_escape`: invalid escape sequence, invalid/incomplete unicode
     escape, unpaired high/low surrogate.
   - `invalid_string`: unterminated string, control character in string.
-  - `invalid_utf8`: invalid UTF-8 sequence.
+  - `invalid_utf8`: `invalid UTF-8`.
   - `syntax`: `expected string` when the cursor is not at a quote.
 - `scan_number(raw, err)`: scans a JSON number lexeme at `pos` into `raw` and
   advances past it on success. On failure leaves `pos` unchanged and fills
