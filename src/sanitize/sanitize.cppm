@@ -3,7 +3,6 @@ module;
 #include <cstdint>
 #include <expected>
 #include <span>
-#include <vector>
 
 export module reflect.sanitize;
 
@@ -81,28 +80,9 @@ struct dom_witness {
 // numeric enum values match core::node_kind.
 [[nodiscard]] inline validation_result check_dom(
     const dom_witness& witness) noexcept {
-  std::vector<core::node_witness> nodes;
-  nodes.reserve(witness.nodes.size());
-  for (const node_witness& node : witness.nodes) {
-    nodes.push_back(core::node_witness{
-        static_cast<core::node_kind>(
-            static_cast<std::uint8_t>(node.type)),
-        node.flag, node.offset, node.length});
-  }
-  std::vector<core::member_witness> members;
-  members.reserve(witness.members.size());
-  for (const member_witness& member : witness.members) {
-    members.push_back(core::member_witness{
-        member.key_offset, member.key_length, member.value_index});
-  }
-  const core::dom_witness converted{
-      std::span<const core::node_witness>{nodes},
-      witness.elements,
-      std::span<const core::member_witness>{members},
-      witness.text_size,
-      witness.root_index,
-  };
-  return core::check_dom(converted);
+  return core::detail::check_dom_impl(
+      witness.nodes, witness.elements, witness.members, witness.text_size,
+      witness.root_index);
 }
 
 }  // namespace reflect::sanitize
