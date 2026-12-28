@@ -14,26 +14,49 @@ starting point, not a current claim.
 ## 1. Module layout
 
 The original proposal split dispatch and a generic tape into separate modules.
-The current implementation keeps the following actual module layout:
+The current implementation keeps the following core, format-contract, and JSON
+module layout (opt-in `reflect.sanitize.*` modules are documented separately in
+`docs/api/sanitize.md`):
 
 | Module | File | Responsibility |
 | --- | --- | --- |
 | `reflect.simd:common` | `src/simd/common.cppm` | ISA enum, `block_masks`, shared nibble tables |
 | `reflect.simd` partitions | `src/simd/{swar,sse2,sse42,avx2,avx512,neon}.cppm` | Per-ISA classifiers and scans |
 | `reflect.simd` | `src/simd/simd.cppm` | Umbrella export, runtime dispatch, overrides |
-| `reflect.engine` | `src/engine/engine.cppm` | Flat arena DOM, values, builder, errors |
+| `reflect.engine` | `src/engine/engine.cppm` | Flat arena DOM, values, builder, errors, DOM iteration views |
 | `reflect.engine.reflection` | `src/engine/reflection.cppm` | ADL descriptors and conversion |
 | `reflect.engine.format` | `src/engine/format.cppm` | Format contract and parse options |
+| `reflect.format` | `src/format/format.cppm` | Unified cross-format API facade |
 | `reflect.json.scanner` | `src/formats/json/scanner.cppm` | Structural pass, validation, compact tape |
-| `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` | Lazy document/value, key lookup, typed parse |
-| `reflect.json.parser` | `src/formats/json/parser.cppm` | Recursive-descent DOM parser over lexer and SIMD |
+| `reflect.json.clean` | `src/formats/json/clean.cppm` | Deterministic minify/pretty/canonical/prune/merge/fingerprint/shape |
+| `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` | Lazy document/value, key and pointer lookup, typed parse |
+| `reflect.json.lazy_scan` | `src/formats/json/lazy_scan.cppm` | Experimental stage-1 lazy scan with canonical fallback |
+| `reflect.json.stream` | `src/formats/json/stream.cppm` | Multi-document framing and parsing |
+| `reflect.json.validate` | `src/formats/json/validate.cppm` | Validation and top-level clean wrappers |
 | `reflect.json.lexer` | `src/formats/json/lexer.cppm` | Scalar/table reference lexer |
+| `reflect.json.parser` | `src/formats/json/parser.cppm` | Recursive-descent DOM parser over lexer and SIMD |
+| `reflect.json.float_format` | `src/formats/json/float_format.cppm` | Shortest round-trip float/double primitives |
+| `reflect.json.serializer` | `src/formats/json/serializer.cppm` | Compact/pretty/sorted serialization |
+| `reflect.json.reflect` | `src/formats/json/reflect.cppm` | JSON aliases, typed parse, checked DOM access |
+| `reflect.json.builder` | `src/formats/json/builder.cppm` | Fluent JSON builder |
+| `reflect.json.io` | `src/formats/json/io.cppm` | Binary-safe file helpers |
+| `reflect.json.patch` | `src/formats/json/patch.cppm` | RFC 6902 apply/diff |
+| `reflect.json.pointer` | `src/formats/json/pointer.cppm` | RFC 6901 token parse/format, lookup, and set |
+| `reflect.json.dom` | `src/formats/json/dom.cppm` | Padded input types and stateful DOM parser facade |
+| `reflect.json.format` | `src/formats/json/format.cppm` | JSON adapter for `reflect.format` |
+| `reflect.json` | `src/formats/json/json.cppm` | JSON umbrella module |
+| `reflect` | `src/reflect.cppm` | Project umbrella module |
 
 Dependencies are acyclic: `reflect.simd` exports its partitions;
-`reflect.engine.format` imports the engine and reflection; scanner imports the
-engine, format options, and SIMD; on-demand imports the engine, format options,
-engine reflection, scanner, and SIMD; the parser imports the engine, format
-options, lexer, and SIMD.
+`reflect.engine.format` imports the engine and reflection; `reflect.format`
+imports the engine, format contract, and reflection; scanner, parser, lexer,
+lazy_scan, and clean import SIMD (with their engine/format/lexer/scanner
+siblings as documented in `docs/api/json/README.md`); on-demand imports the
+engine, format options, engine reflection, scanner, pointer, and SIMD;
+serializer imports the engine, reflection, SIMD, and float format; stream,
+validate, reflect, builder, io, patch, pointer, dom, and format build on the
+scanner/parser/serializer layers; and `reflect.json` / `reflect` are the
+umbrella modules. No engine or SIMD module imports a format.
 
 Rules:
 - Compiler intrinsic headers (`<immintrin.h>`, `<arm_neon.h>`, MSVC
@@ -465,7 +488,10 @@ across available ISAs; tail tests for lengths 0..130 on padded/unpadded paths
 under ASan/UBSan; fuzzing and round trips against the scalar lexer;
 native-runner regression gate with 5-10 percent tolerance.
 
-## 6. Format extension contract
+## 6. Format extension contract (historical proposal)
+
+Proposal sketch (not current API; see `docs/architecture.md` and
+`docs/api/core/format.md` for the implemented ADL contract):
 
 ```cpp
 // reflect.engine.format
@@ -486,11 +512,17 @@ parse_ondemand(const simd::padded_input& input) { return F::parse_ondemand(input
 }
 ```
 
-Engine provides `reflect.simd` primitives/dispatch/`padded_input`,
-`reflect.engine.tape` default 8-byte tape and view helpers (a format whose
-value model does not fit may define its own tape while reusing `padded_input`,
-errors, and lifecycle), `reflect::engine::error`, and generic `parse<Fmt>`
-forwarding. The engine never imports a format. A new format adds only:
+In the proposal, the engine was to provide `reflect.simd`
+primitives/dispatch/`padded_input`, `reflect.engine.tape` default 8-byte tape
+and view helpers (a format whose value model does not fit may define its own
+tape while reusing `padded_input`, errors, and lifecycle),
+`reflect::engine::error`, and generic `parse<Fmt>` forwarding. In the
+implemented layout, `reflect.engine` owns the flat document model, builder,
+error/diagnostics, and the ADL `reflect.engine.format` contract;
+`reflect.simd` owns primitives and dispatch; padded input types live in
+`reflect.json.dom`; and JSON's structural tape lives in
+`reflect.json.scanner`. The engine never imports a format. Under the proposal,
+a new format adds only:
 1. `<fmt>.scanner` with its own per-ISA structural kernel and `scanner_for`
    table, importing `reflect.simd` + `reflect.simd.dispatch`.
 2. `<fmt>.ondemand` (engine tape or its own) and `<fmt>.parser`.

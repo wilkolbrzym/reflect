@@ -267,10 +267,17 @@ then runtime configuration precedence; `resolve_from_environment` reads
 `REFLECTSAN_OPTIONS` and returns `invalid_value` with key `variable` when the
 environment variable name is null or empty.
 
-Build mode fixes the compiled check set: a `fast` build accepts only `fast`
-runtime options while `full`, `fuzz`, and `ci` builds share full
-instrumentation and accept every runtime mode. Normal builds without
-ReflectSan definitions do not enforce a compiled restriction.
+Build mode constrains runtime mode compatibility: a `fast` build accepts only
+`fast` runtime options while `full`, `fuzz`, and `ci` builds accept every
+runtime mode. The witness hook set is identical across modes: with
+`REFLECTSAN_WITNESS=ON`, CMake compiles the same hooks for every
+`REFLECTSAN_MODE` value, and hook entry points do not inspect the selected
+mode. For the current witness surface, `fast` differs only in option
+compatibility (`unsigned_overflow=true` is rejected), the default
+`quarantine_bytes` of 0 for `fast` (versus the compiled default, normally
+1048576), compiled/runtime mode constraints, and the mode name in reports.
+Normal builds without ReflectSan definitions do not enforce a compiled
+restriction.
 
 `runtime_state::policy(code)` is per category. Configuration codes fail closed
 with exit code 3. In `continue_mode` or with `exit_on_error=false`, only
