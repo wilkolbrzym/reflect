@@ -144,6 +144,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, reflection, serializer:** Add fallible enum serialization contract ([#533](https://github.com/wilkolbrzym/reflect/pull/533)).
 - **api, tests, tooling:** Re-export the core API from the sanitize umbrella ([#353](https://github.com/wilkolbrzym/reflect/pull/353)).
 - **ci, docs, tooling:** Classify markdown paths as documentation ([#548](https://github.com/wilkolbrzym/reflect/pull/548)).
+- **api, docs, tests, tooling:** Freeze and document the C ABI report capacity ([#366](https://github.com/wilkolbrzym/reflect/pull/366)).
 
 ### Security
 
