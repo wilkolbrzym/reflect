@@ -67,8 +67,12 @@ Use the existing drivers with fixed payloads:
 - `reflect_bench_simd` for ISA dispatch coverage
 - the fair comparison harness with its documented payloads and controls
 
-Set `REFLECT_ISA` explicitly to `scalar`, `SSE2`, `SSE4.2`, or `AVX2` where
-the driver supports it. AVX-512 remains developer-only and is not
+Set `REFLECT_ISA` explicitly to an accepted lowercase name (`swar`, `sse2`,
+`sse42` or its `sse4.2` alias, or `avx2`) where the driver supports it; the
+override parser also accepts `avx512`/`avx512bw` and `neon` where available.
+The parser is case-sensitive, and malformed, unsupported, or unavailable
+values silently fall back to the best available ISA, so verify the selected
+ISA before recording results. AVX-512 remains developer-only and is not
 auto-dispatched in published results.
 
 ## Measurement procedure
