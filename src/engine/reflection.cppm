@@ -1317,6 +1317,174 @@ std::uint32_t build_node(builder& out, const T& input,
   }
 }
 
+inline bool set_serialization_error(error& problem, error_code code,
+                                    std::string_view message) {
+  problem = error{0, std::string{message}, code, 0, 0, {}};
+  return false;
+}
+
+inline void prefix_serialization_field_error(error& problem,
+                                             std::string_view name) {
+  std::string detail = std::move(problem.message);
+  problem.message = "field '";
+  problem.message.append(name.data(), name.size());
+  problem.message += "': ";
+  problem.message += detail;
+  problem.path = "/" + escape_token(name) + problem.path;
+}
+
+template <class T>
+bool validate_serializable_node(const T& input, std::size_t depth,
+                                error& problem) {
+  using bare = bare_t<T>;
+  if constexpr (std::is_same_v<bare, bool> ||
+                std::is_integral_v<bare> ||
+                std::is_floating_point_v<bare> ||
+                std::is_same_v<bare, std::string> ||
+                std::is_same_v<bare, std::string_view>) {
+    return true;
+  } else if constexpr (is_optional_v<bare>) {
+    if (!input.has_value()) {
+      return true;
+    }
+    return validate_serializable_node(*input, depth, problem);
+  } else if constexpr (is_vector_v<bare>) {
+    if (depth >= reflection_max_depth) {
+      return set_serialization_error(
+          problem, error_code::max_depth, "maximum nesting depth exceeded");
+    }
+    using element_type = typename vector_traits<bare>::value_type;
+    if constexpr (std::is_same_v<element_type, bool>) {
+      return true;
+    } else {
+      std::size_t index = 0;
+      for (const auto& item : input) {
+        if (!validate_serializable_node(item, depth + 1, problem)) {
+          problem.path = "/" + std::to_string(index) + problem.path;
+          return false;
+        }
+        ++index;
+      }
+      return true;
+    }
+  } else if constexpr (is_fixed_sequence_v<bare>) {
+    if (depth >= reflection_max_depth) {
+      return set_serialization_error(
+          problem, error_code::max_depth, "maximum nesting depth exceeded");
+    }
+    bool ok = true;
+    for_each_index<std::tuple_size_v<bare>>([&](auto constant) {
+      if (!ok) {
+        return;
+      }
+      constexpr std::size_t Index = decltype(constant)::value;
+      if (!validate_serializable_node(std::get<Index>(input), depth + 1,
+                                      problem)) {
+        problem.path = "/" + std::to_string(Index) + problem.path;
+        ok = false;
+      }
+    });
+    return ok;
+  } else if constexpr (is_map_v<bare>) {
+    using key_type = typename map_traits<bare>::key_type;
+    if constexpr (!is_string_key_v<key_type>) {
+      static_assert(unsupported<key_type>,
+                    "map key type must be std::string or std::string_view");
+      return true;
+    } else {
+      if (depth >= reflection_max_depth) {
+        return set_serialization_error(
+            problem, error_code::max_depth, "maximum nesting depth exceeded");
+      }
+      for (const auto& entry : input) {
+        if (!validate_serializable_node(entry.second, depth + 1, problem)) {
+          prefix_serialization_field_error(problem,
+                                           map_key_view(entry.first));
+          return false;
+        }
+      }
+      return true;
+    }
+  } else if constexpr (std::is_enum_v<bare>) {
+    if constexpr (has_enum_table<bare>) {
+      const auto& entries = enum_table<bare>();
+      bool found = false;
+      std::apply(
+          [&](const auto&... entry) {
+            ((!found && entry.value == input ? (found = true) : false),
+             ...);
+          },
+          entries);
+      if (!found) {
+        return set_serialization_error(
+            problem, error_code::type_mismatch,
+            "enum value is not listed in reflect_enum");
+      }
+    }
+    return true;
+  } else if constexpr (reflected_object<bare>) {
+    if (depth >= reflection_max_depth) {
+      return set_serialization_error(
+          problem, error_code::max_depth, "maximum nesting depth exceeded");
+    }
+    if constexpr (reflectable<bare> && !has_bases<bare>) {
+      static_assert(
+          inheritance_names_unique<bare>(),
+          "reflect.engine.reflection: duplicate serialized field name across "
+          "inherited and own reflected fields; every field name must be unique "
+          "across the base hierarchy and the derived type");
+      const auto& descriptors = reflect_fields(std::as_const(input));
+      using descriptors_type = std::remove_cvref_t<decltype(descriptors)>;
+      if constexpr (!tuple_like_type<descriptors_type>) {
+        static_assert(
+            unsupported<descriptors_type>,
+            "reflect.engine.reflection: reflect_fields(const T&) must return "
+            "std::tuple of reflect::engine::field descriptors");
+        return true;
+      } else {
+        constexpr std::size_t field_count =
+            std::tuple_size_v<descriptors_type>;
+        bool ok = true;
+        for_each_index<field_count>([&](auto constant) {
+          if (!ok) {
+            return;
+          }
+          constexpr std::size_t Index = decltype(constant)::value;
+          const auto& descriptor = std::get<Index>(descriptors);
+          using descriptor_type = std::remove_cvref_t<decltype(descriptor)>;
+          using member_type = field_member_t<bare, descriptor_type>;
+          static_assert(reflection_supported<member_type>(),
+                        unsupported_field_message<bare, member_type>());
+          if (!validate_serializable_node(input.*(descriptor.member),
+                                          depth + 1, problem)) {
+            prefix_serialization_field_error(problem, descriptor.name);
+            ok = false;
+          }
+        });
+        return ok;
+      }
+    } else {
+      bool ok = true;
+      for_each_field(input, [&](std::string_view name, const auto& item) {
+        if (!ok) {
+          return;
+        }
+        using member_type = bare_t<decltype(item)>;
+        static_assert(reflection_supported<member_type>(),
+                      unsupported_field_message<bare, member_type>());
+        if (!validate_serializable_node(item, depth + 1, problem)) {
+          prefix_serialization_field_error(problem, name);
+          ok = false;
+        }
+      });
+      return ok;
+    }
+  } else {
+    static_assert(unsupported<bare>, unsupported_type_message<bare>());
+    return true;
+  }
+}
+
 inline std::uint16_t load_le16(const char* bytes) noexcept {
   return static_cast<std::uint16_t>(
       static_cast<std::uint16_t>(
@@ -2478,6 +2646,20 @@ document to_document(const T& input) {
   out.reserve(stats.nodes + 1, stats.text_bytes, stats.elements, stats.members);
   const std::uint32_t root = detail::build_node(out, input);
   return out.finish(root);
+}
+
+// Fallible counterpart to to_document. Returns the same document on success
+// and reports unlisted reflect_enum values and container nesting beyond
+// reflection_max_depth as error values (type_mismatch / max_depth) with the
+// same field/index path prefixes used by from_document/from_value. Allocation
+// failures can still propagate as std::bad_alloc.
+template <class T>
+result<document> try_to_document(const T& input) {
+  error problem;
+  if (!detail::validate_serializable_node(input, 0, problem)) {
+    return std::unexpected<error>{std::move(problem)};
+  }
+  return to_document(input);
 }
 
 template <class T>

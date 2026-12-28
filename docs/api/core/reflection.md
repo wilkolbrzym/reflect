@@ -142,6 +142,9 @@ template <class T>
 document to_document(const T& input);
 
 template <class T>
+result<document> try_to_document(const T& input);
+
+template <class T>
 result<T> from_document(const document& doc);
 
 template <class T>
@@ -150,6 +153,14 @@ result<T> from_value(const value& input);
 
 - `to_document` builds a new owning document from a C++ value. It reserves
   storage from a size pass and is deterministic.
+- `try_to_document` is the additive fallible counterpart to `to_document`. It
+  returns the same document on success and reports unlisted `reflect_enum`
+  values as `type_mismatch` (`enum value is not listed in reflect_enum`) and
+  nesting beyond `reflection_max_depth` as `max_depth`
+  (`maximum nesting depth exceeded`). Errors use the same
+  `field '<name>': ...` message prefixes and pointer-like paths as
+  `from_document`/`from_value`; allocation failures can still propagate as
+  `std::bad_alloc`.
 - `from_document` converts the root value; `from_value` converts a value view.
   Both return `result<T>` with reflection errors (offset 0, line 0, column 0,
   populated path).
@@ -163,17 +174,22 @@ result<T> from_value(const value& input);
   - `from_document`/`from_value` return `error_code::max_depth` with message
     `maximum nesting depth exceeded`. Enclosing field/index wrappers still add
     their usual `field '<name>': ` message prefix and path segments.
-  - `to_document` throws `std::length_error` with `what()` message
+  - `try_to_document` returns the same `max_depth` error; `to_document` throws
+    `std::length_error` with `what()` message
     `maximum nesting depth exceeded`.
 - `to_document` can also throw `std::invalid_argument` with message
   `enum value is not listed in reflect_enum` when an enum with a
   `reflect_enum` table has an unlisted value; allocation failures can also
   propagate. All malformed-value errors on conversion are returned as values.
+- `try_to_document` is the fallible path for callers that need conversion
+  errors (`type_mismatch`, `max_depth`) as values without changing the existing
+  throwing `to_document` signature.
 - `json::builder::value<T>` catches conversion exceptions according to its
   own contract (see [builder](../json/builder.md)).
   `json::stringify<T>`/`stringify_to<T>` propagate conversion exceptions,
   including the depth `std::length_error`, when they use the `to_document`
-  fallback path (see [serializer](../json/serializer.md)).
+  fallback path (see [serializer](../json/serializer.md)); `json::try_stringify`
+  returns the same conversion errors as `result<std::string>`.
 
 ## Supported value types
 
@@ -213,7 +229,10 @@ result<T> from_value(const value& input);
   only from a listed string name. A non-string input fails with `type_mismatch`,
   message `expected enum name`; an unknown name fails with `type_mismatch`,
   message `unknown enum value '<x>'`. Serializing an unlisted value through
-  `to_document` throws `std::invalid_argument` naming `reflect_enum`.
+  `to_document` throws `std::invalid_argument` naming `reflect_enum`;
+  `try_to_document` returns `type_mismatch` with message
+  `enum value is not listed in reflect_enum` and the same field/index path
+  prefixes as conversion errors.
 - Types with `reflect_fields`, optionally with listed bases via
   `reflect_bases`. Unknown object keys are ignored. Missing required fields
   fail with `missing_field`, message `missing field '<name>'`; missing optional

@@ -146,7 +146,7 @@ format contract modules) and `reflect.simd`.
 | --- | --- |
 | `reflect.simd` | ISA detection, runtime dispatch, override, SIMD/SWAR kernels |
 | `reflect.engine` | Flat arena document, compact nodes, `value`, `builder`, errors |
-| `reflect.engine.reflection` | ADL `reflect_fields` descriptors and `to_document` / `from_document` |
+| `reflect.engine.reflection` | ADL `reflect_fields` descriptors and `to_document` / `try_to_document` / `from_document` |
 | `reflect.engine.format` | Format frontend concept, ADL hooks, generic parse/stringify adapters |
 | `reflect.json.scanner` | SIMD structural pass, validation, compact token tape |
 | `reflect.json.clean` | Deterministic minify, pretty, canonical, prune, merge, fingerprint, shape |
@@ -406,6 +406,9 @@ Reflection also supports `std::array`, `std::pair`, `std::tuple`, string-keyed
 `reflect_enum` table returning `engine::enum_entry<E>` values. Fixed-size
 sequences map to exact-length arrays; unordered maps serialize sorted by key
 bytes. Typed `parse<T>` rejects `string_view` members at compile time.
+Unlisted `reflect_enum` values throw from `to_document`/`stringify`; use
+`engine::try_to_document`, `json::try_to_document`, or `json::try_stringify`
+to receive deterministic `result` errors instead.
 
 ```cpp
 enum class color { red = 1, green = 2 };

@@ -21,7 +21,8 @@ roadmap records what exists and what comes next.
 - [x] Parse options and shared duplicate-key policy (`last_wins`,
       `first_wins`, `reject`) across DOM, scanner, and on-demand parsing.
 - [x] ADL reflection descriptors and generic `to_document` / `from_document` /
-      `from_value`.
+      `from_value`, plus fallible `try_to_document` / `try_stringify` for
+      deterministic enum and depth errors ([#490](https://github.com/wilkolbrzym/reflect/issues/490)).
 - [x] Reflection breadth: `std::array`, `std::pair`, `std::tuple`,
       string-keyed `std::map`/`std::unordered_map`, numeric enums, and named
       enums via ADL `reflect_enum`/`engine::enum_entry`.
