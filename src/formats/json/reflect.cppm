@@ -11,6 +11,7 @@ module;
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -223,6 +224,20 @@ engine::result<T> parse(std::string_view input, const parse_options& options) {
       "reflect::json::parse<T> cannot return string_view members: the parsed "
       "document is temporary; use from_document<T>/get with a live document "
       "or store strings as std::string");
+  using bare_t = std::remove_cvref_t<T>;
+  if constexpr (std::is_same_v<bare_t, float> ||
+                std::is_same_v<bare_t, double>) {
+    const char* const begin = input.data();
+    const char* const end = begin + input.size();
+    const engine::detail::fast_decimal_parse_result parsed =
+        engine::detail::parse_fast_decimal(begin, end);
+    if (parsed.ok && parsed.end == end && std::isfinite(parsed.value)) {
+      const bare_t narrowed = static_cast<bare_t>(parsed.value);
+      if (std::isfinite(static_cast<double>(narrowed))) {
+        return narrowed;
+      }
+    }
+  }
   T direct{};
   if (reflect::json::ondemand::detail::direct_parse(input, options, direct)) {
     return direct;
@@ -243,6 +258,11 @@ engine::result<T> parse(std::string_view input) {
 template <class T>
 engine::document to_document(const T& input) {
   return engine::to_document(input);
+}
+
+template <class T>
+engine::result<engine::document> try_to_document(const T& input) {
+  return engine::try_to_document(input);
 }
 
 template <class T>

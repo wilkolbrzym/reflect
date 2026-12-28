@@ -399,6 +399,85 @@ def main() -> int:
     check(patch_plan["scope"] == "core", "source scope")
     check(patch_plan["selection"] == "targeted", "source selection")
 
+    pointer_plan = plan_for(
+        base_manifest,
+        ["src/formats/json/pointer.cppm", "tests/pointer/test_pointer.cpp"],
+        [],
+    )
+    check(pointer_plan["run_build"] is True, "pointer plan builds")
+    check(pointer_plan["full"] is False, "pointer plan targeted")
+    check(
+        {"api", "style", "architecture"} <= set(pointer_plan["suites"]),
+        "pointer suites",
+    )
+    check(pointer_plan["scope"] == "core", "pointer scope")
+
+    dom_plan = plan_for(
+        base_manifest,
+        ["src/formats/json/dom.cppm", "tests/dom/test_dom.cpp"],
+        [],
+    )
+    check(dom_plan["run_build"] is True, "dom plan builds")
+    check(dom_plan["full"] is False, "dom plan targeted")
+    check(
+        {"dom", "parser", "stream", "validate", "style", "architecture"}
+        <= set(dom_plan["suites"]),
+        "dom suites",
+    )
+    check(dom_plan["scope"] == "core", "dom scope")
+
+    src_docs_plan = plan_for(
+        base_manifest,
+        ["src/README.md", "src/simd/README.md"],
+        [],
+    )
+    check(src_docs_plan["run_build"] is False, "src markdown plan must not build")
+    check(src_docs_plan["full"] is False, "src markdown plan is targeted")
+    check(src_docs_plan["scope"] == "docs-only", "src markdown plan scope")
+
+    benchmark_docs_plan = plan_for(
+        base_manifest,
+        ["benchmarks/README.md", "docs/api/json/builder.md"],
+        [],
+    )
+    check(
+        benchmark_docs_plan["run_build"] is False,
+        "benchmark markdown plan must not build",
+    )
+    check(
+        benchmark_docs_plan["full"] is False,
+        "benchmark markdown plan is targeted",
+    )
+    check(
+        benchmark_docs_plan["scope"] == "docs-only",
+        "benchmark markdown plan scope",
+    )
+    benchmark_docs_budget = budget_for_plan(base_manifest, benchmark_docs_plan)
+    check(
+        benchmark_docs_budget["budget_row"] == "docs-only",
+        "benchmark markdown budget row",
+    )
+    check(
+        all(value == 0 for value in benchmark_docs_budget["budgets"].values()),
+        f"benchmark markdown budgets: {benchmark_docs_budget['budgets']}",
+    )
+
+    benchmark_code_plan = plan_for(
+        base_manifest,
+        ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+        [],
+    )
+    check(benchmark_code_plan["run_build"] is True, "benchmark code plan builds")
+    check(benchmark_code_plan["full"] is False, "benchmark code plan targeted")
+    check(
+        benchmark_code_plan["scope"] == "benchmark-only",
+        "benchmark code plan scope",
+    )
+    check(
+        set(benchmark_code_plan["suites"]) == {"style", "architecture"},
+        f"benchmark code suites: {sorted(benchmark_code_plan['suites'])}",
+    )
+
     ci_plan = plan_for(base_manifest, ["scripts/ci/ci_gate.py"], ["type: ci", "area: ci"])
     check(ci_plan["full"] is True, "CI change full suite")
     check(ci_plan["scope"] == "ci", "CI change scope")

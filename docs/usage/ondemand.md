@@ -50,10 +50,14 @@ int main() {
 - `document::parse(view)` borrows `view`; keep the input buffer alive while the
   document or any of its values are used.
 - `parse_owning(std::string)` moves input into an `owning_document`
-  (returned as `result<owning_document>`); moving the owner keeps views
-  pointing into the owned storage.
+  (returned as `result<owning_document>`); moving an `owning_document`
+  transfers ownership and rebinds the internal document to the moved-to input.
+  String/view handles borrow internal storage and must be reacquired after the
+  move; reacquire document/value handles tied to the moved-from document as
+  well, because the internal string move may relocate short inline storage.
 - A `value` is a small copyable handle into its document; it remains valid
-  while the document is alive. Do not use values from a moved-from document.
+  while that document is alive and not moved. Do not use values from a
+  moved-from document.
 - Escaped strings are decoded into a per-document scratch area; the returned
   `std::string_view` is stable while the document lives.
 - `raw()` returns the exact input slice for a token (including quotes for

@@ -135,7 +135,11 @@ Misuse and error codes:
 - Conversion exceptions thrown by user/home types during `value<T>` (for
   example from allocation/container logic): `std::invalid_argument` maps to
   `type_mismatch` with `value conversion failed: <what>`; other `std::exception`
-  and unknown exceptions map to `custom` with `value conversion failed: ...`.
+  types map to `custom` with `value conversion failed: <what>`, and unknown
+  exceptions map to `custom` with the fixed message
+  `value conversion failed with an unknown exception`. If formatting that
+  message fails with `std::bad_alloc`, the same error code is latched with the
+  stable allocation-free fallback `out of memory`.
 
 ### Build, reuse, and state
 
@@ -153,7 +157,11 @@ Misuse and error codes:
     concurrent reads.
 - `str(options)`: calls `build()`, then `reflect::json::stringify(doc,
   options)` on success. Successful calls consume the value/reset the builder;
-  failed validation returns the same errors as `build()`.
+  failed validation returns the same errors as `build()`. If `options.pretty`
+  is true and `options.indent > reflect::json::max_pretty_indent` (65536),
+  `str` throws `std::invalid_argument` with message
+  `write_options::indent exceeds maximum supported value` after `build()` has
+  reset the builder.
 - `clear()`: resets all state including a latched error, keeps `options`.
 - `ok()` == `!failed()`. `failed()` reports a latched error.
   `error()` returns the stored error (default error when none).
