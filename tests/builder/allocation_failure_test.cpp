@@ -14,22 +14,30 @@ import reflect;
 
 namespace {
 
-bool fail_next_allocation = false;
+int fail_remaining_allocations = 0;
 int triggered_allocations = 0;
 
 class fail_allocation_guard {
  public:
-  fail_allocation_guard() noexcept { fail_next_allocation = true; }
-  ~fail_allocation_guard() { fail_next_allocation = false; }
+  explicit fail_allocation_guard(int count = 1) noexcept
+      : previous_(fail_remaining_allocations) {
+    fail_remaining_allocations = count;
+  }
+  ~fail_allocation_guard() {
+    fail_remaining_allocations = previous_;
+  }
   fail_allocation_guard(const fail_allocation_guard&) = delete;
   fail_allocation_guard& operator=(const fail_allocation_guard&) = delete;
+
+ private:
+  int previous_;
 };
 
 }  // namespace
 
 [[gnu::noinline]] void* operator new(std::size_t size) {
-  if (fail_next_allocation) {
-    fail_next_allocation = false;
+  if (fail_remaining_allocations > 0) {
+    --fail_remaining_allocations;
     ++triggered_allocations;
     throw std::bad_alloc{};
   }
@@ -130,6 +138,33 @@ int main() {
               "document allocation failure was not triggered") != 0 ||
       require(document_rejected.failed() && !document_rejected.ok(),
               "document embedding did not latch failed state") != 0) {
+    return 1;
+  }
+
+  reflect::json::builder memory_rejected;
+  triggered_allocations = 0;
+  threw = false;
+  {
+    fail_allocation_guard guard(2);
+    try {
+      memory_rejected.value(parsed->root());
+    } catch (...) {
+      threw = true;
+    }
+  }
+  if (require(!threw,
+              "builder value threw while formatting conversion failure") != 0 ||
+      require(triggered_allocations == 2,
+              "conversion failure formatting allocation was not triggered") !=
+          0 ||
+      require(memory_rejected.failed() && !memory_rejected.ok(),
+              "memory conversion failure did not latch failed state") != 0 ||
+      require(memory_rejected.error().code ==
+                  reflect::engine::error_code::custom,
+              "memory conversion failure did not latch custom error") != 0 ||
+      require(memory_rejected.error().message ==
+                  std::string{"out of memory"},
+              "memory conversion failure did not latch fallback") != 0) {
     return 1;
   }
 

@@ -639,16 +639,13 @@ inline builder& builder::value(const engine::value& input) {
       return *this;
     }
   } catch (const std::invalid_argument& exception) {
-    latch(engine::error_code::type_mismatch,
-          std::string{"value conversion failed: "} + exception.what());
+    latch_conversion_exception(engine::error_code::type_mismatch, exception);
     return *this;
   } catch (const std::exception& exception) {
-    latch(engine::error_code::custom,
-          std::string{"value conversion failed: "} + exception.what());
+    latch_conversion_exception(engine::error_code::custom, exception);
     return *this;
   } catch (...) {
-    latch(engine::error_code::custom,
-          "value conversion failed with an unknown exception");
+    latch_conversion_unknown();
     return *this;
   }
   attach_ready(std::move(node));
