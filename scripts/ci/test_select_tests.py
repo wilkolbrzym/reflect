@@ -656,8 +656,9 @@ def main() -> int:
     check(fuzz_result["run_build"] == "false", "needs fuzzing must not build CI suite")
     check(fuzz_result["run_fuzzing"] == "true", "needs fuzzing flag")
     check(
-        "Fuzz workflow" in fuzz_result["label_notes"],
-        "needs fuzzing note missing",
+        fuzz_result["label_notes"]
+        == "needs fuzzing: pull requests run the Fuzz workflow with an adaptive per-target budget",
+        f"needs fuzzing note missing adaptive budget: {fuzz_result['label_notes']!r}",
     )
     codeql_result = run_selector(["docs/usage.md"], label_list=["codeql"])
     check(codeql_result["run_build"] == "false", "codeql must not build docs-only")

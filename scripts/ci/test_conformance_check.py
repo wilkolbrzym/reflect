@@ -612,6 +612,29 @@ def main() -> int:
         "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
     )
     expect_error(
+        "ci fuzz guidance fixed budget",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("adaptive per-target budget", "fixed per-target budget"),
+            encoding="utf-8",
+        ),
+        "ci.yml fuzz guidance must describe the adaptive per-target budget",
+    )
+    expect_error(
+        "pr guard exemption missing",
+        lambda root: (root / ".github" / "workflows" / "pr-guard.yml").write_text(
+            (root / ".github" / "workflows" / "pr-guard.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "Dependabot pull requests are exempt",
+                "Dependabot pull requests follow the same policy",
+            ),
+            encoding="utf-8",
+        ),
+        "pr-guard.yml comment must mention the Dependabot pull request exemption",
+    )
+    expect_error(
         "manifest self-test missing",
         lambda root: mutate_manifest(
             root,

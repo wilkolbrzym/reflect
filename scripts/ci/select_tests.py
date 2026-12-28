@@ -968,7 +968,9 @@ def compute_label_plan(labels: list[str]) -> dict[str, object]:
             )
         elif label == "needs fuzzing":
             run_fuzzing = True
-            notes.add("needs fuzzing: pull requests run the Fuzz workflow for 2 minutes per target")
+            notes.add(
+                "needs fuzzing: pull requests run the Fuzz workflow with an adaptive per-target budget"
+            )
         elif label == "needs docs":
             docs_required = True
         elif label == "needs tests":

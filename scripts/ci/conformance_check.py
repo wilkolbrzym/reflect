@@ -1497,6 +1497,10 @@ def check_ci(root: Path, errors: list[str]) -> None:
     ):
         if required not in ci:
             errors.append(f"ci.yml missing required coverage item: {required}")
+    if "adaptive per-target budget" not in ci:
+        errors.append(
+            "ci.yml fuzz guidance must describe the adaptive per-target budget"
+        )
     if "!cancelled()" in ci:
         errors.append("ci.yml must not suppress the gate after cancellation")
     if "continue-on-error" in ci:
@@ -1525,6 +1529,18 @@ def check_ci(root: Path, errors: list[str]) -> None:
             errors.append(f"auto-label.yml missing required item: {required}")
     if "pull_request.head" in auto_label:
         errors.append("auto-label.yml must not check out pull request head code")
+
+
+def check_pr_policy(root: Path, errors: list[str]) -> None:
+    """Keep the PR guard comment aligned with documented exemptions."""
+    guard = read(root / ".github" / "workflows" / "pr-guard.yml")
+    if not guard:
+        errors.append("missing .github/workflows/pr-guard.yml")
+        return
+    if "Dependabot pull requests are exempt" not in guard:
+        errors.append(
+            "pr-guard.yml comment must mention the Dependabot pull request exemption"
+        )
 
 
 def check_avx2_fastpaths(root: Path, errors: list[str]) -> None:
@@ -1977,6 +1993,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_benchmark_workflow_paths(root, errors)
     check_portability(root, errors)
     check_ci(root, errors)
+    check_pr_policy(root, errors)
     return errors
 
 
