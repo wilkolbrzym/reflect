@@ -106,7 +106,9 @@ All filesystem and read-limit failures return `engine::error` with
 - Read allocation failure (`std::bad_alloc`):
   `failed to allocate memory while reading file '<path>'`; a
   `std::length_error` while growing the buffer reports
-  `content too large for file '<path>'`.
+  `content too large for file '<path>'`. If formatting that error message
+  itself fails with `std::bad_alloc`, the returned custom error uses the
+  allocation-free message `out of memory`.
 - Write path containing a NUL byte: `cannot open file '<path>' for writing:
   path contains a NUL byte`.
 - Write open failure (including empty path): `cannot open file '<path>' for
