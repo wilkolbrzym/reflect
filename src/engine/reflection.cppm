@@ -1396,11 +1396,32 @@ bool validate_serializable_node(const T& input, std::size_t depth,
         return set_serialization_error(
             problem, error_code::max_depth, "maximum nesting depth exceeded");
       }
-      for (const auto& entry : input) {
-        if (!validate_serializable_node(entry.second, depth + 1, problem)) {
-          prefix_serialization_field_error(problem,
-                                           map_key_view(entry.first));
-          return false;
+      if constexpr (map_traits<bare>::is_unordered) {
+        std::vector<const typename bare::value_type*> ordered;
+        ordered.reserve(input.size());
+        for (const auto& entry : input) {
+          ordered.push_back(&entry);
+        }
+        std::sort(ordered.begin(), ordered.end(),
+                  [](const auto* left, const auto* right) {
+                    return map_key_view(left->first) <
+                           map_key_view(right->first);
+                  });
+        for (const auto* entry : ordered) {
+          if (!validate_serializable_node(entry->second, depth + 1,
+                                          problem)) {
+            prefix_serialization_field_error(problem,
+                                             map_key_view(entry->first));
+            return false;
+          }
+        }
+      } else {
+        for (const auto& entry : input) {
+          if (!validate_serializable_node(entry.second, depth + 1, problem)) {
+            prefix_serialization_field_error(problem,
+                                             map_key_view(entry.first));
+            return false;
+          }
         }
       }
       return true;

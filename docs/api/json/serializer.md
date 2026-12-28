@@ -88,7 +88,8 @@ engine::result<std::string> try_stringify(
   `write_options::indent exceeds maximum supported value`). Conversion errors
   preserve the field/index message prefixes and paths of
   `engine::try_to_document`; allocation failures can still propagate as
-  `std::bad_alloc`.
+  `std::bad_alloc`. Error selection follows the same deterministic traversal
+  order as serialization, including sorted keys for `std::unordered_map`.
 - Every call uses local buffers; the serializer has no shared mutable state.
 
 ## Encoding rules

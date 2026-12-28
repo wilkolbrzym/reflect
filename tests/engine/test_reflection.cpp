@@ -1672,6 +1672,31 @@ auto reflect_fields(const reflection_enum_record_t&) {
                  std::string{"/a~0b~1c"});
       }
 
+      const std::unordered_map<std::string, reflection_mode> unordered_bad{
+          {"a", bad}, {"z", bad}};
+      const auto unordered_bad_result =
+          reflect::engine::try_to_document(unordered_bad);
+      check(!unordered_bad_result.has_value(),
+            "unordered map enum error is returned");
+      if (!unordered_bad_result) {
+        check_eq(unordered_bad_result.error().code, type_mismatch);
+        check_eq(unordered_bad_result.error().message,
+                 std::string{"field 'a': enum value is not listed in "
+                             "reflect_enum"});
+        check_eq(unordered_bad_result.error().path, std::string{"/a"});
+      }
+      const auto unordered_stringify =
+          reflect::json::try_stringify(unordered_bad);
+      check(!unordered_stringify.has_value(),
+            "unordered map try_stringify returns enum error");
+      if (!unordered_stringify) {
+        check_eq(unordered_stringify.error().code, type_mismatch);
+        check_eq(unordered_stringify.error().message,
+                 std::string{"field 'a': enum value is not listed in "
+                             "reflect_enum"});
+        check_eq(unordered_stringify.error().path, std::string{"/a"});
+      }
+
       const std::optional<reflection_mode> optional_bad{bad};
       const auto optional_bad_result =
           reflect::engine::try_to_document(optional_bad);

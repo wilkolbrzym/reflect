@@ -160,7 +160,9 @@ result<T> from_value(const value& input);
   (`maximum nesting depth exceeded`). Errors use the same
   `field '<name>': ...` message prefixes and pointer-like paths as
   `from_document`/`from_value`; allocation failures can still propagate as
-  `std::bad_alloc`.
+  `std::bad_alloc`. Validation follows serialization traversal order,
+  including key-byte sorting for `std::unordered_map`, so the first reported
+  error for a value with multiple invalid entries is deterministic.
 - `from_document` converts the root value; `from_value` converts a value view.
   Both return `result<T>` with reflection errors (offset 0, line 0, column 0,
   populated path).
