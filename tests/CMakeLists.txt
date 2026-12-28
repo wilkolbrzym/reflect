@@ -176,6 +176,29 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       LABELS "unit;parser"
       TIMEOUT 120
   )
+
+  add_executable(
+    reflect_ondemand_allocation_failure_tests
+    ondemand/allocation_failure_test.cpp
+  )
+  target_link_libraries(
+    reflect_ondemand_allocation_failure_tests
+    PRIVATE reflect::reflect
+  )
+  target_link_options(
+    reflect_ondemand_allocation_failure_tests
+    PRIVATE -Wl,--wrap=_Znwm -Wl,--wrap=_Znam
+  )
+  add_test(
+    NAME ondemand.allocation_failure.noexcept_lookups
+    COMMAND reflect_ondemand_allocation_failure_tests
+  )
+  set_tests_properties(
+    ondemand.allocation_failure.noexcept_lookups
+    PROPERTIES
+      LABELS "unit;ondemand"
+      TIMEOUT 120
+  )
 endif()
 
 add_executable(
@@ -350,3 +373,22 @@ if(TARGET reflectsan_rt)
       TIMEOUT 120
   )
 endif()
+
+add_executable(
+  reflect_builder_allocation_failure_tests
+  builder/allocation_failure_test.cpp
+)
+target_link_libraries(
+  reflect_builder_allocation_failure_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME builder.allocation_failure
+  COMMAND reflect_builder_allocation_failure_tests
+)
+set_tests_properties(
+  builder.allocation_failure
+  PROPERTIES
+    LABELS "unit;builder"
+    TIMEOUT 120
+)
