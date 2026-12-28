@@ -145,6 +145,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, tests, tooling:** Re-export the core API from the sanitize umbrella ([#353](https://github.com/wilkolbrzym/reflect/pull/353)).
 - **ci, docs, tooling:** Classify markdown paths as documentation ([#548](https://github.com/wilkolbrzym/reflect/pull/548)).
 - **api, docs, tests, tooling:** Freeze and document the C ABI report capacity ([#366](https://github.com/wilkolbrzym/reflect/pull/366)).
+- **api, build, docs, json, tests:** Latch conversion exceptions for embedded DOM values ([#365](https://github.com/wilkolbrzym/reflect/pull/365)).
 
 ### Security
 
