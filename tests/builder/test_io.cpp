@@ -1,4 +1,4 @@
-#include <chrono>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -9,6 +9,13 @@
 #include <utility>
 
 #include <source_location>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 import reflect;
 import reflect.test.harness;
 
@@ -38,23 +45,49 @@ void check(bool condition,
 
 namespace fs = std::filesystem;
 
-struct temp_dir {
-  fs::path path;
+long process_identifier() noexcept {
+#if defined(_WIN32)
+  return static_cast<long>(::_getpid());
+#else
+  return static_cast<long>(::getpid());
+#endif
+}
 
-  temp_dir() {
-    static int counter = 0;
-    const auto stamp =
-        std::chrono::steady_clock::now().time_since_epoch().count();
-    path = fs::temp_directory_path() /
-           ("reflect_io_" + std::to_string(stamp) + "_" +
-            std::to_string(counter++));
+std::string next_temp_stem(std::string_view prefix) {
+  static std::atomic<std::uint64_t> counter{0};
+  const std::uint64_t sequence =
+      counter.fetch_add(1, std::memory_order_relaxed);
+  return std::string{prefix} + "_" +
+         std::to_string(process_identifier()) + "_" +
+         std::to_string(sequence);
+}
+
+fs::path create_unique_directory(const fs::path& base,
+                                 std::string_view stem) {
+  const std::string name{stem};
+  for (std::size_t attempt = 0; attempt < 1024; ++attempt) {
+    const fs::path candidate =
+        attempt == 0 ? base / name
+                     : base / (name + "_" + std::to_string(attempt));
     std::error_code error;
-    fs::create_directories(path, error);
+    if (fs::create_directory(candidate, error)) {
+      return candidate;
+    }
     if (error) {
-      fail("cannot create temporary directory '" + path.string() +
+      fail("cannot create temporary directory '" + candidate.string() +
            "': " + error.message());
     }
   }
+  fail("cannot create unique temporary directory '" + name + "' under '" +
+       base.string() + "'");
+}
+
+struct temp_dir {
+  fs::path path;
+
+  temp_dir()
+      : path(create_unique_directory(fs::temp_directory_path(),
+                                     next_temp_stem("reflect_io"))) {}
 
   ~temp_dir() {
     std::error_code error;
@@ -1023,6 +1056,60 @@ void expect_same_parse_error(std::string_view input,
         fail("expected parse failure for truncated large file");
       }
       check_eq(parsed.error().code, error_code::unexpected_eof);
+    }};
+
+// @test io.temp_dir.unique_names_and_cleanup
+[[maybe_unused]] static const registrar test_io_temp_dir_unique_names{
+    "io.temp_dir.unique_names_and_cleanup", [] {
+      const temp_dir outer;
+      const std::string fragment =
+          "reflect_io_" + std::to_string(process_identifier()) + "_";
+      check(outer.path.filename().string().find(fragment) !=
+            std::string::npos);
+      check(fs::is_directory(outer.path));
+      check(write_text_file(outer.file("outer.txt"), "outer").has_value());
+
+      fs::path inner_path;
+      {
+        const temp_dir inner;
+        inner_path = inner.path;
+        check(inner_path != outer.path);
+        check(inner_path.filename().string().find(fragment) !=
+              std::string::npos);
+        check(fs::is_directory(inner.path));
+        check(write_text_file(inner.file("inner.txt"), "inner").has_value());
+      }
+      check(!fs::exists(inner_path));
+      check(fs::is_directory(outer.path));
+      auto read = read_text_file(outer.file("outer.txt"));
+      check(read.has_value());
+      check_eq(*read, std::string{"outer"});
+    }};
+
+// @test io.temp_dir.collision_retry
+[[maybe_unused]] static const registrar test_io_temp_dir_collision_retry{
+    "io.temp_dir.collision_retry", [] {
+      const temp_dir outer;
+      const std::string stem =
+          "collision_" + std::to_string(process_identifier());
+      const fs::path existing = outer.path / stem;
+      std::error_code create_error;
+      check(fs::create_directory(existing, create_error));
+      check(!create_error);
+
+      const fs::path created = create_unique_directory(outer.path, stem);
+      check(created != existing);
+      check_eq(created.filename().string(), stem + "_1");
+      check(fs::is_directory(existing));
+      check(fs::is_directory(created));
+      check(write_text_file(existing / "keep.txt", "keep").has_value());
+      check(write_text_file(created / "new.txt", "new").has_value());
+
+      std::error_code remove_error;
+      fs::remove_all(created, remove_error);
+      check(!remove_error);
+      check(fs::is_directory(existing));
+      check(fs::exists(existing / "keep.txt"));
     }};
 
 }  // namespace
