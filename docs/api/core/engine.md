@@ -293,19 +293,30 @@ class document {
   `value::valid()` becomes false, `type()` reports `kind::null_value`, checked
   accessors report `type_mismatch`, unchecked accessors return their null/empty
   defaults, and `array_view`/`object_view` report `size() == 0` and iterate no
-  elements. Serializing an invalidated value produces `null`. Previously
-  returned string and key slices into the target's old storage are no longer
-  valid. `parse_into` and `parse_into_borrowed` reuse `out`'s slot and
-  invalidate all handles and views of its previous contents with the same
-  semantics; handles obtained after the call refer to the new document.
-  Destroying a document invalidates handles to storage that it still owns;
-  they must not be used after their owning document is destroyed.
+  elements. Serializing an invalidated value produces `null`. The moved-from
+  document retains no storage pointers and is a valid empty document.
+- Handles and views retain an internal reference to the immutable published
+  storage they refer to. Invalidated handles therefore remain safe to inspect
+  (`value::valid()` is false, accessors return their invalid defaults, views
+  are empty) even after the owning document is moved from, overwritten, or
+  destroyed; they never resurrect old values. Storage and metadata are
+  reclaimed when the last document or handle reference is released, with a
+  small bounded reuse cache for metadata objects so repeated document churn
+  does not grow memory without bound. Retaining a handle does not extend the
+  lifetime of caller-owned borrowed parse input: key and string slices into a
+  `parse_borrowed` input buffer remain valid only while that buffer is alive.
+- `parse_into` and `parse_into_borrowed` reuse `out`'s capacity when no live
+  handle or view retains its previous contents; otherwise they retain that
+  storage for the existing handles (invalidated as above) and parse into fresh
+  storage. In both cases handles obtained after the call refer to the new
+  document.
 - Document storage uses 32-bit offsets; parser, scanner, and on-demand inputs
   larger than `uint32_t` byte offsets are rejected with `error_code::custom`
   and message `"input too large"`.
 - `document` is immutable after construction. Concurrent read-only access to
-  the same document is safe; views and key/string slices remain valid while an
-  owning document is alive and the document slot is not reassigned or reused.
+  the same document is safe; handles and views may be copied or queried
+  concurrently with move assignment, slot reuse, and document destruction and
+  observe either their valid or invalidated state without dangling references.
 
 ### `class value`
 
@@ -449,7 +460,12 @@ Structure:
 - Key and string views refer into document-owned storage while the document is
   alive, and follow the storage across document moves. Move assignment and
   `parse_into`/`parse_into_borrowed` slot reuse invalidate views into the
-  overwritten contents.
+  overwritten contents. A `member_view` or view handle keeps its referenced
+  document storage alive while the handle exists, so checking an invalidated
+  view is safe even after the owning document is destroyed. For borrowed
+  parses, raw key and string slices that point into the caller-provided input
+  remain subject to the caller buffer lifetime; retaining the view does not
+  extend the input buffer lifetime.
 
 Iteration views:
 

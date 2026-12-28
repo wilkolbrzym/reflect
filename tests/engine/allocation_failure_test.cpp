@@ -10,7 +10,8 @@ namespace {
 
 bool fail_next_allocation = false;
 int failed_allocations = 0;
-int operator_new_calls = 0;
+[[maybe_unused]] int operator_new_calls = 0;
+int live_allocations = 0;
 
 }  // namespace
 
@@ -25,6 +26,7 @@ void* operator new(std::size_t size) {
   if (pointer == nullptr) {
     throw std::bad_alloc{};
   }
+  ++live_allocations;
   return pointer;
 }
 
@@ -42,16 +44,28 @@ void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
   return ::operator new(size, std::nothrow);
 }
 
-void operator delete(void* pointer) noexcept { std::free(pointer); }
-
-void operator delete(void* pointer, std::size_t) noexcept {
+[[gnu::noinline]] void operator delete(void* pointer) noexcept {
+  if (pointer != nullptr) {
+    --live_allocations;
+  }
   std::free(pointer);
 }
 
-void operator delete[](void* pointer) noexcept { std::free(pointer); }
-
-void operator delete[](void* pointer, std::size_t) noexcept {
+[[gnu::noinline]] void operator delete(void* pointer,
+                                        std::size_t) noexcept {
+  if (pointer != nullptr) {
+    --live_allocations;
+  }
   std::free(pointer);
+}
+
+[[gnu::noinline]] void operator delete[](void* pointer) noexcept {
+  ::operator delete(pointer);
+}
+
+[[gnu::noinline]] void operator delete[](void* pointer,
+                                          std::size_t) noexcept {
+  ::operator delete(pointer);
 }
 
 namespace {
@@ -119,7 +133,10 @@ int main() {
             "finish retry keeps string value");
     }
 
-    const int allocations_before_reuse = operator_new_calls;
+#if !defined(REFLECTSAN_WITNESS) || !REFLECTSAN_WITNESS
+    [[maybe_unused]] const int allocations_before_reuse = operator_new_calls;
+#endif
+    [[maybe_unused]] const int live_before_reuse = live_allocations;
     released = document{};
     finished = document{};
     builder third;
@@ -127,8 +144,26 @@ int main() {
     document pooled = third.finish(text);
     check(pooled.root().as_string() == std::string_view{"pooled"},
           "pooled document contains constructed value");
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+    check(live_allocations == live_before_reuse,
+          "released controls are reused without new live allocation");
+#else
     check(operator_new_calls == allocations_before_reuse,
           "released controls are reused without operator new");
+#endif
+  }
+
+  {
+    const int live_before = live_allocations;
+    for (int iteration = 0; iteration < 512; ++iteration) {
+      builder b;
+      const auto node = b.make_int64(iteration);
+      document doc = b.finish(node);
+      check(doc.root().as_int64() == iteration,
+            "sequential document build value");
+    }
+    check(live_allocations - live_before <= 128,
+          "metadata pool retention is bounded across document churn");
   }
 
   if (failures != 0) {

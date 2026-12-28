@@ -2678,4 +2678,115 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
                std::string_view{"iteration-1999"});
     }};
 
+
+// @test engine.document.concurrent_recycle_stale_handles
+[[maybe_unused]] static const registrar test_engine_document_concurrent_recycle_stale{
+    "engine.document.concurrent_recycle_stale_handles", [] {
+      document target;
+      value stale_text;
+      value stale_item;
+      reflect::engine::array_view stale_items;
+      reflect::engine::object_view stale_members;
+      std::string_view stale_slice;
+      {
+        builder b;
+        const auto text = b.make_string("initial text");
+        const auto number = b.make_int64(42);
+        const auto array = b.make_array({number, text});
+        const auto root =
+            b.make_object({{"text", text}, {"items", array}});
+        target = b.finish(root);
+        stale_text = target.root()["text"];
+        stale_item = target.root()["items"][0];
+        stale_items = target.root()["items"].elements();
+        stale_members = target.root().members();
+        stale_slice = stale_text.as_string();
+      }
+
+      std::atomic<bool> stop{false};
+      std::atomic<int> failures{0};
+      auto reader = [&] {
+        int rounds = 0;
+        while (!stop.load(std::memory_order_acquire) || rounds < 5000) {
+          value copy = stale_text;
+          const kind current_kind = copy.type();
+          if (current_kind != kind::string &&
+              current_kind != kind::null_value) {
+            ++failures;
+          }
+          const std::string_view text = copy.as_string();
+          if (!text.empty() && text != std::string_view{"initial text"}) {
+            ++failures;
+          }
+          if (stale_slice != std::string_view{"initial text"}) {
+            ++failures;
+          }
+          const std::size_t element_count = stale_items.size();
+          if (element_count != 0 && element_count != 2) {
+            ++failures;
+          }
+          const std::size_t member_count = stale_members.size();
+          if (member_count != 0 && member_count != 2) {
+            ++failures;
+          }
+          value item = stale_item;
+          if (item.as_int64() != 0 && item.as_int64() != 42) {
+            ++failures;
+          }
+          ++rounds;
+        }
+      };
+      auto writer = [&](int seed) {
+        for (int iteration = 0; iteration < 1200; ++iteration) {
+          builder b;
+          const std::string text = "value-" + std::to_string(iteration) +
+                                   "-" + std::to_string(seed);
+          const auto text_index = b.make_string(text);
+          const auto number = b.make_int64(iteration);
+          const auto array = b.make_array({number, text_index});
+          const auto root = b.make_object(
+              {{"text", text_index}, {"items", array}});
+          document next = b.finish(root);
+          document local;
+          local = std::move(next);
+          if ((iteration & 7) == 0) {
+            local = document{};
+          }
+        }
+      };
+
+      std::thread reader_thread{reader};
+      std::thread writer_one{writer, 1};
+      std::thread writer_two{writer, 2};
+      for (int iteration = 0; iteration < 1200; ++iteration) {
+        builder b;
+        const std::string text =
+            "target-" + std::to_string(iteration);
+        const auto text_index = b.make_string(text);
+        const auto number = b.make_int64(iteration);
+        const auto array = b.make_array({number, text_index});
+        const auto root = b.make_object(
+            {{"text", text_index}, {"items", array}});
+        target = b.finish(root);
+        if ((iteration & 15) == 0) {
+          target = document{};
+        }
+      }
+      writer_one.join();
+      writer_two.join();
+      stop.store(true, std::memory_order_release);
+      reader_thread.join();
+
+      check_eq(failures.load(), 0);
+      check(!stale_text.valid(),
+            "stale handle invalid after concurrent recycling");
+      check_eq(stale_text.type(), kind::null_value);
+      check_eq(stale_text.as_string(), std::string_view{});
+      check(!stale_item.valid(), "stale child handle invalid");
+      check(stale_items.empty(), "stale array view empty after recycling");
+      check(stale_members.empty(),
+            "stale object view empty after recycling");
+      check_eq(stale_slice, std::string_view{"initial text"});
+    }};
+
 }  // namespace
