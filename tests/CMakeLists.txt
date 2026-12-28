@@ -291,9 +291,7 @@ if(TARGET reflectsan_rt)
       LABELS "unit;sanitize"
       TIMEOUT 120
   )
-endif()
 
-if(TARGET reflectsan_rt)
   add_executable(
     reflectsan_rt_replay_allocation_tests
     sanitize/replay_allocation_test.cpp
