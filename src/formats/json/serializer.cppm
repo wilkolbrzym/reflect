@@ -8,6 +8,7 @@ module;
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <expected>
 #include <limits>
 #include <map>
 #include <optional>
@@ -2916,6 +2917,38 @@ void stringify_to(std::string& out, const T& input,
   }
   const engine::document doc = engine::to_document(input);
   reflect::json::stringify_to(out, doc, options);
+}
+
+// Fallible typed serialization counterpart to stringify<T>. Conversion errors
+// (unlisted reflect_enum values, reflection_max_depth overflow) and invalid
+// pretty-print options are returned as error values; output matches
+// stringify<T> for valid inputs. Allocation failures can still propagate as
+// std::bad_alloc.
+template <class T>
+engine::result<std::string> try_stringify(
+    const T& input, const write_options& options = {}) {
+  if (options.pretty && options.indent > max_pretty_indent) {
+    return std::unexpected<engine::error>{engine::error{
+        0, "write_options::indent exceeds maximum supported value",
+        engine::error_code::out_of_range, 0, 0, {}}};
+  }
+  engine::result<engine::document> doc = engine::try_to_document(input);
+  if (!doc) {
+    return std::unexpected<engine::error>{std::move(doc.error())};
+  }
+  if constexpr (detail::typed_supported_v<T>) {
+    if (detail::is_default_write_options(options)) {
+      std::string out;
+      detail::write_typed_into(out, input);
+      return out;
+    }
+    if (options.pretty && !options.sort_keys) {
+      std::string out;
+      detail::write_typed_pretty_into(out, input, options);
+      return out;
+    }
+  }
+  return reflect::json::stringify(*doc, options);
 }
 
 }  // namespace reflect::json

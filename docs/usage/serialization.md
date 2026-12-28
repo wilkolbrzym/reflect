@@ -68,6 +68,9 @@ int main() {
 - `stringify<T>` and `stringify_to<T>` accept the same options after converting
   the value with `engine::to_document`. With default options, typed values use
   a direct writer; non-default options go through the document serializer.
+  Unlisted `reflect_enum` values and reflection depth overflow throw from
+  `stringify<T>`; `reflect::json::try_stringify<T>` returns the same failures
+  as `engine::result<std::string>` errors with field/index paths.
 - `stringify` accepts `engine::document`, `engine::value`, and typed values.
   Non-finite doubles serialize as `null`.
 

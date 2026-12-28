@@ -55,6 +55,9 @@ std::string stringify(const T& input, const write_options& options = {});
 template <class T>
 void stringify_to(std::string& out, const T& input,
                   const write_options& options = {});
+template <class T>
+engine::result<std::string> try_stringify(
+    const T& input, const write_options& options = {});
 ```
 
 - `stringify(document)` serializes the root; a default-constructed document
@@ -75,6 +78,18 @@ void stringify_to(std::string& out, const T& input,
   `vector<bool>`), `std::array`, `std::pair`, `std::tuple`, string-keyed
   `std::map`/`std::unordered_map`, enums (numeric or `reflect_enum`), and
   `reflect_fields` types (optionally with `reflect_bases`).
+- `try_stringify(const T&, options)` is the additive fallible counterpart to
+  `stringify<T>`. It produces the same bytes as `stringify<T>` on valid input,
+  and returns `engine::result<std::string>` errors instead of throwing for
+  unlisted `reflect_enum` values (`type_mismatch`,
+  `enum value is not listed in reflect_enum`), container nesting beyond
+  `engine::reflection_max_depth` (`max_depth`, `maximum nesting depth
+  exceeded`), and oversized pretty indentation (`out_of_range`,
+  `write_options::indent exceeds maximum supported value`). Conversion errors
+  preserve the field/index message prefixes and paths of
+  `engine::try_to_document`; allocation failures can still propagate as
+  `std::bad_alloc`. Error selection follows the same deterministic traversal
+  order as serialization, including sorted keys for `std::unordered_map`.
 - Every call uses local buffers; the serializer has no shared mutable state.
 
 ## Encoding rules

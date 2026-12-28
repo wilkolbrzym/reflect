@@ -197,6 +197,8 @@ wrong fixed lengths, unknown enum names, and out-of-range integers return
 errors when converting from documents; serializing an enum value absent from
 its `reflect_enum` table throws `std::invalid_argument` through
 `engine::to_document` as described in the error model above.
+`engine::try_to_document` returns `type_mismatch` with the same field/index
+path diagnostics as `from_document`.
 
 Inheritance is opt-in through ADL `reflect_bases(const T&)` returning
 `std::tuple` of `engine::base<Base>` descriptors. Listed bases are traversed

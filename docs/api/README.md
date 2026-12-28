@@ -140,8 +140,10 @@ reflection conversion exceptions are serializing an enum value absent from its
 `reflect_enum` table (`std::invalid_argument`) and serializing a value nested
 beyond `engine::reflection_max_depth` (4096) (`std::length_error` with
 `maximum nesting depth exceeded`) through `engine::to_document` or the
-fallback serialization paths; see [reflection](core/reflection.md) and
-[serializer](json/serializer.md).
+fallback serialization paths; `engine::try_to_document`,
+`reflect::json::try_to_document`, and `reflect::json::try_stringify` return
+the same failures as documented `result` errors with field/index paths; see
+[reflection](core/reflection.md) and [serializer](json/serializer.md).
 
 `error` carries a byte `offset`, human-readable `message`, `error_code code`,
 optional 1-based `line`/`column`, and pointer-like `path`. Path segments use
