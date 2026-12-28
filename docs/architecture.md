@@ -439,10 +439,12 @@ made.
 - Documentation-only changes run style and conformance checks; code changes
   run selected labels plus style/architecture; label-selected suites and full
   triggers expand that baseline; pushes to `main` run everything.
-- The `Fuzz` workflow runs 2 minutes per target on pull requests labeled
-  `needs fuzzing`, or 60 minutes per target on manual dispatch. Four Clang
-  libFuzzer targets under `tests/fuzz/` and two long-running ASan+UBSan stress
-  workflows are configured as described in the repository workflows.
+- The `Fuzz` workflow runs with adaptive per-target budgets on pull requests
+  labeled `needs fuzzing` (0, 2, 3, or 5 minutes depending on scope, plus a
+  priority bonus capped at 10 minutes), or 60 minutes per target on manual
+  dispatch. Four Clang libFuzzer targets under `tests/fuzz/` and two
+  long-running ASan+UBSan stress workflows are configured as described in the
+  repository workflows.
 - CodeQL scans `actions`, `c-cpp`, and `python` on pushes to `main`, in a full
   repository run every Sunday (03:23 UTC), and on pull requests carrying the
   `codeql` label; Dependabot checks GitHub Actions and the CI CMake requirement

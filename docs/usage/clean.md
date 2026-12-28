@@ -72,7 +72,10 @@ int main() {
 - `pretty(input, options)`: validates and reformats from the scanner tape;
   preserves scalar and key lexemes (including duplicates); `sort_keys` sorts
   decoded keys stably. `pretty_options` defaults: `indent = 2`,
-  `sort_keys = false`, `trailing_newline = false`.
+  `sort_keys = false`, `trailing_newline = false`. `indent` must not exceed
+  `reflect::json::max_pretty_indent` (65536); this is validated before input
+  parsing, and larger values return `out_of_range` with message
+  `indent exceeds maximum supported value` at offset 0, line 0, and column 0.
 - `canonical(input, options)`: no whitespace; decoded keys deduplicated per
   policy and sorted by unsigned UTF-8 bytes; minimal string escapes (or ASCII
   escapes with `ascii_only`); exact `int64` integers (including `-0` -> `0`) or
