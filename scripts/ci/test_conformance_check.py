@@ -852,6 +852,34 @@ def main() -> int:
         ),
         "ci.yml must keep ReflectSan jobs in the opt-in workflow",
     )
+    expect_error(
+        "benchmark workflow missing markdown exclusion",
+        lambda root: (root / ".github" / "workflows" / "benchmarks.yml").write_text(
+            (root / ".github" / "workflows" / "benchmarks.yml")
+            .read_text(encoding="utf-8")
+            .replace('      - "!src/**/*.md"\n', ""),
+            encoding="utf-8",
+        ),
+        "benchmarks.yml push path filters missing markdown exclusion: "
+        "!src/**/*.md",
+    )
+    expect_error(
+        "benchmark workflow positive path after negation",
+        lambda root: (root / ".github" / "workflows" / "benchmarks.yml").write_text(
+            (root / ".github" / "workflows" / "benchmarks.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                '      - "src/**"\n      - "benchmarks/**"\n',
+                '      - "!src/**/*.md"\n'
+                '      - "src/**"\n'
+                '      - "benchmarks/**"\n',
+                1,
+            ),
+            encoding="utf-8",
+        ),
+        "benchmarks.yml push path filter has positive pattern after "
+        "negation: src/**",
+    )
 
     if failures:
         for failure in failures:

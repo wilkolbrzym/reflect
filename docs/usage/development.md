@@ -89,8 +89,10 @@ number validator.
 Changes under `examples/` require a build and select the `examples` label
 (plus the always-on `style` and `architecture` labels); changes under
 `benchmarks/` require a build but select only `style` and `architecture`.
-Documentation changes under `docs/`, including `docs/usage/`, do not trigger a
-build. `scripts/ci/test_select_tests.py` verifies these mappings.
+Markdown documentation files under `src/` and `benchmarks/` are docs-only and
+do not trigger a build. Documentation changes under `docs/`, including
+`docs/usage/`, do not trigger a build. `scripts/ci/test_select_tests.py`
+verifies these mappings.
 
 Pull request labels are part of the same plan and take precedence only by
 adding coverage: changed files set the baseline, and labels can add suites or
@@ -255,10 +257,11 @@ Calibration rules:
   60-minute ceiling; the maximum job timeout ceiling is 80 minutes).
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
-changed paths and preserves existing labels. The `Auto-label pull requests`
-workflow runs in the base branch context and never executes pull request code.
-`scripts/ci/test_auto_label.py` verifies path mappings, Dependabot labels,
-existing-label handling, and fallbacks.
+changed paths and preserves existing labels. Markdown files under `src/` and
+`benchmarks/` receive `area: docs` labels instead of source or benchmark
+labels. The `Auto-label pull requests` workflow runs in the base branch context
+and never executes pull request code. `scripts/ci/test_auto_label.py` verifies
+path mappings, Dependabot labels, existing-label handling, and fallbacks.
 
 `scripts/ci/style_check.py` enforces no emoji, no tabs/trailing whitespace,
 modules-only library sources, format-agnostic engine/SIMD layers, umbrella
@@ -283,7 +286,8 @@ CI workflows:
   in the base branch context without checking out pull request code.
 - `.github/workflows/benchmarks.yml`: native x86 ISA matrix, AVX-512 under
   Intel SDE 10.17, QEMU x86 CPU models, native ARM64 NEON, and aggregate
-  benchmark summary.
+  benchmark summary; path filters exclude markdown documentation under `src/`
+  and `benchmarks/`.
 - `.github/workflows/fuzz.yml`: label-triggered libFuzzer runs with validated
   adaptive `budget_fuzz`/`job_timeout_fuzz` bounds and manual 60-minute
   dispatches validated through the same plan contract.

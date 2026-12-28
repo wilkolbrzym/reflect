@@ -186,8 +186,29 @@ def main() -> int:
         "src/engine/README.md",
         "src/formats/json/README.md",
         "src/simd/README.md",
+        "benchmarks/README.md",
+        "benchmarks/glaze_suite/ATTRIBUTION.md",
     ):
         expect_doc_only([path], path)
+    for path in (
+        "benchmarks/README.md",
+        "benchmarks/glaze_suite/ATTRIBUTION.md",
+    ):
+        build, raw_labels = select_tests.labels_for_file(path)
+        check(not build, f"{path}: expected no build")
+        check(
+            raw_labels == set(),
+            f"{path}: expected no raw labels, got {sorted(raw_labels)}",
+        )
+    expect_doc_only(
+        [
+            "benchmarks/README.md",
+            "docs/api/json/builder.md",
+            "docs/api/json/serializer.md",
+            "docs/usage/patch.md",
+        ],
+        "benchmark markdown mixed with JSON docs",
+    )
     doc_and_source = run_selector(["docs/usage.md", "src/formats/json/patch.cppm"])
     check(doc_and_source.get("run_build") == "true", "docs + source must still build")
     check("patch" in doc_and_source.get("labels", "").split("|"), "docs + source must keep source labels")
@@ -300,6 +321,26 @@ def main() -> int:
     check(
         output_labels == {"style", "architecture"},
         f"benchmarks/bench_parse.cpp: got {result.get('labels')!r}",
+    )
+    benchmark_docs_and_code = run_selector(
+        ["benchmarks/README.md", "benchmarks/bench_parse.cpp"]
+    )
+    check(
+        benchmark_docs_and_code.get("run_build") == "true",
+        "benchmarks markdown + code: expected run_build=true",
+    )
+    benchmark_docs_and_code_labels = (
+        set(benchmark_docs_and_code.get("labels", "").split("|"))
+        if benchmark_docs_and_code.get("labels")
+        else set()
+    )
+    check(
+        benchmark_docs_and_code_labels == {"style", "architecture"},
+        f"benchmarks markdown + code: got {benchmark_docs_and_code.get('labels')!r}",
+    )
+    check(
+        benchmark_docs_and_code.get("scope") == "benchmark-only",
+        "benchmarks markdown + code: expected benchmark-only scope",
     )
 
     # Every existing focused test file must map to its own suite labels.
@@ -1063,6 +1104,8 @@ def main() -> int:
         "src/engine/README.md": "docs-only",
         "src/formats/json/README.md": "docs-only",
         "src/simd/README.md": "docs-only",
+        "benchmarks/README.md": "docs-only",
+        "benchmarks/glaze_suite/ATTRIBUTION.md": "docs-only",
         ".github/labels.json": "docs-only",
         ".github/dependabot.yml": "docs-only",
         ".github/ISSUE_TEMPLATE/bug.yml": "docs-only",
@@ -1078,7 +1121,7 @@ def main() -> int:
         "tests/framework/test_main.cpp": "build",
         "cmake/toolchains/aarch64-linux-gnu.cmake": "build",
         "benchmarks/bench_parse.cpp": "benchmark-only",
-        "benchmarks/README.md": "benchmark-only",
+        "benchmarks/CMakeLists.txt": "benchmark-only",
         "tests/parser/test_parser.cpp": "tests",
         "tests/simd/test_simd.cpp": "tests",
         "examples/basic/dom.cpp": "examples",
@@ -1107,6 +1150,15 @@ def main() -> int:
     scope_combinations = [
         (["docs/usage.md"], "docs-only"),
         (["docs/usage.md", "README.md"], "docs-only"),
+        (["docs/usage.md", "benchmarks/README.md"], "docs-only"),
+        (
+            ["benchmarks/README.md", "docs/api/json/builder.md"],
+            "docs-only",
+        ),
+        (
+            ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+            "benchmark-only",
+        ),
         (["docs/usage.md", "unknown/file.txt"], "non-core"),
         (["docs/usage.md", "benchmarks/bench_parse.cpp"], "benchmark-only"),
         (["docs/usage.md", "tests/parser/test_parser.cpp"], "tests"),
@@ -1220,6 +1272,55 @@ def main() -> int:
         == "scope=docs-only; selection=targeted; no build tests selected",
         f"docs-only reasons formatting: {docs_budget['budget_reasons']!r}",
     )
+    benchmark_docs_budget = expect_budget_plan(
+        ["benchmarks/README.md"],
+        None,
+        "docs-only",
+        "targeted",
+        "docs-only",
+        expected_rows["docs-only"],
+        "benchmark markdown docs budget",
+    )
+    check(
+        benchmark_docs_budget["run_build"] == "false",
+        "benchmark markdown must not build",
+    )
+    check(
+        benchmark_docs_budget["labels"] == "",
+        f"benchmark markdown labels: {benchmark_docs_budget['labels']!r}",
+    )
+    check(
+        parsed_budgets(benchmark_docs_budget)["asan"] == 0
+        and parsed_budgets(benchmark_docs_budget)["ubsan"] == 0,
+        "benchmark markdown must not allocate sanitizer budget",
+    )
+    benchmark_docs_mixed_budget = expect_budget_plan(
+        [
+            "benchmarks/README.md",
+            "docs/api/json/builder.md",
+            "docs/api/json/serializer.md",
+            "docs/usage/patch.md",
+        ],
+        None,
+        "docs-only",
+        "targeted",
+        "docs-only",
+        expected_rows["docs-only"],
+        "benchmark markdown mixed with JSON docs budget",
+    )
+    check(
+        benchmark_docs_mixed_budget["run_build"] == "false",
+        "benchmark markdown mixed with JSON docs must not build",
+    )
+    check(
+        benchmark_docs_mixed_budget["labels"] == "",
+        f"benchmark markdown mixed labels: {benchmark_docs_mixed_budget['labels']!r}",
+    )
+    check(
+        parsed_budgets(benchmark_docs_mixed_budget)["asan"] == 0
+        and parsed_budgets(benchmark_docs_mixed_budget)["ubsan"] == 0,
+        "benchmark markdown mixed with JSON docs must not allocate sanitizer budget",
+    )
     docs_high = run_selector(["docs/usage.md"], label_list=["priority: critical"])
     check(parsed_budgets(docs_high) == expected_rows["docs-only"], "inactive docs priority must stay zero")
     check(
@@ -1269,6 +1370,19 @@ def main() -> int:
     check(
         "benchmark-only change" in bench_budget["budget_reasons"],
         "benchmark-only reason missing",
+    )
+    benchmark_docs_and_code_budget = expect_budget_plan(
+        ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+        None,
+        "benchmark-only",
+        "targeted",
+        "benchmark-only",
+        expected_rows["benchmark-only"],
+        "benchmark markdown plus code budget",
+    )
+    check(
+        benchmark_docs_and_code_budget["run_build"] == "true",
+        "benchmark markdown plus code must still build",
     )
     bench_labeled = expect_budget_plan(
         ["benchmarks/bench_parse.cpp"],
@@ -1717,6 +1831,16 @@ def main() -> int:
         (["tests/framework/test_harness.cpp"], [], "framework build scope"),
         (["benchmarks/bench_parse.cpp"], [], "benchmark scope"),
         (["benchmarks/README.md"], [], "benchmark markdown scope"),
+        (
+            ["benchmarks/README.md", "docs/api/json/builder.md"],
+            [],
+            "benchmark markdown with JSON docs scope",
+        ),
+        (
+            ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+            [],
+            "benchmark markdown plus code scope",
+        ),
         (["tests/parser/test_parser.cpp"], [], "tests targeted scope"),
         (["examples/basic/dom.cpp"], [], "examples targeted scope"),
         (["src/formats/json/parser.cppm"], [], "core targeted scope"),
@@ -1778,6 +1902,52 @@ def main() -> int:
         )
         if why in {"workflow full trigger", "manifest full trigger", "cmake full trigger"}:
             check(result.get("labels") == "__all__", f"{why}: expected full suite")
+
+    benchmark_docs_plan = ci_gate.compute_plan(
+        manifest,
+        ["benchmarks/README.md", "docs/api/json/builder.md"],
+        [],
+        event="pull_request",
+    )
+    check(
+        benchmark_docs_plan["run_build"] is False,
+        "benchmark markdown gate plan must not build",
+    )
+    check(
+        benchmark_docs_plan["full"] is False,
+        "benchmark markdown gate plan must be targeted",
+    )
+    check(
+        benchmark_docs_plan["scope"] == "docs-only",
+        f"benchmark markdown gate scope: {benchmark_docs_plan['scope']!r}",
+    )
+    benchmark_docs_expected = ci_gate.compute_expected_budget(
+        manifest, benchmark_docs_plan
+    )
+    check(
+        benchmark_docs_expected["budget_row"] == "docs-only",
+        "benchmark markdown gate budget row",
+    )
+    check(
+        all(value == 0 for value in benchmark_docs_expected["budgets"].values()),
+        f"benchmark markdown gate budgets: {benchmark_docs_expected['budgets']!r}",
+    )
+    benchmark_code_plan = ci_gate.compute_plan(
+        manifest,
+        ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+        [],
+        event="pull_request",
+    )
+    check(benchmark_code_plan["run_build"] is True, "benchmark code gate plan builds")
+    check(benchmark_code_plan["full"] is False, "benchmark code gate plan targeted")
+    check(
+        benchmark_code_plan["scope"] == "benchmark-only",
+        f"benchmark code gate scope: {benchmark_code_plan['scope']!r}",
+    )
+    check(
+        set(benchmark_code_plan["suites"]) == {"style", "architecture"},
+        f"benchmark code gate suites: {sorted(benchmark_code_plan['suites'])}",
+    )
 
     # Sanitize surfaces must stay targeted in both the selector and the
     # manifest planner; a full-suite mismatch makes the gate reject targeted
