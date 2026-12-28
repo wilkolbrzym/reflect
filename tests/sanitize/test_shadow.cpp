@@ -313,6 +313,173 @@ std::uintptr_t address(std::uintptr_t offset) { return 0x1000U + offset; }
           code::runtime_allocation_table_overflow, "table overflow");
     }};
 
+// @test sanitize.shadow.reuse_freed_and_recycled_addresses
+[[maybe_unused]] static const registrar test_shadow_address_reuse{
+    "sanitize.shadow.reuse_freed_and_recycled_addresses", [] {
+      shadow_runtime<8, 4, 16, 256> oversized(64, 0x1000);
+      const auto oversized_alloc =
+          oversized.allocate(0x1010, 128, region_kind::heap, 1, 1);
+      check(oversized_alloc.has_value(), "oversized allocation");
+      check_eq(oversized_alloc.value()->id, std::uint64_t{1});
+      check_eq(oversized_alloc.value()->generation, std::uint64_t{1});
+      const auto oversized_free = oversized.free_block(0x1010, 1, 2);
+      check(oversized_free.has_value(), "oversized free");
+      check(oversized_free.value()->state == allocation_state::recycled,
+            "oversized free recycled");
+      check_eq(oversized_free.value()->generation, std::uint64_t{2});
+      check_eq(oversized.shadow_value(0x1010).value(), shadow_redzone);
+      const auto oversized_reuse =
+          oversized.allocate(0x1010, 8, region_kind::heap, 1, 3);
+      check(oversized_reuse.has_value(), "oversized address reuse");
+      check_eq(oversized_reuse.value()->id, std::uint64_t{2});
+      check_eq(oversized_reuse.value()->generation, std::uint64_t{3});
+      check(oversized_reuse.value()->state == allocation_state::live,
+            "oversized reuse live");
+      check_eq(oversized.record_count(), std::size_t{1});
+      check_eq(oversized.shadow_value(0x1010).value(), std::uint8_t{0});
+      check_eq(oversized.shadow_value(0x1018).value(), shadow_redzone);
+      access_query query{};
+      query.address = 0x1010;
+      query.size = 8;
+      query.alignment = 8;
+      const auto oversized_access = oversized.check_access(query);
+      check(oversized_access.has_value(), "oversized reuse access");
+      check_eq(oversized_access.value()->id, std::uint64_t{2});
+      expect_check_code(oversized.check_generation(0x1010, 2),
+                        code::shadow_stale_generation,
+                        "oversized previous generation stale");
+      check(oversized.check_generation(0x1010, 3).has_value(),
+            "oversized reused generation valid");
+
+      shadow_runtime<8, 4, 16, 256> disabled(0, 0x2000);
+      const auto disabled_alloc =
+          disabled.allocate(0x2010, 16, region_kind::heap, 2, 10);
+      check(disabled_alloc.has_value(), "quarantine disabled allocation");
+      const auto disabled_free = disabled.free_block(0x2010, 2, 11);
+      check(disabled_free.has_value(), "quarantine disabled free");
+      check(disabled_free.value()->state == allocation_state::freed,
+            "disabled free leaves freed state");
+      check_eq(disabled_free.value()->generation, std::uint64_t{1});
+      check_eq(disabled.shadow_value(0x2010).value(), shadow_redzone);
+      access_query disabled_query{};
+      disabled_query.address = 0x2010;
+      disabled_query.size = 1;
+      expect_record_code(disabled.check_access(disabled_query),
+                         code::shadow_use_after_free,
+                         "disabled freed access before reuse");
+      const auto disabled_reuse =
+          disabled.allocate(0x2010, 16, region_kind::heap, 2, 12);
+      check(disabled_reuse.has_value(), "quarantine disabled address reuse");
+      check_eq(disabled_reuse.value()->id, std::uint64_t{2});
+      check_eq(disabled_reuse.value()->generation, std::uint64_t{2});
+      check(disabled_reuse.value()->state == allocation_state::live,
+            "disabled reuse live");
+      check_eq(disabled.record_count(), std::size_t{1});
+      check_eq(disabled.shadow_value(0x2010).value(), std::uint8_t{0});
+      check_eq(disabled.shadow_value(0x2018).value(), std::uint8_t{0});
+      disabled_query.size = 8;
+      disabled_query.alignment = 8;
+      const auto disabled_access = disabled.check_access(disabled_query);
+      check(disabled_access.has_value(), "disabled reuse access");
+      check_eq(disabled_access.value()->id, std::uint64_t{2});
+      expect_check_code(disabled.check_generation(0x2010, 1),
+                        code::shadow_stale_generation,
+                        "disabled previous generation stale");
+      check(disabled.check_generation(0x2010, 2).has_value(),
+            "disabled reused generation valid");
+
+      shadow_runtime<8, 2, 16, 256> evicted(16, 0x3000);
+      check(evicted.allocate(0x3010, 8, region_kind::heap, 1, 20).has_value(),
+            "eviction allocation a");
+      check(evicted.allocate(0x3020, 8, region_kind::heap, 1, 21).has_value(),
+            "eviction allocation b");
+      check(evicted.allocate(0x3030, 8, region_kind::heap, 1, 22).has_value(),
+            "eviction allocation c");
+      check(evicted.free_block(0x3010, 1, 30).has_value(), "eviction free a");
+      check(evicted.free_block(0x3020, 1, 31).has_value(), "eviction free b");
+      check(evicted.free_block(0x3030, 1, 32).has_value(), "eviction free c");
+      const allocation_record* evicted_a = evicted.record_by_id(1);
+      check(evicted_a != nullptr, "evicted record retained");
+      check(evicted_a->state == allocation_state::recycled,
+            "eviction recycled oldest");
+      check_eq(evicted_a->generation, std::uint64_t{2});
+      check(evicted.record_by_id(2)->state == allocation_state::quarantined,
+            "eviction retained second");
+      check(evicted.record_by_id(3)->state == allocation_state::quarantined,
+            "eviction retained third");
+      check_eq(evicted.shadow_value(0x3010).value(), shadow_redzone);
+      const auto evicted_reuse =
+          evicted.allocate(0x3010, 8, region_kind::heap, 1, 33);
+      check(evicted_reuse.has_value(), "evicted address reuse");
+      check_eq(evicted_reuse.value()->id, std::uint64_t{4});
+      check_eq(evicted_reuse.value()->generation, std::uint64_t{3});
+      check(evicted_reuse.value()->state == allocation_state::live,
+            "eviction reuse live");
+      check_eq(evicted.record_count(), std::size_t{3});
+      check_eq(evicted.shadow_value(0x3010).value(), std::uint8_t{0});
+      access_query evicted_query{};
+      evicted_query.address = 0x3010;
+      evicted_query.size = 8;
+      evicted_query.alignment = 8;
+      const auto evicted_access = evicted.check_access(evicted_query);
+      check(evicted_access.has_value(), "eviction reuse access");
+      check_eq(evicted_access.value()->id, std::uint64_t{4});
+      expect_check_code(evicted.check_generation(0x3010, 2),
+                        code::shadow_stale_generation,
+                        "evicted previous generation stale");
+      check(evicted.check_generation(0x3010, 3).has_value(),
+            "evicted reused generation valid");
+
+      shadow_runtime<8, 4, 16, 256> quarantined(64, 0x6000);
+      check(quarantined.allocate(0x6010, 8, region_kind::heap, 1, 40)
+                .has_value(),
+            "quarantined allocation");
+      check(quarantined.free_block(0x6010, 1, 41).has_value(),
+            "quarantined free");
+      expect_record_code(
+          quarantined.allocate(0x6010, 8, region_kind::heap, 1, 42),
+          code::shadow_overlapping_allocation,
+          "quarantined record reserves range");
+
+      shadow_runtime<8, 4, 16, 256> reserved(64, 0x4000);
+      check(reserved.allocate(0x4010, 8, region_kind::stack, 1, 50, -1, 5, 9)
+                .has_value(),
+            "scope allocation");
+      check(reserved
+                .allocate(0x4020, 8, region_kind::return_slot, 1, 51, -1, 0,
+                          10)
+                .has_value(),
+            "frame allocation");
+      check(reserved.leave_scope(5).has_value(), "leave reserved scope");
+      check(reserved.return_frame(10).has_value(), "return reserved frame");
+      expect_record_code(
+          reserved.allocate(0x4010, 8, region_kind::heap, 1, 52),
+          code::shadow_overlapping_allocation,
+          "scope-left record reserves range");
+      expect_record_code(
+          reserved.allocate(0x4020, 8, region_kind::heap, 1, 53),
+          code::shadow_overlapping_allocation,
+          "frame-returned record reserves range");
+
+      shadow_runtime<2, 2, 4, 256> full(0, 0x5000);
+      check(full.allocate(0x5010, 8, region_kind::heap, 1, 60).has_value(),
+            "full table allocation a");
+      check(full.allocate(0x5020, 8, region_kind::heap, 1, 61).has_value(),
+            "full table allocation b");
+      check(full.free_block(0x5010, 1, 62).has_value(),
+            "full table disabled free");
+      const auto full_reuse =
+          full.allocate(0x5030, 8, region_kind::heap, 1, 63);
+      check(full_reuse.has_value(), "full table reuses freed slot");
+      check_eq(full_reuse.value()->id, std::uint64_t{3});
+      check_eq(full_reuse.value()->generation, std::uint64_t{2});
+      check_eq(full.record_count(), std::size_t{2});
+      expect_record_code(
+          full.allocate(0x5040, 8, region_kind::heap, 1, 64),
+          code::runtime_allocation_table_overflow,
+          "full occupied table overflow");
+    }};
+
 // @test sanitize.shadow.provenance_arena_and_epoch
 [[maybe_unused]] static const registrar test_shadow_provenance{
     "sanitize.shadow.provenance_arena_and_epoch", [] {

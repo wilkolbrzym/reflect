@@ -73,6 +73,27 @@ def main() -> int:
     # Documentation-only changes select docs area and docs type.
     expect(["docs/usage.md"], {"area: docs", "type: docs"}, "docs markdown")
     expect(["README.md", "assets/logo.png"], {"area: docs", "type: docs"}, "docs files")
+    expect(["src/README.md"], {"area: docs", "type: docs"}, "src markdown")
+    expect(
+        ["src/formats/json/README.md"],
+        {"area: docs", "type: docs"},
+        "src JSON markdown",
+    )
+    expect(
+        ["benchmarks/README.md"],
+        {"area: docs", "type: docs"},
+        "benchmark markdown",
+    )
+    expect(
+        ["benchmarks/glaze_suite/ATTRIBUTION.md"],
+        {"area: docs", "type: docs"},
+        "nested benchmark markdown",
+    )
+    expect(
+        ["benchmarks/README.md", "docs/api/json/builder.md"],
+        {"area: docs", "type: docs"},
+        "benchmark markdown plus JSON docs",
+    )
 
     # Source mappings.
     expect(["src/formats/json/parser.cppm"], {"area: parser"}, "json parser")
@@ -140,6 +161,11 @@ def main() -> int:
         ["benchmarks/bench_parse.cpp"],
         {"area: performance", "type: performance"},
         "benchmark file",
+    )
+    expect(
+        ["benchmarks/README.md", "benchmarks/bench_parse.cpp"],
+        {"area: docs", "area: performance", "type: performance"},
+        "benchmark markdown plus code",
     )
 
     # Mixed changes add their structural areas but do not infer a type.
