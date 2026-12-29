@@ -318,7 +318,10 @@ CI workflows:
 ## Cross-compiling for AArch64 NEON
 
 Requires a GCC 16 aarch64 cross toolchain such as
-`g++-16-aarch64-linux-gnu` and `qemu-user`:
+`aarch64-linux-gnu-gcc-16` and `aarch64-linux-gnu-g++-16` (or
+`gcc-16-aarch64-linux-gnu`/`g++-16-aarch64-linux-gnu`), plus `qemu-user`.
+The toolchain selects matching C and C++ drivers, honors `AARCH64_CC` and
+`AARCH64_CXX`, and rejects GCC 14 and older with a configure error:
 
 ```bash
 cmake -S . -B build/arm -G Ninja \

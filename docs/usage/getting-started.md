@@ -25,8 +25,9 @@ cmake --build --preset clang-debug
 ctest --preset clang-debug
 ```
 
-Presets use `g++-16` / `clang++-23` from `PATH`. They enable tests, examples,
-benchmarks, and warnings-as-errors by default. The library target is
+Presets use matching `gcc-16`/`g++-16` and `clang-23`/`clang++-23` compilers
+from `PATH`. They enable tests, examples, benchmarks, and warnings-as-errors
+by default. The library target is
 `reflect::reflect`; consumers import the umbrella module:
 
 ```cpp

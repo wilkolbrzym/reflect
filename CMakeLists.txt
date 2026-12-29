@@ -219,6 +219,14 @@ function(reflect_configure_library target)
     if(REFLECT_WARNINGS_AS_ERRORS)
       target_compile_options(${target} PUBLIC -Werror)
     endif()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+       CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 16)
+      # GCC 16 snapshot builds (PPA 16-20260315) ICE in nonnull_arg_p during
+      # ealias when optimizing synthesized memcpy calls. Disabling the memcpy
+      # builtin fixes the library and its dependents without affecting other
+      # compilers.
+      target_compile_options(${target} PUBLIC -fno-builtin-memcpy)
+    endif()
   endif()
 endfunction()
 
