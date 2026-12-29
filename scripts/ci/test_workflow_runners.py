@@ -175,6 +175,66 @@ def main() -> int:
         },
     )
     expect_ok(
+        "matrix include correlated composite label",
+        {
+            "test.yml": workflow(
+                textwrap.dedent(
+                    """\
+                    strategy:
+                      matrix:
+                        include:
+                          - a: ubuntu
+                            b: latest
+                          - a: ubuntu-24.04
+                            b: arm
+                    runs-on: ${{ matrix.a }}-${{ matrix.b }}
+                    steps:
+                      - run: true
+                    """
+                )
+            )
+        },
+    )
+    expect_ok(
+        "matrix include axis correlation",
+        {
+            "test.yml": workflow(
+                textwrap.dedent(
+                    """\
+                    strategy:
+                      matrix:
+                        arch: [arm, x64]
+                        include:
+                          - arch: arm
+                            label: ubuntu-24.04-arm
+                          - arch: x64
+                            label: ubuntu-latest
+                    runs-on: ${{ matrix.label }}
+                    steps:
+                      - run: true
+                    """
+                )
+            )
+        },
+    )
+    expect_job_error(
+        "matrix include conflict drops referenced key",
+        textwrap.dedent(
+            """\
+            strategy:
+              matrix:
+                os: [ubuntu-latest]
+                compiler: [gcc]
+                include:
+                  - compiler: clang
+            runs-on: ${{ matrix.os }}
+            steps:
+              - run: true
+            """
+        ),
+        "leaves referenced matrix.os unset in a matrix combination",
+    )
+    expect_ok(
         "matrix composite label",
         {
             "test.yml": workflow(
