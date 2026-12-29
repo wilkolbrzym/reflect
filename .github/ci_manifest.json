@@ -20,6 +20,26 @@
     ],
     "stale_on_newer_run": true
   },
+  "automerge": {
+    "workflow": "automerge.yml",
+    "trigger_workflow": "CI",
+    "branch": "main",
+    "required_label": "merge when green",
+    "hold_label": "do not merge",
+    "required_checks": [
+      "CI gate"
+    ],
+    "merge_method": "squash",
+    "delete_branch": true,
+    "max_merges_per_run": 1,
+    "update_branch": true,
+    "schedule_minutes": 15,
+    "retry": {
+      "max_attempts": 3,
+      "backoff_seconds": 30,
+      "max_backoff_seconds": 300
+    }
+  },
   "labels": {
     "catalog": ".github/labels.json",
     "mandatory_prefixes": [
@@ -1253,6 +1273,11 @@
     },
     {
       "path": "scripts/ci/test_ci_gate.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
+      "path": "scripts/ci/test_automerge.py",
       "workflow": "ci.yml",
       "job": "plan"
     }
