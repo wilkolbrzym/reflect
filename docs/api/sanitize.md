@@ -462,9 +462,12 @@ deterministic and emit no timestamps, hostnames, or absolute paths:
   `witness_class`.
 
 Exit codes are 0 for success, 2 for an invalid report, and 3 for usage,
-unreadable input, or manifest validation failures. `reflect.sanitize.runtime`
-exports `site_descriptor`, `site_manifest()`, and `site_manifest_valid()` for
-direct use by tooling and tests.
+unreadable input, or manifest validation failures. `reflectsan inspect` only
+reads regular files up to 64 MiB (`max_report_file_bytes`); directories,
+FIFOs, and larger paths are rejected through the unreadable-input path with
+exit code 3. `reflect.sanitize.runtime` exports `site_descriptor`,
+`site_manifest()`, and `site_manifest_valid()` for direct use by tooling and
+tests.
 
 ## Opt-in witness hooks
 
