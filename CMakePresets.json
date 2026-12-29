@@ -25,6 +25,7 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "gcc-16",
         "CMAKE_CXX_COMPILER": "g++-16"
       }
     },
@@ -34,6 +35,7 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "gcc-16",
         "CMAKE_CXX_COMPILER": "g++-16"
       }
     },
@@ -43,6 +45,7 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang-23",
         "CMAKE_CXX_COMPILER": "clang++-23"
       }
     },
@@ -52,6 +55,7 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "clang-23",
         "CMAKE_CXX_COMPILER": "clang++-23"
       }
     }

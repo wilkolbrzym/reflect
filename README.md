@@ -559,7 +559,7 @@ ctest --preset clang-debug
 ```
 
 Release presets are `gcc-release` and `clang-release`. The presets use
-`g++-16` and `clang++-23` from `PATH`.
+matching `gcc-16`/`g++-16` and `clang-23`/`clang++-23` compilers from `PATH`.
 
 ## Tests and CI
 
