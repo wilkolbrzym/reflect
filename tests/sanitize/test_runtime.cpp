@@ -734,7 +734,8 @@ std::filesystem::path make_unique_replay_dir(std::string_view prefix) {
       check(meta_bytes.find("\"tool_version\":\"0.1.0\"") !=
                 std::string::npos,
             "meta tool version");
-      check(meta_bytes.find("\"abi_version\":1") != std::string::npos,
+      check_eq(reflect::sanitize::runtime::abi_version, std::uint32_t{2});
+      check(meta_bytes.find("\"abi_version\":2") != std::string::npos,
             "meta abi version");
       check(meta_bytes.find("\"mode\":\"fuzz\"") != std::string::npos,
             "meta mode");
