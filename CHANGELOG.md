@@ -159,6 +159,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, ci, docs, performance, tooling:** Pair C/C++ compilers in presets and fix aarch64 toolchain ([#514](https://github.com/wilkolbrzym/reflect/pull/514)).
 - **ci, docs, tooling:** Harden release and changelog automation races ([#528](https://github.com/wilkolbrzym/reflect/pull/528)).
 - **api, docs, tests, tooling:** Bump C ABI version to 2 ([#530](https://github.com/wilkolbrzym/reflect/pull/530)).
+- **api, docs, json, parser, tests:** Align depth diagnostics and bound error location work ([#538](https://github.com/wilkolbrzym/reflect/pull/538)).
 
 ### Security
 
