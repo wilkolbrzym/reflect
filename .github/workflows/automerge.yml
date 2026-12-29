@@ -1,0 +1,64 @@
+name: Automerge
+
+# Deterministic fail-closed merge controller. It reconciles pull requests on
+# the default branch only: workflow_run and schedule runs check out main and
+# never execute pull request code. The controller requires the exact head SHA,
+# a current base, CLEAN mergeStateStatus, and completed successful required
+# checks before issuing a single squash merge.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Classify pull requests without updating, merging, or deleting branches."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+  checks: read
+  statuses: read
+
+concurrency:
+  group: automerge
+  cancel-in-progress: false
+
+jobs:
+  automerge:
+    name: Reconcile merge queue
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out default branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Test automerge controller
+        run: python3 scripts/ci/test_automerge.py
+
+      - name: Reconcile eligible pull requests
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+        run: |
+          set -euo pipefail
+          args=(
+            --repository "${GITHUB_REPOSITORY}"
+            --summary-file "${GITHUB_STEP_SUMMARY}"
+          )
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/ci/automerge.py "${args[@]}"
