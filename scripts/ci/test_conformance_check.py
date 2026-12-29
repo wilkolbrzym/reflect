@@ -137,6 +137,17 @@ def main() -> int:
         ),
         "automerge.yml schedule must match manifest schedule_minutes",
     )
+    def mutate_automerge_workflow_name(root) -> None:
+        path = root / ".github" / "ci_manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["automerge"]["workflow"] = "other.yml"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    expect_error(
+        "automerge manifest workflow drift",
+        mutate_automerge_workflow_name,
+        "automerge manifest workflow must be automerge.yml",
+    )
     expect_error(
         "automerge workflow serialization disabled",
         lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(

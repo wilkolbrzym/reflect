@@ -1402,6 +1402,49 @@ def main() -> int:
         f"invalid merge response never deletes branch: {result}",
     )
 
+    # A hold label added before the final preflight stops the merge.
+    api = FakeAPI()
+    api.add_pr(65)
+    sha65 = api.pulls[65]["head"]["sha"]
+    api.green(65, head_sha=sha65)
+    fresh_pr = copy.deepcopy(api.pulls[65])
+    held_pr = copy.deepcopy(api.pulls[65])
+    held_pr["labels"] = [
+        {"name": "type: docs"},
+        {"name": "area: docs"},
+        {"name": "merge when green"},
+        {"name": "do not merge"},
+    ]
+    api.pull_sequences[65] = [fresh_pr, held_pr]
+    result = run(api)
+    check(
+        result["action"] == "blocked"
+        and api.count("merge_pull") == 0
+        and "hold-label" in queue_entry(result, 65)["reasons"],
+        f"pre-merge hold label blocks: {result}",
+    )
+
+    # Malformed API evidence fails closed as a controller error.
+    api = FakeAPI()
+    api.add_pr(66)
+    api.green(66)
+    sha66 = api.pulls[66]["head"]["sha"]
+    api.compares[(MAIN, sha66)] = {"status": "ahead"}
+    result = run(api)
+    check(
+        result["ok"] is False
+        and result["action"] == "error"
+        and api.count("merge_pull") == 0
+        and any("controller-error" in reason for reason in result["reasons"]),
+        f"malformed compare fails closed: {result}",
+    )
+    try:
+        automerge.parse_pull({"number": 1, "head": {}, "base": {"ref": "main"}})
+    except automerge.AutomergeError as problem:
+        check("head.sha" in str(problem), f"malformed pull rejected: {problem}")
+    else:
+        check(False, "malformed pull must raise AutomergeError")
+
     # Exact merge preflight revalidates changed checks between evaluation and merge.
     api = FakeAPI()
     api.add_pr(64)

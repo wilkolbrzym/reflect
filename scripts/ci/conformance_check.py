@@ -977,6 +977,15 @@ def check_automerge_workflow(root: Path, errors: list[str]) -> None:
         return
     trigger_workflow = config.get("trigger_workflow")
     schedule_minutes = config.get("schedule_minutes")
+    if config.get("workflow") != "automerge.yml":
+        errors.append("automerge manifest workflow must be automerge.yml")
+    ci_name_match = re.search(
+        r"(?m)^name:\s*(.+?)\s*$", read(root / ".github" / "workflows" / "ci.yml")
+    )
+    if ci_name_match is None or ci_name_match.group(1).strip() != str(trigger_workflow):
+        errors.append(
+            "automerge trigger_workflow must match ci.yml workflow name"
+        )
     required_items = (
         "workflow_run:",
         f'workflows: ["{trigger_workflow}"]',
