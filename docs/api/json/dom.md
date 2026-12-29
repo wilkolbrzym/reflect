@@ -73,6 +73,10 @@ The aliases `reflect::json::padded_string` and
 - `assign` replaces the content, reuses the existing allocation when the
   padded capacity is large enough, and zero-fills the trailing padding.
   Self-aliased views into the same buffer are staged through a temporary.
+  Sizes above `max_size() - padding_bytes` throw `std::length_error` before
+  any mutation. If an allocation fails, including while staging a self-aliased
+  view, the previous `size()`, content, and zero padding are left unchanged
+  (strong exception guarantee).
 - `reserve(bytes)` ensures a later `assign()` of at most `bytes` bytes does
   not reallocate. `capacity()` reports the logical padded capacity excluding
   the 64 padding bytes. `clear()` keeps the allocation and restores zero
@@ -91,7 +95,8 @@ The aliases `reflect::json::padded_string` and
   types always provide zeros.
 - Allocation and overflow failures from `padded_string` constructors,
   `copy`, `take`, `assign`, and `reserve` may propagate `std::bad_alloc` or
-  `std::length_error`; input bytes are never inspected or validated by these
+  `std::length_error`; a throwing `assign` leaves the previous value intact as
+  described above. Input bytes are never inspected or validated by these
   types.
 
 ## Stateful parser facade
