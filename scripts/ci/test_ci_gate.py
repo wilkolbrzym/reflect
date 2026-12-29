@@ -1203,6 +1203,50 @@ def main() -> int:
     )
     check(not statuses["needs fuzzing"]["ok"] and "cancelled" in statuses["needs fuzzing"]["reason"], f"fuzz cancelled: {statuses}")
 
+    dispatch_runs = [
+        {
+            "id": 12,
+            "head_sha": HEAD_SHA,
+            "event": "workflow_dispatch",
+            "status": "completed",
+            "conclusion": "success",
+            "pull_requests": [],
+        }
+    ]
+    statuses = ci_gate.resolve_external_status(
+        ExternalClient([], dispatch_runs),
+        base_manifest,
+        ["needs benchmark"],
+        HEAD_SHA,
+        PR_NUMBER,
+    )
+    check(
+        statuses["needs benchmark"]["ok"] is True,
+        f"benchmark manual dispatch success: {statuses}",
+    )
+    push_runs = [
+        {
+            "id": 13,
+            "head_sha": HEAD_SHA,
+            "event": "push",
+            "status": "completed",
+            "conclusion": "success",
+            "pull_requests": [],
+        }
+    ]
+    statuses = ci_gate.resolve_external_status(
+        ExternalClient([], push_runs),
+        base_manifest,
+        ["needs benchmark"],
+        HEAD_SHA,
+        PR_NUMBER,
+    )
+    check(
+        not statuses["needs benchmark"]["ok"]
+        and "missing" in statuses["needs benchmark"]["reason"],
+        f"benchmark unassociated push run rejected: {statuses}",
+    )
+
     # Newer run filtering.
     newer = ci_gate.filter_newer_runs(
         [

@@ -1893,8 +1893,16 @@ class document {
                             static_cast<std::size_t>(item.end - item.begin)};
   }
 
-  std::string_view decode_token(const scanner::token& item) const noexcept;
+  // Decodes an escaped string token into the per-document cache. Throws
+  // std::bad_alloc when the decode or cache growth cannot allocate. The
+  // noexcept overload reports allocation failure through its return value so
+  // noexcept accessors never treat a failed decode as an empty string.
+  std::string_view decode_token(const scanner::token& item) const;
+  bool try_decode_token(const scanner::token& item,
+                        std::string_view& decoded) const noexcept;
   std::string_view string_content(const scanner::token& item) const;
+  bool try_string_content(const scanner::token& item,
+                          std::string_view& decoded) const noexcept;
 
   static constexpr std::uint32_t no_cache_token = 0xFFFFFFFFU;
   static constexpr std::uint32_t cache_slots = 4U;
@@ -2404,6 +2412,12 @@ struct value_access {
     return doc.string_content(item);
   }
 
+  static bool try_content_of(const document& doc,
+                             const scanner::token& item,
+                             std::string_view& decoded) noexcept {
+    return doc.try_string_content(item, decoded);
+  }
+
   static engine::format::duplicate_keys policy_of(const document& doc) noexcept {
     return doc.duplicate_policy_;
   }
@@ -2424,6 +2438,18 @@ struct value_access {
                     std::move(path)};
   value_access::locate_error(input, out);
   return std::unexpected<engine::error>{std::move(out)};
+}
+
+// Copies a short fixed diagnostic without attempting a heap allocation. The
+// copy is performed only when the empty string's existing inline capacity can
+// hold the literal; otherwise the result stays empty. Used by noexcept
+// allocation-failure fallbacks so they never allocate a message.
+inline std::string allocation_free_message(std::string_view text) noexcept {
+  std::string out;
+  if (text.size() <= out.capacity()) {
+    out.assign(text.data(), text.size());
+  }
+  return out;
 }
 
 template <class Int>
@@ -2837,7 +2863,11 @@ inline std::string_view raw_json_string::value() const noexcept {
   if (doc_ == nullptr || token_ == nullptr || !token_is_string(*token_)) {
     return {};
   }
-  return doc_->string_content(*token_);
+  std::string_view decoded;
+  if (!doc_->try_string_content(*token_, decoded)) {
+    return {};
+  }
+  return decoded;
 }
 
 inline bool raw_json_string::empty() const noexcept {
@@ -3058,12 +3088,11 @@ inline std::string_view value::as_string() const noexcept {
   if (item == nullptr || doc_ == nullptr || !token_is_string(*item)) {
     return {};
   }
-  if (item->kind == scanner::token_kind::string) {
-    return std::string_view{
-        doc_->input_.data() + item->begin + 1,
-        static_cast<std::size_t>(item->end - item->begin - 2)};
+  std::string_view decoded;
+  if (!doc_->try_string_content(*item, decoded)) {
+    return {};
   }
-  return doc_->string_content(*item);
+  return decoded;
 }
 
 inline array_view value::as_array() const noexcept { return elements(); }
@@ -3071,11 +3100,12 @@ inline array_view value::as_array() const noexcept { return elements(); }
 inline object_view value::as_object() const noexcept { return members(); }
 
 inline engine::result<std::string_view> value::get_string() const {
-  if (!is_string()) {
+  const scanner::token* item = token();
+  if (item == nullptr || doc_ == nullptr || !token_is_string(*item)) {
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected string");
   }
-  return as_string();
+  return doc_->string_content(*item);
 }
 
 inline engine::result<std::int64_t> value::get_int64() const {
@@ -3300,6 +3330,7 @@ REFLECT_ALWAYS_INLINE value value::find_key_scan(
     const scanner::token& key_token = cursor[0];
     const scanner::token& value_token = cursor[1];
     bool matches = false;
+    std::string_view decoded;
     if (key_token.kind == scanner::token_kind::string) {
       const std::size_t length =
           static_cast<std::size_t>(key_token.end - key_token.begin - 2);
@@ -3326,8 +3357,7 @@ REFLECT_ALWAYS_INLINE value value::find_key_scan(
              (stored[0] == key_first &&
               detail::bytes_equal(stored, key_data, key_size)));
       }
-    } else {
-      const std::string_view decoded = doc_->string_content(key_token);
+    } else if (doc_->try_string_content(key_token, decoded)) {
       if constexpr (FixedSize != 0) {
         if (decoded.size() == FixedSize) {
           if constexpr (FixedSize <= 16) {
@@ -3496,16 +3526,16 @@ inline bool contains(const owning_document& doc, std::string_view pointer) {
 }
 
 inline value value::at(std::string_view pointer) const noexcept {
-  // Pointer decoding and diagnostic construction allocate; keep the noexcept
-  // accessor from terminating on allocation failure and fall back to an
-  // invalid handle instead.
+  // Pointer decoding and lookup diagnostics allocate; keep this noexcept
+  // accessor from terminating on allocation failure and return an invalid
+  // handle instead.
   try {
     engine::result<value> resolved = detail::resolve_pointer(*this, pointer);
     if (!resolved) {
       return {};
     }
     return *resolved;
-  } catch (...) {
+  } catch (const std::bad_alloc&) {
     return {};
   }
 }
@@ -3534,7 +3564,11 @@ inline std::string_view value::key_at(
   if (key_token == nullptr) {
     return {};
   }
-  return doc_->string_content(*key_token);
+  std::string_view decoded;
+  if (!doc_->try_string_content(*key_token, decoded)) {
+    return {};
+  }
+  return decoded;
 }
 
 inline array_view value::elements() const noexcept {
@@ -3612,8 +3646,11 @@ inline member_view object_view::iterator::operator*() const noexcept {
     return member_view{std::string_view{}, value{}};
   }
   const scanner::token& key_token = *key_;
-  return member_view{doc_->string_content(key_token),
-                     value(doc_, key_ + 1)};
+  std::string_view decoded;
+  if (!doc_->try_string_content(key_token, decoded)) {
+    return member_view{std::string_view{}, value{}};
+  }
+  return member_view{decoded, value(doc_, key_ + 1)};
 }
 
 inline object_view::iterator& object_view::iterator::operator++() noexcept {
@@ -3696,8 +3733,10 @@ inline bool object_lookup::key_matches(const scanner::token& key_token,
     }
   }
   if (key_token.kind == scanner::token_kind::string_escaped) {
-    const std::string_view decoded =
-        detail::value_access::content_of(*doc_, key_token);
+    std::string_view decoded;
+    if (!detail::value_access::try_content_of(*doc_, key_token, decoded)) {
+      return false;
+    }
     if constexpr (FixedSize != 0) {
       return decoded.size() == FixedSize &&
              detail::bytes_equal_fixed<FixedSize>(decoded.data(), key_data);
@@ -3752,15 +3791,18 @@ REFLECT_ALWAYS_INLINE void object_lookup::advance() noexcept {
 template <std::size_t FixedSize>
 inline engine::result<value> object_lookup::find_field_impl(
     const char* key_data, std::size_t key_size, bool unordered) noexcept {
-  // Missing-key diagnostics allocate both the message and the error strings.
-  // Catch allocation failure so the noexcept cursor reports a deterministic
-  // error result instead of terminating; the fallback leaves message/path
-  // empty and keeps the error code and source location intact.
+  // Decoding escaped keys and building missing-key diagnostics can allocate.
+  // Keep the noexcept cursor from terminating on std::bad_alloc and fall back
+  // to a deterministic error result with the source location preserved. The
+  // fallback messages are short fixed literals copied without attempting a
+  // heap allocation: type_mismatch keeps "expected object", while missing_key
+  // uses "missing key" when the full "missing key '<key>'" diagnostic cannot
+  // be allocated.
   try {
     if (!object_valid_) {
-      return detail::fail_on(value(doc_, object_),
-                             engine::error_code::type_mismatch,
-                             "expected object");
+      return detail::fail_on(
+          value(doc_, object_), engine::error_code::type_mismatch,
+          detail::allocation_free_message("expected object"));
     }
     const scanner::token* const resume = cursor_;
     while (cursor_ < end_) {
@@ -3800,13 +3842,15 @@ inline engine::result<value> object_lookup::find_field_impl(
     return detail::fail_on(value(doc_, object_),
                            engine::error_code::missing_key,
                            std::move(message));
-  } catch (...) {
+  } catch (const std::bad_alloc&) {
     value at(doc_, object_);
+    const bool valid_object = object_valid_;
     engine::error fallback{
         at.offset(),
-        std::string{},
-        object_valid_ ? engine::error_code::missing_key
-                      : engine::error_code::type_mismatch,
+        detail::allocation_free_message(valid_object ? "missing key"
+                                                     : "expected object"),
+        valid_object ? engine::error_code::missing_key
+                     : engine::error_code::type_mismatch,
         0,
         0,
         std::string{}};
@@ -3878,7 +3922,7 @@ engine::result<T> value::to() const {
 // document definitions
 
 inline std::string_view document::decode_token(
-    const scanner::token& item) const noexcept {
+    const scanner::token& item) const {
   const cache_guard guard{decode_cache_lock_};
   const std::size_t mask =
       decoded_table_.empty() ? 0 : decoded_table_.size() - 1;
@@ -3901,65 +3945,82 @@ inline std::string_view document::decode_token(
       slot = (slot + 1) & mask;
     }
   }
-  try {
-    const std::string_view body = input_.substr(
-        item.begin + 1,
-        static_cast<std::size_t>(item.end - item.begin - 2));
-    std::string storage;
-    if (body.size() > 15U) {
-      storage.reserve(body.size());
-    }
-    engine::error error;
-    if (!scanner::decode_string(body,
-                                static_cast<std::size_t>(item.begin) + 1,
-                                storage, error, validate_utf8_)) {
-      return {};
-    }
-    if (!decoded_cache_) {
-      decoded_cache_.emplace();
-    }
-    auto& cache = *decoded_cache_;
-    cache.push_back(std::make_unique<decoded_entry>(
-        decoded_entry{item.begin, std::move(storage)}));
-    const std::uint32_t new_entry =
-        static_cast<std::uint32_t>(cache.size());
-    if (decoded_table_.empty()) {
-      decoded_table_.assign(16, 0);
-    } else if (cache.size() * 2U > decoded_table_.size()) {
-      std::vector<std::uint32_t> grown(decoded_table_.size() * 2U, 0);
-      const std::size_t grown_mask = grown.size() - 1;
-      for (std::uint32_t i = 1; i < new_entry; ++i) {
-        std::size_t slot =
-            (static_cast<std::uint64_t>(
-                 cache[static_cast<std::size_t>(i - 1)]->begin) *
-             0x9E3779B97F4A7C15ULL) >>
-            32 & grown_mask;
-        while (grown[slot] != 0) {
-          slot = (slot + 1) & grown_mask;
-        }
-        grown[slot] = i;
-      }
-      decoded_table_.swap(grown);
-    }
-    const std::size_t insert_mask = decoded_table_.size() - 1;
-    std::size_t slot =
-        (static_cast<std::uint64_t>(item.begin) * 0x9E3779B97F4A7C15ULL) >>
-        32 & insert_mask;
-    while (decoded_table_[slot] != 0) {
-      slot = (slot + 1) & insert_mask;
-    }
-    decoded_table_[slot] = new_entry;
-#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
-    if (validate_utf8_) {
-      reflect::sanitize::runtime::check_utf8_witness(
-          cache.back()->text,
-          reflect::sanitize::runtime::site_ondemand_decode_token);
-    }
-#endif
-    return cache.back()->text;
-  } catch (const std::bad_alloc&) {
+  const std::string_view body = input_.substr(
+      item.begin + 1,
+      static_cast<std::size_t>(item.end - item.begin - 2));
+  std::string storage;
+  if (body.size() > 15U) {
+    storage.reserve(body.size());
+  }
+  engine::error error;
+  if (!scanner::decode_string(body,
+                              static_cast<std::size_t>(item.begin) + 1,
+                              storage, error, validate_utf8_)) {
     return {};
   }
+  // Allocate the entry and any table growth before mutating the cache or
+  // index so a failed decode leaves the document state intact.
+  auto entry = std::make_unique<decoded_entry>(
+      decoded_entry{item.begin, std::move(storage)});
+  if (!decoded_cache_) {
+    decoded_cache_.emplace();
+  }
+  auto& cache = *decoded_cache_;
+  const std::size_t new_index = cache.size() + 1U;
+  const std::uint32_t new_entry = static_cast<std::uint32_t>(new_index);
+  const auto insert_index = [](std::vector<std::uint32_t>& table,
+                               std::uint32_t index,
+                               std::uint32_t begin) {
+    const std::size_t table_mask = table.size() - 1U;
+    std::size_t slot =
+        (static_cast<std::uint64_t>(begin) * 0x9E3779B97F4A7C15ULL) >>
+        32 & table_mask;
+    while (table[slot] != 0) {
+      slot = (slot + 1U) & table_mask;
+    }
+    table[slot] = index;
+  };
+  if (decoded_table_.empty()) {
+    std::vector<std::uint32_t> initial(16U, 0);
+    insert_index(initial, new_entry, item.begin);
+    cache.push_back(std::move(entry));
+    decoded_table_.swap(initial);
+  } else if (new_index * 2U > decoded_table_.size()) {
+    std::vector<std::uint32_t> grown(decoded_table_.size() * 2U, 0);
+    for (std::uint32_t i = 1; i < new_entry; ++i) {
+      insert_index(grown, i,
+                   cache[static_cast<std::size_t>(i - 1)]->begin);
+    }
+    insert_index(grown, new_entry, item.begin);
+    cache.push_back(std::move(entry));
+    decoded_table_.swap(grown);
+  } else {
+    cache.push_back(std::move(entry));
+    insert_index(decoded_table_, new_entry, item.begin);
+  }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  if (validate_utf8_) {
+    reflect::sanitize::runtime::check_utf8_witness(
+        cache.back()->text,
+        reflect::sanitize::runtime::site_ondemand_decode_token);
+  }
+#endif
+  return cache.back()->text;
+}
+
+inline bool document::try_decode_token(
+    const scanner::token& item, std::string_view& decoded) const noexcept {
+  try {
+    decoded = decode_token(item);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  // A validated escaped token decodes to at least one byte; an empty result
+  // means the decode failed and must not be compared as an empty key.
+  if (decoded.empty() && item.end > item.begin + 2U) {
+    return false;
+  }
+  return true;
 }
 
 inline std::string_view document::string_content(
@@ -3970,6 +4031,17 @@ inline std::string_view document::string_content(
   return std::string_view{
       input_.data() + item.begin + 1,
       static_cast<std::size_t>(item.end - item.begin - 2)};
+}
+
+inline bool document::try_string_content(
+    const scanner::token& item, std::string_view& decoded) const noexcept {
+  if (item.kind == scanner::token_kind::string_escaped) {
+    return try_decode_token(item, decoded);
+  }
+  decoded = std::string_view{
+      input_.data() + item.begin + 1,
+      static_cast<std::size_t>(item.end - item.begin - 2)};
+  return true;
 }
 
 inline bool document::lookup_cache_matches(std::uint32_t key_token_index,
@@ -3990,7 +4062,10 @@ inline bool document::lookup_cache_matches(std::uint32_t key_token_index,
             detail::bytes_equal(input_.data() + key_token.begin + 1U,
                                 key_data, key_size));
   }
-  const std::string_view stored = string_content(key_token);
+  std::string_view stored;
+  if (!try_string_content(key_token, stored)) {
+    return false;
+  }
   return stored.size() == key_size &&
          (key_size == 0 ||
           detail::bytes_equal(stored.data(), key_data, key_size));
@@ -4039,7 +4114,9 @@ inline bool document::lookup_cache_rebuild(
             input_.data() + key_token.begin + 1U,
             static_cast<std::size_t>(key_token.end - key_token.begin - 2U)};
       } else if (key_token.kind == scanner::token_kind::string_escaped) {
-        key_view = string_content(key_token);
+        if (!try_string_content(key_token, key_view)) {
+          return false;
+        }
         if (key_view.empty() && key_token.end > key_token.begin + 2U) {
           return false;
         }

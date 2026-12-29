@@ -75,6 +75,36 @@ engine::result<T> parse(
   escaped strings with `type_mismatch` (`escaped string cannot be returned as
   string_view`) and non-strings with `expected string`.
 
+### Allocation failures
+
+Escaped string and key decoding may allocate for the decoded buffer and the
+per-document decoded cache. Unescaped strings and keys remain zero-copy.
+
+- Non-noexcept result-returning APIs — `value::get_string()`,
+  `document::get_string()`, `owning_document::get_string()`, typed
+  `get<T>()`, `get(key)`, `get_path<T>()`, `to()`, `document::get*()`, and
+  `parse<T>()` — propagate `std::bad_alloc` when decoding or allocating their
+  result fails. They never report success with an empty or truncated decoded
+  value, and a failed decode leaves the decoded cache unchanged.
+- Noexcept string accessors (`value::as_string()`,
+  `raw_json_string::value()`/`unescape()`, `value::key_at()`) never throw. If
+  decoding an escaped string fails to allocate they return an empty view;
+  use `get_string()` when allocation failure must be distinguished from an
+  empty string.
+- Noexcept lookups (`operator[]`, `find*`, `contains`, `object_lookup`
+  `find_field*`, and `at`/`at_pointer`) treat an escaped key that cannot be
+  decoded as a non-match rather than comparing it as an empty key. They
+  return an invalid handle, `nullopt`/`false`, or a deterministic
+  `missing_key` error (with the fixed fallback message `missing key` when the
+  full key diagnostic cannot be allocated) instead of terminating. The
+  noexcept fallback paths catch only `std::bad_alloc` and never attempt a heap
+  allocation for fallback messages.
+  Dereferencing an `object_view` iterator whose escaped key cannot be decoded
+  yields an empty key and an invalid value.
+- Non-noexcept pointer queries (`resolve`, `find`, `contains`) and diagnostic
+  construction may propagate `std::bad_alloc`; noexcept `value::at` and
+  `document::at` return an invalid handle on allocation failure.
+
 ## `class document`
 
 Move-only, non-owning view over caller input plus an owned structural tape.
@@ -338,7 +368,9 @@ Value semantics:
   parses floating lexemes and returns 0.0 for non-numbers/invalid (overflow
   lexemes can yield non-finite values; use checked `get_double()`).
   `as_string()` returns decoded string content (escaped strings use the
-  document's decoded cache) or empty for non-strings.
+  document's decoded cache) or empty for non-strings. On allocation failure
+  it returns empty without throwing; `get_string()` propagates
+  `std::bad_alloc` instead.
 - `current_depth()` is the nesting depth relative to the document root (root
   is 0), computed from the compact tape by skipping complete sibling subtrees:
   cost is O(ancestors plus preceding siblings), not a full token scan.
@@ -350,7 +382,8 @@ Value semantics:
 - `size()`/`count_elements()`: container arity (element or member count), 0
   for scalars including strings. `empty()` is `size() == 0`.
 - `key_at(index)` returns the decoded key for object member position, or empty
-  for non-objects/out of range.
+  for non-objects/out of range. If an escaped key cannot be decoded due to
+  allocation failure it returns empty without throwing.
 - `find`/`find_field`/`find_field_unordered` are stateless, order-insensitive
   aliases honoring the document duplicate policy with results identical to a
   full scan. `operator[](key)` uses the same policy-aware lookup. Lookup
@@ -411,7 +444,8 @@ bool contains(const owning_document& doc, std::string_view pointer);
   with message `invalid root value` before pointer syntax is checked.
 - `find` returns the resolved `value` handle or `std::nullopt`; a JSON `null`
   target is a valid engaged handle. `contains` is true exactly when `resolve`
-  succeeds.
+  succeeds. Noexcept lookup and `at` paths treat an escaped member key whose
+  decode allocation fails as a miss rather than matching the empty key.
 - Object keys are matched using the document's duplicate-key policy; array
   tokens must be `0` or a nonzero digit followed by digits. Scalar roots are
   reachable only with `""`; any nonempty pointer reports
@@ -442,7 +476,8 @@ class raw_json_string {
   invalid. `empty()`/`size()` refer to decoded content. `raw()` points into the
   caller input; `value()` points into input for unescaped strings or into the
   document's decoded cache for escaped strings. Both remain valid while the
-  document and input are alive.
+  document and input are alive. `value()` returns empty without throwing if
+  an escaped string cannot be decoded due to allocation failure.
 
 ## Views
 
@@ -571,10 +606,14 @@ Semantics:
   Every cursor result also matches a sequential scan of the same member range.
 - Empty-key lookups match members whose decoded key is empty. Lookup never
   allocates for matching except decoding escaped keys into the document's
-  stable decoded cache; miss errors allocate only the diagnostic message. If
-  that diagnostic allocation fails, the noexcept cursor returns the same
+  stable decoded cache; miss errors allocate only the diagnostic message.
+  If an escaped key cannot be decoded because allocation fails, the key does
+  not match; the noexcept cursor returns a deterministic `missing_key` error
+  instead of terminating or matching the empty key. If the missing-key
+  diagnostic allocation fails, the noexcept cursor returns the same
   `type_mismatch`/`missing_key` error code, offset, and located line/column
-  with empty `message` and `path` instead of terminating.
+  with the allocation-free fallback message (`expected object` or
+  `missing key`) and empty `path` instead of terminating.
 - Deterministic errors use the object token as the location (offset 0 and no
   document source for an invalid handle):
 
@@ -585,7 +624,14 @@ Semantics:
 
   Errors include located 1-based line/column from the owning document and an
   empty `path`. Error returns leave the cursor unchanged for non-object
-  handles; misses on a valid object leave the cursor at the end.
+  handles; misses on a valid object leave the cursor at the end. The noexcept
+  cursor fallback handles only `std::bad_alloc`; when it prevents building the
+  full `missing key '<key>'` diagnostic, the cursor reports `missing_key` with
+  the deterministic fallback message `missing key`, while `type_mismatch`
+  keeps `expected object`. Fallback messages are short fixed literals copied
+  only into existing inline string capacity (or left empty when that capacity
+  is insufficient), so fallback paths never attempt a heap allocation. Code,
+  offset, line/column, and empty path are preserved in both fallbacks.
 
 ## `class owning_document`
 

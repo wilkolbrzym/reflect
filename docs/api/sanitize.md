@@ -94,7 +94,7 @@ incompatible version 1 surface, and replay hashes include the ABI version.
 | `reflectsan_rt_report_render_fixed`, `reflectsan_rt_report_write_json` | Deterministic `reflectsan.report.v1` fixed-buffer and streaming renderers |
 | `reflectsan_rt_replay_canonical_options`, `reflectsan_rt_replay_command`, `reflectsan_rt_replay_sha256`, `reflectsan_rt_replay_render_meta_fixed`, `reflectsan_rt_replay_write_meta_json`, `reflectsan_rt_replay_write_artifact` | Canonical replay options, command line, SHA-256, `reflectsan.replay.v1` metadata renderers, and deterministic replay artifact writer |
 | `reflectsan_rt_witness_check_text_range`, `reflectsan_rt_witness_check_parser`, `reflectsan_rt_witness_check_ondemand_token_pointer`, `reflectsan_rt_witness_check_ondemand_token_index`, `reflectsan_rt_witness_check_ondemand_depth_walk`, `reflectsan_rt_witness_check_simd_block`, `reflectsan_rt_witness_check_stream_segment`, `reflectsan_rt_witness_check_stream_rebase`, `reflectsan_rt_witness_check_patch_path_token`, `reflectsan_rt_witness_check_patch_frame_next`, `reflectsan_rt_witness_check_patch_node`, `reflectsan_rt_witness_check_builder_mark`, `reflectsan_rt_witness_check_builder_mark_history`, `reflectsan_rt_witness_check_builder_node_index`, `reflectsan_rt_witness_check_builder_size`, `reflectsan_rt_witness_check_builder_pool_class`, `reflectsan_rt_witness_check_escape_decode`, `reflectsan_rt_witness_check_utf8` | Pure deterministic witness validators returning 1 on success or 0 with a fixed `reflectsan_rt_diagnostic` matching the module code, fields, and static detail |
-| `reflectsan_rt_witness_init`, `reflectsan_rt_witness_text_range`, `reflectsan_rt_witness_parser`, `reflectsan_rt_witness_ondemand_token_pointer`, `reflectsan_rt_witness_ondemand_token_index`, `reflectsan_rt_witness_ondemand_depth_walk`, `reflectsan_rt_witness_simd_block`, `reflectsan_rt_witness_stream_segment`, `reflectsan_rt_witness_stream_rebase`, `reflectsan_rt_witness_patch_path_token`, `reflectsan_rt_witness_patch_frame_next`, `reflectsan_rt_witness_patch_node`, `reflectsan_rt_witness_builder_mark`, `reflectsan_rt_witness_builder_mark_history`, `reflectsan_rt_witness_builder_node_index`, `reflectsan_rt_witness_builder_size`, `reflectsan_rt_witness_builder_pool_class`, `reflectsan_rt_witness_escape_decode`, `reflectsan_rt_witness_utf8` | Caller-owned single-thread witness hook state with `checks_checked`, `violations_seen`, `violation_seen`, and fixed report state; hooks record diagnostics with resolved site locations |
+| `reflectsan_rt_witness_init`, `reflectsan_rt_witness_text_range`, `reflectsan_rt_witness_parser`, `reflectsan_rt_witness_ondemand_token_pointer`, `reflectsan_rt_witness_ondemand_token_index`, `reflectsan_rt_witness_ondemand_depth_walk`, `reflectsan_rt_witness_simd_block`, `reflectsan_rt_witness_stream_segment`, `reflectsan_rt_witness_stream_rebase`, `reflectsan_rt_witness_patch_path_token`, `reflectsan_rt_witness_patch_frame_next`, `reflectsan_rt_witness_patch_node`, `reflectsan_rt_witness_builder_mark`, `reflectsan_rt_witness_builder_mark_history`, `reflectsan_rt_witness_builder_node_index`, `reflectsan_rt_witness_builder_size`, `reflectsan_rt_witness_builder_pool_class`, `reflectsan_rt_witness_escape_decode`, `reflectsan_rt_witness_utf8` | Caller-owned single-thread witness hook state with `checks_checked`, `violations_seen`, `violation_seen`, and fixed 32-entry report state; hooks record diagnostics with resolved site locations |
 
 `reflectsan_rt_options` carries mode, quarantine bytes, report limit, five
 boolean flags, and a fixed 256-byte `artifact_dir`. Enum-valued C ABI inputs
@@ -149,7 +149,8 @@ renderers use the same buffer contract, and `reflectsan_rt_replay_sha256`
 writes 64 lowercase hex digits plus a NUL terminator. Replay artifact writing
 uses fixed `reflectsan_rt_replay_artifact` and `reflectsan_rt_replay_error`
 outputs and writes the same four files under `<artifact_dir>/<sha256>/` as the
-module writer; error details are deterministic and exclude absolute paths.
+module writer with the same staging, publication, and cleanup contract; error
+details are deterministic and exclude absolute paths.
 
 Tests are `tests/sanitize/reflectsan_rt_c_test.c`, a C11 executable linked
 only against `reflectsan_rt` to prove independent use without the module, and
@@ -420,6 +421,22 @@ regardless of where artifacts are written. `write_replay_artifact` writes
 input size, SHA-256, the first error entry or `null`, and a deterministic
 replay command. No timestamps, hostnames, or absolute paths are included. A
 fatal violation in `fuzz` mode writes the artifact before aborting.
+
+Both writers stage all four files in a temporary sibling directory
+`<artifact_dir>/.<sha256>.tmp/` and publish the completed directory by renaming
+it to `<artifact_dir>/<sha256>/`. If any write, validation, or rename fails,
+the staging directory is removed and no partial artifact directory is left
+behind; an existing artifact directory is unchanged when validation fails
+before publication. Before publishing over an existing artifact directory, an
+existing entry at any of the four artifact file paths is accepted only when it
+is a regular file; directories and symlinks fail with detail
+`failed to write <name>` without publishing staged files. On success an
+existing artifact directory for the same hash is replaced as a whole.
+Directory creation or publication failures report
+`REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR` with detail
+`failed to create artifact directory` or
+`failed to publish artifact directory`; the module writer returns an empty
+result on any filesystem failure.
 
 The same deterministic replay contracts are exposed by `reflectsan_rt`:
 `reflectsan_rt_replay_canonical_options`, `reflectsan_rt_replay_command`,

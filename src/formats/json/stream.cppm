@@ -1042,7 +1042,8 @@ class stream_document {
   // `root().offset()` and `document().root().offset()` use this same
   // slice-relative coordinate system.
   std::size_t absolute_offset(std::size_t relative) const noexcept {
-    return offset_ + relative;
+    const std::size_t length = source().size();
+    return offset_ + (relative < length ? relative : length);
   }
   // Exact byte range occupied by this document in the stream input.
   std::string_view source() const noexcept { return document_.input(); }
