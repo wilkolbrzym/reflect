@@ -125,6 +125,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, docs, repo, tooling:** CI: Add deterministic fail-closed automerge pipeline ([#561](https://github.com/wilkolbrzym/reflect/pull/561)).
 - **ci, docs, json, tooling:** CI: Align selector and manifest test plans ([#516](https://github.com/wilkolbrzym/reflect/pull/516)).
 - **build, ci, docs, json, tests, tooling:** Tests: Add deterministic conformance corpus ([#564](https://github.com/wilkolbrzym/reflect/pull/564)).
+- **ci, docs, json, tooling:** Docs: Reconcile repository metadata, labels, and test selection ([#526](https://github.com/wilkolbrzym/reflect/pull/526)).
 
 ### Fixed
 
