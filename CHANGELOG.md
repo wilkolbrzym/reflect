@@ -118,6 +118,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs:** Docs: Fix usage and error contract documentation ([#522](https://github.com/wilkolbrzym/reflect/pull/522)).
 - **docs:** Docs: Require maintainer commit authorship ([#559](https://github.com/wilkolbrzym/reflect/pull/559)).
 - **api, docs, json, tests:** Docs: Fix builder storage contracts and module inventory ([#529](https://github.com/wilkolbrzym/reflect/pull/529)).
+- **docs:** Docs: Document escape block and escape run helpers ([#562](https://github.com/wilkolbrzym/reflect/pull/562)).
 
 ### Fixed
 
