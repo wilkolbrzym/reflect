@@ -293,9 +293,13 @@ The JSON frontend is split into focused modules:
   `find_path`, DOM parity helpers (`get_array`, `get_object`, `get_bool`,
   `get_int64`, `get_double`, `get_string`, `count_elements`), and typed
   `parse<T>` / `stringify<T>` wrappers.
-- `reflect.json.builder`: fluent, exception-free `json::builder` grounded in
-  `engine::document` with staged frames, duplicate policy, depth limit, and
-  reflection-backed `value<T>` insertion.
+- `reflect.json.builder`: fluent `json::builder` emitting directly into
+  `engine::builder` document storage with container frames, temporary
+  entry/element/key-byte staging, duplicate policy, depth limit, sticky
+  misuse/conversion errors, reflection-backed `value<T>` insertion, and the
+  shared 32-bit engine storage limits (allocation and limit failures are caught
+  and latched as sticky custom errors with allocation-free messages, and
+  `str()` returns them without consuming staged state).
 - `reflect.json.stream`: multi-document framing (`document_stream`,
   `stream_document`, owning and typed variants) over the on-demand/scanner
   path, with stream-rebased errors and document-index paths.
@@ -472,7 +476,7 @@ scope:
   between releases without an ABI version bump.
 - There is no `reflect` module ABI version. The only versioned binary
   interface is the separate opt-in ReflectSan C ABI (`reflectsan_rt`, ABI
-  version 1, documented in [api/sanitize.md](api/sanitize.md)); C++ module
+  version 2, documented in [api/sanitize.md](api/sanitize.md)); C++ module
   types are never part of that C ABI.
 - Consumers must rebuild every C++ module interface unit (BMI), object file,
   and binary that uses Reflect against matching Reflect sources and version,

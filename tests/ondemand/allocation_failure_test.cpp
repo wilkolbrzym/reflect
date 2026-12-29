@@ -79,7 +79,7 @@ struct miss_state {
   std::size_t offset = 999;
   std::uint32_t line = 0;
   std::uint32_t column = 0;
-  bool message_empty = false;
+  std::string message;
   bool path_empty = false;
 };
 
@@ -95,7 +95,7 @@ miss_state run_failed_miss(Operation&& operation) {
       state.offset = result.error().offset;
       state.line = result.error().line;
       state.column = result.error().column;
-      state.message_empty = result.error().message.empty();
+      state.message = result.error().message;
       state.path_empty = result.error().path.empty();
     }
   }
@@ -295,7 +295,8 @@ int main() {
         "allocation failure long key line");
   check(failed_long.column == std::uint32_t{1},
         "allocation failure long key column");
-  check(failed_long.message_empty, "fallback miss message empty");
+  check(failed_long.message == std::string{"missing key"},
+        "fallback miss message");
   check(failed_long.path_empty, "fallback miss path empty");
   check(triggered_allocations == before + 1,
         "long key failure was not triggered");
@@ -308,8 +309,8 @@ int main() {
   check(!failed_unordered.has_value, "allocation failure unordered miss");
   check(failed_unordered.code == error_code::missing_key,
         "allocation failure unordered key code");
-  check(failed_unordered.message_empty,
-        "unordered fallback miss message empty");
+  check(failed_unordered.message == std::string{"missing key"},
+        "unordered fallback miss message");
   check(triggered_allocations == before + 1,
         "unordered long key failure was not triggered");
 

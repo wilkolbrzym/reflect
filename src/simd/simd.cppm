@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <atomic>
 #include <bit>
 #include <cstddef>
@@ -241,7 +255,7 @@ inline isa default_isa() noexcept {
   return from_env;
 }
 
-[[gnu::noinline]] inline isa resolve_isa_slow() noexcept {
+REFLECT_NOINLINE inline isa resolve_isa_slow() noexcept {
   const isa selected = default_isa();
   const std::uint32_t selected_code = encode_isa(selected);
   auto& state = dispatch().bits;
@@ -726,6 +740,24 @@ inline std::size_t skip_whitespace(std::string_view text,
   return detail::kWhitespaceTable[code](text, pos);
 }
 
+namespace detail {
+
+// Reduce a little-endian packed four-digit word. The caller is responsible for
+// loading the word with load_u32_le so the lane order is host-independent.
+inline bool parse_u64_four_digits_word(std::uint32_t word,
+                                       std::uint64_t& out) noexcept {
+  const std::uint32_t x = word ^ 0x30303030U;
+  if (((x | (x + 0x76767676U)) & 0x80808080U) != 0U) {
+    return false;
+  }
+  const std::uint32_t pairs = (x * 10U + (x >> 8)) & 0x00FF00FFU;
+  out = static_cast<std::uint64_t>(
+      (pairs * 100U + (pairs >> 16)) & 0xFFFFU);
+  return true;
+}
+
+}  // namespace detail
+
 inline bool parse_u64_digits(const char* data, std::size_t size,
                              std::uint64_t& out) noexcept {
   // Four-digit integers are common enough that a single 4-byte SWAR check
@@ -734,15 +766,7 @@ inline bool parse_u64_digits(const char* data, std::size_t size,
   // its 0x76 addition does, and invalid bytes cannot suppress another byte's
   // check bit.
   if (size == 4) {
-    const std::uint32_t word = detail::load_u32_le(data);
-    const std::uint32_t x = word ^ 0x30303030U;
-    if (((x | (x + 0x76767676U)) & 0x80808080U) != 0U) {
-      return false;
-    }
-    const std::uint32_t pairs = (x * 10U + (x >> 8)) & 0x00FF00FFU;
-    out = static_cast<std::uint64_t>(
-        (pairs * 100U + (pairs >> 16)) & 0xFFFFU);
-    return true;
+    return detail::parse_u64_four_digits_word(detail::load_u32_le(data), out);
   }
   if (size == 0 || size > 19) {
     return false;

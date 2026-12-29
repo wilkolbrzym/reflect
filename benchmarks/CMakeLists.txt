@@ -1,5 +1,6 @@
 add_library(reflect_bench_support STATIC bench_support.cpp)
 target_link_libraries(reflect_bench_support PUBLIC reflect::reflect)
+reflect_enable_project_warnings(reflect_bench_support)
 target_compile_definitions(
   reflect_bench_support
   PUBLIC
@@ -9,6 +10,7 @@ target_compile_definitions(
 function(reflect_add_benchmark name source)
   add_executable(${name} ${source})
   target_link_libraries(${name} PRIVATE reflect_bench_support reflect::reflect)
+  reflect_enable_project_warnings(${name})
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # GCC 16 snapshot builds (PPA 16-20260315) ICE in nonnull_arg_p during
     # ealias when optimizing synthesized memcpy calls in these benchmark TUs.
@@ -126,6 +128,7 @@ if(REFLECT_COMPARE_DEPS_DIR)
   )
 
   add_executable(reflect_bench_against_libs bench_against_libs.cpp)
+  reflect_enable_project_warnings(reflect_bench_against_libs)
   target_link_libraries(
     reflect_bench_against_libs
     PRIVATE
@@ -205,6 +208,7 @@ if(REFLECT_GLAZE_INCLUDE)
   endif()
   add_executable(reflect_bench_glaze_suite
                  glaze_suite/glaze_suite_bench.cpp)
+  reflect_enable_project_warnings(reflect_bench_glaze_suite)
   target_link_libraries(
     reflect_bench_glaze_suite
     PRIVATE

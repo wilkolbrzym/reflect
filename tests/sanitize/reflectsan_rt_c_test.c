@@ -1,3 +1,7 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "reflectsan_rt.h"
 
 #include <stddef.h>
@@ -5,7 +9,17 @@
 #include <stdio.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 static int failures = 0;
+
+_Static_assert(REFLECTSAN_RT_ABI_VERSION == 2U,
+               "C ABI version must be 2");
 
 #define CHECK(condition)                                                     \
   do {                                                                       \
@@ -15,8 +29,73 @@ static int failures = 0;
     }                                                                        \
   } while (0)
 
+static int abi_version_compatible(uint32_t expected_version,
+                                  uint32_t actual_version) {
+  return expected_version == actual_version;
+}
+
+#if !defined(_WIN32)
+static int make_replay_test_root(char* out, size_t capacity,
+                                 const char* tag) {
+  const long pid = (long)getpid();
+  unsigned int attempt;
+  for (attempt = 0U; attempt < 1000U; ++attempt) {
+    const int written = snprintf(out, capacity, "/tmp/reflectsan-rt-%s-%ld-%u",
+                                 tag, pid, attempt);
+    if (written <= 0 || (size_t)written >= capacity) {
+      return 0;
+    }
+    if (mkdir(out, 0700) == 0) {
+      return 1;
+    }
+    if (errno != EEXIST) {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+static int replay_test_path_exists(const char* path) {
+  struct stat status;
+  return stat(path, &status) == 0;
+}
+
+static int replay_test_path_is_dir(const char* path) {
+  struct stat status;
+  return stat(path, &status) == 0 && S_ISDIR(status.st_mode);
+}
+
+static int replay_test_path_is_regular(const char* path) {
+  struct stat status;
+  return stat(path, &status) == 0 && S_ISREG(status.st_mode);
+}
+
+static size_t replay_test_directory_entries(const char* path) {
+  DIR* directory = opendir(path);
+  size_t count = 0U;
+  struct dirent* entry;
+  if (directory == NULL) {
+    return (size_t)-1;
+  }
+  while ((entry = readdir(directory)) != NULL) {
+    if (strcmp(entry->d_name, ".") == 0 ||
+        strcmp(entry->d_name, "..") == 0) {
+      continue;
+    }
+    ++count;
+  }
+  closedir(directory);
+  return count;
+}
+#endif
+
 static void test_metadata(void) {
+  CHECK(REFLECTSAN_RT_ABI_VERSION == 2U);
   CHECK(reflectsan_rt_abi_version() == REFLECTSAN_RT_ABI_VERSION);
+  CHECK(reflectsan_rt_abi_version() == 2U);
+  CHECK(abi_version_compatible(REFLECTSAN_RT_ABI_VERSION,
+                               reflectsan_rt_abi_version()) == 1);
+  CHECK(abi_version_compatible(1U, reflectsan_rt_abi_version()) == 0);
   CHECK(strcmp(reflectsan_rt_tool_version(), "0.1.0") == 0);
   CHECK(strcmp(reflectsan_rt_report_schema(), "reflectsan.report.v1") == 0);
   CHECK(strcmp(reflectsan_rt_replay_schema(), "reflectsan.replay.v1") == 0);
@@ -1114,14 +1193,14 @@ static void test_replay_helpers(void) {
   CHECK(reflectsan_rt_replay_sha256(&options, "{\"bad\":1}", 9U, sha,
                                     sizeof(sha)) == 1);
   CHECK(strcmp(sha,
-               "2e8c1023ecf84d13c8ea7af9ebcbbdd5dfa458e66a8b452a5611c9"
-               "bd5a01167e") == 0);
+               "05acb699b1c5a71106ba73d91b051ac79256afc087af2c80df224b98"
+               "6a4834af") == 0);
   char empty_sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
   CHECK(reflectsan_rt_replay_sha256(&options, NULL, 0U, empty_sha,
                                     sizeof(empty_sha)) == 1);
   CHECK(strcmp(empty_sha,
-               "37f866794f6064f88cbd876dac8f2e91fc5db8a9de0cb6f36cb7fd2"
-               "1e4b3a0b9") == 0);
+               "09d55703e8386484aa8d87d2020396df8430d834e0df5c292f55c40d"
+               "3dc4a230") == 0);
   CHECK(reflectsan_rt_replay_sha256(&options, "", 0U, empty_sha,
                                     sizeof(empty_sha)) == 1);
   char unchanged[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
@@ -1166,7 +1245,7 @@ static void test_replay_metadata(void) {
   const char* meta_text = capture.data;
   CHECK(strstr(meta_text, "\"schema\":\"reflectsan.replay.v1\"") != NULL);
   CHECK(strstr(meta_text, "\"tool_version\":\"0.1.0\"") != NULL);
-  CHECK(strstr(meta_text, "\"abi_version\":1") != NULL);
+  CHECK(strstr(meta_text, "\"abi_version\":2") != NULL);
   CHECK(strstr(meta_text, "\"mode\":\"ci\"") != NULL);
   CHECK(strstr(meta_text, "\"input_size\":9") != NULL);
   CHECK(strstr(meta_text, "\"sha256\":\"abc\"") != NULL);
@@ -1382,6 +1461,136 @@ static void test_replay_artifact_errors(void) {
   CHECK(strcmp(error.detail, "artifact_dir is required") == 0);
   CHECK(artifact.sha256[0] == '\0');
   CHECK(artifact.directory[0] == '\0');
+}
+
+static void test_replay_artifact_filesystem_failures(void) {
+#if !defined(_WIN32)
+  const char* const artifact_files[4] = {
+      "input.bin", "report.json", "meta.json", "command.txt"};
+  size_t index;
+  for (index = 0U; index < 4U; ++index) {
+    char root[200];
+    char directory[512];
+    char blocked[512];
+    char expected_detail[128];
+    CHECK(make_replay_test_root(root, sizeof(root), "replay-hit") == 1);
+    CHECK(strlen(root) < REFLECTSAN_RT_ARTIFACT_DIR_CAPACITY);
+    reflectsan_rt_options options;
+    CHECK(reflectsan_rt_options_defaults(REFLECTSAN_RT_MODE_FULL,
+                                         &options) == 1);
+    strcpy(options.artifact_dir, root);
+    reflectsan_rt_report_state report;
+    CHECK(reflectsan_rt_report_init(&report, 2U) == 1);
+    char sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+    CHECK(reflectsan_rt_replay_sha256(&options, "payload", 7U, sha,
+                                      sizeof(sha)) == 1);
+    CHECK(snprintf(directory, sizeof(directory), "%s/%s", root, sha) > 0);
+    CHECK(mkdir(directory, 0700) == 0);
+    CHECK(snprintf(blocked, sizeof(blocked), "%s/%s", directory,
+                   artifact_files[index]) > 0);
+    CHECK(mkdir(blocked, 0700) == 0);
+
+    reflectsan_rt_replay_artifact artifact;
+    memset(&artifact, 0xA5, sizeof(artifact));
+    reflectsan_rt_replay_error error;
+    memset(&error, 0xA5, sizeof(error));
+    CHECK(reflectsan_rt_replay_write_artifact(
+              &options, &report, "payload", 7U, REFLECTSAN_RT_NO_VALUE,
+              &artifact, &error) == 0);
+    CHECK(error.code == REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR);
+    CHECK(snprintf(expected_detail, sizeof(expected_detail),
+                   "failed to write %s", artifact_files[index]) > 0);
+    CHECK(strcmp(error.detail, expected_detail) == 0);
+    CHECK(artifact.sha256[0] == '\0');
+    CHECK(artifact.directory[0] == '\0');
+    CHECK(replay_test_path_is_dir(blocked));
+    CHECK(replay_test_directory_entries(directory) == 1U);
+    CHECK(replay_test_directory_entries(root) == 1U);
+    CHECK(rmdir(blocked) == 0);
+    CHECK(rmdir(directory) == 0);
+    CHECK(rmdir(root) == 0);
+  }
+
+  {
+    char root[200];
+    char final_path[512];
+    CHECK(make_replay_test_root(root, sizeof(root), "replay-final") == 1);
+    CHECK(strlen(root) < REFLECTSAN_RT_ARTIFACT_DIR_CAPACITY);
+    reflectsan_rt_options options;
+    CHECK(reflectsan_rt_options_defaults(REFLECTSAN_RT_MODE_FULL,
+                                         &options) == 1);
+    strcpy(options.artifact_dir, root);
+    reflectsan_rt_report_state report;
+    CHECK(reflectsan_rt_report_init(&report, 2U) == 1);
+    char sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+    CHECK(reflectsan_rt_replay_sha256(&options, "payload", 7U, sha,
+                                      sizeof(sha)) == 1);
+    CHECK(snprintf(final_path, sizeof(final_path), "%s/%s", root, sha) > 0);
+    FILE* marker = fopen(final_path, "wb");
+    CHECK(marker != NULL);
+    if (marker != NULL) {
+      CHECK(fputs("x", marker) >= 0);
+      CHECK(fclose(marker) == 0);
+    }
+    reflectsan_rt_replay_artifact artifact;
+    memset(&artifact, 0xA5, sizeof(artifact));
+    reflectsan_rt_replay_error error;
+    memset(&error, 0xA5, sizeof(error));
+    CHECK(reflectsan_rt_replay_write_artifact(
+              &options, &report, "payload", 7U, REFLECTSAN_RT_NO_VALUE,
+              &artifact, &error) == 0);
+    CHECK(error.code == REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR);
+    CHECK(strcmp(error.detail, "failed to create artifact directory") == 0);
+    CHECK(artifact.sha256[0] == '\0');
+    CHECK(artifact.directory[0] == '\0');
+    CHECK(replay_test_path_is_regular(final_path));
+    CHECK(replay_test_directory_entries(root) == 1U);
+    CHECK(unlink(final_path) == 0);
+    CHECK(rmdir(root) == 0);
+  }
+
+  if (access("/dev/full", F_OK) == 0) {
+    char root[200];
+    char directory[512];
+    char link_path[512];
+    char input_path[512];
+    CHECK(make_replay_test_root(root, sizeof(root), "replay-symlink") == 1);
+    CHECK(strlen(root) < REFLECTSAN_RT_ARTIFACT_DIR_CAPACITY);
+    reflectsan_rt_options options;
+    CHECK(reflectsan_rt_options_defaults(REFLECTSAN_RT_MODE_FULL,
+                                         &options) == 1);
+    strcpy(options.artifact_dir, root);
+    reflectsan_rt_report_state report;
+    CHECK(reflectsan_rt_report_init(&report, 2U) == 1);
+    char sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+    CHECK(reflectsan_rt_replay_sha256(&options, "payload", 7U, sha,
+                                      sizeof(sha)) == 1);
+    CHECK(snprintf(directory, sizeof(directory), "%s/%s", root, sha) > 0);
+    CHECK(mkdir(directory, 0700) == 0);
+    CHECK(snprintf(link_path, sizeof(link_path), "%s/report.json",
+                   directory) > 0);
+    CHECK(snprintf(input_path, sizeof(input_path), "%s/input.bin",
+                   directory) > 0);
+    CHECK(symlink("/dev/full", link_path) == 0);
+    reflectsan_rt_replay_artifact artifact;
+    memset(&artifact, 0xA5, sizeof(artifact));
+    reflectsan_rt_replay_error error;
+    memset(&error, 0xA5, sizeof(error));
+    CHECK(reflectsan_rt_replay_write_artifact(
+              &options, &report, "payload", 7U, REFLECTSAN_RT_NO_VALUE,
+              &artifact, &error) == 0);
+    CHECK(error.code == REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR);
+    CHECK(strcmp(error.detail, "failed to write report.json") == 0);
+    CHECK(artifact.sha256[0] == '\0');
+    CHECK(artifact.directory[0] == '\0');
+    CHECK(!replay_test_path_exists(input_path));
+    CHECK(replay_test_directory_entries(directory) == 1U);
+    CHECK(replay_test_directory_entries(root) == 1U);
+    CHECK(unlink(link_path) == 0);
+    CHECK(rmdir(directory) == 0);
+    CHECK(rmdir(root) == 0);
+  }
+#endif
 }
 
 static const reflectsan_rt_site_descriptor* find_site(const char* function,
@@ -1661,6 +1870,7 @@ int main(void) {
   test_replay_metadata();
   test_replay_invalid_mode();
   test_replay_artifact_errors();
+  test_replay_artifact_filesystem_failures();
   test_witness();
   test_report_per_thread_sequences();
   if (failures != 0) {

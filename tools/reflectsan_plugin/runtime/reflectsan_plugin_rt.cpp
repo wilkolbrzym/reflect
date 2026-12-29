@@ -2,10 +2,10 @@
 // Failure handlers are fatal and report only the stable site id and check
 // class, matching the prototype report contract.
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <unistd.h>
 
 namespace {
 
@@ -20,8 +20,8 @@ namespace {
     const auto bytes = static_cast<std::size_t>(size);
     const std::size_t bounded =
         bytes < sizeof(buffer) ? bytes : sizeof(buffer) - 1U;
-    const ssize_t written = ::write(2, buffer, bounded);
-    (void)written;
+    (void)std::fwrite(buffer, 1U, bounded, stderr);
+    (void)std::fflush(stderr);
   }
   std::_Exit(2);
 }

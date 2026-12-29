@@ -114,24 +114,34 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|X86)$")
     src/simd/avx2.cppm
     src/simd/avx512.cppm
   )
+  # Compile x86 intrinsic kernels in private module implementation units so
+  # installed module interfaces stay free of target-dependent attributes and
+  # per-source compiler flags.
+  set(
+    REFLECT_SIMD_IMPLEMENTATION_SOURCES
+    src/simd/sse2_impl.cpp
+    src/simd/sse42_impl.cpp
+    src/simd/avx2_impl.cpp
+    src/simd/avx512_impl.cpp
+  )
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set_source_files_properties(
-      src/simd/sse42.cppm
+      src/simd/sse42_impl.cpp
       PROPERTIES COMPILE_OPTIONS "-msse4.2"
     )
     set_source_files_properties(
-      src/simd/avx2.cppm
+      src/simd/avx2_impl.cpp
       PROPERTIES COMPILE_OPTIONS "-mavx2"
     )
     set_source_files_properties(
-      src/simd/avx512.cppm
+      src/simd/avx512_impl.cpp
       PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw"
     )
   endif()
   if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND
      CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
     set_source_files_properties(
-      src/simd/sse2.cppm
+      src/simd/sse2_impl.cpp
       PROPERTIES COMPILE_OPTIONS "-msse2"
     )
   endif()
@@ -155,6 +165,38 @@ if(REFLECT_ENABLE_AVX2_MODULES)
   target_compile_options(reflect PUBLIC -mavx2)
 endif()
 
+# Apply Reflect's warning policy privately so project targets keep
+# warnings-as-errors while consumers linking reflect::reflect do not inherit
+# warning flags or -Werror as usage requirements.
+function(reflect_enable_project_warnings target)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /utf-8)
+    if(REFLECT_WARNINGS_AS_ERRORS)
+      target_compile_options(${target} PRIVATE /WX)
+    endif()
+  else()
+    target_compile_options(
+      ${target}
+      PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Wconversion
+        -Wsign-conversion
+        -Wshadow
+        -Wold-style-cast
+        -Wnon-virtual-dtor
+        -Woverloaded-virtual
+        -Wformat=2
+        -Wimplicit-fallthrough
+        -Wundef
+    )
+    if(REFLECT_WARNINGS_AS_ERRORS)
+      target_compile_options(${target} PRIVATE -Werror)
+    endif()
+  endif()
+endfunction()
+
 # Shared configuration for the default library and the instrumented fuzzer
 # build of the same sources. Keeping the source list and public build
 # properties in one place ensures both targets expose identical interfaces.
@@ -177,6 +219,14 @@ function(reflect_configure_library target)
       "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/scanner_impl.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/float_format_tables.cpp"
   )
+  if(REFLECT_SIMD_IMPLEMENTATION_SOURCES)
+    set(simd_implementation_sources "")
+    foreach(source IN LISTS REFLECT_SIMD_IMPLEMENTATION_SOURCES)
+      list(APPEND simd_implementation_sources
+           "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+    endforeach()
+    target_sources(${target} PRIVATE ${simd_implementation_sources})
+  endif()
 
   target_compile_features(${target} PUBLIC cxx_std_26)
 
@@ -194,31 +244,15 @@ function(reflect_configure_library target)
     target_compile_definitions(${target} PUBLIC REFLECTSAN_WITNESS=1)
   endif()
 
-  if(MSVC)
-    target_compile_options(${target} PUBLIC /W4 /permissive- /Zc:__cplusplus /utf-8)
-    if(REFLECT_WARNINGS_AS_ERRORS)
-      target_compile_options(${target} PUBLIC /WX)
-    endif()
-  else()
-    target_compile_options(
-      ${target}
-      PUBLIC
-        -Wall
-        -Wextra
-        -Wpedantic
-        -Wconversion
-        -Wsign-conversion
-        -Wshadow
-        -Wold-style-cast
-        -Wnon-virtual-dtor
-        -Woverloaded-virtual
-        -Wformat=2
-        -Wimplicit-fallthrough
-        -Wundef
-    )
-    if(REFLECT_WARNINGS_AS_ERRORS)
-      target_compile_options(${target} PUBLIC -Werror)
-    endif()
+  reflect_enable_project_warnings(${target})
+
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+     CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 16)
+    # GCC 16 snapshot builds (PPA 16-20260315) ICE in nonnull_arg_p during
+    # ealias when optimizing synthesized memcpy calls. Disabling the memcpy
+    # builtin fixes the library and its dependents without affecting other
+    # compilers.
+    target_compile_options(${target} PUBLIC -fno-builtin-memcpy)
   endif()
 endfunction()
 
@@ -227,7 +261,14 @@ reflect_configure_library(reflect)
 if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
   add_library(reflectsan_rt STATIC runtime/reflectsan_rt.cpp)
   add_library(reflect::reflectsan_rt ALIAS reflectsan_rt)
-  target_compile_features(reflectsan_rt PRIVATE cxx_std_17)
+  set_target_properties(
+    reflectsan_rt
+    PROPERTIES
+      CXX_STANDARD 17
+      CXX_STANDARD_REQUIRED ON
+      CXX_EXTENSIONS OFF
+      CXX_SCAN_FOR_MODULES OFF
+  )
   target_include_directories(
     reflectsan_rt
     PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/runtime>"
@@ -240,32 +281,7 @@ if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
       REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}
       REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}
   )
-  if(MSVC)
-    target_compile_options(reflectsan_rt PRIVATE /W4 /permissive- /utf-8)
-    if(REFLECT_WARNINGS_AS_ERRORS)
-      target_compile_options(reflectsan_rt PRIVATE /WX)
-    endif()
-  else()
-    target_compile_options(
-      reflectsan_rt
-      PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
-        -Wconversion
-        -Wsign-conversion
-        -Wshadow
-        -Wold-style-cast
-        -Wnon-virtual-dtor
-        -Woverloaded-virtual
-        -Wformat=2
-        -Wimplicit-fallthrough
-        -Wundef
-    )
-    if(REFLECT_WARNINGS_AS_ERRORS)
-      target_compile_options(reflectsan_rt PRIVATE -Werror)
-    endif()
-  endif()
+  reflect_enable_project_warnings(reflectsan_rt)
 endif()
 
 if(REFLECT_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")

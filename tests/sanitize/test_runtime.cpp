@@ -734,7 +734,8 @@ std::filesystem::path make_unique_replay_dir(std::string_view prefix) {
       check(meta_bytes.find("\"tool_version\":\"0.1.0\"") !=
                 std::string::npos,
             "meta tool version");
-      check(meta_bytes.find("\"abi_version\":1") != std::string::npos,
+      check_eq(reflect::sanitize::runtime::abi_version, std::uint32_t{2});
+      check(meta_bytes.find("\"abi_version\":2") != std::string::npos,
             "meta abi version");
       check(meta_bytes.find("\"mode\":\"fuzz\"") != std::string::npos,
             "meta mode");
@@ -773,6 +774,58 @@ std::filesystem::path make_unique_replay_dir(std::string_view prefix) {
             "report limit participates in replay hash");
 
       reset_runtime(build_default_options());
+      std::filesystem::remove_all(root, cleanup_error);
+    }};
+
+// @test sanitize.runtime.replay_artifact_failure_cleanup
+[[maybe_unused]] static const registrar test_runtime_replay_artifact_failure_cleanup{
+    "sanitize.runtime.replay_artifact_failure_cleanup", [] {
+      const std::filesystem::path root =
+          make_unique_replay_dir("reflectsan-replay-failure-test");
+      runtime_options options = collect_options();
+      options.selected_mode = mode::fuzz;
+      reset_runtime(options);
+      check_text_range_witness(
+          16, 17, 0, reflect::sanitize::runtime::site_engine_builder_finish);
+      const auto& state = active_runtime();
+      const std::string_view input{"{\"bad\":1}"};
+      const std::string sha =
+          reflect::sanitize::runtime::replay_sha256(options, input);
+      const auto entry_count = [](const std::filesystem::path& directory) {
+        std::error_code error;
+        std::size_t count = 0;
+        for (const auto& entry :
+             std::filesystem::directory_iterator{directory, error}) {
+          static_cast<void>(entry);
+          ++count;
+        }
+        return error ? static_cast<std::size_t>(-1) : count;
+      };
+      const char* const artifact_files[] = {
+          "input.bin", "report.json", "meta.json", "command.txt"};
+      for (const char* blocked_name : artifact_files) {
+        const std::filesystem::path case_root = root / blocked_name;
+        const std::filesystem::path directory = case_root / sha;
+        const std::filesystem::path blocker = directory / blocked_name;
+        std::error_code directory_error;
+        check(std::filesystem::create_directories(blocker, directory_error) &&
+                  !directory_error,
+              "blocked artifact path directory created");
+        runtime_options case_options = options;
+        case_options.artifact_dir = case_root.string();
+        const auto artifact =
+            reflect::sanitize::runtime::write_replay_artifact(
+                case_options, state.report, input, input.size());
+        check(!artifact.ok(), "blocked artifact write fails");
+        check(artifact.sha256.empty(), "failed artifact sha cleared");
+        check(artifact.directory.empty(), "failed artifact directory cleared");
+        check(std::filesystem::is_directory(blocker),
+              "blocked artifact entry remains a directory");
+        check_eq(entry_count(directory), std::size_t{1});
+        check_eq(entry_count(case_root), std::size_t{1});
+      }
+      reset_runtime(build_default_options());
+      std::error_code cleanup_error;
       std::filesystem::remove_all(root, cleanup_error);
     }};
 

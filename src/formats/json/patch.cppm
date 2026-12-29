@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -198,7 +212,7 @@ class canonical_object_view {
   canonical_object_view() = default;
   explicit canonical_object_view(engine::value object) { build(object); }
 
-  [[gnu::always_inline]] inline void build(engine::value object) {
+  REFLECT_ALWAYS_INLINE void build(engine::value object) {
     const std::size_t count = object.size();
     const bool use_index = count > kIndexedObjectThreshold;
     if (use_index) {
@@ -233,16 +247,16 @@ class canonical_object_view {
     }
   }
 
-  [[gnu::always_inline]] inline std::size_t size() const noexcept {
+  REFLECT_ALWAYS_INLINE std::size_t size() const noexcept {
     return members_.size();
   }
 
-  [[gnu::always_inline]] inline const canonical_member& operator[](
+  REFLECT_ALWAYS_INLINE const canonical_member& operator[](
       std::size_t index) const noexcept {
     return members_[index];
   }
 
-  [[gnu::always_inline]] inline const canonical_member* find(
+  REFLECT_ALWAYS_INLINE const canonical_member* find(
       std::string_view key) const {
     if (index_) {
       const auto found = index_->find(key);
@@ -264,13 +278,13 @@ class canonical_object_view {
   std::optional<std::unordered_map<std::string_view, std::size_t>> index_;
 };
 
-[[gnu::always_inline]] inline bool is_container_value(
+REFLECT_ALWAYS_INLINE bool is_container_value(
     engine::value input) noexcept {
   const engine::kind kind = input.type();
   return kind == engine::kind::array || kind == engine::kind::object;
 }
 
-[[gnu::always_inline]] inline std::uint32_t emit_value_scalar(
+REFLECT_ALWAYS_INLINE std::uint32_t emit_value_scalar(
     engine::builder& out,
                                        engine::value input) {
   switch (input.type()) {
@@ -315,7 +329,7 @@ inline void push_value_emit_frame(small_stack<value_emit_frame, 8>& stack,
   stack.push(std::move(frame));
 }
 
-[[gnu::always_inline]] inline std::uint32_t emit_value(
+REFLECT_ALWAYS_INLINE std::uint32_t emit_value(
     engine::builder& out, engine::value input) {
   if (!is_container_value(input)) {
     return emit_value_scalar(out, input);
@@ -388,7 +402,7 @@ inline bool int_equals_double(std::int64_t integer, double floating) noexcept {
   return static_cast<std::int64_t>(floating) == integer;
 }
 
-[[gnu::always_inline]] inline bool value_leaf_equal(
+REFLECT_ALWAYS_INLINE bool value_leaf_equal(
     engine::value left,
                              engine::value right) noexcept {
   const engine::kind left_kind = left.type();
@@ -1814,7 +1828,7 @@ struct text_range {
 
 class diff_emitter {
  public:
-  [[gnu::always_inline]] inline explicit diff_emitter(engine::builder& out)
+  REFLECT_ALWAYS_INLINE explicit diff_emitter(engine::builder& out)
       : out_(out) {
     op_key_ = append("op");
     path_key_ = append("path");
@@ -1824,18 +1838,18 @@ class diff_emitter {
     replace_name_ = append("replace");
   }
 
-  [[gnu::always_inline]] inline std::uint32_t emit(
+  REFLECT_ALWAYS_INLINE std::uint32_t emit(
       diff_operation_name name, std::string_view path) {
     return emit(name, path, nullptr);
   }
 
-  [[gnu::always_inline]] inline std::uint32_t emit(
+  REFLECT_ALWAYS_INLINE std::uint32_t emit(
       diff_operation_name name, std::string_view path, engine::value value) {
     return emit(name, path, &value);
   }
 
  private:
-  [[gnu::always_inline]] inline std::uint32_t emit(
+  REFLECT_ALWAYS_INLINE std::uint32_t emit(
       diff_operation_name name, std::string_view path,
       const engine::value* value) {
     const text_range op_name = name_range(name);
@@ -1859,7 +1873,7 @@ class diff_emitter {
                       static_cast<std::uint32_t>(text.size())};
   }
 
-  [[gnu::always_inline]] inline text_range name_range(
+  REFLECT_ALWAYS_INLINE text_range name_range(
       diff_operation_name name) const noexcept {
     switch (name) {
       case diff_operation_name::add:
@@ -1894,7 +1908,7 @@ struct diff_token {
   std::size_t index = 0;
 };
 
-[[gnu::always_inline]] inline std::size_t decimal_digits(
+REFLECT_ALWAYS_INLINE std::size_t decimal_digits(
     std::size_t value) noexcept {
   std::size_t digits = 1;
   while (value >= 10) {
@@ -1904,7 +1918,7 @@ struct diff_token {
   return digits;
 }
 
-[[gnu::always_inline]] inline void add_token_length(
+REFLECT_ALWAYS_INLINE void add_token_length(
     std::size_t& total,
                              const diff_token& token) noexcept {
   if (token.kind == diff_token_kind::none) {
@@ -1922,7 +1936,7 @@ struct diff_token {
   }
 }
 
-[[gnu::always_inline]] inline char* write_token(
+REFLECT_ALWAYS_INLINE char* write_token(
     char* out, const diff_token& token) noexcept {
   if (token.kind == diff_token_kind::none) {
     return out;
@@ -1964,7 +1978,7 @@ struct diff_token {
 // an operation is emitted, so equal subtrees allocate no path storage.
 inline constexpr std::size_t kDirectKeyObjectLimit = 16;
 
-[[gnu::always_inline]] inline bool object_keys_unique(
+REFLECT_ALWAYS_INLINE bool object_keys_unique(
     engine::value object) noexcept {
   const std::size_t count = object.size();
   if (count > kDirectKeyObjectLimit) {
@@ -1992,7 +2006,7 @@ struct diff_frame {
   std::optional<canonical_object_view> right_object;
 };
 
-[[gnu::always_inline]] inline void push_diff_frame(
+REFLECT_ALWAYS_INLINE void push_diff_frame(
     std::vector<diff_frame>& frames,
                             engine::value left, engine::value right,
                             const diff_token& token) {
@@ -2013,7 +2027,7 @@ struct diff_frame {
   }
 }
 
-[[gnu::always_inline]] inline void build_diff_path(std::string& out, std::string_view root_path,
+REFLECT_ALWAYS_INLINE void build_diff_path(std::string& out, std::string_view root_path,
                             const std::vector<diff_frame>& frames,
                             const diff_token& child) {
   std::size_t total = root_path.size();
@@ -2036,7 +2050,7 @@ struct diff_frame {
   write_token(position, child);
 }
 
-[[gnu::always_inline]] inline void diff_values(
+REFLECT_ALWAYS_INLINE void diff_values(
     engine::value left_root, engine::value right_root,
                         std::string_view root_path, engine::builder& out,
                         std::vector<std::uint32_t>& operation_ids) {

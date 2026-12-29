@@ -17,6 +17,7 @@ target_sources(
     parser/test_lexer.cpp
     parser/test_parser.cpp
     parser/test_serializer.cpp
+    parser/test_portable_fallbacks.cpp
     engine/test_reflection.cpp
     engine/test_reflection_inheritance.cpp
     architecture/test_architecture.cpp
@@ -53,6 +54,7 @@ target_sources(
 )
 
 target_link_libraries(reflect_tests PRIVATE reflect::reflect)
+reflect_enable_project_warnings(reflect_tests)
 
 target_compile_definitions(
   reflect_tests
@@ -130,6 +132,41 @@ endforeach()
 
 message(STATUS "Registered ${reflect_test_count} focused Reflect tests with CTest")
 
+function(reflect_add_cmake_config_check name mode)
+  add_test(
+    NAME "${name}"
+    COMMAND
+      "${CMAKE_COMMAND}"
+      "-DREFLECT_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+      "-DCHECK_MODE=${mode}"
+      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cmake-config-check/${mode}"
+      "-DGENERATOR=${CMAKE_GENERATOR}"
+      "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      "-DC_COMPILER=${CMAKE_C_COMPILER}"
+      "-DCXX_COMPILER_ID=${CMAKE_CXX_COMPILER_ID}"
+      "-DCXX_COMPILER_VERSION=${CMAKE_CXX_COMPILER_VERSION}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/conformance/check_cmake_config.cmake"
+  )
+  set_tests_properties(
+    "${name}"
+    PROPERTIES
+      LABELS "unit;conformance"
+      TIMEOUT 180
+  )
+endfunction()
+
+# External add_subdirectory consumer must not inherit Reflect's warning policy.
+reflect_add_cmake_config_check(conformance.cmake.consumer_flags consumer)
+# libFuzzer builds require Clang; check target compile and link instrumentation.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  reflect_add_cmake_config_check(conformance.cmake.fuzz_flags fuzz)
+endif()
+# The standalone C ABI runtime must build as C++17 without module scanning.
+reflect_add_cmake_config_check(
+  conformance.cmake.reflectsan_runtime_cxx17
+  reflectsan
+)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(
     reflect_parse_into_allocation_probe
@@ -139,6 +176,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     reflect_parse_into_allocation_probe
     PRIVATE reflect::reflect
   )
+  reflect_enable_project_warnings(reflect_parse_into_allocation_probe)
   target_link_options(
     reflect_parse_into_allocation_probe
     PRIVATE -Wl,--wrap=malloc
@@ -162,6 +200,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     reflect_scalar_allocation_probe
     PRIVATE reflect::reflect
   )
+  reflect_enable_project_warnings(reflect_scalar_allocation_probe)
   target_link_options(
     reflect_scalar_allocation_probe
     PRIVATE -Wl,--wrap=malloc
@@ -202,6 +241,44 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 add_executable(
+  reflect_ondemand_allocation_probe
+  ondemand/ondemand_allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_ondemand_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME ondemand.allocation_failure
+  COMMAND reflect_ondemand_allocation_probe
+)
+set_tests_properties(
+  ondemand.allocation_failure
+  PROPERTIES
+    LABELS "unit;ondemand"
+    TIMEOUT 120
+)
+
+add_executable(
+  reflect_dom_allocation_probe
+  dom/dom_allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_dom_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME dom.padded_string_allocation_failure
+  COMMAND reflect_dom_allocation_probe
+)
+set_tests_properties(
+  dom.padded_string_allocation_failure
+  PROPERTIES
+    LABELS "unit;dom"
+    TIMEOUT 120
+)
+
+add_executable(
   reflect_runtime_allocation_probe
   sanitize/runtime_allocation_probe.cpp
 )
@@ -209,6 +286,7 @@ target_link_libraries(
   reflect_runtime_allocation_probe
   PRIVATE reflect::reflect
 )
+reflect_enable_project_warnings(reflect_runtime_allocation_probe)
 add_test(
   NAME sanitize.runtime_allocation_failure
   COMMAND reflect_runtime_allocation_probe
@@ -219,6 +297,42 @@ set_tests_properties(
     LABELS "unit;sanitize"
     TIMEOUT 120
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" AND
+   CMAKE_SIZEOF_VOID_P EQUAL 8)
+  add_executable(
+    reflect_witness_fatal_fuzz_allocation_tests
+    sanitize/witness_fatal_fuzz_allocation_test.cpp
+  )
+  target_link_libraries(
+    reflect_witness_fatal_fuzz_allocation_tests
+    PRIVATE reflect::reflect
+  )
+  target_compile_definitions(
+    reflect_witness_fatal_fuzz_allocation_tests
+    PRIVATE REFLECTSAN_TEST_WRAP_NEW=1
+  )
+  target_link_options(
+    reflect_witness_fatal_fuzz_allocation_tests
+    PRIVATE "-Wl,--wrap=_Znwm"
+  )
+  add_test(
+    NAME sanitize.witness.fatal_allocation_exit
+    COMMAND reflect_witness_fatal_fuzz_allocation_tests fatal-exit-two
+  )
+  add_test(
+    NAME sanitize.witness.fuzz_replay_allocation
+    COMMAND reflect_witness_fatal_fuzz_allocation_tests fuzz-replay
+  )
+  set_tests_properties(
+    sanitize.witness.fatal_allocation_exit
+    sanitize.witness.fuzz_replay_allocation
+    PROPERTIES
+      LABELS "unit;sanitize"
+      TIMEOUT 120
+  )
+endif()
 
 add_executable(
   reflect_allocation_failure_tests
@@ -247,6 +361,7 @@ target_link_libraries(
   reflect_conversion_allocation_probe
   PRIVATE reflect::reflect
 )
+reflect_enable_project_warnings(reflect_conversion_allocation_probe)
 add_test(
   NAME builder.conversion_allocation_failure
   COMMAND reflect_conversion_allocation_probe
@@ -297,6 +412,63 @@ set_tests_properties(
     TIMEOUT 120
 )
 
+add_executable(
+  reflect_builder_allocation_probe
+  builder/allocation_probe.cpp
+)
+target_link_libraries(
+  reflect_builder_allocation_probe
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME builder.allocation_safety
+  COMMAND reflect_builder_allocation_probe
+)
+set_tests_properties(
+  builder.allocation_safety
+  PROPERTIES
+    LABELS "unit;builder"
+    TIMEOUT 120
+)
+
+add_executable(
+  reflect_builder_allocation_failure_tests
+  builder/allocation_failure_test.cpp
+)
+target_link_libraries(
+  reflect_builder_allocation_failure_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME builder.allocation_failure
+  COMMAND reflect_builder_allocation_failure_tests
+)
+set_tests_properties(
+  builder.allocation_failure
+  PROPERTIES
+    LABELS "unit;builder"
+    TIMEOUT 120
+)
+
+add_executable(
+  reflect_io_allocation_failure_tests
+  builder/io_allocation_failure_test.cpp
+)
+target_link_libraries(
+  reflect_io_allocation_failure_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME builder.io_allocation_failure
+  COMMAND reflect_io_allocation_failure_tests
+)
+set_tests_properties(
+  builder.io_allocation_failure
+  PROPERTIES
+    LABELS "unit;builder"
+    TIMEOUT 120
+)
+
 if(TARGET reflectsan_rt)
   add_executable(
     reflectsan_rt_c_tests
@@ -321,6 +493,7 @@ if(TARGET reflectsan_rt)
     reflectsan_rt_parity_tests
     PRIVATE reflect::reflect reflectsan_rt
   )
+  reflect_enable_project_warnings(reflectsan_rt_parity_tests)
   add_test(NAME sanitize.rt.abi_parity COMMAND reflectsan_rt_parity_tests)
 
   set_tests_properties(
@@ -336,6 +509,7 @@ if(TARGET reflectsan_rt)
     sanitize/artifact_probe.cpp
   )
   target_link_libraries(reflectsan_artifact_probe PRIVATE reflect::reflect)
+  reflect_enable_project_warnings(reflectsan_artifact_probe)
   add_test(
     NAME sanitize.artifacts.full
     COMMAND reflectsan_artifact_probe
@@ -373,22 +547,3 @@ if(TARGET reflectsan_rt)
       TIMEOUT 120
   )
 endif()
-
-add_executable(
-  reflect_builder_allocation_failure_tests
-  builder/allocation_failure_test.cpp
-)
-target_link_libraries(
-  reflect_builder_allocation_failure_tests
-  PRIVATE reflect::reflect
-)
-add_test(
-  NAME builder.allocation_failure
-  COMMAND reflect_builder_allocation_failure_tests
-)
-set_tests_properties(
-  builder.allocation_failure
-  PROPERTIES
-    LABELS "unit;builder"
-    TIMEOUT 120
-)

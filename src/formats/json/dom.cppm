@@ -37,8 +37,10 @@ inline constexpr char zero_padding[padded_bytes] = {};
 //
 // assign() and reserve() reuse the existing allocation when possible, so a
 // long-lived padded_string can stage a series of inputs without reallocating.
-// Allocating constructors and reserve() can throw std::bad_alloc or
-// std::length_error; malformed input bytes are never inspected by this type.
+// Allocating constructors, assign(), and reserve() can throw std::bad_alloc or
+// std::length_error; a throwing assign() leaves the previous size, content,
+// and zero padding unchanged. Malformed input bytes are never inspected by
+// this type.
 class padded_string {
  public:
   static constexpr std::size_t padding_bytes = padded_bytes;
@@ -74,22 +76,48 @@ class padded_string {
 
   // Replaces the content and keeps the existing allocation when its padded
   // capacity is already large enough. The padding is always zero-filled.
+  // If an allocation fails, the previous size, content, and zero padding are
+  // left unchanged.
   void assign(std::string_view bytes) {
+    if (bytes.empty()) {
+      if (!storage_.empty()) {
+        if (storage_.capacity() < padding_bytes) {
+          std::string replacement(padding_bytes, '\0');
+          storage_.swap(replacement);
+        } else {
+          storage_.resize(padding_bytes);
+          std::memset(storage_.data(), 0, padding_bytes);
+        }
+      }
+      size_ = 0;
+      return;
+    }
+    if (bytes.size() > storage_.max_size() - padding_bytes) {
+      throw std::length_error("padded_string capacity overflow");
+    }
     if (aliases_storage(bytes)) {
       const std::string staged{bytes};
       assign(std::string_view{staged});
       return;
     }
-    size_ = bytes.size();
-    if (bytes.empty()) {
-      if (!storage_.empty()) {
-        storage_.resize(padding_bytes);
-        std::memset(storage_.data(), 0, padding_bytes);
-      }
+    const std::size_t padded_size = bytes.size() + padding_bytes;
+    if (storage_.capacity() >= padded_size) {
+      // Resizing inside the existing capacity does not allocate. Update size_
+      // only after the content and zero padding are in place.
+      storage_.resize(padded_size);
+      std::memcpy(storage_.data(), bytes.data(), bytes.size());
+      std::memset(storage_.data() + bytes.size(), 0, padding_bytes);
+      size_ = bytes.size();
       return;
     }
-    storage_.assign(bytes);
-    storage_.resize(bytes.size() + padding_bytes, '\0');
+    // Build the complete padded buffer before swapping it in so a failed
+    // allocation leaves the previous value intact.
+    std::string replacement;
+    replacement.reserve(padded_size);
+    replacement.assign(bytes);
+    replacement.append(padding_bytes, '\0');
+    storage_.swap(replacement);
+    size_ = bytes.size();
   }
 
   // Ensures the next assign() of at most `bytes` bytes does not reallocate.

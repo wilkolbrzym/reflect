@@ -133,15 +133,32 @@ struct error {
 ### `locate_error`
 
 ```cpp
+inline constexpr std::uint32_t next_error_line(std::uint32_t line) noexcept;
 inline void locate_error(std::string_view input, error& value) noexcept;
+inline void locate_error(std::string_view input, error& value,
+                         error_location_cache& cache) noexcept;
 ```
 
 Fills `line` and `column` from `value.offset`. If `value.line != 0`, the call
 returns immediately and preserves existing location fields. Offsets beyond
 `input.size()` are treated as `input.size()` for line/column calculation; the
 stored `error::offset` itself is not modified. An empty input with offset 0
-locates at line 1, column 1. Column values saturate at
-`std::uint32_t` max. This function is pure and thread-safe.
+locates at line 1, column 1. Line increments saturate at `std::uint32_t` max
+(`next_error_line(max) == max`, never wrapping to 0 or 1); column values
+saturate at `std::uint32_t` max as well. The plain overload is pure and
+thread-safe.
+
+`error_location_cache` holds an incremental locator cursor for repeated
+diagnostics over one input view. Calls with the same input and non-decreasing
+offsets scan only newly covered bytes, so locating repeated failed accesses is
+linear in input size; repeated offsets scan nothing and earlier offsets rescan
+from byte 0 without moving the cursor backwards. Results for `offset`, `line`,
+and `column` are identical to the plain overload. The backing buffer contents
+must remain unchanged while the cache is active; passing a different data
+pointer or size resets the cache automatically, but callers must call
+`cache.reset()` after mutating or rebinding the buffer in place, including
+same-address same-size mutations. A cache tied to one input must not be shared
+across threads without external synchronization.
 
 ### `format_error`
 
@@ -479,6 +496,8 @@ node indices are 0-based and node 0 is always the initial null node.
 class builder {
  public:
   builder();
+  void adopt(document&& storage);
+  document release_document();
 
   std::uint32_t make_null();
   std::uint32_t make_bool(bool value);
@@ -509,17 +528,44 @@ class builder {
   are copied into the document text arena; `make_array_from` and
   `make_object_from` treat a null pointer as count 0 and copy the supplied
   entries/elements.
-- Builder storage uses 32-bit offsets, lengths, indices, and counts. `reserve`,
-  append, and container-making methods throw `std::length_error`
-  (`document nodes|text|elements|members exceed 32-bit storage limit`) instead
-  of truncating when a requested capacity, count, or append would exceed
-  `std::numeric_limits<std::uint32_t>::max()`.
+- `adopt(storage)` moves `storage` into the builder, clears its node, element,
+  member, and text contents and any borrowed-source state while retaining the
+  buffers' capacities, resets the root index to 0, and starts a fresh document
+  with null node 0. `storage` is left in a moved-from state.
+- `release_document()` moves the in-progress document out without finishing
+  it: no final storage-limit validation, null-node insertion, or root fallback
+  is applied, and the builder is left in its default empty state. Parser
+  fallback paths use it to detach partial state without finalizing it; a
+  subsequent `adopt()` on the released document reuses its allocated capacity.
+- Builder storage uses 32-bit offsets, lengths, indices, and counts, with
+  `std::numeric_limits<std::uint32_t>::max()` as the limit of each node, text,
+  element, and member store. Bulk operations validate before mutating and
+  throw `std::length_error` with message
+  `document nodes|text|elements|members exceed 32-bit storage limit` instead of
+  truncating: `reserve` rejects requested capacities above the ceiling;
+  `make_array` and `make_array_from` validate the resulting element count;
+  `make_object` and `make_object_from` validate the resulting member count and
+  total key bytes against the text limit; `make_object_from_ranges` validates
+  the resulting member count; `make_array_since` validates its mark and the
+  current element count; `make_object_since` validates its mark, the current
+  member count, and the current text size; and `finish` validates all four
+  final store sizes. Individual append paths do not check every growth on each
+  call: `make_null`, `make_bool`, `make_int64`, `make_double`, `make_string`,
+  `make_string_range`, `make_double_range`, `append_text`, `bind_source`,
+  `bind_source_external`, `push_element`, and `push_member_range` perform no
+  storage-limit check, while `push_member` checks only key text growth and not
+  member count. Growth past a 32-bit ceiling through those append paths is
+  rejected by `finish()` (or by `make_*_since` or container finalization where
+  applicable) rather than by the append call itself; callers must keep every
+  store within `std::numeric_limits<std::uint32_t>::max()`. Allocation
+  failures from underlying storage growth can propagate as `std::bad_alloc`.
 - `reserve` only grows capacity for non-zero capacities larger than current
   capacity.
-- `finish(root_index)` moves the document out. If no nodes exist, a null node 0
-  is created. Root indices outside the node range fall back to 0. Unreachable
-  nodes are retained. A moved-from builder can be reused; the unattached state
-  starts with a fresh null node on the next append.
+- `finish(root_index)` validates the final store sizes and moves the document
+  out. If no nodes exist, a null node 0 is created. Root indices outside the
+  node range fall back to 0. Unreachable nodes are retained. A moved-from
+  builder can be reused; the unattached state starts with a fresh null node on
+  the next append.
 - The builder is not thread-safe; use one builder per thread. A separate
   builder's `finish` result is immutable and safe for concurrent reads.
 
@@ -534,6 +580,7 @@ construction surface; callers constructing documents directly should prefer
 std::uint32_t make_double_range(std::uint32_t offset, std::uint32_t length);
 
 std::uint32_t bind_source(std::string_view source);
+std::uint32_t bind_source_external(std::string_view source);
 std::uint32_t make_string_range(std::uint32_t offset, std::uint32_t length);
 std::uint32_t append_text(std::string_view text);
 std::string_view text_view(std::uint32_t offset,
@@ -577,10 +624,18 @@ void set_member_value_index(std::size_t index, std::uint32_t value) noexcept;
 Semantics and caveats:
 
 - `bind_source` copies source bytes into the text arena and returns the base
-  offset; ranges created with `make_string_range`/`push_member_range` refer to
-  that arena. `append_text` copies text and returns its base offset. Text
-  ranges remain valid while the finished document is alive, including across
-  moves.
+  offset; ranges created with `make_string_range`, `make_double_range`, or
+  `push_member_range` refer to that arena. `append_text` copies text and
+  returns its base offset. Text ranges remain valid while the finished
+  document is alive, including across moves.
+- `bind_source_external` stores `source` as the document's borrowed source and,
+  when `source.size()` is below the 2^31-byte external-offset threshold,
+  returns a flagged base offset. Unescaped string, key, and raw-number ranges
+  that use that base refer directly to `source`, while escaped or decoded text
+  still uses the document text arena. The caller must keep `source` alive and
+  unmodified until the document is destroyed. Sources at or above the external
+  offset threshold fall back to `bind_source` and are copied into the text
+  arena.
 - `make_double_range` creates a floating node whose `double` is lazily decoded
   from the bound text range on each `as_double()` read. Invalid, non-finite,
   or out-of-bounds ranges read as `0.0`. Negative zero keeps its sign.

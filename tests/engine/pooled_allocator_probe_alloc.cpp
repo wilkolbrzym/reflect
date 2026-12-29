@@ -2,6 +2,14 @@
 #include <cstdlib>
 #include <new>
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#else
+#define REFLECT_NOINLINE
+#endif
+
 namespace {
 thread_local bool fail_pool_state_allocation = false;
 }  // namespace
@@ -47,17 +55,17 @@ void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
   }
 }
 
-[[gnu::noinline]] void operator delete(void* pointer) noexcept {
+REFLECT_NOINLINE void operator delete(void* pointer) noexcept {
   std::free(pointer);
 }
-[[gnu::noinline]] void operator delete[](void* pointer) noexcept {
+REFLECT_NOINLINE void operator delete[](void* pointer) noexcept {
   std::free(pointer);
 }
-[[gnu::noinline]] void operator delete(void* pointer,
+REFLECT_NOINLINE void operator delete(void* pointer,
                                         std::size_t) noexcept {
   std::free(pointer);
 }
-[[gnu::noinline]] void operator delete[](void* pointer,
+REFLECT_NOINLINE void operator delete[](void* pointer,
                                           std::size_t) noexcept {
   std::free(pointer);
 }

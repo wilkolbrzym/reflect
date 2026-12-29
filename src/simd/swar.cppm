@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -98,7 +112,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
 
 // Portable word-at-a-time classifier: eight 8-byte words per 64-byte block.
 // All masks are exact for every byte value 0..255.
-[[gnu::noinline]] block_masks classify_block_swar(const char* data) noexcept {
+REFLECT_NOINLINE block_masks classify_block_swar(const char* data) noexcept {
   using namespace swar_detail;
   const std::uint64_t ws_space = splat(' ');
   const std::uint64_t ws_tab = splat('\t');
@@ -145,7 +159,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
 
 // Word-at-a-time scan for the first byte outside the plain ASCII range
 // 0x20..0x7F, except quote and backslash.
-[[gnu::noinline]] std::size_t scan_plain_run_swar(std::string_view text,
+REFLECT_NOINLINE std::size_t scan_plain_run_swar(std::string_view text,
                                                    std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
@@ -184,7 +198,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
 // Returns a 64-bit mask marking string-escape bytes in one block: control
 // bytes (< 0x20), '"' and '\\', plus bytes >= 0x80 when escape_non_ascii is
 // true.
-[[gnu::noinline]] std::uint64_t escape_block_mask_swar(
+REFLECT_NOINLINE std::uint64_t escape_block_mask_swar(
     const char* data, bool escape_non_ascii) noexcept {
   using namespace swar_detail;
   const std::uint64_t ch_quote = splat('"');
@@ -206,7 +220,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
 
 // Word-at-a-time scan for the first string-escape byte. Bytes >= 0x80 only stop
 // the scan when escape_non_ascii is true; otherwise they pass through.
-[[gnu::noinline]] std::size_t scan_escape_run_swar(
+REFLECT_NOINLINE std::size_t scan_escape_run_swar(
     std::string_view text, std::size_t pos, bool escape_non_ascii) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
@@ -246,7 +260,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
 }
 
 // Word-at-a-time skip over the four whitespace bytes.
-[[gnu::noinline]] std::size_t skip_whitespace_swar(std::string_view text,
+REFLECT_NOINLINE std::size_t skip_whitespace_swar(std::string_view text,
                                                    std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
@@ -289,7 +303,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
 // obligations survive across calls through `utf8_state`. Any violation sets
 // the sticky failure flag; the fast vector kernels are checked against this
 // independent implementation in tests.
-[[gnu::noinline]] bool utf8_check_blocks_swar(
+REFLECT_NOINLINE bool utf8_check_blocks_swar(
     const char* data, std::size_t block_count, utf8_state& state) noexcept {
   if (state.failed) {
     return false;
@@ -366,7 +380,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
   return true;
 }
 
-[[gnu::noinline]] bool utf8_check_ascii_swar(utf8_state& state) noexcept {
+REFLECT_NOINLINE bool utf8_check_ascii_swar(utf8_state& state) noexcept {
   if (state.failed) {
     return false;
   }
@@ -377,7 +391,7 @@ inline constexpr std::uint64_t non_ascii_high_bits(std::uint64_t value) noexcept
   return true;
 }
 
-[[gnu::noinline]] bool utf8_finish_swar(const utf8_state& state) noexcept {
+REFLECT_NOINLINE bool utf8_finish_swar(const utf8_state& state) noexcept {
   return !state.failed && state.scalar_expected == 0;
 }
 

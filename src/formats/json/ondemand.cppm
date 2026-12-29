@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <atomic>
 #include <bit>
 #include <charconv>
@@ -73,13 +87,13 @@ namespace detail {
 // Local always-inline wrappers: scanner::token's helper methods live in an
 // imported module and are not inlined by GCC without LTO, so hot tape loops
 // inspect the token kind directly instead.
-[[gnu::always_inline]] inline bool token_is_container(
+REFLECT_ALWAYS_INLINE bool token_is_container(
     const scanner::token& item) noexcept {
   return item.kind == scanner::token_kind::array ||
          item.kind == scanner::token_kind::object;
 }
 
-[[gnu::always_inline]] inline bool token_is_string(
+REFLECT_ALWAYS_INLINE bool token_is_string(
     const scanner::token& item) noexcept {
   return item.kind == scanner::token_kind::string ||
          item.kind == scanner::token_kind::string_escaped;
@@ -277,7 +291,7 @@ inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
 // Short decimal integer parse for validated number tokens. Handles the full
 // signed 64-bit range with an inline digit loop so hot on-demand reads do not
 // cross the module boundary for the SIMD digit core.
-[[gnu::always_inline]] inline bool parse_i64_ascii_short(
+REFLECT_ALWAYS_INLINE bool parse_i64_ascii_short(
     const char* data, std::size_t size, std::int64_t& out) noexcept {
   if (size == 0) {
     return false;
@@ -397,7 +411,7 @@ inline std::optional<number_type> classify_number_lexeme(
 // Short byte equality used for interning-free desktop field names. Avoids a
 // libc memcmp call for the common 1..16 byte key case with exact or
 // overlapping loads.
-[[gnu::always_inline]] inline bool bytes_equal(const char* left,
+REFLECT_ALWAYS_INLINE bool bytes_equal(const char* left,
                                                const char* right,
                                                std::size_t size) noexcept {
   if (size == 8) {
@@ -458,7 +472,7 @@ inline std::optional<number_type> classify_number_lexeme(
 
 // Compile-time-sized key comparison for the common literal member lookup.
 template <std::size_t Size>
-[[gnu::always_inline]] inline bool bytes_equal_fixed(const char* left,
+REFLECT_ALWAYS_INLINE bool bytes_equal_fixed(const char* left,
                                                      const char* right) noexcept {
   if constexpr (Size == 0) {
     return true;
@@ -525,7 +539,7 @@ struct fixed_key_words {
 };
 
 template <std::size_t Size>
-[[gnu::always_inline]] inline fixed_key_words<Size> load_fixed_key(
+REFLECT_ALWAYS_INLINE fixed_key_words<Size> load_fixed_key(
     const char* data) noexcept {
   fixed_key_words<Size> out;
   if constexpr (Size == 1) {
@@ -565,7 +579,7 @@ template <std::size_t Size>
 // Deterministic key hash for the on-demand object lookup cache. Reads only
 // the exact key bytes (never past the end) so caller-owned string_views and
 // unpadded input slices are both safe. Equal byte strings always hash equal.
-[[gnu::always_inline]] inline std::uint32_t hash_key_bytes(
+REFLECT_ALWAYS_INLINE std::uint32_t hash_key_bytes(
     const char* data, std::size_t size) noexcept {
   constexpr std::uint64_t mix_constant = 0xbf58476d1ce4e5b9ULL;
   if (size <= 8) {
@@ -835,7 +849,7 @@ inline bool fast_decimal_to_double(std::string_view text,
   return engine::detail::parse_fast_decimal_token(text, out);
 }
 
-[[gnu::noinline]] inline double parse_double_lexeme_slow(
+REFLECT_NOINLINE inline double parse_double_lexeme_slow(
     std::string_view lexeme) noexcept {
   std::int64_t integer = 0;
   if (parse_i64_ascii_short(lexeme.data(), lexeme.size(), integer)) {
@@ -879,7 +893,7 @@ inline double parse_double_lexeme(std::string_view lexeme) noexcept {
 // Strict UTF-8 validation for one non-ASCII sequence, matching the scanner's
 // decoder (rejects overlong, surrogate, truncated, and out-of-range forms).
 // Returns the sequence length in bytes or 0 when invalid.
-[[gnu::always_inline]] inline std::size_t utf8_sequence_length(
+REFLECT_ALWAYS_INLINE std::size_t utf8_sequence_length(
     const char* bytes, const char* end) noexcept {
   const unsigned char lead = static_cast<unsigned char>(*bytes);
   if (lead < 0xC2U || lead > 0xF4U) {
@@ -946,12 +960,12 @@ class direct_reader {
         validate_utf8_{options.validate_utf8} {}
 
   template <class T>
-  [[gnu::always_inline]] inline bool read(T& out) {
+  REFLECT_ALWAYS_INLINE bool read(T& out) {
     return parse_value(out) && pos_ == size_;
   }
 
  private:
-  [[gnu::always_inline]] inline bool consume(char expected) noexcept {
+  REFLECT_ALWAYS_INLINE bool consume(char expected) noexcept {
     if (pos_ < size_ && data_[pos_] == expected) {
       ++pos_;
       return true;
@@ -959,7 +973,7 @@ class direct_reader {
     return false;
   }
 
-  [[gnu::always_inline]] inline bool enter() noexcept {
+  REFLECT_ALWAYS_INLINE bool enter() noexcept {
     if (depth_ >= max_depth_) {
       return false;
     }
@@ -967,9 +981,9 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline void leave() noexcept { --depth_; }
+  REFLECT_ALWAYS_INLINE void leave() noexcept { --depth_; }
 
-  [[gnu::always_inline]] inline bool read_bool(bool& out) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_bool(bool& out) noexcept {
     const char* const cursor = data_ + pos_;
     if (size_ - pos_ >= 4U && cursor[0] == 't' && cursor[1] == 'r' &&
         cursor[2] == 'u' && cursor[3] == 'e') {
@@ -986,7 +1000,7 @@ class direct_reader {
     return false;
   }
 
-  [[gnu::always_inline]] inline bool try_null() noexcept {
+  REFLECT_ALWAYS_INLINE bool try_null() noexcept {
     const char* const cursor = data_ + pos_;
     if (size_ - pos_ >= 4U && cursor[0] == 'n' && cursor[1] == 'u' &&
         cursor[2] == 'l' && cursor[3] == 'l') {
@@ -1007,7 +1021,7 @@ class direct_reader {
   // identical stop-byte semantics. Runs shorter than that keep using SWAR so
   // the SIMD kernel's scalar tail never replaces faster word scans. The
   // out-of-line continuation keeps the short-string hot path unchanged.
-  [[gnu::always_inline]] inline bool find_string_end(const char* start,
+  REFLECT_ALWAYS_INLINE bool find_string_end(const char* start,
                                                      const char*& end_out) noexcept {
     const char* const base = data_;
     const char* const end = base + size_;
@@ -1085,7 +1099,7 @@ class direct_reader {
   // The first segment starts in SIMD mode because the caller already scanned
   // 64 plain bytes; segments introduced after a UTF-8 sequence use a fresh
   // 64-byte SWAR prefix before dispatching to SIMD again.
-  [[gnu::noinline]] bool find_string_end_simd(const char* start,
+  REFLECT_NOINLINE bool find_string_end_simd(const char* start,
                                               const char*& end_out) noexcept {
     const char* const base = data_;
     const char* const end = base + size_;
@@ -1169,7 +1183,7 @@ class direct_reader {
     }
   }
 
-  [[gnu::always_inline]] inline bool read_plain_string(std::string_view& out) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_plain_string(std::string_view& out) noexcept {
     if (pos_ >= size_ || data_[pos_] != '"') {
       return false;
     }
@@ -1184,7 +1198,7 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool read_uint(std::uint64_t& out, bool& negative) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_uint(std::uint64_t& out, bool& negative) noexcept {
     if (pos_ >= size_) {
       return false;
     }
@@ -1232,7 +1246,7 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool read_i64(std::int64_t& out) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_i64(std::int64_t& out) noexcept {
     std::uint64_t magnitude = 0;
     bool negative = false;
     if (!read_uint(magnitude, negative)) {
@@ -1257,7 +1271,7 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool read_double(double& out) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_double(double& out) noexcept {
     if (pos_ >= size_) {
       return false;
     }
@@ -1279,7 +1293,7 @@ class direct_reader {
     pos_ = static_cast<std::size_t>(parsed.end - base);
     return true;
   }
-  [[gnu::always_inline]] inline static bool same_bytes(std::string_view left,
+  REFLECT_ALWAYS_INLINE static bool same_bytes(std::string_view left,
                          std::string_view right) noexcept {
     return left.size() == right.size() &&
            (left.empty() ||
@@ -1288,7 +1302,7 @@ class direct_reader {
 
 
 
-  [[gnu::noinline]] bool match_key_general(std::string_view expected) noexcept {
+  REFLECT_NOINLINE bool match_key_general(std::string_view expected) noexcept {
     if (pos_ >= size_ || data_[pos_] != '"') {
       return false;
     }
@@ -1307,7 +1321,7 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool match_key(std::string_view expected) noexcept {
+  REFLECT_ALWAYS_INLINE bool match_key(std::string_view expected) noexcept {
     if (pos_ >= size_ || data_[pos_] != '"') {
       return false;
     }
@@ -1335,7 +1349,7 @@ class direct_reader {
 
   template <std::size_t FieldIndex, std::size_t FieldCount, class T,
             class Tuple>
-  [[gnu::always_inline]] inline bool parse_struct_field(
+  REFLECT_ALWAYS_INLINE bool parse_struct_field(
       T& out, const Tuple& descriptors) {
     if constexpr (FieldIndex >= FieldCount) {
       return true;
@@ -1358,7 +1372,7 @@ class direct_reader {
   }
 
   template <class T, class Tuple, std::size_t... Index>
-  [[gnu::always_inline]] inline bool parse_struct(T& out, const Tuple& descriptors,
+  REFLECT_ALWAYS_INLINE bool parse_struct(T& out, const Tuple& descriptors,
                     std::index_sequence<Index...>) {
     if (!consume('{')) {
       return false;
@@ -1374,7 +1388,7 @@ class direct_reader {
   }
 
   template <std::size_t ElementIndex, std::size_t ElementCount, class T>
-  [[gnu::always_inline]] inline bool parse_fixed_element(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_fixed_element(T& out) {
     if constexpr (ElementIndex >= ElementCount) {
       return true;
     } else {
@@ -1392,7 +1406,7 @@ class direct_reader {
   }
 
   template <class T, std::size_t... Index>
-  [[gnu::always_inline]] inline bool parse_fixed(T& out, std::index_sequence<Index...>) {
+  REFLECT_ALWAYS_INLINE bool parse_fixed(T& out, std::index_sequence<Index...>) {
     if (!consume('[')) {
       return false;
     }
@@ -1407,7 +1421,7 @@ class direct_reader {
   }
 
   template <class T>
-  [[gnu::always_inline]] inline bool parse_vector(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_vector(T& out) {
     using element_type = typename vector_traits<T>::value_type;
     out.clear();
     if (!consume('[')) {
@@ -1459,7 +1473,7 @@ class direct_reader {
   }
 
   template <class T>
-  [[gnu::always_inline]] inline bool parse_map(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_map(T& out) {
     using key_type = typename map_traits<T>::key_type;
     if constexpr (!is_string_key_v<key_type> ||
                   !std::is_same_v<bare_t<key_type>, std::string>) {
@@ -1512,7 +1526,7 @@ class direct_reader {
   }
 
   template <class E>
-  [[gnu::always_inline]] inline bool parse_enum(E& out) {
+  REFLECT_ALWAYS_INLINE bool parse_enum(E& out) {
     if constexpr (has_enum_table<E>) {
       std::string_view text;
       if (!read_plain_string(text)) {
@@ -1546,7 +1560,7 @@ class direct_reader {
   }
 
   template <class T>
-  [[gnu::always_inline]] inline bool parse_optional(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_optional(T& out) {
     if (try_null()) {
       out = std::nullopt;
       return true;
@@ -1556,7 +1570,7 @@ class direct_reader {
   }
 
   template <class T>
-  [[gnu::always_inline]] inline bool parse_value(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_value(T& out) {
     using bare = bare_t<T>;
     if constexpr (std::is_same_v<bare, bool>) {
       return read_bool(out);
@@ -1712,7 +1726,8 @@ class document {
         validate_utf8_(other.validate_utf8_),
         lookup_cache_(std::move(other.lookup_cache_)),
         lookup_cache_next_(other.lookup_cache_next_),
-        position_cache_(std::move(other.position_cache_)) {
+        position_cache_(std::move(other.position_cache_)),
+        location_cache_(std::move(other.location_cache_)) {
     refresh_token_view();
     other.tokens_ = nullptr;
     other.token_count_ = 0;
@@ -1728,6 +1743,7 @@ class document {
       lookup_cache_ = std::move(other.lookup_cache_);
       lookup_cache_next_ = other.lookup_cache_next_;
       position_cache_ = std::move(other.position_cache_);
+      location_cache_ = std::move(other.location_cache_);
       refresh_token_view();
       other.tokens_ = nullptr;
       other.token_count_ = 0;
@@ -1744,7 +1760,10 @@ class document {
       const engine::format::parse_options& options = {});
 
   // Internal: used by owning_document after moving its backing storage.
-  void rebind_input(std::string_view input) noexcept { input_ = input; }
+  void rebind_input(std::string_view input) noexcept {
+    input_ = input;
+    location_cache_.reset();
+  }
 
   std::string_view input() const noexcept { return input_; }
   std::size_t size() const noexcept { return input_.size(); }
@@ -1874,8 +1893,16 @@ class document {
                             static_cast<std::size_t>(item.end - item.begin)};
   }
 
-  std::string_view decode_token(const scanner::token& item) const noexcept;
+  // Decodes an escaped string token into the per-document cache. Throws
+  // std::bad_alloc when the decode or cache growth cannot allocate. The
+  // noexcept overload reports allocation failure through its return value so
+  // noexcept accessors never treat a failed decode as an empty string.
+  std::string_view decode_token(const scanner::token& item) const;
+  bool try_decode_token(const scanner::token& item,
+                        std::string_view& decoded) const noexcept;
   std::string_view string_content(const scanner::token& item) const;
+  bool try_string_content(const scanner::token& item,
+                          std::string_view& decoded) const noexcept;
 
   static constexpr std::uint32_t no_cache_token = 0xFFFFFFFFU;
   static constexpr std::uint32_t cache_slots = 4U;
@@ -1998,7 +2025,7 @@ class document {
                ? 0U
                : 1U + (container_index % (cache_slots - 1U));
   }
-  [[gnu::always_inline]] inline static bool position_slot_lookup(
+  REFLECT_ALWAYS_INLINE static bool position_slot_lookup(
       const position_cache_slot& slot, std::uint32_t container_index,
       std::uint32_t target, std::uint32_t& out_token) noexcept {
     if (slot.container_token.load(std::memory_order_relaxed) !=
@@ -2071,6 +2098,7 @@ class document {
                            std::uint32_t container_index,
                            std::size_t target_index, bool object_keys,
                            std::uint32_t& out_token) const noexcept;
+  void locate_error(engine::error& out) const noexcept;
 
   std::string_view input_;
   scanner::structural_index index_;
@@ -2100,13 +2128,16 @@ class document {
   // duplicate policy remain authoritative on every probe. Cache mutation is
   // synchronized per cache so concurrent const readers may share a document;
   // the locks are initialized clear by the destination on moves, which
-  // require exclusive access.
+  // require exclusive access. location_cache_ reuses the incremental locator
+  // cursor for repeated failure diagnostics and its lock is a leaf.
   mutable std::atomic_flag decode_cache_lock_ = ATOMIC_FLAG_INIT;
   mutable std::atomic_flag lookup_cache_lock_ = ATOMIC_FLAG_INIT;
   mutable std::atomic_flag position_cache_lock_ = ATOMIC_FLAG_INIT;
+  mutable std::atomic_flag location_cache_lock_ = ATOMIC_FLAG_INIT;
   mutable std::array<lookup_cache_slot, cache_slots> lookup_cache_;
   mutable std::uint32_t lookup_cache_next_ = 0;
   mutable std::array<position_cache_slot, cache_slots> position_cache_;
+  mutable engine::error_location_cache location_cache_;
 };
 
 // Raw string token handle with both raw (still escaped) and decoded views.
@@ -2381,8 +2412,22 @@ struct value_access {
     return doc.string_content(item);
   }
 
+  static bool try_content_of(const document& doc,
+                             const scanner::token& item,
+                             std::string_view& decoded) noexcept {
+    return doc.try_string_content(item, decoded);
+  }
+
   static engine::format::duplicate_keys policy_of(const document& doc) noexcept {
     return doc.duplicate_policy_;
+  }
+
+  static void locate_error(const value& input, engine::error& out) noexcept {
+    if (input.doc_ != nullptr) {
+      input.doc_->locate_error(out);
+    } else {
+      engine::locate_error(std::string_view{}, out);
+    }
   }
 };
 
@@ -2391,8 +2436,20 @@ struct value_access {
     std::string path = {}) {
   engine::error out{input.offset(), std::move(message), code, 0, 0,
                     std::move(path)};
-  engine::locate_error(input.source(), out);
+  value_access::locate_error(input, out);
   return std::unexpected<engine::error>{std::move(out)};
+}
+
+// Copies a short fixed diagnostic without attempting a heap allocation. The
+// copy is performed only when the empty string's existing inline capacity can
+// hold the literal; otherwise the result stays empty. Used by noexcept
+// allocation-failure fallbacks so they never allocate a message.
+inline std::string allocation_free_message(std::string_view text) noexcept {
+  std::string out;
+  if (text.size() <= out.capacity()) {
+    out.assign(text.data(), text.size());
+  }
+  return out;
 }
 
 template <class Int>
@@ -2806,7 +2863,11 @@ inline std::string_view raw_json_string::value() const noexcept {
   if (doc_ == nullptr || token_ == nullptr || !token_is_string(*token_)) {
     return {};
   }
-  return doc_->string_content(*token_);
+  std::string_view decoded;
+  if (!doc_->try_string_content(*token_, decoded)) {
+    return {};
+  }
+  return decoded;
 }
 
 inline bool raw_json_string::empty() const noexcept {
@@ -3027,12 +3088,11 @@ inline std::string_view value::as_string() const noexcept {
   if (item == nullptr || doc_ == nullptr || !token_is_string(*item)) {
     return {};
   }
-  if (item->kind == scanner::token_kind::string) {
-    return std::string_view{
-        doc_->input_.data() + item->begin + 1,
-        static_cast<std::size_t>(item->end - item->begin - 2)};
+  std::string_view decoded;
+  if (!doc_->try_string_content(*item, decoded)) {
+    return {};
   }
-  return doc_->string_content(*item);
+  return decoded;
 }
 
 inline array_view value::as_array() const noexcept { return elements(); }
@@ -3040,11 +3100,12 @@ inline array_view value::as_array() const noexcept { return elements(); }
 inline object_view value::as_object() const noexcept { return members(); }
 
 inline engine::result<std::string_view> value::get_string() const {
-  if (!is_string()) {
+  const scanner::token* item = token();
+  if (item == nullptr || doc_ == nullptr || !token_is_string(*item)) {
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected string");
   }
-  return as_string();
+  return doc_->string_content(*item);
 }
 
 inline engine::result<std::int64_t> value::get_int64() const {
@@ -3226,7 +3287,7 @@ inline std::size_t value::size() const noexcept {
 inline bool value::empty() const noexcept { return size() == 0; }
 
 template <std::size_t FixedSize>
-[[gnu::always_inline]] inline value value::find_key_scan(
+REFLECT_ALWAYS_INLINE value value::find_key_scan(
     const char* key_data, std::size_t key_size) const noexcept {
   const scanner::token* item = token();
   if (item == nullptr || item->kind != scanner::token_kind::object ||
@@ -3269,6 +3330,7 @@ template <std::size_t FixedSize>
     const scanner::token& key_token = cursor[0];
     const scanner::token& value_token = cursor[1];
     bool matches = false;
+    std::string_view decoded;
     if (key_token.kind == scanner::token_kind::string) {
       const std::size_t length =
           static_cast<std::size_t>(key_token.end - key_token.begin - 2);
@@ -3295,8 +3357,7 @@ template <std::size_t FixedSize>
              (stored[0] == key_first &&
               detail::bytes_equal(stored, key_data, key_size)));
       }
-    } else {
-      const std::string_view decoded = doc_->string_content(key_token);
+    } else if (doc_->try_string_content(key_token, decoded)) {
       if constexpr (FixedSize != 0) {
         if (decoded.size() == FixedSize) {
           if constexpr (FixedSize <= 16) {
@@ -3465,16 +3526,16 @@ inline bool contains(const owning_document& doc, std::string_view pointer) {
 }
 
 inline value value::at(std::string_view pointer) const noexcept {
-  // Pointer decoding and diagnostic construction allocate; keep the noexcept
-  // accessor from terminating on allocation failure and fall back to an
-  // invalid handle instead.
+  // Pointer decoding and lookup diagnostics allocate; keep this noexcept
+  // accessor from terminating on allocation failure and return an invalid
+  // handle instead.
   try {
     engine::result<value> resolved = detail::resolve_pointer(*this, pointer);
     if (!resolved) {
       return {};
     }
     return *resolved;
-  } catch (...) {
+  } catch (const std::bad_alloc&) {
     return {};
   }
 }
@@ -3503,7 +3564,11 @@ inline std::string_view value::key_at(
   if (key_token == nullptr) {
     return {};
   }
-  return doc_->string_content(*key_token);
+  std::string_view decoded;
+  if (!doc_->try_string_content(*key_token, decoded)) {
+    return {};
+  }
+  return decoded;
 }
 
 inline array_view value::elements() const noexcept {
@@ -3581,8 +3646,11 @@ inline member_view object_view::iterator::operator*() const noexcept {
     return member_view{std::string_view{}, value{}};
   }
   const scanner::token& key_token = *key_;
-  return member_view{doc_->string_content(key_token),
-                     value(doc_, key_ + 1)};
+  std::string_view decoded;
+  if (!doc_->try_string_content(key_token, decoded)) {
+    return member_view{std::string_view{}, value{}};
+  }
+  return member_view{decoded, value(doc_, key_ + 1)};
 }
 
 inline object_view::iterator& object_view::iterator::operator++() noexcept {
@@ -3665,8 +3733,10 @@ inline bool object_lookup::key_matches(const scanner::token& key_token,
     }
   }
   if (key_token.kind == scanner::token_kind::string_escaped) {
-    const std::string_view decoded =
-        detail::value_access::content_of(*doc_, key_token);
+    std::string_view decoded;
+    if (!detail::value_access::try_content_of(*doc_, key_token, decoded)) {
+      return false;
+    }
     if constexpr (FixedSize != 0) {
       return decoded.size() == FixedSize &&
              detail::bytes_equal_fixed<FixedSize>(decoded.data(), key_data);
@@ -3684,7 +3754,7 @@ inline bool object_lookup::key_matches(const scanner::token& key_token,
   return false;
 }
 
-[[gnu::always_inline]] inline void object_lookup::advance() noexcept {
+REFLECT_ALWAYS_INLINE void object_lookup::advance() noexcept {
   if (cursor_ == nullptr || cursor_ >= end_ || cursor_ + 1 >= end_) {
     cursor_ = end_;
     position_ = count_;
@@ -3721,15 +3791,18 @@ inline bool object_lookup::key_matches(const scanner::token& key_token,
 template <std::size_t FixedSize>
 inline engine::result<value> object_lookup::find_field_impl(
     const char* key_data, std::size_t key_size, bool unordered) noexcept {
-  // Missing-key diagnostics allocate both the message and the error strings.
-  // Catch allocation failure so the noexcept cursor reports a deterministic
-  // error result instead of terminating; the fallback leaves message/path
-  // empty and keeps the error code and source location intact.
+  // Decoding escaped keys and building missing-key diagnostics can allocate.
+  // Keep the noexcept cursor from terminating on std::bad_alloc and fall back
+  // to a deterministic error result with the source location preserved. The
+  // fallback messages are short fixed literals copied without attempting a
+  // heap allocation: type_mismatch keeps "expected object", while missing_key
+  // uses "missing key" when the full "missing key '<key>'" diagnostic cannot
+  // be allocated.
   try {
     if (!object_valid_) {
-      return detail::fail_on(value(doc_, object_),
-                             engine::error_code::type_mismatch,
-                             "expected object");
+      return detail::fail_on(
+          value(doc_, object_), engine::error_code::type_mismatch,
+          detail::allocation_free_message("expected object"));
     }
     const scanner::token* const resume = cursor_;
     while (cursor_ < end_) {
@@ -3769,13 +3842,15 @@ inline engine::result<value> object_lookup::find_field_impl(
     return detail::fail_on(value(doc_, object_),
                            engine::error_code::missing_key,
                            std::move(message));
-  } catch (...) {
+  } catch (const std::bad_alloc&) {
     value at(doc_, object_);
+    const bool valid_object = object_valid_;
     engine::error fallback{
         at.offset(),
-        std::string{},
-        object_valid_ ? engine::error_code::missing_key
-                      : engine::error_code::type_mismatch,
+        detail::allocation_free_message(valid_object ? "missing key"
+                                                     : "expected object"),
+        valid_object ? engine::error_code::missing_key
+                     : engine::error_code::type_mismatch,
         0,
         0,
         std::string{}};
@@ -3847,7 +3922,7 @@ engine::result<T> value::to() const {
 // document definitions
 
 inline std::string_view document::decode_token(
-    const scanner::token& item) const noexcept {
+    const scanner::token& item) const {
   const cache_guard guard{decode_cache_lock_};
   const std::size_t mask =
       decoded_table_.empty() ? 0 : decoded_table_.size() - 1;
@@ -3870,65 +3945,82 @@ inline std::string_view document::decode_token(
       slot = (slot + 1) & mask;
     }
   }
-  try {
-    const std::string_view body = input_.substr(
-        item.begin + 1,
-        static_cast<std::size_t>(item.end - item.begin - 2));
-    std::string storage;
-    if (body.size() > 15U) {
-      storage.reserve(body.size());
-    }
-    engine::error error;
-    if (!scanner::decode_string(body,
-                                static_cast<std::size_t>(item.begin) + 1,
-                                storage, error, validate_utf8_)) {
-      return {};
-    }
-    if (!decoded_cache_) {
-      decoded_cache_.emplace();
-    }
-    auto& cache = *decoded_cache_;
-    cache.push_back(std::make_unique<decoded_entry>(
-        decoded_entry{item.begin, std::move(storage)}));
-    const std::uint32_t new_entry =
-        static_cast<std::uint32_t>(cache.size());
-    if (decoded_table_.empty()) {
-      decoded_table_.assign(16, 0);
-    } else if (cache.size() * 2U > decoded_table_.size()) {
-      std::vector<std::uint32_t> grown(decoded_table_.size() * 2U, 0);
-      const std::size_t grown_mask = grown.size() - 1;
-      for (std::uint32_t i = 1; i < new_entry; ++i) {
-        std::size_t slot =
-            (static_cast<std::uint64_t>(
-                 cache[static_cast<std::size_t>(i - 1)]->begin) *
-             0x9E3779B97F4A7C15ULL) >>
-            32 & grown_mask;
-        while (grown[slot] != 0) {
-          slot = (slot + 1) & grown_mask;
-        }
-        grown[slot] = i;
-      }
-      decoded_table_.swap(grown);
-    }
-    const std::size_t insert_mask = decoded_table_.size() - 1;
-    std::size_t slot =
-        (static_cast<std::uint64_t>(item.begin) * 0x9E3779B97F4A7C15ULL) >>
-        32 & insert_mask;
-    while (decoded_table_[slot] != 0) {
-      slot = (slot + 1) & insert_mask;
-    }
-    decoded_table_[slot] = new_entry;
-#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
-    if (validate_utf8_) {
-      reflect::sanitize::runtime::check_utf8_witness(
-          cache.back()->text,
-          reflect::sanitize::runtime::site_ondemand_decode_token);
-    }
-#endif
-    return cache.back()->text;
-  } catch (const std::bad_alloc&) {
+  const std::string_view body = input_.substr(
+      item.begin + 1,
+      static_cast<std::size_t>(item.end - item.begin - 2));
+  std::string storage;
+  if (body.size() > 15U) {
+    storage.reserve(body.size());
+  }
+  engine::error error;
+  if (!scanner::decode_string(body,
+                              static_cast<std::size_t>(item.begin) + 1,
+                              storage, error, validate_utf8_)) {
     return {};
   }
+  // Allocate the entry and any table growth before mutating the cache or
+  // index so a failed decode leaves the document state intact.
+  auto entry = std::make_unique<decoded_entry>(
+      decoded_entry{item.begin, std::move(storage)});
+  if (!decoded_cache_) {
+    decoded_cache_.emplace();
+  }
+  auto& cache = *decoded_cache_;
+  const std::size_t new_index = cache.size() + 1U;
+  const std::uint32_t new_entry = static_cast<std::uint32_t>(new_index);
+  const auto insert_index = [](std::vector<std::uint32_t>& table,
+                               std::uint32_t index,
+                               std::uint32_t begin) {
+    const std::size_t table_mask = table.size() - 1U;
+    std::size_t slot =
+        (static_cast<std::uint64_t>(begin) * 0x9E3779B97F4A7C15ULL) >>
+        32 & table_mask;
+    while (table[slot] != 0) {
+      slot = (slot + 1U) & table_mask;
+    }
+    table[slot] = index;
+  };
+  if (decoded_table_.empty()) {
+    std::vector<std::uint32_t> initial(16U, 0);
+    insert_index(initial, new_entry, item.begin);
+    cache.push_back(std::move(entry));
+    decoded_table_.swap(initial);
+  } else if (new_index * 2U > decoded_table_.size()) {
+    std::vector<std::uint32_t> grown(decoded_table_.size() * 2U, 0);
+    for (std::uint32_t i = 1; i < new_entry; ++i) {
+      insert_index(grown, i,
+                   cache[static_cast<std::size_t>(i - 1)]->begin);
+    }
+    insert_index(grown, new_entry, item.begin);
+    cache.push_back(std::move(entry));
+    decoded_table_.swap(grown);
+  } else {
+    cache.push_back(std::move(entry));
+    insert_index(decoded_table_, new_entry, item.begin);
+  }
+#if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
+  if (validate_utf8_) {
+    reflect::sanitize::runtime::check_utf8_witness(
+        cache.back()->text,
+        reflect::sanitize::runtime::site_ondemand_decode_token);
+  }
+#endif
+  return cache.back()->text;
+}
+
+inline bool document::try_decode_token(
+    const scanner::token& item, std::string_view& decoded) const noexcept {
+  try {
+    decoded = decode_token(item);
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+  // A validated escaped token decodes to at least one byte; an empty result
+  // means the decode failed and must not be compared as an empty key.
+  if (decoded.empty() && item.end > item.begin + 2U) {
+    return false;
+  }
+  return true;
 }
 
 inline std::string_view document::string_content(
@@ -3939,6 +4031,17 @@ inline std::string_view document::string_content(
   return std::string_view{
       input_.data() + item.begin + 1,
       static_cast<std::size_t>(item.end - item.begin - 2)};
+}
+
+inline bool document::try_string_content(
+    const scanner::token& item, std::string_view& decoded) const noexcept {
+  if (item.kind == scanner::token_kind::string_escaped) {
+    return try_decode_token(item, decoded);
+  }
+  decoded = std::string_view{
+      input_.data() + item.begin + 1,
+      static_cast<std::size_t>(item.end - item.begin - 2)};
+  return true;
 }
 
 inline bool document::lookup_cache_matches(std::uint32_t key_token_index,
@@ -3959,7 +4062,10 @@ inline bool document::lookup_cache_matches(std::uint32_t key_token_index,
             detail::bytes_equal(input_.data() + key_token.begin + 1U,
                                 key_data, key_size));
   }
-  const std::string_view stored = string_content(key_token);
+  std::string_view stored;
+  if (!try_string_content(key_token, stored)) {
+    return false;
+  }
   return stored.size() == key_size &&
          (key_size == 0 ||
           detail::bytes_equal(stored.data(), key_data, key_size));
@@ -4008,7 +4114,9 @@ inline bool document::lookup_cache_rebuild(
             input_.data() + key_token.begin + 1U,
             static_cast<std::size_t>(key_token.end - key_token.begin - 2U)};
       } else if (key_token.kind == scanner::token_kind::string_escaped) {
-        key_view = string_content(key_token);
+        if (!try_string_content(key_token, key_view)) {
+          return false;
+        }
         if (key_view.empty() && key_token.end > key_token.begin + 2U) {
           return false;
         }
@@ -4056,7 +4164,7 @@ inline bool document::lookup_cache_rebuild(
   }
 }
 
-[[gnu::always_inline]] inline bool document::lookup_cached(
+REFLECT_ALWAYS_INLINE bool document::lookup_cached(
     const scanner::token& object, std::uint32_t object_index,
     const char* key_data, std::size_t key_size, value& out) const noexcept {
   if (object.count < lookup_cache_min_members) {
@@ -4162,7 +4270,7 @@ inline bool document::locate_child_direct(const scanner::token& container,
   return true;
 }
 
-[[gnu::always_inline]] inline bool document::locate_child_cached_fast(
+REFLECT_ALWAYS_INLINE bool document::locate_child_cached_fast(
     std::uint32_t container_index, std::size_t target_index,
     std::uint32_t& out_token) const noexcept {
   if (target_index >= position_cache_inline) {
@@ -4184,7 +4292,7 @@ inline bool document::locate_child_direct(const scanner::token& container,
   return false;
 }
 
-[[gnu::always_inline]] inline bool document::locate_root_child_cached_fast(
+REFLECT_ALWAYS_INLINE bool document::locate_root_child_cached_fast(
     std::size_t target_index, std::uint32_t& out_token) const noexcept {
   if (target_index >= position_cache_inline) {
     return false;
@@ -4210,7 +4318,7 @@ inline bool document::locate_child_direct(const scanner::token& container,
   return true;
 }
 
-[[gnu::always_inline]] inline bool document::locate_child_cached(
+REFLECT_ALWAYS_INLINE bool document::locate_child_cached(
     const scanner::token& container, std::uint32_t container_index,
     std::size_t target_index, bool object_keys,
     std::uint32_t& out_token) const noexcept {
@@ -4333,6 +4441,11 @@ inline engine::result<document> document::parse(
   doc.duplicate_policy_ = options.duplicates;
   doc.validate_utf8_ = options.validate_utf8;
   return doc;
+}
+
+inline void document::locate_error(engine::error& out) const noexcept {
+  const cache_guard guard{location_cache_lock_};
+  engine::locate_error(input_, out, location_cache_);
 }
 
 inline value document::root() const noexcept {
