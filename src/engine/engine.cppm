@@ -174,7 +174,44 @@ struct error {
         path(std::move(path_value)) {}
 };
 
+// Next 1-based line number for error locations. Saturates at the maximum
+// value representable by error::line so a located error never wraps to 0
+// (the not-located sentinel) or back to line 1.
+inline constexpr std::uint32_t next_error_line(std::uint32_t line) noexcept {
+  constexpr std::uint32_t maximum =
+      std::numeric_limits<std::uint32_t>::max();
+  return line >= maximum ? maximum : static_cast<std::uint32_t>(line + 1U);
+}
+
+namespace detail {
+
+inline void advance_error_location(std::string_view input, std::size_t begin,
+                                   std::size_t end, std::uint32_t& line,
+                                   std::size_t& line_start) noexcept {
+  for (std::size_t i = begin; i < end; ++i) {
+    if (input[i] == '\n') {
+      line = next_error_line(line);
+      line_start = i + 1U;
+    }
+  }
+}
+
+inline void store_error_location(error& value, std::size_t limit,
+                                 std::uint32_t line,
+                                 std::size_t line_start) noexcept {
+  constexpr std::size_t column_limit =
+      static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+  const std::size_t column = limit - line_start + 1U;
+  value.line = line;
+  value.column = static_cast<std::uint32_t>(
+      column > column_limit ? column_limit : column);
+}
+
+}  // namespace detail
+
 // Fill line/column (1-based) from the byte offset when not already set.
+// Offsets past the end clamp to input.size(); line saturates at uint32_t
+// maximum and columns count bytes from the line start, clamped the same way.
 inline void locate_error(std::string_view input, error& value) noexcept {
   if (value.line != 0) {
     return;
@@ -183,18 +220,68 @@ inline void locate_error(std::string_view input, error& value) noexcept {
       value.offset > input.size() ? input.size() : value.offset;
   std::uint32_t current_line = 1;
   std::size_t line_start = 0;
-  for (std::size_t i = 0; i < limit; ++i) {
-    if (input[i] == '\n') {
-      ++current_line;
-      line_start = i + 1;
+  detail::advance_error_location(input, 0, limit, current_line, line_start);
+  detail::store_error_location(value, limit, current_line, line_start);
+}
+
+// Incremental locator state for repeated diagnostics over one input view.
+// locate_error(input, error, cache) produces exactly the same offsets, lines,
+// and columns as locate_error(input, error). Repeated or increasing offsets
+// scan each byte once; earlier offsets rescan from byte 0 without moving the
+// cached cursor backwards. The backing buffer must remain unchanged while the
+// cache is active: call reset() after mutating or rebinding it in place, even
+// when the data pointer and size are unchanged. Passing a different input
+// view resets the cache automatically.
+struct error_location_cache {
+  const char* data = nullptr;
+  std::size_t size = 0;
+  std::size_t scanned = 0;
+  std::size_t line_start = 0;
+  std::uint32_t line = 1;
+  bool active = false;
+
+  // Clear the cursor after changing the input buffer contents in place.
+  void reset() noexcept {
+    data = nullptr;
+    size = 0;
+    scanned = 0;
+    line_start = 0;
+    line = 1;
+    active = false;
+  }
+};
+
+inline void locate_error(std::string_view input, error& value,
+                         error_location_cache& cache) noexcept {
+  if (value.line != 0) {
+    return;
+  }
+  const std::size_t limit =
+      value.offset > input.size() ? input.size() : value.offset;
+  std::uint32_t current_line = 1;
+  std::size_t line_start = 0;
+  const bool same_input =
+      cache.active && cache.data == input.data() && cache.size == input.size();
+  if (same_input && limit >= cache.scanned) {
+    current_line = cache.line;
+    line_start = cache.line_start;
+    detail::advance_error_location(input, cache.scanned, limit, current_line,
+                                   line_start);
+    cache.scanned = limit;
+    cache.line = current_line;
+    cache.line_start = line_start;
+  } else {
+    detail::advance_error_location(input, 0, limit, current_line, line_start);
+    if (!same_input) {
+      cache.data = input.data();
+      cache.size = input.size();
+      cache.scanned = limit;
+      cache.line = current_line;
+      cache.line_start = line_start;
+      cache.active = true;
     }
   }
-  const std::size_t column = limit - line_start + 1;
-  constexpr std::size_t column_limit =
-      static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
-  value.line = current_line;
-  value.column = static_cast<std::uint32_t>(
-      column > column_limit ? column_limit : column);
+  detail::store_error_location(value, limit, current_line, line_start);
 }
 
 // Render a compact diagnostic header without a source snippet:

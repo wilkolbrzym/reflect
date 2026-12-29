@@ -246,6 +246,46 @@ enum class number_result : std::uint8_t {
   value_fallback,
 };
 
+struct leading_container_scan {
+  char root_char = 0;
+  bool depth_exceeded = false;
+  std::size_t depth_offset = 0;
+};
+
+// Scan the leading container prefix shared by the full parser and the cold
+// failure-only diagnostic pass. Both must report the same max_depth offset
+// and precedence before any structural error inside the leading containers.
+inline leading_container_scan scan_leading_containers(
+    std::string_view input, std::size_t max_depth) noexcept {
+  leading_container_scan result;
+  std::size_t cursor = 0;
+  std::size_t opened = 0;
+  while (cursor < input.size()) {
+    while (cursor < input.size() &&
+           (input[cursor] == ' ' || input[cursor] == '\t' ||
+            input[cursor] == '\n' || input[cursor] == '\r')) {
+      ++cursor;
+    }
+    if (cursor >= input.size()) {
+      break;
+    }
+    if (result.root_char == 0) {
+      result.root_char = input[cursor];
+    }
+    if (input[cursor] != '[' && input[cursor] != '{') {
+      break;
+    }
+    if (opened == max_depth) {
+      result.depth_exceeded = true;
+      result.depth_offset = cursor;
+      return result;
+    }
+    ++opened;
+    ++cursor;
+  }
+  return result;
+}
+
 class parser {
  public:
   parser(std::string_view input,
@@ -273,35 +313,15 @@ class parser {
       error_.code = engine::error_code::custom;
       return error_result();
     }
-    char root_char = 0;
-    {
-      std::size_t cursor = 0;
-      std::size_t opened = 0;
-      while (cursor < input_.size()) {
-        while (cursor < input_.size() &&
-               (input_[cursor] == ' ' || input_[cursor] == '\t' ||
-                input_[cursor] == '\n' || input_[cursor] == '\r')) {
-          ++cursor;
-        }
-        if (cursor >= input_.size()) {
-          break;
-        }
-        if (root_char == 0) {
-          root_char = input_[cursor];
-        }
-        if (input_[cursor] != '[' && input_[cursor] != '{') {
-          break;
-        }
-        if (opened == options_.max_depth) {
-          error_.offset = cursor;
-          error_.message = "maximum nesting depth exceeded";
-          error_.code = engine::error_code::max_depth;
-          return error_result();
-        }
-        ++opened;
-        ++cursor;
-      }
+    const leading_container_scan leading =
+        scan_leading_containers(input_, options_.max_depth);
+    if (leading.depth_exceeded) {
+      error_.offset = leading.depth_offset;
+      error_.message = "maximum nesting depth exceeded";
+      error_.code = engine::error_code::max_depth;
+      return error_result();
     }
+    const char root_char = leading.root_char;
     const std::size_t input_size = input_.size();
     const bool has_array =
         std::memchr(input_.data(), '[', input_size) != nullptr;
@@ -2167,6 +2187,13 @@ class fast_failure_parser {
         diagnostic_{diagnostic} {}
 
   bool run() noexcept {
+    const std::string_view input =
+        size_ == 0 ? std::string_view{} : std::string_view{data_, size_};
+    const leading_container_scan leading =
+        scan_leading_containers(input, max_depth_);
+    if (leading.depth_exceeded) {
+      return fail(leading.depth_offset, "maximum nesting depth exceeded");
+    }
     skip_ws();
     if (pos_ >= size_) {
       return false;
