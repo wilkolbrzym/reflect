@@ -1311,6 +1311,7 @@ class report_builder {
 
   void add(std::uint32_t site_id, const diagnostic& error,
            const site_location& location = {}, std::uint32_t thread_id = 0) {
+    std::uint64_t sequence = 0;
     for (const report_entry& existing : entries_) {
       if (existing.site_id == site_id && existing.thread_id == thread_id &&
           existing.error.code_id == error.code_id &&
@@ -1323,12 +1324,15 @@ class report_builder {
         ++dropped_;
         return;
       }
+      if (existing.thread_id == thread_id &&
+          existing.sequence >= sequence) {
+        sequence = existing.sequence + 1U;
+      }
     }
     if (entries_.size() >= limit_) {
       ++dropped_;
       return;
     }
-    const std::uint64_t sequence = next_sequence_;
     report_entry entry{};
     entry.sequence = sequence;
     entry.thread_id = thread_id;
@@ -1347,7 +1351,6 @@ class report_builder {
           std::string{item.kind}, item.site_id, std::string{item.detail}});
     }
     entries_.push_back(std::move(entry));
-    ++next_sequence_;
   }
 
   const std::vector<report_entry>& entries() const noexcept {
@@ -1377,7 +1380,6 @@ class report_builder {
 
   std::vector<report_entry> entries_;
   std::size_t limit_ = 256;
-  std::uint64_t next_sequence_ = 0;
   std::size_t dropped_ = 0;
 };
 

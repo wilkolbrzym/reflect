@@ -313,7 +313,8 @@ instance and one manifest table per linked runtime.
 ## Report writer
 
 `report_builder` retains an entry only after duplicate and cap checks, so
-sequence numbers are contiguous over retained entries. A diagnostic is a
+sequence numbers are contiguous per `thread_id` over retained entries,
+starting at zero for each thread. A diagnostic is a
 duplicate when `(site_id, thread_id, code, index, offset, length, limit, path,
 detail, provenance)` matches an existing entry; the first occurrence wins and
 increments `dropped_count`. Entries past the configured cap are also counted
