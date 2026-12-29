@@ -148,6 +148,7 @@ format contract modules) and `reflect.simd`.
 | `reflect.engine` | Flat arena document, compact nodes, `value`, `builder`, errors |
 | `reflect.engine.reflection` | ADL `reflect_fields` descriptors and `to_document` / `try_to_document` / `from_document` |
 | `reflect.engine.format` | Format frontend concept, ADL hooks, generic parse/stringify adapters |
+| `reflect.format` | Unified format-independent parse, stringify, validation, and stream API |
 | `reflect.sanitize` | Engine-kind `check_dom` wrapper and re-export layer over `reflect.sanitize.core` |
 | `reflect.sanitize.core` | Std-only witness validators, diagnostic codes, and deterministic JSON report writer |
 | `reflect.sanitize.runtime` | Modes, option layers, runtime state, and witness hook entry points |
@@ -159,8 +160,9 @@ format contract modules) and `reflect.simd`.
 | `reflect.json.lexer` | JSON scanning, escapes, UTF-8 validation, number grammar |
 | `reflect.json.parser` | Fast recursive-descent DOM parser |
 | `reflect.json.serializer` | Compact/pretty JSON output with `write_options` |
+| `reflect.json.float_format` | Shortest round-trip float/double decimal formatting |
 | `reflect.json.reflect` | JSON aliases, checked DOM access, DOM parity helpers, typed `parse<T>` / `stringify<T>` |
-| `reflect.json.builder` | Fluent, exception-free JSON construction (`json::builder`) |
+| `reflect.json.builder` | Fluent `json::builder` emitting directly into engine document storage with frame/key staging, sticky errors, and shared 32-bit limits |
 | `reflect.json.io` | Binary-safe text file and JSON file helpers |
 | `reflect.json.patch` | RFC 6902 `apply_patch` and deterministic `diff`/`diff_json` |
 | `reflect.json.pointer` | RFC 6901 token parsing, formatting, and DOM lookup |
@@ -168,6 +170,7 @@ format contract modules) and `reflect.simd`.
 | `reflect.json.stream` | Multi-document streams (`parse_many`, `parse_many_owning`, `parse_many_typed`) |
 | `reflect.json.validate` | `validate`, `is_valid`, `validate_many`, and top-level clean wrappers |
 | `reflect.json` | JSON umbrella module |
+| `reflect.json.format` | JSON format tag and adapters for the `reflect.format` frontend |
 | `reflect` | Project umbrella module |
 
 The `reflect.sanitize.*` modules are opt-in ReflectSan layers and are not
@@ -361,7 +364,13 @@ auto parsed_file = reflect::json::io::parse_file("input.json");
 auto saved = reflect::json::io::write_file("output.json", *doc);
 ```
 
-`reflect::json.builder` is a fluent, exception-free construction API:
+`reflect::json.builder` is a fluent construction API that emits values directly
+into `engine::builder` document storage while open-container frames and
+temporary key/entry/element buffers track pending state. Structural/scalar
+misuse and conversion failures in `value<T>` latch a sticky error; shared
+engine 32-bit node, text, element, and member limits can throw
+`std::length_error` during container finalization or `build()`/`str()`, and
+allocation failures can propagate.
 
 ```cpp
 reflect::json::builder b;
@@ -624,12 +633,14 @@ source formatting and module boundaries.
 ├── src/
 │   ├── simd/               reflect.simd and ISA partitions
 │   ├── engine/             DOM engine, reflection, format contract
+│   ├── format/             format.cppm (reflect.format unified format API)
 │   ├── sanitize/           reflect.sanitize core, runtime, shadow, and wrapper
 │   ├── formats/json/       lexer.cppm, scanner.cppm, clean.cppm,
 │   │                       ondemand.cppm, lazy_scan.cppm, stream.cppm,
 │   │                       validate.cppm, parser.cppm, serializer.cppm,
 │   │                       reflect.cppm, builder.cppm, io.cppm, patch.cppm,
-│   │                       pointer.cppm, dom.cppm, json.cppm
+│   │                       pointer.cppm, dom.cppm, format.cppm,
+│   │                       float_format.cppm, json.cppm
 │   └── reflect.cppm        project umbrella module
 ├── tests/                  focused CTest suite, grouped by domain
 │   ├── engine/ parser/ scanner/ ondemand/ clean/ builder/ stream/

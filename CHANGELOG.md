@@ -273,7 +273,7 @@ parity helpers, stability tests, and audit fixes.
   - `contains_string_view_v`/`has_string_view_members_v` traits and
     compile-time rejection of transient `string_view` members in typed parse.
 - New module `reflect.json.builder` (`src/formats/json/builder.cppm`):
-  fluent, exception-free `json::builder` with `builder_options`
+  fluent `json::builder` with `builder_options`
   (`duplicates = reject` default, `max_depth = 512` clamped to 4096),
   `begin_object`/`begin_array`/`end_object`/`end_array`, `key`, scalar
   builders, reflection-backed `value<T>` (including arrays/pairs/tuples/maps,
