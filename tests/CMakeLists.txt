@@ -143,6 +143,7 @@ function(reflect_add_cmake_config_check name mode)
       "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
       "-DC_COMPILER=${CMAKE_C_COMPILER}"
       "-DCXX_COMPILER_ID=${CMAKE_CXX_COMPILER_ID}"
+      "-DCXX_COMPILER_VERSION=${CMAKE_CXX_COMPILER_VERSION}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/conformance/check_cmake_config.cmake"
   )
   set_tests_properties(

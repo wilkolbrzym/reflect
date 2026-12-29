@@ -160,6 +160,12 @@ if(CHECK_MODE STREQUAL "consumer")
       -Wimplicit-fallthrough -Wundef -Werror /W4 /permissive- /WX)
     forbid_token("external consumer compile flags" "${consumer_command}" "${flag}")
   endforeach()
+  if(DEFINED CXX_COMPILER_ID AND CXX_COMPILER_ID STREQUAL "GNU" AND
+     DEFINED CXX_COMPILER_VERSION AND
+     CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 16)
+    require_token("external consumer compile flags" "${consumer_command}"
+                  "-fno-builtin-memcpy")
+  endif()
 
   find_compile_command(reflect_command "src/sanitize/runtime_impl.cpp" "CMakeFiles/reflect.dir")
   if(reflect_command STREQUAL "")

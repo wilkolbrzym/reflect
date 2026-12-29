@@ -474,6 +474,17 @@ bool valid_marker_name(std::string_view name) {
       }
     }};
 
+// @test conformance.cmake.gcc16_memcpy_workaround
+[[maybe_unused]] static const registrar test_conformance_cmake_gcc16_memcpy_workaround{
+    "conformance.cmake.gcc16_memcpy_workaround", [] {
+      const std::string cmake = read_file(source_root / "CMakeLists.txt");
+      check(cmake.find("CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 16") !=
+                std::string::npos &&
+                contains(cmake,
+                         "target_compile_options(${target} PUBLIC -fno-builtin-memcpy)"),
+            "CMakeLists.txt propagates the GCC 16 ealias workaround to consumers");
+    }};
+
 // @test conformance.cmake.reflectsan_runtime_standard
 [[maybe_unused]] static const registrar test_conformance_cmake_reflectsan_runtime_standard{
     "conformance.cmake.reflectsan_runtime_standard", [] {
