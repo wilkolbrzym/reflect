@@ -120,6 +120,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, json, tests:** Docs: Fix builder storage contracts and module inventory ([#529](https://github.com/wilkolbrzym/reflect/pull/529)).
 - **docs:** Docs: Document escape block and escape run helpers ([#562](https://github.com/wilkolbrzym/reflect/pull/562)).
 - **build, docs, json, reflection, simd, tests:** Tests: Close stability coverage gaps ([#541](https://github.com/wilkolbrzym/reflect/pull/541)).
+- **api, build, ci, docs, json, lexer, parser, simd, tests, tooling:** Build: Add MSVC portability guards and fallbacks ([#543](https://github.com/wilkolbrzym/reflect/pull/543)).
 
 ### Fixed
 
