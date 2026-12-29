@@ -765,6 +765,9 @@ def perform_merge(
             ),
             {},
         )
+    merge_main = api.get_main_sha(config["branch"])
+    if merge_main != final_main:
+        raise StaleRaceError(f"main-moved:{final_main}->{merge_main}")
     try:
         response = api.merge_pull(
             candidate.number,
@@ -1063,7 +1066,10 @@ def reconcile_once(
     else:
         selected_pr, selected_decision = plans[action_index]
         selected_number = selected_pr.number
-        queue_stop_reason = f"serialized-after:#{selected_pr.number}"
+        if action_kind == "waiting":
+            queue_stop_reason = f"queue-wait:#{selected_pr.number}"
+        else:
+            queue_stop_reason = f"serialized-after:#{selected_pr.number}"
         for index, (pr, decision) in enumerate(plans):
             if index < action_index:
                 reports.append(_queue_report(pr, decision))
@@ -1097,7 +1103,14 @@ def reconcile_once(
             reports.append(
                 _queue_report(selected_pr, updated_decision, details=detail)
             )
-            action = "would-update" if dry_run else "updated"
+            if updated_decision.kind == "would-update":
+                action = "would-update"
+            elif updated_decision.kind == "updated":
+                action = "updated"
+            elif updated_decision.kind == "waiting":
+                action = "waiting"
+            else:
+                action = "blocked"
         elif action_kind == "ready":
             merged_decision, detail = perform_merge(
                 api,
@@ -1331,12 +1344,12 @@ def format_annotations(result: dict) -> list[str]:
     selected = result.get("selected_pr")
     if action == "merged" and selected is not None:
         annotations.append(
-            f"::notice title=Automerge merged ##{selected}::"
+            f"::notice title=Automerge merged #{selected}::"
             f"Merged {result['merged'].get('head_sha', '')} with squash"
         )
     elif action == "updated" and selected is not None:
         annotations.append(
-            f"::notice title=Automerge updated ##{selected}::"
+            f"::notice title=Automerge updated #{selected}::"
             "Branch updated with main; full CI gate revalidation required"
         )
     elif action == "waiting" and selected is not None:
@@ -1346,12 +1359,12 @@ def format_annotations(result: dict) -> list[str]:
         )
         reasons = ", ".join(entry.get("reasons", [])) if entry else ""
         annotations.append(
-            f"::notice title=Automerge waiting ##{selected}::{reasons}"
+            f"::notice title=Automerge waiting #{selected}::{reasons}"
         )
     for entry in result.get("blocked", []):
         reasons = ", ".join(entry.get("reasons", []))
         annotations.append(
-            f"::warning title=Automerge blocked ##{entry['number']}::{reasons}"
+            f"::warning title=Automerge blocked #{entry['number']}::{reasons}"
         )
     return annotations
 
@@ -1655,7 +1668,10 @@ def main(argv: list[str] | None = None) -> int:
             [],
         )
         print(json.dumps(result, sort_keys=True, indent=2))
-        print(f"::error title=Automerge configuration::{result['reasons'][0]}")
+        print(
+            f"::error title=Automerge configuration::{result['reasons'][0]}",
+            file=sys.stderr,
+        )
         return 1
     try:
         manifest = load_manifest(args.manifest)
@@ -1663,7 +1679,10 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as problem:
         result = _error_result(args.repository, f"manifest-invalid:{problem}", 0, [])
         print(json.dumps(result, sort_keys=True, indent=2))
-        print(f"::error title=Automerge manifest::{result['reasons'][0]}")
+        print(
+            f"::error title=Automerge manifest::{result['reasons'][0]}",
+            file=sys.stderr,
+        )
         return 1
     try:
         api = GitHubAPI(
@@ -1675,7 +1694,10 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as problem:
         result = _error_result(args.repository, f"config:invalid:{problem}", 0, [])
         print(json.dumps(result, sort_keys=True, indent=2))
-        print(f"::error title=Automerge configuration::{result['reasons'][0]}")
+        print(
+            f"::error title=Automerge configuration::{result['reasons'][0]}",
+            file=sys.stderr,
+        )
         return 1
     result = reconcile(
         api,
