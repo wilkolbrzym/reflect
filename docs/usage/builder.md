@@ -25,9 +25,17 @@ creating an intermediate `std::vector`, which is what the JSON parser uses.
 
 ## Fluent JSON builder
 
-`reflect::json::builder` is the fluent, exception-free JSON construction API.
-It stages values, preserves insertion order, and compiles to an
-`engine::document` only on `build()` or `str()`:
+`reflect::json::builder` is the fluent JSON construction API. It emits values
+directly into `engine::builder` document storage while open-container frames
+and temporary key, entry, and element buffers track pending state, preserves
+insertion order, and finishes the document in `build()` or `str()`.
+
+Construction is not exception-free: structural/scalar misuse and conversion
+failures in `value<T>` latch a sticky error, but the builder shares
+`engine::builder`'s 32-bit node, text, element, and member limits. Finalizing a
+container or calling `build()`/`str()` can throw `std::length_error`, and
+allocation failures can propagate. See
+[api/json/builder.md](../api/json/builder.md) for the full contract.
 
 ```cpp
 #include <print>
