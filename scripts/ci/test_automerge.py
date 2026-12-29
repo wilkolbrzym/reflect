@@ -478,6 +478,37 @@ def main() -> int:
         == legacy,
         "trusted legacy base manifest without automerge is tolerated",
     )
+    legacy_token = copy.deepcopy(manifest)
+    legacy_token["automerge"].pop("update_token_env")
+    try:
+        automerge.ci_gate.validate_manifest(copy.deepcopy(legacy_token))
+    except automerge.ci_gate.ManifestError as problem:
+        check(
+            "automerge missing keys: update_token_env" in str(problem),
+            f"local manifest without update token env: {problem}",
+        )
+    else:
+        check(False, "local manifest without update token env must fail")
+    check(
+        automerge.ci_gate.validate_manifest(
+            copy.deepcopy(legacy_token), require_workflow_contracts=False
+        )
+        == legacy_token,
+        "trusted base manifest without update token env is tolerated",
+    )
+    malformed_token = copy.deepcopy(manifest)
+    malformed_token["automerge"]["update_token_env"] = "OTHER_UPDATE_TOKEN"
+    try:
+        automerge.ci_gate.validate_manifest(
+            copy.deepcopy(malformed_token), require_workflow_contracts=False
+        )
+    except automerge.ci_gate.ManifestError as problem:
+        check(
+            "automerge.update_token_env must be AUTOMERGE_UPDATE_TOKEN" in str(problem),
+            f"malformed legacy update token env: {problem}",
+        )
+    else:
+        check(False, "malformed legacy update token env must fail")
     mutations: list[tuple[str, object, str]] = []
 
     def mutate(label: str, fn, expected: str) -> None:

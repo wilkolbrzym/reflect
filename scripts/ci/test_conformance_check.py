@@ -207,6 +207,17 @@ def main() -> int:
         mutate_automerge_update_token_env,
         "automerge manifest update_token_env must be AUTOMERGE_UPDATE_TOKEN",
     )
+    def mutate_automerge_update_token_env_missing(root) -> None:
+        path = root / ".github" / "ci_manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["automerge"].pop("update_token_env")
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    expect_error(
+        "automerge update token env missing",
+        mutate_automerge_update_token_env_missing,
+        "automerge missing keys: update_token_env",
+    )
     expect_error(
         "automerge workflow admin action",
         lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
