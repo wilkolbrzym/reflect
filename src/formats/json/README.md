@@ -135,8 +135,9 @@ options, engine reflection, scanner, pointer, SIMD, and sanitize runtime
 `reflect.json.lexer` imports the engine and SIMD layers and is not re-exported
 by the `reflect.json` umbrella. `reflect.json.parser` imports the engine,
 format options, lexer, SIMD, and sanitize core/runtime (witness builds).
-`reflect.json.serializer` imports the engine, engine reflection, SIMD, and
-`reflect.json.float_format`. `reflect.json.reflect` imports the engine, format
+`reflect.json.serializer` imports the engine, engine reflection, SIMD,
+`reflect.json.float_format`, and sanitize runtime (witness builds).
+`reflect.json.reflect` imports the engine, format
 options, engine reflection, on-demand, and parser, and re-exports the
 serializer. `reflect.json.clean` sits above the scanner, parser, and serializer,
 imports SIMD, and is not imported by them. `reflect.json.patch` imports the

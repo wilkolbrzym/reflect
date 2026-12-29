@@ -440,6 +440,25 @@ def main() -> int:
     check(src_docs_plan["full"] is False, "src markdown plan is targeted")
     check(src_docs_plan["scope"] == "docs-only", "src markdown plan scope")
 
+    for docs_path, label in (
+        ("tests/README.md", "tests markdown"),
+        ("examples/README.md", "examples markdown"),
+    ):
+        docs_path_plan = plan_for(base_manifest, [docs_path], [])
+        check(docs_path_plan["run_build"] is False, f"{label} plan must not build")
+        check(docs_path_plan["full"] is False, f"{label} plan is targeted")
+        check(docs_path_plan["selection"] == "none", f"{label} selection is none")
+        check(docs_path_plan["scope"] == "docs-only", f"{label} plan scope")
+        docs_path_budget = budget_for_plan(base_manifest, docs_path_plan)
+        check(
+            docs_path_budget["budget_row"] == "docs-only",
+            f"{label} budget row",
+        )
+        check(
+            all(value == 0 for value in docs_path_budget["budgets"].values()),
+            f"{label} budgets: {docs_path_budget['budgets']}",
+        )
+
     benchmark_docs_plan = plan_for(
         base_manifest,
         ["benchmarks/README.md", "docs/api/json/builder.md"],

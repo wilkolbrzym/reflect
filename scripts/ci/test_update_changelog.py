@@ -304,6 +304,20 @@ def main() -> int:
             not skip_labeled.updated and skip_labeled.reason == "changelog skip label",
             "skip label skips pull request",
         )
+        catalog_names = {
+            entry["name"]
+            for entry in json.loads(
+                (ROOT / ".github" / "labels.json").read_text(encoding="utf-8")
+            )
+        }
+        check(
+            "skip-changelog" in catalog_names,
+            "skip-changelog label must exist in the catalog",
+        )
+        check(
+            "skip-changelog" in update_changelog.SKIP_LABELS,
+            "skip-changelog must remain a changelog skip label",
+        )
 
         # Body text without a Summary heading uses the leading paragraphs.
         path = fresh("no-summary-heading.md")

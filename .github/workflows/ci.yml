@@ -183,7 +183,7 @@ jobs:
             echo "- Benchmark follow-up required: dispatch the Benchmarks workflow manually; label events do not start the benchmark matrix." >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "${RUN_FUZZING}" == "true" ]]; then
-            echo "- Fuzzing: pull requests carrying needs fuzzing run the Fuzz workflow for 2 minutes per target." >> "$GITHUB_STEP_SUMMARY"
+            echo "- Fuzzing: pull requests carrying needs fuzzing run the Fuzz workflow with an adaptive per-target budget." >> "$GITHUB_STEP_SUMMARY"
           fi
           if [[ "${DOCS_REQUIRED}" == "true" ]]; then
             echo "- Documentation update required before merge." >> "$GITHUB_STEP_SUMMARY"
