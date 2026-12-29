@@ -154,6 +154,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, serializer, tests:** Validate options on typed stringify paths ([#546](https://github.com/wilkolbrzym/reflect/pull/546)).
 - **json, tests:** Make temporary directories unique across processes ([#545](https://github.com/wilkolbrzym/reflect/pull/545)).
 - **docs, tooling:** Bound and validate reflectsan inspect input files ([#388](https://github.com/wilkolbrzym/reflect/pull/388)).
+- **build, ci, docs, performance, tooling:** Pair C/C++ compilers in presets and fix aarch64 toolchain ([#514](https://github.com/wilkolbrzym/reflect/pull/514)).
 
 ### Security
 
