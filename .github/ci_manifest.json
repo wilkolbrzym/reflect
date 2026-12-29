@@ -977,6 +977,22 @@
       "scope": "tests"
     },
     {
+      "exact": "tests/conformance/test_json_corpus.cpp",
+      "build": true,
+      "suites": [
+        "conformance"
+      ],
+      "scope": "tests"
+    },
+    {
+      "prefix": "tests/conformance/json_corpus/",
+      "build": true,
+      "suites": [
+        "conformance"
+      ],
+      "scope": "tests"
+    },
+    {
       "exact": "tests/sanitize/test_sanitize.cpp",
       "build": true,
       "suites": [

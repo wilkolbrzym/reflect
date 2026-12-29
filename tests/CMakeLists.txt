@@ -22,6 +22,7 @@ target_sources(
     engine/test_reflection_inheritance.cpp
     architecture/test_architecture.cpp
     conformance/test_conformance.cpp
+    conformance/test_json_corpus.cpp
     engine/test_format.cpp
     sanitize/test_sanitize.cpp
     sanitize/test_report_limits.cpp

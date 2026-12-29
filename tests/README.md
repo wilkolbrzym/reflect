@@ -53,6 +53,10 @@ tests/
   stability/              # stability and final edge coverage
     test_stability.cpp
     test_final_edge.cpp
+  conformance/            # repository and JSON conformance checks
+    test_conformance.cpp
+    test_json_corpus.cpp
+    json_corpus/          # deterministic JSON input corpus and expectations
 ```
 
 The test suite is intentionally large and focused.
@@ -62,7 +66,7 @@ The test suite is intentionally large and focused.
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
   `reflection`, `inheritance`, `format`, `clean`, `builder`, `io`, `patch`,
   `dom_api`, `dom`, `stability`, `final`, `perf_dom`, `perf_typed`,
-  `perf_simd`, `api`, `style`, or `architecture`.
+  `perf_simd`, `api`, `style`, `architecture`, or `conformance`.
 - Test code must remain at least 2x the library code LOC.
 - A dependency-free harness lives in `framework/test_harness.cppm` and
   `framework/test_harness.cpp`; `framework/test_main.cpp` parses runner flags.
@@ -156,6 +160,13 @@ runs two 60-minute full-suite ASan+UBSan loops (Clang 23 and GCC 16).
   workflows, mandatory PR labels, module documentation coverage, CMake build
   presets, deterministic library sources (no entropy/time APIs or heuristic
   functions), and the CI compiler/sanitizer matrix.
+- `tests/conformance/test_json_corpus.cpp` and
+  `tests/conformance/json_corpus/` run the deterministic JSON conformance
+  corpus across DOM, DOM facade, on-demand, scanner/validation, clean/stream,
+  typed, and builder surfaces with exact accept/reject outcomes, diagnostic
+  codes, and byte offsets. The corpus README documents provenance and the
+  Apache-2.0 license; `manifest.tsv` and `policies.tsv` hold default and option
+  expectations.
 - Python self-tests in `scripts/ci/test_select_tests.py`,
   `scripts/ci/test_style_check.py`, and
   `scripts/ci/test_conformance_check.py` exercise the CI selector, style, and
