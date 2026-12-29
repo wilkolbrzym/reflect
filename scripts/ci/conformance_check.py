@@ -121,6 +121,142 @@ def check_modules(root: Path, errors: list[str]) -> None:
             errors.append(f"CMakePresets.json missing preset: {preset}")
 
 
+def check_build_toolchains(root: Path, errors: list[str]) -> None:
+    """Verify compiler pairing, GCC 16 workaround, and aarch64 toolchain."""
+    presets_text = read(root / "CMakePresets.json")
+    try:
+        presets_document = json.loads(presets_text)
+    except json.JSONDecodeError as problem:
+        errors.append(f"CMakePresets.json invalid: {problem}")
+        presets_document = {}
+    configure_presets: dict[str, dict] = {}
+    if isinstance(presets_document, dict):
+        raw_presets = presets_document.get("configurePresets", [])
+        if isinstance(raw_presets, list):
+            for preset in raw_presets:
+                if isinstance(preset, dict) and isinstance(preset.get("name"), str):
+                    configure_presets[preset["name"]] = preset
+
+    def resolved_cache(name: str, active: frozenset[str] | None = None) -> dict:
+        if active is None:
+            active = frozenset()
+        if name in active:
+            return {}
+        preset = configure_presets.get(name)
+        if not isinstance(preset, dict):
+            return {}
+        merged: dict = {}
+        inherited = preset.get("inherits", [])
+        if isinstance(inherited, str):
+            inherited = [inherited]
+        if isinstance(inherited, list):
+            for parent in inherited:
+                if isinstance(parent, str):
+                    merged.update(resolved_cache(parent, active | {name}))
+        variables = preset.get("cacheVariables", {})
+        if isinstance(variables, dict):
+            merged.update(variables)
+        return merged
+
+    expected_compilers = {
+        "gcc-debug": ("gcc-16", "g++-16"),
+        "gcc-release": ("gcc-16", "g++-16"),
+        "clang-debug": ("clang-23", "clang++-23"),
+        "clang-release": ("clang-23", "clang++-23"),
+    }
+    for preset_name, (expected_c, expected_cxx) in expected_compilers.items():
+        if preset_name not in configure_presets:
+            continue
+        cache = resolved_cache(preset_name)
+        actual_c = cache.get("CMAKE_C_COMPILER")
+        actual_cxx = cache.get("CMAKE_CXX_COMPILER")
+        if actual_c != expected_c:
+            errors.append(
+                f"CMakePresets.json preset {preset_name} must set "
+                f"CMAKE_C_COMPILER to {expected_c} (got {actual_c!r})"
+            )
+        if actual_cxx != expected_cxx:
+            errors.append(
+                f"CMakePresets.json preset {preset_name} must set "
+                f"CMAKE_CXX_COMPILER to {expected_cxx} (got {actual_cxx!r})"
+            )
+
+    cmake = read(root / "CMakeLists.txt")
+    function_match = re.search(
+        r"function\(\s*reflect_configure_library\s+\w+\s*\)(.*?)endfunction\(\)",
+        cmake,
+        re.DOTALL,
+    )
+    library_body = function_match.group(1) if function_match is not None else ""
+    workaround_match = re.search(
+        r'if\s*\(\s*CMAKE_CXX_COMPILER_ID STREQUAL "GNU"\s+AND\s+'
+        r"CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 16\s*\)"
+        r"(.*?)endif\(\)",
+        library_body,
+        re.DOTALL,
+    )
+    if (
+        function_match is None
+        or "reflect_configure_library(reflect)" not in cmake
+        or workaround_match is None
+        or "target_compile_options(${target} PUBLIC -fno-builtin-memcpy)"
+        not in workaround_match.group(1)
+    ):
+        errors.append(
+            "CMakeLists.txt GCC 16 ealias workaround must apply "
+            "-fno-builtin-memcpy to the reflect library target"
+        )
+
+    toolchain = read(root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+    if not toolchain:
+        errors.append("missing cmake/toolchains/aarch64-linux-gnu.cmake")
+        return
+    if 'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CXX}")' in toolchain:
+        errors.append(
+            "aarch64 toolchain must not set CMAKE_C_COMPILER to the C++ cross driver"
+        )
+    if 'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CC}")' not in toolchain:
+        errors.append(
+            "aarch64 toolchain must set CMAKE_C_COMPILER to the C cross compiler"
+        )
+    if 'set(CMAKE_CXX_COMPILER "${REFLECT_AARCH64_CXX}")' not in toolchain:
+        errors.append(
+            "aarch64 toolchain must set CMAKE_CXX_COMPILER to the C++ cross compiler"
+        )
+    for forbidden in ("aarch64-linux-gnu-g++-14", "aarch64-linux-gnu-gcc-14"):
+        if forbidden in toolchain:
+            errors.append(
+                f"aarch64 toolchain must not fall back to GCC 14 driver: {forbidden}"
+            )
+    if (
+        "aarch64-linux-gnu-gcc-16" not in toolchain
+        or "aarch64-linux-gnu-g++-16" not in toolchain
+    ):
+        errors.append("aarch64 toolchain must prefer GCC 16 cross drivers")
+    if (
+        "$ENV{AARCH64_CC}" not in toolchain
+        or "$ENV{AARCH64_CXX}" not in toolchain
+    ):
+        errors.append(
+            "aarch64 toolchain must honor AARCH64_CC and AARCH64_CXX overrides"
+        )
+    if "major LESS 16" not in toolchain or "GCC 16 or newer" not in toolchain:
+        errors.append(
+            "aarch64 toolchain must reject GCC 14 and older and require GCC 16"
+        )
+    if (
+        re.search(
+            r'if\s*\(\s*NOT\s+"\$\{REFLECT_AARCH64_CC_VERSION_MAJOR\}"\s+'
+            r'STREQUAL\s+"\$\{REFLECT_AARCH64_CXX_VERSION_MAJOR\}"\s*\)',
+            toolchain,
+        )
+        is None
+    ):
+        errors.append(
+            "aarch64 toolchain must reject mismatched C and C++ GCC major versions"
+        )
+
+
 def check_tests(root: Path, errors: list[str]) -> None:
     tests_dir = root / "tests"
     actual = {
@@ -1159,6 +1295,7 @@ def check_benchmark_workflow_paths(root: Path, errors: list[str]) -> None:
 def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
+    check_build_toolchains(root, errors)
     check_tests(root, errors)
     check_benchmarks(root, errors)
     check_fuzzing(root, errors)
