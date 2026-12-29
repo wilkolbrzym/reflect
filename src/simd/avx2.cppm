@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #if defined(__AVX2__) && defined(__clang__)
 #include <immintrin.h>
 #endif
@@ -67,7 +81,7 @@ inline constexpr avx2_splat kAvx2DigitTable = make_avx2_table(kAvx2DigitEntries)
 // entities through the module interface on Clang.
 namespace reflect::simd::detail {
 
-[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline std::uint64_t
+REFLECT_ALWAYS_INLINE REFLECT_SIMD_TARGET_AVX2 static std::uint64_t
 combine_lane_masks_avx2(__m256i low_lane, __m256i high_lane) noexcept {
   const std::uint64_t low_bits =
       static_cast<std::uint32_t>(_mm256_movemask_epi8(low_lane));
@@ -81,7 +95,7 @@ combine_lane_masks_avx2(__m256i low_lane, __m256i high_lane) noexcept {
 // against the input; control bytes use the shared signed outside compare and
 // structural matches clear the two control-byte false positives from the
 // OR 0x20 fold.
-[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline block_masks
+REFLECT_ALWAYS_INLINE REFLECT_SIMD_TARGET_AVX2 static block_masks
 classify_block_core_avx2(
     const char* data, __m256i ws_table, __m256i op_table,
     __m256i digit_table, __m256i curl_mask,
@@ -143,7 +157,7 @@ classify_block_core_avx2(
   return masks;
 }
 
-[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline __m256i
+REFLECT_ALWAYS_INLINE REFLECT_SIMD_TARGET_AVX2 static __m256i
 load_avx2_splat(const avx2_splat& splat) noexcept {
   return _mm256_load_si256(reinterpret_cast<const __m256i*>(splat.bytes));
 }
@@ -152,7 +166,7 @@ load_avx2_splat(const avx2_splat& splat) noexcept {
 // Without the volatile read, compilers fold the constant into an immediate
 // and synthesize the broadcast with mov + vmovd + vpbroadcastd, which adds
 // two instructions per splat constant in a short per-block kernel.
-[[gnu::always_inline]] REFLECT_SIMD_TARGET_AVX2 static inline __m256i
+REFLECT_ALWAYS_INLINE REFLECT_SIMD_TARGET_AVX2 static __m256i
 broadcast_byte_const_avx2(const std::uint8_t& value) noexcept {
   const volatile std::uint8_t* source = &value;
   return _mm256_set1_epi8(static_cast<char>(*source));
@@ -173,7 +187,7 @@ export namespace reflect::simd::detail {
 // hoisted across caller loops. Generic builds and compilers that reject
 // exposing TU-local intrinsic helpers from exported inline module functions
 // keep it out of line.
-[[gnu::always_inline]] inline REFLECT_SIMD_TARGET_AVX2 block_masks
+REFLECT_ALWAYS_INLINE REFLECT_SIMD_TARGET_AVX2 block_masks
 classify_block_avx2(
     const char* data) noexcept {
   const __m256i ws_table = load_avx2_splat(kAvx2WhitespaceTable);
@@ -191,23 +205,23 @@ classify_block_avx2(
 #endif
 #undef REFLECT_SIMD_TARGET_AVX2
 #else
-[[gnu::noinline]] block_masks classify_block_avx2(const char* data) noexcept;
+REFLECT_NOINLINE block_masks classify_block_avx2(const char* data) noexcept;
 #endif
 
 // Classifies a batch of 64-byte blocks with the lookup constants loaded once.
-[[gnu::noinline]] void classify_blocks_avx2(
+REFLECT_NOINLINE void classify_blocks_avx2(
     const char* data, std::size_t block_count, block_masks* out) noexcept;
-[[gnu::noinline]] std::size_t scan_plain_run_avx2(
+REFLECT_NOINLINE std::size_t scan_plain_run_avx2(
     std::string_view text, std::size_t pos) noexcept;
-[[gnu::noinline]] std::size_t skip_whitespace_avx2(
+REFLECT_NOINLINE std::size_t skip_whitespace_avx2(
     std::string_view text, std::size_t pos) noexcept;
-[[gnu::noinline]] std::size_t scan_escape_run_avx2(
+REFLECT_NOINLINE std::size_t scan_escape_run_avx2(
     std::string_view text, std::size_t pos, bool escape_non_ascii) noexcept;
-[[gnu::noinline]] std::uint64_t escape_block_mask_avx2(
+REFLECT_NOINLINE std::uint64_t escape_block_mask_avx2(
     const char* data, bool escape_non_ascii) noexcept;
-[[gnu::noinline]] bool utf8_check_blocks_avx2(
+REFLECT_NOINLINE bool utf8_check_blocks_avx2(
     const char* data, std::size_t block_count, utf8_state& state) noexcept;
-[[gnu::noinline]] bool utf8_check_ascii_avx2(utf8_state& state) noexcept;
-[[gnu::noinline]] bool utf8_finish_avx2(const utf8_state& state) noexcept;
+REFLECT_NOINLINE bool utf8_check_ascii_avx2(utf8_state& state) noexcept;
+REFLECT_NOINLINE bool utf8_finish_avx2(const utf8_state& state) noexcept;
 
 }  // namespace reflect::simd::detail

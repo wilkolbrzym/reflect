@@ -1,5 +1,26 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_USED [[gnu::used]]
+#define REFLECT_COLD_SECTION [[gnu::section(".text.cold")]]
+#else
+#define REFLECT_USED
+#define REFLECT_COLD_SECTION
+#endif
+
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -442,7 +463,7 @@ inline bool normalize_number(std::string_view lexeme, std::string& out) {
   return false;
 }
 
-[[gnu::used]] inline bool validate_numbers(std::string_view input,
+REFLECT_USED inline bool validate_numbers(std::string_view input,
                                              const scanner::structural_index& index,
                                              engine::error& error) {
   std::string scratch;
@@ -2020,7 +2041,7 @@ inline std::size_t minify_into_buffer(std::string_view input, char* dst) {
   return state.written;
 }
 
-[[gnu::noinline]] inline std::string minify_validated_small(
+REFLECT_NOINLINE inline std::string minify_validated_small(
     std::string_view input) {
   constexpr std::size_t kSmallOutputLimit = 512U;
   char output[kSmallOutputLimit];
@@ -2082,7 +2103,7 @@ inline bool prune_changes(const engine::value& input,
 // 1e308 can fail normalization, so ordinary integers and decimals avoid the
 // from_chars/to_chars round trip. Kept after the writers so canonical and
 // pretty code layout is unchanged.
-[[gnu::noinline, gnu::section(".text.cold")]] inline bool number_cannot_overflow(
+REFLECT_NOINLINE REFLECT_COLD_SECTION inline bool number_cannot_overflow(
     std::string_view lexeme) noexcept {
   const std::size_t size = lexeme.size();
   std::size_t i = 0;
@@ -2141,7 +2162,7 @@ inline bool prune_changes(const engine::value& input,
   return order <= 307;
 }
 
-[[gnu::section(".text.cold")]] inline bool validate_numbers_fast(std::string_view input,
+REFLECT_COLD_SECTION inline bool validate_numbers_fast(std::string_view input,
                                   const scanner::structural_index& index,
                                   engine::error& error) {
   std::string scratch;

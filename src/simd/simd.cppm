@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <atomic>
 #include <bit>
 #include <cstddef>
@@ -241,7 +255,7 @@ inline isa default_isa() noexcept {
   return from_env;
 }
 
-[[gnu::noinline]] inline isa resolve_isa_slow() noexcept {
+REFLECT_NOINLINE inline isa resolve_isa_slow() noexcept {
   const isa selected = default_isa();
   const std::uint32_t selected_code = encode_isa(selected);
   auto& state = dispatch().bits;

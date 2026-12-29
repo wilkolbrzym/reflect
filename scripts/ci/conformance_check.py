@@ -1517,6 +1517,288 @@ def check_benchmark_workflow_paths(root: Path, errors: list[str]) -> None:
                 )
 
 
+GNU_EXTENSION_RE = re.compile(
+    r"(\[\[gnu::|__attribute__\(\(|__builtin_[A-Za-z0-9_]+|__extension__|"
+    r"\bunsigned\s+__int128\b)"
+)
+POSIX_HEADER_RE = re.compile(
+    r"#\s*include\s*[<\"](unistd\.h|sys/[^>\"]+|pthread\.h|dlfcn\.h|"
+    r"poll\.h|dirent\.h)[>\"]"
+)
+
+# Evaluate preprocessor conditions as if targeting MSVC so extensions and
+# POSIX headers that only compile on GNU/Unix toolchains are accepted, while
+# code active on MSVC (including #else branches of GNU/Clang guards) is
+# rejected. Unknown feature macros are treated as enabled conservatively.
+MSVC_DEFINED_SYMBOLS = {
+    "_MSC_VER": "1930",
+    "_WIN32": "1",
+    "_WIN64": "1",
+    "_M_X64": "1",
+}
+MSVC_UNDEFINED_SYMBOLS = {
+    "__GNUC__",
+    "__clang__",
+    "__SIZEOF_INT128__",
+    "__unix__",
+    "__APPLE__",
+    "__linux__",
+    "__SSE2__",
+    "__SSE4_2__",
+    "__AVX2__",
+    "__AVX512F__",
+    "__AVX512BW__",
+    "__aarch64__",
+    "_M_IX86",
+    "_M_ARM64",
+}
+
+
+def strip_cpp_comments(text: str) -> str:
+    """Replace // and /* */ comments with spaces while preserving lines."""
+    result: list[str] = []
+    index = 0
+    state = "code"
+    size = len(text)
+    while index < size:
+        character = text[index]
+        if state == "code":
+            if character == "/" and index + 1 < size and text[index + 1] == "/":
+                result.append("  ")
+                index += 2
+                state = "line"
+                continue
+            if character == "/" and index + 1 < size and text[index + 1] == "*":
+                result.append("  ")
+                index += 2
+                state = "block"
+                continue
+            if character == '"':
+                result.append(character)
+                index += 1
+                state = "string"
+                continue
+            if character == "'":
+                result.append(character)
+                index += 1
+                state = "char"
+                continue
+            result.append(character)
+            index += 1
+            continue
+        if state == "line":
+            if character == "\n":
+                result.append(character)
+                state = "code"
+            else:
+                result.append(" ")
+            index += 1
+            continue
+        if state == "block":
+            if character == "*" and index + 1 < size and text[index + 1] == "/":
+                result.append("  ")
+                index += 2
+                state = "code"
+                continue
+            result.append(character if character == "\n" else " ")
+            index += 1
+            continue
+        quote = '"' if state == "string" else "'"
+        result.append(character)
+        index += 1
+        if character == "\\" and index < size:
+            result.append(text[index])
+            index += 1
+        elif character == quote:
+            state = "code"
+    return "".join(result)
+
+
+def _defined_value(name: str) -> str:
+    if name in MSVC_DEFINED_SYMBOLS:
+        return MSVC_DEFINED_SYMBOLS[name]
+    if name in MSVC_UNDEFINED_SYMBOLS:
+        return "0"
+    return "1"
+
+
+def _evaluate_preprocessor_condition(condition: str) -> bool:
+    """Evaluate a preprocessor condition under an MSVC-like environment."""
+    expression = condition.strip()
+    if not expression:
+        return True
+
+    def replace_defined(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(2)
+        return "1" if _defined_value(name) != "0" else "0"
+
+    expression = re.sub(
+        r"defined\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)|"
+        r"defined\s+([A-Za-z_][A-Za-z0-9_]*)",
+        replace_defined,
+        expression,
+    )
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"!(?!=)", " not ", expression)
+    expression = re.sub(
+        r"\b(0[xX][0-9a-fA-F]+|\d+)[uUlL]+\b", r"\1", expression
+    )
+
+    def replace_identifier(match: re.Match[str]) -> str:
+        word = match.group(0)
+        if word in {"and", "or", "not"}:
+            return word
+        return _defined_value(word)
+
+    expression = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\b", replace_identifier,
+                        expression)
+    if re.search(r"[^0-9\s()<>=!+\-*/%]", re.sub(
+        r"\b(and|or|not)\b", "", expression
+    )):
+        return True
+    try:
+        return bool(eval(expression, {"__builtins__": {}}, {}))
+    except Exception:
+        return True
+
+
+def _branch_active(stack: list[tuple[list[str], str]]) -> bool:
+    for previous_conditions, current_condition in stack:
+        if any(
+            _evaluate_preprocessor_condition(previous)
+            for previous in previous_conditions
+        ):
+            return False
+        if not _evaluate_preprocessor_condition(current_condition):
+            return False
+    return True
+
+
+def _parse_condition_directive(stripped: str) -> tuple[str | None, str]:
+    if stripped.startswith("#ifdef "):
+        return "if", f"defined({stripped[7:].strip()})"
+    if stripped.startswith("#ifndef "):
+        return "if", f"!defined({stripped[8:].strip()})"
+    if stripped.startswith("#if "):
+        return "if", stripped[4:].strip()
+    if stripped.startswith("#if("):
+        return "if", stripped[3:].strip()
+    if stripped.startswith("#elif "):
+        return "elif", stripped[6:].strip()
+    if stripped == "#else" or stripped.startswith("#else "):
+        return "else", ""
+    if stripped.startswith("#endif"):
+        return "endif", ""
+    return None, ""
+
+
+def _scan_portability_text(
+    text: str,
+) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """Return extension and POSIX-header violations active on MSVC."""
+    extensions: list[tuple[int, str]] = []
+    posix_headers: list[tuple[int, str]] = []
+    stack: list[tuple[list[str], str]] = []
+    lines = strip_cpp_comments(text).splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        line_number = index + 1
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            directive = line.rstrip()
+            while directive.rstrip().endswith("\\") and index + 1 < len(lines):
+                index += 1
+                directive = directive.rstrip()[:-1] + " " + lines[index].strip()
+            stripped = directive.strip()
+            kind, condition = _parse_condition_directive(stripped)
+            if kind == "if":
+                stack.append(([], condition))
+            elif kind == "elif":
+                if stack:
+                    previous, current = stack[-1]
+                    previous.append(current)
+                    stack[-1] = (previous, condition)
+            elif kind == "else":
+                if stack:
+                    previous, current = stack[-1]
+                    previous.append(current)
+                    stack[-1] = (previous, "1")
+            elif kind == "endif":
+                if stack:
+                    stack.pop()
+            elif _branch_active(stack):
+                header = POSIX_HEADER_RE.search(stripped)
+                if header is not None:
+                    posix_headers.append((line_number, header.group(1)))
+                elif not stripped.startswith("#include"):
+                    match = GNU_EXTENSION_RE.search(stripped)
+                    if match is not None:
+                        extensions.append((line_number, match.group(0)))
+            index += 1
+            continue
+        if _branch_active(stack):
+            match = GNU_EXTENSION_RE.search(line)
+            if match is not None:
+                extensions.append((line_number, match.group(0)))
+        index += 1
+    return extensions, posix_headers
+
+
+def portability_violations(text: str) -> list[tuple[int, str]]:
+    """Find compiler-extension uses compiled when targeting MSVC."""
+    return _scan_portability_text(text)[0]
+
+
+def posix_header_violations(text: str) -> list[tuple[int, str]]:
+    """Find POSIX-only includes compiled when targeting MSVC."""
+    return _scan_portability_text(text)[1]
+
+def check_portability(root: Path, errors: list[str]) -> None:
+    """Keep portable library/runtime sources free of unguarded extensions."""
+    portable_roots = (
+        root / "src",
+        root / "runtime",
+        root / "tools" / "reflectsan_plugin" / "runtime",
+    )
+    for base in portable_roots:
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix not in {
+                ".cppm",
+                ".cpp",
+                ".h",
+                ".hpp",
+            }:
+                continue
+            text = read(path)
+            rel = relative(root, path)
+            for line_number, token in portability_violations(text):
+                errors.append(
+                    f"unguarded GNU/compiler extension '{token}' at "
+                    f"{rel}:{line_number}; use a guarded portability macro or "
+                    "standard fallback"
+                )
+            for line_number, header in posix_header_violations(text):
+                errors.append(
+                    f"POSIX-only header <{header}> in portable "
+                    f"source {rel}:{line_number}"
+                )
+
+    toolchain = read(root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+    if 'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CC}")' not in toolchain:
+        errors.append(
+            "aarch64 toolchain must configure CMAKE_C_COMPILER from a C "
+            "compiler so .c inputs are not compiled as C++"
+        )
+    if 'set(CMAKE_CXX_COMPILER "${REFLECT_AARCH64_CXX}")' not in toolchain:
+        errors.append(
+            "aarch64 toolchain must configure CMAKE_CXX_COMPILER from a C++ "
+            "compiler"
+        )
+
+
 def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
@@ -1537,6 +1819,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_avx2_fastpaths(root, errors)
     check_embedded_cmake_paths(root, errors)
     check_benchmark_workflow_paths(root, errors)
+    check_portability(root, errors)
     check_ci(root, errors)
     return errors
 

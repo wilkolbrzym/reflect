@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <atomic>
 #include <bit>
 #include <charconv>
@@ -73,13 +87,13 @@ namespace detail {
 // Local always-inline wrappers: scanner::token's helper methods live in an
 // imported module and are not inlined by GCC without LTO, so hot tape loops
 // inspect the token kind directly instead.
-[[gnu::always_inline]] inline bool token_is_container(
+REFLECT_ALWAYS_INLINE bool token_is_container(
     const scanner::token& item) noexcept {
   return item.kind == scanner::token_kind::array ||
          item.kind == scanner::token_kind::object;
 }
 
-[[gnu::always_inline]] inline bool token_is_string(
+REFLECT_ALWAYS_INLINE bool token_is_string(
     const scanner::token& item) noexcept {
   return item.kind == scanner::token_kind::string ||
          item.kind == scanner::token_kind::string_escaped;
@@ -277,7 +291,7 @@ inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
 // Short decimal integer parse for validated number tokens. Handles the full
 // signed 64-bit range with an inline digit loop so hot on-demand reads do not
 // cross the module boundary for the SIMD digit core.
-[[gnu::always_inline]] inline bool parse_i64_ascii_short(
+REFLECT_ALWAYS_INLINE bool parse_i64_ascii_short(
     const char* data, std::size_t size, std::int64_t& out) noexcept {
   if (size == 0) {
     return false;
@@ -397,7 +411,7 @@ inline std::optional<number_type> classify_number_lexeme(
 // Short byte equality used for interning-free desktop field names. Avoids a
 // libc memcmp call for the common 1..16 byte key case with exact or
 // overlapping loads.
-[[gnu::always_inline]] inline bool bytes_equal(const char* left,
+REFLECT_ALWAYS_INLINE bool bytes_equal(const char* left,
                                                const char* right,
                                                std::size_t size) noexcept {
   if (size == 8) {
@@ -458,7 +472,7 @@ inline std::optional<number_type> classify_number_lexeme(
 
 // Compile-time-sized key comparison for the common literal member lookup.
 template <std::size_t Size>
-[[gnu::always_inline]] inline bool bytes_equal_fixed(const char* left,
+REFLECT_ALWAYS_INLINE bool bytes_equal_fixed(const char* left,
                                                      const char* right) noexcept {
   if constexpr (Size == 0) {
     return true;
@@ -525,7 +539,7 @@ struct fixed_key_words {
 };
 
 template <std::size_t Size>
-[[gnu::always_inline]] inline fixed_key_words<Size> load_fixed_key(
+REFLECT_ALWAYS_INLINE fixed_key_words<Size> load_fixed_key(
     const char* data) noexcept {
   fixed_key_words<Size> out;
   if constexpr (Size == 1) {
@@ -565,7 +579,7 @@ template <std::size_t Size>
 // Deterministic key hash for the on-demand object lookup cache. Reads only
 // the exact key bytes (never past the end) so caller-owned string_views and
 // unpadded input slices are both safe. Equal byte strings always hash equal.
-[[gnu::always_inline]] inline std::uint32_t hash_key_bytes(
+REFLECT_ALWAYS_INLINE std::uint32_t hash_key_bytes(
     const char* data, std::size_t size) noexcept {
   constexpr std::uint64_t mix_constant = 0xbf58476d1ce4e5b9ULL;
   if (size <= 8) {
@@ -835,7 +849,7 @@ inline bool fast_decimal_to_double(std::string_view text,
   return engine::detail::parse_fast_decimal_token(text, out);
 }
 
-[[gnu::noinline]] inline double parse_double_lexeme_slow(
+REFLECT_NOINLINE inline double parse_double_lexeme_slow(
     std::string_view lexeme) noexcept {
   std::int64_t integer = 0;
   if (parse_i64_ascii_short(lexeme.data(), lexeme.size(), integer)) {
@@ -879,7 +893,7 @@ inline double parse_double_lexeme(std::string_view lexeme) noexcept {
 // Strict UTF-8 validation for one non-ASCII sequence, matching the scanner's
 // decoder (rejects overlong, surrogate, truncated, and out-of-range forms).
 // Returns the sequence length in bytes or 0 when invalid.
-[[gnu::always_inline]] inline std::size_t utf8_sequence_length(
+REFLECT_ALWAYS_INLINE std::size_t utf8_sequence_length(
     const char* bytes, const char* end) noexcept {
   const unsigned char lead = static_cast<unsigned char>(*bytes);
   if (lead < 0xC2U || lead > 0xF4U) {
@@ -946,12 +960,12 @@ class direct_reader {
         validate_utf8_{options.validate_utf8} {}
 
   template <class T>
-  [[gnu::always_inline]] inline bool read(T& out) {
+  REFLECT_ALWAYS_INLINE bool read(T& out) {
     return parse_value(out) && pos_ == size_;
   }
 
  private:
-  [[gnu::always_inline]] inline bool consume(char expected) noexcept {
+  REFLECT_ALWAYS_INLINE bool consume(char expected) noexcept {
     if (pos_ < size_ && data_[pos_] == expected) {
       ++pos_;
       return true;
@@ -959,7 +973,7 @@ class direct_reader {
     return false;
   }
 
-  [[gnu::always_inline]] inline bool enter() noexcept {
+  REFLECT_ALWAYS_INLINE bool enter() noexcept {
     if (depth_ >= max_depth_) {
       return false;
     }
@@ -967,9 +981,9 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline void leave() noexcept { --depth_; }
+  REFLECT_ALWAYS_INLINE void leave() noexcept { --depth_; }
 
-  [[gnu::always_inline]] inline bool read_bool(bool& out) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_bool(bool& out) noexcept {
     const char* const cursor = data_ + pos_;
     if (size_ - pos_ >= 4U && cursor[0] == 't' && cursor[1] == 'r' &&
         cursor[2] == 'u' && cursor[3] == 'e') {
@@ -986,7 +1000,7 @@ class direct_reader {
     return false;
   }
 
-  [[gnu::always_inline]] inline bool try_null() noexcept {
+  REFLECT_ALWAYS_INLINE bool try_null() noexcept {
     const char* const cursor = data_ + pos_;
     if (size_ - pos_ >= 4U && cursor[0] == 'n' && cursor[1] == 'u' &&
         cursor[2] == 'l' && cursor[3] == 'l') {
@@ -1007,7 +1021,7 @@ class direct_reader {
   // identical stop-byte semantics. Runs shorter than that keep using SWAR so
   // the SIMD kernel's scalar tail never replaces faster word scans. The
   // out-of-line continuation keeps the short-string hot path unchanged.
-  [[gnu::always_inline]] inline bool find_string_end(const char* start,
+  REFLECT_ALWAYS_INLINE bool find_string_end(const char* start,
                                                      const char*& end_out) noexcept {
     const char* const base = data_;
     const char* const end = base + size_;
@@ -1085,7 +1099,7 @@ class direct_reader {
   // The first segment starts in SIMD mode because the caller already scanned
   // 64 plain bytes; segments introduced after a UTF-8 sequence use a fresh
   // 64-byte SWAR prefix before dispatching to SIMD again.
-  [[gnu::noinline]] bool find_string_end_simd(const char* start,
+  REFLECT_NOINLINE bool find_string_end_simd(const char* start,
                                               const char*& end_out) noexcept {
     const char* const base = data_;
     const char* const end = base + size_;
@@ -1169,7 +1183,7 @@ class direct_reader {
     }
   }
 
-  [[gnu::always_inline]] inline bool read_plain_string(std::string_view& out) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_plain_string(std::string_view& out) noexcept {
     if (pos_ >= size_ || data_[pos_] != '"') {
       return false;
     }
@@ -1184,7 +1198,7 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool read_uint(std::uint64_t& out, bool& negative) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_uint(std::uint64_t& out, bool& negative) noexcept {
     if (pos_ >= size_) {
       return false;
     }
@@ -1232,7 +1246,7 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool read_i64(std::int64_t& out) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_i64(std::int64_t& out) noexcept {
     std::uint64_t magnitude = 0;
     bool negative = false;
     if (!read_uint(magnitude, negative)) {
@@ -1257,7 +1271,7 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool read_double(double& out) noexcept {
+  REFLECT_ALWAYS_INLINE bool read_double(double& out) noexcept {
     if (pos_ >= size_) {
       return false;
     }
@@ -1279,7 +1293,7 @@ class direct_reader {
     pos_ = static_cast<std::size_t>(parsed.end - base);
     return true;
   }
-  [[gnu::always_inline]] inline static bool same_bytes(std::string_view left,
+  REFLECT_ALWAYS_INLINE static bool same_bytes(std::string_view left,
                          std::string_view right) noexcept {
     return left.size() == right.size() &&
            (left.empty() ||
@@ -1288,7 +1302,7 @@ class direct_reader {
 
 
 
-  [[gnu::noinline]] bool match_key_general(std::string_view expected) noexcept {
+  REFLECT_NOINLINE bool match_key_general(std::string_view expected) noexcept {
     if (pos_ >= size_ || data_[pos_] != '"') {
       return false;
     }
@@ -1307,7 +1321,7 @@ class direct_reader {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool match_key(std::string_view expected) noexcept {
+  REFLECT_ALWAYS_INLINE bool match_key(std::string_view expected) noexcept {
     if (pos_ >= size_ || data_[pos_] != '"') {
       return false;
     }
@@ -1335,7 +1349,7 @@ class direct_reader {
 
   template <std::size_t FieldIndex, std::size_t FieldCount, class T,
             class Tuple>
-  [[gnu::always_inline]] inline bool parse_struct_field(
+  REFLECT_ALWAYS_INLINE bool parse_struct_field(
       T& out, const Tuple& descriptors) {
     if constexpr (FieldIndex >= FieldCount) {
       return true;
@@ -1358,7 +1372,7 @@ class direct_reader {
   }
 
   template <class T, class Tuple, std::size_t... Index>
-  [[gnu::always_inline]] inline bool parse_struct(T& out, const Tuple& descriptors,
+  REFLECT_ALWAYS_INLINE bool parse_struct(T& out, const Tuple& descriptors,
                     std::index_sequence<Index...>) {
     if (!consume('{')) {
       return false;
@@ -1374,7 +1388,7 @@ class direct_reader {
   }
 
   template <std::size_t ElementIndex, std::size_t ElementCount, class T>
-  [[gnu::always_inline]] inline bool parse_fixed_element(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_fixed_element(T& out) {
     if constexpr (ElementIndex >= ElementCount) {
       return true;
     } else {
@@ -1392,7 +1406,7 @@ class direct_reader {
   }
 
   template <class T, std::size_t... Index>
-  [[gnu::always_inline]] inline bool parse_fixed(T& out, std::index_sequence<Index...>) {
+  REFLECT_ALWAYS_INLINE bool parse_fixed(T& out, std::index_sequence<Index...>) {
     if (!consume('[')) {
       return false;
     }
@@ -1407,7 +1421,7 @@ class direct_reader {
   }
 
   template <class T>
-  [[gnu::always_inline]] inline bool parse_vector(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_vector(T& out) {
     using element_type = typename vector_traits<T>::value_type;
     out.clear();
     if (!consume('[')) {
@@ -1459,7 +1473,7 @@ class direct_reader {
   }
 
   template <class T>
-  [[gnu::always_inline]] inline bool parse_map(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_map(T& out) {
     using key_type = typename map_traits<T>::key_type;
     if constexpr (!is_string_key_v<key_type> ||
                   !std::is_same_v<bare_t<key_type>, std::string>) {
@@ -1512,7 +1526,7 @@ class direct_reader {
   }
 
   template <class E>
-  [[gnu::always_inline]] inline bool parse_enum(E& out) {
+  REFLECT_ALWAYS_INLINE bool parse_enum(E& out) {
     if constexpr (has_enum_table<E>) {
       std::string_view text;
       if (!read_plain_string(text)) {
@@ -1546,7 +1560,7 @@ class direct_reader {
   }
 
   template <class T>
-  [[gnu::always_inline]] inline bool parse_optional(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_optional(T& out) {
     if (try_null()) {
       out = std::nullopt;
       return true;
@@ -1556,7 +1570,7 @@ class direct_reader {
   }
 
   template <class T>
-  [[gnu::always_inline]] inline bool parse_value(T& out) {
+  REFLECT_ALWAYS_INLINE bool parse_value(T& out) {
     using bare = bare_t<T>;
     if constexpr (std::is_same_v<bare, bool>) {
       return read_bool(out);
@@ -2003,7 +2017,7 @@ class document {
                ? 0U
                : 1U + (container_index % (cache_slots - 1U));
   }
-  [[gnu::always_inline]] inline static bool position_slot_lookup(
+  REFLECT_ALWAYS_INLINE static bool position_slot_lookup(
       const position_cache_slot& slot, std::uint32_t container_index,
       std::uint32_t target, std::uint32_t& out_token) noexcept {
     if (slot.container_token.load(std::memory_order_relaxed) !=
@@ -3243,7 +3257,7 @@ inline std::size_t value::size() const noexcept {
 inline bool value::empty() const noexcept { return size() == 0; }
 
 template <std::size_t FixedSize>
-[[gnu::always_inline]] inline value value::find_key_scan(
+REFLECT_ALWAYS_INLINE value value::find_key_scan(
     const char* key_data, std::size_t key_size) const noexcept {
   const scanner::token* item = token();
   if (item == nullptr || item->kind != scanner::token_kind::object ||
@@ -3701,7 +3715,7 @@ inline bool object_lookup::key_matches(const scanner::token& key_token,
   return false;
 }
 
-[[gnu::always_inline]] inline void object_lookup::advance() noexcept {
+REFLECT_ALWAYS_INLINE void object_lookup::advance() noexcept {
   if (cursor_ == nullptr || cursor_ >= end_ || cursor_ + 1 >= end_) {
     cursor_ = end_;
     position_ = count_;
@@ -4073,7 +4087,7 @@ inline bool document::lookup_cache_rebuild(
   }
 }
 
-[[gnu::always_inline]] inline bool document::lookup_cached(
+REFLECT_ALWAYS_INLINE bool document::lookup_cached(
     const scanner::token& object, std::uint32_t object_index,
     const char* key_data, std::size_t key_size, value& out) const noexcept {
   if (object.count < lookup_cache_min_members) {
@@ -4179,7 +4193,7 @@ inline bool document::locate_child_direct(const scanner::token& container,
   return true;
 }
 
-[[gnu::always_inline]] inline bool document::locate_child_cached_fast(
+REFLECT_ALWAYS_INLINE bool document::locate_child_cached_fast(
     std::uint32_t container_index, std::size_t target_index,
     std::uint32_t& out_token) const noexcept {
   if (target_index >= position_cache_inline) {
@@ -4201,7 +4215,7 @@ inline bool document::locate_child_direct(const scanner::token& container,
   return false;
 }
 
-[[gnu::always_inline]] inline bool document::locate_root_child_cached_fast(
+REFLECT_ALWAYS_INLINE bool document::locate_root_child_cached_fast(
     std::size_t target_index, std::uint32_t& out_token) const noexcept {
   if (target_index >= position_cache_inline) {
     return false;
@@ -4227,7 +4241,7 @@ inline bool document::locate_child_direct(const scanner::token& container,
   return true;
 }
 
-[[gnu::always_inline]] inline bool document::locate_child_cached(
+REFLECT_ALWAYS_INLINE bool document::locate_child_cached(
     const scanner::token& container, std::uint32_t container_index,
     std::size_t target_index, bool object_keys,
     std::uint32_t& out_token) const noexcept {

@@ -17,6 +17,7 @@ target_sources(
     parser/test_lexer.cpp
     parser/test_parser.cpp
     parser/test_serializer.cpp
+    parser/test_portable_fallbacks.cpp
     engine/test_reflection.cpp
     engine/test_reflection_inheritance.cpp
     architecture/test_architecture.cpp
