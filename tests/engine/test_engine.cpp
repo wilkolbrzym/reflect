@@ -2730,7 +2730,8 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
             ++failures;
           }
           value item = stale_item;
-          if (item.as_int64() != 0 && item.as_int64() != 42) {
+          const std::int64_t item_value = item.as_int64();
+          if (item_value != 0 && item_value != 42) {
             ++failures;
           }
           ++rounds;
