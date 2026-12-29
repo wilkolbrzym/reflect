@@ -69,6 +69,7 @@
         "clean",
         "dom",
         "io",
+        "lazy_scan",
         "ondemand",
         "parser",
         "patch",
@@ -131,9 +132,20 @@
         "conformance"
       ]
     },
+    "suite_labels": {
+      "needs benchmark": [
+        "perf_dom",
+        "perf_typed",
+        "perf_simd"
+      ],
+      "needs reflectsan": [
+        "sanitize"
+      ]
+    },
     "performance_triggers": [
       "area: performance",
-      "type: performance"
+      "type: performance",
+      "needs benchmark"
     ],
     "external": {
       "codeql": {
@@ -633,6 +645,7 @@
       "suites": [
         "scanner",
         "ondemand",
+        "lazy_scan",
         "stream",
         "validate",
         "parser",
@@ -691,19 +704,7 @@
       "scope": "build"
     },
     {
-      "exact": "tests/framework/test_harness.cpp",
-      "build": true,
-      "full": true,
-      "scope": "build"
-    },
-    {
-      "exact": "tests/framework/test_harness.cppm",
-      "build": true,
-      "full": true,
-      "scope": "build"
-    },
-    {
-      "exact": "tests/framework/test_main.cpp",
+      "prefix": "tests/framework/",
       "build": true,
       "full": true,
       "scope": "build"

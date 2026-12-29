@@ -765,6 +765,7 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
     mapped_labels = set(labels["full"])
     mapped_labels.update(labels["area_suites"])
     mapped_labels.update(labels["type_suites"])
+    mapped_labels.update(labels.get("suite_labels", {}))
     mapped_labels.update(labels["merge_choices"])
     mapped_labels.update(labels["external"])
     mapped_labels.add(labels["hold"])
@@ -799,6 +800,8 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
     for label, suites in labels["area_suites"].items():
         suite_names.update(suites)
     for label, suites in labels["type_suites"].items():
+        suite_names.update(suites)
+    for label, suites in labels.get("suite_labels", {}).items():
         suite_names.update(suites)
     for suite in sorted(suite_names):
         if suite not in known_suites:

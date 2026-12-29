@@ -90,7 +90,8 @@ Changes under `examples/` require a build and select the `examples` label
 (plus the always-on `style` and `architecture` labels); changes under
 `benchmarks/` require a build but select only `style` and `architecture`.
 Markdown documentation files under `src/` and `benchmarks/` are docs-only and
-do not trigger a build. Documentation changes under `docs/`, including
+do not trigger a build. Changes under `tests/framework/` require a full build
+with `build` scope. Documentation changes under `docs/`, including
 `docs/usage/`, do not trigger a build. `scripts/ci/test_select_tests.py`
 verifies these mappings.
 
@@ -103,13 +104,17 @@ suite. `needs benchmark`, `type: performance`, and `area: performance` select th
 performance suites and set the benchmark hint. `needs fuzzing` runs the Fuzz
 workflow for pull requests with the adaptive per-target budget described below
 (0, 2, 3, or 5 minutes depending on scope; `priority: high` or
-`priority: critical` adds 3 minutes, with a 10-minute ceiling). `needs docs`,
-`codeql`, `compiler:*`, `platform:*`, `priority:*`, and merge labels produce
-deterministic plan outputs consumed by the `Label guidance` job; conflicting
-priorities select the highest (`critical`, `high`, `medium`, `low`, `backlog`),
-conflicting `merge:*` labels report `conflict`, and `do not merge` sets
-`hold_merge` and `merge_when_green=false` without skipping CI. Unknown labels
-are ignored with a plan note.
+`priority: critical` adds 3 minutes, with a 10-minute ceiling). `needs
+reflectsan` selects the sanitize suite and a positive ReflectSan budget with a
+targeted build, so the opt-in ReflectSan workflow runs even for
+documentation-only pull requests; without the label, docs-only changes keep
+their docs-only plan. `needs docs`, `codeql`, `compiler:*`, `platform:*`,
+`priority:*`, and merge labels produce deterministic plan outputs consumed by
+the `Label guidance` job; conflicting priorities select the highest
+(`critical`, `high`, `medium`, `low`, `backlog`), conflicting `merge:*` labels
+report `conflict`, and `do not merge` sets `hold_merge` and
+`merge_when_green=false` without skipping CI. Unknown labels are ignored with
+a plan note.
 
 The `Automerge` workflow consumes the same `CI gate` result for eligible pull
 requests labeled `merge when green`. It serializes merges, requires the branch
@@ -164,7 +169,11 @@ Precedence is deterministic:
 `area:*` and `type:*` labels affect budgets only through selection (added
 suites or full suite). `needs tests` selects full; `needs fuzzing` activates
 the fuzz budget (2 minutes on docs-only or other non-build plans) and is
-otherwise reflected by the scope row. `compiler:*` and `platform:*` labels are
+otherwise reflected by the scope row. `needs benchmark` selects the performance
+suites and the benchmark hint through the same label-driven targeted build row.
+`needs reflectsan` selects the sanitize suite and requires a build, so its
+docs-only plans use the targeted row with a positive `budget_reflectsan`.
+`compiler:*` and `platform:*` labels are
 matrix hints and explicitly do not change test budgets; they are reported in
 `budget_reasons`. Unknown labels are ignored with a `label_notes` entry.
 
@@ -312,7 +321,9 @@ CI workflows:
   `REFLECT_BUILD_FUZZERS=ON` and deterministic seed smoke runs, and a GCC 16
   witness-only sanitize job, all under `budget_reflectsan` and
   `job_timeout_reflectsan`, and uploads `reflectsan.report.v1` JSON, replay
-  artifacts, and the sorted site manifest. Keeping these jobs out of `ci.yml`
+  artifacts, and the sorted site manifest. Documentation-only pull requests
+  carrying `needs reflectsan` still select a sanitize build with a positive
+  ReflectSan budget so this workflow runs. Keeping these jobs out of `ci.yml`
   preserves the fail-closed gate's trusted base-manifest job set.
 
 ## Cross-compiling for AArch64 NEON

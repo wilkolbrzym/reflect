@@ -93,9 +93,9 @@ automation, changelog generation, and release notes from losing changes; the
 `Pull request labels` workflow enforces this contract. Add additional labels
 such as `compiler: gcc`, `compiler: clang`, `compiler: msvc`,
 `platform: linux`, `platform: macos`, `platform: windows`, `needs tests`,
-`needs benchmark`, `needs fuzzing`, `needs docs`, `codeql`, or `merge when
-green` when applicable. Labels are mandatory even when a pull request is closed
-without merging.
+`needs benchmark`, `needs fuzzing`, `needs reflectsan`, `needs docs`, `codeql`,
+or `merge when green` when applicable. Labels are mandatory even when a pull
+request is closed without merging.
 
 Label-driven CI rules:
 
@@ -113,6 +113,10 @@ Label-driven CI rules:
   minutes, with a 10-minute ceiling. Manual dispatches keep the 60-minute
   default and accept up to 120 minutes. See
   [docs/usage/development.md](docs/usage/development.md) for the budget table.
+- `needs reflectsan` selects the sanitize suite and requires a build with a
+  positive ReflectSan budget, so the opt-in ReflectSan workflow runs for any
+  pull request, including documentation-only changes. Plans without the label
+  keep their normal docs-only behavior.
 - `needs docs`, `codeql`, `compiler:*`, `platform:*`, `priority:*`, and merge
   labels produce plan outputs and guidance. Higher priority wins when several
   `priority:*` labels are present; conflicting `merge:*` labels report a

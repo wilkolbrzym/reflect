@@ -601,6 +601,24 @@ def main() -> int:
         f"needs benchmark note missing: {benchmark_result['label_notes']!r}",
     )
 
+    # needs reflectsan activates a sanitize build with a positive ReflectSan
+    # budget even for documentation-only changes.
+    reflectsan_result = expect_label_build(
+        ["docs/usage.md"],
+        ["needs reflectsan"],
+        {"sanitize"},
+        "needs reflectsan",
+    )
+    check(reflectsan_result["run_build"] == "true", "needs reflectsan must build")
+    check(
+        "ReflectSan workflow" in reflectsan_result["label_notes"],
+        f"needs reflectsan note missing: {reflectsan_result['label_notes']!r}",
+    )
+    check(
+        int(reflectsan_result["budget_reflectsan"]) > 0,
+        f"needs reflectsan budget must be positive: {reflectsan_result['budget_reflectsan']!r}",
+    )
+
     # Full-suite label triggers.
     for label_name in (
         "needs tests",
@@ -1460,6 +1478,34 @@ def main() -> int:
     check(perf_docs["run_benchmarks"] == "true", "area performance benchmark hint")
     check(parsed_budgets(perf_docs) == expected_rows["targeted"], "area performance docs budget")
     check(perf_docs["budget_row"] == "targeted", "area performance docs row")
+    benchmark_docs = expect_budget_plan(
+        ["docs/usage.md"],
+        ["needs benchmark"],
+        "docs-only",
+        "targeted",
+        "targeted",
+        expected_rows["targeted"],
+        "docs needs benchmark targeted budget",
+    )
+    check(benchmark_docs["run_benchmarks"] == "true", "needs benchmark docs hint")
+    reflectsan_docs = expect_budget_plan(
+        ["docs/usage.md"],
+        ["needs reflectsan"],
+        "docs-only",
+        "targeted",
+        "targeted",
+        expected_rows["targeted"],
+        "docs needs reflectsan targeted budget",
+    )
+    check(reflectsan_docs["run_build"] == "true", "needs reflectsan docs build")
+    check(
+        int(reflectsan_docs["budget_reflectsan"]) > 0,
+        f"needs reflectsan docs budget: {reflectsan_docs['budget_reflectsan']!r}",
+    )
+    check(
+        parsed_timeouts(reflectsan_docs)["reflectsan"] > 20,
+        f"needs reflectsan docs timeout: {reflectsan_docs['job_timeout_reflectsan']!r}",
+    )
 
     # Core targeted, core full, build full, and CI/tooling full budgets.
     for core_path in (
@@ -1812,6 +1858,43 @@ def main() -> int:
 
     # Combined selector, manifest, and gate budget model parity.
     manifest = ci_gate.load_manifest(ROOT / ".github" / "ci_manifest.json")
+    for mapping_name, selector_map, manifest_map in (
+        (
+            "area_suites",
+            select_tests.AREA_LABEL_TESTS,
+            manifest["labels"]["area_suites"],
+        ),
+        (
+            "type_suites",
+            select_tests.TYPE_LABEL_TESTS,
+            manifest["labels"]["type_suites"],
+        ),
+        (
+            "suite_labels",
+            select_tests.SPECIAL_LABEL_TESTS,
+            manifest["labels"].get("suite_labels", {}),
+        ),
+    ):
+        check(
+            set(selector_map) == set(manifest_map),
+            f"label parity {mapping_name}: selector labels {sorted(selector_map)} "
+            f"!= manifest {sorted(manifest_map)}",
+        )
+        for label_name in sorted(set(selector_map) | set(manifest_map)):
+            selector_suites = set(selector_map.get(label_name, ()))
+            manifest_suites = set(manifest_map.get(label_name, ()))
+            check(
+                selector_suites == manifest_suites,
+                f"label parity {mapping_name}[{label_name!r}]: selector "
+                f"{sorted(selector_suites)} != manifest {sorted(manifest_suites)}",
+            )
+    check(
+        set(select_tests.BENCHMARK_HINT_LABELS)
+        == set(manifest["labels"]["performance_triggers"]),
+        f"label parity benchmark hints: selector "
+        f"{sorted(select_tests.BENCHMARK_HINT_LABELS)} != manifest "
+        f"{sorted(manifest['labels']['performance_triggers'])}",
+    )
     gate_cases = [
         (["docs/usage.md"], [], "docs-only default"),
         (["README.md"], [], "README docs"),
@@ -1828,6 +1911,7 @@ def main() -> int:
         ([".github/ci_manifest.json"], [], "manifest full trigger"),
         (["cmake/toolchains/aarch64-linux-gnu.cmake"], [], "cmake full trigger"),
         (["CMakeLists.txt"], [], "build full trigger"),
+        (["tests/framework/new_helper.cpp"], [], "new framework build scope"),
         (["tests/framework/test_harness.cpp"], [], "framework build scope"),
         (["benchmarks/bench_parse.cpp"], [], "benchmark scope"),
         (["benchmarks/README.md"], [], "benchmark markdown scope"),
@@ -1843,6 +1927,7 @@ def main() -> int:
         ),
         (["tests/parser/test_parser.cpp"], [], "tests targeted scope"),
         (["examples/basic/dom.cpp"], [], "examples targeted scope"),
+        (["src/formats/json/json.cppm"], [], "json umbrella module"),
         (["src/formats/json/parser.cppm"], [], "core targeted scope"),
         (["src/formats/json/pointer.cppm"], [], "pointer module targeted core scope"),
         (["tests/pointer/test_pointer.cpp"], [], "pointer test targeted scope"),
@@ -1858,6 +1943,10 @@ def main() -> int:
             "docs fuzzing priority bonus",
         ),
         (["docs/usage.md"], ["area: parser"], "docs label-driven targeted build"),
+        (["docs/usage.md"], ["needs benchmark"], "docs needs benchmark"),
+        (["docs/usage.md"], ["area: performance"], "docs area performance"),
+        (["docs/usage.md"], ["type: performance"], "docs type performance"),
+        (["docs/usage.md"], ["needs reflectsan"], "docs needs reflectsan"),
         (["src/formats/json/parser.cppm"], ["priority: high"], "core priority bonus"),
         (["src/formats/json/parser.cppm"], ["priority: medium"], "core no priority bonus"),
         (
@@ -1899,6 +1988,15 @@ def main() -> int:
             json.loads(result.get("job_timeout_minutes", "{}"))
             == expected["job_timeout_minutes"],
             f"{why}: selector timeouts {result.get('job_timeout_minutes')!r} != {expected['job_timeout_minutes']!r}",
+        )
+        check(
+            result.get("run_build") == ("true" if plan["run_build"] else "false"),
+            f"{why}: selector run_build {result.get('run_build')!r} != manifest {plan['run_build']!r}",
+        )
+        check(
+            (result.get("run_benchmarks") == "true") == bool(plan.get("run_benchmarks")),
+            f"{why}: selector run_benchmarks {result.get('run_benchmarks')!r} "
+            f"!= manifest {plan.get('run_benchmarks')!r}",
         )
         if why in {"workflow full trigger", "manifest full trigger", "cmake full trigger"}:
             check(result.get("labels") == "__all__", f"{why}: expected full suite")
@@ -2042,6 +2140,9 @@ def main() -> int:
         prefix = rule.get("prefix", "")
         for suffix in rule.get("suffixes") or [""]:
             parity_probes.add(f"{prefix}probe{suffix}")
+    for prefix in select_tests.BUILD_SCOPE_PREFIXES:
+        parity_probes.add(f"{prefix}new_probe.cpp")
+    parity_probes.add("tests/framework/new_helper.cpp")
     parity_probes.add("unknown/path.probe")
 
     for path in sorted(parity_probes):
@@ -2064,6 +2165,16 @@ def main() -> int:
             f"parity {path}: selector scope {selector_plan['scope']!r} "
             f"!= manifest {manifest_plan['scope']!r}",
         )
+        if not selector_plan["full"]:
+            _, selector_raw_labels = select_tests.labels_for_file(path)
+            selector_raw_suites = set(selector_raw_labels)
+            manifest_rule = ci_gate.match_path_rule(manifest, path)
+            manifest_rule_suites = set(manifest_rule.get("suites", []))
+            check(
+                selector_raw_suites == manifest_rule_suites,
+                f"parity {path}: selector suites {sorted(selector_raw_suites)} "
+                f"!= manifest rule suites {sorted(manifest_rule_suites)}",
+            )
         missing_suites = set(manifest_plan["suites"]) - set(selector_plan["suites"])
         check(
             not missing_suites,
