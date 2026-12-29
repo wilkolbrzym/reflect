@@ -51,6 +51,31 @@ def base_meta(**overrides):
     return meta
 
 
+def raw_pull(
+    number,
+    title,
+    labels,
+    merged_at,
+    *,
+    branch="feat/raw-test",
+    author="wilkolbrzym",
+):
+    pull = {
+        "number": number,
+        "title": title,
+        "body": f"## Summary\n\n{title}.\n",
+        "labels": [{"name": label} for label in labels],
+        "merged_at": merged_at,
+        "updated_at": merged_at,
+        "merge_commit_sha": f"{number:040x}",
+        "user": {"login": author},
+        "head": {"ref": branch},
+        "base": {"ref": "main"},
+        "html_url": f"https://github.com/{REPO}/pull/{number}",
+    }
+    return pull
+
+
 def main() -> int:
     failures: list[str] = []
     passed = 0
@@ -674,6 +699,164 @@ def main() -> int:
         empty_body = update_changelog.build_release_body([], None, "v0.1.0-canary.1", REPO)
         check("No user-visible changes" in empty_body, "empty release body")
         check("releases/tag/v0.1.0-canary.1" in empty_body, "first release link")
+
+        # Three rapid merges are all recorded even if GitHub replaces a
+        # queued changelog run.
+        check(
+            update_changelog.recorded_pr_numbers(SEED) == {10},
+            "recorded PR numbers parsed",
+        )
+        rapid_path = fresh("rapid.md")
+        rapid_prs = [
+            base_meta(
+                number=201,
+                title="feat(json): first rapid merge",
+                merged_at="2026-12-24T01:00:00Z",
+            ),
+            base_meta(
+                number=202,
+                title="fix(parser): second rapid merge",
+                labels=["type: bug", "area: parser"],
+                files=["src/formats/json/parser.cppm"],
+                merged_at="2026-12-24T02:00:00Z",
+            ),
+            base_meta(
+                number=203,
+                title="docs: third rapid merge",
+                labels=["type: docs", "area: docs"],
+                files=["docs/usage.md"],
+                merged_at="2026-12-24T03:00:00Z",
+            ),
+        ]
+        batch = update_changelog.update_changelog_batch(
+            rapid_path, rapid_prs, repository=REPO
+        )
+        rapid_text = rapid_path.read_text(encoding="utf-8")
+        check(
+            batch.updated
+            and [entry.number for entry in batch.entries] == [201, 202, 203],
+            "three rapid merges batch records all entries",
+        )
+        check(
+            all(
+                update_changelog.changelog_contains_pr(rapid_text, number)
+                for number in (201, 202, 203)
+            ),
+            "three rapid merges appear in changelog",
+        )
+        repeat = update_changelog.update_changelog_batch(
+            rapid_path, rapid_prs, repository=REPO
+        )
+        check(
+            not repeat.updated and not repeat.entries,
+            "rapid batch rerun is idempotent",
+        )
+        check(
+            rapid_path.read_text(encoding="utf-8") == rapid_text,
+            "rapid batch rerun leaves changelog unchanged",
+        )
+
+        # Recovery after a failed changelog PR creation or a closed unmerged
+        # changelog PR: rebuilding from main reconciles every missing merged
+        # PR bounded by the oldest recorded PR reference.
+        recovery_path = fresh("recovery.md")
+        fetched = []
+
+        def fetch_files(number):
+            fetched.append(number)
+            return ["src/formats/json/parser.cppm"]
+
+        raw_pulls = [
+            raw_pull(
+                10,
+                "Existing feature",
+                ["type: feature", "area: json"],
+                "2026-12-23T10:00:00Z",
+            ),
+            raw_pull(
+                199,
+                "fix(json): before recorded history",
+                ["type: bug", "area: json"],
+                "2026-12-23T05:00:00Z",
+            ),
+            raw_pull(
+                201,
+                "feat(json): first rapid merge",
+                ["type: feature", "area: json"],
+                "2026-12-24T01:00:00Z",
+            ),
+            raw_pull(
+                202,
+                "fix(parser): second rapid merge",
+                ["type: bug", "area: parser"],
+                "2026-12-24T02:00:00Z",
+            ),
+            raw_pull(
+                204,
+                "Bump actions/cache from 4 to 6",
+                ["type: dependencies", "area: ci"],
+                "2026-12-24T02:30:00Z",
+                branch="dependabot/github_actions/actions/cache-6",
+                author="dependabot[bot]",
+            ),
+        ]
+        result = update_changelog.reconcile_merged_prs(
+            recovery_path,
+            raw_pulls,
+            repository=REPO,
+            fetch_files=fetch_files,
+            extra_prs=[
+                base_meta(
+                    number=203,
+                    title="docs: third rapid merge",
+                    labels=["type: docs", "area: docs"],
+                    files=["docs/usage.md"],
+                    merged_at="2026-12-24T03:00:00Z",
+                )
+            ],
+        )
+        recovery_text = recovery_path.read_text(encoding="utf-8")
+        check(
+            result.updated
+            and [entry.number for entry in result.entries] == [201, 202, 203],
+            "reconcile restores missed and current merges",
+        )
+        check(
+            all(
+                update_changelog.changelog_contains_pr(recovery_text, number)
+                for number in (201, 202, 203)
+            ),
+            "reconciled entries present after rebuild",
+        )
+        check(
+            not update_changelog.changelog_contains_pr(recovery_text, 199),
+            "reconcile excludes PRs before recorded history",
+        )
+        check(fetched == [201, 202], "reconcile fetches files only for missing PRs")
+        check(
+            "- Existing feature (#10)." in recovery_text,
+            "reconcile preserves existing changelog history",
+        )
+        repeat_fetched = []
+        repeat_reconcile = update_changelog.reconcile_merged_prs(
+            recovery_path,
+            raw_pulls,
+            repository=REPO,
+            fetch_files=lambda number: repeat_fetched.append(number) or [],
+            extra_prs=[
+                base_meta(
+                    number=203,
+                    title="docs: third rapid merge",
+                    labels=["type: docs", "area: docs"],
+                    files=["docs/usage.md"],
+                    merged_at="2026-12-24T03:00:00Z",
+                )
+            ],
+        )
+        check(
+            not repeat_reconcile.updated and not repeat_fetched,
+            "reconcile rerun is idempotent without file fetches",
+        )
 
         # CLI path.
         cli_path = fresh("cli.md")

@@ -15,6 +15,7 @@ for the selected kind on the final verified SHA.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -170,21 +171,66 @@ def project_version(
     cmake_path: Path | None = None,
     *,
     text: str | None = None,
+    source: str | None = None,
 ) -> str:
     path = cmake_path or PROJECT_CMAKE
+    label = source or str(path)
     if text is None:
         try:
             text = path.read_text(encoding="utf-8")
         except OSError as exc:
             raise ReleaseError(
-                f"cannot read project version from {path}: {exc}"
+                f"cannot read project version from {label}: {exc}"
             ) from exc
     match = PROJECT_VERSION_RE.search(text)
     if match is None:
         raise ReleaseError(
-            f"cannot determine project version from project(VERSION ...) in {path}"
+            f"cannot determine project version from project(VERSION ...) in {label}"
         )
     return match.group(1)
+
+
+def _read_repository_file(
+    api: Any,
+    path: str,
+    ref: str,
+    local_path: Path,
+) -> str:
+    getter = getattr(api, "get_file_text", None)
+    if not callable(getter):
+        try:
+            return local_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ReleaseError(
+                f"cannot read {path} at {ref}: {exc}"
+            ) from exc
+    try:
+        return str(getter(path, ref))
+    except GitHubError as exc:
+        raise ReleaseError(
+            f"cannot read {path} at {ref}: {exc}"
+        ) from exc
+
+
+def project_version_at(api: Any, ref: str) -> str:
+    text = _read_repository_file(api, "CMakeLists.txt", ref, PROJECT_CMAKE)
+    return project_version(
+        text=text, source=f"CMakeLists.txt@{ref[:12]}"
+    )
+
+
+def load_release_policy_at(api: Any, ref: str) -> ReleasePolicy:
+    source = f".github/release-policy.json@{ref[:12]}"
+    raw = _read_repository_file(
+        api, ".github/release-policy.json", ref, DEFAULT_POLICY_PATH
+    )
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ReleaseError(
+            f"invalid release policy JSON in {source}: {exc}"
+        ) from exc
+    return parse_release_policy(data, source=source)
 
 
 class GitHubAPI:
@@ -301,6 +347,36 @@ class GitHubAPI:
             return str(data["sha"])
         raise GitHubError(0, f"could not resolve commit {ref}")
 
+    def get_file_text(self, path: str, ref: str) -> str:
+        data = self.request(
+            "GET",
+            f"/repos/{self.repository}/contents/{path}?ref={ref}",
+        )
+        if not isinstance(data, dict):
+            raise GitHubError(0, f"could not read {path} at {ref}")
+        content = data.get("content")
+        encoding = data.get("encoding")
+        if not isinstance(content, str):
+            raise GitHubError(0, f"could not read {path} at {ref}")
+        if encoding == "base64":
+            try:
+                raw = base64.b64decode(content)
+            except (ValueError, TypeError) as exc:
+                raise GitHubError(
+                    0, f"could not decode {path} at {ref}: {exc}"
+                ) from exc
+            try:
+                return raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise GitHubError(
+                    0, f"{path} at {ref} is not valid UTF-8: {exc}"
+                ) from exc
+        if encoding in (None, "none", ""):
+            return content
+        raise GitHubError(
+            0, f"unsupported content encoding for {path} at {ref}: {encoding}"
+        )
+
     def create_release(self, payload: dict[str, Any]) -> dict[str, Any]:
         data = self.request("POST", f"/repos/{self.repository}/releases", payload)
         return data if isinstance(data, dict) else {}
@@ -323,27 +399,37 @@ def parse_timestamp(value: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def parse_release_tag(
-    tag: Any, version: str | None = None
-) -> tuple[str, int] | None:
+def parse_release_tag_details(
+    tag: Any,
+) -> tuple[str, str, int] | None:
     if not isinstance(tag, str):
         return None
     text = tag.strip()
-    expected_version = version or project_version()
     for kind, pattern in RELEASE_TAG_PATTERNS.items():
         match = pattern.match(text)
         if match is None:
             continue
         tag_version = match.group(1)
-        if tag_version != expected_version:
-            return None
         if kind == "stable":
-            return kind, 0
+            return kind, tag_version, 0
         number = int(match.group(2))
         if number <= 0:
             return None
-        return kind, number
+        return kind, tag_version, number
     return None
+
+
+def parse_release_tag(
+    tag: Any, version: str | None = None
+) -> tuple[str, int] | None:
+    details = parse_release_tag_details(tag)
+    if details is None:
+        return None
+    kind, tag_version, number = details
+    expected_version = version or project_version()
+    if tag_version != expected_version:
+        return None
+    return kind, number
 
 
 def release_kind(tag: Any, version: str | None = None) -> str | None:
@@ -461,18 +547,15 @@ def release_timestamp(release: dict[str, Any]) -> datetime | None:
     )
 
 
-def _release_sort_key(
+def _release_sort_key_parts(
     release: dict[str, Any],
     index: int,
     sequence: tuple[str, ...],
-    version: str,
+    kind: str | None,
+    number: int,
 ) -> tuple[bool, datetime, int, int, int]:
     timestamp = release_timestamp(release)
-    parsed = parse_release_tag(release.get("tag_name"), version)
-    sequence_index = (
-        sequence.index(parsed[0]) if parsed and parsed[0] in sequence else -1
-    )
-    number = parsed[1] if parsed is not None else 0
+    sequence_index = sequence.index(kind) if kind in sequence else -1
     return (
         timestamp is not None,
         timestamp or datetime.min.replace(tzinfo=timezone.utc),
@@ -482,10 +565,23 @@ def _release_sort_key(
     )
 
 
+def _release_sort_key(
+    release: dict[str, Any],
+    index: int,
+    sequence: tuple[str, ...],
+    version: str,
+) -> tuple[bool, datetime, int, int, int]:
+    parsed = parse_release_tag(release.get("tag_name"), version)
+    kind = parsed[0] if parsed is not None else None
+    number = parsed[1] if parsed is not None else 0
+    return _release_sort_key_parts(release, index, sequence, kind, number)
+
+
 def latest_published_release(
     releases: list[dict[str, Any]],
+    version: str | None = None,
 ) -> dict[str, Any] | None:
-    version = project_version()
+    expected_version = version or project_version()
     candidates: list[
         tuple[tuple[bool, datetime, int, int, int], dict[str, Any]]
     ] = []
@@ -495,7 +591,7 @@ def latest_published_release(
         tag = release.get("tag_name")
         if not isinstance(tag, str) or not tag.strip():
             continue
-        key = _release_sort_key(release, index, ALLOWED_KINDS, version)
+        key = _release_sort_key(release, index, ALLOWED_KINDS, expected_version)
         candidates.append((key, release))
     if not candidates:
         return None
@@ -527,13 +623,38 @@ def latest_sequence_release(
     return kind, release
 
 
+def latest_sequence_release_across_versions(
+    releases: list[dict[str, Any]],
+    sequence: tuple[str, ...],
+) -> tuple[str, dict[str, Any]] | None:
+    candidates: list[
+        tuple[tuple[bool, datetime, int, int, int], str, dict[str, Any]]
+    ] = []
+    for index, release in enumerate(releases):
+        if not isinstance(release, dict) or release.get("draft") is True:
+            continue
+        details = parse_release_tag_details(release.get("tag_name"))
+        if details is None or details[0] not in sequence:
+            continue
+        kind, _tag_version, number = details
+        key = _release_sort_key_parts(
+            release, index, sequence, kind, number
+        )
+        candidates.append((key, kind, release))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    _, kind, release = candidates[-1]
+    return kind, release
+
+
 def next_release_kind(
     releases: list[dict[str, Any]],
     policy: ReleasePolicy,
     version: str | None = None,
 ) -> str:
     expected_version = version or project_version()
-    latest = latest_published_release(releases)
+    latest = latest_published_release(releases, expected_version)
     kind = (
         release_kind(latest.get("tag_name"), expected_version)
         if latest is not None
@@ -661,6 +782,10 @@ def cadence_decision(
         now = now.replace(tzinfo=timezone.utc)
     now = now.astimezone(timezone.utc)
     latest = latest_sequence_release(releases, policy.sequence, expected_version)
+    if latest is None:
+        latest = latest_sequence_release_across_versions(
+            releases, policy.sequence
+        )
     single_canary = policy.sequence == ("canary",)
     noun = "canary release" if single_canary else "release"
     if latest is None:
@@ -837,6 +962,10 @@ def wait_for_checks(
         runs = api.list_check_runs(sha)
         state = evaluate_check_runs(runs, required_names)
         if state.failed:
+            # A new push to main can cancel an in-flight check run on the
+            # previous SHA. Only failures on the current tip of main abort;
+            # otherwise let run_release restart the bounded wait on new main.
+            verify_main()
             raise ReleaseError(
                 f"check failure on {sha}: {'; '.join(state.failed)}"
             )
@@ -953,15 +1082,30 @@ def run_release(
     sleep_fn: Callable[[float], None] = time.sleep,
     log: Callable[[str], None] = print,
 ) -> "ReleaseResult":
-    policy = policy or load_release_policy()
-    version = project_version()
+    policy_override = policy
     if now is None:
         now = datetime.now(timezone.utc)
+    main_sha = api.get_main_sha()
+    version = ""
+    policy: ReleasePolicy | None = policy_override
+
+    def refresh_context(sha: str) -> None:
+        nonlocal version, policy
+        version = project_version_at(api, sha)
+        if policy_override is None:
+            policy = load_release_policy_at(api, sha)
+        assert policy is not None
+        log(
+            f"resolved project version {version} at {sha} with policy "
+            f"{policy.interval_hours}h/{policy.schedule_utc} UTC/"
+            f"{'/'.join(policy.sequence)}"
+        )
+
+    refresh_context(main_sha)
     log(
         f"release run for {repository}: every {policy.interval_hours}h, "
         f"sequence {'/'.join(policy.sequence)}, schedule {policy.schedule_utc} UTC"
     )
-    main_sha = api.get_main_sha()
     log(f"resolved main at {main_sha}")
     start = clock_fn()
     deadline = start + max(0, wait_timeout_seconds)
@@ -971,6 +1115,7 @@ def run_release(
 
     def refresh_state() -> "ReleaseResult | None":
         nonlocal releases, tags, kind
+        assert policy is not None
         releases = api.list_releases()
         tags = api.list_tags()
         kind = next_release_kind(releases, policy, version)
@@ -1026,6 +1171,7 @@ def run_release(
                 raise ReleaseError(f"timed out waiting for checks: {exc}") from exc
             log(f"{exc}; restarting check wait on {exc.current}")
             main_sha = exc.current
+            refresh_context(main_sha)
             skipped = refresh_state()
             if skipped is not None:
                 return skipped
@@ -1037,10 +1183,15 @@ def run_release(
         if skipped is not None:
             return skipped
 
+        assert policy is not None
         plan = plan_release(kind, releases, tags, version)
         latest = latest_sequence_release(releases, policy.sequence, version)
         previous_tag: str | None = None
         since: datetime | None = None
+        if latest is None:
+            latest = latest_sequence_release_across_versions(
+                releases, policy.sequence
+            )
         if latest is not None:
             _, latest_release = latest
             previous_tag = str(latest_release.get("tag_name") or "") or None
@@ -1066,6 +1217,7 @@ def run_release(
                 raise ReleaseError(f"timed out waiting for checks: {moved}") from moved
             log(f"{moved}; restarting check wait on {current_main}")
             main_sha = current_main
+            refresh_context(main_sha)
             skipped = refresh_state()
             if skipped is not None:
                 return skipped
@@ -1185,7 +1337,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     api = GitHubAPI(repository, token)
     try:
-        policy = load_release_policy(args.policy or None)
+        policy = (
+            load_release_policy(args.policy) if args.policy else None
+        )
         result = run_release(
             api,
             repository,
