@@ -769,8 +769,10 @@ new-pass-manager module plugin and `tools/reflectsan_plugin/runtime` provides
 the fatal handler stub. The plugin emits a sorted
 `reflectsan.manifest.v1` site/certificate table matching the existing
 manifest fields, embeds the canonical JSON in an internal constant global
-`__reflectsan_plugin_manifest`, and can write the same bytes to a path through
-`-mllvm -reflectsan-manifest=<path>` or `REFLECTSAN_PLUGIN_MANIFEST=<path>`.
+`__reflectsan_plugin_manifest` referenced from `llvm.used` so it survives
+optimization and object emission, and can write the same bytes to a path
+through `-mllvm -reflectsan-manifest=<path>` or
+`REFLECTSAN_PLUGIN_MANIFEST=<path>`.
 Checked sites call `__reflectsan_division_by_zero`,
 `__reflectsan_division_overflow`, `__reflectsan_signed_overflow`, or
 `__reflectsan_shift_exponent` with the `site_id`; the prototype runtime
@@ -779,10 +781,11 @@ writes deterministic
 stderr and exits with code 2. Self-test `sanitize.plugin.check` runs only when
 `REFLECTSAN_PLUGIN=clang` and `REFLECT_BUILD_TESTS=ON`; it verifies proof
 statuses and rules for division, signed overflow, and shift exponent sites,
-IR call counts, byte-identical repeated IR and manifest output, no-debug
-location fallback, runtime reports, deterministic checksums for normal and
-optimized builds, and site-key recomputation. See section 8.1 for the exact
-prototype contract.
+mismatched-width and mismatched-type load proofs stay checked, IR call counts,
+byte-identical repeated IR and manifest output, no-debug location fallback,
+runtime reports, deterministic checksums for normal and optimized builds,
+optimized IR and object manifest retention, optimized runtime behavior, and
+site-key recomputation. See section 8.1 for the exact prototype contract.
 
 Remaining proposed: full Clang check inventory beyond scalar integer
 arithmetic, signed shift-base checks, vector integer checks, automatic witness
@@ -950,7 +953,9 @@ Implemented opt-in workflow additions, separate from the required rows above:
   selected and full test suites with report JSON and replay artifact uploads,
   plus a GCC 16 witness-only build with `reflect.sanitize` tests, triggered by
   the `needs reflectsan` pull request label or manual dispatch
-  (`suite=full|selected`).
+  (`suite=full|selected`). The label selects the sanitize suite and a positive
+  `budget_reflectsan` with a targeted build even for documentation-only pull
+  requests; pull requests without it keep their normal docs-only plan.
 
 Still proposed, all optional and separate from the rows above:
 

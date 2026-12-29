@@ -25,6 +25,42 @@ extern "C" int assumed_divide(int a, int b) {
   return a / b;
 }
 
+extern "C" int union_width_div(int a) {
+  union {
+    long long wide;
+    int narrow;
+  } value;
+  value.wide = 1LL << 32;
+  if (value.wide != 0) {
+    return a / value.narrow;
+  }
+  return 0;
+}
+
+extern "C" int union_narrow_guard_div(int a) {
+  union {
+    unsigned int narrow;
+    long long wide;
+  } value;
+  value.wide = 1LL << 32;
+  if (value.narrow != 0) {
+    return a / value.wide;
+  }
+  return 0;
+}
+
+extern "C" int union_pointer_type_div(int a) {
+  union {
+    const void* pointer;
+    long long value;
+  } storage;
+  storage.pointer = &storage;
+  if (storage.pointer != nullptr) {
+    return a / storage.value;
+  }
+  return 0;
+}
+
 extern "C" int divide_by_minus_one(int a) {
   volatile int minus_one = -1;
   return a / minus_one;

@@ -210,6 +210,24 @@ def main() -> int:
             "dominating-bounds",
         ),
         ("assumed_divide", "ubsan_division_overflow"): ("checked", None),
+        ("union_width_div", "ubsan_division_by_zero"): ("checked", None),
+        ("union_width_div", "ubsan_division_overflow"): ("checked", None),
+        ("union_narrow_guard_div", "ubsan_division_by_zero"): (
+            "checked",
+            None,
+        ),
+        ("union_narrow_guard_div", "ubsan_division_overflow"): (
+            "checked",
+            None,
+        ),
+        ("union_pointer_type_div", "ubsan_division_by_zero"): (
+            "checked",
+            None,
+        ),
+        ("union_pointer_type_div", "ubsan_division_overflow"): (
+            "checked",
+            None,
+        ),
         ("divide_by_minus_one", "ubsan_division_by_zero"): ("checked", None),
         ("divide_by_minus_one", "ubsan_division_overflow"): ("checked", None),
         ("signed_add_unknown", "ubsan_signed_overflow"): ("checked", None),
@@ -318,6 +336,13 @@ def main() -> int:
     for function in ("divide_const", "guarded_divide", "assumed_divide"):
         body = function_body(ir, function)
         assert "__reflectsan_division_by_zero" not in body, function
+    for function in (
+        "union_width_div",
+        "union_narrow_guard_div",
+        "union_pointer_type_div",
+    ):
+        body = function_body(ir, function)
+        assert "__reflectsan_division_by_zero" in body, function
     for function in (
         "signed_add_masked",
         "signed_mul_masked",
@@ -491,7 +516,51 @@ def main() -> int:
         ],
     }, report
 
-    # Optimized builds compile cleanly with the plugin and keep behavior.
+    # Optimized builds retain the embedded manifest in IR and object code while
+    # preserving plugin checks and runtime behavior.
+    env["REFLECTSAN_PLUGIN_MANIFEST"] = str(work_dir / "manifest-opt-ir.json")
+    optimized_ir_path = work_dir / "fixture-opt.ll"
+    run(
+        [
+            clang,
+            "-std=c++17",
+            "-O2",
+            "-g",
+            "-fpass-plugin=" + str(plugin),
+            "-S",
+            "-emit-llvm",
+            str(fixture),
+            "-o",
+            str(optimized_ir_path),
+        ],
+        work_dir,
+        env,
+    )
+    optimized_ir = optimized_ir_path.read_text(encoding="utf-8")
+    assert "@__reflectsan_plugin_manifest =" in optimized_ir
+    assert "reflectsan.manifest.v1" in optimized_ir
+
+    optimized_object = work_dir / "fixture-opt.o"
+    env["REFLECTSAN_PLUGIN_MANIFEST"] = str(work_dir / "manifest-opt-obj.json")
+    run(
+        [
+            clang,
+            "-std=c++17",
+            "-O2",
+            "-g",
+            "-fpass-plugin=" + str(plugin),
+            "-c",
+            str(fixture),
+            "-o",
+            str(optimized_object),
+        ],
+        work_dir,
+        env,
+    )
+    optimized_object_bytes = optimized_object.read_bytes()
+    assert b"__reflectsan_plugin_manifest" in optimized_object_bytes
+    assert b"reflectsan.manifest.v1" in optimized_object_bytes
+
     optimized_binary = work_dir / "fixture-opt"
     env["REFLECTSAN_PLUGIN_MANIFEST"] = str(work_dir / "manifest-opt.json")
     run(
@@ -512,7 +581,34 @@ def main() -> int:
         [str(optimized_binary)], capture_output=True, text=True, check=False
     )
     assert optimized.returncode == 0, (optimized.returncode, optimized.stderr)
-    validate_manifest(load_manifest(work_dir / "manifest-opt.json"))
+    optimized_sites = validate_manifest(
+        load_manifest(work_dir / "manifest-opt.json")
+    )
+    for function in (
+        "union_width_div",
+        "union_narrow_guard_div",
+        "union_pointer_type_div",
+    ):
+        site = optimized_sites[(function, "ubsan_division_by_zero")]
+        assert site["proof_status"] == "checked", (function, site)
+    optimized_divzero = subprocess.run(
+        [str(optimized_binary), "divzero"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert optimized_divzero.returncode == 2, (
+        optimized_divzero.returncode,
+        optimized_divzero.stderr,
+    )
+    report = json.loads(optimized_divzero.stderr.strip())
+    assert report == {
+        "schema": "reflectsan.plugin.report.v1",
+        "check_class": "ubsan_division_by_zero",
+        "site_id": optimized_sites[
+            ("divide_volatile", "ubsan_division_by_zero")
+        ]["site_id"],
+    }, report
 
     print("reflectsan plugin checks passed")
     return 0
