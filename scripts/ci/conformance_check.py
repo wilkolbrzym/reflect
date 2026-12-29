@@ -344,6 +344,113 @@ def check_benchmarks(root: Path, errors: list[str]) -> None:
             )
 
 
+def check_cmake_build_contract(root: Path, errors: list[str]) -> None:
+    cmake = read(root / "CMakeLists.txt")
+    warning_function = re.search(
+        r"function\(\s*reflect_enable_project_warnings\b(.*?)\nendfunction\(\)",
+        cmake,
+        re.DOTALL,
+    )
+    if warning_function is None:
+        errors.append("CMakeLists.txt missing reflect_enable_project_warnings helper")
+    else:
+        body = warning_function.group(1)
+        if "target_compile_options" not in body:
+            errors.append(
+                "reflect_enable_project_warnings must set target compile options"
+            )
+        for visibility in re.finditer(
+            r"target_compile_options\s*\(\s*\$\{target\}\s+(PUBLIC|PRIVATE|INTERFACE)",
+            body,
+        ):
+            if visibility.group(1) != "PRIVATE":
+                errors.append(
+                    "reflect_enable_project_warnings must apply warning flags PRIVATE"
+                )
+    library_function = re.search(
+        r"function\(\s*reflect_configure_library\b(.*?)\nendfunction\(\)",
+        cmake,
+        re.DOTALL,
+    )
+    if library_function is None or (
+        "reflect_enable_project_warnings(${target})"
+        not in library_function.group(1)
+    ):
+        errors.append(
+            "reflect_configure_library must apply "
+            "reflect_enable_project_warnings(${target})"
+        )
+    warning_tokens = (
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "/W4",
+        "/WX",
+        "/permissive-",
+    )
+    for block in re.finditer(r"target_compile_options\s*\(([^)]*)\)", cmake, re.DOTALL):
+        contents = block.group(1)
+        if re.search(r"\b(PUBLIC|INTERFACE)\b", contents) and any(
+            token in contents for token in warning_tokens
+        ):
+            errors.append(
+                "CMakeLists.txt must not expose warning flags through PUBLIC or "
+                "INTERFACE compile options"
+            )
+    for path, required in (
+        (
+            "tests/CMakeLists.txt",
+            "reflect_enable_project_warnings(reflect_tests)",
+        ),
+        (
+            "examples/CMakeLists.txt",
+            "reflect_enable_project_warnings(${target})",
+        ),
+        (
+            "benchmarks/CMakeLists.txt",
+            "reflect_enable_project_warnings(${name})",
+        ),
+        (
+            "tools/CMakeLists.txt",
+            "reflect_enable_project_warnings(reflectsan_tool)",
+        ),
+        (
+            "tests/fuzz/CMakeLists.txt",
+            "reflect_enable_project_warnings(${target})",
+        ),
+    ):
+        if required not in read(root / path):
+            errors.append(
+                f"{path} must apply reflect_enable_project_warnings: {required}"
+            )
+
+    runtime_properties = re.search(
+        r"set_target_properties\s*\(\s*reflectsan_rt\b(.*?)\n\s*\)",
+        cmake,
+        re.DOTALL,
+    )
+    if runtime_properties is None:
+        errors.append("CMakeLists.txt missing set_target_properties for reflectsan_rt")
+    else:
+        properties = runtime_properties.group(1)
+        for property_text in (
+            "CXX_STANDARD 17",
+            "CXX_STANDARD_REQUIRED ON",
+            "CXX_EXTENSIONS OFF",
+            "CXX_SCAN_FOR_MODULES OFF",
+        ):
+            if property_text not in properties:
+                errors.append(
+                    f"reflectsan_rt must set target property: {property_text}"
+                )
+    if "target_compile_features(reflectsan_rt" in cmake:
+        errors.append(
+            "reflectsan_rt must not rely on target_compile_features for its "
+            "C++17 standard"
+        )
+
+
 def check_fuzzing(root: Path, errors: list[str]) -> None:
     expected = {
         "fuzz_json_dom_clean",
@@ -353,16 +460,43 @@ def check_fuzzing(root: Path, errors: list[str]) -> None:
     }
     fuzz_cmake = read(root / "tests" / "fuzz" / "CMakeLists.txt")
     project_cmake = read(root / "CMakeLists.txt")
-    if "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)" in fuzz_cmake:
+    for token, message in (
+        (
+            "-fsanitize=fuzzer-no-link,address,undefined",
+            "fuzz compile options must include -fsanitize=fuzzer-no-link,address,undefined",
+        ),
+        (
+            "-fsanitize=fuzzer,address,undefined",
+            "fuzz link options must include -fsanitize=fuzzer,address,undefined",
+        ),
+        (
+            "target_compile_options(reflect_fuzz PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})",
+            "reflect_fuzz must use shared fuzz compile sanitizer options",
+        ),
+        (
+            "target_compile_options(${target} PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})",
+            "fuzzer targets must use shared fuzz compile sanitizer options",
+        ),
+        (
+            "target_link_options(${target} PRIVATE ${REFLECT_FUZZ_LINK_OPTIONS})",
+            "fuzzer targets must use shared fuzz link sanitizer options",
+        ),
+        (
+            "target_link_libraries(${target} PRIVATE reflect_fuzz)",
+            "fuzzer targets must link reflect_fuzz",
+        ),
+    ):
+        if token not in fuzz_cmake:
+            errors.append(message)
+    if re.search(
+        r"target_(?:compile|link)_options\s*\(\s*reflect\s+"
+        r"(PUBLIC|PRIVATE|INTERFACE)\b[^)]*(?:-fsanitize=|REFLECT_FUZZ_)",
+        fuzz_cmake,
+        re.DOTALL,
+    ):
         errors.append(
             "tests/fuzz/CMakeLists.txt must not instrument the shared reflect target"
         )
-    if "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)" not in fuzz_cmake:
-        errors.append(
-            "tests/fuzz/CMakeLists.txt must instrument reflect_fuzz for libFuzzer coverage"
-        )
-    if "target_link_libraries(${target} PRIVATE reflect_fuzz)" not in fuzz_cmake:
-        errors.append("fuzzer targets must link reflect_fuzz")
     for token in ("add_library(reflect_fuzz)", "reflect_configure_library(reflect_fuzz)"):
         if token not in project_cmake:
             errors.append(f"CMakeLists.txt missing fuzzer library target setup: {token}")
@@ -374,6 +508,10 @@ def check_fuzzing(root: Path, errors: list[str]) -> None:
     workflow = read(root / ".github" / "workflows" / "fuzz.yml")
     if "workflow_dispatch:" not in workflow:
         errors.append("fuzz workflow must support workflow_dispatch")
+    if '-DCMAKE_CXX_FLAGS="-fsanitize=' in workflow:
+        errors.append(
+            "fuzz workflow must not inject sanitizer flags through CMAKE_CXX_FLAGS"
+        )
     for target in sorted(expected):
         if target not in workflow:
             errors.append(f"fuzz workflow does not mention fuzzer target: {target}")
@@ -1298,6 +1436,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_build_toolchains(root, errors)
     check_tests(root, errors)
     check_benchmarks(root, errors)
+    check_cmake_build_contract(root, errors)
     check_fuzzing(root, errors)
     check_labels(root, errors)
     check_determinism(root, errors)
