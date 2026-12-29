@@ -158,6 +158,19 @@ struct string_equal {
   }
 };
 
+// Preallocated stable errors keep allocation-failure latching independent of
+// the string small-buffer capacity while the allocator is failing.
+inline const engine::error stable_out_of_memory_error{
+    0, "out of memory", engine::error_code::custom, 0, 0, {}};
+inline const engine::error stable_storage_limit_error{
+    0, "storage limit exceeded", engine::error_code::custom, 0, 0, {}};
+inline const engine::error stable_type_mismatch_out_of_memory_error{
+    0, "out of memory", engine::error_code::type_mismatch, 0, 0, {}};
+inline const engine::error stable_trailing_data_out_of_memory_error{
+    0, "out of memory", engine::error_code::trailing_data, 0, 0, {}};
+inline const engine::error stable_syntax_out_of_memory_error{
+    0, "out of memory", engine::error_code::syntax, 0, 0, {}};
+
 }  // namespace builder_detail
 
 // Options controlling deterministic construction of a JSON document.
@@ -192,11 +205,14 @@ struct builder_options {
 // partial or failed state. Errors from build() due to unfinished input do not
 // latch, so the caller may finish the document and call build() again.
 //
-// The builder is not exception-free: it shares engine::builder's 32-bit node,
-// text, element, and member storage limits, so container finalization and
-// build()/str() can throw std::length_error, and allocation failures from
-// staging or document storage can propagate. Exceptions thrown during value<T>
-// conversion are caught and latched as sticky errors.
+// The builder emits directly into engine::builder document storage and shares
+// its 32-bit node, text, element, and member storage limits. Allocation and
+// storage-limit failures in construction, container close, build(), and value
+// conversion are caught and latched as sticky custom errors with
+// allocation-free messages; a failed container close keeps its frame open
+// before reporting the error. str() returns an error without consuming the
+// staged value when compilation or serialization hits an allocation or
+// storage-limit failure.
 class builder {
  private:
   enum class pending_action : std::uint8_t {
@@ -222,9 +238,11 @@ class builder {
     std::size_t key_mark = 0;
     std::size_t pending_key = 0;
     std::size_t pending_length = 0;
-    std::unordered_map<std::string, std::size_t, builder_detail::string_hash,
-                       builder_detail::string_equal>
-        index;
+    using index_map =
+        std::unordered_map<std::string, std::size_t,
+                           builder_detail::string_hash,
+                           builder_detail::string_equal>;
+    index_map index;
 
     void reset_key() noexcept {
       key_ready = false;
@@ -243,6 +261,7 @@ class builder {
   void latch(engine::error_code code, std::string message) {
     if (!failed_) {
       error_ = make_error(code, std::move(message));
+      stable_error_ = nullptr;
       failed_ = true;
     }
   }
@@ -250,8 +269,24 @@ class builder {
   void latch(engine::error problem) {
     if (!failed_) {
       error_ = std::move(problem);
+      stable_error_ = nullptr;
       failed_ = true;
     }
+  }
+
+  void latch_stable(const engine::error& problem) noexcept {
+    if (!failed_) {
+      stable_error_ = &problem;
+      failed_ = true;
+    }
+  }
+
+  void latch_out_of_memory() noexcept {
+    latch_stable(builder_detail::stable_out_of_memory_error);
+  }
+
+  void latch_storage_limit() noexcept {
+    latch_stable(builder_detail::stable_storage_limit_error);
   }
 
   void latch_text(engine::error_code code,
@@ -262,7 +297,17 @@ class builder {
     try {
       latch(code, std::string{message});
     } catch (...) {
-      latch(code, "out of memory");
+      if (code == engine::error_code::syntax) {
+        latch_stable(builder_detail::stable_syntax_out_of_memory_error);
+      } else if (code == engine::error_code::trailing_data) {
+        latch_stable(
+            builder_detail::stable_trailing_data_out_of_memory_error);
+      } else if (code == engine::error_code::type_mismatch) {
+        latch_stable(
+            builder_detail::stable_type_mismatch_out_of_memory_error);
+      } else {
+        latch_out_of_memory();
+      }
     }
   }
 
@@ -312,7 +357,12 @@ class builder {
       latch(code,
             std::string{"value conversion failed: "} + exception.what());
     } catch (const std::bad_alloc&) {
-      latch(code, "out of memory");
+      if (code == engine::error_code::type_mismatch) {
+        latch_stable(
+            builder_detail::stable_type_mismatch_out_of_memory_error);
+      } else {
+        latch_out_of_memory();
+      }
     }
   }
 
@@ -324,7 +374,7 @@ class builder {
       latch(engine::error_code::custom,
             "value conversion failed with an unknown exception");
     } catch (const std::bad_alloc&) {
-      latch(engine::error_code::custom, "out of memory");
+      latch_out_of_memory();
     }
   }
 
@@ -350,6 +400,28 @@ class builder {
     return true;
   }
 
+  bool ensure_parent_value_slot() {
+    if (failed_) {
+      return false;
+    }
+    if (stack_.size() <= 1) {
+      if (root_.has_value()) {
+        latch(engine::error_code::trailing_data,
+              "a root value is already present; call clear() before "
+              "building another");
+        return false;
+      }
+      return true;
+    }
+    frame& parent = stack_[stack_.size() - 2];
+    if (parent.object && !parent.key_ready) {
+      latch(engine::error_code::syntax,
+            "object value requires key() before the value");
+      return false;
+    }
+    return true;
+  }
+
   std::size_t find_object_key(frame& top, std::string_view name) {
     if (top.hash_index) {
       const auto found = top.index.find(name);
@@ -357,14 +429,16 @@ class builder {
     }
     const std::size_t count = entries_.size() - top.entry_mark;
     if (count >= frame::linear_key_limit) {
-      top.index.reserve(count + 1);
+      frame::index_map built;
+      built.reserve(count + 1);
       for (std::size_t index = top.entry_mark; index < entries_.size();
            ++index) {
         const engine::builder::range_entry& entry = entries_[index];
-        top.index.emplace(
+        built.emplace(
             std::string{key_view_at(entry.key_offset, entry.key_length)},
             index);
       }
+      top.index.swap(built);
       top.hash_index = true;
       const auto found = top.index.find(name);
       return found == top.index.end() ? frame::no_key : found->second;
@@ -410,44 +484,72 @@ class builder {
     return result;
   }
 
-  void attach_value(std::uint32_t node) {
-    if (stack_.empty()) {
-      root_ = node;
-      return;
-    }
-    frame& top = stack_.back();
-    if (!top.object) {
+  void attach_frame(frame& target, std::uint32_t node) {
+    if (!target.object) {
       elements_.push_back(node);
       return;
     }
-    if (top.action == pending_action::skip) {
-      top.reset_key();
+    if (target.action == pending_action::skip) {
+      target.reset_key();
       return;
     }
-    if (top.action == pending_action::replace) {
-      entries_[top.existing].value_index = node;
-      top.reset_key();
+    if (target.action == pending_action::replace) {
+      entries_[target.existing].value_index = node;
+      target.reset_key();
       return;
     }
-    if (top.hash_index) {
+    if (target.hash_index) {
       std::string key{
-          key_view_at(top.pending_key, top.pending_length)};
+          key_view_at(target.pending_key, target.pending_length)};
       entries_.push_back(engine::builder::range_entry{
-          static_cast<std::uint32_t>(top.pending_key),
-          static_cast<std::uint32_t>(top.pending_length), node});
+          static_cast<std::uint32_t>(target.pending_key),
+          static_cast<std::uint32_t>(target.pending_length), node});
       try {
-        top.index.emplace(std::move(key), entries_.size() - 1U);
+        target.index.emplace(std::move(key), entries_.size() - 1U);
       } catch (...) {
         entries_.pop_back();
         throw;
       }
-      top.reset_key();
+      target.reset_key();
       return;
     }
     entries_.push_back(engine::builder::range_entry{
-        static_cast<std::uint32_t>(top.pending_key),
-        static_cast<std::uint32_t>(top.pending_length), node});
-    top.reset_key();
+        static_cast<std::uint32_t>(target.pending_key),
+        static_cast<std::uint32_t>(target.pending_length), node});
+    target.reset_key();
+  }
+
+  void attach_root_or_top(std::uint32_t node) {
+    if (stack_.empty()) {
+      root_ = node;
+      return;
+    }
+    attach_frame(stack_.back(), node);
+  }
+
+  bool build_validation_error(engine::error& problem) const {
+    if (!stack_.empty()) {
+      const frame& top = stack_.back();
+      if (top.object && top.key_ready) {
+        problem = make_error(
+            engine::error_code::syntax,
+            "cannot build: key '" +
+                std::string{key_view_at(top.pending_key, top.pending_length)} +
+                "' has no value");
+        return true;
+      }
+      problem = make_error(
+          engine::error_code::syntax,
+          top.object ? "cannot build: unclosed object"
+                     : "cannot build: unclosed array");
+      return true;
+    }
+    if (!root_.has_value()) {
+      problem = make_error(engine::error_code::syntax,
+                           "cannot build: document has no root value");
+      return true;
+    }
+    return false;
   }
 
   builder& open_container(bool object);
@@ -467,8 +569,10 @@ class builder {
   std::vector<std::uint32_t> elements_;
   std::string key_bytes_;
   std::optional<std::uint32_t> root_;
+  std::optional<engine::document> completed_;
   std::optional<engine::builder> out_;
   engine::error error_{};
+  const engine::error* stable_error_ = nullptr;
   bool failed_ = false;
 
  public:
@@ -519,7 +623,9 @@ class builder {
   // State inspection.
   bool ok() const noexcept { return !failed_; }
   bool failed() const noexcept { return failed_; }
-  const engine::error& error() const noexcept { return error_; }
+  const engine::error& error() const noexcept {
+    return stable_error_ != nullptr ? *stable_error_ : error_;
+  }
   bool empty() const noexcept {
     return stack_.empty() && !root_.has_value();
   }
@@ -534,200 +640,276 @@ inline builder& builder::key(std::string_view name) {
   if (failed_) {
     return *this;
   }
-  if (stack_.empty() || !stack_.back().object) {
-    latch(engine::error_code::type_mismatch,
-          "key() is only valid inside an object");
-    return *this;
-  }
-  frame& top = stack_.back();
-  if (top.key_ready) {
-    latch(engine::error_code::syntax,
-          "key() called before the previous key '" +
-              std::string{key_view_at(top.pending_key, top.pending_length)} +
-              "' received a value");
-    return *this;
-  }
-  const std::size_t found = find_object_key(top, name);
-  if (found != frame::no_key) {
-    switch (options_.duplicates) {
-      case engine::format::duplicate_keys::reject:
-        latch(engine::error_code::duplicate_key,
-              "duplicate object key '" + std::string{name} + "'");
-        return *this;
-      case engine::format::duplicate_keys::first_wins:
-        top.action = pending_action::skip;
-        top.existing = found;
-        break;
-      case engine::format::duplicate_keys::last_wins:
-        top.action = pending_action::replace;
-        top.existing = found;
-        break;
+  try {
+    if (stack_.empty() || !stack_.back().object) {
+      latch(engine::error_code::type_mismatch,
+            "key() is only valid inside an object");
+      return *this;
     }
-    top.pending_key = entries_[found].key_offset;
-    top.pending_length = entries_[found].key_length;
+    frame& top = stack_.back();
+    if (top.key_ready) {
+      latch(engine::error_code::syntax,
+            "key() called before the previous key '" +
+                std::string{key_view_at(top.pending_key, top.pending_length)} +
+                "' received a value");
+      return *this;
+    }
+    const std::size_t found = find_object_key(top, name);
+    if (found != frame::no_key) {
+      switch (options_.duplicates) {
+        case engine::format::duplicate_keys::reject:
+          latch(engine::error_code::duplicate_key,
+                "duplicate object key '" + std::string{name} + "'");
+          return *this;
+        case engine::format::duplicate_keys::first_wins:
+          top.action = pending_action::skip;
+          top.existing = found;
+          break;
+        case engine::format::duplicate_keys::last_wins:
+          top.action = pending_action::replace;
+          top.existing = found;
+          break;
+      }
+      top.pending_key = entries_[found].key_offset;
+      top.pending_length = entries_[found].key_length;
+      top.key_ready = true;
+      return *this;
+    }
+    top.pending_key = append_key_bytes(name);
+    top.pending_length = name.size();
     top.key_ready = true;
     return *this;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return *this;
+  } catch (const std::length_error&) {
+    latch_storage_limit();
+    return *this;
   }
-  top.pending_key = append_key_bytes(name);
-  top.pending_length = name.size();
-  top.key_ready = true;
-  return *this;
 }
 
 inline builder& builder::open_container(bool object) {
   if (failed_) {
     return *this;
   }
-  if (!ensure_value_slot()) {
+  try {
+    if (!ensure_value_slot()) {
+      return *this;
+    }
+    if (stack_.size() >=
+        std::min(options_.max_depth, engine::format::hard_max_depth)) {
+      latch(engine::error_code::max_depth, "maximum nesting depth exceeded");
+      return *this;
+    }
+    stack_.emplace_back();
+    frame& top = stack_.back();
+    top.object = object;
+    top.entry_mark = entries_.size();
+    top.element_mark = elements_.size();
+    top.key_mark = key_bytes_.size();
+    return *this;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return *this;
+  } catch (const std::length_error&) {
+    latch_storage_limit();
     return *this;
   }
-  if (stack_.size() >=
-      std::min(options_.max_depth, engine::format::hard_max_depth)) {
-    latch(engine::error_code::max_depth, "maximum nesting depth exceeded");
-    return *this;
-  }
-  stack_.emplace_back();
-  frame& top = stack_.back();
-  top.object = object;
-  top.entry_mark = entries_.size();
-  top.element_mark = elements_.size();
-  top.key_mark = key_bytes_.size();
-  return *this;
 }
 
 inline builder& builder::close_container(bool object) {
   if (failed_) {
     return *this;
   }
-  if (stack_.empty()) {
-    latch(engine::error_code::type_mismatch,
-          object ? "end_object() without matching begin_object()"
-                 : "end_array() without matching begin_array()");
+  try {
+    if (stack_.empty()) {
+      latch(engine::error_code::type_mismatch,
+            object ? "end_object() without matching begin_object()"
+                   : "end_array() without matching begin_array()");
+      return *this;
+    }
+    frame& top = stack_.back();
+    if (top.object != object) {
+      latch(engine::error_code::type_mismatch,
+            object ? "end_object() cannot close an array"
+                   : "end_array() cannot close an object");
+      return *this;
+    }
+    if (top.object && top.key_ready) {
+      latch(engine::error_code::syntax,
+            "object key '" +
+                std::string{key_view_at(top.pending_key,
+                                        top.pending_length)} +
+                "' has no value");
+      return *this;
+    }
+    if (!ensure_parent_value_slot()) {
+      return *this;
+    }
+    const std::uint32_t node =
+        object ? finish_object(top.entry_mark, top.key_mark)
+               : finish_array(top.element_mark);
+    if (stack_.size() == 1) {
+      root_ = node;
+    } else {
+      attach_frame(stack_[stack_.size() - 2], node);
+    }
+    stack_.pop_back();
+    return *this;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return *this;
+  } catch (const std::length_error&) {
+    latch_storage_limit();
     return *this;
   }
-  frame& top = stack_.back();
-  if (top.object != object) {
-    latch(engine::error_code::type_mismatch,
-          object ? "end_object() cannot close an array"
-                 : "end_array() cannot close an object");
-    return *this;
-  }
-  if (top.object && top.key_ready) {
-    latch(engine::error_code::syntax,
-          "object key '" +
-              std::string{key_view_at(top.pending_key, top.pending_length)} +
-              "' has no value");
-    return *this;
-  }
-  frame finished = std::move(top);
-  stack_.pop_back();
-  if (!ensure_value_slot()) {
-    return *this;
-  }
-  const std::uint32_t node =
-      object ? finish_object(finished.entry_mark, finished.key_mark)
-             : finish_array(finished.element_mark);
-  attach_value(node);
-  return *this;
 }
 
 inline builder& builder::null() {
   if (failed_) {
     return *this;
   }
-  if (!ensure_value_slot()) {
+  try {
+    if (!ensure_value_slot()) {
+      return *this;
+    }
+    if (skip_current_object_value()) {
+      reset_current_key();
+      return *this;
+    }
+    attach_root_or_top(out().make_null());
+    return *this;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return *this;
+  } catch (const std::length_error&) {
+    latch_storage_limit();
     return *this;
   }
-  if (skip_current_object_value()) {
-    reset_current_key();
-    return *this;
-  }
-  attach_value(out().make_null());
-  return *this;
 }
 
 inline builder& builder::boolean(bool input) {
   if (failed_) {
     return *this;
   }
-  if (!ensure_value_slot()) {
+  try {
+    if (!ensure_value_slot()) {
+      return *this;
+    }
+    if (skip_current_object_value()) {
+      reset_current_key();
+      return *this;
+    }
+    attach_root_or_top(out().make_bool(input));
+    return *this;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return *this;
+  } catch (const std::length_error&) {
+    latch_storage_limit();
     return *this;
   }
-  if (skip_current_object_value()) {
-    reset_current_key();
-    return *this;
-  }
-  attach_value(out().make_bool(input));
-  return *this;
 }
 
 inline builder& builder::integer(std::int64_t input) {
   if (failed_) {
     return *this;
   }
-  if (!ensure_value_slot()) {
+  try {
+    if (!ensure_value_slot()) {
+      return *this;
+    }
+    if (skip_current_object_value()) {
+      reset_current_key();
+      return *this;
+    }
+    attach_root_or_top(out().make_int64(input));
+    return *this;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return *this;
+  } catch (const std::length_error&) {
+    latch_storage_limit();
     return *this;
   }
-  if (skip_current_object_value()) {
-    reset_current_key();
-    return *this;
-  }
-  attach_value(out().make_int64(input));
-  return *this;
 }
 
 inline builder& builder::number(double input) {
   if (failed_) {
     return *this;
   }
-  if (!ensure_value_slot()) {
+  try {
+    if (!ensure_value_slot()) {
+      return *this;
+    }
+    if (!std::isfinite(input)) {
+      latch(engine::error_code::number_out_of_range,
+            "number() requires a finite double value");
+      return *this;
+    }
+    if (skip_current_object_value()) {
+      reset_current_key();
+      return *this;
+    }
+    attach_root_or_top(out().make_double(input));
+    return *this;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return *this;
+  } catch (const std::length_error&) {
+    latch_storage_limit();
     return *this;
   }
-  if (!std::isfinite(input)) {
-    latch(engine::error_code::number_out_of_range,
-          "number() requires a finite double value");
-    return *this;
-  }
-  if (skip_current_object_value()) {
-    reset_current_key();
-    return *this;
-  }
-  attach_value(out().make_double(input));
-  return *this;
 }
 
 inline builder& builder::string(std::string_view input) {
   if (failed_) {
     return *this;
   }
-  if (!ensure_value_slot()) {
+  try {
+    if (!ensure_value_slot()) {
+      return *this;
+    }
+    if (skip_current_object_value()) {
+      reset_current_key();
+      return *this;
+    }
+    attach_root_or_top(out().make_string(input));
+    return *this;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return *this;
+  } catch (const std::length_error&) {
+    latch_storage_limit();
     return *this;
   }
-  if (skip_current_object_value()) {
-    reset_current_key();
-    return *this;
-  }
-  attach_value(out().make_string(input));
-  return *this;
 }
 
 inline builder& builder::value(const engine::value& input) {
   if (failed_) {
     return *this;
   }
-  std::uint32_t node = 0;
-  engine::error problem;
   try {
     if (!ensure_value_slot()) {
       return *this;
     }
+    std::uint32_t node = 0;
+    engine::error problem;
     if (!convert_value(input, stack_.size(), node, problem)) {
       latch(std::move(problem));
       return *this;
     }
-    attach_value(node);
+    attach_root_or_top(node);
+    return *this;
   } catch (const std::invalid_argument& exception) {
-    latch_conversion_exception(engine::error_code::type_mismatch, exception);
+    latch_conversion_exception(engine::error_code::type_mismatch,
+                               exception);
+    return *this;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return *this;
+  } catch (const std::length_error&) {
+    latch_storage_limit();
     return *this;
   } catch (const std::exception& exception) {
     latch_conversion_exception(engine::error_code::custom, exception);
@@ -736,7 +918,6 @@ inline builder& builder::value(const engine::value& input) {
     latch_conversion_unknown();
     return *this;
   }
-  return *this;
 }
 
 template <class T>
@@ -1014,7 +1195,15 @@ builder& builder::value(const T& input) {
     }
     return string(view);
   } else {
-    if (!ensure_value_slot()) {
+    try {
+      if (!ensure_value_slot()) {
+        return *this;
+      }
+    } catch (const std::bad_alloc&) {
+      latch_out_of_memory();
+      return *this;
+    } catch (const std::length_error&) {
+      latch_storage_limit();
       return *this;
     }
     std::uint32_t node = 0;
@@ -1024,9 +1213,16 @@ builder& builder::value(const T& input) {
         latch(std::move(problem));
         return *this;
       }
+      attach_root_or_top(node);
     } catch (const std::invalid_argument& exception) {
       latch_conversion_exception(engine::error_code::type_mismatch,
                                  exception);
+      return *this;
+    } catch (const std::bad_alloc&) {
+      latch_out_of_memory();
+      return *this;
+    } catch (const std::length_error&) {
+      latch_storage_limit();
       return *this;
     } catch (const std::exception& exception) {
       latch_conversion_exception(engine::error_code::custom, exception);
@@ -1035,7 +1231,6 @@ builder& builder::value(const T& input) {
       latch_conversion_unknown();
       return *this;
     }
-    attach_value(node);
     return *this;
   }
 }
@@ -1161,38 +1356,60 @@ inline bool builder::convert_value(const engine::value& input,
 
 inline engine::result<engine::document> builder::build() {
   if (failed_) {
-    return std::unexpected<engine::error>{error_};
+    return std::unexpected<engine::error>{error()};
   }
-  if (!stack_.empty()) {
-    const frame& top = stack_.back();
-    if (top.object && top.key_ready) {
-      return std::unexpected<engine::error>{make_error(
-          engine::error_code::syntax,
-          "cannot build: key '" +
-              std::string{key_view_at(top.pending_key, top.pending_length)} +
-              "' has no value")};
+  try {
+    if (completed_) {
+      engine::document doc = std::move(*completed_);
+      clear();
+      return doc;
     }
-    return std::unexpected<engine::error>{make_error(
-        engine::error_code::syntax,
-        top.object ? "cannot build: unclosed object"
-                   : "cannot build: unclosed array")};
+    engine::error problem;
+    if (build_validation_error(problem)) {
+      return std::unexpected<engine::error>{std::move(problem)};
+    }
+    engine::document doc = out().finish(*root_);
+    clear();
+    return doc;
+  } catch (const std::bad_alloc&) {
+    latch_out_of_memory();
+    return std::unexpected<engine::error>{error()};
+  } catch (const std::length_error&) {
+    latch_storage_limit();
+    return std::unexpected<engine::error>{error()};
   }
-  if (!root_.has_value()) {
-    return std::unexpected<engine::error>{make_error(
-        engine::error_code::syntax,
-        "cannot build: document has no root value")};
-  }
-  engine::document doc = out().finish(*root_);
-  clear();
-  return doc;
 }
 
 inline engine::result<std::string> builder::str(const write_options& options) {
-  engine::result<engine::document> built = build();
-  if (!built) {
-    return std::unexpected<engine::error>{std::move(built.error())};
+  if (failed_) {
+    return std::unexpected<engine::error>{error()};
   }
-  return reflect::json::stringify(*built, options);
+  try {
+    if (!completed_) {
+      engine::error problem;
+      if (build_validation_error(problem)) {
+        return std::unexpected<engine::error>{std::move(problem)};
+      }
+      completed_.emplace(out().finish(*root_));
+    }
+  } catch (const std::bad_alloc&) {
+    return std::unexpected<engine::error>{
+        builder_detail::stable_out_of_memory_error};
+  } catch (const std::length_error&) {
+    return std::unexpected<engine::error>{
+        builder_detail::stable_storage_limit_error};
+  }
+  try {
+    std::string text = reflect::json::stringify(*completed_, options);
+    clear();
+    return text;
+  } catch (const std::bad_alloc&) {
+    return std::unexpected<engine::error>{
+        builder_detail::stable_out_of_memory_error};
+  } catch (const std::length_error&) {
+    return std::unexpected<engine::error>{
+        builder_detail::stable_storage_limit_error};
+  }
 }
 
 inline void builder::clear() noexcept {
@@ -1201,8 +1418,10 @@ inline void builder::clear() noexcept {
   elements_.clear();
   key_bytes_.clear();
   root_.reset();
+  completed_.reset();
   out_.reset();
   error_ = engine::error{};
+  stable_error_ = nullptr;
   failed_ = false;
 }
 

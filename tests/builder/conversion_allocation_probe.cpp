@@ -211,9 +211,8 @@ void check_one_shot_failures(const std::vector<std::string>& values,
     check(b.failed(), "one-shot failpoint latches failed()");
     check(b.error().code == error_code::custom,
           "one-shot failpoint maps std::exception to custom");
-    check(b.error().message ==
-              std::string{"value conversion failed: std::bad_alloc"},
-          "one-shot failpoint preserves formatted message");
+    check(b.error().message == std::string{"out of memory"},
+          "one-shot failpoint uses stable out of memory message");
     check(b.empty(), "one-shot failure stages no root value");
     b.clear();
     check(b.ok(), "one-shot clear recovers builder");
