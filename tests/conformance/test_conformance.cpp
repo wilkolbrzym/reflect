@@ -455,7 +455,7 @@ bool valid_marker_name(std::string_view name) {
                           "target_compile_options(${target} PUBLIC -Werror)") &&
                 !contains(cmake, "target_compile_options(reflect PUBLIC -Wall"),
             "Reflect warnings and -Werror are not PUBLIC usage requirements");
-      for (const std::string& path :
+      for (const std::string path :
            {"tests/CMakeLists.txt", "examples/CMakeLists.txt",
             "benchmarks/CMakeLists.txt", "tools/CMakeLists.txt",
             "tests/fuzz/CMakeLists.txt"}) {
