@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: reflectsan-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: reflectsan-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.event.action == 'labeled' && github.event.label.name != 'needs reflectsan' && github.run_id || 'active' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -30,7 +30,9 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'needs reflectsan'))
+      contains(github.event.pull_request.labels.*.name, 'needs reflectsan') &&
+      (github.event.action != 'labeled' ||
+      github.event.label.name == 'needs reflectsan'))
     runs-on: ubuntu-24.04
     outputs:
       labels: ${{ steps.select.outputs.labels }}
@@ -259,8 +261,14 @@ jobs:
           budget_seconds=$((budget_minutes * 60))
           mkdir -p artifacts/fuzz artifacts/reflectsan-replay
           set +e
-          timeout --signal=TERM --kill-after=10 "${budget_seconds}" bash <<'BASH'
+          BUDGET_SECONDS="${budget_seconds}" \
+            timeout --signal=TERM --kill-after=10 "${budget_seconds}" bash <<'BASH'
           set -euo pipefail
+          budget_seconds="${BUDGET_SECONDS}"
+          if [[ ! "${budget_seconds}" =~ ^[0-9]+$ ]] || (( budget_seconds <= 0 )); then
+            echo "::error::missing or malformed ReflectSan budget seconds: '${budget_seconds}'" >&2
+            exit 1
+          fi
           if [[ "${COMPILER}" == "gcc" ]]; then
             ctest --test-dir build/reflectsan -L sanitize --output-on-failure
           elif [[ "${PLAN_SELECTION}" == "full" || "${PLAN_LABELS}" == "__all__" ]]; then
@@ -280,9 +288,20 @@ jobs:
                 if [[ ! -f "${seed}" ]]; then
                   continue
                 fi
-                timeout --signal=TERM --kill-after=10 60 \
+                remaining_seconds=$((budget_seconds - SECONDS))
+                if (( remaining_seconds <= 0 )); then
+                  echo "::error::ReflectSan budget exhausted before fuzz smoke completed" >&2
+                  exit 124
+                fi
+                seed_timeout_seconds=$((remaining_seconds < 60 ? remaining_seconds : 60))
+                timeout --signal=TERM --kill-after=10 "${seed_timeout_seconds}" \
                   env REFLECTSAN_OPTIONS="mode=fuzz,artifact_dir=${PWD}/artifacts/reflectsan-replay" \
-                  "${binary}" "${seed}" -rss_limit_mb=3072 -artifact_prefix=artifacts/fuzz/ || exit $?
+                  "${binary}" "${seed}" \
+                    -runs=1 \
+                    -max_total_time="${seed_timeout_seconds}" \
+                    -timeout=30 \
+                    -rss_limit_mb=3072 \
+                    -artifact_prefix=artifacts/fuzz/ || exit $?
               done
             done
           fi

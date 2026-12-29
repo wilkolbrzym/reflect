@@ -118,8 +118,8 @@ BUDGET_ROWS = {
     },
     "ci-tooling-full": {
         "normal": 10,
-        "asan": 10,
-        "ubsan": 10,
+        "asan": 15,
+        "ubsan": 15,
         "reflectsan": 25,
         "fuzz": 3,
         "stress": 30,
