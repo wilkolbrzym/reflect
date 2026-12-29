@@ -1000,6 +1000,102 @@ def main() -> int:
         "reflectsan.yml target job missing required item: actions/upload-artifact@v7",
     )
     expect_error(
+        "reflectsan fuzz smoke unbounded runs",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace("-runs=1", "-runs=unbounded"),
+            encoding="utf-8",
+        ),
+        "reflectsan.yml target job missing required item: -runs=1",
+    )
+    expect_error(
+        "reflectsan fuzz smoke unbounded time",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                '-max_total_time="${seed_timeout_seconds}"',
+                "-max_total_time=0",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan.yml target job missing required item: "
+        '-max_total_time="${seed_timeout_seconds}"',
+    )
+    expect_error(
+        "fuzz unrelated label trigger",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "github.event.label.name == 'needs fuzzing'",
+                "true",
+                1,
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz.yml job plan trigger safety missing: "
+        "github.event.label.name == 'needs fuzzing'",
+    )
+    expect_error(
+        "fuzz unrelated label concurrency",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "github.event.action == 'labeled' && "
+                "github.event.label.name != 'needs fuzzing' && github.run_id "
+                "|| 'active'",
+                "active",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz.yml concurrency must isolate unrelated labeled events",
+    )
+    expect_error(
+        "reflectsan unrelated label trigger",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "github.event.label.name == 'needs reflectsan'",
+                "true",
+                1,
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan.yml job plan trigger safety missing: "
+        "github.event.label.name == 'needs reflectsan'",
+    )
+    expect_error(
+        "codeql unrelated label trigger",
+        lambda root: (root / ".github" / "workflows" / "codeql.yml").write_text(
+            (root / ".github" / "workflows" / "codeql.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "github.event.label.name == 'codeql'",
+                "true",
+            ),
+            encoding="utf-8",
+        ),
+        "codeql.yml job analyze trigger safety missing: "
+        "github.event.label.name == 'codeql'",
+    )
+    expect_error(
+        "codeql event concurrency separation",
+        lambda root: (root / ".github" / "workflows" / "codeql.yml").write_text(
+            (root / ".github" / "workflows" / "codeql.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "${{ github.event_name }}-",
+                "",
+            ),
+            encoding="utf-8",
+        ),
+        "codeql.yml concurrency must isolate unrelated labeled events",
+    )
+    expect_error(
         "cmake embedded module source path",
         lambda root: (root / "CMakeLists.txt").write_text(
             (root / "CMakeLists.txt")

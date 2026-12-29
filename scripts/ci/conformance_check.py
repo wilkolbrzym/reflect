@@ -1135,6 +1135,11 @@ def check_reflectsan_workflow(root: Path, errors: list[str]) -> None:
         "REFLECTSAN_MODE=\"${MODE}\"",
         "REFLECT_BUILD_FUZZERS=ON",
         "mode=fuzz,artifact_dir=",
+        "-runs=1",
+        '-max_total_time="${seed_timeout_seconds}"',
+        "-timeout=30",
+        "remaining_seconds=$((budget_seconds - SECONDS))",
+        "seed_timeout_seconds=$((remaining_seconds < 60 ? remaining_seconds : 60))",
         "Clang 23 ReflectSan full",
         "Clang 23 ReflectSan fuzz",
         "GCC 16 ReflectSan witness",
@@ -1310,6 +1315,63 @@ def check_automerge_workflow(root: Path, errors: list[str]) -> None:
             errors.append(
                 f"automerge.yml schedule must match manifest schedule_minutes: {cron}"
             )
+
+
+def check_workflow_event_contracts(root: Path, errors: list[str]) -> None:
+    """Verify opt-in label triggers and concurrency isolate unrelated events."""
+    contracts = (
+        (
+            "fuzz.yml",
+            ("plan", "fuzz"),
+            "needs fuzzing",
+            "group: fuzz-${{ github.ref }}-${{ github.event.action == 'labeled' "
+            "&& github.event.label.name != 'needs fuzzing' && github.run_id "
+            "|| 'active' }}",
+        ),
+        (
+            "reflectsan.yml",
+            ("plan",),
+            "needs reflectsan",
+            "group: reflectsan-${{ github.event.pull_request.number || github.ref }}-"
+            "${{ github.event.pull_request.head.sha || github.sha }}-"
+            "${{ github.event.action == 'labeled' && "
+            "github.event.label.name != 'needs reflectsan' && github.run_id "
+            "|| 'active' }}",
+        ),
+        (
+            "codeql.yml",
+            ("analyze",),
+            "codeql",
+            "group: codeql-${{ github.workflow }}-${{ github.ref }}-"
+            "${{ github.event_name }}-"
+            "${{ github.event.action == 'labeled' && "
+            "github.event.label.name != 'codeql' && github.run_id "
+            "|| 'active' }}",
+        ),
+    )
+    for filename, jobs, label, concurrency_line in contracts:
+        text = read(root / ".github" / "workflows" / filename)
+        if not text:
+            continue
+        if concurrency_line not in text:
+            errors.append(
+                f"{filename} concurrency must isolate unrelated labeled events: "
+                f"{concurrency_line}"
+            )
+        blocks = job_blocks(text)
+        for job in jobs:
+            block = blocks.get(job, "")
+            if not block:
+                continue
+            for token in (
+                f"contains(github.event.pull_request.labels.*.name, '{label}') &&",
+                "(github.event.action != 'labeled' ||",
+                f"github.event.label.name == '{label}'",
+            ):
+                if token not in block:
+                    errors.append(
+                        f"{filename} job {job} trigger safety missing: {token}"
+                    )
 
 
 def check_ci(root: Path, errors: list[str]) -> None:
@@ -1819,6 +1881,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_workflow_budgets(root, errors)
     check_workflow_runners(root, errors)
     check_reflectsan_workflow(root, errors)
+    check_workflow_event_contracts(root, errors)
     check_release_policy(root, errors)
     check_automerge_workflow(root, errors)
     check_avx2_fastpaths(root, errors)
