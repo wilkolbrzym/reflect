@@ -73,7 +73,10 @@ Tests are intentionally large and focused.
   to CTest suites such as `engine`, `simd`, `scanner`, `ondemand`, `lexer`,
   `parser`, `serializer`, `reflection`, `format`, `style`, and `architecture`;
   catalog labels such as `area: json`, `area: parser`, `area: simd`, and
-  `area: reflection` add the matching suites.
+  `area: reflection` add the matching suites. Format-only changes under
+  `src/formats/<name>/` also select the shared engine format-contract tests,
+  and `format:*` labels such as `format: json` select one format's suites
+  without forcing unrelated formats.
 - Changed paths establish the baseline selection. Labels can add suites or
   force the full suite, but never remove coverage selected by changed paths.
 - The plan emits hints for benchmarks, fuzzing, documentation, CodeQL,
@@ -101,6 +104,15 @@ Label-driven CI rules:
 
 - `area:*` labels add the matching CTest suites, for example `area: parser`,
   `area: simd`, `area: reflection`, or `area: json`.
+- `format:*` labels select one format's suites plus the shared engine
+  format-contract tests without forcing another format's suites. `format: json`
+  selects the JSON format suites and engine contract tests;
+  `format: test-frontend` selects the in-test second format frontend and shared
+  contract tests. Changes under `src/formats/<name>/` always include the engine
+  contract tests, and engine contract changes in `src/engine/format.cppm`,
+  `src/engine/reflection.cppm`, and `src/format/format.cppm` select every
+  format suite. Unknown or unsupported `format:*` labels are ignored with a
+  plan note.
 - `needs tests`, `regression`, `area: build`, and `type: breaking`, `type:
   build`, `type: revert`, or `type: security` select the full suite.
 - `needs benchmark`, `type: performance`, and `area: performance` select the
@@ -150,6 +162,7 @@ labels:
 | `type: bug`, `type: feature`, `type: experiment` | The kind of work. |
 | `area: json`, `area: parser`, `area: reflection` | The affected part. |
 | `area: simd`, `area: lexer`, `area: serializer`, `area: diagnostics` | Component areas. |
+| `format: json`, `format: test-frontend` | Format-scoped suites plus engine contract tests. |
 | `needs reflectsan` | Run the opt-in ReflectSan workflow for the pull request. |
 | `skip-changelog` | Omit the pull request from `CHANGELOG.md` and release notes. |
 | `todo` | Future work item or feature; pair with type and area labels. |

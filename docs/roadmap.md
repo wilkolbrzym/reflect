@@ -115,7 +115,7 @@ roadmap records what exists and what comes next.
 - [x] Prove the contract with an in-test second format frontend.
 - [x] Document the format extension guide and checklist.
 - [ ] Add a second production format module.
-- [ ] Prove the engine stays format-agnostic with separate format CI labels.
+- [x] Prove the engine stays format-agnostic with separate format CI labels.
 
 ## Phase 5: advanced experiments
 
