@@ -158,6 +158,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, tooling:** Bound and validate reflectsan inspect input files ([#388](https://github.com/wilkolbrzym/reflect/pull/388)).
 - **build, ci, docs, performance, tooling:** Pair C/C++ compilers in presets and fix aarch64 toolchain ([#514](https://github.com/wilkolbrzym/reflect/pull/514)).
 - **ci, docs, tooling:** Harden release and changelog automation races ([#528](https://github.com/wilkolbrzym/reflect/pull/528)).
+- **api, docs, tests, tooling:** Bump C ABI version to 2 ([#530](https://github.com/wilkolbrzym/reflect/pull/530)).
 
 ### Security
 
