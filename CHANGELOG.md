@@ -167,6 +167,8 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, docs, json, reflection, simd, tests:** Handle builder allocation failures safely ([#525](https://github.com/wilkolbrzym/reflect/pull/525)).
 - **ci, tooling:** Accept manual benchmark runs for PR head gates ([#390](https://github.com/wilkolbrzym/reflect/pull/390)).
 - **api, docs, tests, tooling:** Stage replay artifacts before publishing ([#536](https://github.com/wilkolbrzym/reflect/pull/536)).
+- **api, docs, json, tests:** Clamp stream_document::absolute_offset to the document slice ([#389](https://github.com/wilkolbrzym/reflect/pull/389)).
+- **api, build, docs, json, tests:** Propagate allocation failures in ondemand and padded_string ([#534](https://github.com/wilkolbrzym/reflect/pull/534)).
 
 ### Security
 
