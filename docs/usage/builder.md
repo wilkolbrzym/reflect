@@ -30,11 +30,12 @@ directly into `engine::builder` document storage while open-container frames
 and temporary key, entry, and element buffers track pending state, preserves
 insertion order, and finishes the document in `build()` or `str()`.
 
-Construction is not exception-free: structural/scalar misuse and conversion
-failures in `value<T>` latch a sticky error, but the builder shares
-`engine::builder`'s 32-bit node, text, element, and member limits. Finalizing a
-container or calling `build()`/`str()` can throw `std::length_error`, and
-allocation failures can propagate. See
+Structural/scalar misuse and conversion failures in `value<T>` or embedded DOM
+values latch a sticky error. Allocation and shared 32-bit storage-limit
+failures are caught and latched as sticky custom errors with allocation-free
+messages (`out of memory` or `storage limit exceeded`); `str()` returns those
+errors without consuming the staged value, while serializer option validation
+still throws `std::invalid_argument` for an oversized pretty indent. See
 [api/json/builder.md](../api/json/builder.md) for the full contract.
 
 ```cpp
@@ -79,6 +80,11 @@ and reset the builder for reuse; incomplete-input errors (`syntax`) do not
 latch, so you can finish the document or clear it. Non-finite numbers latch
 `number_out_of_range`; duplicate keys follow `builder_options::duplicates`
 (default `reject`), and nested values respect `max_depth` (clamped to 4096).
+Allocation failures in builder staging latch `custom` with the stable
+allocation-free message `out of memory` (or `storage limit exceeded` for
+32-bit storage limits) instead of escaping; a failed container close keeps
+its frame open, and `str()` compile or serialization allocation failures return
+an error without consuming the staged value.
 
 `builder` exposes `begin_object()`, `end_object()`, `begin_array()`,
 `end_array()`, `key(std::string_view)`, `null()`, `boolean(bool)`,

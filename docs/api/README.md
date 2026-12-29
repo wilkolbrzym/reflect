@@ -222,10 +222,12 @@ syntax. See each domain page for exact per-function behavior.
 - `json::builder` emits values directly into an `engine::builder` document
   arena while container frames and temporary entry, element, and key-byte
   buffers track pending state; `build()` finishes and transfers the document
-  and `str()` builds then serializes. Structural/scalar misuse and `value<T>`
-  conversion failures latch an error, while shared engine 32-bit storage limits
-  can throw `std::length_error` during container finalization or
-  `build()`/`str()`, and allocation failures can propagate. Successful
+  and `str()` builds then serializes. Structural/scalar misuse and conversion
+  failures latch an error; allocation and shared engine 32-bit storage-limit
+  failures are caught and latched as sticky custom errors (`out of memory` or
+  `storage limit exceeded`), and `str()` returns those errors without consuming
+  staged state. Serializer option validation still throws
+  `std::invalid_argument` for an oversized pretty indent. Successful
   `build()`/`str()` resets the builder for reuse; `clear()` discards state,
   including a latched error, while keeping options.
 - `clean` and `validate` functions return new strings or counts and share no
