@@ -528,6 +528,7 @@ def validate_manifest(data: object, *, require_workflow_contracts: bool = True) 
     _require_str_list(labels.get("full"), "labels.full")
     _validate_label_map(labels.get("area_suites"), "labels.area_suites")
     _validate_label_map(labels.get("type_suites"), "labels.type_suites")
+    _validate_label_map(labels.get("suite_labels", {}), "labels.suite_labels")
     _require_str_list(
         labels.get("performance_triggers"),
         "labels.performance_triggers",
@@ -748,9 +749,11 @@ def compute_label_policy(manifest: dict, labels: object) -> dict:
     ]
     full_reasons = sorted(present & set(normalize_labels(label_config["full"])))
     suites: set[str] = set()
+    suite_labels = label_config.get("suite_labels", {})
     for label in sorted(present):
         suites.update(label_config["area_suites"].get(label, []))
         suites.update(label_config["type_suites"].get(label, []))
+        suites.update(suite_labels.get(label, []))
     merge_choices = label_config["merge_choices"]
     merge_labels = sorted(label for label in present if label in merge_choices)
     merge_prefix = label_config["unsupported_merge_prefix"]
@@ -836,6 +839,7 @@ def compute_plan(
             for label in policy["labels"]
             if manifest["labels"]["area_suites"].get(label)
             or manifest["labels"]["type_suites"].get(label)
+            or manifest["labels"].get("suite_labels", {}).get(label)
         )
         for label in suite_labels:
             reasons.append(f"label-suite:{label}")
@@ -882,6 +886,7 @@ def compute_plan(
         "unsupported_merge_labels": policy["unsupported_merge_labels"],
         "missing_mandatory": missing_mandatory,
         "external_requirements": policy["external_requirements"],
+        "run_benchmarks": policy["run_benchmarks"],
         "reasons": reasons,
     }
     plan["plan_digest"] = digest(plan)

@@ -118,8 +118,8 @@ BUDGET_ROWS = {
     },
     "ci-tooling-full": {
         "normal": 10,
-        "asan": 10,
-        "ubsan": 10,
+        "asan": 15,
+        "ubsan": 15,
         "reflectsan": 25,
         "fuzz": 3,
         "stress": 30,
@@ -807,6 +807,13 @@ FULL_LABEL_REASONS = frozenset(
 )
 
 PERFORMANCE_LABELS = frozenset({"perf_dom", "perf_typed", "perf_simd"})
+BENCHMARK_HINT_LABELS = frozenset(
+    {"area: performance", "type: performance", "needs benchmark"}
+)
+SPECIAL_LABEL_TESTS = {
+    "needs benchmark": PERFORMANCE_LABELS,
+    "needs reflectsan": frozenset({"sanitize"}),
+}
 
 # area:* labels select the CTest suites that cover the named area. Mapping a
 # label to a suite label also requires a build for that suite.
@@ -944,14 +951,18 @@ def compute_label_plan(labels: list[str]) -> dict[str, object]:
             ctest_labels |= set(AREA_LABEL_TESTS[label])
         if label in TYPE_LABEL_TESTS:
             ctest_labels |= set(TYPE_LABEL_TESTS[label])
-        if label in {"area: performance", "type: performance"}:
+        if label in SPECIAL_LABEL_TESTS:
+            ctest_labels |= set(SPECIAL_LABEL_TESTS[label])
+        if label in BENCHMARK_HINT_LABELS:
             run_benchmarks = True
         if label in CONFORMANCE_HINT_LABELS:
             conformance_hint = True
         if label == "needs benchmark":
-            run_benchmarks = True
-            ctest_labels |= set(PERFORMANCE_LABELS)
             notes.add("needs benchmark: run the Benchmarks workflow manually")
+        elif label == "needs reflectsan":
+            notes.add(
+                "needs reflectsan: run the ReflectSan workflow with the selected sanitize tests"
+            )
         elif label == "needs fuzzing":
             run_fuzzing = True
             notes.add("needs fuzzing: pull requests run the Fuzz workflow for 2 minutes per target")

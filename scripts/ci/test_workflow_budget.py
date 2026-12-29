@@ -400,6 +400,26 @@ def main() -> int:
         check(proc.returncode == 2, "CLI rejects malformed plan file")
         check("malformed plan output" in proc.stderr, f"CLI malformed stderr: {proc.stderr}")
 
+    reflectsan_workflow = (ROOT / ".github" / "workflows" / "reflectsan.yml").read_text(
+        encoding="utf-8"
+    )
+    check(
+        "-runs=1" in reflectsan_workflow,
+        "reflectsan fuzz smoke bounds libFuzzer runs",
+    )
+    check(
+        '-max_total_time="${seed_timeout_seconds}"' in reflectsan_workflow,
+        "reflectsan fuzz smoke bounds libFuzzer time",
+    )
+    check(
+        "remaining_seconds=$((budget_seconds - SECONDS))" in reflectsan_workflow,
+        "reflectsan fuzz smoke derives time from budget",
+    )
+    check(
+        "-timeout=30" in reflectsan_workflow,
+        "reflectsan fuzz smoke bounds per-input timeout",
+    )
+
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")
