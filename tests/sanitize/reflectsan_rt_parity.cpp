@@ -73,9 +73,27 @@ std::string_view view(const char* text) {
 
 const char* const mode_names[] = {"fast", "full", "fuzz", "ci", "turbo", ""};
 
+static_assert(REFLECTSAN_RT_ABI_VERSION == 2U,
+              "C ABI version must be 2");
+
+int abi_version_compatible(std::uint32_t expected_version,
+                           std::uint32_t actual_version) {
+  return expected_version == actual_version;
+}
+
 void test_metadata() {
   using namespace reflect::sanitize::runtime;
+  check(REFLECTSAN_RT_ABI_VERSION == 2U, "abi macro value");
+  check(reflectsan_rt_abi_version() == REFLECTSAN_RT_ABI_VERSION,
+        "abi header/runtime parity");
+  check(reflectsan_rt_abi_version() == 2U, "abi runtime value");
+  check(abi_version == 2U, "module abi version value");
   check(reflectsan_rt_abi_version() == abi_version, "abi version");
+  check(abi_version_compatible(REFLECTSAN_RT_ABI_VERSION,
+                               reflectsan_rt_abi_version()) == 1,
+        "abi version check accepts current");
+  check(abi_version_compatible(1U, reflectsan_rt_abi_version()) == 0,
+        "abi version check rejects legacy");
   check(std::string_view{reflectsan_rt_tool_version()} == tool_version,
         "tool version");
   check(std::string_view{reflectsan_rt_report_schema()} == "reflectsan.report.v1",
