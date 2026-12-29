@@ -260,6 +260,42 @@ set_tests_properties(
     TIMEOUT 120
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" AND
+   CMAKE_SIZEOF_VOID_P EQUAL 8)
+  add_executable(
+    reflect_witness_fatal_fuzz_allocation_tests
+    sanitize/witness_fatal_fuzz_allocation_test.cpp
+  )
+  target_link_libraries(
+    reflect_witness_fatal_fuzz_allocation_tests
+    PRIVATE reflect::reflect
+  )
+  target_compile_definitions(
+    reflect_witness_fatal_fuzz_allocation_tests
+    PRIVATE REFLECTSAN_TEST_WRAP_NEW=1
+  )
+  target_link_options(
+    reflect_witness_fatal_fuzz_allocation_tests
+    PRIVATE "-Wl,--wrap=_Znwm"
+  )
+  add_test(
+    NAME sanitize.witness.fatal_allocation_exit
+    COMMAND reflect_witness_fatal_fuzz_allocation_tests fatal-exit-two
+  )
+  add_test(
+    NAME sanitize.witness.fuzz_replay_allocation
+    COMMAND reflect_witness_fatal_fuzz_allocation_tests fuzz-replay
+  )
+  set_tests_properties(
+    sanitize.witness.fatal_allocation_exit
+    sanitize.witness.fuzz_replay_allocation
+    PROPERTIES
+      LABELS "unit;sanitize"
+      TIMEOUT 120
+  )
+endif()
+
 add_executable(
   reflect_allocation_failure_tests
   sanitize/allocation_failure_test.cpp
