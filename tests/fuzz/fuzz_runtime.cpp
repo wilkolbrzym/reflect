@@ -8,8 +8,8 @@ extern "C" int LLVMFuzzerInitialize(int*, char***) {
   if (std::getenv("REFLECTSAN_OPTIONS") == nullptr) {
     return 0;
   }
-  const auto options =
-      reflect::sanitize::runtime::resolve_from_environment("");
+  const auto options = reflect::sanitize::runtime::resolve_from_environment(
+      "", reflect::sanitize::runtime::option_layer{});
   if (!options.has_value()) {
     const auto& error = options.error();
     const std::string code{

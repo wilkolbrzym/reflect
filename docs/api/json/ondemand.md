@@ -378,7 +378,9 @@ Value semantics:
 - `elements()` returns an `array_view`; `members()`/`items()` return an
   `object_view`. Default/invalid input yields an empty view.
 - `at(pointer)`/`at_pointer(pointer)` perform pointer lookup; errors return an
-  invalid handle. `get_path<T>` returns diagnostics located against the input.
+  invalid handle. If pointer decoding or diagnostic construction fails to
+  allocate, the noexcept accessor also returns an invalid handle instead of
+  terminating. `get_path<T>` returns diagnostics located against the input.
 
 ## JSON Pointer queries
 
@@ -569,7 +571,10 @@ Semantics:
   Every cursor result also matches a sequential scan of the same member range.
 - Empty-key lookups match members whose decoded key is empty. Lookup never
   allocates for matching except decoding escaped keys into the document's
-  stable decoded cache; miss errors allocate only the diagnostic message.
+  stable decoded cache; miss errors allocate only the diagnostic message. If
+  that diagnostic allocation fails, the noexcept cursor returns the same
+  `type_mismatch`/`missing_key` error code, offset, and located line/column
+  with empty `message` and `path` instead of terminating.
 - Deterministic errors use the object token as the location (offset 0 and no
   document source for an invalid handle):
 

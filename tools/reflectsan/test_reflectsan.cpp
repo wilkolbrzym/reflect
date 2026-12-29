@@ -8,6 +8,11 @@
 #include <string_view>
 #include <vector>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 import reflect.sanitize.core;
 import reflect.sanitize.runtime;
 import reflect.tool.reflectsan;
@@ -23,6 +28,7 @@ using reflect::sanitize::core::report_entry;
 using reflect::sanitize::core::site_location;
 using reflect::sanitize::tool::inspect_error_kind;
 using reflect::sanitize::tool::inspect_report;
+using reflect::sanitize::tool::max_report_file_bytes;
 using reflect::sanitize::tool::render_manifest_json;
 using reflect::sanitize::tool::run_cli;
 using reflect::sanitize::tool::usage_text;
@@ -395,6 +401,65 @@ int run_cli_checks() {
                  err == "reflectsan inspect: cannot read report file\n",
              "inspect unreadable file exits three") &&
        ok;
+
+  out.clear();
+  err.clear();
+  std::error_code cleanup_error;
+  const std::filesystem::path directory =
+      std::filesystem::temp_directory_path() /
+      "reflectsan_tool_test_report_dir";
+  std::filesystem::remove_all(directory, cleanup_error);
+  std::filesystem::create_directories(directory, cleanup_error);
+  const std::string directory_text = directory.string();
+  const std::vector<std::string_view> inspect_directory{
+      "inspect", directory_text};
+  status = run_cli(inspect_directory, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan inspect: cannot read report file\n",
+             "inspect directory reports unreadable input") &&
+       ok;
+  std::filesystem::remove_all(directory, cleanup_error);
+
+  out.clear();
+  err.clear();
+  const std::filesystem::path oversized =
+      std::filesystem::temp_directory_path() /
+      "reflectsan_tool_test_oversized_report.json";
+  std::filesystem::remove(oversized, cleanup_error);
+  {
+    std::ofstream stream{oversized, std::ios::binary};
+    stream.close();
+  }
+  std::filesystem::resize_file(oversized, max_report_file_bytes + 1U,
+                               cleanup_error);
+  const std::string oversized_text = oversized.string();
+  const std::vector<std::string_view> inspect_oversized{
+      "inspect", oversized_text};
+  status = run_cli(inspect_oversized, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan inspect: cannot read report file\n",
+             "inspect oversized report reports unreadable input") &&
+       ok;
+  std::filesystem::remove(oversized, cleanup_error);
+
+#if defined(__unix__) || defined(__APPLE__)
+  out.clear();
+  err.clear();
+  const std::filesystem::path fifo =
+      std::filesystem::temp_directory_path() /
+      "reflectsan_tool_test_report_fifo";
+  std::filesystem::remove(fifo, cleanup_error);
+  const std::string fifo_text = fifo.string();
+  if (::mkfifo(fifo_text.c_str(), 0600) == 0) {
+    const std::vector<std::string_view> inspect_fifo{"inspect", fifo_text};
+    status = run_cli(inspect_fifo, {}, out, err);
+    ok = check(status == 3 && out.empty() &&
+                   err == "reflectsan inspect: cannot read report file\n",
+               "inspect fifo reports unreadable input") &&
+         ok;
+    std::filesystem::remove(fifo, cleanup_error);
+  }
+#endif
 
   const std::string canonical = canonical_report();
   const std::filesystem::path path =

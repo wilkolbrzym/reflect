@@ -83,7 +83,7 @@ symbols and structs have C linkage and fixed-width fields.
 | `reflectsan_rt_shadow_init`, `reflectsan_rt_shadow_record_count`, `reflectsan_rt_shadow_quarantine_count`, `reflectsan_rt_shadow_quarantine_bytes`, `reflectsan_rt_shadow_provenance_count`, `reflectsan_rt_shadow_record_by_id`, `reflectsan_rt_shadow_value` | Fixed-capacity shadow state initialization, queries, and shadow cell lookup |
 | `reflectsan_rt_shadow_append_provenance`, `reflectsan_rt_shadow_allocate`, `reflectsan_rt_shadow_free`, `reflectsan_rt_shadow_leave_scope`, `reflectsan_rt_shadow_return_frame`, `reflectsan_rt_shadow_check_access`, `reflectsan_rt_shadow_check_generation` | Deterministic allocation, free/quarantine, scope/frame, access, generation, and provenance operations with fixed `reflectsan_rt_diagnostic` output |
 | `reflectsan_rt_category_of`, `reflectsan_rt_category_name`, `reflectsan_rt_code_name` | Frozen numeric range category mapping and deterministic code/category names |
-| `reflectsan_rt_report_init`, `reflectsan_rt_report_add`, `reflectsan_rt_report_entry_count`, `reflectsan_rt_report_dropped_count`, `reflectsan_rt_report_limit`, `reflectsan_rt_report_entry_at` | Caller-owned fixed-capacity report state with dedup, cap, contiguous sequence assignment, and dropped accounting |
+| `reflectsan_rt_report_init`, `reflectsan_rt_report_add`, `reflectsan_rt_report_entry_count`, `reflectsan_rt_report_dropped_count`, `reflectsan_rt_report_limit`, `reflectsan_rt_report_entry_at` | Caller-owned fixed-capacity report state (32 retained entries) with dedup, cap, contiguous sequence assignment, and dropped accounting |
 | `reflectsan_rt_report_render_fixed`, `reflectsan_rt_report_write_json` | Deterministic `reflectsan.report.v1` fixed-buffer and streaming renderers |
 | `reflectsan_rt_replay_canonical_options`, `reflectsan_rt_replay_command`, `reflectsan_rt_replay_sha256`, `reflectsan_rt_replay_render_meta_fixed`, `reflectsan_rt_replay_write_meta_json`, `reflectsan_rt_replay_write_artifact` | Canonical replay options, command line, SHA-256, `reflectsan.replay.v1` metadata renderers, and deterministic replay artifact writer |
 | `reflectsan_rt_witness_check_text_range`, `reflectsan_rt_witness_check_parser`, `reflectsan_rt_witness_check_ondemand_token_pointer`, `reflectsan_rt_witness_check_ondemand_token_index`, `reflectsan_rt_witness_check_ondemand_depth_walk`, `reflectsan_rt_witness_check_simd_block`, `reflectsan_rt_witness_check_stream_segment`, `reflectsan_rt_witness_check_stream_rebase`, `reflectsan_rt_witness_check_patch_path_token`, `reflectsan_rt_witness_check_patch_frame_next`, `reflectsan_rt_witness_check_patch_node`, `reflectsan_rt_witness_check_builder_mark`, `reflectsan_rt_witness_check_builder_mark_history`, `reflectsan_rt_witness_check_builder_node_index`, `reflectsan_rt_witness_check_builder_size`, `reflectsan_rt_witness_check_builder_pool_class`, `reflectsan_rt_witness_check_escape_decode`, `reflectsan_rt_witness_check_utf8` | Pure deterministic witness validators returning 1 on success or 0 with a fixed `reflectsan_rt_diagnostic` matching the module code, fields, and static detail |
@@ -126,10 +126,16 @@ bounds, and return record pointers that stay valid until the next mutation.
 constants used by those diagnostics.
 
 `reflectsan_rt_report_state` is a caller-owned fixed-capacity report builder
-matching the module report capacities and dedup rules. Rendering functions
-match the module field order, escaping, optional null fields, and trailing
-newline; the fixed renderer returns the exact byte length, writes up to the
-supplied capacity, leaves bytes past the written prefix untouched, and reports
+matching the module report dedup, sequence, string, and provenance rules for
+at most `REFLECTSAN_RT_REPORT_ENTRY_CAPACITY` (32) retained entries. This
+fixed C ABI capacity is independent of `REFLECTSAN_REPORT_LIMIT`: the compiled
+default report limit and configured `report_limit` option may be larger, and
+`reflectsan_rt_report_init` clamps the effective limit to 32 while entries
+beyond it increment `dropped_count`. `reflectsan_rt_witness_state` embeds this
+report state and inherits the same 32-entry cap. Rendering functions match the
+module field order, escaping, optional null fields, and trailing newline; the
+fixed renderer returns the exact byte length, writes up to the supplied
+capacity, leaves bytes past the written prefix untouched, and reports
 completeness. The replay helpers mirror the module canonical options,
 command line, length-prefixed SHA-256, and metadata JSON. Their fixed
 renderers use the same buffer contract, and `reflectsan_rt_replay_sha256`
@@ -416,9 +422,12 @@ The same deterministic replay contracts are exposed by `reflectsan_rt`:
 `reflectsan_rt_options` and `reflectsan_rt_report_state` inputs, clears its
 fixed artifact and error outputs on entry, rejects an out-of-range
 `options.mode` as an invalid argument with detail `"invalid mode"`, and maps
-invalid arguments, an empty `artifact_dir`, and filesystem failures to stable
-replay error codes. The other replay helpers validate `options.mode` the same
-way and produce no output when it is outside the four documented modes.
+invalid arguments, an empty `artifact_dir`, filesystem failures, and allocation
+failures (reported as `REFLECTSAN_RT_REPLAY_ALLOCATION_FAILURE` with detail
+`"failed to allocate replay artifact memory"`) to stable replay error codes. No
+C++ exception escapes the C ABI writer. The other replay helpers validate
+`options.mode` the same way and produce no output when it is outside the four
+documented modes.
 
 ## CLI tool
 
@@ -452,9 +461,12 @@ deterministic and emit no timestamps, hostnames, or absolute paths:
   `witness_class`.
 
 Exit codes are 0 for success, 2 for an invalid report, and 3 for usage,
-unreadable input, or manifest validation failures. `reflect.sanitize.runtime`
-exports `site_descriptor`, `site_manifest()`, and `site_manifest_valid()` for
-direct use by tooling and tests.
+unreadable input, or manifest validation failures. `reflectsan inspect` only
+reads regular files up to 64 MiB (`max_report_file_bytes`); directories,
+FIFOs, and larger paths are rejected through the unreadable-input path with
+exit code 3. `reflect.sanitize.runtime` exports `site_descriptor`,
+`site_manifest()`, and `site_manifest_valid()` for direct use by tooling and
+tests.
 
 ## Opt-in witness hooks
 

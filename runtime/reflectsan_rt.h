@@ -20,6 +20,12 @@ extern "C" {
 #define REFLECTSAN_RT_SHADOW_ALIGN_GRANULE 8U
 #define REFLECTSAN_RT_SHADOW_MAX_PROVENANCE_DEPTH 16U
 #define REFLECTSAN_RT_SHADOW_DIAGNOSTIC_DETAIL_CAPACITY 96U
+/*
+ * Fixed retained-entry capacity of caller-owned reflectsan_rt_report_state.
+ * This is independent of REFLECTSAN_REPORT_LIMIT and the compiled default
+ * report limit; reflectsan_rt_report_init clamps the requested limit to this
+ * value.
+ */
 #define REFLECTSAN_RT_REPORT_ENTRY_CAPACITY 32U
 #define REFLECTSAN_RT_REPORT_PROVENANCE_DEPTH 8U
 #define REFLECTSAN_RT_REPORT_FILE_CAPACITY 96U
@@ -285,11 +291,16 @@ typedef struct reflectsan_rt_report_entry {
 
 /*
  * Caller-owned fixed-capacity report builder matching the module
- * reflect.sanitize.core report_builder behavior for entries within the fixed
- * string and provenance capacities. Initialize with reflectsan_rt_report_init
- * before use. Best-effort report strings are NUL-terminated and clipped to
- * their capacity minus one byte; provenance beyond the per-entry depth is
- * dropped deterministically.
+ * reflect.sanitize.core report_builder dedup, sequencing, string, and
+ * provenance behavior for at most REFLECTSAN_RT_REPORT_ENTRY_CAPACITY (32)
+ * retained entries. The compiled default report limit and configured
+ * report_limit option may be larger; reflectsan_rt_report_init clamps the
+ * effective limit to this fixed capacity, and entries beyond it increment
+ * dropped_count. Witness states embed this report state and inherit the same
+ * 32-entry cap. Initialize with reflectsan_rt_report_init before use.
+ * Best-effort report strings are NUL-terminated and clipped to their capacity
+ * minus one byte; provenance beyond the per-entry depth is dropped
+ * deterministically.
  */
 typedef struct reflectsan_rt_report_state {
   size_t limit;
@@ -345,7 +356,8 @@ typedef enum reflectsan_rt_replay_error_code {
   REFLECTSAN_RT_REPLAY_OK = 0,
   REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT = 1,
   REFLECTSAN_RT_REPLAY_ARTIFACT_DIR_REQUIRED = 2,
-  REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR = 3
+  REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR = 3,
+  REFLECTSAN_RT_REPLAY_ALLOCATION_FAILURE = 4
 } reflectsan_rt_replay_error_code;
 
 /* Fixed-capacity result of writing a replay artifact directory. */
@@ -422,11 +434,13 @@ const char* reflectsan_rt_code_name(uint16_t code);
 
 /*
  * Deterministic report builder operations mirroring the module report_builder.
- * init clamps limit to REFLECTSAN_RT_REPORT_ENTRY_CAPACITY and clears state.
- * add copies the diagnostic, provenance, and resolved location, assigning a
- * contiguous sequence only when the entry is retained. Duplicates over the
- * rendered fields (site_id, thread_id, code, index, offset, length, limit,
- * path, detail, provenance) and entries beyond the limit increment
+ * init clamps limit to REFLECTSAN_RT_REPORT_ENTRY_CAPACITY and clears state;
+ * the effective limit is independent of the compiled default report limit and
+ * configured report_limit option, which may be larger. add copies the
+ * diagnostic, provenance, and resolved location, assigning a contiguous
+ * sequence only when the entry is retained. Duplicates over the rendered
+ * fields (site_id, thread_id, code, index, offset, length, limit, path,
+ * detail, provenance) and entries beyond the effective limit increment
  * dropped_count. add returns 1 when retained, 0 when dropped or when state or
  * error is null. Query functions accept null state and return zero or null.
  */
@@ -643,8 +657,10 @@ int reflectsan_rt_replay_write_meta_json(
  * full, fuzz, or ci. The artifact and error outputs are cleared on entry.
  * Returns 1 on success and 0 on invalid arguments (including an out-of-range
  * mode, reported with INVALID_ARGUMENT and detail "invalid mode"), an empty
- * artifact_dir, or filesystem failure, filling error with a stable code and
- * detail.
+ * artifact_dir, filesystem failure, or allocation failure (reported with
+ * ALLOCATION_FAILURE and detail "failed to allocate replay artifact memory"),
+ * filling error with a stable code and detail. No C++ exception escapes this C
+ * ABI entry point.
  */
 int reflectsan_rt_replay_write_artifact(
     const reflectsan_rt_options* options,
