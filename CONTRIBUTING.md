@@ -125,6 +125,14 @@ The `Auto-label pull requests` workflow adds missing catalog labels from
 changed paths without removing or replacing existing labels. It runs in the
 base branch context and never executes pull request code.
 
+The `Automerge` workflow reconciles pull requests labeled `merge when green`
+and squash-merges at most one eligible pull request per run, deleting its
+branch. It requires a current branch, `CLEAN` merge state, and the completed
+successful `CI gate` check on the exact head commit; it never requires admin
+bypass or merges stale heads. Documentation-only pull requests pass through the
+same gate. The operating contract, queue ordering, retry behavior, and recovery
+steps are documented in [docs/automerge.md](docs/automerge.md).
+
 The label catalog is in [.github/labels.json](.github/labels.json). Important
 labels:
 
@@ -137,7 +145,7 @@ labels:
 | `status: needs design` | The approach is not settled. |
 | `status: ready` | The work is scoped and can start. |
 | `review: needs review`, `review: approved` | Review state. |
-| `merge when green` | Merge after required checks pass. |
+| `merge when green` | Merge after required checks pass and the branch is current. |
 | `do not merge` | Hold the pull request even if checks pass. |
 | `codeql` | Run CodeQL code scanning on the pull request. |
 
