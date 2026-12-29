@@ -1159,6 +1159,7 @@ inline constexpr std::uint64_t eisel_lemire_powers_of_five[] = {
 // rounding case) returns false so the caller can fall back to std::from_chars
 // and preserve all range and underflow policies.
 #if defined(__SIZEOF_INT128__) && !defined(REFLECT_FORCE_PORTABLE_DECIMAL)
+#define REFLECT_HAS_NATIVE_FAST_DECIMAL 1
 __extension__ using decimal_wide_uint = unsigned __int128;
 
 REFLECT_ALWAYS_INLINE bool eisel_lemire_to_double(
@@ -1227,7 +1228,9 @@ REFLECT_ALWAYS_INLINE bool eisel_lemire_to_double(
   out = std::bit_cast<double>(bits);
   return true;
 }
-#endif  // defined(__SIZEOF_INT128__) && !defined(REFLECT_FORCE_PORTABLE_DECIMAL)
+#else
+#define REFLECT_HAS_NATIVE_FAST_DECIMAL 0
+#endif
 
 struct fast_decimal_parse_result {
   const char* end = nullptr;
@@ -1240,7 +1243,8 @@ struct fast_decimal_parse_result {
 // converts exactly with the same rounding as std::from_chars. The end pointer
 // marks the first byte after the token; callers decide whether trailing bytes
 // are valid for their grammar.
-REFLECT_ALWAYS_INLINE fast_decimal_parse_result parse_fast_decimal(
+template <bool UseNativeWide>
+REFLECT_ALWAYS_INLINE fast_decimal_parse_result parse_fast_decimal_impl(
     const char* begin, const char* end) noexcept {
   fast_decimal_parse_result result;
   const char* p = begin;
@@ -1388,15 +1392,19 @@ REFLECT_ALWAYS_INLINE fast_decimal_parse_result parse_fast_decimal(
       value /= decimal_scale_table[-power];
     }
   } else {
-#if defined(__SIZEOF_INT128__) && !defined(REFLECT_FORCE_PORTABLE_DECIMAL)
-    if (!eisel_lemire_to_double(mantissa, power, value)) {
+    if constexpr (UseNativeWide) {
+#if REFLECT_HAS_NATIVE_FAST_DECIMAL
+      if (!eisel_lemire_to_double(mantissa, power, value)) {
+        return result;
+      }
+#else
+      // Without native 128-bit integers, let the caller use std::from_chars
+      // instead of approximating the conversion here.
+      return result;
+#endif
+    } else {
       return result;
     }
-#else
-    // Without native 128-bit integers, let the caller use std::from_chars
-    // instead of approximating the conversion here.
-    return result;
-#endif
   }
   result.ok = true;
   result.end = p;
@@ -1404,16 +1412,43 @@ REFLECT_ALWAYS_INLINE fast_decimal_parse_result parse_fast_decimal(
   return result;
 }
 
-inline bool parse_fast_decimal_token(std::string_view token,
-                                     double& out) noexcept {
+inline fast_decimal_parse_result parse_fast_decimal(
+    const char* begin, const char* end) noexcept {
+#if REFLECT_HAS_NATIVE_FAST_DECIMAL
+  return parse_fast_decimal_impl<true>(begin, end);
+#else
+  return parse_fast_decimal_impl<false>(begin, end);
+#endif
+}
+
+template <bool UseNativeWide>
+inline bool parse_fast_decimal_token_impl(std::string_view token,
+                                          double& out) noexcept {
   const char* const begin = token.data();
   const char* const end = begin + token.size();
-  const fast_decimal_parse_result parsed = parse_fast_decimal(begin, end);
+  const fast_decimal_parse_result parsed =
+      parse_fast_decimal_impl<UseNativeWide>(begin, end);
   if (!parsed.ok || parsed.end != end) {
     return false;
   }
   out = parsed.value;
   return true;
+}
+
+inline bool parse_fast_decimal_token(std::string_view token,
+                                     double& out) noexcept {
+#if REFLECT_HAS_NATIVE_FAST_DECIMAL
+  return parse_fast_decimal_token_impl<true>(token, out);
+#else
+  return parse_fast_decimal_token_impl<false>(token, out);
+#endif
+}
+
+// Exposes the portable (no native 128-bit integer) selection for differential
+// tests so both branches are compiled and verified on every Linux build.
+inline bool parse_fast_decimal_token_portable(std::string_view token,
+                                              double& out) noexcept {
+  return parse_fast_decimal_token_impl<false>(token, out);
 }
 
 REFLECT_NOINLINE inline double decode_double_slow(
@@ -1446,6 +1481,26 @@ inline bool validate_double_token(std::string_view token) noexcept {
 inline double decode_double_token(std::string_view token) noexcept {
   double out = 0.0;
   if (parse_fast_decimal_token(token, out)) {
+    return out;
+  }
+  return decode_double_slow(token);
+}
+
+inline bool validate_double_token_portable(std::string_view token) noexcept {
+  double parsed = 0.0;
+  if (parse_fast_decimal_token_portable(token, parsed)) {
+    return true;
+  }
+  const char* const first = token.data();
+  const char* const last = first + token.size();
+  const auto [ptr, ec] =
+      std::from_chars(first, last, parsed, std::chars_format::general);
+  return ec == std::errc{} && ptr == last && std::isfinite(parsed);
+}
+
+inline double decode_double_token_portable(std::string_view token) noexcept {
+  double out = 0.0;
+  if (parse_fast_decimal_token_portable(token, out)) {
     return out;
   }
   return decode_double_slow(token);

@@ -20,19 +20,17 @@ export module reflect.json.float_format;
 
 namespace reflect::json::detail::float_format {
 
-#if defined(__SIZEOF_INT128__) && !defined(REFLECT_FORCE_PORTABLE_UINT128)
-__extension__ using uint128_t = unsigned __int128;
-#else
 // Portable 128-bit unsigned integer for compilers without __int128. The
 // operations cover the subset used by the exact decimal formatting paths and
-// wrap modulo 2^128 like an unsigned 128-bit builtin.
-struct uint128_t {
+// wrap modulo 2^128 like an unsigned 128-bit builtin. The type is compiled
+// unconditionally so tests can verify it against the native __int128 path.
+struct portable_uint128_t {
   std::uint64_t hi = 0;
   std::uint64_t lo = 0;
 
-  constexpr uint128_t() noexcept = default;
-  constexpr uint128_t(std::uint64_t value) noexcept : lo(value) {}
-  constexpr uint128_t(std::uint64_t high, std::uint64_t low) noexcept
+  constexpr portable_uint128_t() noexcept = default;
+  constexpr portable_uint128_t(std::uint64_t value) noexcept : lo(value) {}
+  constexpr portable_uint128_t(std::uint64_t high, std::uint64_t low) noexcept
       : hi(high), lo(low) {}
 
   explicit constexpr operator std::uint64_t() const noexcept { return lo; }
@@ -54,39 +52,39 @@ inline constexpr std::uint64_t portable_mul64_hi(std::uint64_t x,
   return p3 + (p1 >> 32U) + (p2 >> 32U) + (middle >> 32U);
 }
 
-inline constexpr uint128_t operator*(uint128_t left,
-                                     std::uint64_t right) noexcept {
+inline constexpr portable_uint128_t operator*(
+    portable_uint128_t left, std::uint64_t right) noexcept {
   const std::uint64_t low = left.lo * right;
   const std::uint64_t high =
       portable_mul64_hi(left.lo, right) + left.hi * right;
   return {high, low};
 }
 
-inline constexpr uint128_t operator*(std::uint64_t left,
-                                     uint128_t right) noexcept {
+inline constexpr portable_uint128_t operator*(
+    std::uint64_t left, portable_uint128_t right) noexcept {
   return right * left;
 }
 
-inline constexpr uint128_t operator+(uint128_t left,
-                                     uint128_t right) noexcept {
+inline constexpr portable_uint128_t operator+(
+    portable_uint128_t left, portable_uint128_t right) noexcept {
   const std::uint64_t low = left.lo + right.lo;
   return {left.hi + right.hi + (low < left.lo ? 1ULL : 0ULL), low};
 }
 
-inline constexpr uint128_t operator-(uint128_t left,
-                                     uint128_t right) noexcept {
+inline constexpr portable_uint128_t operator-(
+    portable_uint128_t left, portable_uint128_t right) noexcept {
   const std::uint64_t low = left.lo - right.lo;
   return {left.hi - right.hi - (left.lo < right.lo ? 1ULL : 0ULL), low};
 }
 
-inline constexpr uint128_t& operator-=(uint128_t& left,
-                                       uint128_t right) noexcept {
+inline constexpr portable_uint128_t& operator-=(
+    portable_uint128_t& left, portable_uint128_t right) noexcept {
   left = left - right;
   return left;
 }
 
-inline constexpr uint128_t operator<<(uint128_t value,
-                                      unsigned shift) noexcept {
+inline constexpr portable_uint128_t operator<<(
+    portable_uint128_t value, unsigned shift) noexcept {
   if (shift == 0U) {
     return value;
   }
@@ -100,8 +98,8 @@ inline constexpr uint128_t operator<<(uint128_t value,
           value.lo << shift};
 }
 
-inline constexpr uint128_t operator>>(uint128_t value,
-                                      unsigned shift) noexcept {
+inline constexpr portable_uint128_t operator>>(
+    portable_uint128_t value, unsigned shift) noexcept {
   if (shift == 0U) {
     return value;
   }
@@ -115,27 +113,41 @@ inline constexpr uint128_t operator>>(uint128_t value,
           (value.lo >> shift) | (value.hi << (64U - shift))};
 }
 
-inline constexpr bool operator==(uint128_t left, uint128_t right) noexcept {
+inline constexpr bool operator==(portable_uint128_t left,
+                                 portable_uint128_t right) noexcept {
   return left.hi == right.hi && left.lo == right.lo;
 }
 
-inline constexpr bool operator!=(uint128_t left, uint128_t right) noexcept {
+inline constexpr bool operator!=(portable_uint128_t left,
+                                 portable_uint128_t right) noexcept {
   return !(left == right);
 }
 
-inline constexpr bool operator<=(uint128_t left, uint128_t right) noexcept {
+inline constexpr bool operator<=(portable_uint128_t left,
+                                 portable_uint128_t right) noexcept {
   return left.hi < right.hi ||
          (left.hi == right.hi && left.lo <= right.lo);
 }
 
-inline constexpr bool operator>=(uint128_t left, uint128_t right) noexcept {
+inline constexpr bool operator>=(portable_uint128_t left,
+                                 portable_uint128_t right) noexcept {
   return right <= left;
 }
 
-inline constexpr bool operator<(uint128_t left, uint128_t right) noexcept {
+inline constexpr bool operator<(portable_uint128_t left,
+                                portable_uint128_t right) noexcept {
   return left.hi < right.hi ||
          (left.hi == right.hi && left.lo < right.lo);
 }
+
+#if defined(__SIZEOF_INT128__)
+__extension__ using native_uint128_t = unsigned __int128;
+#endif
+
+#if defined(__SIZEOF_INT128__) && !defined(REFLECT_FORCE_PORTABLE_UINT128)
+using selected_uint128_t = native_uint128_t;
+#else
+using selected_uint128_t = portable_uint128_t;
 #endif
 
 inline constexpr std::uint32_t pow10_table_size = 649U;
@@ -229,16 +241,18 @@ inline pow10_significand pow10_for(std::int32_t dec_exp) noexcept {
   return pow10_table[index];
 }
 
+template <class Wide>
 inline std::uint64_t umul128_hi64(std::uint64_t x,
                                   std::uint64_t y) noexcept {
   return static_cast<std::uint64_t>(
-      (static_cast<uint128_t>(x) * y) >> 64U);
+      (static_cast<Wide>(x) * y) >> 64U);
 }
 
+template <class Wide>
 inline std::uint64_t umul128_add_hi64(std::uint64_t x, std::uint64_t y,
                                       std::uint64_t addend) noexcept {
   return static_cast<std::uint64_t>(
-      (static_cast<uint128_t>(x) * y + addend) >> 64U);
+      (static_cast<Wide>(x) * y + addend) >> 64U);
 }
 
 struct uint128_value {
@@ -247,13 +261,14 @@ struct uint128_value {
 };
 
 // Returns the high 128 bits of the 192-bit product (x_hi:x_lo) * y.
+template <class Wide>
 inline uint128_value umul192_hi128(std::uint64_t x_hi, std::uint64_t x_lo,
                                    std::uint64_t y) noexcept {
-  const uint128_t product = static_cast<uint128_t>(x_hi) * y;
+  const Wide product = static_cast<Wide>(x_hi) * y;
   const std::uint64_t product_low = static_cast<std::uint64_t>(product);
   const std::uint64_t lo =
       product_low +
-      static_cast<std::uint64_t>((static_cast<uint128_t>(x_lo) * y) >> 64U);
+      static_cast<std::uint64_t>((static_cast<Wide>(x_lo) * y) >> 64U);
   const std::uint64_t hi =
       static_cast<std::uint64_t>(product >> 64U) +
       (lo < product_low ? 1ULL : 0ULL);
@@ -268,6 +283,7 @@ struct decimal64 {
 // Converts a finite nonzero binary64 to its shortest round-trip decimal. The
 // returned mantissa is padded with one trailing decimal digit (zero unless
 // rounding produced a nonzero final digit); callers canonicalize the digits.
+template <class Wide>
 inline decimal64 shortest_decimal64(std::uint64_t fraction_bits,
                                     std::uint32_t raw_exp) noexcept {
   const bool subnormal = raw_exp == 0U;
@@ -296,9 +312,9 @@ inline decimal64 shortest_decimal64(std::uint64_t fraction_bits,
     const bool round_up = half_ulp > ~0ULL - fractional;
     const bool round_down = (half_ulp >> 1U) > fractional;
     integral += round_up ? 1ULL : 0ULL;
-    digit = umul128_add_hi64(fractional, 10ULL, (1ULL << 63U) - 1ULL);
+    digit = umul128_add_hi64<Wide>(fractional, 10ULL, (1ULL << 63U) - 1ULL);
     const std::uint64_t lo =
-        umul128_hi64(fractional - (half_ulp >> 1U), 10ULL) + 1ULL;
+        umul128_hi64<Wide>(fractional - (half_ulp >> 1U), 10ULL) + 1ULL;
     if (digit < lo) {
       digit = lo;
     }
@@ -309,7 +325,7 @@ inline decimal64 shortest_decimal64(std::uint64_t fraction_bits,
         exp_shift_table[static_cast<std::uint32_t>(bin_exp + 1075)];
     const pow10_significand pow10 = pow10_for(dec_exp);
     const uint128_value product =
-        umul192_hi128(pow10.hi, pow10.lo, bin_sig << shift);
+        umul192_hi128<Wide>(pow10.hi, pow10.lo, bin_sig << shift);
     integral = product.hi >> 9U;
     const std::uint64_t fractional =
         (product.hi << 55U) | (product.lo >> 9U);
@@ -329,6 +345,7 @@ inline decimal64 shortest_decimal64(std::uint64_t fraction_bits,
 
 // Converts a finite nonzero binary32 to its shortest round-trip decimal with
 // the same trailing-digit convention as shortest_decimal64.
+template <class Wide>
 inline decimal64 shortest_decimal32(std::uint32_t fraction_bits,
                                     std::uint32_t raw_exp) noexcept {
   const bool subnormal = raw_exp == 0U;
@@ -357,9 +374,9 @@ inline decimal64 shortest_decimal32(std::uint32_t fraction_bits,
     const bool round_down = (half_ulp >> 1U) > fractional;
     integral += round_up ? 1ULL : 0ULL;
     digit = static_cast<std::uint32_t>(
-        umul128_add_hi64(fractional, 10ULL, (1ULL << 63U) - 1ULL));
+        umul128_add_hi64<Wide>(fractional, 10ULL, (1ULL << 63U) - 1ULL));
     const std::uint64_t lo =
-        umul128_hi64(fractional - (half_ulp >> 1U), 10ULL) + 1ULL;
+        umul128_hi64<Wide>(fractional - (half_ulp >> 1U), 10ULL) + 1ULL;
     if (digit < lo) {
       digit = static_cast<std::uint32_t>(lo);
     }
@@ -371,7 +388,7 @@ inline decimal64 shortest_decimal32(std::uint32_t fraction_bits,
         32U - 9U;
     const pow10_significand pow10 = pow10_for(dec_exp);
     const std::uint64_t product =
-        umul128_hi64(pow10.hi, static_cast<std::uint64_t>(bin_sig) << shift);
+        umul128_hi64<Wide>(pow10.hi, static_cast<std::uint64_t>(bin_sig) << shift);
     integral = product >> 32U;
     const std::uint32_t fractional = static_cast<std::uint32_t>(product);
     const std::uint64_t even = 1ULL - (bin_sig & 1U);
@@ -405,9 +422,10 @@ inline std::uint32_t div10000(std::uint32_t value) noexcept {
 }
 
 // value / 100000000 for all 64-bit values.
+template <class Wide>
 inline std::uint64_t div100000000(std::uint64_t value) noexcept {
   return static_cast<std::uint64_t>(
-      (static_cast<uint128_t>(value) * 0xABCC77118461CEFDULL) >> 90U);
+      (static_cast<Wide>(value) * 0xABCC77118461CEFDULL) >> 90U);
 }
 
 inline void store8(char* out, const char* source) noexcept {
@@ -487,9 +505,10 @@ inline char* write_zeros(char* out, std::uint32_t count) noexcept {
   return out;
 }
 
+template <class Wide>
 inline char* fill_digits_right(char* end, std::uint64_t value) noexcept {
   while (value >= 100000000ULL) {
-    const std::uint64_t high = div100000000(value);
+    const std::uint64_t high = div100000000<Wide>(value);
     const std::uint32_t low = static_cast<std::uint32_t>(
         value - high * 100000000ULL);
     write_eight_digits(end - 8, low);
@@ -568,6 +587,7 @@ inline __m128i decimal_digits16(std::uint32_t hi, std::uint32_t lo) noexcept {
 // `buffer` and returns the digit range together with the count of trailing
 // zeros removed. The SSE2 path converts sixteen digits at once and derives
 // both digit bounds from the packed nonzero mask.
+template <class Wide>
 inline formatted_decimal format_decimal_digits(std::uint64_t value,
                                                char* buffer) noexcept {
 #if defined(__SSE2__)
@@ -612,7 +632,7 @@ inline formatted_decimal format_decimal_digits(std::uint64_t value,
   std::uint64_t remaining = value;
   const std::uint32_t trailing = strip_trailing_zeros(remaining);
   const std::uint32_t length = decimal_length_u64(remaining);
-  fill_digits_right(buffer + length, remaining);
+  fill_digits_right<Wide>(buffer + length, remaining);
   return {buffer, length, trailing};
 #endif
 }
@@ -656,21 +676,23 @@ inline std::uint32_t decimal_length_u64(std::uint64_t value) noexcept {
 }
 
 // Writes `value` in base ten directly into `out` without a temporary.
+template <class Wide>
 inline char* write_u64(char* out, std::uint64_t value) noexcept {
   if (value == 0ULL) {
     *out = '0';
     return out + 1;
   }
   const std::uint32_t length = decimal_length_u64(value);
-  fill_digits_right(out + length, value);
+  fill_digits_right<Wide>(out + length, value);
   return out + length;
 }
 
 // Writes a 128-bit exact integer directly into `out`. Fixed-notation doubles
 // reach this with at most 22 decimal digits, so the high 64-bit limb is small.
-inline char* write_uint128(char* out, uint128_t value) noexcept {
-  if (value <= static_cast<uint128_t>(UINT64_MAX)) {
-    return write_u64(out, static_cast<std::uint64_t>(value));
+template <class Wide>
+inline char* write_uint128(char* out, Wide value) noexcept {
+  if (value <= static_cast<Wide>(UINT64_MAX)) {
+    return write_u64<Wide>(out, static_cast<std::uint64_t>(value));
   }
   constexpr std::uint64_t base = 10000000000000000000ULL;
   constexpr std::uint64_t reciprocal_lo = 0xD83C94FB6D2AC34AULL;
@@ -678,21 +700,21 @@ inline char* write_uint128(char* out, uint128_t value) noexcept {
   const std::uint64_t high_limb =
       static_cast<std::uint64_t>(value >> 64U);
   const std::uint64_t product_hi = static_cast<std::uint64_t>(
-      (static_cast<uint128_t>(low_limb) * reciprocal_lo) >> 64U);
-  const uint128_t middle =
-      static_cast<uint128_t>(high_limb) * reciprocal_lo +
-      static_cast<uint128_t>(low_limb) + product_hi;
+      (static_cast<Wide>(low_limb) * reciprocal_lo) >> 64U);
+  const Wide middle =
+      static_cast<Wide>(high_limb) * reciprocal_lo +
+      static_cast<Wide>(low_limb) + product_hi;
   std::uint64_t quotient = high_limb + static_cast<std::uint64_t>(middle >> 64U);
-  uint128_t remainder =
-      value - static_cast<uint128_t>(quotient) * base;
+  Wide remainder =
+      value - static_cast<Wide>(quotient) * base;
   if (remainder >= base) {
     ++quotient;
     remainder -= base;
   }
-  char* cursor = write_u64(out, quotient);
+  char* cursor = write_u64<Wide>(out, quotient);
   char* const low_end = cursor + 19;
   const char* const low_first =
-      fill_digits_right(low_end, static_cast<std::uint64_t>(remainder));
+      fill_digits_right<Wide>(low_end, static_cast<std::uint64_t>(remainder));
   write_zeros(cursor, static_cast<std::uint32_t>(low_first - cursor));
   return low_end;
 }
@@ -755,7 +777,8 @@ inline char* emit_shortest(char* out, bool negative, const char* digits,
   return exponent_out + entry.length;
 }
 
-inline char* write_double(char* out, double value) noexcept {
+template <class Wide>
+inline char* write_double_impl(char* out, double value) noexcept {
   std::uint64_t bits = 0U;
   std::memcpy(&bits, &value, sizeof(bits));
   const bool negative = (bits >> 63U) != 0U;
@@ -784,7 +807,7 @@ inline char* write_double(char* out, double value) noexcept {
         const std::uint64_t exact = m2 >> shift;
         char digits[24] = {};
         const formatted_decimal formatted =
-            format_decimal_digits(exact, digits);
+            format_decimal_digits<Wide>(exact, digits);
         const std::uint32_t trailing = formatted.trailing_zeros;
         const std::int32_t exponent = static_cast<std::int32_t>(trailing);
         if (use_fixed_format(formatted.length, exponent) && exponent >= 0) {
@@ -801,11 +824,11 @@ inline char* write_double(char* out, double value) noexcept {
     }
   }
   const decimal64 decimal =
-      shortest_decimal64(ieee_mantissa, ieee_exponent);
+      shortest_decimal64<Wide>(ieee_mantissa, ieee_exponent);
 
   char digits[24] = {};
   const formatted_decimal formatted =
-      format_decimal_digits(decimal.mantissa, digits);
+      format_decimal_digits<Wide>(decimal.mantissa, digits);
   const std::uint32_t trailing = formatted.trailing_zeros;
   const std::int32_t exponent =
       decimal.exponent + static_cast<std::int32_t>(trailing);
@@ -821,31 +844,32 @@ inline char* write_double(char* out, double value) noexcept {
       e2 = static_cast<std::int32_t>(ieee_exponent) - 1023 - 52;
       m2 = (1ULL << 52U) | ieee_mantissa;
     }
-    uint128_t exact;
+    Wide exact = 0;
     if (e2 >= 0) {
-      exact = static_cast<uint128_t>(m2) << static_cast<unsigned>(e2);
+      exact = static_cast<Wide>(m2) << static_cast<unsigned>(e2);
     } else {
-      exact = static_cast<uint128_t>(m2 >> static_cast<unsigned>(-e2));
+      exact = static_cast<Wide>(m2 >> static_cast<unsigned>(-e2));
     }
     if (negative) {
       *out++ = '-';
     }
     const std::uint64_t mantissa =
         decimal.mantissa / pow10_u64[trailing];
-    const uint128_t shortest_integer =
-        static_cast<uint128_t>(mantissa) *
+    const Wide shortest_integer =
+        static_cast<Wide>(mantissa) *
         pow10_u64[static_cast<std::uint32_t>(exponent)];
     if (exact == shortest_integer) {
       copy_exact(out, first, length);
       out += length;
       return write_zeros(out, static_cast<std::uint32_t>(exponent));
     }
-    return write_uint128(out, exact);
+    return write_uint128<Wide>(out, exact);
   }
   return emit_shortest(out, negative, first, length, exponent);
 }
 
-inline char* write_float(char* out, float value) noexcept {
+template <class Wide>
+inline char* write_float_impl(char* out, float value) noexcept {
   std::uint32_t bits = 0U;
   std::memcpy(&bits, &value, sizeof(bits));
   const bool negative = (bits >> 31U) != 0U;
@@ -873,7 +897,7 @@ inline char* write_float(char* out, float value) noexcept {
         const std::uint64_t exact = static_cast<std::uint64_t>(m2 >> shift);
         char digits[24] = {};
         const formatted_decimal formatted =
-            format_decimal_digits(exact, digits);
+            format_decimal_digits<Wide>(exact, digits);
         const std::uint32_t trailing = formatted.trailing_zeros;
         const std::int32_t exponent = static_cast<std::int32_t>(trailing);
         if (use_fixed_format(formatted.length, exponent) && exponent >= 0) {
@@ -890,11 +914,11 @@ inline char* write_float(char* out, float value) noexcept {
     }
   }
   const decimal64 decimal =
-      shortest_decimal32(ieee_mantissa, ieee_exponent);
+      shortest_decimal32<Wide>(ieee_mantissa, ieee_exponent);
 
   char digits[24] = {};
   const formatted_decimal formatted =
-      format_decimal_digits(decimal.mantissa, digits);
+      format_decimal_digits<Wide>(decimal.mantissa, digits);
   const std::uint32_t trailing = formatted.trailing_zeros;
   const std::int32_t exponent =
       decimal.exponent + static_cast<std::int32_t>(trailing);
@@ -910,30 +934,45 @@ inline char* write_float(char* out, float value) noexcept {
       e2 = static_cast<std::int32_t>(ieee_exponent) - 127 - 23;
       m2 = (1U << 23U) | ieee_mantissa;
     }
-    uint128_t exact;
+    Wide exact = 0;
     if (e2 >= 0) {
-      exact = static_cast<uint128_t>(m2) << static_cast<unsigned>(e2);
+      exact = static_cast<Wide>(m2) << static_cast<unsigned>(e2);
     } else {
-      exact = static_cast<uint128_t>(m2) >> static_cast<unsigned>(-e2);
+      exact = static_cast<Wide>(m2) >> static_cast<unsigned>(-e2);
     }
     if (negative) {
       *out++ = '-';
     }
     const std::uint64_t mantissa =
         decimal.mantissa / pow10_u64[trailing];
-    const uint128_t shortest_integer =
-        static_cast<uint128_t>(mantissa) *
+    const Wide shortest_integer =
+        static_cast<Wide>(mantissa) *
         pow10_u64[static_cast<std::uint32_t>(exponent)];
     if (exact == shortest_integer) {
       copy_exact(out, first, length);
       out += length;
       return write_zeros(out, static_cast<std::uint32_t>(exponent));
     }
-    return write_uint128(out, exact);
+    return write_uint128<Wide>(out, exact);
   }
   return emit_shortest(out, negative, first, length, exponent);
 }
 
+inline char* write_double(char* out, double value) noexcept {
+  return write_double_impl<selected_uint128_t>(out, value);
+}
+
+inline char* write_float(char* out, float value) noexcept {
+  return write_float_impl<selected_uint128_t>(out, value);
+}
+
+inline char* write_double_portable(char* out, double value) noexcept {
+  return write_double_impl<portable_uint128_t>(out, value);
+}
+
+inline char* write_float_portable(char* out, float value) noexcept {
+  return write_float_impl<portable_uint128_t>(out, value);
+}
 }  // namespace reflect::json::detail::float_format
 
 export namespace reflect::json::detail {
@@ -946,6 +985,16 @@ inline char* write_float_decimal(char* out, float value) noexcept {
 
 inline char* write_double_decimal(char* out, double value) noexcept {
   return float_format::write_double(out, value);
+}
+
+// Portable 128-bit fallback selection, compiled on every build so tests can
+// verify bit-for-bit parity with the native path.
+inline char* write_float_decimal_portable(char* out, float value) noexcept {
+  return float_format::write_float_portable(out, value);
+}
+
+inline char* write_double_decimal_portable(char* out, double value) noexcept {
+  return float_format::write_double_portable(out, value);
 }
 
 }  // namespace reflect::json::detail
