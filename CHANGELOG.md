@@ -165,6 +165,8 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, json, parser, tests:** Align depth diagnostics and bound error location work ([#538](https://github.com/wilkolbrzym/reflect/pull/538)).
 - **build, ci, performance, simd, tests, tooling:** Harden CMake flags, SIMD exports, and ReflectSan C++17 ([#523](https://github.com/wilkolbrzym/reflect/pull/523)).
 - **api, build, docs, json, reflection, simd, tests:** Handle builder allocation failures safely ([#525](https://github.com/wilkolbrzym/reflect/pull/525)).
+- **ci, tooling:** Accept manual benchmark runs for PR head gates ([#390](https://github.com/wilkolbrzym/reflect/pull/390)).
+- **api, docs, tests, tooling:** Stage replay artifacts before publishing ([#536](https://github.com/wilkolbrzym/reflect/pull/536)).
 
 ### Security
 
