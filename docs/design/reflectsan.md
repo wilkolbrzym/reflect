@@ -950,7 +950,9 @@ Implemented opt-in workflow additions, separate from the required rows above:
   selected and full test suites with report JSON and replay artifact uploads,
   plus a GCC 16 witness-only build with `reflect.sanitize` tests, triggered by
   the `needs reflectsan` pull request label or manual dispatch
-  (`suite=full|selected`).
+  (`suite=full|selected`). The label selects the sanitize suite and a positive
+  `budget_reflectsan` with a targeted build even for documentation-only pull
+  requests; pull requests without it keep their normal docs-only plan.
 
 Still proposed, all optional and separate from the rows above:
 

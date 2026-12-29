@@ -336,6 +336,11 @@ def main() -> int:
     bad["labels"]["area_suites"]["Area: Parser"] = ["parser"]
     drift_cases.append(("label case drift", bad, "label must be normalized"))
     bad = copy.deepcopy(base_manifest)
+    bad["labels"]["suite_labels"]["Needs Reflectsan"] = ["sanitize"]
+    drift_cases.append(
+        ("suite label case drift", bad, "labels.suite_labels label must be normalized")
+    )
+    bad = copy.deepcopy(base_manifest)
     bad["budgets"].pop("workflows")
     drift_cases.append(
         ("missing workflow contracts", bad, "budgets.workflows must be an object")
@@ -511,6 +516,117 @@ def main() -> int:
     docs_with_area = plan_for(base_manifest, ["docs/usage.md"], ["type: docs", "area: parser"])
     check(docs_with_area["run_build"] is True, "area label adds build")
     check({"lexer", "parser", "style", "architecture"} <= set(docs_with_area["suites"]), "area label suites")
+
+    area_json_plan = plan_for(
+        base_manifest,
+        ["docs/usage.md"],
+        DOC_LABELS + ["area: json"],
+    )
+    check(area_json_plan["run_build"] is True, "area json label adds build")
+    check(area_json_plan["full"] is False, "area json label stays targeted")
+    check("lazy_scan" in area_json_plan["suites"], "area json label includes lazy_scan")
+
+    json_umbrella_plan = plan_for(
+        base_manifest,
+        ["src/formats/json/json.cppm"],
+        DOC_LABELS,
+    )
+    check(json_umbrella_plan["run_build"] is True, "json umbrella builds")
+    check("lazy_scan" in json_umbrella_plan["suites"], "json umbrella includes lazy_scan")
+
+    benchmark_plan = plan_for(
+        base_manifest,
+        ["docs/usage.md"],
+        DOC_LABELS + ["needs benchmark"],
+    )
+    check(benchmark_plan["run_build"] is True, "needs benchmark requires build")
+    check(benchmark_plan["full"] is False, "needs benchmark stays targeted")
+    check(benchmark_plan["scope"] == "docs-only", "needs benchmark keeps docs scope")
+    check(benchmark_plan["selection"] == "targeted", "needs benchmark selection")
+    check(benchmark_plan["run_benchmarks"] is True, "needs benchmark records hint")
+    check(
+        {"perf_dom", "perf_typed", "perf_simd", "style", "architecture"}
+        <= set(benchmark_plan["suites"]),
+        f"needs benchmark suites: {benchmark_plan['suites']}",
+    )
+    benchmark_budget = budget_for_plan(base_manifest, benchmark_plan)
+    check(benchmark_budget["budget_row"] == "targeted", "needs benchmark docs budget row")
+    check(
+        benchmark_budget["budgets"]
+        == {
+            "normal": 5,
+            "asan": 10,
+            "ubsan": 10,
+            "reflectsan": 20,
+            "fuzz": 2,
+            "stress": 30,
+        },
+        f"needs benchmark docs budgets: {benchmark_budget['budgets']}",
+    )
+    benchmark_gate = evaluate(
+        base_manifest,
+        changed=["docs/usage.md"],
+        labels=DOC_LABELS + ["needs benchmark"],
+        external_status={"needs benchmark": {"ok": True, "reason": "ok"}},
+    )
+    check(
+        benchmark_gate["ok"] is True,
+        f"needs benchmark docs gate: {benchmark_gate['reasons']!r}",
+    )
+
+    reflectsan_plan = plan_for(
+        base_manifest,
+        ["docs/usage.md"],
+        DOC_LABELS + ["needs reflectsan"],
+    )
+    check(reflectsan_plan["run_build"] is True, "needs reflectsan requires build")
+    check(reflectsan_plan["full"] is False, "needs reflectsan stays targeted")
+    check(reflectsan_plan["scope"] == "docs-only", "needs reflectsan keeps docs scope")
+    check(reflectsan_plan["selection"] == "targeted", "needs reflectsan selection")
+    check(
+        {"sanitize", "style", "architecture"} <= set(reflectsan_plan["suites"]),
+        f"needs reflectsan suites: {reflectsan_plan['suites']}",
+    )
+    reflectsan_budget = budget_for_plan(base_manifest, reflectsan_plan)
+    check(reflectsan_budget["budget_row"] == "targeted", "needs reflectsan docs budget row")
+    check(
+        reflectsan_budget["budgets"]["reflectsan"] > 0,
+        f"needs reflectsan budget must be positive: {reflectsan_budget['budgets']}",
+    )
+    check(
+        reflectsan_budget["job_timeout_minutes"]["reflectsan"] > 20,
+        f"needs reflectsan timeout: {reflectsan_budget['job_timeout_minutes']}",
+    )
+    reflectsan_gate = evaluate(
+        base_manifest,
+        changed=["docs/usage.md"],
+        labels=DOC_LABELS + ["needs reflectsan"],
+    )
+    check(
+        reflectsan_gate["ok"] is True,
+        f"needs reflectsan docs gate: {reflectsan_gate['reasons']!r}",
+    )
+
+    framework_plan = plan_for(
+        base_manifest,
+        ["tests/framework/new_helper.cpp"],
+        DOC_LABELS,
+    )
+    check(framework_plan["run_build"] is True, "new framework path builds")
+    check(framework_plan["full"] is True, "new framework path is full")
+    check(framework_plan["scope"] == "build", "new framework path build scope")
+    check(framework_plan["selection"] == "full", "new framework path full selection")
+    framework_budget = budget_for_plan(base_manifest, framework_plan)
+    check(framework_budget["budget_row"] == "full-core-build", "framework budget row")
+    framework_gate = evaluate(
+        base_manifest,
+        changed=["tests/framework/new_helper.cpp"],
+        labels=DOC_LABELS,
+    )
+    check(
+        framework_gate["ok"] is True,
+        f"new framework path gate: {framework_gate['reasons']!r}",
+    )
 
     full_label = plan_for(base_manifest, ["docs/usage.md"], ["needs tests"])
     check(full_label["full"] is True, "needs tests full suite")
