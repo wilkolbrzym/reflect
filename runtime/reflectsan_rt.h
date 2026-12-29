@@ -543,10 +543,11 @@ int reflectsan_rt_witness_check_utf8(
 
 /*
  * Witness hook entry points mirroring the in-process runtime check_*_witness
- * functions for one-thread collection. init clears state and applies the
- * report limit using the reflectsan_rt_report_init rules. Hooks return 1 when
- * the witness holds, 0 when the witness fails or state is null, and 0 without
- * recording when a parser or SIMD block witness pointer is null.
+ * functions for one-thread collection. init clears state and clamps the
+ * report limit to the fixed 32-entry capacity using the
+ * reflectsan_rt_report_init rules. Hooks return 1 when the witness holds, 0
+ * when the witness fails or state is null, and 0 without recording when a
+ * parser or SIMD block witness pointer is null.
  */
 int reflectsan_rt_witness_init(reflectsan_rt_witness_state* state,
                                size_t report_limit);
@@ -661,12 +662,19 @@ int reflectsan_rt_replay_write_meta_json(
  * options->artifact_dir must contain a NUL terminator within its fixed array;
  * an unterminated value is an invalid argument. options->mode must be fast,
  * full, fuzz, or ci. The artifact and error outputs are cleared on entry.
- * Returns 1 on success and 0 on invalid arguments (including an out-of-range
- * mode, reported with INVALID_ARGUMENT and detail "invalid mode"), an empty
- * artifact_dir, filesystem failure, or allocation failure (reported with
- * ALLOCATION_FAILURE and detail "failed to allocate replay artifact memory"),
- * filling error with a stable code and detail. No C++ exception escapes this C
- * ABI entry point.
+ * All four files are staged in a temporary sibling directory and published
+ * by renaming the completed directory into place. A failed call removes the
+ * staging directory and leaves no partial artifact directory. When the target
+ * directory already exists, its entries at the four artifact paths must be
+ * regular files; directories and symlinks fail with detail "failed to write
+ * <name>" before any staged file is published. Directory creation or
+ * publication failures use detail "failed to create artifact directory" or
+ * "failed to publish artifact directory". Returns 1 on success and 0 on
+ * invalid arguments (including an out-of-range mode, reported with
+ * INVALID_ARGUMENT and detail "invalid mode"), an empty artifact_dir,
+ * filesystem failure, or allocation failure (reported with ALLOCATION_FAILURE
+ * and detail "failed to allocate replay artifact memory"), filling error with
+ * a stable code and detail. No C++ exception escapes this C ABI entry point.
  */
 int reflectsan_rt_replay_write_artifact(
     const reflectsan_rt_options* options,

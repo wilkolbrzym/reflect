@@ -476,7 +476,7 @@ scope:
   between releases without an ABI version bump.
 - There is no `reflect` module ABI version. The only versioned binary
   interface is the separate opt-in ReflectSan C ABI (`reflectsan_rt`, ABI
-  version 1, documented in [api/sanitize.md](api/sanitize.md)); C++ module
+  version 2, documented in [api/sanitize.md](api/sanitize.md)); C++ module
   types are never part of that C ABI.
 - Consumers must rebuild every C++ module interface unit (BMI), object file,
   and binary that uses Reflect against matching Reflect sources and version,

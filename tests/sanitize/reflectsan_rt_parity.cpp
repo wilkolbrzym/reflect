@@ -1352,6 +1352,17 @@ std::string read_file_bytes(const std::filesystem::path& path) {
                      std::istreambuf_iterator<char>{}};
 }
 
+std::size_t directory_entry_count(const std::filesystem::path& directory) {
+  std::error_code error;
+  std::size_t count = 0;
+  for (const auto& entry :
+       std::filesystem::directory_iterator{directory, error}) {
+    static_cast<void>(entry);
+    ++count;
+  }
+  return error ? static_cast<std::size_t>(-1) : count;
+}
+
 void compare_replay_texts(const reflectsan_rt_options& abi_options,
                           const reflect::sanitize::runtime::runtime_options&
                               module_options,
@@ -1694,6 +1705,148 @@ void test_replay_artifact_writer() {
   check(failed_artifact.sha256[0] == '\0' &&
             failed_artifact.directory[0] == '\0',
         "filesystem failure artifact cleared");
+
+  const char* const blocked_artifact_files[4] = {
+      "input.bin", "report.json", "meta.json", "command.txt"};
+  for (const char* blocked_name : blocked_artifact_files) {
+    const std::filesystem::path case_root =
+        root / (std::string{"blocked-"} + blocked_name);
+    std::error_code case_error;
+    std::filesystem::create_directories(case_root, case_error);
+    check(!case_error, "blocked replay case root created");
+    const std::string case_root_text = case_root.string();
+    reflectsan_rt_options case_abi_options = abi_options;
+    std::memcpy(case_abi_options.artifact_dir, case_root_text.c_str(),
+                case_root_text.size() + 1U);
+    runtime_options case_module_options =
+        module_options_from_abi(case_abi_options);
+    case_module_options.artifact_dir = case_root_text;
+    const std::filesystem::path case_directory =
+        case_root / module_artifact.sha256;
+    const std::filesystem::path blocker = case_directory / blocked_name;
+    std::error_code blocker_error;
+    std::filesystem::create_directories(blocker, blocker_error);
+    check(!blocker_error, "blocked replay artifact path created");
+
+    const replay_artifact module_failed = write_replay_artifact(
+        case_module_options, module_report, input, input.size());
+    check(!module_failed.ok(), "module blocked artifact fails");
+    check(module_failed.sha256.empty() &&
+              module_failed.directory.empty(),
+          "module blocked artifact result cleared");
+    reflectsan_rt_replay_artifact abi_blocked_artifact;
+    std::memset(&abi_blocked_artifact, 0xA5, sizeof(abi_blocked_artifact));
+    std::memset(&abi_error, 0xA5, sizeof(abi_error));
+    check(reflectsan_rt_replay_write_artifact(
+              &case_abi_options, &abi_report, input.data(), input.size(),
+              REFLECTSAN_RT_NO_VALUE, &abi_blocked_artifact,
+              &abi_error) == 0,
+          "abi blocked artifact fails");
+    check(abi_error.code == REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+          "abi blocked artifact code");
+    const std::string expected_detail =
+        std::string{"failed to write "} + blocked_name;
+    check(view(abi_error.detail) == expected_detail,
+          "abi blocked artifact detail");
+    check(abi_blocked_artifact.sha256[0] == '\0' &&
+              abi_blocked_artifact.directory[0] == '\0',
+          "abi blocked artifact outputs cleared");
+    check(std::filesystem::is_directory(blocker),
+          "blocked replay artifact path remains");
+    check(directory_entry_count(case_directory) == 1U,
+          "blocked replay directory has only blocker");
+    check(directory_entry_count(case_root) == 1U,
+          "blocked replay root has no staging leftovers");
+  }
+
+  {
+    const std::filesystem::path case_root = root / "blocked-final";
+    std::error_code case_error;
+    std::filesystem::create_directories(case_root, case_error);
+    check(!case_error, "blocked final case root created");
+    const std::string case_root_text = case_root.string();
+    reflectsan_rt_options case_abi_options = abi_options;
+    std::memcpy(case_abi_options.artifact_dir, case_root_text.c_str(),
+                case_root_text.size() + 1U);
+    runtime_options case_module_options =
+        module_options_from_abi(case_abi_options);
+    case_module_options.artifact_dir = case_root_text;
+    const std::filesystem::path final_path =
+        case_root / module_artifact.sha256;
+    {
+      std::ofstream marker{final_path,
+                           std::ios::binary | std::ios::trunc};
+      marker << "x";
+    }
+    const replay_artifact module_failed = write_replay_artifact(
+        case_module_options, module_report, input, input.size());
+    check(!module_failed.ok(), "module blocked final path fails");
+    reflectsan_rt_replay_artifact abi_blocked_artifact;
+    std::memset(&abi_blocked_artifact, 0xA5, sizeof(abi_blocked_artifact));
+    std::memset(&abi_error, 0xA5, sizeof(abi_error));
+    check(reflectsan_rt_replay_write_artifact(
+              &case_abi_options, &abi_report, input.data(), input.size(),
+              REFLECTSAN_RT_NO_VALUE, &abi_blocked_artifact,
+              &abi_error) == 0,
+          "abi blocked final path fails");
+    check(abi_error.code == REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+          "abi blocked final path code");
+    check(view(abi_error.detail) == "failed to create artifact directory",
+          "abi blocked final path detail");
+    check(abi_blocked_artifact.sha256[0] == '\0' &&
+              abi_blocked_artifact.directory[0] == '\0',
+          "abi blocked final outputs cleared");
+    check(directory_entry_count(case_root) == 1U,
+          "blocked final root has no staging leftovers");
+  }
+
+#if !defined(_WIN32)
+  if (std::filesystem::exists("/dev/full")) {
+    const std::filesystem::path case_root = root / "symlink-report";
+    std::error_code case_error;
+    std::filesystem::create_directories(case_root, case_error);
+    check(!case_error, "symlink replay case root created");
+    const std::string case_root_text = case_root.string();
+    reflectsan_rt_options case_abi_options = abi_options;
+    std::memcpy(case_abi_options.artifact_dir, case_root_text.c_str(),
+                case_root_text.size() + 1U);
+    runtime_options case_module_options =
+        module_options_from_abi(case_abi_options);
+    case_module_options.artifact_dir = case_root_text;
+    const std::filesystem::path case_directory =
+        case_root / module_artifact.sha256;
+    std::filesystem::create_directories(case_directory, case_error);
+    check(!case_error, "symlink replay artifact directory created");
+    std::filesystem::create_symlink("/dev/full",
+                                    case_directory / "report.json",
+                                    case_error);
+    check(!case_error, "dev full report symlink created");
+    const replay_artifact module_failed = write_replay_artifact(
+        case_module_options, module_report, input, input.size());
+    check(!module_failed.ok(), "module dev full report fails");
+    reflectsan_rt_replay_artifact abi_blocked_artifact;
+    std::memset(&abi_blocked_artifact, 0xA5, sizeof(abi_blocked_artifact));
+    std::memset(&abi_error, 0xA5, sizeof(abi_error));
+    check(reflectsan_rt_replay_write_artifact(
+              &case_abi_options, &abi_report, input.data(), input.size(),
+              REFLECTSAN_RT_NO_VALUE, &abi_blocked_artifact,
+              &abi_error) == 0,
+          "abi dev full report fails");
+    check(abi_error.code == REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+          "abi dev full report code");
+    check(view(abi_error.detail) == "failed to write report.json",
+          "abi dev full report detail");
+    check(abi_blocked_artifact.sha256[0] == '\0' &&
+              abi_blocked_artifact.directory[0] == '\0',
+          "abi dev full outputs cleared");
+    check(!std::filesystem::exists(case_directory / "input.bin"),
+          "dev full failure leaves no input artifact");
+    check(directory_entry_count(case_directory) == 1U,
+          "dev full replay directory has only symlink");
+    check(directory_entry_count(case_root) == 1U,
+          "dev full replay root has no staging leftovers");
+  }
+#endif
 
   check(reflectsan_rt_replay_write_artifact(
             &abi_options, &abi_report, nullptr, 1U,
