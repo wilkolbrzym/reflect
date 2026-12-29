@@ -82,8 +82,12 @@ class stream_document {
 ```
 
 - `index()` is the zero-based document position; `offset()` is the absolute
-  byte offset of the document's first byte in the full stream input;
-  `absolute_offset(relative) = offset() + relative`.
+  byte offset of the document's first byte in the full stream input.
+  `absolute_offset(relative)` maps a slice-relative offset to the full input
+  and clamps values beyond the document slice:
+  `absolute_offset(relative) = offset() + min(relative, source().size())`.
+  Out-of-slice values therefore address the end of the document slice without
+  wrapping.
 - `source()` is the exact byte slice occupied by the document; `root()` and
   `get<T>()` views use slice-relative offsets/source. `document()` exposes the
   underlying on-demand document.
