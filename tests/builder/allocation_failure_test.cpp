@@ -16,7 +16,14 @@ import reflect;
 
 namespace {
 
-enum class hook_kind { none, bad_alloc, invalid_argument, unknown };
+enum class hook_kind {
+  none,
+  bad_alloc,
+  length_error,
+  invalid_argument,
+  invalid_argument_then_bad_alloc,
+  unknown,
+};
 
 constexpr std::size_t fail_none = static_cast<std::size_t>(-1);
 
@@ -82,6 +89,13 @@ struct invalid_argument_error : std::invalid_argument {
   }
 };
 
+struct length_error_error : std::length_error {
+  length_error_error() : std::length_error("") {}
+  const char* what() const noexcept override {
+    return "length error hook";
+  }
+};
+
 struct unknown_hook_error {
   int code = 7;
 };
@@ -90,6 +104,13 @@ struct unknown_hook_error {
   switch (kind) {
     case hook_kind::invalid_argument:
       throw invalid_argument_error{};
+    case hook_kind::invalid_argument_then_bad_alloc:
+      if (triggered_allocations == 1) {
+        throw invalid_argument_error{};
+      }
+      throw std::bad_alloc{};
+    case hook_kind::length_error:
+      throw length_error_error{};
     case hook_kind::unknown:
       throw unknown_hook_error{};
     case hook_kind::bad_alloc:
@@ -301,8 +322,7 @@ void check_embedding_attach_failures(const char* label, int target,
           "failed attach changed depth");
     check(b.error().code == reflect::engine::error_code::custom,
           case_label.c_str(), "wrong attach error code");
-    check(std::string_view{b.error().message} ==
-              "value conversion failed: std::bad_alloc",
+    check(std::string_view{b.error().message} == "out of memory",
           case_label.c_str(), "wrong attach error message");
     check(b.error().offset == std::size_t{0}, case_label.c_str(),
           "nonzero attach error offset");
@@ -313,8 +333,7 @@ void check_embedding_attach_failures(const char* label, int target,
     if (!built) {
       check(built.error().code == reflect::engine::error_code::custom,
             case_label.c_str(), "sticky attach build code mismatch");
-      check(std::string_view{built.error().message} ==
-                "value conversion failed: std::bad_alloc",
+      check(std::string_view{built.error().message} == "out of memory",
             case_label.c_str(), "sticky attach build message mismatch");
     }
     auto text = b.str();
@@ -323,8 +342,7 @@ void check_embedding_attach_failures(const char* label, int target,
     if (!text) {
       check(text.error().code == reflect::engine::error_code::custom,
             case_label.c_str(), "sticky attach str code mismatch");
-      check(std::string_view{text.error().message} ==
-                "value conversion failed: std::bad_alloc",
+      check(std::string_view{text.error().message} == "out of memory",
             case_label.c_str(), "sticky attach str message mismatch");
     }
 
@@ -421,9 +439,16 @@ int main() {
     label += " bad_alloc";
     check_embedding_failure(
         *parsed, mode, hook_kind::bad_alloc,
+        reflect::engine::error_code::custom, std::string_view{"out of memory"},
+        1, label.c_str());
+  }
+  for (int mode = 0; mode < 3; ++mode) {
+    std::string label = std::string{mode_name(mode)};
+    label += " length_error";
+    check_embedding_failure(
+        *parsed, mode, hook_kind::length_error,
         reflect::engine::error_code::custom,
-        std::string_view{"value conversion failed: std::bad_alloc"}, 1,
-        label.c_str());
+        std::string_view{"storage limit exceeded"}, 1, label.c_str());
   }
   for (int mode = 0; mode < 3; ++mode) {
     std::string label = std::string{mode_name(mode)};
@@ -447,8 +472,29 @@ int main() {
 
   check_embedding_failure(
       *parsed, 0, hook_kind::bad_alloc,
-      reflect::engine::error_code::custom, std::string_view{"out of memory"},
-      2, "root bad_alloc fallback");
+      reflect::engine::error_code::custom, std::string_view{"out of memory"}, 1,
+      "root bad_alloc conversion message");
+
+  // Formatting the conversion failure message itself must fall back to the
+  // stable allocation-free out-of-memory message (#365).
+  check_embedding_failure(
+      *parsed, 0, hook_kind::invalid_argument_then_bad_alloc,
+      reflect::engine::error_code::type_mismatch,
+      std::string_view{"out of memory"}, 2,
+      "invalid_argument formatting fallback");
+
+  // Successful embedded document staging remains unaffected.
+  {
+    reflect::json::builder document_ok;
+    document_ok.value(*parsed);
+    auto embedded = document_ok.build();
+    check(embedded.has_value(), "document embedding success",
+          "document embedding build failed");
+    if (embedded) {
+      check(reflect::json::stringify(*embedded) == "[1,2,3,4]",
+            "document embedding success", "embedded document differs");
+    }
+  }
 
   check_slot_allocation_failure(
       "root duplicate slot", false, *parsed,

@@ -367,10 +367,12 @@ auto saved = reflect::json::io::write_file("output.json", *doc);
 `reflect::json.builder` is a fluent construction API that emits values directly
 into `engine::builder` document storage while open-container frames and
 temporary key/entry/element buffers track pending state. Structural/scalar
-misuse and conversion failures in `value<T>` latch a sticky error; shared
-engine 32-bit node, text, element, and member limits can throw
-`std::length_error` during container finalization or `build()`/`str()`, and
-allocation failures can propagate.
+misuse and conversion failures in `value<T>` or embedded DOM values latch a
+sticky error; allocation and shared engine 32-bit storage-limit failures are
+caught and latched as sticky custom errors (`out of memory` or `storage limit
+exceeded`), and `str()` returns those errors without consuming staged state.
+Serializer option validation still throws `std::invalid_argument` for an
+oversized pretty indent.
 
 ```cpp
 reflect::json::builder b;

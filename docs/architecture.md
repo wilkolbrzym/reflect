@@ -297,8 +297,9 @@ The JSON frontend is split into focused modules:
   `engine::builder` document storage with container frames, temporary
   entry/element/key-byte staging, duplicate policy, depth limit, sticky
   misuse/conversion errors, reflection-backed `value<T>` insertion, and the
-  shared 32-bit engine storage limits (`std::length_error` when exceeded;
-  allocation failures can propagate).
+  shared 32-bit engine storage limits (allocation and limit failures are caught
+  and latched as sticky custom errors with allocation-free messages, and
+  `str()` returns them without consuming staged state).
 - `reflect.json.stream`: multi-document framing (`document_stream`,
   `stream_document`, owning and typed variants) over the on-demand/scanner
   path, with stream-rebased errors and document-index paths.
