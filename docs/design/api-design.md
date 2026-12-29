@@ -79,8 +79,9 @@ Implemented:
   `value(engine::value|document)`/`build`/`str`/`clear` and state
   inspection), which emits directly into `engine::builder` document storage
   with temporary frame/key staging, latches misuse and conversion errors, and
-  shares engine builder 32-bit storage limits (`std::length_error` and
-  allocation failures can propagate), plus engine `builder` bottom-up
+  shares engine builder 32-bit storage limits (allocation and limit failures
+  are caught and latched as sticky custom errors; `str()` returns them without
+  consuming staged state), plus engine `builder` bottom-up
   construction and `engine::to_document`/`from_document`/`from_value`.
 - Additional JSON modules: `reflect.json.io` (binary-safe text file helpers,
   `parse_file`, `write_file`), `reflect.json.stream` (`parse_many`,

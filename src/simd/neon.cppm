@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #endif
@@ -17,7 +31,7 @@ export namespace reflect::simd::detail {
 #if defined(__aarch64__) || defined(_M_ARM64)
 
 // NEON classifier: four 16-byte lanes per 64-byte block.
-[[gnu::noinline]] block_masks classify_block_neon(const char* data) noexcept {
+REFLECT_NOINLINE block_masks classify_block_neon(const char* data) noexcept {
   alignas(8) const std::uint8_t weight_bytes[8] = {1, 2, 4, 8, 16, 32, 64, 128};
   const uint8x8_t weights = vld1_u8(weight_bytes);
   const auto to_mask = [weights](uint8x16_t compare) noexcept -> std::uint32_t {
@@ -90,7 +104,7 @@ export namespace reflect::simd::detail {
 
 // Non-ARM builds never dispatch to this partition; keep the symbol available
 // for generic references without using architecture-specific intrinsics.
-[[gnu::noinline]] block_masks classify_block_neon(const char* data) noexcept {
+REFLECT_NOINLINE block_masks classify_block_neon(const char* data) noexcept {
   return classify_block_swar(data);
 }
 

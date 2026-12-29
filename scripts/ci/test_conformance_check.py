@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -113,6 +115,98 @@ def main() -> int:
     )
 
     expect_error(
+        "automerge workflow missing",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").unlink(),
+        "missing .github/workflows/automerge.yml",
+    )
+    expect_error(
+        "automerge workflow pull request target",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace("on:\n  workflow_run:", "on:\n  pull_request_target:\n  workflow_run:"),
+            encoding="utf-8",
+        ),
+        "must not run on pull_request or pull_request_target",
+    )
+    expect_error(
+        "automerge workflow schedule drift",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace('cron: "*/15 * * * *"', 'cron: "*/10 * * * *"'),
+            encoding="utf-8",
+        ),
+        "automerge.yml schedule must match manifest schedule_minutes",
+    )
+    def mutate_automerge_workflow_name(root) -> None:
+        path = root / ".github" / "ci_manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["automerge"]["workflow"] = "other.yml"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    expect_error(
+        "automerge manifest workflow drift",
+        mutate_automerge_workflow_name,
+        "automerge manifest workflow must be automerge.yml",
+    )
+    expect_error(
+        "automerge workflow serialization disabled",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace("cancel-in-progress: false", "cancel-in-progress: true"),
+            encoding="utf-8",
+        ),
+        "automerge.yml missing required item: cancel-in-progress: false",
+    )
+    expect_error(
+        "automerge workflow persistent credentials",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace("persist-credentials: false", "persist-credentials: true"),
+            encoding="utf-8",
+        ),
+        "automerge.yml missing required item: persist-credentials: false",
+    )
+    expect_error(
+        "automerge workflow admin action",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "python3 scripts/ci/automerge.py",
+                "python3 scripts/ci/automerge.py --admin",
+            ),
+            encoding="utf-8",
+        ),
+        "must not request force or admin actions",
+    )
+    def mutate_automerge_instruction(root) -> None:
+        path = root / ".github" / "ci_manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["labels"]["merge_instruction"] = "merge now"
+        data["automerge"]["required_label"] = "merge now"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    expect_error(
+        "automerge selector parity drift",
+        mutate_automerge_instruction,
+        "ci manifest selector parity drift: required_label",
+    )
+    expect_error(
+        "automerge self-test missing from CI",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("python3 scripts/ci/test_automerge.py", "echo skipped"),
+            encoding="utf-8",
+        ),
+        "ci.yml missing required self-test: scripts/ci/test_automerge.py",
+    )
+
+    expect_error(
         "duplicate marker",
         lambda root: (root / "tests" / "conformance" / "test_conformance.cpp").write_text(
             (root / "tests" / "conformance" / "test_conformance.cpp").read_text(encoding="utf-8")
@@ -191,12 +285,87 @@ def main() -> int:
             (root / "tests" / "fuzz" / "CMakeLists.txt")
             .read_text(encoding="utf-8")
             .replace(
-                "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)",
-                "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)",
+                "target_compile_options(reflect_fuzz PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})",
+                "target_compile_options(reflect PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})",
             ),
             encoding="utf-8",
         ),
         "must not instrument the shared reflect target",
+    )
+    expect_error(
+        "fuzz compile options miss address undefined",
+        lambda root: (root / "tests" / "fuzz" / "CMakeLists.txt").write_text(
+            (root / "tests" / "fuzz" / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "-fsanitize=fuzzer-no-link,address,undefined",
+                "-fsanitize=fuzzer-no-link",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz compile options must include -fsanitize=fuzzer-no-link,address,undefined",
+    )
+    expect_error(
+        "fuzz workflow injects sanitizers globally",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                '-DCMAKE_CXX_FLAGS="-fno-omit-frame-pointer -O1 -g"',
+                '-DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -O1 -g"',
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz workflow must not inject sanitizer flags through CMAKE_CXX_FLAGS",
+    )
+    expect_error(
+        "warning flags exposed publicly",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            + "\ntarget_compile_options(reflect PUBLIC -Wall)\n",
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt must not expose warning flags through PUBLIC or INTERFACE compile options",
+    )
+    expect_error(
+        "missing warning helper application",
+        lambda root: (root / "tests" / "CMakeLists.txt").write_text(
+            (root / "tests" / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "reflect_enable_project_warnings(reflect_tests)",
+                "",
+            ),
+            encoding="utf-8",
+        ),
+        "tests/CMakeLists.txt must apply reflect_enable_project_warnings",
+    )
+    expect_error(
+        "reflectsan runtime module scanning enabled",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "CXX_SCAN_FOR_MODULES OFF",
+                "CXX_SCAN_FOR_MODULES ON",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan_rt must set target property: CXX_SCAN_FOR_MODULES OFF",
+    )
+    expect_error(
+        "reflectsan runtime standard not fixed",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "CXX_STANDARD 17",
+                "CXX_STANDARD 26",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan_rt must set target property: CXX_STANDARD 17",
     )
     expect_error(
         "missing mandatory label",
@@ -879,6 +1048,323 @@ def main() -> int:
         ),
         "benchmarks.yml push path filter has positive pattern after "
         "negation: src/**",
+    )
+    expect_error(
+        "preset missing C compiler",
+        lambda root: (root / "CMakePresets.json").write_text(
+            (root / "CMakePresets.json")
+            .read_text(encoding="utf-8")
+            .replace('        "CMAKE_C_COMPILER": "gcc-16",\n', "", 1),
+            encoding="utf-8",
+        ),
+        "CMakePresets.json preset gcc-debug must set CMAKE_C_COMPILER to gcc-16",
+    )
+    expect_error(
+        "preset mismatched C compiler",
+        lambda root: (root / "CMakePresets.json").write_text(
+            (root / "CMakePresets.json")
+            .read_text(encoding="utf-8")
+            .replace(
+                '        "CMAKE_C_COMPILER": "clang-23",\n'
+                '        "CMAKE_CXX_COMPILER": "clang++-23"',
+                '        "CMAKE_C_COMPILER": "gcc-16",\n'
+                '        "CMAKE_CXX_COMPILER": "clang++-23"',
+                1,
+            ),
+            encoding="utf-8",
+        ),
+        "CMakePresets.json preset clang-debug must set CMAKE_C_COMPILER to clang-23",
+    )
+    expect_error(
+        "missing GCC 16 library workaround",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "target_compile_options(${target} PUBLIC -fno-builtin-memcpy)",
+                "target_compile_options(${target} PUBLIC -O2)",
+                1,
+            ),
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt GCC 16 ealias workaround must apply "
+        "-fno-builtin-memcpy to the reflect library target",
+    )
+    expect_error(
+        "aarch64 C compiler set to C++ driver",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+            .read_text(encoding="utf-8")
+            .replace(
+                'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CC}")',
+                'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CXX}")',
+            ),
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must not set CMAKE_C_COMPILER to the C++ cross driver",
+    )
+    expect_error(
+        "aarch64 GCC 14 fallback",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+            .read_text(encoding="utf-8")
+            + "\nfind_program(X NAMES aarch64-linux-gnu-g++-14)\n",
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must not fall back to GCC 14 driver",
+    )
+    expect_error(
+        "aarch64 GCC version guard",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+            .read_text(encoding="utf-8")
+            .replace("if(major LESS 16)", "if(major LESS 14)"),
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must reject GCC 14 and older and require GCC 16",
+    )
+    expect_error(
+        "aarch64 mismatched C and C++ compilers",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+            .read_text(encoding="utf-8")
+            .replace(
+                'if(NOT "${REFLECT_AARCH64_CC_VERSION_MAJOR}" STREQUAL',
+                'if(NOT "${REFLECT_AARCH64_CC_MAJOR}" STREQUAL',
+            ),
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must reject mismatched C and C++ GCC major versions",
+    )
+
+    cmake = shutil.which("cmake")
+    check(cmake is not None, "cmake executable is required for toolchain self-test")
+    if cmake is not None:
+        toolchain_path = (
+            ROOT / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        )
+
+        def run_toolchain(
+            drivers: dict[str, str], extra_env: dict[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
+            with tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                bindir = base / "bin"
+                bindir.mkdir()
+                for name, version in drivers.items():
+                    driver = bindir / name
+                    driver.write_text(
+                        "#!/bin/sh\n"
+                        'if [ "$1" = "-dumpversion" ]; then\n'
+                        f"  echo {version}\n"
+                        "  exit 0\n"
+                        "fi\n"
+                        "exit 1\n",
+                        encoding="utf-8",
+                    )
+                    driver.chmod(0o755)
+                script = base / "check.cmake"
+                script.write_text(
+                    f'include("{toolchain_path}")\n'
+                    'message(STATUS "C=${CMAKE_C_COMPILER}")\n'
+                    'message(STATUS "CXX=${CMAKE_CXX_COMPILER}")\n',
+                    encoding="utf-8",
+                )
+                env = os.environ.copy()
+                env["PATH"] = str(bindir)
+                env.pop("AARCH64_CC", None)
+                env.pop("AARCH64_CXX", None)
+                if extra_env:
+                    env.update(extra_env)
+                return subprocess.run(
+                    [cmake, "-P", str(script)],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+
+        result = run_toolchain(
+            {
+                "aarch64-linux-gnu-gcc-16": "16.0.1",
+                "aarch64-linux-gnu-g++-16": "16.0.1",
+            }
+        )
+        check(
+            result.returncode == 0
+            and "C=" in result.stdout
+            and "aarch64-linux-gnu-gcc-16" in result.stdout
+            and "CXX=" in result.stdout
+            and "aarch64-linux-gnu-g++-16" in result.stdout,
+            "aarch64 toolchain must select separate GCC 16 C and C++ drivers: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
+        result = run_toolchain(
+            {
+                "aarch64-linux-gnu-gcc": "14.2.0",
+                "aarch64-linux-gnu-g++": "14.2.0",
+            }
+        )
+        check(
+            result.returncode != 0
+            and "GCC 16 or newer is required" in (result.stdout + result.stderr),
+            "aarch64 toolchain must reject an unversioned GCC 14 driver: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
+        result = run_toolchain({"aarch64-linux-gnu-g++-16": "16.0.1"})
+        check(
+            result.returncode != 0
+            and "No aarch64 GCC 16 C cross compiler found"
+            in (result.stdout + result.stderr),
+            "aarch64 toolchain must require a separate C cross compiler: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
+        result = run_toolchain(
+            {"custom-gcc": "16.0.1", "custom-g++": "16.0.1"},
+            {"AARCH64_CC": "custom-gcc", "AARCH64_CXX": "custom-g++"},
+        )
+        check(
+            result.returncode == 0
+            and "custom-gcc" in result.stdout
+            and "custom-g++" in result.stdout,
+            "aarch64 toolchain must honor AARCH64_CC and AARCH64_CXX overrides: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
+        result = run_toolchain(
+            {
+                "aarch64-linux-gnu-gcc-16": "16.0.1",
+                "aarch64-linux-gnu-g++-16": "17.0.0",
+            }
+        )
+        check(
+            result.returncode != 0
+            and "same GCC major version" in (result.stdout + result.stderr),
+            "aarch64 toolchain must reject mismatched C and C++ GCC versions: "
+            f"{result.stdout!r} {result.stderr!r}",
+        )
+
+    expect_error(
+        "unguarded GNU attribute",
+        lambda root: (root / "src" / "simd" / "swar.cppm").write_text(
+            (root / "src" / "simd" / "swar.cppm").read_text(encoding="utf-8")
+            + "\n[[gnu::noinline]] int unguarded_helper();\n",
+            encoding="utf-8",
+        ),
+        "unguarded GNU/compiler extension '[[gnu::'",
+    )
+    expect_error(
+        "unguarded __int128",
+        lambda root: (root / "src" / "engine" / "engine.cppm").write_text(
+            (root / "src" / "engine" / "engine.cppm").read_text(encoding="utf-8")
+            + "\nunsigned __int128 unguarded_wide;\n",
+            encoding="utf-8",
+        ),
+        "unguarded GNU/compiler extension 'unsigned __int128'",
+    )
+    expect_error(
+        "POSIX header in plugin runtime",
+        lambda root: (
+            root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+        ).write_text(
+            (
+                root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+            ).read_text(encoding="utf-8")
+            + "\n#include <unistd.h>\n",
+            encoding="utf-8",
+        ),
+        "POSIX-only header <unistd.h>",
+    )
+    expect_error(
+        "aarch64 toolchain C compiler",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (
+                root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+            )
+            .read_text(encoding="utf-8")
+            .replace(
+                'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CC}")',
+                'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CXX}")',
+            ),
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must configure CMAKE_C_COMPILER",
+    )
+    expect_ok(
+        "guarded GNU extension",
+        lambda root: (root / "src" / "simd" / "swar.cppm").write_text(
+            (root / "src" / "simd" / "swar.cppm").read_text(encoding="utf-8")
+            + "\n#if defined(__GNUC__)\n[[gnu::noinline]] int guarded_helper();\n#endif\n",
+            encoding="utf-8",
+        ),
+    )
+
+    expect_error(
+        "GNU guard else branch extension",
+        lambda root: (root / "src" / "simd" / "swar.cppm").write_text(
+            (root / "src" / "simd" / "swar.cppm").read_text(encoding="utf-8")
+            + "\n#if defined(__GNUC__)\nint on_gnu();\n#else\n"
+            + "[[gnu::noinline]] int on_other_compilers();\n#endif\n",
+            encoding="utf-8",
+        ),
+        "unguarded GNU/compiler extension '[[gnu::'",
+    )
+    expect_ok(
+        "block comments ignored by portability checks",
+        lambda root: (root / "src" / "engine" / "engine.cppm").write_text(
+            (root / "src" / "engine" / "engine.cppm").read_text(encoding="utf-8")
+            + "\n/* [[gnu::noinline]] unsigned __int128 comment_only;\n"
+            + "#include <unistd.h> */\n",
+            encoding="utf-8",
+        ),
+    )
+    expect_error(
+        "POSIX header in GNU guard else branch",
+        lambda root: (
+            root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+        ).write_text(
+            (
+                root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+            ).read_text(encoding="utf-8")
+            + "\n#if defined(__GNUC__)\nint gnu_path();\n#else\n"
+            + "#include <unistd.h>\n#endif\n",
+            encoding="utf-8",
+        ),
+        "POSIX-only header <unistd.h>",
+    )
+    expect_ok(
+        "POSIX header guarded by _WIN32 else branch",
+        lambda root: (
+            root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+        ).write_text(
+            (
+                root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+            ).read_text(encoding="utf-8")
+            + "\n#if defined(_WIN32)\nint win_path();\n#else\n"
+            + "#include <unistd.h>\n#endif\n",
+            encoding="utf-8",
+        ),
+    )
+    expect_ok(
+        "POSIX header guarded by __unix__",
+        lambda root: (
+            root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+        ).write_text(
+            (
+                root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+            ).read_text(encoding="utf-8")
+            + "\n#if defined(__unix__)\n#include <unistd.h>\n#endif\n",
+            encoding="utf-8",
+        ),
     )
 
     if failures:

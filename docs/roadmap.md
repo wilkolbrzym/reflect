@@ -106,7 +106,8 @@ roadmap records what exists and what comes next.
       native x86 GCC 16/Clang 23, Intel SDE AVX-512, QEMU CPU models, and
       native ARM64 NEON CI matrix.
 - [ ] GCC 17 snapshot job with P2996 reflection experimenting.
-- [ ] MSVC CI job once the module build is verified on Windows.
+- [ ] MSVC support and Windows CI job once the module build, SIMD partition
+      compilation flags, and runtime dispatch are verified on Windows.
 
 ## Phase 4: more formats
 

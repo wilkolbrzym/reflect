@@ -367,10 +367,12 @@ auto saved = reflect::json::io::write_file("output.json", *doc);
 `reflect::json.builder` is a fluent construction API that emits values directly
 into `engine::builder` document storage while open-container frames and
 temporary key/entry/element buffers track pending state. Structural/scalar
-misuse and conversion failures in `value<T>` latch a sticky error; shared
-engine 32-bit node, text, element, and member limits can throw
-`std::length_error` during container finalization or `build()`/`str()`, and
-allocation failures can propagate.
+misuse and conversion failures in `value<T>` or embedded DOM values latch a
+sticky error; allocation and shared engine 32-bit storage-limit failures are
+caught and latched as sticky custom errors (`out of memory` or `storage limit
+exceeded`), and `str()` returns those errors without consuming staged state.
+Serializer option validation still throws `std::invalid_argument` for an
+oversized pretty indent.
 
 ```cpp
 reflect::json::builder b;
@@ -544,7 +546,10 @@ Clang 23), AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`,
 ## Build and test
 
 Requirements: CMake 4.0 or newer, Ninja, GCC 16 or newer, or Clang 23 or
-newer. MSVC latest is the Windows target.
+newer. MSVC is not yet supported or verified: the default library has
+guarded GNU attribute and 128-bit arithmetic fallbacks, but the Windows module
+build, MSVC SIMD partition compilation (SSE4.2/AVX2/AVX-512), and a Windows CI
+job are still outstanding.
 
 ```sh
 cmake --preset gcc-debug
@@ -559,7 +564,7 @@ ctest --preset clang-debug
 ```
 
 Release presets are `gcc-release` and `clang-release`. The presets use
-`g++-16` and `clang++-23` from `PATH`.
+matching `gcc-16`/`g++-16` and `clang-23`/`clang++-23` compilers from `PATH`.
 
 ## Tests and CI
 

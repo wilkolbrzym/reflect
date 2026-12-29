@@ -380,6 +380,111 @@ def validate_budget_config(
     return config
 
 
+def validate_automerge_config(manifest: dict) -> dict:
+    context = "automerge"
+    raw = manifest.get("automerge")
+    config = _require_mapping(raw, context)
+    allowed_keys = {
+        "workflow",
+        "trigger_workflow",
+        "branch",
+        "required_label",
+        "hold_label",
+        "required_checks",
+        "merge_method",
+        "delete_branch",
+        "max_merges_per_run",
+        "update_branch",
+        "schedule_minutes",
+        "retry",
+    }
+    unknown = sorted(set(config) - allowed_keys)
+    if unknown:
+        raise ManifestError(f"{context} has unknown keys: {', '.join(unknown)}")
+    missing = sorted(allowed_keys - set(config))
+    if missing:
+        raise ManifestError(f"{context} missing keys: {', '.join(missing)}")
+
+    _require_str(config.get("workflow"), f"{context}.workflow")
+    _require_str(config.get("trigger_workflow"), f"{context}.trigger_workflow")
+    branch = _require_str(config.get("branch"), f"{context}.branch")
+    if branch != "main":
+        raise ManifestError(f"{context}.branch must be main")
+    labels = manifest["labels"]
+    if config.get("required_label") != labels["merge_instruction"]:
+        raise ManifestError(
+            f"{context}.required_label must match labels.merge_instruction"
+        )
+    if config.get("hold_label") != labels["hold"]:
+        raise ManifestError(f"{context}.hold_label must match labels.hold")
+    if config.get("merge_method") != "squash":
+        raise ManifestError(f"{context}.merge_method must be squash")
+    if config.get("merge_method") != labels["default_merge_policy"]:
+        raise ManifestError(
+            f"{context}.merge_method must match labels.default_merge_policy"
+        )
+    if _require_bool(config.get("delete_branch"), f"{context}.delete_branch") is not True:
+        raise ManifestError(f"{context}.delete_branch must be true")
+    if _require_bool(config.get("update_branch"), f"{context}.update_branch") is not True:
+        raise ManifestError(f"{context}.update_branch must be true")
+    max_merges = _require_int(
+        config.get("max_merges_per_run"), f"{context}.max_merges_per_run", 1
+    )
+    if max_merges != 1:
+        raise ManifestError(f"{context}.max_merges_per_run must be 1")
+    schedule_minutes = _require_int(
+        config.get("schedule_minutes"), f"{context}.schedule_minutes", 1
+    )
+    if schedule_minutes > 60 or 60 % schedule_minutes != 0:
+        raise ManifestError(
+            f"{context}.schedule_minutes must divide 60 and be at most 60"
+        )
+
+    required_checks = _require_str_list(
+        config.get("required_checks"), f"{context}.required_checks"
+    )
+    if len(set(required_checks)) != len(required_checks):
+        raise ManifestError(f"{context}.required_checks entries must be unique")
+    gate_context = manifest["gate"]["required_context"]
+    if gate_context not in required_checks:
+        raise ManifestError(
+            f"{context}.required_checks must include gate.required_context"
+        )
+
+    retry = _require_mapping(config.get("retry"), f"{context}.retry")
+    retry_keys = {"max_attempts", "backoff_seconds", "max_backoff_seconds"}
+    unknown_retry = sorted(set(retry) - retry_keys)
+    if unknown_retry:
+        raise ManifestError(
+            f"{context}.retry has unknown keys: {', '.join(unknown_retry)}"
+        )
+    missing_retry = sorted(retry_keys - set(retry))
+    if missing_retry:
+        raise ManifestError(
+            f"{context}.retry missing keys: {', '.join(missing_retry)}"
+        )
+    max_attempts = _require_int(
+        retry.get("max_attempts"), f"{context}.retry.max_attempts", 1
+    )
+    if max_attempts > 10:
+        raise ManifestError(f"{context}.retry.max_attempts must be at most 10")
+    backoff_seconds = _require_int(
+        retry.get("backoff_seconds"), f"{context}.retry.backoff_seconds"
+    )
+    max_backoff_seconds = _require_int(
+        retry.get("max_backoff_seconds"), f"{context}.retry.max_backoff_seconds"
+    )
+    if max_backoff_seconds < backoff_seconds:
+        raise ManifestError(
+            f"{context}.retry.max_backoff_seconds must be >= backoff_seconds"
+        )
+    if max_backoff_seconds > 3600:
+        raise ManifestError(
+            f"{context}.retry.max_backoff_seconds must be at most 3600"
+        )
+    return config
+
+
 def validate_manifest(data: object, *, require_workflow_contracts: bool = True) -> dict:
     manifest = _require_mapping(data, "manifest")
     if manifest.get("schema_version") != 1:
@@ -571,6 +676,11 @@ def validate_manifest(data: object, *, require_workflow_contracts: bool = True) 
         if path in seen_tests:
             raise ManifestError(f"duplicate tool self-test path: {path}")
         seen_tests.add(path)
+
+    if "automerge" in manifest:
+        validate_automerge_config(manifest)
+    elif require_workflow_contracts:
+        raise ManifestError("manifest missing automerge config")
 
     return manifest
 

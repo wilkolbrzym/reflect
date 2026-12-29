@@ -26,6 +26,8 @@ without notice. This page indexes the project documentation.
   and format opt-in hooks.
 - [format-guide.md](format-guide.md): step-by-step contract and checklist for
   adding a new format module.
+- [automerge.md](automerge.md): fail-closed automerge queue contract, required
+  checks, serialization, retry/backoff, and failure recovery.
 - [mvp-contract.md](mvp-contract.md): original MVP contract kept for history.
 
 ## Architecture and design

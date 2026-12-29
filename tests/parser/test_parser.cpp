@@ -1602,6 +1602,97 @@ void expect_fast_slow_error_parity(std::string_view input,
       expect_error(input, 1024, "maximum nesting depth exceeded");
     }};
 
+// @test parser.depth.fast_failure_leading_containers
+[[maybe_unused]] static const registrar test_parser_depth_fast_failure_leading_containers{
+    "parser.depth.fast_failure_leading_containers", [] {
+      struct depth_case {
+        std::string_view input;
+        std::size_t max_depth;
+        std::size_t offset;
+      };
+      const depth_case depth_cases[] = {
+          {"{{", 1, 1},
+          {"{[]}", 1, 1},
+          {"{{\"a\":1}}", 1, 1},
+          {"[[]", 1, 1},
+          {"[[", 1, 1},
+          {"  {{", 1, 3},
+          {"{\n{", 1, 2},
+          {"{[{\"a\":1}", 1, 1},
+          {"{{{\"a\":1}}}", 2, 2},
+          {"[[[1]]", 2, 2},
+          {"  [\n[[", 2, 5},
+          {"{[{\"a\":1}}", 2, 2},
+      };
+      const reflect::engine::format::duplicate_keys fast_policies[] = {
+          reflect::engine::format::duplicate_keys::last_wins,
+          reflect::engine::format::duplicate_keys::first_wins};
+      for (const depth_case& item : depth_cases) {
+        reflect::engine::format::parse_options full_options;
+        full_options.max_depth = item.max_depth;
+        full_options.duplicates =
+            reflect::engine::format::duplicate_keys::reject;
+        auto full = reflect::json::parse(item.input, full_options);
+        check(!full.has_value(), "depth case rejects");
+        if (full) {
+          continue;
+        }
+        const auto& expected = full.error();
+        check_eq(expected.code, reflect::engine::error_code::max_depth);
+        check_eq(expected.offset, item.offset);
+        check_eq(std::string_view{expected.message},
+                 std::string_view{"maximum nesting depth exceeded"});
+        for (const auto policy : fast_policies) {
+          reflect::engine::format::parse_options options = full_options;
+          options.duplicates = policy;
+          auto fast = reflect::json::parse(item.input, options);
+          check(!fast.has_value(), "fast path rejects depth case");
+          if (!fast) {
+            check_eq(fast.error().code, expected.code);
+            check_eq(fast.error().offset, expected.offset);
+            check_eq(fast.error().message, expected.message);
+            check_eq(fast.error().line, expected.line);
+            check_eq(fast.error().column, expected.column);
+          }
+        }
+      }
+
+      const std::string_view malformed[] = {
+          "{}]", "{,}", "{\"a\":}", "{\"a\":1,}", "[1 2]",
+          "{\"a\" 1}", "{[]}", "[{\"a\":}]", "{\"a\":[1,]}",
+          "[[1,]]"};
+      for (const std::string_view input : malformed) {
+        for (const std::size_t max_depth : {std::size_t{1},
+                                            std::size_t{2},
+                                            std::size_t{3}}) {
+          reflect::engine::format::parse_options full_options;
+          full_options.max_depth = max_depth;
+          full_options.duplicates =
+              reflect::engine::format::duplicate_keys::reject;
+          auto full = reflect::json::parse(input, full_options);
+          check(!full.has_value(), "malformed input rejects");
+          if (full) {
+            continue;
+          }
+          const auto& expected = full.error();
+          for (const auto policy : fast_policies) {
+            reflect::engine::format::parse_options options = full_options;
+            options.duplicates = policy;
+            auto fast = reflect::json::parse(input, options);
+            check(!fast.has_value(), "fast path rejects malformed input");
+            if (fast) {
+              continue;
+            }
+            check_eq(fast.error().code, expected.code);
+            check_eq(fast.error().offset, expected.offset);
+            check_eq(fast.error().message, expected.message);
+            check_eq(fast.error().line, expected.line);
+            check_eq(fast.error().column, expected.column);
+          }
+        }
+      }
+    }};
+
 // @test parser.structure.complex_document
 [[maybe_unused]] static const registrar test_parser_structure_complex_document{
     "parser.structure.complex_document", [] {

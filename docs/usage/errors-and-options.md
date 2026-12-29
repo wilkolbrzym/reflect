@@ -85,7 +85,13 @@ mismatch.
 Located diagnostics from parser, scanner, on-demand, and clean paths include
 1-based line and column. `locate_error` only fills location when `line == 0`,
 clamps offsets past the end of input to `input.size()`, and counts columns in
-bytes from the start of the line; only `\n` starts a new line.
+bytes from the start of the line; only `\n` starts a new line. Lines and
+columns saturate at `std::uint32_t` max instead of wrapping, so a located
+error never reports line 0. Repeated diagnostics over one input can reuse an
+`error_location_cache`; the cached and plain overloads return identical line
+and column values. The cached source buffer must stay immutable while the
+cache is active; call `cache.reset()` after mutating it in place, including
+same-size mutations.
 
 ## Parse options and duplicate policies
 
@@ -182,11 +188,14 @@ value.
   errors (`type_mismatch` for unlisted enum values, `max_depth` for depth,
   `out_of_range` for oversized pretty indentation in `try_stringify`) with
   field/index paths instead of throwing. The fluent
-  `json::builder` latches structural/scalar misuse and `value<T>` conversion
-  exceptions as sticky errors, but construction emits directly into
-  `engine::builder` storage and shares its 32-bit node, text, element, and
-  member limits: container finalization and `build()`/`str()` can throw
-  `std::length_error`, and allocation failures can propagate. Raw
+  `json::builder` latches structural/scalar misuse, conversion failures, and
+  allocation failures as sticky errors, emits directly into `engine::builder`
+  storage and shares its 32-bit node, text, element, and member limits:
+  container finalization and `build()`/`str()` latch `custom` with the
+  allocation-free `storage limit exceeded` or `out of memory` message, and
+  `str()` returns those errors without consuming staged state; serializer
+  option validation still throws `std::invalid_argument` for an oversized
+  pretty indent. Raw
   `engine::builder` bulk operations (`reserve`, array/object container makers,
   since-finalizers, and `finish()`) throw `std::length_error` when a requested
   capacity, count, or final store size exceeds the 32-bit document storage

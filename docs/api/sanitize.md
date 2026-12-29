@@ -72,9 +72,16 @@ target `reflectsan_rt` (alias `reflect::reflectsan_rt`) from
 link or import `reflect`, and has no AVX2-only requirements. All exported
 symbols and structs have C linkage and fixed-width fields.
 
+`REFLECTSAN_RT_ABI_VERSION` is the compile-time ABI version and
+`reflectsan_rt_abi_version()` returns the linked runtime version. The version
+is incremented for any incompatible change to exported prototypes, public
+types, manifest constants, or manifest contents; callers must compare the two
+values and reject a mismatch deterministically. Version 2 supersedes the
+incompatible version 1 surface, and replay hashes include the ABI version.
+
 | Export | Purpose |
 | --- | --- |
-| `reflectsan_rt_abi_version`, `reflectsan_rt_tool_version`, `reflectsan_rt_report_schema`, `reflectsan_rt_replay_schema` | Stable ABI version 1, tool version `0.1.0`, and schema identifiers |
+| `reflectsan_rt_abi_version`, `reflectsan_rt_tool_version`, `reflectsan_rt_report_schema`, `reflectsan_rt_replay_schema` | Stable ABI version 2, tool version `0.1.0`, and schema identifiers |
 | `reflectsan_rt_mode_name`, `reflectsan_rt_parse_mode`, `reflectsan_rt_mode_compatible` | Mode names, strict mode parsing, and compiled/runtime compatibility |
 | `reflectsan_rt_compiled_default_mode`, `reflectsan_rt_compiled_default_quarantine_bytes`, `reflectsan_rt_compiled_default_report_limit` | Build-time ReflectSan defaults matching the module runtime |
 | `reflectsan_rt_site_key`, `reflectsan_rt_site_id`, `reflectsan_rt_site_manifest_count`, `reflectsan_rt_site_manifest`, `reflectsan_rt_site_manifest_valid`, `reflectsan_rt_site_find` | Deterministic 64-bit FNV-1a site key, folded 32-bit site id, and sorted 25-site manifest |

@@ -32,7 +32,12 @@ Fallible APIs return `result<T>` (`std::expected<T, error>`). `error` contains:
 
 `error{offset, message}` is kept for compatibility; the full constructor takes
 `offset, message, code, line, column, path`. `locate_error` clamps the offset
-to the input and preserves existing nonzero line values. `format_error(input,
+to the input, preserves existing nonzero line values, and saturates line and
+column at `uint32_t` max (line never wraps to the 0 sentinel). The
+`error_location_cache` overload reuses an incremental cursor for repeated
+diagnostics with identical results when the input buffer stays immutable;
+callers must `reset()` it after in-place or same-size buffer mutation.
+`format_error(input,
 error)` renders line/column/byte, message, optional path, and a source-line
 caret. Parser, scanner, lexer, on-demand, clean, and reflection layers populate
 codes; parse-style errors locate line/column, and reflection/checked access

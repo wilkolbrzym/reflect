@@ -7,6 +7,14 @@
 #include <tuple>
 #include <vector>
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#else
+#define REFLECT_NOINLINE
+#endif
+
 import reflect;
 
 namespace {
@@ -62,17 +70,17 @@ void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
   }
 }
 
-[[gnu::noinline]] void operator delete(void* pointer) noexcept {
+REFLECT_NOINLINE void operator delete(void* pointer) noexcept {
   std::free(pointer);
 }
-[[gnu::noinline]] void operator delete[](void* pointer) noexcept {
+REFLECT_NOINLINE void operator delete[](void* pointer) noexcept {
   std::free(pointer);
 }
-[[gnu::noinline]] void operator delete(void* pointer,
+REFLECT_NOINLINE void operator delete(void* pointer,
                                         std::size_t) noexcept {
   std::free(pointer);
 }
-[[gnu::noinline]] void operator delete[](void* pointer,
+REFLECT_NOINLINE void operator delete[](void* pointer,
                                           std::size_t) noexcept {
   std::free(pointer);
 }
@@ -203,9 +211,8 @@ void check_one_shot_failures(const std::vector<std::string>& values,
     check(b.failed(), "one-shot failpoint latches failed()");
     check(b.error().code == error_code::custom,
           "one-shot failpoint maps std::exception to custom");
-    check(b.error().message ==
-              std::string{"value conversion failed: std::bad_alloc"},
-          "one-shot failpoint preserves formatted message");
+    check(b.error().message == std::string{"out of memory"},
+          "one-shot failpoint uses stable out of memory message");
     check(b.empty(), "one-shot failure stages no root value");
     b.clear();
     check(b.ok(), "one-shot clear recovers builder");

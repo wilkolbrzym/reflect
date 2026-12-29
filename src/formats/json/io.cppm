@@ -40,6 +40,36 @@ inline engine::error io_error(std::string message) {
                        {}};
 }
 
+inline std::string read_path_label(const std::filesystem::path& path,
+                                   const std::string& name) {
+  if (!name.empty() || path.empty()) {
+    return name;
+  }
+  return path.string();
+}
+
+inline engine::error io_allocation_failure_error(
+    const std::filesystem::path& path,
+    const std::string& name) noexcept {
+  try {
+    return io_error("failed to allocate memory while reading file '" +
+                    read_path_label(path, name) + "'");
+  } catch (...) {
+    return io_error("out of memory");
+  }
+}
+
+inline engine::error io_content_too_large_error(
+    const std::filesystem::path& path,
+    const std::string& name) noexcept {
+  try {
+    return io_error("content too large for file '" +
+                    read_path_label(path, name) + "'");
+  } catch (...) {
+    return io_error("out of memory");
+  }
+}
+
 }  // namespace detail
 
 // Read an entire regular file as binary bytes. No newline translation or
@@ -156,18 +186,18 @@ inline engine::result<std::string> read_text_file(
     }
     return content;
   } catch (const std::bad_alloc&) {
-    return std::unexpected<engine::error>{detail::io_error(
-        "failed to allocate memory while reading file '" + name + "'")};
+    return std::unexpected<engine::error>{
+        detail::io_allocation_failure_error(path, name)};
   } catch (const std::length_error&) {
     return std::unexpected<engine::error>{
-        detail::io_error("content too large for file '" + name + "'")};
+        detail::io_content_too_large_error(path, name)};
   }
   } catch (const std::bad_alloc&) {
-    return std::unexpected<engine::error>{detail::io_error(
-        "failed to allocate memory while reading file '" + name + "'")};
+    return std::unexpected<engine::error>{
+        detail::io_allocation_failure_error(path, name)};
   } catch (const std::length_error&) {
     return std::unexpected<engine::error>{
-        detail::io_error("content too large for file '" + name + "'")};
+        detail::io_content_too_large_error(path, name)};
   }
 }
 
