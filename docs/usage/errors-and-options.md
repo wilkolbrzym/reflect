@@ -85,7 +85,13 @@ mismatch.
 Located diagnostics from parser, scanner, on-demand, and clean paths include
 1-based line and column. `locate_error` only fills location when `line == 0`,
 clamps offsets past the end of input to `input.size()`, and counts columns in
-bytes from the start of the line; only `\n` starts a new line.
+bytes from the start of the line; only `\n` starts a new line. Lines and
+columns saturate at `std::uint32_t` max instead of wrapping, so a located
+error never reports line 0. Repeated diagnostics over one input can reuse an
+`error_location_cache`; the cached and plain overloads return identical line
+and column values. The cached source buffer must stay immutable while the
+cache is active; call `cache.reset()` after mutating it in place, including
+same-size mutations.
 
 ## Parse options and duplicate policies
 
