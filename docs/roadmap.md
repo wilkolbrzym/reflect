@@ -85,7 +85,7 @@ roadmap records what exists and what comes next.
       (`reflect.json.pointer::set` pointer and `token_sequence` overloads).
 - [x] Stability and final-edge regression suites.
 - [x] Repository conformance suite and deterministic CI checker self-tests.
-- [ ] Expanded conformance corpus.
+- [x] Expanded conformance corpus.
 - [x] Four Clang libFuzzer targets for DOM/clean, on-demand, stream/patch, and
       typed/builder/inheritance surfaces.
 - [x] Benchmark numbers against Glaze and simdjson in the current cycle
