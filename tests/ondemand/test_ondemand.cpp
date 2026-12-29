@@ -742,6 +742,94 @@ auto reflect_fields(const od_limits_t&) {
                std::string{"invalid control character in string"});
     }};
 
+// @test ondemand.failed_accessor_location_budget
+[[maybe_unused]] static const registrar test_ondemand_failed_accessor_location_budget{
+    "ondemand.failed_accessor_location_budget", [] {
+      constexpr std::size_t line_count = 64;
+      std::string multiline = "[\n";
+      for (std::size_t i = 0; i < line_count; ++i) {
+        if (i != 0) {
+          multiline += ",\n";
+        }
+        multiline += " 0";
+      }
+      multiline += "\n]";
+      const document line_doc = parse_doc(multiline);
+      std::size_t line_index = 0;
+      for (const value element : line_doc.root().elements()) {
+        const std::size_t offset = 3U + line_index * 4U;
+        const std::uint32_t expected_line =
+            static_cast<std::uint32_t>(line_index + 2U);
+        const auto object = element.get_object();
+        check(!object.has_value(), "multiline element is not object");
+        if (!object) {
+          check_eq(object.error().offset, offset);
+          check_eq(object.error().line, expected_line);
+          check_eq(object.error().column, std::uint32_t{2});
+        }
+        ++line_index;
+      }
+      check_eq(line_index, line_count);
+
+      constexpr std::size_t element_count = 100000;
+      std::string input;
+      input.reserve(element_count * 2U + 1U);
+      input.push_back('[');
+      for (std::size_t i = 0; i < element_count; ++i) {
+        if (i != 0) {
+          input.push_back(',');
+        }
+        input.push_back('0');
+      }
+      input.push_back(']');
+      const document doc = parse_doc(input);
+      const auto elements = doc.root().elements();
+      check_eq(elements.size(), element_count);
+      const auto started = std::chrono::steady_clock::now();
+      bool exact = true;
+      std::size_t mismatch_index = element_count;
+      std::size_t index = 0;
+      for (const value element : elements) {
+        const std::size_t offset = 1U + index * 2U;
+        const std::uint32_t column =
+            static_cast<std::uint32_t>(offset + 1U);
+        const auto verify = [&](const auto& result,
+                                std::string_view message) {
+          if (result.has_value()) {
+            exact = false;
+            if (mismatch_index == element_count) {
+              mismatch_index = index;
+            }
+            return;
+          }
+          const error& problem = result.error();
+          if (problem.code != error_code::type_mismatch ||
+              problem.message != message || problem.offset != offset ||
+              problem.line != std::uint32_t{1} ||
+              problem.column != column) {
+            exact = false;
+            if (mismatch_index == element_count) {
+              mismatch_index = index;
+            }
+          }
+        };
+        verify(element.get_object(), "expected object");
+        verify(element.get_string(), "expected string");
+        verify(element.get_bool(), "expected boolean");
+        ++index;
+      }
+      const double elapsed_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - started)
+              .count();
+      check_eq(index, element_count);
+      check(exact, "all failed accessor diagnostics exact at index " +
+                       std::to_string(mismatch_index));
+      check(elapsed_ms < 10000.0,
+            "repeated failed accessors within budget: " +
+                std::to_string(elapsed_ms) + " ms");
+    }};
+
 // @test ondemand.typed_scalars
 [[maybe_unused]] static const registrar test_ondemand_typed_scalars{
     "ondemand.typed_scalars", [] {

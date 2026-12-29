@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -160,7 +174,7 @@ inline std::uint64_t plain_word_mask(const char* bytes,
 // Bit 7 is not used here: the 16-bit result marks the first quote, backslash,
 // control, or (when validating UTF-8) non-ASCII byte in one 16-byte block.
 // Bits are exact, and the first set bit identifies the first special byte.
-[[gnu::always_inline]] inline std::uint32_t string_event_bits_16(
+REFLECT_ALWAYS_INLINE std::uint32_t string_event_bits_16(
     const char* bytes, bool validate_utf8) noexcept {
   const std::uint64_t low = plain_word_mask(bytes, validate_utf8);
   if (low != 0) {
@@ -246,6 +260,46 @@ enum class number_result : std::uint8_t {
   value_fallback,
 };
 
+struct leading_container_scan {
+  char root_char = 0;
+  bool depth_exceeded = false;
+  std::size_t depth_offset = 0;
+};
+
+// Scan the leading container prefix shared by the full parser and the cold
+// failure-only diagnostic pass. Both must report the same max_depth offset
+// and precedence before any structural error inside the leading containers.
+inline leading_container_scan scan_leading_containers(
+    std::string_view input, std::size_t max_depth) noexcept {
+  leading_container_scan result;
+  std::size_t cursor = 0;
+  std::size_t opened = 0;
+  while (cursor < input.size()) {
+    while (cursor < input.size() &&
+           (input[cursor] == ' ' || input[cursor] == '\t' ||
+            input[cursor] == '\n' || input[cursor] == '\r')) {
+      ++cursor;
+    }
+    if (cursor >= input.size()) {
+      break;
+    }
+    if (result.root_char == 0) {
+      result.root_char = input[cursor];
+    }
+    if (input[cursor] != '[' && input[cursor] != '{') {
+      break;
+    }
+    if (opened == max_depth) {
+      result.depth_exceeded = true;
+      result.depth_offset = cursor;
+      return result;
+    }
+    ++opened;
+    ++cursor;
+  }
+  return result;
+}
+
 class parser {
  public:
   parser(std::string_view input,
@@ -273,35 +327,15 @@ class parser {
       error_.code = engine::error_code::custom;
       return error_result();
     }
-    char root_char = 0;
-    {
-      std::size_t cursor = 0;
-      std::size_t opened = 0;
-      while (cursor < input_.size()) {
-        while (cursor < input_.size() &&
-               (input_[cursor] == ' ' || input_[cursor] == '\t' ||
-                input_[cursor] == '\n' || input_[cursor] == '\r')) {
-          ++cursor;
-        }
-        if (cursor >= input_.size()) {
-          break;
-        }
-        if (root_char == 0) {
-          root_char = input_[cursor];
-        }
-        if (input_[cursor] != '[' && input_[cursor] != '{') {
-          break;
-        }
-        if (opened == options_.max_depth) {
-          error_.offset = cursor;
-          error_.message = "maximum nesting depth exceeded";
-          error_.code = engine::error_code::max_depth;
-          return error_result();
-        }
-        ++opened;
-        ++cursor;
-      }
+    const leading_container_scan leading =
+        scan_leading_containers(input_, options_.max_depth);
+    if (leading.depth_exceeded) {
+      error_.offset = leading.depth_offset;
+      error_.message = "maximum nesting depth exceeded";
+      error_.code = engine::error_code::max_depth;
+      return error_result();
     }
+    const char root_char = leading.root_char;
     const std::size_t input_size = input_.size();
     const bool has_array =
         std::memchr(input_.data(), '[', input_size) != nullptr;
@@ -352,13 +386,13 @@ class parser {
   // literal documents never allocate the text arena. The guard stays inline
   // at each token site so bound documents pay only a predictable flag test;
   // the cold helper keeps the arena setup out of the parser hot loops.
-  [[gnu::always_inline]] inline void ensure_source_bound() {
+  REFLECT_ALWAYS_INLINE void ensure_source_bound() {
     if (!source_bound_) {
       bind_source_slow();
     }
   }
 
-  [[gnu::noinline]] void bind_source_slow() {
+  REFLECT_NOINLINE void bind_source_slow() {
     const std::size_t input_size = input_.size();
     const std::size_t text_reserve =
         borrowed_source_ ? std::size_t{64}
@@ -433,7 +467,7 @@ class parser {
     return '\0';
   }
 
-  [[gnu::noinline]] void skip_whitespace_slow() noexcept {
+  REFLECT_NOINLINE void skip_whitespace_slow() noexcept {
     std::size_t index = pos_;
     const std::size_t limit = size();
     const char* const bytes = data();
@@ -540,7 +574,7 @@ class parser {
     return fail(offset, "invalid literal");
   }
 
-  [[gnu::noinline]] bool parse_number_slow(std::uint32_t& out) {
+  REFLECT_NOINLINE bool parse_number_slow(std::uint32_t& out) {
     sync_cursor();
     std::string_view raw;
     if (!cursor_.scan_number(raw, error_)) {
@@ -558,7 +592,7 @@ class parser {
     return true;
   }
 
-  [[gnu::noinline]] bool parse_number_from_chars(std::uint32_t& out,
+  REFLECT_NOINLINE bool parse_number_from_chars(std::uint32_t& out,
                                                  std::size_t start,
                                                  std::size_t end) {
     const std::string_view raw{data() + start, end - start};
@@ -577,7 +611,7 @@ class parser {
   // to contain a decimal point or exponent. The token is stored lazily once
   // its magnitude is known to be finite; boundary cases are validated with
   // the general conversion routine so parse-time range errors are identical.
-  [[gnu::noinline]] number_result parse_number_decimal_lazy(
+  REFLECT_NOINLINE number_result parse_number_decimal_lazy(
       std::uint32_t& out, std::size_t start, std::size_t int_digits,
       bool int_zero, bool negative, const char* p, const char*& end_ptr) {
     const char* const bytes = data();
@@ -784,7 +818,7 @@ class parser {
     return true;
   }
 
-  [[gnu::noinline]] bool parse_array(std::uint32_t& out, std::size_t depth) {
+  REFLECT_NOINLINE bool parse_array(std::uint32_t& out, std::size_t depth) {
     if (depth >= options_.max_depth || depth >= 1024U) {
       return fail(pos_, "maximum nesting depth exceeded");
     }
@@ -851,7 +885,7 @@ class parser {
     }
   }
 
-  [[gnu::noinline]] bool parse_object(std::uint32_t& out, std::size_t depth) {
+  REFLECT_NOINLINE bool parse_object(std::uint32_t& out, std::size_t depth) {
     if (depth >= options_.max_depth || depth >= 1024U) {
       return fail(pos_, "maximum nesting depth exceeded");
     }
@@ -1236,7 +1270,7 @@ class fast_parser {
     return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r';
   }
 
-  [[gnu::noinline]] void skip_ws_slow() noexcept {
+  REFLECT_NOINLINE void skip_ws_slow() noexcept {
     std::size_t index = pos_;
     const std::size_t limit = size_;
     const char* const bytes = data_;
@@ -1254,7 +1288,7 @@ class fast_parser {
     pos_ = index;
   }
 
-  [[gnu::noinline]] bool skip_ws_peek_slow(char& current) noexcept {
+  REFLECT_NOINLINE bool skip_ws_peek_slow(char& current) noexcept {
     skip_ws_slow();
     if (pos_ < size_) {
       current = data_[pos_];
@@ -1263,7 +1297,7 @@ class fast_parser {
     return false;
   }
 
-  [[gnu::always_inline]] inline bool skip_ws_peek(char& current) noexcept {
+  REFLECT_ALWAYS_INLINE bool skip_ws_peek(char& current) noexcept {
     if (pos_ >= size_) {
       return false;
     }
@@ -1286,7 +1320,7 @@ class fast_parser {
     return skip_ws_peek_slow(current);
   }
 
-  [[gnu::noinline]] void bind_source_on_demand() {
+  REFLECT_NOINLINE void bind_source_on_demand() {
     if (text_reserve_ != 0) {
       builder_.reserve(0, text_reserve_, 0, 0);
     }
@@ -1295,7 +1329,7 @@ class fast_parser {
     source_bound_ = true;
   }
 
-  [[gnu::always_inline]] inline void ensure_source_bound() {
+  REFLECT_ALWAYS_INLINE void ensure_source_bound() {
     if (!source_bound_) {
       bind_source_on_demand();
     }
@@ -1303,7 +1337,7 @@ class fast_parser {
 
   enum class string_event : std::uint8_t { continue_scan, done, fail };
 
-  [[gnu::always_inline]] inline string_event handle_string_event(
+  REFLECT_ALWAYS_INLINE string_event handle_string_event(
       std::size_t event_pos, std::size_t& next_index, std::size_t& stop,
       bool& escaped) noexcept {
     const unsigned char byte =
@@ -1338,7 +1372,7 @@ class fast_parser {
   // once an ASCII run is long enough, and a word/scalar tail. Kept out of
   // line so short keys pay no code size or register pressure on the inline
   // fast path.
-  [[gnu::noinline]] bool scan_string_end_slow(std::size_t index,
+  REFLECT_NOINLINE bool scan_string_end_slow(std::size_t index,
                                               std::size_t& stop,
                                               bool& escaped) noexcept {
     const bool check_utf8 = options_.validate_utf8;
@@ -1450,7 +1484,7 @@ class fast_parser {
     return false;
   }
 
-  [[gnu::always_inline]] inline bool scan_string_end(
+  REFLECT_ALWAYS_INLINE bool scan_string_end(
       std::size_t quote_pos, std::size_t& stop, bool& escaped) noexcept {
     const bool check_utf8 = options_.validate_utf8;
     const std::size_t index = quote_pos + 1U;
@@ -1509,7 +1543,7 @@ class fast_parser {
     return scan_string_end_slow(index, stop, escaped);
   }
 
-  [[gnu::noinline]] bool decode_string(std::size_t quote_pos,
+  REFLECT_NOINLINE bool decode_string(std::size_t quote_pos,
                                       std::size_t first_stop,
                                       std::string& out) {
     const bool check_utf8 = options_.validate_utf8;
@@ -1672,7 +1706,7 @@ class fast_parser {
     }
   }
 
-  [[gnu::always_inline]] inline void set_double_range(
+  REFLECT_ALWAYS_INLINE void set_double_range(
       std::uint32_t& out, const char* start, const char* stop) {
     ensure_source_bound();
     const std::size_t offset = static_cast<std::size_t>(start - data_);
@@ -1684,7 +1718,7 @@ class fast_parser {
         static_cast<std::uint32_t>(length));
   }
 
-  [[gnu::noinline]] bool parse_decimal(std::uint32_t& out, const char* start,
+  REFLECT_NOINLINE bool parse_decimal(std::uint32_t& out, const char* start,
                                        const char* point,
                                        std::size_t int_digits, bool int_zero,
                                        bool negative) {
@@ -1756,7 +1790,7 @@ class fast_parser {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool parse_number(std::uint32_t& out) {
+  REFLECT_ALWAYS_INLINE bool parse_number(std::uint32_t& out) {
     const char* const start = data_ + pos_;
     const char* p = start;
     const char* const end = data_ + size_;
@@ -2054,7 +2088,7 @@ class fast_parser {
     return true;
   }
 
-  [[gnu::always_inline]] inline bool parse_value(std::uint32_t& out,
+  REFLECT_ALWAYS_INLINE bool parse_value(std::uint32_t& out,
                                                  std::size_t depth) {
     char current = 0;
     if (!skip_ws_peek(current)) {
@@ -2167,6 +2201,13 @@ class fast_failure_parser {
         diagnostic_{diagnostic} {}
 
   bool run() noexcept {
+    const std::string_view input =
+        size_ == 0 ? std::string_view{} : std::string_view{data_, size_};
+    const leading_container_scan leading =
+        scan_leading_containers(input, max_depth_);
+    if (leading.depth_exceeded) {
+      return fail(leading.depth_offset, "maximum nesting depth exceeded");
+    }
     skip_ws();
     if (pos_ >= size_) {
       return false;
@@ -2417,7 +2458,7 @@ class fast_failure_parser {
   bool has_diagnostic_ = false;
 };
 
-[[gnu::noinline]] inline bool diagnose_fast_failure(
+REFLECT_NOINLINE inline bool diagnose_fast_failure(
     std::string_view input,
     const engine::format::parse_options& options,
     fast_failure_diagnostic& diagnostic) noexcept {

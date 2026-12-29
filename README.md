@@ -544,7 +544,10 @@ Clang 23), AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`,
 ## Build and test
 
 Requirements: CMake 4.0 or newer, Ninja, GCC 16 or newer, or Clang 23 or
-newer. MSVC latest is the Windows target.
+newer. MSVC is not yet supported or verified: the default library has
+guarded GNU attribute and 128-bit arithmetic fallbacks, but the Windows module
+build, MSVC SIMD partition compilation (SSE4.2/AVX2/AVX-512), and a Windows CI
+job are still outstanding.
 
 ```sh
 cmake --preset gcc-debug
@@ -559,7 +562,7 @@ ctest --preset clang-debug
 ```
 
 Release presets are `gcc-release` and `clang-release`. The presets use
-`g++-16` and `clang++-23` from `PATH`.
+matching `gcc-16`/`g++-16` and `clang-23`/`clang++-23` compilers from `PATH`.
 
 ## Tests and CI
 

@@ -1037,7 +1037,7 @@ inline bool write_active_report_json(
 
 inline constexpr std::string_view replay_schema = "reflectsan.replay.v1";
 inline constexpr std::string_view tool_version = "0.1.0";
-inline constexpr std::uint32_t abi_version = 1;
+inline constexpr std::uint32_t abi_version = 2;
 
 namespace detail {
 

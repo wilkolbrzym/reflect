@@ -254,6 +254,18 @@ class builder {
     }
   }
 
+  void latch_text(engine::error_code code,
+                  std::string_view message) noexcept {
+    if (failed_) {
+      return;
+    }
+    try {
+      latch(code, std::string{message});
+    } catch (...) {
+      latch(code, "out of memory");
+    }
+  }
+
   engine::builder& out() {
     if (!out_) {
       out_.emplace();
@@ -322,17 +334,17 @@ class builder {
     }
     if (stack_.empty()) {
       if (root_.has_value()) {
-        latch(engine::error_code::trailing_data,
-              "a root value is already present; call clear() before "
-              "building another");
+        latch_text(engine::error_code::trailing_data,
+                   "a root value is already present; call clear() before "
+                   "building another");
         return false;
       }
       return true;
     }
     frame& top = stack_.back();
     if (top.object && !top.key_ready) {
-      latch(engine::error_code::syntax,
-            "object value requires key() before the value");
+      latch_text(engine::error_code::syntax,
+                 "object value requires key() before the value");
       return false;
     }
     return true;
@@ -418,9 +430,19 @@ class builder {
       return;
     }
     if (top.hash_index) {
-      top.index.emplace(std::string{key_view_at(top.pending_key,
-                                               top.pending_length)},
-                        entries_.size());
+      std::string key{
+          key_view_at(top.pending_key, top.pending_length)};
+      entries_.push_back(engine::builder::range_entry{
+          static_cast<std::uint32_t>(top.pending_key),
+          static_cast<std::uint32_t>(top.pending_length), node});
+      try {
+        top.index.emplace(std::move(key), entries_.size() - 1U);
+      } catch (...) {
+        entries_.pop_back();
+        throw;
+      }
+      top.reset_key();
+      return;
     }
     entries_.push_back(engine::builder::range_entry{
         static_cast<std::uint32_t>(top.pending_key),
@@ -693,16 +715,17 @@ inline builder& builder::value(const engine::value& input) {
   if (failed_) {
     return *this;
   }
-  if (!ensure_value_slot()) {
-    return *this;
-  }
   std::uint32_t node = 0;
   engine::error problem;
   try {
+    if (!ensure_value_slot()) {
+      return *this;
+    }
     if (!convert_value(input, stack_.size(), node, problem)) {
       latch(std::move(problem));
       return *this;
     }
+    attach_value(node);
   } catch (const std::invalid_argument& exception) {
     latch_conversion_exception(engine::error_code::type_mismatch, exception);
     return *this;
@@ -713,7 +736,6 @@ inline builder& builder::value(const engine::value& input) {
     latch_conversion_unknown();
     return *this;
   }
-  attach_value(node);
   return *this;
 }
 

@@ -73,9 +73,27 @@ std::string_view view(const char* text) {
 
 const char* const mode_names[] = {"fast", "full", "fuzz", "ci", "turbo", ""};
 
+static_assert(REFLECTSAN_RT_ABI_VERSION == 2U,
+              "C ABI version must be 2");
+
+int abi_version_compatible(std::uint32_t expected_version,
+                           std::uint32_t actual_version) {
+  return expected_version == actual_version;
+}
+
 void test_metadata() {
   using namespace reflect::sanitize::runtime;
+  check(REFLECTSAN_RT_ABI_VERSION == 2U, "abi macro value");
+  check(reflectsan_rt_abi_version() == REFLECTSAN_RT_ABI_VERSION,
+        "abi header/runtime parity");
+  check(reflectsan_rt_abi_version() == 2U, "abi runtime value");
+  check(abi_version == 2U, "module abi version value");
   check(reflectsan_rt_abi_version() == abi_version, "abi version");
+  check(abi_version_compatible(REFLECTSAN_RT_ABI_VERSION,
+                               reflectsan_rt_abi_version()) == 1,
+        "abi version check accepts current");
+  check(abi_version_compatible(1U, reflectsan_rt_abi_version()) == 0,
+        "abi version check rejects legacy");
   check(std::string_view{reflectsan_rt_tool_version()} == tool_version,
         "tool version");
   check(std::string_view{reflectsan_rt_report_schema()} == "reflectsan.report.v1",
@@ -828,6 +846,226 @@ void test_shadow_state() {
         "freed reuse old generation stale");
   check(full.check_generation("freed reuse new generation", 0x1000U, 2U),
         "freed reuse new generation valid");
+}
+
+void test_shadow_reuse_parity() {
+  using namespace reflect::sanitize::shadow;
+  shadow_parity_env spare(0U, 0x2000U);
+  check(spare.allocate("spare allocate a", 0x2000U, 16U,
+                       region_kind::heap, 2U, 10U) != nullptr,
+        "spare allocation");
+  const auto* spare_freed = spare.free_block(
+      "spare free without quarantine", 0x2000U, 2U, 11U);
+  check(spare_freed != nullptr, "spare free succeeds");
+  if (spare_freed != nullptr) {
+    check(spare_freed->id == 1U, "spare freed id");
+    check(spare_freed->generation == 1U, "spare freed generation");
+    check(spare_freed->state == allocation_state::freed,
+          "spare freed state");
+  }
+  spare.compare_value("spare freed shadow", 0x2000U);
+  const auto* spare_reused =
+      spare.allocate("spare reuse freed address", 0x2000U, 16U,
+                     region_kind::heap, 2U, 12U);
+  check(spare_reused != nullptr, "spare freed address reuse");
+  if (spare_reused != nullptr) {
+    check(spare_reused->id == 2U, "spare reuse id");
+    check(spare_reused->generation == 2U, "spare reuse generation");
+    check(spare_reused->state == allocation_state::live,
+          "spare reuse live");
+  }
+  check(spare.module.record_count() == 1U, "spare reuse keeps record count");
+  spare.compare_value("spare reuse shadow", 0x2000U);
+  access_query query{};
+  query.address = 0x2000U;
+  query.size = 16U;
+  query.alignment = 8U;
+  const auto* spare_access = spare.check_access("spare reuse access", query);
+  check(spare_access != nullptr && spare_access->id == 2U,
+        "spare reuse access live");
+  check(!spare.check_generation("spare reuse old generation", 0x2000U, 1U),
+        "spare reuse old generation stale");
+  check(spare.check_generation("spare reuse new generation", 0x2000U, 2U),
+        "spare reuse new generation valid");
+
+  shadow_parity_env oversized(64U, 0x3000U);
+  check(oversized.allocate("oversized allocate", 0x3010U, 128U,
+                           region_kind::heap, 1U, 20U) != nullptr,
+        "oversized allocation");
+  const auto* oversized_freed =
+      oversized.free_block("oversized free", 0x3010U, 1U, 21U);
+  check(oversized_freed != nullptr, "oversized free succeeds");
+  if (oversized_freed != nullptr) {
+    check(oversized_freed->state == allocation_state::recycled,
+          "oversized free recycled");
+    check(oversized_freed->generation == 2U,
+          "oversized free generation");
+  }
+  oversized.compare_value("oversized recycled shadow", 0x3010U);
+  const auto* oversized_reused =
+      oversized.allocate("oversized reuse recycled address", 0x3010U, 8U,
+                         region_kind::heap, 1U, 22U);
+  check(oversized_reused != nullptr, "oversized recycled address reuse");
+  if (oversized_reused != nullptr) {
+    check(oversized_reused->id == 2U, "oversized reuse id");
+    check(oversized_reused->generation == 3U,
+          "oversized reuse generation");
+    check(oversized_reused->state == allocation_state::live,
+          "oversized reuse live");
+  }
+  check(oversized.module.record_count() == 1U,
+        "oversized reuse keeps record count");
+  oversized.compare_value("oversized reuse shadow", 0x3010U);
+  query = access_query{};
+  query.address = 0x3010U;
+  query.size = 8U;
+  query.alignment = 8U;
+  const auto* oversized_access =
+      oversized.check_access("oversized reuse access", query);
+  check(oversized_access != nullptr && oversized_access->id == 2U,
+        "oversized reuse access live");
+  check(!oversized.check_generation("oversized reuse old generation",
+                                    0x3010U, 2U),
+        "oversized old generation stale");
+  check(oversized.check_generation("oversized reuse new generation",
+                                   0x3010U, 3U),
+        "oversized new generation valid");
+
+  shadow_parity_env evicted(16U, 0x4000U);
+  check(evicted.allocate("eviction allocate a", 0x4010U, 8U,
+                         region_kind::heap, 1U, 30U) != nullptr,
+        "eviction allocation a");
+  check(evicted.allocate("eviction allocate b", 0x4020U, 8U,
+                         region_kind::heap, 1U, 31U) != nullptr,
+        "eviction allocation b");
+  check(evicted.allocate("eviction allocate c", 0x4030U, 8U,
+                         region_kind::heap, 1U, 32U) != nullptr,
+        "eviction allocation c");
+  check(evicted.free_block("eviction free a", 0x4010U, 1U, 33U) != nullptr,
+        "eviction free a succeeds");
+  check(evicted.free_block("eviction free b", 0x4020U, 1U, 34U) != nullptr,
+        "eviction free b succeeds");
+  const auto* evicted_c =
+      evicted.free_block("eviction free c", 0x4030U, 1U, 35U);
+  check(evicted_c != nullptr, "eviction free c succeeds");
+  const auto* evicted_a = evicted.module.record_by_id(1U);
+  check(evicted_a != nullptr && evicted_a->state == allocation_state::recycled,
+        "eviction recycled oldest");
+  if (evicted_a != nullptr) {
+    check(evicted_a->generation == 2U, "eviction recycled generation");
+  }
+  const auto* evicted_b = evicted.module.record_by_id(2U);
+  check(evicted_b != nullptr &&
+            evicted_b->state == allocation_state::quarantined,
+        "eviction keeps second quarantined");
+  evicted.compare_value("evicted recycled shadow", 0x4010U);
+  const auto* evicted_reused =
+      evicted.allocate("eviction reuse recycled address", 0x4010U, 8U,
+                       region_kind::heap, 1U, 36U);
+  check(evicted_reused != nullptr, "evicted recycled address reuse");
+  if (evicted_reused != nullptr) {
+    check(evicted_reused->id == 4U, "eviction reuse id");
+    check(evicted_reused->generation == 3U, "eviction reuse generation");
+    check(evicted_reused->state == allocation_state::live,
+          "eviction reuse live");
+  }
+  check(evicted.module.record_count() == 3U,
+        "eviction reuse keeps record count");
+  evicted.compare_value("evicted reuse shadow", 0x4010U);
+  query = access_query{};
+  query.address = 0x4010U;
+  query.size = 8U;
+  query.alignment = 8U;
+  const auto* evicted_access =
+      evicted.check_access("eviction reuse access", query);
+  check(evicted_access != nullptr && evicted_access->id == 4U,
+        "eviction reuse access live");
+  check(!evicted.check_generation("eviction reuse old generation",
+                                  0x4010U, 2U),
+        "eviction old generation stale");
+  check(evicted.check_generation("eviction reuse new generation",
+                                 0x4010U, 3U),
+        "eviction new generation valid");
+
+  shadow_parity_env reserved(64U, 0x5000U);
+  check(reserved.allocate("reserved quarantine allocate", 0x5010U, 8U,
+                          region_kind::heap, 1U, 40U) != nullptr,
+        "quarantined allocation");
+  check(reserved.free_block("reserved quarantine free", 0x5010U, 1U, 41U) !=
+            nullptr,
+        "quarantined free");
+  check(reserved.allocate("quarantine overlap rejected", 0x5010U, 8U,
+                          region_kind::heap, 1U, 42U) == nullptr,
+        "quarantined record reserves range");
+  check(reserved.allocate("quarantine partial overlap rejected", 0x5010U,
+                          16U, region_kind::heap, 1U, 43U) == nullptr,
+        "quarantined record reserves partial range");
+  check(reserved.allocate("scope allocation", 0x5020U, 8U,
+                          region_kind::stack, 1U, 44U, -1, 5U, 9U) != nullptr,
+        "scope allocation");
+  check(reserved.allocate("frame allocation", 0x5030U, 8U,
+                          region_kind::return_slot, 1U, 45U, -1, 0U,
+                          10U) != nullptr,
+        "frame allocation");
+  check(reserved.leave_scope("reserved leave scope", 5U) == 1U,
+        "reserved leave scope count");
+  check(reserved.return_frame("reserved return frame", 10U) == 1U,
+        "reserved return frame count");
+  check(reserved.allocate("scope-left overlap rejected", 0x5020U, 8U,
+                          region_kind::heap, 1U, 46U) == nullptr,
+        "scope-left record reserves range");
+  check(reserved.allocate("frame-returned overlap rejected", 0x5030U, 8U,
+                          region_kind::heap, 1U, 47U) == nullptr,
+        "frame-returned record reserves range");
+
+  shadow_parity_env fallback(0U, 0x6000U);
+  constexpr std::size_t capacity =
+      shadow_runtime_default::allocation_capacity;
+  for (std::size_t index = 0; index < capacity; ++index) {
+    check(fallback.allocate("fallback fill allocation table",
+                            0x6000U + static_cast<std::uintptr_t>(index) * 8U,
+                            8U, region_kind::heap, 1U,
+                            static_cast<std::uint32_t>(index)) != nullptr,
+          "fallback allocation table fill");
+  }
+  for (const std::size_t freed_index : {std::size_t{5}, std::size_t{20},
+                                        std::size_t{40}}) {
+    check(fallback.free_block("fallback free reusable slot",
+                              0x6000U + static_cast<std::uintptr_t>(
+                                            freed_index) * 8U,
+                              1U, 50U) != nullptr,
+          "fallback reusable free");
+  }
+  check(fallback.allocate("fallback table stays full", 0x6200U, 8U,
+                          region_kind::heap, 1U, 51U) != nullptr,
+        "full table reuses first reusable slot");
+  check(fallback.module.record_count() == capacity,
+        "fallback keeps table capacity");
+  const auto* fallback_reused = fallback.module.record_by_id(65U);
+  check(fallback_reused != nullptr, "fallback reused id exists");
+  if (fallback_reused != nullptr) {
+    check(fallback_reused->base == 0x6200U, "fallback reused base");
+    check(fallback_reused->generation == 2U, "fallback reused generation");
+    check(fallback_reused->state == allocation_state::live,
+          "fallback reused live");
+  }
+  check(fallback.abi.records[5].id == 65U,
+        "fallback reuses earliest reusable slot");
+  check(fallback.module.record_by_id(6U) == nullptr,
+        "fallback replaces earliest record");
+  check(fallback.module.record_by_id(1U) != nullptr,
+        "fallback keeps unrelated live record");
+  query = access_query{};
+  query.address = 0x6200U;
+  query.size = 8U;
+  query.alignment = 8U;
+  const auto* fallback_access =
+      fallback.check_access("fallback reuse access", query);
+  check(fallback_access != nullptr && fallback_access->id == 65U,
+        "fallback reuse access live");
+  check(fallback.check_generation("fallback reused generation valid",
+                                  0x6200U, 2U),
+        "fallback reused generation valid");
 }
 
 void add_report_entry_both(reflect::sanitize::core::report_builder& module,
@@ -1843,6 +2081,7 @@ int main() {
   test_sites();
   test_options();
   test_shadow_state();
+  test_shadow_reuse_parity();
   test_invalid_enum_and_mode_rejection();
   test_report_state();
   test_replay_metadata_and_hash();

@@ -2343,9 +2343,49 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       check(b.make_object_from(nullptr, limit + 1) != 0,
             "null member pointer still treats count as zero");
 
-      const auto root = b.make_object({{"ok", b.make_int64(7)}});
-      document doc = b.finish(root);
-      check_eq(doc.root()["ok"].as_int64(), std::int64_t{7});
+      builder checked;
+      const std::size_t element_mark = checked.element_mark();
+      const std::size_t member_mark = checked.member_mark();
+      expect_limit(
+          [&] { checked.make_array_since(limit + 1); },
+          "document elements exceed 32-bit storage limit");
+      check_eq(checked.element_mark(), element_mark);
+      check_eq(checked.member_mark(), member_mark);
+      expect_limit(
+          [&] { checked.make_object_since(limit + 1); },
+          "document members exceed 32-bit storage limit");
+      check_eq(checked.element_mark(), element_mark);
+      check_eq(checked.member_mark(), member_mark);
+
+      const std::uint32_t zero_ranges =
+          checked.make_object_from_ranges(nullptr, limit + 1);
+      check(zero_ranges != 0,
+            "null range pointer still treats count as zero");
+      const std::uint32_t empty_array =
+          checked.make_array_since(checked.element_mark());
+      const std::uint32_t empty_object =
+          checked.make_object_since(checked.member_mark());
+      const std::uint32_t marker = checked.make_int64(7);
+      const std::uint32_t root = checked.make_array(
+          {empty_array, empty_object, zero_ranges, marker});
+      document doc = checked.finish(root);
+      check_eq(doc.node_count(), std::size_t{6});
+      check_eq(doc.root().size(), std::size_t{4});
+      check(doc.root()[std::size_t{0}].is_array() &&
+                doc.root()[std::size_t{0}].size() == 0,
+            "zero-count array has no elements");
+      check(doc.root()[std::size_t{1}].is_object() &&
+                doc.root()[std::size_t{1}].size() == 0,
+            "zero-count object has no members");
+      check(doc.root()[std::size_t{2}].is_object() &&
+                doc.root()[std::size_t{2}].size() == 0,
+            "zero-count range object has no members");
+      check_eq(doc.root()[std::size_t{3}].as_int64(), std::int64_t{7});
+
+      const auto final_root = b.make_object({{"ok", b.make_int64(9)}});
+      document final_doc = b.finish(final_root);
+      check_eq(final_doc.root()["ok"].as_int64(), std::int64_t{9});
+      check_eq(final_doc.root().size(), std::size_t{1});
     }};
 
 }  // namespace

@@ -671,6 +671,7 @@ TEST_LABEL_MAP = {
     "tests/parser/test_lexer.cpp": {"lexer"},
     "tests/parser/test_parser.cpp": {"parser"},
     "tests/parser/test_serializer.cpp": {"serializer"},
+    "tests/parser/test_portable_fallbacks.cpp": {"parser", "serializer"},
     "tests/engine/test_reflection.cpp": {"reflection"},
     "tests/engine/test_reflection_inheritance.cpp": {"inheritance"},
     "tests/clean/test_clean.cpp": {"clean"},
