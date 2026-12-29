@@ -8,7 +8,13 @@
 extern "C" {
 #endif
 
-#define REFLECTSAN_RT_ABI_VERSION 1U
+/*
+ * C ABI version. Incremented on any incompatible change to exported
+ * prototypes, public types, manifest constants, or manifest contents. Callers
+ * must compare this compile-time value with reflectsan_rt_abi_version() and
+ * reject a mismatch.
+ */
+#define REFLECTSAN_RT_ABI_VERSION 2U
 #define REFLECTSAN_RT_SITE_MANIFEST_COUNT 25U
 #define REFLECTSAN_RT_ARTIFACT_DIR_CAPACITY 256U
 #define REFLECTSAN_RT_ERROR_KEY_CAPACITY 64U

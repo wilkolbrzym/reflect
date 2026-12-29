@@ -4,8 +4,8 @@
 
 - CMake 4.0 or newer
 - Ninja
-- GCC 16 or newer, or Clang 23 or newer (MSVC is the Windows target; SIMD
-  runtime dispatch is fully exercised on Linux in CI)
+- GCC 16 or newer, or Clang 23 or newer (MSVC is not yet supported or
+  verified; SIMD runtime dispatch is fully exercised on Linux in CI)
 
 ```bash
 cmake --preset gcc-debug
@@ -25,8 +25,9 @@ cmake --build --preset clang-debug
 ctest --preset clang-debug
 ```
 
-Presets use `g++-16` / `clang++-23` from `PATH`. They enable tests, examples,
-benchmarks, and warnings-as-errors by default. The library target is
+Presets use matching `gcc-16`/`g++-16` and `clang-23`/`clang++-23` compilers
+from `PATH`. They enable tests, examples, benchmarks, and warnings-as-errors
+by default. The library target is
 `reflect::reflect`; consumers import the umbrella module:
 
 ```cpp

@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -75,7 +89,7 @@ struct alignas(16) bit_offset_table {
 };
 inline constexpr bit_offset_table kBitOffsets{};
 
-[[gnu::always_inline]] REFLECT_SCANNER_TARGET_AVX2 inline void
+REFLECT_ALWAYS_INLINE REFLECT_SCANNER_TARGET_AVX2 void
 write_bits_avx2(std::uint32_t*& tail, std::uint32_t base,
                 std::uint64_t bits) noexcept {
   if (bits == 0) {
@@ -1410,7 +1424,7 @@ inline std::uint64_t string_special_high_bits(std::uint64_t word) noexcept {
 
 // Keep string validation out of the stage-2 validation loop so its hot
 // register allocation and instruction layout stay stable across importers.
-[[gnu::noinline]] inline bool validate_string_body_fast(
+REFLECT_NOINLINE inline bool validate_string_body_fast(
     std::string_view body, bool validate_utf8) noexcept {
   const std::size_t size = body.size();
   const char* const data = body.data();
@@ -1672,7 +1686,7 @@ inline unsigned popcount64(std::uint64_t value) noexcept {
 
 // Writes the set bit positions of one 64-byte event mask in ascending order.
 // Callers guarantee at least 8 slots of slack beyond the reported tail.
-[[gnu::always_inline]] inline void write_event_bits(
+REFLECT_ALWAYS_INLINE void write_event_bits(
     std::uint32_t*& tail, std::uint32_t base, std::uint64_t bits) noexcept {
   if (bits == 0) {
     return;
@@ -1795,7 +1809,7 @@ class stage1_indexer {
     ensure_space_slow(slack);
   }
 
-  [[gnu::noinline]] void ensure_space_slow(std::size_t slack) {
+  REFLECT_NOINLINE void ensure_space_slow(std::size_t slack) {
     const std::size_t event_used = count();
     if (static_cast<std::size_t>(events_limit_ - tail_) < slack) {
       std::size_t next = events_storage_->size();
@@ -2182,14 +2196,14 @@ class fast_stage2 {
   }
 
  private:
-  [[gnu::always_inline]] inline void push(std::uint32_t begin,
+  REFLECT_ALWAYS_INLINE void push(std::uint32_t begin,
                                           std::uint32_t end,
                                           token_kind kind) {
     tape_.push_back(token{begin, end, 0, 0, kind});
     ++written_;
   }
 
-  [[gnu::noinline]] static bool validate_string_span(const char* data,
+  REFLECT_NOINLINE static bool validate_string_span(const char* data,
                                                       std::uint32_t begin,
                                                       std::uint32_t end) {
     const std::string_view body{
@@ -2211,7 +2225,7 @@ class fast_stage2 {
   std::uint32_t written_ = 0;
 };
 
-[[gnu::noinline]] inline bool run_fast_scan(
+REFLECT_NOINLINE inline bool run_fast_scan(
     std::string_view input, const engine::format::parse_options& options,
     std::vector<token>& tape) {
   static thread_local std::vector<std::uint32_t> event_storage;

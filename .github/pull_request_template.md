@@ -37,4 +37,7 @@
 
 The maintainer applies `merge when green` when the pull request is approved and
 all required checks pass. The default merge strategy is squash. The
-`do not merge` label overrides `merge when green`.
+`do not merge` label overrides `merge when green`. The `Automerge` workflow
+squash-merges only a current, conflict-free branch whose latest `CI gate`
+completed successfully on the exact head commit, then deletes the branch. See
+`docs/automerge.md` for the operating contract and recovery steps.
