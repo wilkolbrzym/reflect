@@ -282,9 +282,9 @@ Calibration rules:
   (docs/design/reflectsan-benchmark.md, revision cfda1b1). The 10-minute floor
   is about 7x the slowest normal full-suite local baseline and bounds targeted
   selections;
-  rows are 15/20/30/40/25 minutes (benchmark-only, targeted, core-targeted,
-  full, CI/tooling full), giving a 60-minute job ceiling for the full row that
-  covers the measured 27.9-minute build, setup, and suite with margin. The
+  rows are 15/20/30/40/40 minutes (benchmark-only, targeted, core-targeted,
+  full, CI/tooling full), giving a 60-minute job ceiling for both full rows
+  that covers the measured 27.9-minute build, setup, and suite with margin. The
   priority bonus adds 10 minutes (full row plus bonus is 50 minutes, below the
   60-minute ceiling; the maximum job timeout ceiling is 80 minutes).
 

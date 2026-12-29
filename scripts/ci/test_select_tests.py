@@ -1061,7 +1061,7 @@ def main() -> int:
             "normal": 10,
             "asan": 15,
             "ubsan": 15,
-            "reflectsan": 25,
+            "reflectsan": 40,
             "fuzz": 3,
             "stress": 30,
         },
@@ -1620,6 +1620,11 @@ def main() -> int:
         check(
             "full selection for CI or tooling change" in ci_budget["budget_reasons"],
             f"{ci_path}: ci full reason missing",
+        )
+        check(
+            parsed_timeouts(ci_budget)["reflectsan"] == 60,
+            f"{ci_path}: CI/tooling ReflectSan timeout must be 60 minutes: "
+            f"{ci_budget.get('job_timeout_reflectsan')!r}",
         )
     tooling_full = expect_budget_plan(
         ["scripts/tool.py"],
