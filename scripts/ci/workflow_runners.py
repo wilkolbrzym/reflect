@@ -606,6 +606,91 @@ def _matrix_values(
     return deduplicated
 
 
+def _expand_matrix_combinations(
+    matrix: object,
+    context: str,
+    errors: list[str],
+) -> list[dict[str, object]] | None:
+    """Expand a matrix with GitHub Actions axis/include combination rules.
+
+    Include entries merge into axis combinations when every axis key they
+    mention matches the combination. Entries that conflict with all axis
+    combinations become standalone combinations instead of pairing with
+    unrelated axis values.
+    """
+    if not isinstance(matrix, dict) or not matrix:
+        return None
+    axes: dict[str, list[str]] = {}
+    unresolved_axes: set[str] = set()
+    for key, raw in matrix.items():
+        if key in {"include", "exclude"}:
+            continue
+        if (
+            isinstance(raw, list)
+            and raw
+            and all(
+                isinstance(item, str)
+                and "${{" not in item
+                and "$}}" not in item
+                for item in raw
+            )
+        ):
+            axes[key] = list(raw)
+        else:
+            unresolved_axes.add(key)
+    include = matrix.get("include", [])
+    if not isinstance(include, list):
+        return None
+    entries: list[dict[str, object]] = []
+    for entry in include:
+        if not isinstance(entry, dict):
+            return None
+        overlap = [key for key in entry if key in unresolved_axes]
+        if overlap:
+            errors.append(
+                f"{context}: matrix.{overlap[0]} is a dynamic expression or "
+                "malformed axis that cannot resolve matrix include combinations"
+            )
+            return None
+        entries.append(entry)
+    axis_keys = list(axes)
+    base_count = 1
+    for key in axis_keys:
+        base_count *= len(axes[key])
+        if base_count > MAX_MATRIX_TEMPLATE_VALUES:
+            errors.append(
+                f"{context}: runner expression expands beyond "
+                f"{MAX_MATRIX_TEMPLATE_VALUES} matrix combinations"
+            )
+            return None
+    if axis_keys:
+        base_combinations = [
+            dict(zip(axis_keys, values))
+            for values in itertools.product(
+                *(axes[key] for key in axis_keys)
+            )
+        ]
+    else:
+        base_combinations = []
+    combinations = [dict(combination) for combination in base_combinations]
+    for entry in entries:
+        entry_axis_keys = [key for key in entry if key in axes]
+        matched = False
+        for index, base in enumerate(base_combinations):
+            if all(entry[key] == base[key] for key in entry_axis_keys):
+                matched = True
+                combinations[index].update(entry)
+        if not matched:
+            combinations.append(dict(entry))
+        if len(combinations) > MAX_MATRIX_TEMPLATE_VALUES:
+            errors.append(
+                f"{context}: runner expression expands beyond "
+                f"{MAX_MATRIX_TEMPLATE_VALUES} matrix combinations"
+            )
+            return None
+    return combinations
+
+
 def _validate_label(
     template: object,
     matrix: object,
@@ -643,30 +728,39 @@ def _validate_label(
             )
             return
         keys.append(reference.group(1))
-    values_by_key: dict[str, list[str]] = {}
     for key in dict.fromkeys(keys):
         values = _matrix_values(matrix, key, context, errors)
         if values is None:
             return
-        values_by_key[key] = values
-    combination_count = 1
-    for key in keys:
-        combination_count *= len(values_by_key[key])
-        if combination_count > MAX_MATRIX_TEMPLATE_VALUES:
-            errors.append(
-                f"{context}: runner expression expands beyond "
-                f"{MAX_MATRIX_TEMPLATE_VALUES} matrix combinations"
-            )
-            return
-    for combination in itertools.product(*(values_by_key[key] for key in keys)):
+    combinations = _expand_matrix_combinations(matrix, context, errors)
+    if combinations is None:
+        return
+    validated: set[str] = set()
+    for combination in combinations:
         pieces: list[str] = []
         position = 0
-        for match, value in zip(matches, combination):
+        for match, key in zip(matches, keys):
+            if key not in combination:
+                errors.append(
+                    f"{context}: runner expression {stripped!r} leaves "
+                    f"referenced matrix.{key} unset in a matrix combination"
+                )
+                return
+            value = combination[key]
+            if not isinstance(value, str):
+                errors.append(
+                    f"{context}: matrix.{key} has a non-scalar runner label in "
+                    "a matrix combination"
+                )
+                return
             pieces.append(stripped[position : match.start()])
             pieces.append(value)
             position = match.end()
         pieces.append(stripped[position:])
         resolved = "".join(pieces)
+        if resolved in validated:
+            continue
+        validated.add(resolved)
         if resolved not in ALLOWED_RUNNER_LABELS:
             errors.append(
                 f"{context}: matrix runner expression {stripped!r} resolves to "

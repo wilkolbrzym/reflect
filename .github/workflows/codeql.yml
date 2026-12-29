@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: codeql-${{ github.workflow }}-${{ github.ref }}
+  group: codeql-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ github.event.action == 'labeled' && github.event.label.name != 'codeql' && github.run_id || 'active' }}
   cancel-in-progress: true
 
 jobs:
@@ -26,7 +26,9 @@ jobs:
     name: Analyze (${{ matrix.language }})
     if: >-
       github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'codeql')
+      (contains(github.event.pull_request.labels.*.name, 'codeql') &&
+      (github.event.action != 'labeled' ||
+      github.event.label.name == 'codeql'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:

@@ -140,7 +140,7 @@ budget means no build or test job runs.
 | tests, examples, or non-core targeted | 5 | 10 | 10 | 20 | 2 | 30 |
 | core targeted | 10 | 15 | 15 | 30 | 5 | 45 |
 | full selection for core or build | 15 | 15 | 15 | 40 | 5 | 60 |
-| CI or tooling full | 10 | 10 | 10 | 25 | 3 | 30 |
+| CI or tooling full | 10 | 15 | 15 | 25 | 3 | 30 |
 | `priority: high` or `priority: critical` bonus | +5 | +5 | +5 | +10 | +3 | +30 |
 
 Floors are 5 minutes for normal and sanitizer budgets, 10 for ReflectSan, 15
@@ -229,6 +229,7 @@ CTest run on the same tree:
 | Full suite, 1294 focused tests, GCC 16 ARM64 Debug (same run) | 26.9 s |
 | Full suite, 1294 focused tests, Clang 23 ASan+UBSan (same run) | 106.6 s |
 | Full suite, 1294 focused tests, GCC 16 ASan+UBSan (same run) | 300.0 s |
+| Full suite, 1651 focused tests, GCC 16 ASan+UBSan (run 52526758665) | 484.0 s |
 | Full suite, 1343 focused tests, GCC 16 Debug (local clean configure/build/ctest; build 179 s, CTest 85.7 s) | 85.7 s |
 | Recent main CI targeted test steps (8 push runs) | 6-32 s normal, 72-300 s sanitizer |
 | Recent main CI build and install overhead per job | 1.5-5.2 min |
@@ -246,11 +247,13 @@ Calibration rules:
   full-core-build uses 15 minutes, CI/tooling full uses 10 minutes, and the
   high/critical priority bonus adds 5 minutes within the 20-minute ceiling
   (about 14x the local baseline).
-- Sanitizer budgets: the slowest measured full-suite run is 300.0 s (GCC 16
-  ASan+UBSan, 5.0 minutes). Targeted and CI/tooling full rows use 10 minutes
-  (2x), core-targeted and full rows use 15 minutes (3x), benchmark-only uses
-  the 5-minute floor (one measured full-suite pass), the priority bonus adds
-  5 minutes, and the 20-minute ceiling caps boosted plans at 4x.
+- Sanitizer budgets: the slowest measured full-suite run is 484.0 s (GCC 16
+  ASan+UBSan, 8.1 minutes), and a slower runner exceeded the 10-minute cap
+  after 1633/1651 tests in run 52508740337. Targeted rows use 10 minutes,
+  core-targeted, full, and CI/tooling full rows use 15 minutes (about 1.9x
+  the slowest measured full-suite run), benchmark-only uses the 5-minute floor
+  (one measured full-suite pass), the priority bonus adds 5 minutes, and the
+  20-minute ceiling caps boosted plans at about 2.5x.
 - Fuzz PR budgets: a 2-minute target run measured 121-122 s wall time with a
   26-46 s build. The floor is 2 minutes, matching that run; targeted rows use 2
   minutes, CI/tooling full uses 3 minutes, core/full rows use 5 minutes, the
