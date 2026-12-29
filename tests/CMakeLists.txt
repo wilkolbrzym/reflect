@@ -53,6 +53,7 @@ target_sources(
 )
 
 target_link_libraries(reflect_tests PRIVATE reflect::reflect)
+reflect_enable_project_warnings(reflect_tests)
 
 target_compile_definitions(
   reflect_tests
@@ -130,6 +131,41 @@ endforeach()
 
 message(STATUS "Registered ${reflect_test_count} focused Reflect tests with CTest")
 
+function(reflect_add_cmake_config_check name mode)
+  add_test(
+    NAME "${name}"
+    COMMAND
+      "${CMAKE_COMMAND}"
+      "-DREFLECT_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+      "-DCHECK_MODE=${mode}"
+      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/cmake-config-check/${mode}"
+      "-DGENERATOR=${CMAKE_GENERATOR}"
+      "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      "-DC_COMPILER=${CMAKE_C_COMPILER}"
+      "-DCXX_COMPILER_ID=${CMAKE_CXX_COMPILER_ID}"
+      "-DCXX_COMPILER_VERSION=${CMAKE_CXX_COMPILER_VERSION}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/conformance/check_cmake_config.cmake"
+  )
+  set_tests_properties(
+    "${name}"
+    PROPERTIES
+      LABELS "unit;conformance"
+      TIMEOUT 180
+  )
+endfunction()
+
+# External add_subdirectory consumer must not inherit Reflect's warning policy.
+reflect_add_cmake_config_check(conformance.cmake.consumer_flags consumer)
+# libFuzzer builds require Clang; check target compile and link instrumentation.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  reflect_add_cmake_config_check(conformance.cmake.fuzz_flags fuzz)
+endif()
+# The standalone C ABI runtime must build as C++17 without module scanning.
+reflect_add_cmake_config_check(
+  conformance.cmake.reflectsan_runtime_cxx17
+  reflectsan
+)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(
     reflect_parse_into_allocation_probe
@@ -139,6 +175,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     reflect_parse_into_allocation_probe
     PRIVATE reflect::reflect
   )
+  reflect_enable_project_warnings(reflect_parse_into_allocation_probe)
   target_link_options(
     reflect_parse_into_allocation_probe
     PRIVATE -Wl,--wrap=malloc
@@ -162,6 +199,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     reflect_scalar_allocation_probe
     PRIVATE reflect::reflect
   )
+  reflect_enable_project_warnings(reflect_scalar_allocation_probe)
   target_link_options(
     reflect_scalar_allocation_probe
     PRIVATE -Wl,--wrap=malloc
@@ -209,6 +247,7 @@ target_link_libraries(
   reflect_runtime_allocation_probe
   PRIVATE reflect::reflect
 )
+reflect_enable_project_warnings(reflect_runtime_allocation_probe)
 add_test(
   NAME sanitize.runtime_allocation_failure
   COMMAND reflect_runtime_allocation_probe
@@ -247,6 +286,7 @@ target_link_libraries(
   reflect_conversion_allocation_probe
   PRIVATE reflect::reflect
 )
+reflect_enable_project_warnings(reflect_conversion_allocation_probe)
 add_test(
   NAME builder.conversion_allocation_failure
   COMMAND reflect_conversion_allocation_probe
@@ -340,6 +380,7 @@ if(TARGET reflectsan_rt)
     reflectsan_rt_parity_tests
     PRIVATE reflect::reflect reflectsan_rt
   )
+  reflect_enable_project_warnings(reflectsan_rt_parity_tests)
   add_test(NAME sanitize.rt.abi_parity COMMAND reflectsan_rt_parity_tests)
 
   set_tests_properties(
@@ -355,6 +396,7 @@ if(TARGET reflectsan_rt)
     sanitize/artifact_probe.cpp
   )
   target_link_libraries(reflectsan_artifact_probe PRIVATE reflect::reflect)
+  reflect_enable_project_warnings(reflectsan_artifact_probe)
   add_test(
     NAME sanitize.artifacts.full
     COMMAND reflectsan_artifact_probe

@@ -285,12 +285,87 @@ def main() -> int:
             (root / "tests" / "fuzz" / "CMakeLists.txt")
             .read_text(encoding="utf-8")
             .replace(
-                "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)",
-                "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)",
+                "target_compile_options(reflect_fuzz PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})",
+                "target_compile_options(reflect PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})",
             ),
             encoding="utf-8",
         ),
         "must not instrument the shared reflect target",
+    )
+    expect_error(
+        "fuzz compile options miss address undefined",
+        lambda root: (root / "tests" / "fuzz" / "CMakeLists.txt").write_text(
+            (root / "tests" / "fuzz" / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "-fsanitize=fuzzer-no-link,address,undefined",
+                "-fsanitize=fuzzer-no-link",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz compile options must include -fsanitize=fuzzer-no-link,address,undefined",
+    )
+    expect_error(
+        "fuzz workflow injects sanitizers globally",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                '-DCMAKE_CXX_FLAGS="-fno-omit-frame-pointer -O1 -g"',
+                '-DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -O1 -g"',
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz workflow must not inject sanitizer flags through CMAKE_CXX_FLAGS",
+    )
+    expect_error(
+        "warning flags exposed publicly",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            + "\ntarget_compile_options(reflect PUBLIC -Wall)\n",
+            encoding="utf-8",
+        ),
+        "CMakeLists.txt must not expose warning flags through PUBLIC or INTERFACE compile options",
+    )
+    expect_error(
+        "missing warning helper application",
+        lambda root: (root / "tests" / "CMakeLists.txt").write_text(
+            (root / "tests" / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "reflect_enable_project_warnings(reflect_tests)",
+                "",
+            ),
+            encoding="utf-8",
+        ),
+        "tests/CMakeLists.txt must apply reflect_enable_project_warnings",
+    )
+    expect_error(
+        "reflectsan runtime module scanning enabled",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "CXX_SCAN_FOR_MODULES OFF",
+                "CXX_SCAN_FOR_MODULES ON",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan_rt must set target property: CXX_SCAN_FOR_MODULES OFF",
+    )
+    expect_error(
+        "reflectsan runtime standard not fixed",
+        lambda root: (root / "CMakeLists.txt").write_text(
+            (root / "CMakeLists.txt")
+            .read_text(encoding="utf-8")
+            .replace(
+                "CXX_STANDARD 17",
+                "CXX_STANDARD 26",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan_rt must set target property: CXX_STANDARD 17",
     )
     expect_error(
         "missing mandatory label",
