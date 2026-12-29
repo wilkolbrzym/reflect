@@ -1,6 +1,7 @@
 > [!IMPORTANT]
-> Pull requests from non-maintainers are closed automatically. Issues and
-> Discussions are open to everyone. Read `CONTRIBUTING.md` before contributing.
+> Pull requests from non-maintainers are closed automatically, except
+> Dependabot pull requests. Issues and Discussions are open to everyone. Read
+> `CONTRIBUTING.md` before contributing.
 
 ## Summary
 

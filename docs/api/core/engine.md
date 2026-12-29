@@ -176,7 +176,13 @@ template <class T>
 using result = std::expected<T, error>;
 ```
 
-All fallible APIs return `result<T>`; malformed input does not throw.
+Result-returning parse, scan, validation, access, and conversion APIs return
+`result<T>`; malformed input and recovered failures are returned as `error`
+values rather than thrown. Not every fallible API has a result channel:
+`builder` methods throw `std::length_error` on 32-bit storage-limit violations
+(see [`class builder`](#class-builder)), allocation failures can propagate as
+`std::bad_alloc`, and `engine::to_document` can throw the documented
+conversion exceptions; see [reflection](reflection.md).
 
 ### Error path conventions
 

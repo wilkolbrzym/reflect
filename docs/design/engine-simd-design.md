@@ -14,26 +14,49 @@ starting point, not a current claim.
 ## 1. Module layout
 
 The original proposal split dispatch and a generic tape into separate modules.
-The current implementation keeps the following actual module layout:
+The current implementation keeps the following core, format-contract, and JSON
+module layout (opt-in `reflect.sanitize.*` modules are documented separately in
+`docs/api/sanitize.md`):
 
 | Module | File | Responsibility |
 | --- | --- | --- |
 | `reflect.simd:common` | `src/simd/common.cppm` | ISA enum, `block_masks`, shared nibble tables |
 | `reflect.simd` partitions | `src/simd/{swar,sse2,sse42,avx2,avx512,neon}.cppm` | Per-ISA classifiers and scans |
 | `reflect.simd` | `src/simd/simd.cppm` | Umbrella export, runtime dispatch, overrides |
-| `reflect.engine` | `src/engine/engine.cppm` | Flat arena DOM, values, builder, errors |
+| `reflect.engine` | `src/engine/engine.cppm` | Flat arena DOM, values, builder, errors, DOM iteration views |
 | `reflect.engine.reflection` | `src/engine/reflection.cppm` | ADL descriptors and conversion |
 | `reflect.engine.format` | `src/engine/format.cppm` | Format contract and parse options |
+| `reflect.format` | `src/format/format.cppm` | Unified cross-format API facade |
 | `reflect.json.scanner` | `src/formats/json/scanner.cppm` | Structural pass, validation, compact tape |
-| `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` | Lazy document/value, key lookup, typed parse |
-| `reflect.json.parser` | `src/formats/json/parser.cppm` | Recursive-descent DOM parser over lexer and SIMD |
+| `reflect.json.clean` | `src/formats/json/clean.cppm` | Deterministic minify/pretty/canonical/prune/merge/fingerprint/shape |
+| `reflect.json.ondemand` | `src/formats/json/ondemand.cppm` | Lazy document/value, key and pointer lookup, typed parse |
+| `reflect.json.lazy_scan` | `src/formats/json/lazy_scan.cppm` | Experimental stage-1 lazy scan with canonical fallback |
+| `reflect.json.stream` | `src/formats/json/stream.cppm` | Multi-document framing and parsing |
+| `reflect.json.validate` | `src/formats/json/validate.cppm` | Validation and top-level clean wrappers |
 | `reflect.json.lexer` | `src/formats/json/lexer.cppm` | Scalar/table reference lexer |
+| `reflect.json.parser` | `src/formats/json/parser.cppm` | Recursive-descent DOM parser over lexer and SIMD |
+| `reflect.json.float_format` | `src/formats/json/float_format.cppm` | Shortest round-trip float/double primitives |
+| `reflect.json.serializer` | `src/formats/json/serializer.cppm` | Compact/pretty/sorted serialization |
+| `reflect.json.reflect` | `src/formats/json/reflect.cppm` | JSON aliases, typed parse, checked DOM access |
+| `reflect.json.builder` | `src/formats/json/builder.cppm` | Fluent JSON builder |
+| `reflect.json.io` | `src/formats/json/io.cppm` | Binary-safe file helpers |
+| `reflect.json.patch` | `src/formats/json/patch.cppm` | RFC 6902 apply/diff |
+| `reflect.json.pointer` | `src/formats/json/pointer.cppm` | RFC 6901 token parse/format, lookup, and set |
+| `reflect.json.dom` | `src/formats/json/dom.cppm` | Padded input types and stateful DOM parser facade |
+| `reflect.json.format` | `src/formats/json/format.cppm` | JSON adapter for `reflect.format` |
+| `reflect.json` | `src/formats/json/json.cppm` | JSON umbrella module |
+| `reflect` | `src/reflect.cppm` | Project umbrella module |
 
 Dependencies are acyclic: `reflect.simd` exports its partitions;
-`reflect.engine.format` imports the engine and reflection; scanner imports the
-engine, format options, and SIMD; on-demand imports the engine, format options,
-engine reflection, scanner, and SIMD; the parser imports the engine, format
-options, lexer, and SIMD.
+`reflect.engine.format` imports the engine and reflection; `reflect.format`
+imports the engine, format contract, and reflection; scanner, parser, lexer,
+lazy_scan, and clean import SIMD (with their engine/format/lexer/scanner
+siblings as documented in `docs/api/json/README.md`); on-demand imports the
+engine, format options, engine reflection, scanner, pointer, and SIMD;
+serializer imports the engine, reflection, SIMD, and float format; stream,
+validate, reflect, builder, io, patch, pointer, dom, and format build on the
+scanner/parser/serializer layers; and `reflect.json` / `reflect` are the
+umbrella modules. No engine or SIMD module imports a format.
 
 Rules:
 - Compiler intrinsic headers (`<immintrin.h>`, `<arm_neon.h>`, MSVC
@@ -281,12 +304,15 @@ inline std::uint64_t parse8(const unsigned char* p) noexcept {
 }
 ```
 
-If the lexeme has `.`/`e`/`E`, exceeds 18 digits, or overflows `int64_t`, fall
-back to `std::from_chars` (integer, then double per existing policy). Floating
-point grammar stays SWAR-fast while
-`std::from_chars(..., std::chars_format::general)` remains the
-correctly-rounded authority; a custom Eisel-Lemire path is deferred until the
-conformance suite and corpus justify it.
+If the lexeme has `.`/`e`/`E`, exceeds 18 digits, or overflows `int64_t`, the
+integer path falls back to `std::from_chars`. Floating-point lexemes use the
+exact Eisel-Lemire fast path (`engine::detail::parse_fast_decimal` and
+`eisel_lemire_to_double` in `src/engine/engine.cppm`), which accumulates up to
+19 significant digits with SWAR chunks and converts with the same rounding as
+`std::from_chars`. On-demand `parse_double_lexeme` tries this path first and
+falls back to `std::from_chars(..., std::chars_format::general)` only for
+unusual forms that the fast path declines. The conformance suite verifies
+result parity with the fallback.
 
 ## 4. On-demand mode
 
@@ -390,36 +416,43 @@ after the build; only input, tape, and root remain.
 ### 4.3 Lazy value API
 
 ```cpp
-enum class value_type : std::uint8_t {
-  null_value, false_value, true_value, number, string, array, object
-};
 class value {
  public:
-  value_type type() const noexcept;       // + is_null/is_bool/is_number/
-                                          //   is_string/is_array/is_object
-  result<bool> as_bool() const noexcept;
-  result<std::int64_t> as_int64() const noexcept;  // SWAR fast path
-  result<double> as_double() const noexcept;       // int fast path, else from_chars
-  result<std::string_view> as_string() const noexcept; // unescaped zero-copy
-  result<void> decode_string(std::string& out) const;  // append unescaped text
+  engine::kind type() const noexcept;       // + is_null/is_bool/is_number/
+                                            //   is_string/is_array/is_object
+  bool as_bool() const noexcept;
+  std::int64_t as_int64() const noexcept;   // SWAR fast path
+  double as_double() const noexcept;        // Eisel-Lemire fast path, else fallback
+  std::string_view as_string() const noexcept; // decoded view; escaped cached
   std::string_view raw_json_token() const noexcept;
-  result<value> operator[](std::string_view key) const noexcept;
-  result<value> at(std::size_t index) const noexcept;
-  std::size_t size() const noexcept;                   // containers, O(1)
-  array_iterator begin_array() const noexcept;         // tape index walk
-  object_iterator begin_object() const noexcept;       // key() and value()
-  result<void> find(std::string_view key, value& out) const noexcept;
+  value operator[](std::string_view key) const noexcept;
+  value at(std::size_t index) const noexcept;
+  std::size_t size() const noexcept;        // containers, O(1)
+  array_view elements() const noexcept;     // tape index walk
+  object_view members() const noexcept;     // key() and value()
+  template <class T>
+  result<T> get() const;
+  template <class T>
+  result<T> get(std::string_view key) const;
+  template <class T>
+  result<T> get_path(std::string_view pointer) const;
 };
 ```
 
-- Escaped strings: `as_string()` returns an `escaped_string` error; callers
-  use `decode_string` into their own buffer (no hidden allocation). DOM uses
-  the same decoder into its arena.
-- Numbers parse on access with the SWAR fast path and `from_chars` fallback;
-  grammar was checked at build, so lazy errors are only `not_an_integer` /
-  `number_out_of_range` with the lexeme offset.
-- Object lookup walks key/value pairs linearly (length check, `memcmp`); a
-  lazy hash index for objects with >16 members can be added after measurement.
+- Escaped strings: `as_string()` returns decoded string content. Unescaped
+  strings and keys are zero-copy views into the input; escaped strings are
+  decoded once into a per-document cache of uniquely owned entries kept at
+  stable addresses and indexed by an open-addressing table. There is no public
+  `decode_string` member; DOM uses its own decoder into its arena.
+- Numbers parse on access with the Eisel-Lemire and SWAR fast paths and a
+  `std::from_chars` fallback; grammar was checked at build, so lazy conversion
+  errors are only `not_an_integer` / `number_out_of_range` with the lexeme
+  offset.
+- Object lookup uses a direct tape scan for objects with fewer than eight
+  members and builds a lazy per-object hash table for objects with at least
+  eight members in bounded per-document cache slots
+  (`lookup_cache_min_members = 8`). Lookup cache population is synchronized
+  and probes recheck key bytes.
 - No DOM nodes, string arena, or per-value conversion: only accessed values
   pay conversion cost.
 
@@ -446,8 +479,11 @@ Keep the `reflect::engine` public API. Internal changes:
 6. Strings: copy input once into the document's owned buffer and store
    unescaped strings as views (zero per-string copy); escaped strings decode
    into a separate arena. `as_string()` returns views either way.
-7. Serializer: reserve output from input size, use `std::to_chars`, and use
-   SIMD quote/backslash/control masks to bulk-append plain runs.
+7. Serializer: reserve output from input size, use the deterministic shortest
+   round-trip float/double formatter in `reflect.json.float_format` (with
+   small-value fast paths and plain shortest spelling), and use SIMD
+   quote/backslash/control masks to bulk-append plain runs. `std::to_chars`
+   remains in `reflect.json.clean` for canonical numeric rendering.
 
 Targets (262 KB payload, AVX2, GCC 16 release, median of >=20 runs):
 
@@ -465,7 +501,10 @@ across available ISAs; tail tests for lengths 0..130 on padded/unpadded paths
 under ASan/UBSan; fuzzing and round trips against the scalar lexer;
 native-runner regression gate with 5-10 percent tolerance.
 
-## 6. Format extension contract
+## 6. Format extension contract (historical proposal)
+
+Proposal sketch (not current API; see `docs/architecture.md` and
+`docs/api/core/format.md` for the implemented ADL contract):
 
 ```cpp
 // reflect.engine.format
@@ -486,11 +525,17 @@ parse_ondemand(const simd::padded_input& input) { return F::parse_ondemand(input
 }
 ```
 
-Engine provides `reflect.simd` primitives/dispatch/`padded_input`,
-`reflect.engine.tape` default 8-byte tape and view helpers (a format whose
-value model does not fit may define its own tape while reusing `padded_input`,
-errors, and lifecycle), `reflect::engine::error`, and generic `parse<Fmt>`
-forwarding. The engine never imports a format. A new format adds only:
+In the proposal, the engine was to provide `reflect.simd`
+primitives/dispatch/`padded_input`, `reflect.engine.tape` default 8-byte tape
+and view helpers (a format whose value model does not fit may define its own
+tape while reusing `padded_input`, errors, and lifecycle),
+`reflect::engine::error`, and generic `parse<Fmt>` forwarding. In the
+implemented layout, `reflect.engine` owns the flat document model, builder,
+error/diagnostics, and the ADL `reflect.engine.format` contract;
+`reflect.simd` owns primitives and dispatch; padded input types live in
+`reflect.json.dom`; and JSON's structural tape lives in
+`reflect.json.scanner`. The engine never imports a format. Under the proposal,
+a new format adds only:
 1. `<fmt>.scanner` with its own per-ISA structural kernel and `scanner_for`
    table, importing `reflect.simd` + `reflect.simd.dispatch`.
 2. `<fmt>.ondemand` (engine tape or its own) and `<fmt>.parser`.

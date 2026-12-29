@@ -8,6 +8,7 @@ module;
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <expected>
 #include <limits>
 #include <map>
 #include <optional>
@@ -2351,6 +2352,10 @@ class typed_serializer {
   REFLECT_SERIALIZER_INLINE void newline_indent(std::size_t depth,
                                                 bool comma = false) {
     if constexpr (Pretty) {
+      if (indent_ != 0U &&
+          depth > std::numeric_limits<std::size_t>::max() / indent_) {
+        throw std::length_error{"indentation size overflow"};
+      }
       out_.put_separator_indent(depth * indent_, comma);
     } else {
       (void)depth;
@@ -2730,6 +2735,7 @@ REFLECT_SERIALIZER_NOINLINE void write_typed_buffered_into(
 template <bool EscapeNonAscii, class T>
 REFLECT_SERIALIZER_NOINLINE void write_typed_pretty_buffered_into(
     std::string& out, const T& input, const write_options& options) {
+  validate_write_options(options);
   REFLECT_SERIALIZER_UNINITIALIZED
   output_buffer buffer(out);
   typed_serializer<true, EscapeNonAscii> writer(buffer, options.indent);
@@ -2858,6 +2864,7 @@ void stringify_to(std::string& out, const engine::value& root,
 template <class T>
 std::string stringify(const T& input, const write_options& options = {}) {
   if constexpr (detail::typed_supported_v<T>) {
+    detail::validate_write_options(options);
     if (detail::is_default_write_options(options)) {
       std::string out;
       detail::write_typed_into(out, input);
@@ -2877,6 +2884,7 @@ template <class T>
 void stringify_to(std::string& out, const T& input,
                   const write_options& options = {}) {
   if constexpr (detail::typed_supported_v<T>) {
+    detail::validate_write_options(options);
     if (detail::is_default_write_options(options)) {
       if constexpr (detail::typed_contains_enum_table_v<T>) {
         detail::validate_enum_tables(input);
@@ -2916,6 +2924,38 @@ void stringify_to(std::string& out, const T& input,
   }
   const engine::document doc = engine::to_document(input);
   reflect::json::stringify_to(out, doc, options);
+}
+
+// Fallible typed serialization counterpart to stringify<T>. Conversion errors
+// (unlisted reflect_enum values, reflection_max_depth overflow) and invalid
+// pretty-print options are returned as error values; output matches
+// stringify<T> for valid inputs. Allocation failures can still propagate as
+// std::bad_alloc.
+template <class T>
+engine::result<std::string> try_stringify(
+    const T& input, const write_options& options = {}) {
+  if (options.pretty && options.indent > max_pretty_indent) {
+    return std::unexpected<engine::error>{engine::error{
+        0, "write_options::indent exceeds maximum supported value",
+        engine::error_code::out_of_range, 0, 0, {}}};
+  }
+  engine::result<engine::document> doc = engine::try_to_document(input);
+  if (!doc) {
+    return std::unexpected<engine::error>{std::move(doc.error())};
+  }
+  if constexpr (detail::typed_supported_v<T>) {
+    if (detail::is_default_write_options(options)) {
+      std::string out;
+      detail::write_typed_into(out, input);
+      return out;
+    }
+    if (options.pretty && !options.sort_keys) {
+      std::string out;
+      detail::write_typed_pretty_into(out, input, options);
+      return out;
+    }
+  }
+  return reflect::json::stringify(*doc, options);
 }
 
 }  // namespace reflect::json

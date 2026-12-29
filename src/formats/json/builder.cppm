@@ -698,8 +698,19 @@ inline builder& builder::value(const engine::value& input) {
   }
   std::uint32_t node = 0;
   engine::error problem;
-  if (!convert_value(input, stack_.size(), node, problem)) {
-    latch(std::move(problem));
+  try {
+    if (!convert_value(input, stack_.size(), node, problem)) {
+      latch(std::move(problem));
+      return *this;
+    }
+  } catch (const std::invalid_argument& exception) {
+    latch_conversion_exception(engine::error_code::type_mismatch, exception);
+    return *this;
+  } catch (const std::exception& exception) {
+    latch_conversion_exception(engine::error_code::custom, exception);
+    return *this;
+  } catch (...) {
+    latch_conversion_unknown();
     return *this;
   }
   attach_value(node);

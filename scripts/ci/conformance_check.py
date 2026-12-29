@@ -1071,6 +1071,91 @@ def check_embedded_cmake_paths(root: Path, errors: list[str]) -> None:
         )
 
 
+def workflow_event_path_filters(workflow_text: str) -> dict[str, list[str]]:
+    """Extract ``on.<event>.paths`` patterns from a workflow definition."""
+    filters: dict[str, list[str]] = {}
+    in_on = False
+    event: str | None = None
+    in_paths = False
+    for raw_line in workflow_text.splitlines():
+        line = raw_line.rstrip()
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(stripped)
+        if indent == 0:
+            in_on = stripped == "on:"
+            event = None
+            in_paths = False
+            continue
+        if not in_on:
+            continue
+        if indent == 2 and stripped.endswith(":"):
+            event = stripped[:-1].strip()
+            in_paths = False
+            continue
+        if indent == 4:
+            in_paths = event is not None and stripped == "paths:"
+            if in_paths:
+                filters[event] = []
+            continue
+        if (
+            event is not None
+            and in_paths
+            and indent == 6
+            and stripped.startswith("- ")
+        ):
+            value = stripped[2:].strip()
+            if (
+                len(value) >= 2
+                and value[0] == value[-1]
+                and value[0] in {"'", '"'}
+            ):
+                value = value[1:-1]
+            filters[event].append(value)
+    return filters
+
+
+def check_benchmark_workflow_paths(root: Path, errors: list[str]) -> None:
+    """Keep markdown documentation out of the Benchmarks workflow triggers."""
+    workflow_name = "benchmarks.yml"
+    workflow = read(root / ".github" / "workflows" / workflow_name)
+    if not workflow:
+        errors.append(f"missing workflow file: .github/workflows/{workflow_name}")
+        return
+    filters = workflow_event_path_filters(workflow)
+    required_positive = ("src/**", "benchmarks/**")
+    required_negative = ("!src/**/*.md", "!benchmarks/**/*.md")
+    for event in ("push", "pull_request"):
+        paths = filters.get(event)
+        if not paths:
+            errors.append(
+                f"{workflow_name} {event} path filters missing"
+            )
+            continue
+        seen_negative = False
+        for pattern in paths:
+            if pattern.startswith("!"):
+                seen_negative = True
+            elif seen_negative:
+                errors.append(
+                    f"{workflow_name} {event} path filter has positive "
+                    f"pattern after negation: {pattern}"
+                )
+        for pattern in required_positive:
+            if pattern not in paths:
+                errors.append(
+                    f"{workflow_name} {event} path filters missing required "
+                    f"pattern: {pattern}"
+                )
+        for pattern in required_negative:
+            if pattern not in paths:
+                errors.append(
+                    f"{workflow_name} {event} path filters missing markdown "
+                    f"exclusion: {pattern}"
+                )
+
+
 def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
@@ -1087,6 +1172,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_release_policy(root, errors)
     check_avx2_fastpaths(root, errors)
     check_embedded_cmake_paths(root, errors)
+    check_benchmark_workflow_paths(root, errors)
     check_ci(root, errors)
     return errors
 

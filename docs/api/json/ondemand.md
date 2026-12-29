@@ -378,7 +378,9 @@ Value semantics:
 - `elements()` returns an `array_view`; `members()`/`items()` return an
   `object_view`. Default/invalid input yields an empty view.
 - `at(pointer)`/`at_pointer(pointer)` perform pointer lookup; errors return an
-  invalid handle. `get_path<T>` returns diagnostics located against the input.
+  invalid handle. If pointer decoding or diagnostic construction fails to
+  allocate, the noexcept accessor also returns an invalid handle instead of
+  terminating. `get_path<T>` returns diagnostics located against the input.
 
 ## JSON Pointer queries
 
@@ -398,10 +400,10 @@ bool contains(const document& doc, std::string_view pointer);
 bool contains(const owning_document& doc, std::string_view pointer);
 ```
 
-- `resolve` traverses the structural tape without materializing a DOM. It
-  shares the `reflect.json.pointer` RFC 6901 token validation and decoding
-  walker, so syntax order, escape handling, and array index grammar match the
-  DOM pointer helpers.
+- `resolve` traverses the structural tape without materializing a DOM. The
+  module imports `reflect.json.pointer` and shares its RFC 6901 token
+  validation and decoding walker, so syntax order, escape handling, and array
+  index grammar match the DOM pointer helpers.
 - Error diagnostics match `reflect.json.pointer::resolve` exactly: the same
   `invalid_pointer`, `missing_key`, `out_of_range`, and `type_mismatch` codes
   and messages, the raw pointer bytes in `path` (including embedded NUL), and
@@ -569,7 +571,10 @@ Semantics:
   Every cursor result also matches a sequential scan of the same member range.
 - Empty-key lookups match members whose decoded key is empty. Lookup never
   allocates for matching except decoding escaped keys into the document's
-  stable decoded cache; miss errors allocate only the diagnostic message.
+  stable decoded cache; miss errors allocate only the diagnostic message. If
+  that diagnostic allocation fails, the noexcept cursor returns the same
+  `type_mismatch`/`missing_key` error code, offset, and located line/column
+  with empty `message` and `path` instead of terminating.
 - Deterministic errors use the object token as the location (offset 0 and no
   document source for an invalid handle):
 
@@ -762,8 +767,9 @@ same value categories as engine reflection:
   relocating storage with identical layout. Values, views, keys, and decoded
   string views remain valid while the document is alive.
 - Unescaped strings and keys are zero-copy views into the input. Escaped
-  strings are decoded once into a per-document deque-backed cache with stable
-  element addresses; views remain valid until the document is destroyed.
+  strings are decoded once into a per-document cache of uniquely owned entries
+  kept at stable addresses and indexed by an open-addressing table; views
+  remain valid until the document is destroyed.
 - `owning_document` owns its input string; default-constructed owning
   documents are invalid/empty.
 - `document` and `owning_document` are move-only; default move/copy rules
@@ -780,6 +786,38 @@ same value categories as engine reflection:
 - `parse<T>` and `get<T>` have no shared mutable state apart from thread-safe
   function-local enum/metadata caches and the synchronized per-document caches
   described above.
+
+## Module ABI and class layout
+
+`reflect.json.ondemand` exports C++26 module types, not a stable binary ABI.
+Under the project [module ABI and layout policy](../../architecture.md#module-abi-and-layout-policy),
+the size, alignment, and member offsets of exported classes are implementation
+details of the exact source, compiler, standard library, and build
+configuration. They may change between releases and are not part of any
+compatibility freeze:
+
+- `document` owns the structural tape and mutable lookup/position caches;
+  changing cache capacity or synchronization strategy changes its layout.
+  The positional-cache update (PR #311) changed its inline cache from 8 to 16
+  seqlock-published atomic slots and removed `position_cache_next_`.
+- `owning_document` embeds `document`, so it inherits every `document` layout
+  change.
+- `array_view` holds pointers into the document and its tape; adding internal
+  positional-cache state such as the private `array_token_` member changes its
+  layout.
+- `value`, `raw_json_string`, and `object_lookup` are handle/cursor types whose
+  layouts are likewise not ABI-stable.
+
+Consumers must rebuild all module interface units (BMIs) and object files that
+use these types whenever Reflect, the compiler, the standard library, or the
+build configuration changes. Do not mix prebuilt BMIs or objects from different
+Reflect revisions. No module ABI version is currently defined.
+
+Exact sizes and alignments are intentionally not recorded here because they are
+not contract and change with internal implementation choices; for example,
+positional-cache or error-location cache additions change `document` and every
+type that embeds it. Consumers should never treat an observed `sizeof` or
+`alignof` value as a compatibility promise.
 
 ## Usage
 

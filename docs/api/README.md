@@ -40,6 +40,9 @@ umbrella module is `import reflect;`, which exports `reflect.simd`,
   parse options.
 - [lexer](json/lexer.md): `reflect.json.lexer` - low-level cursor and token
   kinds.
+- [float format](json/float_format.md): `reflect.json.float_format` -
+  deterministic shortest round-trip float/double formatting primitives used by
+  the serializer.
 - [serializer](json/serializer.md): `reflect.json.serializer` -
   `write_options`, DOM and typed serialization.
 - [JSON reflection](json/reflect.md): `reflect.json.reflect` - JSON aliases,
@@ -91,6 +94,7 @@ The module-level compatibility entry point is
 | `reflect.json.lazy_scan` | `import reflect.json.lazy_scan;` | [json/lazy_scan.md](json/lazy_scan.md) |
 | `reflect.json.lexer` | `import reflect.json.lexer;` | [json/lexer.md](json/lexer.md) |
 | `reflect.json.parser` | `import reflect.json.parser;` | [json/parser.md](json/parser.md) |
+| `reflect.json.float_format` | `import reflect.json.float_format;` | [json/float_format.md](json/float_format.md) |
 | `reflect.json.serializer` | `import reflect.json.serializer;` | [json/serializer.md](json/serializer.md) |
 | `reflect.json.reflect` | `import reflect.json.reflect;` | [json/reflect.md](json/reflect.md) |
 | `reflect.json.builder` | `import reflect.json.builder;` | [json/builder.md](json/builder.md) |
@@ -137,15 +141,25 @@ reflection conversion exceptions are serializing an enum value absent from its
 `reflect_enum` table (`std::invalid_argument`) and serializing a value nested
 beyond `engine::reflection_max_depth` (4096) (`std::length_error` with
 `maximum nesting depth exceeded`) through `engine::to_document` or the
-fallback serialization paths; see [reflection](core/reflection.md) and
-[serializer](json/serializer.md).
+fallback serialization paths; `engine::try_to_document`,
+`reflect::json::try_to_document`, and `reflect::json::try_stringify` return
+the same failures as documented `result` errors with field/index paths.
+Serializing with `write_options::pretty = true` and `indent` above
+`reflect::json::max_pretty_indent` (65536) throws `std::invalid_argument` with
+message `write_options::indent exceeds maximum supported value`; the DOM
+`stringify_to` validates options before clearing `out`, `io::write_file` and
+`builder::str` propagate the exception, and `clean::pretty` returns
+`out_of_range` with message `indent exceeds maximum supported value` at zero
+location before parsing. See
+[reflection](core/reflection.md) and [serializer](json/serializer.md).
 
 `error` carries a byte `offset`, human-readable `message`, `error_code code`,
 optional 1-based `line`/`column`, and pointer-like `path`. Path segments use
 `~0` for `~` and `~1` for `/`. Parser, scanner, on-demand, stream, and clean
-errors locate positions with `locate_error` when source input is available;
-errors produced from DOM nodes that do not retain offsets have `offset == 0`,
-`line == 0`, `column == 0`, and a populated `path`. `format_error(input,
+parse/serialization errors locate positions with `locate_error` when source
+input is available; clean `pretty` option-validation errors have `offset == 0`,
+`line == 0`, and `column == 0`, and errors produced from DOM nodes that do not
+retain offsets have the same zero location with a populated `path`. `format_error(input,
 error)` renders a diagnostic with a caret line; `format_error(error)` renders
 the same header without a source snippet. `is_syntax_error(error_code)`
 classifies the input-syntax and structure codes exactly; see
@@ -161,8 +175,8 @@ classifies the input-syntax and structure codes exactly; see
 | `parse_options::duplicates` | `duplicate_keys::last_wins` | `first_wins` keeps the first value; `reject` fails with `duplicate_key`. |
 | `builder_options::duplicates` | `duplicate_keys::reject` | Builder differs from parser default. |
 | `builder_options::max_depth` | `512` | Counts open containers; clamped to `hard_max_depth`. `0` permits a scalar root only. |
-| `write_options` | compact | `pretty=false`, `indent=2`, `sort_keys=false`, `escape_non_ascii=false`, `trailing_newline=false`. |
-| `pretty_options` | `indent=2`, `sort_keys=false`, `trailing_newline=false` | Lexeme-preserving reformat. |
+| `write_options` | compact | `pretty=false`, `indent=2`, `sort_keys=false`, `escape_non_ascii=false`, `trailing_newline=false`; `pretty=true` requires `indent <= max_pretty_indent` (65536), otherwise throws `std::invalid_argument`. |
+| `pretty_options` | `indent=2`, `sort_keys=false`, `trailing_newline=false` | Lexeme-preserving reformat; `indent <= max_pretty_indent` (65536), otherwise returns `out_of_range` at zero location. |
 | `canonical_options` | `duplicates=last_wins`, `ascii_only=false` | Deterministic re-encoding; not RFC 8785 JCS. |
 | `prune_options` | all removals `true` | `remove_nulls`, `remove_empty_arrays`, `remove_empty_objects`. |
 | `merge_options` | `policy=prefer_right`, `concat_arrays=false` | Conflicts return `conflict` on `reject`. |
