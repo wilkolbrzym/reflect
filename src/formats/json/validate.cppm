@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <bit>
 #include <concepts>
 #include <cstddef>
@@ -42,7 +56,7 @@ tiny_status try_tiny_validate(std::string_view input, bool validate_utf8,
 // and scalar checks, and omits only structural tape construction. A false
 // return falls back to scanner::build so exact diagnostics are unchanged;
 // accepted inputs are therefore identical to the scanner's fast path.
-[[gnu::always_inline]] inline bool validate_fast_stage2(
+REFLECT_ALWAYS_INLINE bool validate_fast_stage2(
     std::string_view input, const engine::format::parse_options& options,
     const std::uint32_t* events, std::size_t event_count,
     const std::uint32_t* closes, std::size_t close_count) noexcept {
@@ -134,7 +148,7 @@ tiny_status try_tiny_validate(std::string_view input, bool validate_utf8,
   return depth == 0 && state == scanner::detail::kRootDone;
 }
 
-[[gnu::noinline]] inline bool try_fast_validate(
+REFLECT_NOINLINE inline bool try_fast_validate(
     std::string_view input, const engine::format::parse_options& options) {
   static thread_local std::vector<std::uint32_t> event_storage;
   static thread_local std::vector<std::uint32_t> close_storage;
@@ -214,7 +228,7 @@ inline engine::result<void> validate_slow(
 
 // Keep the slow scanner fallback out of the newline validation loop so the
 // hot path retains its register allocation and instruction layout.
-[[gnu::noinline]] inline bool validate_slow_ok(
+REFLECT_NOINLINE inline bool validate_slow_ok(
     std::string_view input, const engine::format::parse_options& options) {
   return validate_slow(input, options).has_value();
 }
@@ -302,7 +316,7 @@ class tiny_validator {
     }
   }
 
-  [[gnu::always_inline]] inline bool parse_value(std::size_t depth) noexcept {
+  REFLECT_ALWAYS_INLINE bool parse_value(std::size_t depth) noexcept {
     if (pos_ >= size_) {
       return false;
     }
@@ -659,7 +673,7 @@ inline bool is_valid(std::string_view input,
 // Candidate framing for non-newline stream formats. The fast scanner cuts a
 // slice without scanning quoted contents twice; a rejected candidate falls
 // back to exact frame_next so framing diagnostics keep their precedence.
-[[gnu::noinline]] inline engine::result<std::size_t> validate_many_framed(
+REFLECT_NOINLINE inline engine::result<std::size_t> validate_many_framed(
     std::string_view input, const stream::stream_options& options) {
   stream::detail::frame_state state;
   std::size_t count = 0;

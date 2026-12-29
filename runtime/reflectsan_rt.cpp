@@ -1274,8 +1274,8 @@ class replay_sha256_hasher {
   std::uint64_t total_bytes_ = 0U;
 };
 
-void replay_sha256_update_decimal(replay_sha256_hasher& hasher,
-                                  std::uint64_t value) noexcept {
+std::size_t format_decimal(std::uint64_t value,
+                           char out[20]) noexcept {
   char digits[20];
   std::size_t count = 0U;
   do {
@@ -1283,11 +1283,17 @@ void replay_sha256_update_decimal(replay_sha256_hasher& hasher,
     ++count;
     value /= 10U;
   } while (value != 0U);
-  char reversed[20];
   for (std::size_t index = 0; index < count; ++index) {
-    reversed[index] = digits[count - 1U - index];
+    out[index] = digits[count - 1U - index];
   }
-  hasher.update(reversed, count);
+  return count;
+}
+
+void replay_sha256_update_decimal(replay_sha256_hasher& hasher,
+                                  std::uint64_t value) noexcept {
+  char digits[20];
+  const std::size_t count = format_decimal(value, digits);
+  hasher.update(digits, count);
 }
 
 void replay_sha256_update_field(replay_sha256_hasher& hasher,
@@ -1302,6 +1308,13 @@ void replay_sha256_update_field(replay_sha256_hasher& hasher,
   hasher.update(";", 1U);
 }
 
+void replay_sha256_update_decimal_field(replay_sha256_hasher& hasher,
+                                        std::uint64_t value) noexcept {
+  char digits[20];
+  const std::size_t count = format_decimal(value, digits);
+  replay_sha256_update_field(hasher, digits, count);
+}
+
 void replay_compute_sha256(
     const reflectsan_rt_options& options, const void* input,
     std::size_t input_size,
@@ -1309,7 +1322,7 @@ void replay_compute_sha256(
   replay_sha256_hasher hasher;
   replay_sha256_update_field(hasher, "reflectsan.replay.v1", 20U);
   replay_sha256_update_field(hasher, "0.1.0", 5U);
-  replay_sha256_update_field(hasher, "1", 1U);
+  replay_sha256_update_decimal_field(hasher, REFLECTSAN_RT_ABI_VERSION);
   const char* mode = replay_mode_name(options.mode);
   replay_sha256_update_field(hasher, mode, std::strlen(mode));
   char canonical[REFLECTSAN_RT_REPLAY_CANONICAL_OPTIONS_CAPACITY];

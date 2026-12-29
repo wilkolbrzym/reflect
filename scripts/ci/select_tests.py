@@ -671,6 +671,7 @@ TEST_LABEL_MAP = {
     "tests/parser/test_lexer.cpp": {"lexer"},
     "tests/parser/test_parser.cpp": {"parser"},
     "tests/parser/test_serializer.cpp": {"serializer"},
+    "tests/parser/test_portable_fallbacks.cpp": {"parser", "serializer"},
     "tests/engine/test_reflection.cpp": {"reflection"},
     "tests/engine/test_reflection_inheritance.cpp": {"inheritance"},
     "tests/clean/test_clean.cpp": {"clean"},
@@ -862,6 +863,10 @@ CONFORMANCE_HINT_LABELS = frozenset(
 COMPILER_ORDER = ("gcc", "clang", "msvc")
 PLATFORM_ORDER = ("linux", "macos", "windows")
 PRIORITY_ORDER = ("critical", "high", "medium", "low", "backlog")
+DEFAULT_MERGE_POLICY = "squash"
+MERGE_CONFLICT_POLICY = "conflict"
+MERGE_INSTRUCTION_LABEL = "merge when green"
+HOLD_MERGE_LABEL = "do not merge"
 MERGE_LABELS = {
     "merge: squash": "squash",
     "merge: rebase": "rebase",
@@ -958,9 +963,9 @@ def compute_label_plan(labels: list[str]) -> dict[str, object]:
             run_codeql = True
         elif label in {"area: tests", "type: tests"}:
             tests_required = True
-        elif label == "do not merge":
+        elif label == HOLD_MERGE_LABEL:
             hold_merge = True
-        elif label == "merge when green":
+        elif label == MERGE_INSTRUCTION_LABEL:
             merge_when_green = True
         elif label in MERGE_LABELS:
             merge_labels.add(label)
@@ -992,16 +997,16 @@ def compute_label_plan(labels: list[str]) -> dict[str, object]:
         selected_priority = ""
 
     if len(merge_labels) > 1:
-        merge_policy = "conflict"
+        merge_policy = MERGE_CONFLICT_POLICY
         notes.add(
             "merge label conflict: "
             + ", ".join(sorted(merge_labels))
-            + " (selected conflict)"
+            + f" (selected {MERGE_CONFLICT_POLICY})"
         )
     elif merge_labels:
         merge_policy = MERGE_LABELS[next(iter(merge_labels))]
     else:
-        merge_policy = "squash"
+        merge_policy = DEFAULT_MERGE_POLICY
 
     if hold_merge and merge_when_green:
         notes.add("do not merge overrides merge when green")

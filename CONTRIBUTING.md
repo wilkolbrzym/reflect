@@ -125,6 +125,14 @@ The `Auto-label pull requests` workflow adds missing catalog labels from
 changed paths without removing or replacing existing labels. It runs in the
 base branch context and never executes pull request code.
 
+The `Automerge` workflow reconciles pull requests labeled `merge when green`
+and squash-merges at most one eligible pull request per run, deleting its
+branch. It requires a current branch, `CLEAN` merge state, and the completed
+successful `CI gate` check on the exact head commit; it never requires admin
+bypass or merges stale heads. Documentation-only pull requests pass through the
+same gate. The operating contract, queue ordering, retry behavior, and recovery
+steps are documented in [docs/automerge.md](docs/automerge.md).
+
 The label catalog is in [.github/labels.json](.github/labels.json). Important
 labels:
 
@@ -137,7 +145,7 @@ labels:
 | `status: needs design` | The approach is not settled. |
 | `status: ready` | The work is scoped and can start. |
 | `review: needs review`, `review: approved` | Review state. |
-| `merge when green` | Merge after required checks pass. |
+| `merge when green` | Merge after required checks pass and the branch is current. |
 | `do not merge` | Hold the pull request even if checks pass. |
 | `codeql` | Run CodeQL code scanning on the pull request. |
 
@@ -155,7 +163,10 @@ a summary are omitted. Because `main` is protected, the workflow updates a
 pull request like any other change. While a changelog pull request is open,
 the workflow merges `main` into `changelog/pending` so the branch stays
 current under protected-branch rules; when no changelog pull request is open,
-the branch is recreated from `main`. The workflow needs the repository setting
+the branch is recreated from `main`. Each run also reconciles merged pull
+requests missing from the pending changelog, so a replaced queued run or a
+rebuild after a failed or closed changelog pull request does not drop entries.
+The workflow needs the repository setting
 "Allow GitHub Actions to create and approve pull requests" and dispatches
 `CI` for the pending branch so the `CI gate` check runs.
 
@@ -181,9 +192,10 @@ entry is used, cycling to the start; otherwise the first entry is used. The
 default sequence `["canary"]` always publishes the next `v0.1.0-canary.N`
 prerelease. A sequence such as `["canary", "prerelease", "stable"]` rotates
 through `v0.1.0-canary.N`, `v0.1.0-rc.N`, and the stable `v0.1.0` release
-without code changes. The project version is read from the `project(VERSION
-...)` declaration in `CMakeLists.txt`; a stable release fails deterministically
-if its tag already exists.
+without code changes. The project version and release policy are read at the
+resolved `main` SHA from `CMakeLists.txt` and `.github/release-policy.json` and
+reloaded when `main` moves; a stable release fails deterministically if its tag
+already exists.
 
 `schedule_utc` in HH:MM 24-hour UTC format defines the daily release window. The
 workflow cron is an hourly tick at the minute from `schedule_utc`, so `22:00`
@@ -205,8 +217,13 @@ metadata. Stable releases are marked as latest; canary and prerelease releases
 are marked as prereleases and not latest. If `main` moves while checks are
 pending, during the settle polls, while release notes are collected, or before
 release creation, the script re-resolves the latest `main`, restarts the
-bounded check wait on the new SHA within the overall wait timeout, and verifies
-all required checks again before releasing. Releases are idempotent per SHA and
+bounded check wait on the new SHA within the overall wait timeout, verifies all
+required checks again, and reloads the project version and release policy
+before releasing. Checks cancelled or failed on a superseded `main` SHA do not
+abort the run; only failures on the current resolved `main` SHA do. Release
+notes compare from the latest published release in the configured sequence,
+including the previous project version after a version bump, so history stays
+bounded to the interval since that release. Releases are idempotent per SHA and
 release kind, so a retried run never duplicates an already published release.
 A manual `workflow_dispatch` run keeps the same gates and cadence unless
 `force_cadence` is explicitly set to true; `force_cadence` skips the scheduled

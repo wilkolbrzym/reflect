@@ -121,6 +121,142 @@ def check_modules(root: Path, errors: list[str]) -> None:
             errors.append(f"CMakePresets.json missing preset: {preset}")
 
 
+def check_build_toolchains(root: Path, errors: list[str]) -> None:
+    """Verify compiler pairing, GCC 16 workaround, and aarch64 toolchain."""
+    presets_text = read(root / "CMakePresets.json")
+    try:
+        presets_document = json.loads(presets_text)
+    except json.JSONDecodeError as problem:
+        errors.append(f"CMakePresets.json invalid: {problem}")
+        presets_document = {}
+    configure_presets: dict[str, dict] = {}
+    if isinstance(presets_document, dict):
+        raw_presets = presets_document.get("configurePresets", [])
+        if isinstance(raw_presets, list):
+            for preset in raw_presets:
+                if isinstance(preset, dict) and isinstance(preset.get("name"), str):
+                    configure_presets[preset["name"]] = preset
+
+    def resolved_cache(name: str, active: frozenset[str] | None = None) -> dict:
+        if active is None:
+            active = frozenset()
+        if name in active:
+            return {}
+        preset = configure_presets.get(name)
+        if not isinstance(preset, dict):
+            return {}
+        merged: dict = {}
+        inherited = preset.get("inherits", [])
+        if isinstance(inherited, str):
+            inherited = [inherited]
+        if isinstance(inherited, list):
+            for parent in inherited:
+                if isinstance(parent, str):
+                    merged.update(resolved_cache(parent, active | {name}))
+        variables = preset.get("cacheVariables", {})
+        if isinstance(variables, dict):
+            merged.update(variables)
+        return merged
+
+    expected_compilers = {
+        "gcc-debug": ("gcc-16", "g++-16"),
+        "gcc-release": ("gcc-16", "g++-16"),
+        "clang-debug": ("clang-23", "clang++-23"),
+        "clang-release": ("clang-23", "clang++-23"),
+    }
+    for preset_name, (expected_c, expected_cxx) in expected_compilers.items():
+        if preset_name not in configure_presets:
+            continue
+        cache = resolved_cache(preset_name)
+        actual_c = cache.get("CMAKE_C_COMPILER")
+        actual_cxx = cache.get("CMAKE_CXX_COMPILER")
+        if actual_c != expected_c:
+            errors.append(
+                f"CMakePresets.json preset {preset_name} must set "
+                f"CMAKE_C_COMPILER to {expected_c} (got {actual_c!r})"
+            )
+        if actual_cxx != expected_cxx:
+            errors.append(
+                f"CMakePresets.json preset {preset_name} must set "
+                f"CMAKE_CXX_COMPILER to {expected_cxx} (got {actual_cxx!r})"
+            )
+
+    cmake = read(root / "CMakeLists.txt")
+    function_match = re.search(
+        r"function\(\s*reflect_configure_library\s+\w+\s*\)(.*?)endfunction\(\)",
+        cmake,
+        re.DOTALL,
+    )
+    library_body = function_match.group(1) if function_match is not None else ""
+    workaround_match = re.search(
+        r'if\s*\(\s*CMAKE_CXX_COMPILER_ID STREQUAL "GNU"\s+AND\s+'
+        r"CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 16\s*\)"
+        r"(.*?)endif\(\)",
+        library_body,
+        re.DOTALL,
+    )
+    if (
+        function_match is None
+        or "reflect_configure_library(reflect)" not in cmake
+        or workaround_match is None
+        or "target_compile_options(${target} PUBLIC -fno-builtin-memcpy)"
+        not in workaround_match.group(1)
+    ):
+        errors.append(
+            "CMakeLists.txt GCC 16 ealias workaround must apply "
+            "-fno-builtin-memcpy to the reflect library target"
+        )
+
+    toolchain = read(root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+    if not toolchain:
+        errors.append("missing cmake/toolchains/aarch64-linux-gnu.cmake")
+        return
+    if 'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CXX}")' in toolchain:
+        errors.append(
+            "aarch64 toolchain must not set CMAKE_C_COMPILER to the C++ cross driver"
+        )
+    if 'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CC}")' not in toolchain:
+        errors.append(
+            "aarch64 toolchain must set CMAKE_C_COMPILER to the C cross compiler"
+        )
+    if 'set(CMAKE_CXX_COMPILER "${REFLECT_AARCH64_CXX}")' not in toolchain:
+        errors.append(
+            "aarch64 toolchain must set CMAKE_CXX_COMPILER to the C++ cross compiler"
+        )
+    for forbidden in ("aarch64-linux-gnu-g++-14", "aarch64-linux-gnu-gcc-14"):
+        if forbidden in toolchain:
+            errors.append(
+                f"aarch64 toolchain must not fall back to GCC 14 driver: {forbidden}"
+            )
+    if (
+        "aarch64-linux-gnu-gcc-16" not in toolchain
+        or "aarch64-linux-gnu-g++-16" not in toolchain
+    ):
+        errors.append("aarch64 toolchain must prefer GCC 16 cross drivers")
+    if (
+        "$ENV{AARCH64_CC}" not in toolchain
+        or "$ENV{AARCH64_CXX}" not in toolchain
+    ):
+        errors.append(
+            "aarch64 toolchain must honor AARCH64_CC and AARCH64_CXX overrides"
+        )
+    if "major LESS 16" not in toolchain or "GCC 16 or newer" not in toolchain:
+        errors.append(
+            "aarch64 toolchain must reject GCC 14 and older and require GCC 16"
+        )
+    if (
+        re.search(
+            r'if\s*\(\s*NOT\s+"\$\{REFLECT_AARCH64_CC_VERSION_MAJOR\}"\s+'
+            r'STREQUAL\s+"\$\{REFLECT_AARCH64_CXX_VERSION_MAJOR\}"\s*\)',
+            toolchain,
+        )
+        is None
+    ):
+        errors.append(
+            "aarch64 toolchain must reject mismatched C and C++ GCC major versions"
+        )
+
+
 def check_tests(root: Path, errors: list[str]) -> None:
     tests_dir = root / "tests"
     actual = {
@@ -208,6 +344,113 @@ def check_benchmarks(root: Path, errors: list[str]) -> None:
             )
 
 
+def check_cmake_build_contract(root: Path, errors: list[str]) -> None:
+    cmake = read(root / "CMakeLists.txt")
+    warning_function = re.search(
+        r"function\(\s*reflect_enable_project_warnings\b(.*?)\nendfunction\(\)",
+        cmake,
+        re.DOTALL,
+    )
+    if warning_function is None:
+        errors.append("CMakeLists.txt missing reflect_enable_project_warnings helper")
+    else:
+        body = warning_function.group(1)
+        if "target_compile_options" not in body:
+            errors.append(
+                "reflect_enable_project_warnings must set target compile options"
+            )
+        for visibility in re.finditer(
+            r"target_compile_options\s*\(\s*\$\{target\}\s+(PUBLIC|PRIVATE|INTERFACE)",
+            body,
+        ):
+            if visibility.group(1) != "PRIVATE":
+                errors.append(
+                    "reflect_enable_project_warnings must apply warning flags PRIVATE"
+                )
+    library_function = re.search(
+        r"function\(\s*reflect_configure_library\b(.*?)\nendfunction\(\)",
+        cmake,
+        re.DOTALL,
+    )
+    if library_function is None or (
+        "reflect_enable_project_warnings(${target})"
+        not in library_function.group(1)
+    ):
+        errors.append(
+            "reflect_configure_library must apply "
+            "reflect_enable_project_warnings(${target})"
+        )
+    warning_tokens = (
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "/W4",
+        "/WX",
+        "/permissive-",
+    )
+    for block in re.finditer(r"target_compile_options\s*\(([^)]*)\)", cmake, re.DOTALL):
+        contents = block.group(1)
+        if re.search(r"\b(PUBLIC|INTERFACE)\b", contents) and any(
+            token in contents for token in warning_tokens
+        ):
+            errors.append(
+                "CMakeLists.txt must not expose warning flags through PUBLIC or "
+                "INTERFACE compile options"
+            )
+    for path, required in (
+        (
+            "tests/CMakeLists.txt",
+            "reflect_enable_project_warnings(reflect_tests)",
+        ),
+        (
+            "examples/CMakeLists.txt",
+            "reflect_enable_project_warnings(${target})",
+        ),
+        (
+            "benchmarks/CMakeLists.txt",
+            "reflect_enable_project_warnings(${name})",
+        ),
+        (
+            "tools/CMakeLists.txt",
+            "reflect_enable_project_warnings(reflectsan_tool)",
+        ),
+        (
+            "tests/fuzz/CMakeLists.txt",
+            "reflect_enable_project_warnings(${target})",
+        ),
+    ):
+        if required not in read(root / path):
+            errors.append(
+                f"{path} must apply reflect_enable_project_warnings: {required}"
+            )
+
+    runtime_properties = re.search(
+        r"set_target_properties\s*\(\s*reflectsan_rt\b(.*?)\n\s*\)",
+        cmake,
+        re.DOTALL,
+    )
+    if runtime_properties is None:
+        errors.append("CMakeLists.txt missing set_target_properties for reflectsan_rt")
+    else:
+        properties = runtime_properties.group(1)
+        for property_text in (
+            "CXX_STANDARD 17",
+            "CXX_STANDARD_REQUIRED ON",
+            "CXX_EXTENSIONS OFF",
+            "CXX_SCAN_FOR_MODULES OFF",
+        ):
+            if property_text not in properties:
+                errors.append(
+                    f"reflectsan_rt must set target property: {property_text}"
+                )
+    if "target_compile_features(reflectsan_rt" in cmake:
+        errors.append(
+            "reflectsan_rt must not rely on target_compile_features for its "
+            "C++17 standard"
+        )
+
+
 def check_fuzzing(root: Path, errors: list[str]) -> None:
     expected = {
         "fuzz_json_dom_clean",
@@ -217,16 +460,43 @@ def check_fuzzing(root: Path, errors: list[str]) -> None:
     }
     fuzz_cmake = read(root / "tests" / "fuzz" / "CMakeLists.txt")
     project_cmake = read(root / "CMakeLists.txt")
-    if "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)" in fuzz_cmake:
+    for token, message in (
+        (
+            "-fsanitize=fuzzer-no-link,address,undefined",
+            "fuzz compile options must include -fsanitize=fuzzer-no-link,address,undefined",
+        ),
+        (
+            "-fsanitize=fuzzer,address,undefined",
+            "fuzz link options must include -fsanitize=fuzzer,address,undefined",
+        ),
+        (
+            "target_compile_options(reflect_fuzz PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})",
+            "reflect_fuzz must use shared fuzz compile sanitizer options",
+        ),
+        (
+            "target_compile_options(${target} PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})",
+            "fuzzer targets must use shared fuzz compile sanitizer options",
+        ),
+        (
+            "target_link_options(${target} PRIVATE ${REFLECT_FUZZ_LINK_OPTIONS})",
+            "fuzzer targets must use shared fuzz link sanitizer options",
+        ),
+        (
+            "target_link_libraries(${target} PRIVATE reflect_fuzz)",
+            "fuzzer targets must link reflect_fuzz",
+        ),
+    ):
+        if token not in fuzz_cmake:
+            errors.append(message)
+    if re.search(
+        r"target_(?:compile|link)_options\s*\(\s*reflect\s+"
+        r"(PUBLIC|PRIVATE|INTERFACE)\b[^)]*(?:-fsanitize=|REFLECT_FUZZ_)",
+        fuzz_cmake,
+        re.DOTALL,
+    ):
         errors.append(
             "tests/fuzz/CMakeLists.txt must not instrument the shared reflect target"
         )
-    if "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)" not in fuzz_cmake:
-        errors.append(
-            "tests/fuzz/CMakeLists.txt must instrument reflect_fuzz for libFuzzer coverage"
-        )
-    if "target_link_libraries(${target} PRIVATE reflect_fuzz)" not in fuzz_cmake:
-        errors.append("fuzzer targets must link reflect_fuzz")
     for token in ("add_library(reflect_fuzz)", "reflect_configure_library(reflect_fuzz)"):
         if token not in project_cmake:
             errors.append(f"CMakeLists.txt missing fuzzer library target setup: {token}")
@@ -238,6 +508,10 @@ def check_fuzzing(root: Path, errors: list[str]) -> None:
     workflow = read(root / ".github" / "workflows" / "fuzz.yml")
     if "workflow_dispatch:" not in workflow:
         errors.append("fuzz workflow must support workflow_dispatch")
+    if '-DCMAKE_CXX_FLAGS="-fsanitize=' in workflow:
+        errors.append(
+            "fuzz workflow must not inject sanitizer flags through CMAKE_CXX_FLAGS"
+        )
     for target in sorted(expected):
         if target not in workflow:
             errors.append(f"fuzz workflow does not mention fuzzer target: {target}")
@@ -421,6 +695,19 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
         }
         if budgets["job_timeouts"] != expected_timeouts:
             errors.append("ci manifest budget model drift: job_timeouts")
+        automerge_config = manifest.get("automerge", {})
+        manifest_labels = manifest["labels"]
+        selector_parity = [
+            ("default_merge_policy", manifest_labels["default_merge_policy"], select_tests.DEFAULT_MERGE_POLICY),
+            ("merge_conflict", manifest_labels["merge_conflict"], select_tests.MERGE_CONFLICT_POLICY),
+            ("required_label", automerge_config.get("required_label"), select_tests.MERGE_INSTRUCTION_LABEL),
+            ("hold_label", automerge_config.get("hold_label"), select_tests.HOLD_MERGE_LABEL),
+            ("merge_method", automerge_config.get("merge_method"), select_tests.DEFAULT_MERGE_POLICY),
+            ("merge_choices", manifest_labels["merge_choices"], select_tests.MERGE_LABELS),
+        ]
+        for name, manifest_value, selector_value in selector_parity:
+            if manifest_value != selector_value:
+                errors.append(f"ci manifest selector parity drift: {name}")
     except Exception as problem:
         errors.append(f"cannot verify budget model parity: {problem}")
 
@@ -949,6 +1236,79 @@ def check_workflow_runners(root: Path, errors: list[str]) -> None:
     errors.extend(workflow_runners.check_workflow_runners(root))
 
 
+def check_automerge_workflow(root: Path, errors: list[str]) -> None:
+    """Verify the automerge workflow is safe, serialized, and manifest-wired."""
+    workflow_path = root / ".github" / "workflows" / "automerge.yml"
+    workflow = read(workflow_path)
+    if not workflow:
+        errors.append("missing .github/workflows/automerge.yml")
+        return
+    manifest_path = root / ".github" / "ci_manifest.json"
+    try:
+        manifest = json.loads(read(manifest_path))
+    except json.JSONDecodeError:
+        return
+    config = manifest.get("automerge")
+    if not isinstance(config, dict):
+        return
+    trigger_workflow = config.get("trigger_workflow")
+    schedule_minutes = config.get("schedule_minutes")
+    if config.get("workflow") != "automerge.yml":
+        errors.append("automerge manifest workflow must be automerge.yml")
+    ci_name_match = re.search(
+        r"(?m)^name:\s*(.+?)\s*$", read(root / ".github" / "workflows" / "ci.yml")
+    )
+    if ci_name_match is None or ci_name_match.group(1).strip() != str(trigger_workflow):
+        errors.append(
+            "automerge trigger_workflow must match ci.yml workflow name"
+        )
+    required_items = (
+        "workflow_run:",
+        f'workflows: ["{trigger_workflow}"]',
+        "types: [completed]",
+        "schedule:",
+        "workflow_dispatch:",
+        "--dry-run",
+        "scripts/ci/test_automerge.py",
+        "scripts/ci/automerge.py",
+        "ref: main",
+        "persist-credentials: false",
+        "group: automerge",
+        "cancel-in-progress: false",
+        "contents: write",
+        "pull-requests: write",
+        "actions: read",
+        "checks: read",
+        "statuses: read",
+        "--repository",
+        "--summary-file",
+    )
+    for required in required_items:
+        if required not in workflow:
+            errors.append(f"automerge.yml missing required item: {required}")
+    if "pull_request_target:" in workflow or re.search(
+        r"(?m)^  pull_request:", workflow
+    ):
+        errors.append("automerge.yml must not run on pull_request or pull_request_target")
+    if "github.event.pull_request" in workflow or "github.head_ref" in workflow:
+        errors.append("automerge.yml must not use pull request event context")
+    if "write-all" in workflow or "administration:" in workflow:
+        errors.append("automerge.yml must use least-privilege permissions")
+    if "force" in workflow or "--admin" in workflow:
+        errors.append("automerge.yml must not request force or admin actions")
+    if isinstance(schedule_minutes, int):
+        if schedule_minutes == 60:
+            cron = "0 * * * *"
+        elif schedule_minutes == 1:
+            cron = "* * * * *"
+        else:
+            cron = f"*/{schedule_minutes} * * * *"
+        if f'cron: "{cron}"' not in workflow:
+            errors.append(
+                f"automerge.yml schedule must match manifest schedule_minutes: {cron}"
+            )
+
+
 def check_ci(root: Path, errors: list[str]) -> None:
     ci = read(root / ".github" / "workflows" / "ci.yml")
     for required in (
@@ -964,6 +1324,7 @@ def check_ci(root: Path, errors: list[str]) -> None:
         "test_workflow_budget.py",
         "test_workflow_runners.py",
         "test_ci_gate.py",
+        "test_automerge.py",
         "conformance_check.py",
         "scripts/ci/ci_gate.py",
         "--labels-file",
@@ -1158,11 +1519,295 @@ def check_benchmark_workflow_paths(root: Path, errors: list[str]) -> None:
                 )
 
 
+GNU_EXTENSION_RE = re.compile(
+    r"(\[\[gnu::|__attribute__\(\(|__builtin_[A-Za-z0-9_]+|__extension__|"
+    r"\bunsigned\s+__int128\b)"
+)
+POSIX_HEADER_RE = re.compile(
+    r"#\s*include\s*[<\"](unistd\.h|sys/[^>\"]+|pthread\.h|dlfcn\.h|"
+    r"poll\.h|dirent\.h)[>\"]"
+)
+
+# Evaluate preprocessor conditions as if targeting MSVC so extensions and
+# POSIX headers that only compile on GNU/Unix toolchains are accepted, while
+# code active on MSVC (including #else branches of GNU/Clang guards) is
+# rejected. Unknown feature macros are treated as enabled conservatively.
+MSVC_DEFINED_SYMBOLS = {
+    "_MSC_VER": "1930",
+    "_WIN32": "1",
+    "_WIN64": "1",
+    "_M_X64": "1",
+}
+MSVC_UNDEFINED_SYMBOLS = {
+    "__GNUC__",
+    "__clang__",
+    "__SIZEOF_INT128__",
+    "__unix__",
+    "__APPLE__",
+    "__linux__",
+    "__SSE2__",
+    "__SSE4_2__",
+    "__AVX2__",
+    "__AVX512F__",
+    "__AVX512BW__",
+    "__aarch64__",
+    "_M_IX86",
+    "_M_ARM64",
+}
+
+
+def strip_cpp_comments(text: str) -> str:
+    """Replace // and /* */ comments with spaces while preserving lines."""
+    result: list[str] = []
+    index = 0
+    state = "code"
+    size = len(text)
+    while index < size:
+        character = text[index]
+        if state == "code":
+            if character == "/" and index + 1 < size and text[index + 1] == "/":
+                result.append("  ")
+                index += 2
+                state = "line"
+                continue
+            if character == "/" and index + 1 < size and text[index + 1] == "*":
+                result.append("  ")
+                index += 2
+                state = "block"
+                continue
+            if character == '"':
+                result.append(character)
+                index += 1
+                state = "string"
+                continue
+            if character == "'":
+                result.append(character)
+                index += 1
+                state = "char"
+                continue
+            result.append(character)
+            index += 1
+            continue
+        if state == "line":
+            if character == "\n":
+                result.append(character)
+                state = "code"
+            else:
+                result.append(" ")
+            index += 1
+            continue
+        if state == "block":
+            if character == "*" and index + 1 < size and text[index + 1] == "/":
+                result.append("  ")
+                index += 2
+                state = "code"
+                continue
+            result.append(character if character == "\n" else " ")
+            index += 1
+            continue
+        quote = '"' if state == "string" else "'"
+        result.append(character)
+        index += 1
+        if character == "\\" and index < size:
+            result.append(text[index])
+            index += 1
+        elif character == quote:
+            state = "code"
+    return "".join(result)
+
+
+def _defined_value(name: str) -> str:
+    if name in MSVC_DEFINED_SYMBOLS:
+        return MSVC_DEFINED_SYMBOLS[name]
+    if name in MSVC_UNDEFINED_SYMBOLS:
+        return "0"
+    return "1"
+
+
+def _evaluate_preprocessor_condition(condition: str) -> bool:
+    """Evaluate a preprocessor condition under an MSVC-like environment."""
+    expression = condition.strip()
+    if not expression:
+        return True
+
+    def replace_defined(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(2)
+        return "1" if _defined_value(name) != "0" else "0"
+
+    expression = re.sub(
+        r"defined\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)|"
+        r"defined\s+([A-Za-z_][A-Za-z0-9_]*)",
+        replace_defined,
+        expression,
+    )
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"!(?!=)", " not ", expression)
+    expression = re.sub(
+        r"\b(0[xX][0-9a-fA-F]+|\d+)[uUlL]+\b", r"\1", expression
+    )
+
+    def replace_identifier(match: re.Match[str]) -> str:
+        word = match.group(0)
+        if word in {"and", "or", "not"}:
+            return word
+        return _defined_value(word)
+
+    expression = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\b", replace_identifier,
+                        expression)
+    if re.search(r"[^0-9\s()<>=!+\-*/%]", re.sub(
+        r"\b(and|or|not)\b", "", expression
+    )):
+        return True
+    try:
+        return bool(eval(expression, {"__builtins__": {}}, {}))
+    except Exception:
+        return True
+
+
+def _branch_active(stack: list[tuple[list[str], str]]) -> bool:
+    for previous_conditions, current_condition in stack:
+        if any(
+            _evaluate_preprocessor_condition(previous)
+            for previous in previous_conditions
+        ):
+            return False
+        if not _evaluate_preprocessor_condition(current_condition):
+            return False
+    return True
+
+
+def _parse_condition_directive(stripped: str) -> tuple[str | None, str]:
+    if stripped.startswith("#ifdef "):
+        return "if", f"defined({stripped[7:].strip()})"
+    if stripped.startswith("#ifndef "):
+        return "if", f"!defined({stripped[8:].strip()})"
+    if stripped.startswith("#if "):
+        return "if", stripped[4:].strip()
+    if stripped.startswith("#if("):
+        return "if", stripped[3:].strip()
+    if stripped.startswith("#elif "):
+        return "elif", stripped[6:].strip()
+    if stripped == "#else" or stripped.startswith("#else "):
+        return "else", ""
+    if stripped.startswith("#endif"):
+        return "endif", ""
+    return None, ""
+
+
+def _scan_portability_text(
+    text: str,
+) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    """Return extension and POSIX-header violations active on MSVC."""
+    extensions: list[tuple[int, str]] = []
+    posix_headers: list[tuple[int, str]] = []
+    stack: list[tuple[list[str], str]] = []
+    lines = strip_cpp_comments(text).splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        line_number = index + 1
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            directive = line.rstrip()
+            while directive.rstrip().endswith("\\") and index + 1 < len(lines):
+                index += 1
+                directive = directive.rstrip()[:-1] + " " + lines[index].strip()
+            stripped = directive.strip()
+            kind, condition = _parse_condition_directive(stripped)
+            if kind == "if":
+                stack.append(([], condition))
+            elif kind == "elif":
+                if stack:
+                    previous, current = stack[-1]
+                    previous.append(current)
+                    stack[-1] = (previous, condition)
+            elif kind == "else":
+                if stack:
+                    previous, current = stack[-1]
+                    previous.append(current)
+                    stack[-1] = (previous, "1")
+            elif kind == "endif":
+                if stack:
+                    stack.pop()
+            elif _branch_active(stack):
+                header = POSIX_HEADER_RE.search(stripped)
+                if header is not None:
+                    posix_headers.append((line_number, header.group(1)))
+                elif not stripped.startswith("#include"):
+                    match = GNU_EXTENSION_RE.search(stripped)
+                    if match is not None:
+                        extensions.append((line_number, match.group(0)))
+            index += 1
+            continue
+        if _branch_active(stack):
+            match = GNU_EXTENSION_RE.search(line)
+            if match is not None:
+                extensions.append((line_number, match.group(0)))
+        index += 1
+    return extensions, posix_headers
+
+
+def portability_violations(text: str) -> list[tuple[int, str]]:
+    """Find compiler-extension uses compiled when targeting MSVC."""
+    return _scan_portability_text(text)[0]
+
+
+def posix_header_violations(text: str) -> list[tuple[int, str]]:
+    """Find POSIX-only includes compiled when targeting MSVC."""
+    return _scan_portability_text(text)[1]
+
+def check_portability(root: Path, errors: list[str]) -> None:
+    """Keep portable library/runtime sources free of unguarded extensions."""
+    portable_roots = (
+        root / "src",
+        root / "runtime",
+        root / "tools" / "reflectsan_plugin" / "runtime",
+    )
+    for base in portable_roots:
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix not in {
+                ".cppm",
+                ".cpp",
+                ".h",
+                ".hpp",
+            }:
+                continue
+            text = read(path)
+            rel = relative(root, path)
+            for line_number, token in portability_violations(text):
+                errors.append(
+                    f"unguarded GNU/compiler extension '{token}' at "
+                    f"{rel}:{line_number}; use a guarded portability macro or "
+                    "standard fallback"
+                )
+            for line_number, header in posix_header_violations(text):
+                errors.append(
+                    f"POSIX-only header <{header}> in portable "
+                    f"source {rel}:{line_number}"
+                )
+
+    toolchain = read(root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake")
+    if 'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CC}")' not in toolchain:
+        errors.append(
+            "aarch64 toolchain must configure CMAKE_C_COMPILER from a C "
+            "compiler so .c inputs are not compiled as C++"
+        )
+    if 'set(CMAKE_CXX_COMPILER "${REFLECT_AARCH64_CXX}")' not in toolchain:
+        errors.append(
+            "aarch64 toolchain must configure CMAKE_CXX_COMPILER from a C++ "
+            "compiler"
+        )
+
+
 def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
+    check_build_toolchains(root, errors)
     check_tests(root, errors)
     check_benchmarks(root, errors)
+    check_cmake_build_contract(root, errors)
     check_fuzzing(root, errors)
     check_labels(root, errors)
     check_determinism(root, errors)
@@ -1172,9 +1817,11 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_workflow_runners(root, errors)
     check_reflectsan_workflow(root, errors)
     check_release_policy(root, errors)
+    check_automerge_workflow(root, errors)
     check_avx2_fastpaths(root, errors)
     check_embedded_cmake_paths(root, errors)
     check_benchmark_workflow_paths(root, errors)
+    check_portability(root, errors)
     check_ci(root, errors)
     return errors
 

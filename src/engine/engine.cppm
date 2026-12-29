@@ -1,5 +1,23 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#define REFLECT_UNLIKELY(condition) \
+  __builtin_expect(static_cast<bool>(condition), 0)
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#define REFLECT_UNLIKELY(condition) (condition)
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#define REFLECT_UNLIKELY(condition) (condition)
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -174,7 +192,44 @@ struct error {
         path(std::move(path_value)) {}
 };
 
+// Next 1-based line number for error locations. Saturates at the maximum
+// value representable by error::line so a located error never wraps to 0
+// (the not-located sentinel) or back to line 1.
+inline constexpr std::uint32_t next_error_line(std::uint32_t line) noexcept {
+  constexpr std::uint32_t maximum =
+      std::numeric_limits<std::uint32_t>::max();
+  return line >= maximum ? maximum : static_cast<std::uint32_t>(line + 1U);
+}
+
+namespace detail {
+
+inline void advance_error_location(std::string_view input, std::size_t begin,
+                                   std::size_t end, std::uint32_t& line,
+                                   std::size_t& line_start) noexcept {
+  for (std::size_t i = begin; i < end; ++i) {
+    if (input[i] == '\n') {
+      line = next_error_line(line);
+      line_start = i + 1U;
+    }
+  }
+}
+
+inline void store_error_location(error& value, std::size_t limit,
+                                 std::uint32_t line,
+                                 std::size_t line_start) noexcept {
+  constexpr std::size_t column_limit =
+      static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+  const std::size_t column = limit - line_start + 1U;
+  value.line = line;
+  value.column = static_cast<std::uint32_t>(
+      column > column_limit ? column_limit : column);
+}
+
+}  // namespace detail
+
 // Fill line/column (1-based) from the byte offset when not already set.
+// Offsets past the end clamp to input.size(); line saturates at uint32_t
+// maximum and columns count bytes from the line start, clamped the same way.
 inline void locate_error(std::string_view input, error& value) noexcept {
   if (value.line != 0) {
     return;
@@ -183,18 +238,68 @@ inline void locate_error(std::string_view input, error& value) noexcept {
       value.offset > input.size() ? input.size() : value.offset;
   std::uint32_t current_line = 1;
   std::size_t line_start = 0;
-  for (std::size_t i = 0; i < limit; ++i) {
-    if (input[i] == '\n') {
-      ++current_line;
-      line_start = i + 1;
+  detail::advance_error_location(input, 0, limit, current_line, line_start);
+  detail::store_error_location(value, limit, current_line, line_start);
+}
+
+// Incremental locator state for repeated diagnostics over one input view.
+// locate_error(input, error, cache) produces exactly the same offsets, lines,
+// and columns as locate_error(input, error). Repeated or increasing offsets
+// scan each byte once; earlier offsets rescan from byte 0 without moving the
+// cached cursor backwards. The backing buffer must remain unchanged while the
+// cache is active: call reset() after mutating or rebinding it in place, even
+// when the data pointer and size are unchanged. Passing a different input
+// view resets the cache automatically.
+struct error_location_cache {
+  const char* data = nullptr;
+  std::size_t size = 0;
+  std::size_t scanned = 0;
+  std::size_t line_start = 0;
+  std::uint32_t line = 1;
+  bool active = false;
+
+  // Clear the cursor after changing the input buffer contents in place.
+  void reset() noexcept {
+    data = nullptr;
+    size = 0;
+    scanned = 0;
+    line_start = 0;
+    line = 1;
+    active = false;
+  }
+};
+
+inline void locate_error(std::string_view input, error& value,
+                         error_location_cache& cache) noexcept {
+  if (value.line != 0) {
+    return;
+  }
+  const std::size_t limit =
+      value.offset > input.size() ? input.size() : value.offset;
+  std::uint32_t current_line = 1;
+  std::size_t line_start = 0;
+  const bool same_input =
+      cache.active && cache.data == input.data() && cache.size == input.size();
+  if (same_input && limit >= cache.scanned) {
+    current_line = cache.line;
+    line_start = cache.line_start;
+    detail::advance_error_location(input, cache.scanned, limit, current_line,
+                                   line_start);
+    cache.scanned = limit;
+    cache.line = current_line;
+    cache.line_start = line_start;
+  } else {
+    detail::advance_error_location(input, 0, limit, current_line, line_start);
+    if (!same_input) {
+      cache.data = input.data();
+      cache.size = input.size();
+      cache.scanned = limit;
+      cache.line = current_line;
+      cache.line_start = line_start;
+      cache.active = true;
     }
   }
-  const std::size_t column = limit - line_start + 1;
-  constexpr std::size_t column_limit =
-      static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
-  value.line = current_line;
-  value.column = static_cast<std::uint32_t>(
-      column > column_limit ? column_limit : column);
+  detail::store_error_location(value, limit, current_line, line_start);
 }
 
 // Render a compact diagnostic header without a source snippet:
@@ -266,16 +371,15 @@ inline constexpr const char* builder_element_limit_message =
 inline constexpr const char* builder_member_limit_message =
     "document members exceed 32-bit storage limit";
 
-[[gnu::noinline, gnu::cold]] inline void throw_builder_limit(
+REFLECT_NOINLINE REFLECT_COLD inline void throw_builder_limit(
     const char* message) {
   throw std::length_error(message);
 }
 
 inline void check_builder_storage(std::size_t current, std::size_t add,
                                   const char* message) {
-  if (__builtin_expect(add > max_document_storage ||
-                           current > max_document_storage - add,
-                       0)) {
+  if (REFLECT_UNLIKELY(add > max_document_storage ||
+                        current > max_document_storage - add)) {
     throw_builder_limit(message);
   }
 }
@@ -283,9 +387,9 @@ inline void check_builder_storage(std::size_t current, std::size_t add,
 // Hot append paths only need to reject growth past the uint32_t storage
 // ceiling; keep the cold throw out of line so parser and patch inner loops
 // stay compact.
-[[gnu::always_inline]] inline void check_builder_growth(
+REFLECT_ALWAYS_INLINE void check_builder_growth(
     std::size_t current, const char* message) {
-  if (__builtin_expect(current >= max_document_storage, 0)) {
+  if (REFLECT_UNLIKELY(current >= max_document_storage)) {
     throw_builder_limit(message);
   }
 }
@@ -1054,9 +1158,11 @@ inline constexpr std::uint64_t eisel_lemire_powers_of_five[] = {
 // A failed conversion (overflow, underflow to zero, or the rare ambiguous
 // rounding case) returns false so the caller can fall back to std::from_chars
 // and preserve all range and underflow policies.
+#if defined(__SIZEOF_INT128__) && !defined(REFLECT_FORCE_PORTABLE_DECIMAL)
+#define REFLECT_HAS_NATIVE_FAST_DECIMAL 1
 __extension__ using decimal_wide_uint = unsigned __int128;
 
-[[gnu::always_inline]] inline bool eisel_lemire_to_double(
+REFLECT_ALWAYS_INLINE bool eisel_lemire_to_double(
     std::uint64_t mantissa, std::int64_t decimal_power, double& out) noexcept {
   if (mantissa == 0 || decimal_power < -342 || decimal_power > 308) {
     return false;
@@ -1122,6 +1228,9 @@ __extension__ using decimal_wide_uint = unsigned __int128;
   out = std::bit_cast<double>(bits);
   return true;
 }
+#else
+#define REFLECT_HAS_NATIVE_FAST_DECIMAL 0
+#endif
 
 struct fast_decimal_parse_result {
   const char* end = nullptr;
@@ -1134,7 +1243,8 @@ struct fast_decimal_parse_result {
 // converts exactly with the same rounding as std::from_chars. The end pointer
 // marks the first byte after the token; callers decide whether trailing bytes
 // are valid for their grammar.
-[[gnu::always_inline]] inline fast_decimal_parse_result parse_fast_decimal(
+template <bool UseNativeWide>
+REFLECT_ALWAYS_INLINE fast_decimal_parse_result parse_fast_decimal_impl(
     const char* begin, const char* end) noexcept {
   fast_decimal_parse_result result;
   const char* p = begin;
@@ -1281,8 +1391,20 @@ struct fast_decimal_parse_result {
     } else if (power < 0) {
       value /= decimal_scale_table[-power];
     }
-  } else if (!eisel_lemire_to_double(mantissa, power, value)) {
-    return result;
+  } else {
+    if constexpr (UseNativeWide) {
+#if REFLECT_HAS_NATIVE_FAST_DECIMAL
+      if (!eisel_lemire_to_double(mantissa, power, value)) {
+        return result;
+      }
+#else
+      // Without native 128-bit integers, let the caller use std::from_chars
+      // instead of approximating the conversion here.
+      return result;
+#endif
+    } else {
+      return result;
+    }
   }
   result.ok = true;
   result.end = p;
@@ -1290,11 +1412,22 @@ struct fast_decimal_parse_result {
   return result;
 }
 
-inline bool parse_fast_decimal_token(std::string_view token,
-                                     double& out) noexcept {
+inline fast_decimal_parse_result parse_fast_decimal(
+    const char* begin, const char* end) noexcept {
+#if REFLECT_HAS_NATIVE_FAST_DECIMAL
+  return parse_fast_decimal_impl<true>(begin, end);
+#else
+  return parse_fast_decimal_impl<false>(begin, end);
+#endif
+}
+
+template <bool UseNativeWide>
+inline bool parse_fast_decimal_token_impl(std::string_view token,
+                                          double& out) noexcept {
   const char* const begin = token.data();
   const char* const end = begin + token.size();
-  const fast_decimal_parse_result parsed = parse_fast_decimal(begin, end);
+  const fast_decimal_parse_result parsed =
+      parse_fast_decimal_impl<UseNativeWide>(begin, end);
   if (!parsed.ok || parsed.end != end) {
     return false;
   }
@@ -1302,7 +1435,23 @@ inline bool parse_fast_decimal_token(std::string_view token,
   return true;
 }
 
-[[gnu::noinline]] inline double decode_double_slow(
+inline bool parse_fast_decimal_token(std::string_view token,
+                                     double& out) noexcept {
+#if REFLECT_HAS_NATIVE_FAST_DECIMAL
+  return parse_fast_decimal_token_impl<true>(token, out);
+#else
+  return parse_fast_decimal_token_impl<false>(token, out);
+#endif
+}
+
+// Exposes the portable (no native 128-bit integer) selection for differential
+// tests so both branches are compiled and verified on every Linux build.
+inline bool parse_fast_decimal_token_portable(std::string_view token,
+                                              double& out) noexcept {
+  return parse_fast_decimal_token_impl<false>(token, out);
+}
+
+REFLECT_NOINLINE inline double decode_double_slow(
     std::string_view token) noexcept {
   const char* const first = token.data();
   const char* const last = first + token.size();
@@ -1337,10 +1486,30 @@ inline double decode_double_token(std::string_view token) noexcept {
   return decode_double_slow(token);
 }
 
+inline bool validate_double_token_portable(std::string_view token) noexcept {
+  double parsed = 0.0;
+  if (parse_fast_decimal_token_portable(token, parsed)) {
+    return true;
+  }
+  const char* const first = token.data();
+  const char* const last = first + token.size();
+  const auto [ptr, ec] =
+      std::from_chars(first, last, parsed, std::chars_format::general);
+  return ec == std::errc{} && ptr == last && std::isfinite(parsed);
+}
+
+inline double decode_double_token_portable(std::string_view token) noexcept {
+  double out = 0.0;
+  if (parse_fast_decimal_token_portable(token, out)) {
+    return out;
+  }
+  return decode_double_slow(token);
+}
+
 // Short key comparisons for DOM object lookups. Reads only the exact key
 // bytes so arena slices and caller-owned views are both safe; the fixed-size
 // variants let string-literal lookups compile to one or two wide loads.
-[[gnu::always_inline]] inline bool key_bytes_equal(const char* left,
+REFLECT_ALWAYS_INLINE bool key_bytes_equal(const char* left,
                                                    const char* right,
                                                    std::size_t size) noexcept {
   if (size == 8) {
@@ -1400,7 +1569,7 @@ inline double decode_double_token(std::string_view token) noexcept {
 }
 
 template <std::size_t Size>
-[[gnu::always_inline]] inline bool key_bytes_equal_fixed(
+REFLECT_ALWAYS_INLINE bool key_bytes_equal_fixed(
     const char* left, const char* right) noexcept {
   if constexpr (Size == 0) {
     return true;
@@ -1482,7 +1651,7 @@ class document {
   bool contains(std::string_view key) const noexcept;
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
-  [[gnu::always_inline]] inline value operator[](const char (&key)[N])
+  REFLECT_ALWAYS_INLINE value operator[](const char (&key)[N])
       const noexcept;
   value operator[](std::size_t index) const noexcept;
   template <std::integral I>
@@ -1695,7 +1864,7 @@ class value {
 
   value operator[](std::string_view key) const noexcept;
   template <std::size_t N>
-  [[gnu::always_inline]] inline value operator[](
+  REFLECT_ALWAYS_INLINE value operator[](
       const char (&key)[N]) const noexcept {
     return find_key_fixed<N - 1>(key);
   }
@@ -1717,7 +1886,7 @@ class value {
   friend class builder;
   friend struct detail::value_access;
 
-  [[gnu::always_inline]] inline value(const document* doc,
+  REFLECT_ALWAYS_INLINE value(const document* doc,
                                      std::uint32_t index) noexcept
       : doc_(doc) {
     if (doc != nullptr &&
@@ -1729,12 +1898,12 @@ class value {
   value(const document* doc, const document::node* node) noexcept
       : doc_(doc), node_(node) {}
 
-  [[gnu::always_inline]] inline const document::node* raw() const noexcept {
+  REFLECT_ALWAYS_INLINE const document::node* raw() const noexcept {
     return node_;
   }
-  [[gnu::always_inline]] inline std::string_view string_view_for(
+  REFLECT_ALWAYS_INLINE std::string_view string_view_for(
       std::uint32_t offset, std::uint32_t length) const noexcept;
-  [[gnu::always_inline]] inline std::string_view key_view(
+  REFLECT_ALWAYS_INLINE std::string_view key_view(
       const document::member& member) const noexcept;
   const document::member* find_member(std::string_view key) const noexcept;
   template <std::size_t FixedSize>
@@ -1852,18 +2021,18 @@ struct value_access {
   // Borrowed document source view, empty for owned documents and invalid
   // handles. Serializers use it to detect destination aliasing before
   // clearing the output buffer.
-  [[gnu::always_inline]] inline static std::string_view borrowed_source(
+  REFLECT_ALWAYS_INLINE static std::string_view borrowed_source(
       const document& doc) noexcept {
     return doc.borrowed_source_;
   }
 
-  [[gnu::always_inline]] inline static std::string_view borrowed_source(
+  REFLECT_ALWAYS_INLINE static std::string_view borrowed_source(
       const value& input) noexcept {
     return input.doc_ == nullptr ? std::string_view{}
                                  : input.doc_->borrowed_source_;
   }
 
-  [[gnu::always_inline]] inline static container array_children(
+  REFLECT_ALWAYS_INLINE static container array_children(
       const value& input) noexcept {
     container out;
     const auto* node = input.node_;
@@ -1880,7 +2049,7 @@ struct value_access {
     return out;
   }
 
-  [[gnu::always_inline]] inline static container object_children(
+  REFLECT_ALWAYS_INLINE static container object_children(
       const value& input) noexcept {
     container out;
     const auto* node = input.node_;
@@ -1897,7 +2066,7 @@ struct value_access {
     return out;
   }
 
-  [[gnu::always_inline]] inline static value array_child(
+  REFLECT_ALWAYS_INLINE static value array_child(
       const container& view, std::size_t index) noexcept {
     if (!view.valid || index >= view.count) {
       return {};
@@ -1909,7 +2078,7 @@ struct value_access {
     return value{view.doc, &view.doc->nodes_[child]};
   }
 
-  [[gnu::always_inline]] inline static value object_child(
+  REFLECT_ALWAYS_INLINE static value object_child(
       const container& view, std::size_t index) noexcept {
     if (!view.valid || index >= view.count) {
       return {};
@@ -1922,7 +2091,7 @@ struct value_access {
     return value{view.doc, &view.doc->nodes_[child]};
   }
 
-  [[gnu::always_inline]] inline static std::string_view object_key(
+  REFLECT_ALWAYS_INLINE static std::string_view object_key(
       const container& view, std::size_t index) noexcept {
     if (!view.valid || index >= view.count) {
       return {};
@@ -1934,16 +2103,16 @@ struct value_access {
     return view.doc->resolve_text(member.key_offset, member.key_length);
   }
 
-  [[gnu::always_inline]] inline static bool bool_of(const value& input) noexcept {
+  REFLECT_ALWAYS_INLINE static bool bool_of(const value& input) noexcept {
     return input.node_->flag;
   }
 
-  [[gnu::always_inline]] inline static std::int64_t int_of(
+  REFLECT_ALWAYS_INLINE static std::int64_t int_of(
       const value& input) noexcept {
     return input.node_->data.integer;
   }
 
-  [[gnu::always_inline]] inline static double double_of(const value& input) noexcept {
+  REFLECT_ALWAYS_INLINE static double double_of(const value& input) noexcept {
     const auto* node = input.node_;
     if (node->flag) {
       const std::string_view raw = input.string_view_for(
@@ -1953,7 +2122,7 @@ struct value_access {
     return node->data.floating;
   }
 
-  [[gnu::always_inline]] inline static std::string_view string_of(
+  REFLECT_ALWAYS_INLINE static std::string_view string_of(
       const value& input) noexcept {
     const auto* node = input.node_;
     return input.string_view_for(node->data.range.offset,
@@ -2086,7 +2255,7 @@ inline void builder::sanitize_size(std::size_t current_size,
 }
 #endif
 
-[[gnu::always_inline]] inline std::string_view value::string_view_for(
+REFLECT_ALWAYS_INLINE std::string_view value::string_view_for(
     std::uint32_t offset, std::uint32_t length) const noexcept {
   if (doc_ == nullptr) {
     return {};
@@ -2094,7 +2263,7 @@ inline void builder::sanitize_size(std::size_t current_size,
   return doc_->resolve_text(offset, length);
 }
 
-[[gnu::always_inline]] inline std::string_view value::key_view(
+REFLECT_ALWAYS_INLINE std::string_view value::key_view(
     const document::member& member) const noexcept {
   return string_view_for(member.key_offset, member.key_length);
 }
@@ -2141,7 +2310,7 @@ inline const document::member* value::find_member(
 }
 
 template <std::size_t FixedSize>
-[[gnu::always_inline]] inline value value::find_key_fixed(
+REFLECT_ALWAYS_INLINE value value::find_key_fixed(
     const char* key_data) const noexcept {
   const auto* node = raw();
   if (doc_ == nullptr || node == nullptr || node->type != kind::object) {
@@ -2181,7 +2350,7 @@ inline bool value::valid() const noexcept {
   return node_ != nullptr;
 }
 
-[[gnu::always_inline]] inline kind value::type() const noexcept {
+REFLECT_ALWAYS_INLINE kind value::type() const noexcept {
   const auto* node = raw();
   return node == nullptr ? kind::null_value : node->type;
 }
@@ -2249,25 +2418,25 @@ inline bool value::is_negative() const noexcept {
   return false;
 }
 
-[[gnu::always_inline]] inline bool value::is_array() const noexcept {
+REFLECT_ALWAYS_INLINE bool value::is_array() const noexcept {
   return type() == kind::array;
 }
 
-[[gnu::always_inline]] inline bool value::is_object() const noexcept {
+REFLECT_ALWAYS_INLINE bool value::is_object() const noexcept {
   return type() == kind::object;
 }
 
-[[gnu::always_inline]] inline bool value::as_bool() const noexcept {
+REFLECT_ALWAYS_INLINE bool value::as_bool() const noexcept {
   const auto* node = raw();
   return node != nullptr && node->type == kind::boolean && node->flag;
 }
 
-[[gnu::always_inline]] inline std::int64_t value::as_int64() const noexcept {
+REFLECT_ALWAYS_INLINE std::int64_t value::as_int64() const noexcept {
   const auto* node = raw();
   return node != nullptr && node->type == kind::integer ? node->data.integer : 0;
 }
 
-[[gnu::always_inline]] inline double value::as_double() const noexcept {
+REFLECT_ALWAYS_INLINE double value::as_double() const noexcept {
   const auto* node = raw();
   if (node == nullptr) {
     return 0.0;
@@ -2286,7 +2455,7 @@ inline bool value::is_negative() const noexcept {
   return 0.0;
 }
 
-[[gnu::always_inline]] inline std::string_view value::as_string() const noexcept {
+REFLECT_ALWAYS_INLINE std::string_view value::as_string() const noexcept {
   const auto* node = raw();
   if (node == nullptr || node->type != kind::string) {
     return {};
@@ -2331,7 +2500,7 @@ inline result<std::string_view> value::get_string() const {
   return as_string();
 }
 
-[[gnu::always_inline]] inline std::size_t value::size() const noexcept {
+REFLECT_ALWAYS_INLINE std::size_t value::size() const noexcept {
   const auto* node = raw();
   if (node == nullptr) {
     return 0;
@@ -2362,7 +2531,7 @@ inline value value::operator[](std::string_view key) const noexcept {
   return value{doc_, std::uint32_t{0}};
 }
 
-[[gnu::always_inline]] inline value value::operator[](std::size_t index) const noexcept {
+REFLECT_ALWAYS_INLINE value value::operator[](std::size_t index) const noexcept {
   const auto* node = raw();
   if (node == nullptr) {
     return {};
@@ -2388,7 +2557,7 @@ inline value value::operator[](std::string_view key) const noexcept {
   return {};
 }
 
-[[gnu::always_inline]] inline std::string_view value::key_at(std::size_t index) const noexcept {
+REFLECT_ALWAYS_INLINE std::string_view value::key_at(std::size_t index) const noexcept {
   const auto* node = raw();
   if (node == nullptr || node->type != kind::object) {
     return {};
@@ -2463,7 +2632,7 @@ inline value document::operator[](std::string_view key) const noexcept {
 }
 
 template <std::size_t N>
-[[gnu::always_inline]] inline value document::operator[](
+REFLECT_ALWAYS_INLINE value document::operator[](
     const char (&key)[N]) const noexcept {
   return root()[key];
 }
@@ -2569,7 +2738,7 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   }
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::push(document::node node) {
+REFLECT_ALWAYS_INLINE std::uint32_t builder::push(document::node node) {
   if (doc_.nodes_.empty()) {
     REFLECT_ENGINE_INDETERMINATE document::node placeholder;
     placeholder.data.integer = 0;
@@ -2586,7 +2755,7 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   return static_cast<std::uint32_t>(doc_.nodes_.size() - 1);
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::make_null() {
+REFLECT_ALWAYS_INLINE std::uint32_t builder::make_null() {
   REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.integer = 0;
   node.type = kind::null_value;
@@ -2594,7 +2763,7 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   return push(node);
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::make_bool(bool value) {
+REFLECT_ALWAYS_INLINE std::uint32_t builder::make_bool(bool value) {
   REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.integer = 0;
   node.type = kind::boolean;
@@ -2602,7 +2771,7 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   return push(node);
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::make_int64(std::int64_t value) {
+REFLECT_ALWAYS_INLINE std::uint32_t builder::make_int64(std::int64_t value) {
   REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.integer = value;
   node.type = kind::integer;
@@ -2610,7 +2779,7 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   return push(node);
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::make_double(double value) {
+REFLECT_ALWAYS_INLINE std::uint32_t builder::make_double(double value) {
   REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.floating = value;
   node.type = kind::floating;
@@ -2618,7 +2787,7 @@ inline void builder::reserve(std::size_t nodes, std::size_t text_bytes,
   return push(node);
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::make_double_range(std::uint32_t offset,
+REFLECT_ALWAYS_INLINE std::uint32_t builder::make_double_range(std::uint32_t offset,
                                                 std::uint32_t length) {
   REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
@@ -2816,7 +2985,7 @@ inline std::uint32_t builder::bind_source_external(std::string_view source) {
   return document::external_offset_flag;
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::make_string_range(std::uint32_t offset,
+REFLECT_ALWAYS_INLINE std::uint32_t builder::make_string_range(std::uint32_t offset,
                                                 std::uint32_t length) {
   REFLECT_ENGINE_INDETERMINATE document::node node;
   node.data.range.offset = offset;
@@ -2845,22 +3014,22 @@ inline std::string_view builder::text_view(std::uint32_t offset,
   return doc_.resolve_text(offset, length);
 }
 
-[[gnu::always_inline]] inline std::size_t builder::element_mark() const noexcept {
+REFLECT_ALWAYS_INLINE std::size_t builder::element_mark() const noexcept {
   return doc_.elements_.size();
 }
 
-[[gnu::always_inline]] inline void builder::push_element(std::uint32_t index) {
+REFLECT_ALWAYS_INLINE void builder::push_element(std::uint32_t index) {
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   sanitize_size(doc_.elements_.size(), 1);
 #endif
   doc_.elements_.push_back(index);
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::element_at(std::size_t index) const noexcept {
+REFLECT_ALWAYS_INLINE std::uint32_t builder::element_at(std::size_t index) const noexcept {
   return index < doc_.elements_.size() ? doc_.elements_[index] : 0;
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::make_array_since(std::size_t mark) {
+REFLECT_ALWAYS_INLINE std::uint32_t builder::make_array_since(std::size_t mark) {
   if (mark > detail::max_document_storage ||
       doc_.elements_.size() > detail::max_document_storage) {
     throw std::length_error(detail::builder_element_limit_message);
@@ -2879,7 +3048,7 @@ inline std::string_view builder::text_view(std::uint32_t offset,
   return push(node);
 }
 
-[[gnu::always_inline]] inline std::size_t builder::member_mark() const noexcept {
+REFLECT_ALWAYS_INLINE std::size_t builder::member_mark() const noexcept {
   return doc_.members_.size();
 }
 
@@ -2899,7 +3068,7 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
   doc_.members_.push_back(entry);
 }
 
-[[gnu::always_inline]] inline void builder::push_member_range(std::uint32_t key_offset,
+REFLECT_ALWAYS_INLINE void builder::push_member_range(std::uint32_t key_offset,
                                        std::uint32_t key_length,
                                        std::uint32_t value) {
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -2912,7 +3081,7 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
   doc_.members_.push_back(entry);
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::make_object_since(std::size_t mark) {
+REFLECT_ALWAYS_INLINE std::uint32_t builder::make_object_since(std::size_t mark) {
   if (mark > detail::max_document_storage ||
       doc_.members_.size() > detail::max_document_storage) {
     throw std::length_error(detail::builder_member_limit_message);
@@ -2934,7 +3103,7 @@ inline void builder::push_member(std::string_view key, std::uint32_t value) {
   return push(node);
 }
 
-[[gnu::always_inline]] inline std::size_t builder::member_count() const noexcept {
+REFLECT_ALWAYS_INLINE std::size_t builder::member_count() const noexcept {
   return doc_.members_.size();
 }
 
@@ -2996,7 +3165,7 @@ inline bool builder::member_key_equals(std::size_t index, const char* bytes,
   return std::memcmp(existing.data(), bytes, length) == 0;
 }
 
-[[gnu::always_inline]] inline std::size_t builder::find_member_duplicate(
+REFLECT_ALWAYS_INLINE std::size_t builder::find_member_duplicate(
     std::size_t begin, std::size_t end, std::uint32_t key_offset,
     std::uint32_t key_length) const noexcept {
   if (begin >= end || end > doc_.members_.size()) {
@@ -3033,7 +3202,7 @@ inline bool builder::member_key_equals(std::size_t index, const char* bytes,
   return end;
 }
 
-[[gnu::always_inline]] inline bool builder::text_range_equals(
+REFLECT_ALWAYS_INLINE bool builder::text_range_equals(
     std::uint32_t left_offset, std::uint32_t left_length,
     std::uint32_t right_offset, std::uint32_t right_length) const noexcept {
   if (left_length != right_length) {
@@ -3053,7 +3222,7 @@ inline bool builder::member_key_equals(std::size_t index, const char* bytes,
   return std::memcmp(left.data(), right.data(), left_length) == 0;
 }
 
-[[gnu::always_inline]] inline std::uint32_t builder::member_key_offset(std::size_t index) const noexcept {
+REFLECT_ALWAYS_INLINE std::uint32_t builder::member_key_offset(std::size_t index) const noexcept {
   return index < doc_.members_.size() ? doc_.members_[index].key_offset : 0;
 }
 

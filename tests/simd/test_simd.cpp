@@ -3,7 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <source_location>
@@ -1950,6 +1953,47 @@ std::size_t cut_boundary(std::size_t length) { return length >= 64 ? 64 : 0; }
       }
       check_eq(host_word, std::uint32_t{0x34333231U});
       check_eq(reflect::simd::detail::load_u32_le(digits.data()), host_word);
+
+      std::uint64_t reduced = 0;
+      check(reflect::simd::detail::parse_u64_four_digits_word(
+                0x34333231U, reduced),
+            "four-digit word reduction accepts little-endian lanes");
+      check_eq(reduced, std::uint64_t{1234});
+      check(reflect::simd::detail::parse_u64_four_digits_word(
+                0x31323334U, reduced),
+            "reversed four-digit word reduces");
+      check_eq(reduced, std::uint64_t{4321});
+      check(!reflect::simd::detail::parse_u64_four_digits_word(
+                0x2F333231U, reduced),
+            "non-digit four-digit word rejected");
+
+      // The behavioral parse tests above cannot distinguish host-order memcpy
+      // from a little-endian load on little-endian hosts. Pin the four-digit
+      // call site to detail::load_u32_le so a regression to host byte order is
+      // rejected on every host.
+      const std::filesystem::path source_path =
+          std::filesystem::path{REFLECT_SOURCE_DIR} / "src/simd/simd.cppm";
+      std::ifstream source{source_path};
+      check(source.is_open(), "simd source readable");
+      const std::string source_text{
+          std::istreambuf_iterator<char>{source},
+          std::istreambuf_iterator<char>{}};
+      const std::size_t four_start = source_text.find("if (size == 4)");
+      const std::size_t four_end =
+          source_text.find("if (size == 0 || size > 19)", four_start);
+      check(four_start != std::string::npos &&
+                four_end != std::string::npos && four_end > four_start,
+            "four-digit path located in simd source");
+      if (four_start != std::string::npos &&
+          four_end != std::string::npos && four_end > four_start) {
+        const std::string_view four_block{
+            source_text.data() + four_start, four_end - four_start};
+        check(four_block.find("detail::load_u32_le(data)") !=
+                  std::string_view::npos,
+              "four-digit path uses little-endian word load");
+        check(four_block.find("memcpy") == std::string_view::npos,
+              "four-digit path does not assume host byte order");
+      }
 
       struct four_digit_case {
         std::string_view text;

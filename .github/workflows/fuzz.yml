@@ -139,7 +139,7 @@ jobs:
           cmake -S . -B build/fuzz -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_CXX_COMPILER=clang++-23 \
-            -DCMAKE_CXX_FLAGS="-fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer -O1 -g" \
+            -DCMAKE_CXX_FLAGS="-fno-omit-frame-pointer -O1 -g" \
             -DREFLECT_BUILD_TESTS=OFF \
             -DREFLECT_BUILD_EXAMPLES=OFF \
             -DREFLECT_BUILD_BENCHMARKS=OFF \

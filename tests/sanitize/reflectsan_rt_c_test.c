@@ -7,6 +7,9 @@
 
 static int failures = 0;
 
+_Static_assert(REFLECTSAN_RT_ABI_VERSION == 2U,
+               "C ABI version must be 2");
+
 #define CHECK(condition)                                                     \
   do {                                                                       \
     if (!(condition)) {                                                      \
@@ -15,8 +18,18 @@ static int failures = 0;
     }                                                                        \
   } while (0)
 
+static int abi_version_compatible(uint32_t expected_version,
+                                  uint32_t actual_version) {
+  return expected_version == actual_version;
+}
+
 static void test_metadata(void) {
+  CHECK(REFLECTSAN_RT_ABI_VERSION == 2U);
   CHECK(reflectsan_rt_abi_version() == REFLECTSAN_RT_ABI_VERSION);
+  CHECK(reflectsan_rt_abi_version() == 2U);
+  CHECK(abi_version_compatible(REFLECTSAN_RT_ABI_VERSION,
+                               reflectsan_rt_abi_version()) == 1);
+  CHECK(abi_version_compatible(1U, reflectsan_rt_abi_version()) == 0);
   CHECK(strcmp(reflectsan_rt_tool_version(), "0.1.0") == 0);
   CHECK(strcmp(reflectsan_rt_report_schema(), "reflectsan.report.v1") == 0);
   CHECK(strcmp(reflectsan_rt_replay_schema(), "reflectsan.replay.v1") == 0);
@@ -1114,14 +1127,14 @@ static void test_replay_helpers(void) {
   CHECK(reflectsan_rt_replay_sha256(&options, "{\"bad\":1}", 9U, sha,
                                     sizeof(sha)) == 1);
   CHECK(strcmp(sha,
-               "2e8c1023ecf84d13c8ea7af9ebcbbdd5dfa458e66a8b452a5611c9"
-               "bd5a01167e") == 0);
+               "05acb699b1c5a71106ba73d91b051ac79256afc087af2c80df224b98"
+               "6a4834af") == 0);
   char empty_sha[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
   CHECK(reflectsan_rt_replay_sha256(&options, NULL, 0U, empty_sha,
                                     sizeof(empty_sha)) == 1);
   CHECK(strcmp(empty_sha,
-               "37f866794f6064f88cbd876dac8f2e91fc5db8a9de0cb6f36cb7fd2"
-               "1e4b3a0b9") == 0);
+               "09d55703e8386484aa8d87d2020396df8430d834e0df5c292f55c40d"
+               "3dc4a230") == 0);
   CHECK(reflectsan_rt_replay_sha256(&options, "", 0U, empty_sha,
                                     sizeof(empty_sha)) == 1);
   char unchanged[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
@@ -1166,7 +1179,7 @@ static void test_replay_metadata(void) {
   const char* meta_text = capture.data;
   CHECK(strstr(meta_text, "\"schema\":\"reflectsan.replay.v1\"") != NULL);
   CHECK(strstr(meta_text, "\"tool_version\":\"0.1.0\"") != NULL);
-  CHECK(strstr(meta_text, "\"abi_version\":1") != NULL);
+  CHECK(strstr(meta_text, "\"abi_version\":2") != NULL);
   CHECK(strstr(meta_text, "\"mode\":\"ci\"") != NULL);
   CHECK(strstr(meta_text, "\"input_size\":9") != NULL);
   CHECK(strstr(meta_text, "\"sha256\":\"abc\"") != NULL);
