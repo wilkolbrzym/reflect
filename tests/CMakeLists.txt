@@ -22,6 +22,7 @@ target_sources(
     engine/test_reflection_inheritance.cpp
     architecture/test_architecture.cpp
     conformance/test_conformance.cpp
+    conformance/test_json_corpus.cpp
     engine/test_format.cpp
     sanitize/test_sanitize.cpp
     sanitize/test_report_limits.cpp
@@ -129,6 +130,25 @@ foreach(test_name IN LISTS reflect_test_names)
       TIMEOUT ${test_timeout}
   )
 endforeach()
+
+add_executable(
+  reflect_dom_padded_allocation_tests
+  dom/allocation_test.cpp
+)
+target_link_libraries(
+  reflect_dom_padded_allocation_tests
+  PRIVATE reflect::reflect
+)
+add_test(
+  NAME dom.padded_string.allocation
+  COMMAND reflect_dom_padded_allocation_tests
+)
+set_tests_properties(
+  dom.padded_string.allocation
+  PROPERTIES
+    LABELS "unit;dom"
+    TIMEOUT 120
+)
 
 message(STATUS "Registered ${reflect_test_count} focused Reflect tests with CTest")
 

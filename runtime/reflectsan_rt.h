@@ -317,6 +317,12 @@ typedef struct reflectsan_rt_report_state {
       entries[REFLECTSAN_RT_REPORT_ENTRY_CAPACITY];
 } reflectsan_rt_report_state;
 
+/*
+ * Report entry sequences are assigned per thread_id starting at zero over
+ * retained entries; next_sequence stays in the fixed layout as the total
+ * retained-entry counter.
+ */
+
 typedef int (*reflectsan_rt_report_write_function)(void* context,
                                                     const char* data,
                                                     size_t size);

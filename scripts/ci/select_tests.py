@@ -692,6 +692,7 @@ TEST_LABEL_MAP = {
     "tests/simd/test_perf_simd.cpp": {"perf_simd"},
     "tests/architecture/test_architecture.cpp": {"style", "architecture"},
     "tests/conformance/test_conformance.cpp": {"conformance"},
+    "tests/conformance/test_json_corpus.cpp": {"conformance"},
 }
 
 
@@ -781,6 +782,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
     test_labels = TEST_LABEL_MAP.get(path)
     if test_labels is not None:
         return True, set(test_labels)
+    if path.startswith("tests/conformance/json_corpus/"):
+        return True, {"conformance"}
     if path.startswith("tests/"):
         return True, {FULL}
     if path.startswith("examples/"):

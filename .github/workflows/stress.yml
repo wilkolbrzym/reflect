@@ -156,7 +156,7 @@ jobs:
           set -e
           elapsed_seconds=$((SECONDS - start_seconds))
           tail -100 stress.log || true
-          if [[ "${status}" -eq 124 ]]; then
+          if [[ "${status}" -eq 124 || "${status}" -eq 137 ]]; then
             if (( elapsed_seconds < budget_seconds )); then
               echo "::error::stress loop timed out before its ${budget_minutes}-minute budget deadline"
               exit "${status}"
