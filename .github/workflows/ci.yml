@@ -110,6 +110,9 @@ jobs:
       - name: Test CI gate
         run: python3 scripts/ci/test_ci_gate.py
 
+      - name: Test automerge controller
+        run: python3 scripts/ci/test_automerge.py
+
       - name: Select tests
         id: select
         shell: bash

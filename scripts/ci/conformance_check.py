@@ -421,6 +421,19 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
         }
         if budgets["job_timeouts"] != expected_timeouts:
             errors.append("ci manifest budget model drift: job_timeouts")
+        automerge_config = manifest.get("automerge", {})
+        manifest_labels = manifest["labels"]
+        selector_parity = [
+            ("default_merge_policy", manifest_labels["default_merge_policy"], select_tests.DEFAULT_MERGE_POLICY),
+            ("merge_conflict", manifest_labels["merge_conflict"], select_tests.MERGE_CONFLICT_POLICY),
+            ("required_label", automerge_config.get("required_label"), select_tests.MERGE_INSTRUCTION_LABEL),
+            ("hold_label", automerge_config.get("hold_label"), select_tests.HOLD_MERGE_LABEL),
+            ("merge_method", automerge_config.get("merge_method"), select_tests.DEFAULT_MERGE_POLICY),
+            ("merge_choices", manifest_labels["merge_choices"], select_tests.MERGE_LABELS),
+        ]
+        for name, manifest_value, selector_value in selector_parity:
+            if manifest_value != selector_value:
+                errors.append(f"ci manifest selector parity drift: {name}")
     except Exception as problem:
         errors.append(f"cannot verify budget model parity: {problem}")
 
@@ -947,6 +960,70 @@ def check_workflow_runners(root: Path, errors: list[str]) -> None:
     errors.extend(workflow_runners.check_workflow_runners(root))
 
 
+def check_automerge_workflow(root: Path, errors: list[str]) -> None:
+    """Verify the automerge workflow is safe, serialized, and manifest-wired."""
+    workflow_path = root / ".github" / "workflows" / "automerge.yml"
+    workflow = read(workflow_path)
+    if not workflow:
+        errors.append("missing .github/workflows/automerge.yml")
+        return
+    manifest_path = root / ".github" / "ci_manifest.json"
+    try:
+        manifest = json.loads(read(manifest_path))
+    except json.JSONDecodeError:
+        return
+    config = manifest.get("automerge")
+    if not isinstance(config, dict):
+        return
+    trigger_workflow = config.get("trigger_workflow")
+    schedule_minutes = config.get("schedule_minutes")
+    required_items = (
+        "workflow_run:",
+        f'workflows: ["{trigger_workflow}"]',
+        "types: [completed]",
+        "schedule:",
+        "workflow_dispatch:",
+        "--dry-run",
+        "scripts/ci/test_automerge.py",
+        "scripts/ci/automerge.py",
+        "ref: main",
+        "persist-credentials: false",
+        "group: automerge",
+        "cancel-in-progress: false",
+        "contents: write",
+        "pull-requests: write",
+        "actions: read",
+        "checks: read",
+        "statuses: read",
+        "--repository",
+        "--summary-file",
+    )
+    for required in required_items:
+        if required not in workflow:
+            errors.append(f"automerge.yml missing required item: {required}")
+    if "pull_request_target:" in workflow or re.search(
+        r"(?m)^  pull_request:", workflow
+    ):
+        errors.append("automerge.yml must not run on pull_request or pull_request_target")
+    if "github.event.pull_request" in workflow or "github.head_ref" in workflow:
+        errors.append("automerge.yml must not use pull request event context")
+    if "write-all" in workflow or "administration:" in workflow:
+        errors.append("automerge.yml must use least-privilege permissions")
+    if "force" in workflow or "--admin" in workflow:
+        errors.append("automerge.yml must not request force or admin actions")
+    if isinstance(schedule_minutes, int):
+        if schedule_minutes == 60:
+            cron = "0 * * * *"
+        elif schedule_minutes == 1:
+            cron = "* * * * *"
+        else:
+            cron = f"*/{schedule_minutes} * * * *"
+        if f'cron: "{cron}"' not in workflow:
+            errors.append(
+                f"automerge.yml schedule must match manifest schedule_minutes: {cron}"
+            )
+
+
 def check_ci(root: Path, errors: list[str]) -> None:
     ci = read(root / ".github" / "workflows" / "ci.yml")
     for required in (
@@ -962,6 +1039,7 @@ def check_ci(root: Path, errors: list[str]) -> None:
         "test_workflow_budget.py",
         "test_workflow_runners.py",
         "test_ci_gate.py",
+        "test_automerge.py",
         "conformance_check.py",
         "scripts/ci/ci_gate.py",
         "--labels-file",
@@ -1170,6 +1248,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_workflow_runners(root, errors)
     check_reflectsan_workflow(root, errors)
     check_release_policy(root, errors)
+    check_automerge_workflow(root, errors)
     check_avx2_fastpaths(root, errors)
     check_embedded_cmake_paths(root, errors)
     check_benchmark_workflow_paths(root, errors)

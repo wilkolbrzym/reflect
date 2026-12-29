@@ -113,6 +113,87 @@ def main() -> int:
     )
 
     expect_error(
+        "automerge workflow missing",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").unlink(),
+        "missing .github/workflows/automerge.yml",
+    )
+    expect_error(
+        "automerge workflow pull request target",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace("on:\n  workflow_run:", "on:\n  pull_request_target:\n  workflow_run:"),
+            encoding="utf-8",
+        ),
+        "must not run on pull_request or pull_request_target",
+    )
+    expect_error(
+        "automerge workflow schedule drift",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace('cron: "*/15 * * * *"', 'cron: "*/10 * * * *"'),
+            encoding="utf-8",
+        ),
+        "automerge.yml schedule must match manifest schedule_minutes",
+    )
+    expect_error(
+        "automerge workflow serialization disabled",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace("cancel-in-progress: false", "cancel-in-progress: true"),
+            encoding="utf-8",
+        ),
+        "automerge.yml missing required item: cancel-in-progress: false",
+    )
+    expect_error(
+        "automerge workflow persistent credentials",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace("persist-credentials: false", "persist-credentials: true"),
+            encoding="utf-8",
+        ),
+        "automerge.yml missing required item: persist-credentials: false",
+    )
+    expect_error(
+        "automerge workflow admin action",
+        lambda root: (root / ".github" / "workflows" / "automerge.yml").write_text(
+            (root / ".github" / "workflows" / "automerge.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "python3 scripts/ci/automerge.py",
+                "python3 scripts/ci/automerge.py --admin",
+            ),
+            encoding="utf-8",
+        ),
+        "must not request force or admin actions",
+    )
+    def mutate_automerge_instruction(root) -> None:
+        path = root / ".github" / "ci_manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["labels"]["merge_instruction"] = "merge now"
+        data["automerge"]["required_label"] = "merge now"
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    expect_error(
+        "automerge selector parity drift",
+        mutate_automerge_instruction,
+        "ci manifest selector parity drift: required_label",
+    )
+    expect_error(
+        "automerge self-test missing from CI",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace("python3 scripts/ci/test_automerge.py", "echo skipped"),
+            encoding="utf-8",
+        ),
+        "ci.yml missing required self-test: scripts/ci/test_automerge.py",
+    )
+
+    expect_error(
         "duplicate marker",
         lambda root: (root / "tests" / "conformance" / "test_conformance.cpp").write_text(
             (root / "tests" / "conformance" / "test_conformance.cpp").read_text(encoding="utf-8")
