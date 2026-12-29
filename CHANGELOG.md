@@ -124,6 +124,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, tests:** Tests: Cover witness fatal and fuzz allocation failures ([#549](https://github.com/wilkolbrzym/reflect/pull/549)).
 - **ci, docs, repo, tooling:** CI: Add deterministic fail-closed automerge pipeline ([#561](https://github.com/wilkolbrzym/reflect/pull/561)).
 - **ci, docs, json, tooling:** CI: Align selector and manifest test plans ([#516](https://github.com/wilkolbrzym/reflect/pull/516)).
+- **build, ci, docs, json, tests, tooling:** Tests: Add deterministic conformance corpus ([#564](https://github.com/wilkolbrzym/reflect/pull/564)).
 
 ### Fixed
 
@@ -172,6 +173,9 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, docs, json, tests:** Propagate allocation failures in ondemand and padded_string ([#534](https://github.com/wilkolbrzym/reflect/pull/534)).
 - **api, docs, tooling:** Preserve plugin manifest and typed load proofs ([#537](https://github.com/wilkolbrzym/reflect/pull/537)).
 - **ci, docs, tooling:** Harden workflow validation, ReflectSan bounds, and concurrency ([#515](https://github.com/wilkolbrzym/reflect/pull/515)).
+- **api, build, docs, json, tests:** Allocate padded_string storage once ([#391](https://github.com/wilkolbrzym/reflect/pull/391)).
+- **ci, tooling:** Handle SIGKILL timeout status in stress workflow ([#392](https://github.com/wilkolbrzym/reflect/pull/392)).
+- **api, docs, tests, tooling:** Assign report sequences per thread ([#393](https://github.com/wilkolbrzym/reflect/pull/393)).
 
 ### Security
 
