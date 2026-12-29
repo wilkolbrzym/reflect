@@ -176,19 +176,27 @@ struct builder_options {
   std::size_t max_depth = 512;
 };
 
-// Fluent, exception-free JSON construction API.
+// Fluent JSON construction API.
 //
 // Values are emitted directly into engine document storage while an explicit
-// frame stack tracks open containers. Structural misuse (keys outside
-// objects, closing the wrong container, duplicate keys, exceeding max_depth,
-// non-finite numbers, values after the root value) latches the first error;
-// all subsequent chained operations become no-ops. Inspect state with
-// ok(), failed(), error(), complete(), empty(), depth(), and clear().
+// frame stack tracks open containers; temporary entry, element, and key-byte
+// buffers accumulate pending container contents until the container closes.
+// Structural misuse (keys outside objects, closing the wrong container,
+// duplicate keys, exceeding max_depth, non-finite numbers, values after the
+// root value) latches the first error; all subsequent chained operations become
+// no-ops. Inspect state with ok(), failed(), error(), complete(), empty(),
+// depth(), and clear().
 //
 // The builder preserves insertion order exactly. build() and str() consume the
 // completed value and reset the builder for reuse; clear() discards any
 // partial or failed state. Errors from build() due to unfinished input do not
 // latch, so the caller may finish the document and call build() again.
+//
+// The builder is not exception-free: it shares engine::builder's 32-bit node,
+// text, element, and member storage limits, so container finalization and
+// build()/str() can throw std::length_error, and allocation failures from
+// staging or document storage can propagate. Exceptions thrown during value<T>
+// conversion are caught and latched as sticky errors.
 class builder {
  private:
   enum class pending_action : std::uint8_t {
