@@ -114,24 +114,34 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86|X86)$")
     src/simd/avx2.cppm
     src/simd/avx512.cppm
   )
+  # Compile x86 intrinsic kernels in private module implementation units so
+  # installed module interfaces stay free of target-dependent attributes and
+  # per-source compiler flags.
+  set(
+    REFLECT_SIMD_IMPLEMENTATION_SOURCES
+    src/simd/sse2_impl.cpp
+    src/simd/sse42_impl.cpp
+    src/simd/avx2_impl.cpp
+    src/simd/avx512_impl.cpp
+  )
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     set_source_files_properties(
-      src/simd/sse42.cppm
+      src/simd/sse42_impl.cpp
       PROPERTIES COMPILE_OPTIONS "-msse4.2"
     )
     set_source_files_properties(
-      src/simd/avx2.cppm
+      src/simd/avx2_impl.cpp
       PROPERTIES COMPILE_OPTIONS "-mavx2"
     )
     set_source_files_properties(
-      src/simd/avx512.cppm
+      src/simd/avx512_impl.cpp
       PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw"
     )
   endif()
   if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND
      CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
     set_source_files_properties(
-      src/simd/sse2.cppm
+      src/simd/sse2_impl.cpp
       PROPERTIES COMPILE_OPTIONS "-msse2"
     )
   endif()
@@ -209,6 +219,14 @@ function(reflect_configure_library target)
       "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/scanner_impl.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/formats/json/float_format_tables.cpp"
   )
+  if(REFLECT_SIMD_IMPLEMENTATION_SOURCES)
+    set(simd_implementation_sources "")
+    foreach(source IN LISTS REFLECT_SIMD_IMPLEMENTATION_SOURCES)
+      list(APPEND simd_implementation_sources
+           "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+    endforeach()
+    target_sources(${target} PRIVATE ${simd_implementation_sources})
+  endif()
 
   target_compile_features(${target} PUBLIC cxx_std_26)
 

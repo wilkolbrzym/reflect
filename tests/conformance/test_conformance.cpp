@@ -95,12 +95,21 @@ std::vector<std::string> cmake_module_paths() {
   std::vector<std::string> paths;
   std::size_t pos = 0;
   while ((pos = cmake.find("src/", pos)) != std::string::npos) {
-    const std::size_t end = cmake.find(".cppm", pos);
-    if (end == std::string::npos) {
-      break;
+    std::size_t end = pos;
+    while (end < cmake.size()) {
+      const unsigned char character =
+          static_cast<unsigned char>(cmake[end]);
+      if (std::isspace(character) != 0 || cmake[end] == '"' ||
+          cmake[end] == ')' || cmake[end] == ';') {
+        break;
+      }
+      ++end;
     }
-    paths.push_back(cmake.substr(pos, end + 5 - pos));
-    pos = end + 5;
+    const std::string_view token{cmake.data() + pos, end - pos};
+    if (token.ends_with(".cppm")) {
+      paths.emplace_back(token);
+    }
+    pos = end > pos ? end : pos + 1;
   }
   return paths;
 }
