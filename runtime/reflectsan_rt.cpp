@@ -3,9 +3,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <new>
 #include <string>
 #include <string_view>
 
@@ -3602,137 +3604,148 @@ int reflectsan_rt_replay_write_artifact(
                      "invalid argument");
     return 0;
   }
-  if (!valid_mode(options->mode)) {
-    set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
-                     "invalid mode");
+  try {
+    if (!valid_mode(options->mode)) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
+                       "invalid mode");
+      return 0;
+    }
+    if (std::memchr(options->artifact_dir, '\0',
+                    sizeof(options->artifact_dir)) == nullptr) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
+                       "artifact_dir is not NUL-terminated");
+      return 0;
+    }
+    if (options->artifact_dir[0] == '\0') {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_ARTIFACT_DIR_REQUIRED,
+                       "artifact_dir is required");
+      return 0;
+    }
+    char sha256[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
+    replay_compute_sha256(*options, input, input_size, sha256);
+    const std::filesystem::path root{options->artifact_dir};
+    const std::filesystem::path directory = root / sha256;
+    std::error_code filesystem_error;
+    std::filesystem::create_directories(directory, filesystem_error);
+    if (filesystem_error) {
+      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                       "failed to create artifact directory");
+      return 0;
+    }
+    const std::size_t declared_size =
+        declared_input_size == REFLECTSAN_RT_NO_VALUE
+            ? input_size
+            : declared_input_size;
+    const std::filesystem::path input_path = directory / "input.bin";
+    {
+      std::ofstream stream{input_path, std::ios::binary | std::ios::trunc};
+      if (!stream) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write input.bin");
+        return 0;
+      }
+      if (input_size != 0U) {
+        stream.write(static_cast<const char*>(input),
+                     static_cast<std::streamsize>(input_size));
+      }
+      stream.close();
+      if (!stream) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write input.bin");
+        return 0;
+      }
+    }
+    const std::filesystem::path report_path = directory / "report.json";
+    {
+      std::ofstream stream{report_path, std::ios::binary | std::ios::trunc};
+      if (!stream) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write report.json");
+        return 0;
+      }
+      report_stream_sink<4096> sink{};
+      sink.write = replay_write_file_chunk;
+      sink.context = &stream;
+      report_append_json(sink, *report,
+                         std::string_view{replay_mode_name(options->mode)},
+                         declared_size);
+      if (!sink.finish()) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write report.json");
+        return 0;
+      }
+      stream.close();
+      if (!stream) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write report.json");
+        return 0;
+      }
+    }
+    const std::filesystem::path meta_path = directory / "meta.json";
+    {
+      std::ofstream stream{meta_path, std::ios::binary | std::ios::trunc};
+      if (!stream) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write meta.json");
+        return 0;
+      }
+      report_stream_sink<4096> sink{};
+      sink.write = replay_write_file_chunk;
+      sink.context = &stream;
+      replay_append_meta_json(sink, *options, *report, input_size,
+                              std::string_view{sha256});
+      if (!sink.finish()) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write meta.json");
+        return 0;
+      }
+      stream.close();
+      if (!stream) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write meta.json");
+        return 0;
+      }
+    }
+    const std::filesystem::path command_path = directory / "command.txt";
+    {
+      std::ofstream stream{command_path, std::ios::binary | std::ios::trunc};
+      if (!stream) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write command.txt");
+        return 0;
+      }
+      report_stream_sink<4096> sink{};
+      sink.write = replay_write_file_chunk;
+      sink.context = &stream;
+      replay_append_command_text(sink, *options);
+      sink.push_back('\n');
+      if (!sink.finish()) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write command.txt");
+        return 0;
+      }
+      stream.close();
+      if (!stream) {
+        set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
+                         "failed to write command.txt");
+        return 0;
+      }
+    }
+    copy_truncated(artifact->sha256, sizeof(artifact->sha256),
+                   std::string_view{sha256});
+    const std::string directory_text = directory.string();
+    copy_truncated(artifact->directory, sizeof(artifact->directory),
+                   directory_text);
+    clear_replay_error(error);
+    return 1;
+  } catch (const std::bad_alloc&) {
+    set_replay_error(error, REFLECTSAN_RT_REPLAY_ALLOCATION_FAILURE,
+                     "failed to allocate replay artifact memory");
     return 0;
-  }
-  if (std::memchr(options->artifact_dir, '\0',
-                  sizeof(options->artifact_dir)) == nullptr) {
-    set_replay_error(error, REFLECTSAN_RT_REPLAY_INVALID_ARGUMENT,
-                     "artifact_dir is not NUL-terminated");
-    return 0;
-  }
-  if (options->artifact_dir[0] == '\0') {
-    set_replay_error(error, REFLECTSAN_RT_REPLAY_ARTIFACT_DIR_REQUIRED,
-                     "artifact_dir is required");
-    return 0;
-  }
-  char sha256[REFLECTSAN_RT_REPLAY_SHA256_CAPACITY];
-  replay_compute_sha256(*options, input, input_size, sha256);
-  const std::filesystem::path root{options->artifact_dir};
-  const std::filesystem::path directory = root / sha256;
-  std::error_code filesystem_error;
-  std::filesystem::create_directories(directory, filesystem_error);
-  if (filesystem_error) {
+  } catch (...) {
     set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                     "failed to create artifact directory");
+                     "replay artifact write failed");
     return 0;
   }
-  const std::size_t declared_size =
-      declared_input_size == REFLECTSAN_RT_NO_VALUE ? input_size
-                                                    : declared_input_size;
-  const std::filesystem::path input_path = directory / "input.bin";
-  {
-    std::ofstream stream{input_path, std::ios::binary | std::ios::trunc};
-    if (!stream) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write input.bin");
-      return 0;
-    }
-    if (input_size != 0U) {
-      stream.write(static_cast<const char*>(input),
-                   static_cast<std::streamsize>(input_size));
-    }
-    stream.close();
-    if (!stream) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write input.bin");
-      return 0;
-    }
-  }
-  const std::filesystem::path report_path = directory / "report.json";
-  {
-    std::ofstream stream{report_path, std::ios::binary | std::ios::trunc};
-    if (!stream) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write report.json");
-      return 0;
-    }
-    report_stream_sink<4096> sink{};
-    sink.write = replay_write_file_chunk;
-    sink.context = &stream;
-    report_append_json(sink, *report,
-                       std::string_view{replay_mode_name(options->mode)},
-                       declared_size);
-    if (!sink.finish()) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write report.json");
-      return 0;
-    }
-    stream.close();
-    if (!stream) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write report.json");
-      return 0;
-    }
-  }
-  const std::filesystem::path meta_path = directory / "meta.json";
-  {
-    std::ofstream stream{meta_path, std::ios::binary | std::ios::trunc};
-    if (!stream) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write meta.json");
-      return 0;
-    }
-    report_stream_sink<4096> sink{};
-    sink.write = replay_write_file_chunk;
-    sink.context = &stream;
-    replay_append_meta_json(sink, *options, *report, input_size,
-                            std::string_view{sha256});
-    if (!sink.finish()) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write meta.json");
-      return 0;
-    }
-    stream.close();
-    if (!stream) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write meta.json");
-      return 0;
-    }
-  }
-  const std::filesystem::path command_path = directory / "command.txt";
-  {
-    std::ofstream stream{command_path, std::ios::binary | std::ios::trunc};
-    if (!stream) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write command.txt");
-      return 0;
-    }
-    report_stream_sink<4096> sink{};
-    sink.write = replay_write_file_chunk;
-    sink.context = &stream;
-    replay_append_command_text(sink, *options);
-    sink.push_back('\n');
-    if (!sink.finish()) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write command.txt");
-      return 0;
-    }
-    stream.close();
-    if (!stream) {
-      set_replay_error(error, REFLECTSAN_RT_REPLAY_FILESYSTEM_ERROR,
-                       "failed to write command.txt");
-      return 0;
-    }
-  }
-  copy_truncated(artifact->sha256, sizeof(artifact->sha256),
-                 std::string_view{sha256});
-  const std::string directory_text = directory.string();
-  copy_truncated(artifact->directory, sizeof(artifact->directory),
-                 directory_text);
-  clear_replay_error(error);
-  return 1;
 }
 }  // extern "C"
