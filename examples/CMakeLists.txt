@@ -2,6 +2,7 @@ function(reflect_add_example name source domain)
   set(target "reflect_example_${name}")
   add_executable(${target} ${source})
   target_link_libraries(${target} PRIVATE reflect::reflect)
+  reflect_enable_project_warnings(${target})
   if(REFLECT_BUILD_TESTS)
     add_test(
       NAME "examples.${name}"
