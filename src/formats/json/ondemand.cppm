@@ -1712,7 +1712,8 @@ class document {
         validate_utf8_(other.validate_utf8_),
         lookup_cache_(std::move(other.lookup_cache_)),
         lookup_cache_next_(other.lookup_cache_next_),
-        position_cache_(std::move(other.position_cache_)) {
+        position_cache_(std::move(other.position_cache_)),
+        location_cache_(std::move(other.location_cache_)) {
     refresh_token_view();
     other.tokens_ = nullptr;
     other.token_count_ = 0;
@@ -1728,6 +1729,7 @@ class document {
       lookup_cache_ = std::move(other.lookup_cache_);
       lookup_cache_next_ = other.lookup_cache_next_;
       position_cache_ = std::move(other.position_cache_);
+      location_cache_ = std::move(other.location_cache_);
       refresh_token_view();
       other.tokens_ = nullptr;
       other.token_count_ = 0;
@@ -1744,7 +1746,10 @@ class document {
       const engine::format::parse_options& options = {});
 
   // Internal: used by owning_document after moving its backing storage.
-  void rebind_input(std::string_view input) noexcept { input_ = input; }
+  void rebind_input(std::string_view input) noexcept {
+    input_ = input;
+    location_cache_.reset();
+  }
 
   std::string_view input() const noexcept { return input_; }
   std::size_t size() const noexcept { return input_.size(); }
@@ -2071,6 +2076,7 @@ class document {
                            std::uint32_t container_index,
                            std::size_t target_index, bool object_keys,
                            std::uint32_t& out_token) const noexcept;
+  void locate_error(engine::error& out) const noexcept;
 
   std::string_view input_;
   scanner::structural_index index_;
@@ -2100,13 +2106,16 @@ class document {
   // duplicate policy remain authoritative on every probe. Cache mutation is
   // synchronized per cache so concurrent const readers may share a document;
   // the locks are initialized clear by the destination on moves, which
-  // require exclusive access.
+  // require exclusive access. location_cache_ reuses the incremental locator
+  // cursor for repeated failure diagnostics and its lock is a leaf.
   mutable std::atomic_flag decode_cache_lock_ = ATOMIC_FLAG_INIT;
   mutable std::atomic_flag lookup_cache_lock_ = ATOMIC_FLAG_INIT;
   mutable std::atomic_flag position_cache_lock_ = ATOMIC_FLAG_INIT;
+  mutable std::atomic_flag location_cache_lock_ = ATOMIC_FLAG_INIT;
   mutable std::array<lookup_cache_slot, cache_slots> lookup_cache_;
   mutable std::uint32_t lookup_cache_next_ = 0;
   mutable std::array<position_cache_slot, cache_slots> position_cache_;
+  mutable engine::error_location_cache location_cache_;
 };
 
 // Raw string token handle with both raw (still escaped) and decoded views.
@@ -2384,6 +2393,14 @@ struct value_access {
   static engine::format::duplicate_keys policy_of(const document& doc) noexcept {
     return doc.duplicate_policy_;
   }
+
+  static void locate_error(const value& input, engine::error& out) noexcept {
+    if (input.doc_ != nullptr) {
+      input.doc_->locate_error(out);
+    } else {
+      engine::locate_error(std::string_view{}, out);
+    }
+  }
 };
 
 [[nodiscard]] inline std::unexpected<engine::error> fail_on(
@@ -2391,7 +2408,7 @@ struct value_access {
     std::string path = {}) {
   engine::error out{input.offset(), std::move(message), code, 0, 0,
                     std::move(path)};
-  engine::locate_error(input.source(), out);
+  value_access::locate_error(input, out);
   return std::unexpected<engine::error>{std::move(out)};
 }
 
@@ -4333,6 +4350,11 @@ inline engine::result<document> document::parse(
   doc.duplicate_policy_ = options.duplicates;
   doc.validate_utf8_ = options.validate_utf8;
   return doc;
+}
+
+inline void document::locate_error(engine::error& out) const noexcept {
+  const cache_guard guard{location_cache_lock_};
+  engine::locate_error(input_, out, location_cache_);
 }
 
 inline value document::root() const noexcept {
