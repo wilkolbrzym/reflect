@@ -1161,7 +1161,10 @@ struct replay_artifact {
 };
 
 // Write input.bin, report.json, meta.json, and command.txt under
-// <artifact_dir>/<sha256>/. Returns an empty result on filesystem failure.
+// <artifact_dir>/<sha256>/. All four files are staged in a temporary sibling
+// directory and published with a rename; on failure the staging directory is
+// removed and no partial artifact directory is left behind. Returns an empty
+// result on filesystem failure.
 inline replay_artifact write_replay_artifact(
     const runtime_options& options, const core::report_builder& report,
     std::string_view input, std::size_t input_size = core::no_value) {
@@ -1172,8 +1175,17 @@ inline replay_artifact write_replay_artifact(
   artifact.sha256 = replay_sha256(options, input);
   const std::filesystem::path root = options.artifact_dir;
   const std::filesystem::path directory = root / artifact.sha256;
+  const std::filesystem::path staging =
+      root / ("." + artifact.sha256 + ".tmp");
+  const std::filesystem::path backup =
+      root / ("." + artifact.sha256 + ".bak");
+  const auto remove_staging = [&staging]() {
+    std::error_code cleanup_error;
+    std::filesystem::remove_all(staging, cleanup_error);
+  };
+  remove_staging();
   std::error_code error;
-  std::filesystem::create_directories(directory, error);
+  std::filesystem::create_directories(staging, error);
   if (error) {
     return {};
   }
@@ -1188,20 +1200,82 @@ inline replay_artifact write_replay_artifact(
   command_text.push_back('\n');
   const auto write_file = [&](const char* name,
                               std::string_view content) -> bool {
-    std::ofstream stream{directory / name,
+    std::ofstream stream{staging / name,
                          std::ios::binary | std::ios::trunc};
     if (!stream) {
       return false;
     }
     stream.write(content.data(),
                  static_cast<std::streamsize>(content.size()));
+    stream.close();
     return static_cast<bool>(stream);
   };
   if (!write_file("input.bin", input) ||
       !write_file("report.json", report_json) ||
       !write_file("meta.json", meta_json) ||
       !write_file("command.txt", command_text)) {
+    remove_staging();
     return {};
+  }
+  constexpr std::array<const char*, 4> artifact_files{
+      "input.bin", "report.json", "meta.json", "command.txt"};
+  std::error_code status_error;
+  const std::filesystem::file_status final_status =
+      std::filesystem::symlink_status(directory, status_error);
+  if (status_error &&
+      status_error != std::errc::no_such_file_or_directory) {
+    remove_staging();
+    return {};
+  }
+  const bool final_exists =
+      status_error != std::errc::no_such_file_or_directory &&
+      final_status.type() != std::filesystem::file_type::not_found;
+  if (final_exists &&
+      final_status.type() != std::filesystem::file_type::directory) {
+    remove_staging();
+    return {};
+  }
+  if (final_exists) {
+    for (const char* name : artifact_files) {
+      std::error_code entry_error;
+      const std::filesystem::file_status entry_status =
+          std::filesystem::symlink_status(directory / name, entry_error);
+      if (entry_error == std::errc::no_such_file_or_directory) {
+        continue;
+      }
+      if (entry_error ||
+          (entry_status.type() != std::filesystem::file_type::not_found &&
+           entry_status.type() != std::filesystem::file_type::regular)) {
+        remove_staging();
+        return {};
+      }
+    }
+    std::error_code backup_error;
+    std::filesystem::remove_all(backup, backup_error);
+    if (backup_error) {
+      remove_staging();
+      return {};
+    }
+    std::filesystem::rename(directory, backup, error);
+    if (error) {
+      remove_staging();
+      return {};
+    }
+    std::filesystem::rename(staging, directory, error);
+    if (error) {
+      std::error_code restore_error;
+      std::filesystem::rename(backup, directory, restore_error);
+      remove_staging();
+      return {};
+    }
+    std::error_code remove_error;
+    std::filesystem::remove_all(backup, remove_error);
+  } else {
+    std::filesystem::rename(staging, directory, error);
+    if (error) {
+      remove_staging();
+      return {};
+    }
   }
   artifact.directory = directory.string();
   return artifact;
