@@ -93,6 +93,23 @@ Updating only the front of the queue minimizes invalidated CI runs and avoids
 starting branch CI for candidates that would be invalidated again by an earlier
 merge.
 
+Branch updates use a dedicated credential. The controller creates a separate
+GitHub API client authenticated with the `AUTOMERGE_UPDATE_TOKEN` repository
+secret (or `--update-token` for explicit local runs) and uses that client only
+for the `update-branch` call. The update commit is authored by the collaborator
+account, so GitHub starts the pull request workflow normally instead of
+creating a bot-actor run that ends in `action_required`. All reads, check and
+workflow verification, squash merges, and branch deletions continue to use
+`GITHUB_TOKEN` (`github.token`); normal merges therefore remain bot-token
+operations and do not start duplicate push-triggered CI runs.
+
+If a branch update is required and `AUTOMERGE_UPDATE_TOKEN` is unset or empty,
+the controller fails closed with a `config:missing:update-token` error before
+calling the update API and never falls back to `GITHUB_TOKEN`. Dry-run
+classification reports `would-update` without requiring the update credential.
+Neither token is written to the JSON result, step summary, annotations, or
+errors.
+
 ## Retry and backoff
 
 Transient API failures (network errors, timeouts, HTTP 429 and 5xx, and rate
@@ -122,6 +139,18 @@ runner and least-privilege permissions: `contents: write` for squash merge,
 branch update, and branch deletion; `pull-requests: write` for pull request
 mutations; and read-only `actions`, `checks`, and `statuses` for verification.
 
+The reconciliation step maps two credentials explicitly:
+
+- `GITHUB_TOKEN: ${{ github.token }}` for reads, check and workflow
+  verification, squash merges, and branch deletion;
+- `AUTOMERGE_UPDATE_TOKEN: ${{ secrets.AUTOMERGE_UPDATE_TOKEN }}` for
+  `update-branch` only.
+
+The repository secret must hold a collaborator token permitted to update pull
+request branches (write access to repository contents and pull requests). It
+is passed only to the separate update client and is never used for merges or
+deletions.
+
 ## Configuration
 
 The contract lives in `.github/ci_manifest.json` under `automerge`:
@@ -138,6 +167,7 @@ The contract lives in `.github/ci_manifest.json` under `automerge`:
   "delete_branch": true,
   "max_merges_per_run": 1,
   "update_branch": true,
+  "update_token_env": "AUTOMERGE_UPDATE_TOKEN",
   "schedule_minutes": 15,
   "retry": {
     "max_attempts": 3,
@@ -168,6 +198,11 @@ reasons.
   the latest check run and workflow run are used.
 - **Waiting or behind**: wait for the current CI run to finish or for the next
   scheduled run to update the branch. Do not merge manually with stale checks.
+- **Missing update credential**: configure the `AUTOMERGE_UPDATE_TOKEN`
+  repository secret with a collaborator token, or pass `--update-token` for a
+  local run. The controller fails closed before updating, performs no mutation,
+  and never falls back to `GITHUB_TOKEN`; a dry run still classifies the pull
+  request as `would-update`.
 - **Hold**: add `do not merge` to stop automerge immediately. The pull request
   remains visible as blocked in the summary until the label is removed.
 - **Transient API failure**: the controller retries with bounded backoff, then
@@ -178,7 +213,8 @@ reasons.
   manually if needed; the pull request is already merged.
 - **Manual dry run**: dispatch `Automerge` with `dry_run=true` or run
   `python3 scripts/ci/automerge.py --repository wilkolbrzym/reflect --dry-run`
-  with a read-scoped token to inspect classification without mutations.
+  with a read-scoped token to inspect classification without mutations. A dry
+  run does not require an update token.
 
 To disable automerge for a pull request, remove `merge when green` or add
 `do not merge`. Never force-push or merge with admin override; protected-branch

@@ -43,6 +43,7 @@ from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MANIFEST_PATH = ROOT / ".github" / "ci_manifest.json"
+UPDATE_TOKEN_ENV = "AUTOMERGE_UPDATE_TOKEN"
 VALID_MERGE_STATES = frozenset(
     {
         "BEHIND",
@@ -81,6 +82,10 @@ class ConfigError(AutomergeError):
 
 class StaleRaceError(AutomergeError):
     """Raised when main or the pull request head changed under the controller."""
+
+
+class UpdateTokenError(AutomergeError):
+    """Raised when a branch update needs the dedicated update token."""
 
 
 class GitHubError(AutomergeError):
@@ -843,8 +848,14 @@ def perform_update(
     *,
     dry_run: bool,
     sleep_fn: Callable[[float], None],
+    update_api: Any | None = None,
 ) -> tuple[Decision, dict]:
     config = load_config(manifest)
+    if not dry_run and update_api is None:
+        update_env = str(config.get("update_token_env", UPDATE_TOKEN_ENV))
+        raise UpdateTokenError(
+            f"{update_env} is required to update pull request #{candidate.number}"
+        )
     final_main = api.get_main_sha(config["branch"])
     if final_main != main_sha:
         raise StaleRaceError(f"main-moved:{main_sha}->{final_main}")
@@ -859,7 +870,7 @@ def perform_update(
             {},
         )
     try:
-        api.update_branch(candidate.number, candidate.head_sha)
+        update_api.update_branch(candidate.number, candidate.head_sha)
     except GitHubError as exc:
         if exc.status == 409:
             raise StaleRaceError(
@@ -973,6 +984,7 @@ def reconcile_once(
     dry_run: bool,
     sleep_fn: Callable[[float], None],
     retries: list[dict],
+    update_api: Any | None = None,
 ) -> dict:
     config = load_config(manifest)
     branch = config["branch"]
@@ -1099,6 +1111,7 @@ def reconcile_once(
                 main_sha,
                 dry_run=dry_run,
                 sleep_fn=sleep_fn,
+                update_api=update_api,
             )
             reports.append(
                 _queue_report(selected_pr, updated_decision, details=detail)
@@ -1202,6 +1215,7 @@ def reconcile(
     dry_run: bool = False,
     sleep_fn: Callable[[float], None] = time.sleep,
     log: Callable[[str], None] | None = None,
+    update_api: Any | None = None,
 ) -> dict:
     policy = retry_policy(manifest)
     retries: list[dict] = []
@@ -1217,6 +1231,7 @@ def reconcile(
                 dry_run=dry_run,
                 sleep_fn=sleep_fn,
                 retries=retries,
+                update_api=update_api,
             )
             result["attempts"] = attempts
             result["retries"] = retries
@@ -1269,6 +1284,14 @@ def reconcile(
                     f"backoff {delay:g}s"
                 )
             sleep_fn(delay)
+        except UpdateTokenError as exc:
+            return _error_result(
+                repository,
+                f"config:missing:update-token:{exc}",
+                attempts,
+                retries,
+                branch=load_config(manifest)["branch"],
+            )
         except AutomergeError as exc:
             return _error_result(
                 repository,
@@ -1399,6 +1422,12 @@ class GitHubAPI:
             graphql_url if graphql_url else derive_graphql_url(self.api_url)
         )
         self.timeout = timeout
+
+    def __repr__(self) -> str:
+        return (
+            f"GitHubAPI(repository={self.repository!r}, "
+            f"api_url={self.api_url!r})"
+        )
 
     def request(
         self,
@@ -1626,6 +1655,14 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="GitHub token; defaults to GITHUB_TOKEN",
     )
     parser.add_argument(
+        "--update-token",
+        default=None,
+        help=(
+            "GitHub token used only for update-branch calls; defaults to "
+            f"{UPDATE_TOKEN_ENV}"
+        ),
+    )
+    parser.add_argument(
         "--api-url",
         default=os.environ.get("GITHUB_API_URL", "https://api.github.com"),
     )
@@ -1684,12 +1721,29 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    update_env = str(config.get("update_token_env", UPDATE_TOKEN_ENV))
+    update_token = (
+        args.update_token
+        if args.update_token is not None
+        else os.environ.get(update_env, "")
+    )
+    update_token = update_token.strip()
     try:
         api = GitHubAPI(
             args.repository,
             args.token,
             api_url=args.api_url,
             graphql_url=args.graphql_url or None,
+        )
+        update_api = (
+            GitHubAPI(
+                args.repository,
+                update_token,
+                api_url=args.api_url,
+                graphql_url=args.graphql_url or None,
+            )
+            if update_token
+            else None
         )
     except ConfigError as problem:
         result = _error_result(args.repository, f"config:invalid:{problem}", 0, [])
@@ -1705,6 +1759,7 @@ def main(argv: list[str] | None = None) -> int:
         args.repository,
         dry_run=args.dry_run,
         log=log_line,
+        update_api=update_api,
     )
     print(json.dumps(result, sort_keys=True, indent=2))
     for annotation in format_annotations(result):

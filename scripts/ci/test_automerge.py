@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -32,6 +33,9 @@ automerge = load_module("automerge", AUTOMERGE)
 select_tests = load_module("select_tests_automerge_test", SELECTOR)
 
 REPO = "wilkolbrzym/reflect"
+PRIMARY_TOKEN = "primary-token-7c1f"
+UPDATE_TOKEN = "update-token-3e9a"
+_DEFAULT_UPDATE_API = object()
 
 
 def sha_for(tag: str) -> str:
@@ -395,15 +399,43 @@ def run(
     dry_run: bool = False,
     manifest: dict | None = None,
     clock: FakeClock | None = None,
+    update_api: object = _DEFAULT_UPDATE_API,
 ) -> dict:
     clock = clock or FakeClock()
+    if update_api is _DEFAULT_UPDATE_API:
+        update_api = api
     return automerge.reconcile(
         api,
         manifest or manifest_copy(),
         REPO,
         dry_run=dry_run,
         sleep_fn=clock.sleep,
+        update_api=update_api,
     )
+
+
+@contextlib.contextmanager
+def update_env(value: str | None):
+    previous = os.environ.get("AUTOMERGE_UPDATE_TOKEN")
+    if value is None:
+        os.environ.pop("AUTOMERGE_UPDATE_TOKEN", None)
+    else:
+        os.environ["AUTOMERGE_UPDATE_TOKEN"] = value
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("AUTOMERGE_UPDATE_TOKEN", None)
+        else:
+            os.environ["AUTOMERGE_UPDATE_TOKEN"] = previous
+
+
+def invoke_cli(argv: list[str]) -> tuple[int, str, str]:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        code = automerge.main(argv)
+    return code, stdout.getvalue(), stderr.getvalue()
 
 
 def queue_entry(result: dict, number: int) -> dict:
@@ -482,6 +514,13 @@ def main() -> int:
         "update branch false",
         lambda data: data["automerge"].__setitem__("update_branch", False),
         "automerge.update_branch must be true",
+    )
+    mutate(
+        "update token env drift",
+        lambda data: data["automerge"].__setitem__(
+            "update_token_env", "OTHER_UPDATE_TOKEN"
+        ),
+        "automerge.update_token_env must be AUTOMERGE_UPDATE_TOKEN",
     )
     mutate(
         "merge batch size",
@@ -1022,6 +1061,42 @@ def main() -> int:
         f"updated head merges only with fresh gate: {result}",
     )
 
+    # Missing update token fails closed when an update is required and never
+    # falls back to the primary client; dry-run still classifies.
+    api = FakeAPI()
+    api.add_pr(39)
+    old_sha = api.pulls[39]["head"]["sha"]
+    api.green(39, head_sha=old_sha)
+    api.compares[(MAIN, old_sha)] = {
+        "status": "diverged",
+        "ahead_by": 1,
+        "behind_by": 1,
+    }
+    result = run(api, update_api=None)
+    check(
+        result["ok"] is False
+        and result["action"] == "error"
+        and len(result["reasons"]) == 1
+        and result["reasons"][0].startswith(
+            "config:missing:update-token:AUTOMERGE_UPDATE_TOKEN"
+        )
+        and "#39" in result["reasons"][0]
+        and api.count("update_branch") == 0
+        and api.count("merge_pull") == 0,
+        f"missing update token fails closed: {result}",
+    )
+    check(
+        "config:missing:update-token" in automerge.format_summary(result),
+        "missing update token summary includes diagnostic",
+    )
+    result = run(api, dry_run=True, update_api=None)
+    check(
+        result["ok"] is True
+        and result["action"] == "would-update"
+        and api.count("update_branch") == 0,
+        f"dry-run behind does not require update token: {result}",
+    )
+
     # Update conflicts block; update race re-evaluates on the retry.
     api = FakeAPI()
     api.add_pr(41)
@@ -1472,6 +1547,64 @@ def main() -> int:
         f"pre-merge revalidation catches pending check: {result}",
     )
 
+    # Dedicated update clients send only update-branch requests; checks and
+    # merges stay on the primary token.
+    captured = []
+    response_body = json.dumps(
+        {"check_runs": [], "merged": True, "sha": sha_for("cli-merge")}
+    ).encode("utf-8")
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return response_body
+
+    def fake_urlopen(request, timeout=30):
+        captured.append(
+            (
+                request.get_method(),
+                request.full_url,
+                request.get_header("Authorization"),
+                request.data,
+            )
+        )
+        return FakeResponse()
+
+    original_urlopen = automerge.urllib.request.urlopen
+    automerge.urllib.request.urlopen = fake_urlopen
+    try:
+        primary_client = automerge.GitHubAPI(REPO, PRIMARY_TOKEN)
+        update_client = automerge.GitHubAPI(REPO, UPDATE_TOKEN)
+        update_client.update_branch(12, sha_for("head-12"))
+        primary_client.list_check_runs(sha_for("head-12"))
+        primary_client.merge_pull(12, sha_for("head-12"), "squash")
+    finally:
+        automerge.urllib.request.urlopen = original_urlopen
+    check(
+        len(captured) == 3
+        and captured[0][0] == "PUT"
+        and captured[0][1].endswith("/pulls/12/update-branch")
+        and captured[0][2] == f"Bearer {UPDATE_TOKEN}"
+        and captured[1][0] == "GET"
+        and "/commits/" in captured[1][1]
+        and "/check-runs" in captured[1][1]
+        and captured[1][2] == f"Bearer {PRIMARY_TOKEN}"
+        and captured[2][0] == "PUT"
+        and captured[2][1].endswith("/pulls/12/merge")
+        and captured[2][2] == f"Bearer {PRIMARY_TOKEN}",
+        f"update and primary tokens route by operation: {captured}",
+    )
+    check(
+        UPDATE_TOKEN not in repr(update_client)
+        and PRIMARY_TOKEN not in repr(primary_client),
+        "client repr excludes tokens",
+    )
+
     # CLI fail-closed configuration errors and summary output.
     stdout = io.StringIO()
     stderr = io.StringIO()
@@ -1567,6 +1700,197 @@ def main() -> int:
     check(
         "Result: PASS" in summary_written and "would-merge" in summary_written,
         f"CLI summary output: {summary_written}",
+    )
+
+    # CLI routes update-branch through AUTOMERGE_UPDATE_TOKEN and keeps reads
+    # and mutations on the primary token; neither token appears in outputs.
+    original_api_class = automerge.GitHubAPI
+
+    def make_factory(created_list, mapping):
+        def factory(repository, token, **kwargs):
+            created_list.append((repository, token))
+            if token not in mapping:
+                raise AssertionError(f"unexpected token {token!r}")
+            return mapping[token]
+
+        return factory
+
+    created: list[tuple[str, str]] = []
+    primary = FakeAPI()
+    primary.add_pr(81)
+    old_81 = primary.pulls[81]["head"]["sha"]
+    primary.green(81, head_sha=old_81)
+    primary.compares[(MAIN, old_81)] = {
+        "status": "diverged",
+        "ahead_by": 1,
+        "behind_by": 1,
+    }
+    update_client = FakeAPI()
+    automerge.GitHubAPI = make_factory(  # type: ignore[assignment]
+        created, {PRIMARY_TOKEN: primary, UPDATE_TOKEN: update_client}
+    )
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    try:
+        with update_env(UPDATE_TOKEN), tempfile.TemporaryDirectory() as directory:
+            summary_path = Path(directory) / "summary.md"
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = automerge.main(
+                    [
+                        "--repository",
+                        REPO,
+                        "--token",
+                        PRIMARY_TOKEN,
+                        "--summary-file",
+                        str(summary_path),
+                    ]
+                )
+            summary_written = summary_path.read_text(encoding="utf-8")
+    finally:
+        automerge.GitHubAPI = original_api_class  # type: ignore[assignment]
+    output_text = stdout.getvalue()
+    error_text = stderr.getvalue()
+    payload = json.loads(output_text)
+    check(
+        code == 0
+        and payload["ok"] is True
+        and payload["action"] == "updated"
+        and payload["selected_pr"] == 81
+        and created == [(REPO, PRIMARY_TOKEN), (REPO, UPDATE_TOKEN)]
+        and update_client.calls == [("update_branch", 81, old_81)]
+        and primary.count("update_branch") == 0
+        and primary.count("delete_branch") == 0,
+        f"CLI update uses dedicated client: {payload}, created={created}, "
+        f"primary={primary.calls}, update={update_client.calls}",
+    )
+    check(
+        all(token not in output_text for token in (PRIMARY_TOKEN, UPDATE_TOKEN))
+        and all(token not in error_text for token in (PRIMARY_TOKEN, UPDATE_TOKEN))
+        and all(
+            token not in summary_written
+            for token in (PRIMARY_TOKEN, UPDATE_TOKEN)
+        ),
+        "CLI update output and summary never expose tokens",
+    )
+
+    created_merge: list[tuple[str, str]] = []
+    primary_merge = FakeAPI()
+    primary_merge.add_pr(82)
+    primary_merge.green(82)
+    update_merge = FakeAPI()
+    automerge.GitHubAPI = make_factory(  # type: ignore[assignment]
+        created_merge,
+        {PRIMARY_TOKEN: primary_merge, UPDATE_TOKEN: update_merge},
+    )
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    try:
+        with update_env(None), tempfile.TemporaryDirectory() as directory:
+            summary_path = Path(directory) / "summary.md"
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = automerge.main(
+                    [
+                        "--repository",
+                        REPO,
+                        "--token",
+                        PRIMARY_TOKEN,
+                        "--update-token",
+                        UPDATE_TOKEN,
+                        "--summary-file",
+                        str(summary_path),
+                    ]
+                )
+            summary_written = summary_path.read_text(encoding="utf-8")
+    finally:
+        automerge.GitHubAPI = original_api_class  # type: ignore[assignment]
+    output_text = stdout.getvalue()
+    error_text = stderr.getvalue()
+    payload = json.loads(output_text)
+    check(
+        code == 0
+        and payload["ok"] is True
+        and payload["action"] == "merged"
+        and payload["selected_pr"] == 82
+        and created_merge == [(REPO, PRIMARY_TOKEN), (REPO, UPDATE_TOKEN)]
+        and primary_merge.count("list_check_runs") >= 1
+        and primary_merge.named("merge_pull")
+        == [("merge_pull", 82, sha_for("pr-82"), "squash")]
+        and primary_merge.count("delete_branch") == 1
+        and primary_merge.count("update_branch") == 0
+        and update_merge.calls == [],
+        f"CLI merge stays on primary token: {payload}, created={created_merge}, "
+        f"primary={primary_merge.calls}, update={update_merge.calls}",
+    )
+    check(
+        all(token not in output_text for token in (PRIMARY_TOKEN, UPDATE_TOKEN))
+        and all(token not in error_text for token in (PRIMARY_TOKEN, UPDATE_TOKEN))
+        and all(
+            token not in summary_written
+            for token in (PRIMARY_TOKEN, UPDATE_TOKEN)
+        ),
+        "CLI merge output and summary never expose tokens",
+    )
+
+    created_missing: list[tuple[str, str]] = []
+    primary_missing = FakeAPI()
+    primary_missing.add_pr(83)
+    old_83 = primary_missing.pulls[83]["head"]["sha"]
+    primary_missing.green(83, head_sha=old_83)
+    primary_missing.compares[(MAIN, old_83)] = {
+        "status": "diverged",
+        "ahead_by": 1,
+        "behind_by": 1,
+    }
+    automerge.GitHubAPI = make_factory(  # type: ignore[assignment]
+        created_missing, {PRIMARY_TOKEN: primary_missing}
+    )
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    try:
+        with update_env(""), tempfile.TemporaryDirectory() as directory:
+            summary_path = Path(directory) / "summary.md"
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = automerge.main(
+                    [
+                        "--repository",
+                        REPO,
+                        "--token",
+                        PRIMARY_TOKEN,
+                        "--summary-file",
+                        str(summary_path),
+                    ]
+                )
+            summary_written = summary_path.read_text(encoding="utf-8")
+    finally:
+        automerge.GitHubAPI = original_api_class  # type: ignore[assignment]
+    output_text = stdout.getvalue()
+    error_text = stderr.getvalue()
+    payload = json.loads(output_text)
+    check(
+        code == 1
+        and payload["ok"] is False
+        and payload["action"] == "error"
+        and payload["reasons"]
+        == [
+            "config:missing:update-token:AUTOMERGE_UPDATE_TOKEN is required "
+            "to update pull request #83"
+        ]
+        and created_missing == [(REPO, PRIMARY_TOKEN)]
+        and primary_missing.count("update_branch") == 0
+        and primary_missing.count("merge_pull") == 0
+        and "Result: FAIL" in summary_written
+        and "config:missing:update-token" in summary_written,
+        f"CLI missing update token fails closed: {payload}, created={created_missing}, "
+        f"summary={summary_written}",
+    )
+    check(
+        all(token not in output_text for token in (PRIMARY_TOKEN, UPDATE_TOKEN))
+        and all(token not in error_text for token in (PRIMARY_TOKEN, UPDATE_TOKEN))
+        and all(
+            token not in summary_written
+            for token in (PRIMARY_TOKEN, UPDATE_TOKEN)
+        ),
+        "CLI missing update token output never exposes tokens",
     )
 
     # Summary and annotation formatting surface blocked and waiting pull requests.

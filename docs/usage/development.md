@@ -122,9 +122,10 @@ requests labeled `merge when green`. It serializes merges, requires the branch
 to be current and conflict-free with a `CLEAN` merge state, and requires the
 latest `CI gate` check and job to be completed successfully on the exact head
 commit before squash-merging and deleting the branch. Branches behind `main`
-are updated and must pass the full gate again on the new head; docs-only pull
-requests use the same gate. See [../automerge.md](../automerge.md) for the
-contract, queue ordering, retry/backoff rules, and recovery steps.
+are updated with the dedicated `AUTOMERGE_UPDATE_TOKEN` credential and must
+pass the full gate again on the new head; docs-only pull requests use the same
+gate. See [../automerge.md](../automerge.md) for the contract, queue ordering,
+update credential split, retry/backoff rules, and recovery steps.
 
 ### Adaptive test and sanitizer budgets
 

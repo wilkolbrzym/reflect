@@ -395,6 +395,7 @@ def validate_automerge_config(manifest: dict) -> dict:
         "delete_branch",
         "max_merges_per_run",
         "update_branch",
+        "update_token_env",
         "schedule_minutes",
         "retry",
     }
@@ -427,6 +428,10 @@ def validate_automerge_config(manifest: dict) -> dict:
         raise ManifestError(f"{context}.delete_branch must be true")
     if _require_bool(config.get("update_branch"), f"{context}.update_branch") is not True:
         raise ManifestError(f"{context}.update_branch must be true")
+    if config.get("update_token_env") != "AUTOMERGE_UPDATE_TOKEN":
+        raise ManifestError(
+            f"{context}.update_token_env must be AUTOMERGE_UPDATE_TOKEN"
+        )
     max_merges = _require_int(
         config.get("max_merges_per_run"), f"{context}.max_merges_per_run", 1
     )
