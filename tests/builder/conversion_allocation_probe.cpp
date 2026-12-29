@@ -165,7 +165,7 @@ void check_persistent_failures(const std::vector<std::string>& values,
     check(b.error().message == std::string{"out of memory"},
           "persistent failpoint uses stable fallback message");
     check(!b.complete(), "failed builder is not complete");
-    check(b.empty(), "failed builder has no staged root value");
+    check(b.empty(), "failed builder has no root value");
     check(b.depth() == std::size_t{0}, "failed builder depth is zero");
     auto built = b.build();
     check(!built.has_value(), "failed builder build reports error");
