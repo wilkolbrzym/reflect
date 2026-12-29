@@ -250,13 +250,30 @@ bool valid_marker_name(std::string_view name) {
       check(
           !contains(
               fuzz_cmake,
-              "target_compile_options(reflect PRIVATE -fsanitize=fuzzer-no-link)"),
+              "target_compile_options(reflect PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})") &&
+              !contains(
+                  fuzz_cmake,
+                  "target_compile_options(reflect PUBLIC ${REFLECT_FUZZ_COMPILE_OPTIONS})"),
           "fuzzer coverage does not instrument the shared reflect target");
       check(
           contains(
               fuzz_cmake,
-              "target_compile_options(reflect_fuzz PRIVATE -fsanitize=fuzzer-no-link)"),
+              "-fsanitize=fuzzer-no-link,address,undefined") &&
+              contains(fuzz_cmake, "-fsanitize=fuzzer,address,undefined"),
+          "fuzzer compile and link options include address and undefined sanitizers");
+      check(
+          contains(
+              fuzz_cmake,
+              "target_compile_options(reflect_fuzz PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})"),
           "fuzzer coverage instruments the reflect_fuzz target");
+      check(
+          contains(
+              fuzz_cmake,
+              "target_compile_options(${target} PRIVATE ${REFLECT_FUZZ_COMPILE_OPTIONS})") &&
+              contains(
+                  fuzz_cmake,
+                  "target_link_options(${target} PRIVATE ${REFLECT_FUZZ_LINK_OPTIONS})"),
+          "fuzzer harnesses share compile and link sanitizer options");
       check(
           contains(fuzz_cmake,
                    "target_link_libraries(${target} PRIVATE reflect_fuzz)"),
@@ -269,6 +286,8 @@ bool valid_marker_name(std::string_view name) {
             "fuzz workflow supports workflow_dispatch");
       check(contains(fuzz_workflow, "-workers="),
             "fuzz workflow uses all cores via workers");
+      check(!contains(fuzz_workflow, "-DCMAKE_CXX_FLAGS=\"-fsanitize="),
+            "fuzz workflow relies on CMake target sanitizer instrumentation");
       check(contains(stress_workflow, "ASan+UBSan"),
             "stress workflow runs ASan+UBSan");
       check(contains(stress_workflow, "Clang 23") &&
@@ -421,4 +440,40 @@ bool valid_marker_name(std::string_view name) {
           read_file(source_root / "tests" / "CMakeLists.txt");
       check(!contains(tests_cmake, "${CMAKE_SOURCE_DIR}"),
             "tests/CMakeLists.txt does not resolve Reflect sources via CMAKE_SOURCE_DIR");
+    }};
+
+// @test conformance.cmake.private_warning_flags
+[[maybe_unused]] static const registrar test_conformance_cmake_private_warning_flags{
+    "conformance.cmake.private_warning_flags", [] {
+      const std::string cmake = read_file(source_root / "CMakeLists.txt");
+      check(contains(cmake, "function(reflect_enable_project_warnings target)") &&
+                contains(cmake, "reflect_enable_project_warnings(${target})"),
+            "CMakeLists.txt defines and applies private project warning helper");
+      check(!contains(cmake, "target_compile_options(reflect PUBLIC /W4") &&
+                !contains(cmake, "target_compile_options(${target} PUBLIC /W4") &&
+                !contains(cmake,
+                          "target_compile_options(${target} PUBLIC -Werror)") &&
+                !contains(cmake, "target_compile_options(reflect PUBLIC -Wall"),
+            "Reflect warnings and -Werror are not PUBLIC usage requirements");
+      for (const std::string& path :
+           {"tests/CMakeLists.txt", "examples/CMakeLists.txt",
+            "benchmarks/CMakeLists.txt", "tools/CMakeLists.txt",
+            "tests/fuzz/CMakeLists.txt"}) {
+        check(contains(read_file(source_root / path),
+                       "reflect_enable_project_warnings("),
+              "project target file applies private warnings: " + path);
+      }
+    }};
+
+// @test conformance.cmake.reflectsan_runtime_standard
+[[maybe_unused]] static const registrar test_conformance_cmake_reflectsan_runtime_standard{
+    "conformance.cmake.reflectsan_runtime_standard", [] {
+      const std::string cmake = read_file(source_root / "CMakeLists.txt");
+      check(contains(cmake, "CXX_STANDARD 17") &&
+                contains(cmake, "CXX_STANDARD_REQUIRED ON") &&
+                contains(cmake, "CXX_EXTENSIONS OFF") &&
+                contains(cmake, "CXX_SCAN_FOR_MODULES OFF"),
+            "reflectsan_rt sets C++17 without modules or module scanning");
+      check(!contains(cmake, "target_compile_features(reflectsan_rt"),
+            "reflectsan_rt does not rely on compile features for C++17");
     }};
