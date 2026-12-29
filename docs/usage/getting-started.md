@@ -4,8 +4,8 @@
 
 - CMake 4.0 or newer
 - Ninja
-- GCC 16 or newer, or Clang 23 or newer (MSVC is the Windows target; SIMD
-  runtime dispatch is fully exercised on Linux in CI)
+- GCC 16 or newer, or Clang 23 or newer (MSVC is not yet supported or
+  verified; SIMD runtime dispatch is fully exercised on Linux in CI)
 
 ```bash
 cmake --preset gcc-debug

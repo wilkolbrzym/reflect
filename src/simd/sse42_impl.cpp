@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <immintrin.h>
 
 #include <cstddef>
@@ -19,12 +33,12 @@ import :sse42;
 namespace reflect::simd::detail {
 
 template <int N>
-[[gnu::always_inline]] REFLECT_SIMD_TARGET_SSE42 static inline __m128i
+REFLECT_ALWAYS_INLINE REFLECT_SIMD_TARGET_SSE42 static __m128i
 utf8_prev_sse42(__m128i current, __m128i previous) noexcept {
   return _mm_alignr_epi8(current, previous, 16 - N);
 }
 
-[[gnu::always_inline]] REFLECT_SIMD_TARGET_SSE42 static inline __m128i
+REFLECT_ALWAYS_INLINE REFLECT_SIMD_TARGET_SSE42 static __m128i
 utf8_lookup_sse42(__m128i table, __m128i index) noexcept {
   return _mm_shuffle_epi8(table, index);
 }
@@ -35,7 +49,7 @@ namespace reflect::simd::detail {
 
 // SSE4.2 classifier: four 16-byte lanes using the shared nibble lookup
 // tables, which needs fewer comparisons than range checks per character class.
-[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE42 block_masks
+REFLECT_NOINLINE REFLECT_SIMD_TARGET_SSE42 block_masks
 classify_block_sse42(const char* data) noexcept {
   const __m128i zero = _mm_setzero_si128();
   const __m128i nibble_mask = _mm_set1_epi8(0x0F);
@@ -101,7 +115,7 @@ classify_block_sse42(const char* data) noexcept {
 // Validates `block_count` 64-byte blocks with the Keiser-Lemire lookup DFA
 // (16-byte SSE4.2 lanes). State carries the previous vector and incomplete
 // suffix markers across calls.
-[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE42 bool utf8_check_blocks_sse42(
+REFLECT_NOINLINE REFLECT_SIMD_TARGET_SSE42 bool utf8_check_blocks_sse42(
     const char* data, std::size_t block_count, utf8_state& state) noexcept {
   if (state.failed || block_count == 0) {
     return !state.failed;
@@ -168,7 +182,7 @@ classify_block_sse42(const char* data) noexcept {
 }
 
 // Closes any open continuation obligation when an all-ASCII block follows.
-[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE42 bool utf8_check_ascii_sse42(
+REFLECT_NOINLINE REFLECT_SIMD_TARGET_SSE42 bool utf8_check_ascii_sse42(
     utf8_state& state) noexcept {
   if (state.failed) {
     return false;
@@ -185,7 +199,7 @@ classify_block_sse42(const char* data) noexcept {
   return true;
 }
 
-[[gnu::noinline]] REFLECT_SIMD_TARGET_SSE42 bool utf8_finish_sse42(
+REFLECT_NOINLINE REFLECT_SIMD_TARGET_SSE42 bool utf8_finish_sse42(
     const utf8_state& state) noexcept {
   if (state.failed) {
     return false;

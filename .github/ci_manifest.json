@@ -785,6 +785,15 @@
       "scope": "tests"
     },
     {
+      "exact": "tests/parser/test_portable_fallbacks.cpp",
+      "build": true,
+      "suites": [
+        "parser",
+        "serializer"
+      ],
+      "scope": "tests"
+    },
+    {
       "exact": "tests/engine/test_reflection.cpp",
       "build": true,
       "suites": [
