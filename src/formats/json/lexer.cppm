@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -144,7 +158,7 @@ inline void set_error(engine::error& err, std::size_t offset,
 
 // Cold error reporting stays out of line so token scanners keep only the
 // successful path in their inlined bodies.
-[[gnu::noinline]] inline bool fail_token(std::string_view input,
+REFLECT_NOINLINE inline bool fail_token(std::string_view input,
                                          engine::error& err,
                                          std::size_t offset,
                                          const char* message) {
@@ -153,7 +167,7 @@ inline void set_error(engine::error& err, std::size_t offset,
   return false;
 }
 
-[[gnu::noinline]] inline bool fail_string(std::string& out,
+REFLECT_NOINLINE inline bool fail_string(std::string& out,
                                           std::size_t original_size,
                                           std::string_view input,
                                           engine::error& err,
@@ -230,7 +244,7 @@ inline std::uint64_t non_digit_word_mask(std::uint64_t word) noexcept {
 // Scans a run of ASCII digits starting at index. The first 32 bytes and the
 // final tail use word-at-a-time SWAR; long runs use the digit mask from the
 // active SIMD classifier.
-[[gnu::noinline]] std::size_t scan_digit_run(std::string_view text,
+REFLECT_NOINLINE std::size_t scan_digit_run(std::string_view text,
                                               std::size_t index) noexcept {
   const std::size_t size = text.size();
   if (index >= size) {

@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <immintrin.h>
 
 #include <bit>
@@ -24,7 +38,7 @@ namespace reflect::simd::detail {
 // Whitespace and structural bytes use single nibble table lookups; quote,
 // backslash, control, non-ASCII, and digits are derived directly into
 // k-masks.
-[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX512 block_masks
+REFLECT_NOINLINE REFLECT_SIMD_TARGET_AVX512 block_masks
 classify_block_avx512(const char* data) noexcept {
   const __m512i v = _mm512_loadu_si512(data);
   const __m512i ws_table = _mm512_broadcast_i32x4(
@@ -71,7 +85,7 @@ classify_block_avx512(const char* data) noexcept {
 // Scans for the first byte outside the plain ASCII range 0x20..0x7F, except
 // quote and backslash. The delimiter lookup folds quote and backslash into a
 // single vpshufb + compare; k-mask logic finds the first blocked byte.
-[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX512 std::size_t
+REFLECT_NOINLINE REFLECT_SIMD_TARGET_AVX512 std::size_t
 scan_plain_run_avx512(std::string_view text, std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
@@ -106,7 +120,7 @@ scan_plain_run_avx512(std::string_view text, std::size_t pos) noexcept {
 
 // Skips the four whitespace bytes using the same single-lookup classifier
 // table as classify_block_avx512.
-[[gnu::noinline]] REFLECT_SIMD_TARGET_AVX512 std::size_t
+REFLECT_NOINLINE REFLECT_SIMD_TARGET_AVX512 std::size_t
 skip_whitespace_avx512(std::string_view text, std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {

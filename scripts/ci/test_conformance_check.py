@@ -1159,6 +1159,63 @@ def main() -> int:
             f"{result.stdout!r} {result.stderr!r}",
         )
 
+    expect_error(
+        "unguarded GNU attribute",
+        lambda root: (root / "src" / "simd" / "swar.cppm").write_text(
+            (root / "src" / "simd" / "swar.cppm").read_text(encoding="utf-8")
+            + "\n[[gnu::noinline]] int unguarded_helper();\n",
+            encoding="utf-8",
+        ),
+        "unguarded GNU/compiler extension '[[gnu::'",
+    )
+    expect_error(
+        "unguarded __int128",
+        lambda root: (root / "src" / "engine" / "engine.cppm").write_text(
+            (root / "src" / "engine" / "engine.cppm").read_text(encoding="utf-8")
+            + "\nunsigned __int128 unguarded_wide;\n",
+            encoding="utf-8",
+        ),
+        "unguarded GNU/compiler extension 'unsigned __int128'",
+    )
+    expect_error(
+        "POSIX header in plugin runtime",
+        lambda root: (
+            root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+        ).write_text(
+            (
+                root / "tools" / "reflectsan_plugin" / "runtime" / "reflectsan_plugin_rt.cpp"
+            ).read_text(encoding="utf-8")
+            + "\n#include <unistd.h>\n",
+            encoding="utf-8",
+        ),
+        "POSIX-only header <unistd.h>",
+    )
+    expect_error(
+        "aarch64 toolchain C compiler",
+        lambda root: (
+            root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+        ).write_text(
+            (
+                root / "cmake" / "toolchains" / "aarch64-linux-gnu.cmake"
+            )
+            .read_text(encoding="utf-8")
+            .replace(
+                'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CC}")',
+                'set(CMAKE_C_COMPILER "${REFLECT_AARCH64_CXX}")',
+            ),
+            encoding="utf-8",
+        ),
+        "aarch64 toolchain must configure CMAKE_C_COMPILER",
+    )
+    expect_ok(
+        "guarded GNU extension",
+        lambda root: (root / "src" / "simd" / "swar.cppm").write_text(
+            (root / "src" / "simd" / "swar.cppm").read_text(encoding="utf-8")
+            + "\n#if defined(__GNUC__)\n[[gnu::noinline]] int guarded_helper();\n#endif\n",
+            encoding="utf-8",
+        ),
+    )
+
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")

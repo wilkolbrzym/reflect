@@ -1,5 +1,19 @@
 module;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define REFLECT_NOINLINE [[gnu::noinline]]
+#define REFLECT_ALWAYS_INLINE [[gnu::always_inline]] inline
+#define REFLECT_COLD [[gnu::cold]]
+#elif defined(_MSC_VER)
+#define REFLECT_NOINLINE __declspec(noinline)
+#define REFLECT_ALWAYS_INLINE __forceinline
+#define REFLECT_COLD
+#else
+#define REFLECT_NOINLINE
+#define REFLECT_ALWAYS_INLINE inline
+#define REFLECT_COLD
+#endif
+
 #include <immintrin.h>
 
 #include <bit>
@@ -15,7 +29,7 @@ import :sse2;
 namespace reflect::simd::detail {
 
 // SSE2 baseline classifier: four 16-byte lanes per 64-byte block.
-[[gnu::noinline]] block_masks classify_block_sse2(const char* data) noexcept {
+REFLECT_NOINLINE block_masks classify_block_sse2(const char* data) noexcept {
   const __m128i zero = _mm_setzero_si128();
   const __m128i sp_space = _mm_set1_epi8(' ');
   const __m128i sp_tab = _mm_set1_epi8('\t');
@@ -78,7 +92,7 @@ namespace reflect::simd::detail {
 
 // Scans for the first byte outside the plain ASCII range 0x20..0x7F, except
 // quote and backslash, using four 16-byte lanes per block.
-[[gnu::noinline]] std::size_t scan_plain_run_sse2(std::string_view text,
+REFLECT_NOINLINE std::size_t scan_plain_run_sse2(std::string_view text,
                                                   std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
@@ -123,7 +137,7 @@ namespace reflect::simd::detail {
 // Returns a 64-bit mask marking string-escape bytes in one block: control
 // bytes (< 0x20), '"' and '\\', plus bytes >= 0x80 when escape_non_ascii is
 // true.
-[[gnu::noinline]] std::uint64_t escape_block_mask_sse2(
+REFLECT_NOINLINE std::uint64_t escape_block_mask_sse2(
     const char* data, bool escape_non_ascii) noexcept {
   const __m128i zero = _mm_setzero_si128();
   const __m128i ctrl_limit = _mm_set1_epi8(0x1F);
@@ -151,7 +165,7 @@ namespace reflect::simd::detail {
 }
 
 // Scans for the first string-escape byte using four 16-byte lanes per block.
-[[gnu::noinline]] std::size_t scan_escape_run_sse2(
+REFLECT_NOINLINE std::size_t scan_escape_run_sse2(
     std::string_view text, std::size_t pos, bool escape_non_ascii) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {
@@ -199,7 +213,7 @@ namespace reflect::simd::detail {
 }
 
 // Skips the four whitespace bytes using four 16-byte lanes per block.
-[[gnu::noinline]] std::size_t skip_whitespace_sse2(std::string_view text,
+REFLECT_NOINLINE std::size_t skip_whitespace_sse2(std::string_view text,
                                                    std::size_t pos) noexcept {
   const std::size_t size = text.size();
   if (pos >= size) {

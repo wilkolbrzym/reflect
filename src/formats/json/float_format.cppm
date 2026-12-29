@@ -1,5 +1,6 @@
 module;
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -19,7 +20,123 @@ export module reflect.json.float_format;
 
 namespace reflect::json::detail::float_format {
 
+#if defined(__SIZEOF_INT128__) && !defined(REFLECT_FORCE_PORTABLE_UINT128)
 __extension__ using uint128_t = unsigned __int128;
+#else
+// Portable 128-bit unsigned integer for compilers without __int128. The
+// operations cover the subset used by the exact decimal formatting paths and
+// wrap modulo 2^128 like an unsigned 128-bit builtin.
+struct uint128_t {
+  std::uint64_t hi = 0;
+  std::uint64_t lo = 0;
+
+  constexpr uint128_t() noexcept = default;
+  constexpr uint128_t(std::uint64_t value) noexcept : lo(value) {}
+  constexpr uint128_t(std::uint64_t high, std::uint64_t low) noexcept
+      : hi(high), lo(low) {}
+
+  explicit constexpr operator std::uint64_t() const noexcept { return lo; }
+};
+
+inline constexpr std::uint64_t portable_mul64_hi(std::uint64_t x,
+                                                 std::uint64_t y) noexcept {
+  const std::uint64_t x_lo = static_cast<std::uint32_t>(x);
+  const std::uint64_t x_hi = x >> 32U;
+  const std::uint64_t y_lo = static_cast<std::uint32_t>(y);
+  const std::uint64_t y_hi = y >> 32U;
+  const std::uint64_t p0 = x_lo * y_lo;
+  const std::uint64_t p1 = x_lo * y_hi;
+  const std::uint64_t p2 = x_hi * y_lo;
+  const std::uint64_t p3 = x_hi * y_hi;
+  const std::uint64_t middle =
+      (p0 >> 32U) + static_cast<std::uint32_t>(p1) +
+      static_cast<std::uint32_t>(p2);
+  return p3 + (p1 >> 32U) + (p2 >> 32U) + (middle >> 32U);
+}
+
+inline constexpr uint128_t operator*(uint128_t left,
+                                     std::uint64_t right) noexcept {
+  const std::uint64_t low = left.lo * right;
+  const std::uint64_t high =
+      portable_mul64_hi(left.lo, right) + left.hi * right;
+  return {high, low};
+}
+
+inline constexpr uint128_t operator*(std::uint64_t left,
+                                     uint128_t right) noexcept {
+  return right * left;
+}
+
+inline constexpr uint128_t operator+(uint128_t left,
+                                     uint128_t right) noexcept {
+  const std::uint64_t low = left.lo + right.lo;
+  return {left.hi + right.hi + (low < left.lo ? 1ULL : 0ULL), low};
+}
+
+inline constexpr uint128_t operator-(uint128_t left,
+                                     uint128_t right) noexcept {
+  const std::uint64_t low = left.lo - right.lo;
+  return {left.hi - right.hi - (left.lo < right.lo ? 1ULL : 0ULL), low};
+}
+
+inline constexpr uint128_t& operator-=(uint128_t& left,
+                                       uint128_t right) noexcept {
+  left = left - right;
+  return left;
+}
+
+inline constexpr uint128_t operator<<(uint128_t value,
+                                      unsigned shift) noexcept {
+  if (shift == 0U) {
+    return value;
+  }
+  if (shift >= 128U) {
+    return {};
+  }
+  if (shift >= 64U) {
+    return {value.lo << (shift - 64U), 0};
+  }
+  return {(value.hi << shift) | (value.lo >> (64U - shift)),
+          value.lo << shift};
+}
+
+inline constexpr uint128_t operator>>(uint128_t value,
+                                      unsigned shift) noexcept {
+  if (shift == 0U) {
+    return value;
+  }
+  if (shift >= 128U) {
+    return {};
+  }
+  if (shift >= 64U) {
+    return {0, value.hi >> (shift - 64U)};
+  }
+  return {value.hi >> shift,
+          (value.lo >> shift) | (value.hi << (64U - shift))};
+}
+
+inline constexpr bool operator==(uint128_t left, uint128_t right) noexcept {
+  return left.hi == right.hi && left.lo == right.lo;
+}
+
+inline constexpr bool operator!=(uint128_t left, uint128_t right) noexcept {
+  return !(left == right);
+}
+
+inline constexpr bool operator<=(uint128_t left, uint128_t right) noexcept {
+  return left.hi < right.hi ||
+         (left.hi == right.hi && left.lo <= right.lo);
+}
+
+inline constexpr bool operator>=(uint128_t left, uint128_t right) noexcept {
+  return right <= left;
+}
+
+inline constexpr bool operator<(uint128_t left, uint128_t right) noexcept {
+  return left.hi < right.hi ||
+         (left.hi == right.hi && left.lo < right.lo);
+}
+#endif
 
 inline constexpr std::uint32_t pow10_table_size = 649U;
 inline constexpr std::uint32_t exp_shift_table_size = 2048U;
@@ -468,14 +585,18 @@ inline formatted_decimal format_decimal_digits(std::uint64_t value,
   // GCC 16 lowers the vector assignment inside _mm_storeu_si128 to an
   // aligned movaps store despite the unaligned pointer type. Use a builtin
   // memcpy so both GCC and Clang emit an unaligned vector store.
+#if defined(__GNUC__) || defined(__clang__)
   __builtin_memcpy(buffer + 1, &ascii, sizeof(ascii));
+#else
+  std::memcpy(buffer + 1, &ascii, sizeof(ascii));
+#endif
   if (top != 0U) {
     buffer[0] = static_cast<char>('0' + top);
     if (mask == 0U) {
       return {buffer, 1U, 16U};
     }
     const std::uint32_t last =
-        31U - static_cast<std::uint32_t>(__builtin_clz(mask));
+        31U - static_cast<std::uint32_t>(std::countl_zero(mask));
     return {buffer, last + 2U, 15U - last};
   }
   if (mask == 0U) {
@@ -483,9 +604,9 @@ inline formatted_decimal format_decimal_digits(std::uint64_t value,
     return {buffer + 1, 1U, 0U};
   }
   const std::uint32_t lead =
-      static_cast<std::uint32_t>(__builtin_ctz(mask));
+      static_cast<std::uint32_t>(std::countr_zero(mask));
   const std::uint32_t last =
-      31U - static_cast<std::uint32_t>(__builtin_clz(mask));
+      31U - static_cast<std::uint32_t>(std::countl_zero(mask));
   return {buffer + 1 + lead, last - lead + 1U, 15U - last};
 #else
   std::uint64_t remaining = value;
@@ -528,7 +649,7 @@ inline std::uint32_t strip_trailing_zeros(std::uint64_t& value) noexcept {
 
 inline std::uint32_t decimal_length_u64(std::uint64_t value) noexcept {
   const unsigned bits =
-      64U - static_cast<unsigned>(__builtin_clzll(value));
+      64U - static_cast<unsigned>(std::countl_zero(value));
   const std::uint32_t estimate = (bits * 1233U) >> 12U;
   return estimate +
          (value >= pow10_u64[estimate] ? 1U : 0U);
