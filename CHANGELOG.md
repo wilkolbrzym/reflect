@@ -163,6 +163,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, tests, tooling:** Bump C ABI version to 2 ([#530](https://github.com/wilkolbrzym/reflect/pull/530)).
 - **api, docs, json, parser, tests:** Align depth diagnostics and bound error location work ([#538](https://github.com/wilkolbrzym/reflect/pull/538)).
 - **build, ci, performance, simd, tests, tooling:** Harden CMake flags, SIMD exports, and ReflectSan C++17 ([#523](https://github.com/wilkolbrzym/reflect/pull/523)).
+- **api, build, docs, json, reflection, simd, tests:** Handle builder allocation failures safely ([#525](https://github.com/wilkolbrzym/reflect/pull/525)).
 
 ### Security
 
