@@ -1018,6 +1018,15 @@
     },
     {
       "prefix": "benchmarks/",
+      "suffixes": [
+        ".md"
+      ],
+      "build": false,
+      "suites": [],
+      "scope": "docs-only"
+    },
+    {
+      "prefix": "benchmarks/",
       "build": true,
       "suites": [],
       "scope": "benchmark-only"

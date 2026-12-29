@@ -3,8 +3,18 @@
 Module: `reflect.json.builder` (`import reflect.json.builder;`). Namespace:
 `reflect::json`. Experimental project API.
 
-Fluent, exception-free JSON construction. Values are staged in explicit frames
-and compiled to an `engine::document` only by `build()` or `str()`.
+Fluent JSON construction. Values are emitted directly into `engine::builder`
+document storage while open-container frames and temporary entry, element, and
+key-byte buffers track pending state.
+
+Structural/scalar misuse and exceptions thrown during `value<T>` conversion
+latch a sticky error, but the builder is not exception-free: it shares
+`engine::builder`'s 32-bit node, text, element, and member storage limits.
+Finalizing a container or calling `build()`/`str()` can throw
+`std::length_error` when a shared limit is exceeded, and allocation failures
+from builder staging or engine document storage can propagate as
+`std::bad_alloc` (exceptions inside `value<T>` conversion are caught and
+latched).
 
 ## `builder_options`
 
@@ -88,10 +98,11 @@ class builder {
     (unordered maps sorted by key bytes), enums (numeric or `reflect_enum`
     names), `reflect_fields` structs, and listed bases via `reflect_bases`.
   - Unsupported types fail at compile time (`static_assert`).
-  - Keys and strings are copied into staged nodes; the source may be destroyed
-    immediately afterward.
-- `value(const engine::value&)` copies an existing DOM subtree into staged
-  storage. Object duplicate members are resolved according to `duplicates`;
+  - Keys and strings are copied into builder-owned staging buffers and the
+    engine document arena; the source may be destroyed immediately afterward.
+- `value(const engine::value&)` copies an existing DOM subtree into engine
+  builder document storage, using temporary entry/element buffers for nested
+  containers. Object duplicate members are resolved according to `duplicates`;
   non-finite floating values fail with `number_out_of_range`; nesting is
   checked against `max_depth` relative to the current builder depth.
   `value(const engine::document&)` embeds the document root.
@@ -135,12 +146,14 @@ Misuse and error codes:
 - Conversion exceptions thrown by user/home types during `value<T>`, or
   allocation/conversion exceptions while staging an embedded DOM value through
   `value(engine::value)`/`value(engine::document)` (for example from
-  allocation/container logic): `std::invalid_argument` maps to
-  `type_mismatch` with `value conversion failed: <what>`; other `std::exception`
-  and unknown exceptions map to `custom` with `value conversion failed: ...`.
-  Latching leaves the builder failed with no partial staged value. If
-  formatting that message fails with `std::bad_alloc`, the same error code is
-  latched with the stable allocation-free fallback `out of memory`.
+  allocation/container logic): `std::invalid_argument` maps to `type_mismatch`
+  with `value conversion failed: <what>`; other `std::exception` types map to
+  `custom` with `value conversion failed: <what>`, and unknown exceptions map
+  to `custom` with the fixed message
+  `value conversion failed with an unknown exception`. Latching leaves the
+  builder failed with no partial staged value. If formatting that
+  message fails with `std::bad_alloc`, the same error code is latched with the
+  stable allocation-free fallback `out of memory`.
 
 ### Build, reuse, and state
 
@@ -152,28 +165,35 @@ Misuse and error codes:
     value`). These incomplete-input errors do **not** latch and do not clear
     state, so the caller can finish the document and call `build()` again or
     call `clear()`.
-  - On success, compiles the completed value into a new `engine::document`,
-    resets the builder state (including latched error) while keeping options,
-    and returns the document. The returned document is immutable and safe for
-    concurrent reads.
+  - On success, finishes the in-progress `engine::builder` document with
+    `finish()`, resets the builder state (including latched error) while keeping
+    options, and returns the document. The returned document is immutable and
+    safe for concurrent reads.
 - `str(options)`: calls `build()`, then `reflect::json::stringify(doc,
   options)` on success. Successful calls consume the value/reset the builder;
-  failed validation returns the same errors as `build()`.
+  failed validation returns the same errors as `build()`. If `options.pretty`
+  is true and `options.indent > reflect::json::max_pretty_indent` (65536),
+  `str` throws `std::invalid_argument` with message
+  `write_options::indent exceeds maximum supported value` after `build()` has
+  reset the builder.
 - `clear()`: resets all state including a latched error, keeps `options`.
 - `ok()` == `!failed()`. `failed()` reports a latched error.
   `error()` returns the stored error (default error when none).
   `empty()` is true when there is no open frame and no root value.
   `complete()` is true when `!failed()`, no frame is open, and a root value is
   present. `depth()` is the number of open frames. Note a failed builder can
-  have `empty()` true when no root was staged.
-- Builder is move-only; move construction/assignment transfer staged state.
-  Keys/strings are owned by staged nodes, so moved or destroyed input strings
-  do not affect the builder.
+  have `empty()` true when no root value was emitted.
+- Builder is move-only; move construction/assignment transfer the in-progress
+  engine document and staging state. Keys/strings are owned by builder and
+  document storage, so moved or destroyed input strings do not affect the
+  builder.
 
 ## Ownership, lifetime, and thread safety
 
-- The builder owns all staged strings/keys and intermediate nodes. `build()`
-  transfers compiled data to the returned `engine::document`.
+- The builder owns the in-progress `engine::builder` document (nodes,
+  elements, members, and text) plus temporary frame, entry, element, and
+  key-byte staging buffers. `build()` finishes and moves the engine document
+  into the returned `engine::document`.
 - A builder instance is not thread-safe; use one builder per thread. Separate
   builder instances and immutable returned documents can be used concurrently.
 

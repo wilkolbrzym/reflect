@@ -21,7 +21,8 @@ roadmap records what exists and what comes next.
 - [x] Parse options and shared duplicate-key policy (`last_wins`,
       `first_wins`, `reject`) across DOM, scanner, and on-demand parsing.
 - [x] ADL reflection descriptors and generic `to_document` / `from_document` /
-      `from_value`.
+      `from_value`, plus fallible `try_to_document` / `try_stringify` for
+      deterministic enum and depth errors ([#490](https://github.com/wilkolbrzym/reflect/issues/490)).
 - [x] Reflection breadth: `std::array`, `std::pair`, `std::tuple`,
       string-keyed `std::map`/`std::unordered_map`, numeric enums, and named
       enums via ADL `reflect_enum`/`engine::enum_entry`.
@@ -61,7 +62,8 @@ roadmap records what exists and what comes next.
       canonical, prune, merge, fingerprint, shape. Heuristic repair is
       intentionally not provided.
 - [x] Typed `parse<T>` and `stringify<T>` (with options and error paths).
-- [x] Fluent, exception-free JSON builder (`reflect.json.builder`).
+- [x] Fluent JSON builder (`reflect.json.builder`) emitting directly into
+      engine document storage with sticky errors and shared 32-bit limits.
 - [x] Multi-document streams (`reflect.json.stream`: whitespace/NDJSON,
       newline, comma, comma-delimited array, RFC 7464-style sequence).
 - [x] Validation APIs (`reflect.json.validate`: `validate`, `is_valid`,
@@ -92,8 +94,8 @@ roadmap records what exists and what comes next.
 ## Phase 3: test and CI hardening
 
 - [x] Named CTest tests for every component, grouped by domain under
-      `tests/<domain>/` (1606 focused tests as of 2026-12-28).
-- [x] Test LOC at least 2x library LOC (currently 2.05x, enforced by style
+      `tests/<domain>/` (1611 focused tests as of 2026-12-28).
+- [x] Test LOC at least 2x library LOC (currently 2.08x, enforced by style
       checks).
 - [x] Style, architecture, and repository conformance checks.
 - [x] Smart path-based test selection in CI.

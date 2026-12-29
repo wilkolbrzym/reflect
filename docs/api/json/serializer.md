@@ -28,8 +28,10 @@ inline constexpr std::size_t max_pretty_indent = 65536U;
   indentation spaces. When `pretty` is true, `indent` must not exceed
   `max_pretty_indent` (65536); larger values throw `std::invalid_argument`
   with message `write_options::indent exceeds maximum supported value`.
-  `stringify_to` validates options before clearing `out`. When `pretty` is
-  false, `indent` is ignored.
+  `stringify_to` validates options before clearing `out`. If indentation
+  multiplication overflows `std::size_t`, the serializer throws
+  `std::length_error` with message `indentation size overflow`. When `pretty`
+  is false, `indent` is ignored.
 - `sort_keys`: sort object keys recursively by decoded UTF-8 byte order
   (unsigned byte comparison); stable for duplicate keys.
 - `escape_non_ascii`: emit non-ASCII code points as lowercase `\uXXXX`
@@ -55,6 +57,9 @@ std::string stringify(const T& input, const write_options& options = {});
 template <class T>
 void stringify_to(std::string& out, const T& input,
                   const write_options& options = {});
+template <class T>
+engine::result<std::string> try_stringify(
+    const T& input, const write_options& options = {});
 ```
 
 - `stringify(document)` serializes the root; a default-constructed document
@@ -75,6 +80,18 @@ void stringify_to(std::string& out, const T& input,
   `vector<bool>`), `std::array`, `std::pair`, `std::tuple`, string-keyed
   `std::map`/`std::unordered_map`, enums (numeric or `reflect_enum`), and
   `reflect_fields` types (optionally with `reflect_bases`).
+- `try_stringify(const T&, options)` is the additive fallible counterpart to
+  `stringify<T>`. It produces the same bytes as `stringify<T>` on valid input,
+  and returns `engine::result<std::string>` errors instead of throwing for
+  unlisted `reflect_enum` values (`type_mismatch`,
+  `enum value is not listed in reflect_enum`), container nesting beyond
+  `engine::reflection_max_depth` (`max_depth`, `maximum nesting depth
+  exceeded`), and oversized pretty indentation (`out_of_range`,
+  `write_options::indent exceeds maximum supported value`). Conversion errors
+  preserve the field/index message prefixes and paths of
+  `engine::try_to_document`; allocation failures can still propagate as
+  `std::bad_alloc`. Error selection follows the same deterministic traversal
+  order as serialization, including sorted keys for `std::unordered_map`.
 - Every call uses local buffers; the serializer has no shared mutable state.
 
 ## Encoding rules
@@ -101,20 +118,31 @@ void stringify_to(std::string& out, const T& input,
 
 For `stringify(const T&)` and `stringify_to(out, const T&)`:
 
-- When `T` is supported by the flat typed serializer and all `write_options`
-  are at their defaults, the serializer writes directly from the C++ value
-  without creating an intermediate `engine::document`. The flat typed
-  serializer supports `bool`, integrals, floating point, `std::string`/
+- When `T` is supported by the flat typed serializer, the serializer writes
+  directly from the C++ value without creating an intermediate
+  `engine::document` in two cases: all `write_options` are at their defaults
+  (`pretty == false`, `indent == 2`, `sort_keys == false`,
+  `escape_non_ascii == false`, `trailing_newline == false`), or `pretty` is
+  true with `sort_keys` false (the direct typed pretty writer honors
+  non-default `indent`, `trailing_newline`, and `escape_non_ascii`). The flat
+  typed serializer supports `bool`, integrals, floating point, `std::string`/
   `std::string_view`, `std::optional`, `std::vector`/`std::array`/`std::pair`/
   `std::tuple`, string-keyed `std::map`/`std::unordered_map`, enums, and flat
   `reflect_fields` types whose members are supported. Types with
   `reflect_bases` are deliberately excluded from the flat path and use the DOM
   path, preserving inherited field order.
-- Non-default `write_options`, unsupported direct types, and `reflect_bases`
-  types use `engine::to_document(input)` followed by DOM serialization. This
-  preserves the same value encoding (non-finite floating values become `null`,
-  unsigned integers above `INT64_MAX` become finite doubles converted to JSON
-  numbers, unordered maps are sorted by key bytes, and map order is preserved).
+- All typed paths validate `write_options` before writing. When `pretty` is
+  true and `indent` exceeds `max_pretty_indent`, `stringify` and `stringify_to`
+  throw `std::invalid_argument` with message
+  `write_options::indent exceeds maximum supported value`, and `stringify_to`
+  leaves `out` unchanged.
+- Other non-default `write_options` combinations (compact output with any
+  non-default option, or `sort_keys == true`), unsupported direct types, and
+  `reflect_bases` types use `engine::to_document(input)` followed by DOM
+  serialization. This preserves the same value encoding (non-finite floating
+  values become `null`, unsigned integers above `INT64_MAX` become finite
+  doubles converted to JSON numbers, unordered maps are sorted by key bytes,
+  and map order is preserved).
 - Enum values with a `reflect_enum` table must be listed. An unlisted enum
   value throws `std::invalid_argument` with message
   `enum value is not listed in reflect_enum` in both the direct typed path and
@@ -124,9 +152,10 @@ For `stringify(const T&)` and `stringify_to(out, const T&)`:
   message `maximum nesting depth exceeded` when serialization uses the
   `to_document` conversion path. The same exception propagates from
   `stringify_to`.
-- `stringify_to` validates enum tables before clearing `out` on the direct
-  path and builds the document before clearing `out` on the DOM path, so `out`
-  is not partially overwritten when an enum or depth exception is thrown.
+- `stringify_to` validates `write_options` and enum tables before clearing
+  `out` on the direct paths and builds the document before clearing `out` on
+  the DOM path, so `out` is not partially overwritten when an option, enum, or
+  depth exception is thrown.
 - Allocation failures can propagate as `std::bad_alloc`.
 
 ## Ownership and threading

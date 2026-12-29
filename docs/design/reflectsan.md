@@ -29,7 +29,7 @@ The design has three deliberately separate layers:
 1. Pure, deterministic witness validators that check data-structure
    invariants from explicit values without relying on allocator state, timing,
    addresses, or randomness. The first slice is implemented in
-   `reflect.sanitize` and tested.
+   `reflect.sanitize.core`, re-exported through `reflect.sanitize`, and tested.
 2. An opt-in instrumentation pass and runtime for memory, arithmetic, and
    lifetime checks, with proof-based check elision and a compact shadow model.
 3. Reflect-aware hooks and modes that call the witness validators at engine,
@@ -179,8 +179,9 @@ flowchart LR
 Components, all proposed unless marked implemented:
 
 - `src/sanitize/sanitize.cppm` (`reflect.sanitize`, implemented prototype):
-  pure witness validators, diagnostic codes, and deterministic JSON report
-  writer. It imports only `reflect.engine` and standard library facilities.
+  engine-kind `check_dom` witness wrapper and re-export layer over
+  `reflect.sanitize.core`. It imports `reflect.engine`,
+  `reflect.sanitize.core`, and standard library facilities.
 - Clang 23 LLVM new-pass-manager plugin prototype (`REFLECTSAN_PLUGIN=clang`,
   implemented opt-in): a pipeline-start extension for scalar integer
   division/remainder, signed overflow, and shift exponent checks. Fused
@@ -574,7 +575,11 @@ instrumented with ReflectSan.
   byte-for-byte. First occurrence wins. `dropped_count` counts duplicates, cap
   drops, and suppressed reports so totals remain accountable.
 - Cap: `report_limit` defaults to 256 entries; once reached, further new
-  entries increment `dropped_count` without changing retained entries.
+  entries increment `dropped_count` without changing retained entries. The
+  caller-owned `reflectsan_rt_report_state` C ABI struct has a fixed capacity
+  of `REFLECTSAN_RT_REPORT_ENTRY_CAPACITY` (32) retained entries; its init
+  clamps the requested limit to that capacity while `dropped_count` accounts
+  for entries beyond it.
 - Exit codes: 0 for no violation, 2 for a recorded violation in `ci`/report
   mode, 3 for configuration or runtime-internal failure, 134/SIGABRT style
   termination for abort-on-error modes as chosen by configuration. The CLI
@@ -1011,8 +1016,10 @@ Methodology (committed before any speed claim):
 - Use existing benchmark drivers (`bench_parse`, `bench_typed`,
   `bench_ondemand`, `bench_workloads`, `bench_clean`, and the fair
   comparison harness) with fixed payloads; run with fixed `REFLECT_ISA`
-  where applicable (scalar, SSE2, SSE4.2, AVX2); AVX-512 stays developer-only
-  and is not auto-dispatched.
+  where applicable using accepted lowercase names (`swar`, `sse2`, `sse42`
+  or `sse4.2`, `avx2`). The parser is case-sensitive and silently falls back
+  to the best available ISA for malformed or unsupported values; AVX-512
+  stays developer-only and is not auto-dispatched.
 - For each workload and configuration: warm up, run at least 10 measured
   iterations, report median, minimum, maximum, and relative ratio. Keep raw
   logs and a checksum of every produced output; reject a run if normal and
@@ -1159,8 +1166,10 @@ required.
   depth, and builder integration.
 - `src/formats/json/patch.cppm`: pointer paths and frame traversal.
 - `src/formats/json/stream.cppm`: framing and rebased document offsets.
-- `src/sanitize/sanitize.cppm`: implemented prototype validators and report
-  writer.
+- `src/sanitize/core.cppm`: std-only implemented prototype validators,
+  diagnostic code catalog, and deterministic JSON report writer.
+- `src/sanitize/sanitize.cppm`: engine-kind `check_dom` wrapper and re-export
+  layer over `reflect.sanitize.core`.
 - `tests/sanitize/test_sanitize.cpp`: prototype tests.
 - `tools/reflectsan_plugin/reflectsan_pass.cpp`: optional Clang 23
   new-pass-manager prototype for scalar integer division/remainder, signed

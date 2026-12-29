@@ -89,8 +89,10 @@ number validator.
 Changes under `examples/` require a build and select the `examples` label
 (plus the always-on `style` and `architecture` labels); changes under
 `benchmarks/` require a build but select only `style` and `architecture`.
-Documentation changes under `docs/`, including `docs/usage/`, do not trigger a
-build. `scripts/ci/test_select_tests.py` verifies these mappings.
+Markdown documentation files under `src/` and `benchmarks/` are docs-only and
+do not trigger a build. Documentation changes under `docs/`, including
+`docs/usage/`, do not trigger a build. `scripts/ci/test_select_tests.py`
+verifies these mappings.
 
 Pull request labels are part of the same plan and take precedence only by
 adding coverage: changed files set the baseline, and labels can add suites or
@@ -99,12 +101,15 @@ the matching suites; `needs tests`, `regression`, `area: build`, and `type:
 breaking`, `type: build`, `type: revert`, or `type: security` select the full
 suite. `needs benchmark`, `type: performance`, and `area: performance` select the
 performance suites and set the benchmark hint. `needs fuzzing` runs the Fuzz
-workflow for 2 minutes per target on pull requests. `needs docs`, `codeql`,
-`compiler:*`, `platform:*`, `priority:*`, and merge labels produce deterministic
-plan outputs consumed by the `Label guidance` job; conflicting priorities select
-the highest (`critical`, `high`, `medium`, `low`, `backlog`), conflicting
-`merge:*` labels report `conflict`, and `do not merge` sets `hold_merge` and
-`merge_when_green=false` without skipping CI. Unknown labels are ignored with a plan note.
+workflow for pull requests with the adaptive per-target budget described below
+(0, 2, 3, or 5 minutes depending on scope; `priority: high` or
+`priority: critical` adds 3 minutes, with a 10-minute ceiling). `needs docs`,
+`codeql`, `compiler:*`, `platform:*`, `priority:*`, and merge labels produce
+deterministic plan outputs consumed by the `Label guidance` job; conflicting
+priorities select the highest (`critical`, `high`, `medium`, `low`, `backlog`),
+conflicting `merge:*` labels report `conflict`, and `do not merge` sets
+`hold_merge` and `merge_when_green=false` without skipping CI. Unknown labels
+are ignored with a plan note.
 
 ### Adaptive test and sanitizer budgets
 
@@ -255,10 +260,11 @@ Calibration rules:
   60-minute ceiling; the maximum job timeout ceiling is 80 minutes).
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
-changed paths and preserves existing labels. The `Auto-label pull requests`
-workflow runs in the base branch context and never executes pull request code.
-`scripts/ci/test_auto_label.py` verifies path mappings, Dependabot labels,
-existing-label handling, and fallbacks.
+changed paths and preserves existing labels. Markdown files under `src/` and
+`benchmarks/` receive `area: docs` labels instead of source or benchmark
+labels. The `Auto-label pull requests` workflow runs in the base branch context
+and never executes pull request code. `scripts/ci/test_auto_label.py` verifies
+path mappings, Dependabot labels, existing-label handling, and fallbacks.
 
 `scripts/ci/style_check.py` enforces no emoji, no tabs/trailing whitespace,
 modules-only library sources, format-agnostic engine/SIMD layers, umbrella
@@ -283,7 +289,8 @@ CI workflows:
   in the base branch context without checking out pull request code.
 - `.github/workflows/benchmarks.yml`: native x86 ISA matrix, AVX-512 under
   Intel SDE 10.17, QEMU x86 CPU models, native ARM64 NEON, and aggregate
-  benchmark summary.
+  benchmark summary; path filters exclude markdown documentation under `src/`
+  and `benchmarks/`.
 - `.github/workflows/fuzz.yml`: label-triggered libFuzzer runs with validated
   adaptive `budget_fuzz`/`job_timeout_fuzz` bounds and manual 60-minute
   dispatches validated through the same plan contract.

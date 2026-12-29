@@ -197,6 +197,8 @@ wrong fixed lengths, unknown enum names, and out-of-range integers return
 errors when converting from documents; serializing an enum value absent from
 its `reflect_enum` table throws `std::invalid_argument` through
 `engine::to_document` as described in the error model above.
+`engine::try_to_document` returns `type_mismatch` with the same field/index
+path diagnostics as `from_document`.
 
 Inheritance is opt-in through ADL `reflect_bases(const T&)` returning
 `std::tuple` of `engine::base<Base>` descriptors. Listed bases are traversed
@@ -291,9 +293,12 @@ The JSON frontend is split into focused modules:
   `find_path`, DOM parity helpers (`get_array`, `get_object`, `get_bool`,
   `get_int64`, `get_double`, `get_string`, `count_elements`), and typed
   `parse<T>` / `stringify<T>` wrappers.
-- `reflect.json.builder`: fluent, exception-free `json::builder` grounded in
-  `engine::document` with staged frames, duplicate policy, depth limit, and
-  reflection-backed `value<T>` insertion.
+- `reflect.json.builder`: fluent `json::builder` emitting directly into
+  `engine::builder` document storage with container frames, temporary
+  entry/element/key-byte staging, duplicate policy, depth limit, sticky
+  misuse/conversion errors, reflection-backed `value<T>` insertion, and the
+  shared 32-bit engine storage limits (`std::length_error` when exceeded;
+  allocation failures can propagate).
 - `reflect.json.stream`: multi-document framing (`document_stream`,
   `stream_document`, owning and typed variants) over the on-demand/scanner
   path, with stream-rebased errors and document-index paths.
@@ -402,9 +407,9 @@ made.
   `stability`, `simd`, `architecture`, `conformance`, plus `framework` and
   `fuzz` harness directories).
 - Each behavior has a named test registered with CTest via a `// @test` marker;
-  the current tree registers 1606 focused tests (verified 2026-12-28).
+  the current tree registers 1611 focused tests (verified 2026-12-28).
 - Test code must be at least 2x library code LOC; the style check enforces it
-  and currently reports 2.05x (74,678 test LOC / 36,390 library LOC).
+  and currently reports 2.08x (75,865 test LOC / 36,540 library LOC).
 - Test labels match suite names such as `engine`, `simd`, `scanner`,
   `ondemand`, `stream`, `validate`, `lexer`, `parser`, `serializer`,
   `reflection`, `inheritance`, `format`, `builder`, `io`, `patch`, `dom`,
@@ -437,10 +442,12 @@ made.
 - Documentation-only changes run style and conformance checks; code changes
   run selected labels plus style/architecture; label-selected suites and full
   triggers expand that baseline; pushes to `main` run everything.
-- The `Fuzz` workflow runs 2 minutes per target on pull requests labeled
-  `needs fuzzing`, or 60 minutes per target on manual dispatch. Four Clang
-  libFuzzer targets under `tests/fuzz/` and two long-running ASan+UBSan stress
-  workflows are configured as described in the repository workflows.
+- The `Fuzz` workflow runs with adaptive per-target budgets on pull requests
+  labeled `needs fuzzing` (0, 2, 3, or 5 minutes depending on scope, plus a
+  priority bonus capped at 10 minutes), or 60 minutes per target on manual
+  dispatch. Four Clang libFuzzer targets under `tests/fuzz/` and two
+  long-running ASan+UBSan stress workflows are configured as described in the
+  repository workflows.
 - CodeQL scans `actions`, `c-cpp`, and `python` on pushes to `main`, in a full
   repository run every Sunday (03:23 UTC), and on pull requests carrying the
   `codeql` label; Dependabot checks GitHub Actions and the CI CMake requirement
@@ -449,6 +456,49 @@ made.
   (native x86 GCC 16/Clang 23, Intel SDE AVX-512, QEMU x86 CPU models, native
   ARM64 NEON) and recorded in `benchmarks/`; see the repository workflow and
   benchmark README for the current command matrix.
+
+## Module ABI and layout policy
+
+Reflect's public C++ surface is delivered as C++26 named modules. The project
+does not currently provide a stable C++ module ABI, and the layout of exported
+C++ classes is explicitly outside release compatibility guarantees and freeze
+scope:
+
+- Source-level API changes are tracked in `CHANGELOG.md` and release notes.
+  Reflect is Canary/pre-1.0 and does not yet promise a source-compatibility
+  contract; additive changes are preferred, and breaking source changes are
+  documented when they land.
+- C++ module binary compatibility is not promised. The size, alignment, and
+  member offsets of exported classes, their mangled names, and their aggregate
+  or calling-convention ABI are implementation details of the exact Reflect
+  source, compiler, standard library, and build configuration. They may change
+  between releases without an ABI version bump.
+- There is no `reflect` module ABI version. The only versioned binary
+  interface is the separate opt-in ReflectSan C ABI (`reflectsan_rt`, ABI
+  version 1, documented in [api/sanitize.md](api/sanitize.md)); C++ module
+  types are never part of that C ABI.
+- Consumers must rebuild every C++ module interface unit (BMI), object file,
+  and binary that uses Reflect against matching Reflect sources and version,
+  compiler, standard library, and compile definitions or flags (including
+  sanitizer and AVX2-module options). Mixing BMIs or objects built against
+  different Reflect revisions is unsupported even when source-level signatures
+  are unchanged.
+- If a future release adds a stable module ABI, it will be an explicit,
+  versioned contract with documented supported toolchains and rebuild rules.
+  Until then, `sizeof`, `alignof`, offsets, and binary layout must not be
+  treated as API.
+
+The on-demand positional-cache update (PR #311) is a concrete example. It
+changed private storage in exported classes: `ondemand::document` grew its
+inline positional cache from 8 to 16 seqlock-published atomic slots and
+removed `position_cache_next_`, and `ondemand::array_view` gained a private
+`array_token_` member. `ondemand::owning_document` embeds `document`, and
+`stream::stream_document`, `stream::document_stream`, and
+`stream::owning_document_stream` embed the affected classes transitively, so
+their layouts changed as well. The change is source-level additive but not
+layout-compatible; consumers must rebuild. Class-specific notes are in
+[api/json/ondemand.md](api/json/ondemand.md#module-abi-and-class-layout) and
+[api/json/stream.md](api/json/stream.md#module-abi-and-class-layout).
 
 ## Open questions
 

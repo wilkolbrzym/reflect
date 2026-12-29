@@ -304,12 +304,15 @@ inline std::uint64_t parse8(const unsigned char* p) noexcept {
 }
 ```
 
-If the lexeme has `.`/`e`/`E`, exceeds 18 digits, or overflows `int64_t`, fall
-back to `std::from_chars` (integer, then double per existing policy). Floating
-point grammar stays SWAR-fast while
-`std::from_chars(..., std::chars_format::general)` remains the
-correctly-rounded authority; a custom Eisel-Lemire path is deferred until the
-conformance suite and corpus justify it.
+If the lexeme has `.`/`e`/`E`, exceeds 18 digits, or overflows `int64_t`, the
+integer path falls back to `std::from_chars`. Floating-point lexemes use the
+exact Eisel-Lemire fast path (`engine::detail::parse_fast_decimal` and
+`eisel_lemire_to_double` in `src/engine/engine.cppm`), which accumulates up to
+19 significant digits with SWAR chunks and converts with the same rounding as
+`std::from_chars`. On-demand `parse_double_lexeme` tries this path first and
+falls back to `std::from_chars(..., std::chars_format::general)` only for
+unusual forms that the fast path declines. The conformance suite verifies
+result parity with the fallback.
 
 ## 4. On-demand mode
 
@@ -413,36 +416,43 @@ after the build; only input, tape, and root remain.
 ### 4.3 Lazy value API
 
 ```cpp
-enum class value_type : std::uint8_t {
-  null_value, false_value, true_value, number, string, array, object
-};
 class value {
  public:
-  value_type type() const noexcept;       // + is_null/is_bool/is_number/
-                                          //   is_string/is_array/is_object
-  result<bool> as_bool() const noexcept;
-  result<std::int64_t> as_int64() const noexcept;  // SWAR fast path
-  result<double> as_double() const noexcept;       // int fast path, else from_chars
-  result<std::string_view> as_string() const noexcept; // unescaped zero-copy
-  result<void> decode_string(std::string& out) const;  // append unescaped text
+  engine::kind type() const noexcept;       // + is_null/is_bool/is_number/
+                                            //   is_string/is_array/is_object
+  bool as_bool() const noexcept;
+  std::int64_t as_int64() const noexcept;   // SWAR fast path
+  double as_double() const noexcept;        // Eisel-Lemire fast path, else fallback
+  std::string_view as_string() const noexcept; // decoded view; escaped cached
   std::string_view raw_json_token() const noexcept;
-  result<value> operator[](std::string_view key) const noexcept;
-  result<value> at(std::size_t index) const noexcept;
-  std::size_t size() const noexcept;                   // containers, O(1)
-  array_iterator begin_array() const noexcept;         // tape index walk
-  object_iterator begin_object() const noexcept;       // key() and value()
-  result<void> find(std::string_view key, value& out) const noexcept;
+  value operator[](std::string_view key) const noexcept;
+  value at(std::size_t index) const noexcept;
+  std::size_t size() const noexcept;        // containers, O(1)
+  array_view elements() const noexcept;     // tape index walk
+  object_view members() const noexcept;     // key() and value()
+  template <class T>
+  result<T> get() const;
+  template <class T>
+  result<T> get(std::string_view key) const;
+  template <class T>
+  result<T> get_path(std::string_view pointer) const;
 };
 ```
 
-- Escaped strings: `as_string()` returns an `escaped_string` error; callers
-  use `decode_string` into their own buffer (no hidden allocation). DOM uses
-  the same decoder into its arena.
-- Numbers parse on access with the SWAR fast path and `from_chars` fallback;
-  grammar was checked at build, so lazy errors are only `not_an_integer` /
-  `number_out_of_range` with the lexeme offset.
-- Object lookup walks key/value pairs linearly (length check, `memcmp`); a
-  lazy hash index for objects with >16 members can be added after measurement.
+- Escaped strings: `as_string()` returns decoded string content. Unescaped
+  strings and keys are zero-copy views into the input; escaped strings are
+  decoded once into a per-document cache of uniquely owned entries kept at
+  stable addresses and indexed by an open-addressing table. There is no public
+  `decode_string` member; DOM uses its own decoder into its arena.
+- Numbers parse on access with the Eisel-Lemire and SWAR fast paths and a
+  `std::from_chars` fallback; grammar was checked at build, so lazy conversion
+  errors are only `not_an_integer` / `number_out_of_range` with the lexeme
+  offset.
+- Object lookup uses a direct tape scan for objects with fewer than eight
+  members and builds a lazy per-object hash table for objects with at least
+  eight members in bounded per-document cache slots
+  (`lookup_cache_min_members = 8`). Lookup cache population is synchronized
+  and probes recheck key bytes.
 - No DOM nodes, string arena, or per-value conversion: only accessed values
   pay conversion cost.
 
@@ -469,8 +479,11 @@ Keep the `reflect::engine` public API. Internal changes:
 6. Strings: copy input once into the document's owned buffer and store
    unescaped strings as views (zero per-string copy); escaped strings decode
    into a separate arena. `as_string()` returns views either way.
-7. Serializer: reserve output from input size, use `std::to_chars`, and use
-   SIMD quote/backslash/control masks to bulk-append plain runs.
+7. Serializer: reserve output from input size, use the deterministic shortest
+   round-trip float/double formatter in `reflect.json.float_format` (with
+   small-value fast paths and plain shortest spelling), and use SIMD
+   quote/backslash/control masks to bulk-append plain runs. `std::to_chars`
+   remains in `reflect.json.clean` for canonical numeric rendering.
 
 Targets (262 KB payload, AVX2, GCC 16 release, median of >=20 runs):
 

@@ -7,6 +7,7 @@ module;
 #include <cstdlib>
 #include <cstring>
 #include <expected>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -45,6 +46,7 @@ using inspect_result = std::expected<std::string, inspect_error>;
 
 inline constexpr std::string_view manifest_schema = "reflectsan.manifest.v1";
 inline constexpr std::string_view report_schema = "reflectsan.report.v1";
+inline constexpr std::size_t max_report_file_bytes = 64U * 1024U * 1024U;
 inline constexpr std::string_view usage_text =
     "usage: reflectsan inspect <report.json> | reflectsan manifest | "
     "reflectsan compile [--mode <mode>] [--dry-run] -- <compiler command> | "
@@ -956,24 +958,45 @@ std::expected<std::string, std::string> render_manifest() {
 }
 
 bool read_file(std::string_view path, std::string& out) {
-  std::ifstream stream{std::string{path}, std::ios::binary};
-  if (!stream) {
+  if (path.find('\0') != std::string_view::npos) {
     return false;
   }
-  stream.seekg(0, std::ios::end);
-  const std::streamoff size = stream.tellg();
-  if (size < 0) {
-    return false;
-  }
-  stream.seekg(0, std::ios::beg);
-  out.resize(static_cast<std::size_t>(size));
-  if (size > 0) {
-    stream.read(out.data(), size);
+  try {
+    const std::filesystem::path file_path{std::string{path}};
+    std::error_code status_error;
+    const std::filesystem::file_status status =
+        std::filesystem::status(file_path, status_error);
+    if (status_error || !std::filesystem::is_regular_file(status)) {
+      return false;
+    }
+    const std::uintmax_t bounded_size =
+        std::filesystem::file_size(file_path, status_error);
+    if (status_error || bounded_size > max_report_file_bytes) {
+      return false;
+    }
+    std::ifstream stream{std::string{path}, std::ios::binary};
     if (!stream) {
       return false;
     }
+    stream.seekg(0, std::ios::end);
+    const std::streamoff size = stream.tellg();
+    if (size < 0 ||
+        static_cast<std::uintmax_t>(size) > max_report_file_bytes) {
+      return false;
+    }
+    stream.seekg(0, std::ios::beg);
+    out.resize(static_cast<std::size_t>(size));
+    if (size > 0) {
+      stream.read(out.data(), size);
+      if (!stream) {
+        return false;
+      }
+    }
+    return true;
+  } catch (...) {
+    out.clear();
+    return false;
   }
-  return true;
 }
 
 struct subcommand_arguments {
