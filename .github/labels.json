@@ -235,6 +235,11 @@
     "description": "Not planned for the current milestone."
   },
   {
+    "name": "todo",
+    "color": "fbca04",
+    "description": "Planned TODO work item or future feature."
+  },
+  {
     "name": "todo: later",
     "color": "ededed",
     "description": "TODO work item deferred for later; not for the current milestone."
@@ -275,6 +280,11 @@
     "description": "Create a merge commit."
   },
   {
+    "name": "merge: later",
+    "color": "fbca04",
+    "description": "Merge later; currently on hold until the hold is lifted."
+  },
+  {
     "name": "do not merge",
     "color": "b60205",
     "description": "Hold the pull request even if checks pass."
@@ -283,6 +293,11 @@
     "name": "codeql",
     "color": "1d76db",
     "description": "Run CodeQL code scanning on this pull request."
+  },
+  {
+    "name": "accessibility",
+    "color": "f143ab",
+    "description": "Barrier affecting people with disabilities."
   },
   {
     "name": "good first issue",
@@ -338,6 +353,11 @@
     "name": "needs docs",
     "color": "0075ca",
     "description": "A documentation update is required."
+  },
+  {
+    "name": "skip-changelog",
+    "color": "ededed",
+    "description": "Omit this pull request from CHANGELOG.md and release notes."
   },
   {
     "name": "compiler: gcc",

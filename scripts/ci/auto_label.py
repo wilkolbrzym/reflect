@@ -108,7 +108,9 @@ def is_build_path(path: str) -> bool:
 
 def labels_for_path(path: str) -> set[str]:
     labels: set[str] = set()
-    if path.startswith(("src/", "benchmarks/")) and path.endswith(".md"):
+    if path.endswith(".md") and path.startswith(
+        ("src/", "benchmarks/", "tests/", "examples/")
+    ):
         return {"area: docs"}
     if path.startswith("src/formats/json/"):
         name = Path(path).name

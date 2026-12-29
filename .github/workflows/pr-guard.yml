@@ -30,7 +30,7 @@ jobs:
             exit 0
           fi
 
-          gh pr comment "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --body "Pull requests are currently limited to the repository maintainer.
+          gh pr comment "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --body "Pull requests are currently limited to the repository maintainer; Dependabot pull requests are exempt so scheduled dependency and CI updates can be reviewed.
 
           Issues and Discussions are open to everyone. If you want to propose a code change, please open an issue first so the design can be discussed before implementation.
 

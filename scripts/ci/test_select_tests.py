@@ -28,6 +28,13 @@ gate_spec = importlib.util.spec_from_file_location("ci_gate_integration", GATE)
 assert gate_spec is not None and gate_spec.loader is not None
 ci_gate = importlib.util.module_from_spec(gate_spec)
 gate_spec.loader.exec_module(ci_gate)
+AUTO_LABEL = Path(__file__).resolve().parent / "auto_label.py"
+auto_label_spec = importlib.util.spec_from_file_location(
+    "auto_label_parity", AUTO_LABEL
+)
+assert auto_label_spec is not None and auto_label_spec.loader is not None
+auto_label = importlib.util.module_from_spec(auto_label_spec)
+auto_label_spec.loader.exec_module(auto_label)
 
 
 def discovered_labels() -> set[str]:
@@ -188,11 +195,16 @@ def main() -> int:
         "src/simd/README.md",
         "benchmarks/README.md",
         "benchmarks/glaze_suite/ATTRIBUTION.md",
+        "tests/README.md",
+        "tests/framework/README.md",
+        "examples/README.md",
     ):
         expect_doc_only([path], path)
     for path in (
         "benchmarks/README.md",
         "benchmarks/glaze_suite/ATTRIBUTION.md",
+        "tests/README.md",
+        "examples/README.md",
     ):
         build, raw_labels = select_tests.labels_for_file(path)
         check(not build, f"{path}: expected no build")
@@ -208,6 +220,32 @@ def main() -> int:
             "docs/usage/patch.md",
         ],
         "benchmark markdown mixed with JSON docs",
+    )
+    expect_doc_only(
+        ["tests/README.md", "examples/README.md", "docs/usage.md"],
+        "tests and examples markdown mixed with docs",
+    )
+    tests_markdown_and_code = run_selector(
+        ["tests/README.md", "tests/parser/test_parser.cpp"]
+    )
+    check(
+        tests_markdown_and_code.get("run_build") == "true",
+        "tests markdown + code must still build",
+    )
+    check(
+        "parser" in tests_markdown_and_code.get("labels", "").split("|"),
+        "tests markdown + code must keep test labels",
+    )
+    examples_markdown_and_code = run_selector(
+        ["examples/README.md", "examples/basic/dom.cpp"]
+    )
+    check(
+        examples_markdown_and_code.get("run_build") == "true",
+        "examples markdown + code must still build",
+    )
+    check(
+        "examples" in examples_markdown_and_code.get("labels", "").split("|"),
+        "examples markdown + code must keep example labels",
     )
     doc_and_source = run_selector(["docs/usage.md", "src/formats/json/patch.cppm"])
     check(doc_and_source.get("run_build") == "true", "docs + source must still build")
@@ -294,13 +332,12 @@ def main() -> int:
     expect_labels("src/formats/json/io.cppm", {"io", "perf_typed", "serializer"})
     expect_labels("src/formats/json/json.cppm", {"scanner", "ondemand", "lazy_scan", "stream", "validate", "parser", "serializer", "reflection", "clean", "builder", "io", "patch", "dom_api", "perf_typed"})
 
-    # examples/ changes build and run the example tests; benchmarks/ changes
-    # build but run only style/architecture.
+    # examples/ code changes build and run the example tests; benchmarks/
+    # changes build but run only style/architecture.
     for path in (
         "examples/basic/dom.cpp",
         "examples/clean/clean.cpp",
         "examples/CMakeLists.txt",
-        "examples/README.md",
     ):
         build, raw_labels = select_tests.labels_for_file(path)
         check(build, f"{path}: expected build")
@@ -656,8 +693,9 @@ def main() -> int:
     check(fuzz_result["run_build"] == "false", "needs fuzzing must not build CI suite")
     check(fuzz_result["run_fuzzing"] == "true", "needs fuzzing flag")
     check(
-        "Fuzz workflow" in fuzz_result["label_notes"],
-        "needs fuzzing note missing",
+        fuzz_result["label_notes"]
+        == "needs fuzzing: pull requests run the Fuzz workflow with an adaptive per-target budget",
+        f"needs fuzzing note missing adaptive budget: {fuzz_result['label_notes']!r}",
     )
     codeql_result = run_selector(["docs/usage.md"], label_list=["codeql"])
     check(codeql_result["run_build"] == "false", "codeql must not build docs-only")
@@ -1124,6 +1162,9 @@ def main() -> int:
         "src/simd/README.md": "docs-only",
         "benchmarks/README.md": "docs-only",
         "benchmarks/glaze_suite/ATTRIBUTION.md": "docs-only",
+        "tests/README.md": "docs-only",
+        "tests/framework/README.md": "docs-only",
+        "examples/README.md": "docs-only",
         ".github/labels.json": "docs-only",
         ".github/dependabot.yml": "docs-only",
         ".github/ISSUE_TEMPLATE/bug.yml": "docs-only",
@@ -1143,7 +1184,6 @@ def main() -> int:
         "tests/parser/test_parser.cpp": "tests",
         "tests/simd/test_simd.cpp": "tests",
         "examples/basic/dom.cpp": "examples",
-        "examples/README.md": "examples",
         "src/reflect.cppm": "core",
         "src/engine/engine.cppm": "core",
         "src/engine/reflection.cppm": "core",
@@ -1169,6 +1209,9 @@ def main() -> int:
         (["docs/usage.md"], "docs-only"),
         (["docs/usage.md", "README.md"], "docs-only"),
         (["docs/usage.md", "benchmarks/README.md"], "docs-only"),
+        (["tests/README.md"], "docs-only"),
+        (["examples/README.md"], "docs-only"),
+        (["tests/README.md", "docs/usage.md"], "docs-only"),
         (
             ["benchmarks/README.md", "docs/api/json/builder.md"],
             "docs-only",
@@ -1181,6 +1224,8 @@ def main() -> int:
         (["docs/usage.md", "benchmarks/bench_parse.cpp"], "benchmark-only"),
         (["docs/usage.md", "tests/parser/test_parser.cpp"], "tests"),
         (["docs/usage.md", "examples/basic/dom.cpp"], "examples"),
+        (["tests/README.md", "tests/parser/test_parser.cpp"], "tests"),
+        (["examples/README.md", "examples/basic/dom.cpp"], "examples"),
         (["docs/usage.md", ".github/workflows/ci.yml"], "ci"),
         (["docs/usage.md", "scripts/ci/select_tests.py"], "ci"),
         ([".github/workflows/ci.yml", "scripts/tool.py"], "tooling"),
@@ -1856,7 +1901,7 @@ def main() -> int:
         f"core summary scope formatting: {core_fuzz['summary']!r}",
     )
 
-    # Combined selector, manifest, and gate budget model parity.
+    # Combined selector, manifest, auto-label, and gate budget model parity.
     manifest = ci_gate.load_manifest(ROOT / ".github" / "ci_manifest.json")
     for mapping_name, selector_map, manifest_map in (
         (
@@ -1895,6 +1940,27 @@ def main() -> int:
         f"{sorted(select_tests.BENCHMARK_HINT_LABELS)} != manifest "
         f"{sorted(manifest['labels']['performance_triggers'])}",
     )
+    parity_catalog = auto_label.load_catalog(ROOT / ".github" / "labels.json")
+    for path in ("tests/README.md", "examples/README.md"):
+        build, raw_labels = select_tests.labels_for_file(path)
+        check(not build, f"{path}: markdown documentation must not build")
+        check(raw_labels == set(), f"{path}: markdown documentation raw labels")
+        plan = ci_gate.compute_plan(manifest, [path], [], event="pull_request")
+        check(plan["run_build"] is False, f"{path}: manifest must not build")
+        check(plan["full"] is False, f"{path}: manifest must not select full")
+        check(plan["selection"] == "none", f"{path}: manifest selection is none")
+        check(plan["scope"] == "docs-only", f"{path}: manifest docs-only scope")
+        check(plan["suites"] == [], f"{path}: manifest docs-only suites")
+        expected_budget = ci_gate.compute_expected_budget(manifest, plan)
+        check(
+            all(value == 0 for value in expected_budget["budgets"].values()),
+            f"{path}: manifest docs-only budgets: {expected_budget['budgets']}",
+        )
+        check(
+            auto_label.compute_labels([path], set(), parity_catalog)
+            == ["area: docs", "type: docs"],
+            f"{path}: auto-label docs parity",
+        )
     gate_cases = [
         (["docs/usage.md"], [], "docs-only default"),
         (["README.md"], [], "README docs"),
@@ -1926,8 +1992,20 @@ def main() -> int:
             "benchmark markdown plus code scope",
         ),
         (["tests/parser/test_parser.cpp"], [], "tests targeted scope"),
+        (["tests/README.md"], [], "tests markdown docs scope"),
         (["examples/basic/dom.cpp"], [], "examples targeted scope"),
         (["src/formats/json/json.cppm"], [], "json umbrella module"),
+        (["examples/README.md"], [], "examples markdown docs scope"),
+        (
+            ["tests/README.md", "tests/parser/test_parser.cpp"],
+            [],
+            "tests markdown plus code scope",
+        ),
+        (
+            ["examples/README.md", "examples/basic/dom.cpp"],
+            [],
+            "examples markdown plus code scope",
+        ),
         (["src/formats/json/parser.cppm"], [], "core targeted scope"),
         (["src/formats/json/pointer.cppm"], [], "pointer module targeted core scope"),
         (["tests/pointer/test_pointer.cpp"], [], "pointer test targeted scope"),

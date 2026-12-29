@@ -107,12 +107,13 @@ Label-driven CI rules:
   performance suites and set the benchmark hint. The benchmark matrix remains a
   manual or path-triggered workflow.
 - `needs fuzzing` runs the Fuzz workflow for pull requests with an adaptive
-  per-target budget: 0 minutes for docs-only plans, 2 for benchmark-only or
-  targeted plans, 3 for CI or tooling full plans, and 5 for core-targeted or
-  full-core-build plans. `priority: high` or `priority: critical` adds 3
-  minutes, with a 10-minute ceiling. Manual dispatches keep the 60-minute
-  default and accept up to 120 minutes. See
-  [docs/usage/development.md](docs/usage/development.md) for the budget table.
+  per-target budget: 2 minutes for non-build, benchmark-only, or targeted
+  plans (including docs-only plans carrying the label), 3 for CI or tooling
+  full plans, and 5 for core-targeted or full-core-build plans.
+  `priority: high` or `priority: critical` adds 3 minutes, with a 10-minute
+  ceiling. Manual dispatches keep the 60-minute default and accept up to 120
+  minutes. See [docs/usage/development.md](docs/usage/development.md) for the
+  budget table.
 - `needs reflectsan` selects the sanitize suite and requires a build with a
   positive ReflectSan budget, so the opt-in ReflectSan workflow runs for any
   pull request, including documentation-only changes. Plans without the label
@@ -137,14 +138,21 @@ bypass or merges stale heads. Documentation-only pull requests pass through the
 same gate. The operating contract, queue ordering, retry behavior, and recovery
 steps are documented in [docs/automerge.md](docs/automerge.md).
 
-The label catalog is in [.github/labels.json](.github/labels.json). Important
+The label catalog is in [.github/labels.json](.github/labels.json). The catalog
+is the source of truth for repository labels; maintainers apply catalog changes
+to the repository label set so contributors can select every catalog label from
+the pull request UI. Workflows and documentation may only reference labels in
+the catalog, and `scripts/ci/conformance_check.py` enforces this. Important
 labels:
 
 | Label | Meaning |
 | --- | --- |
 | `type: bug`, `type: feature`, `type: experiment` | The kind of work. |
 | `area: json`, `area: parser`, `area: reflection` | The affected part. |
-| `area: simd`, `area: scanner`, `area: ondemand`, `area: format` | New engine and format areas. |
+| `area: simd`, `area: lexer`, `area: serializer`, `area: diagnostics` | Component areas. |
+| `needs reflectsan` | Run the opt-in ReflectSan workflow for the pull request. |
+| `skip-changelog` | Omit the pull request from `CHANGELOG.md` and release notes. |
+| `todo` | Future work item or feature; pair with type and area labels. |
 | `status: needs triage` | Not reviewed by a maintainer yet. |
 | `status: needs design` | The approach is not settled. |
 | `status: ready` | The work is scoped and can start. |

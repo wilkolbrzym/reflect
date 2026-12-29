@@ -207,20 +207,20 @@ def scope_for_path(path: str) -> str:
         or path == ".github/ci_manifest.json"
     ):
         return "ci"
+    if path.endswith(".md") and path.startswith(
+        ("src/", "benchmarks/", "tests/", "examples/")
+    ):
+        return "docs-only"
     if path in BUILD_SCOPE_FILES or path.startswith(BUILD_SCOPE_PREFIXES):
         return "build"
     if path.startswith("scripts/"):
         return "tooling"
-    if path.startswith("benchmarks/") and path.endswith(".md"):
-        return "docs-only"
     if path.startswith("benchmarks/"):
         return "benchmark-only"
     if path.startswith("tests/"):
         return "tests"
     if path.startswith("examples/"):
         return "examples"
-    if path.startswith("src/") and path.endswith(".md"):
-        return "docs-only"
     if path.startswith("src/"):
         return "core"
     if is_doc_scope_path(path):
@@ -710,7 +710,7 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         path in DOC_FILES
         or path.startswith(DOC_PREFIXES)
         or (
-            path.startswith(("src/", "benchmarks/"))
+            path.startswith(("src/", "benchmarks/", "tests/", "examples/"))
             and path.endswith(".md")
         )
     ):
@@ -968,7 +968,9 @@ def compute_label_plan(labels: list[str]) -> dict[str, object]:
             )
         elif label == "needs fuzzing":
             run_fuzzing = True
-            notes.add("needs fuzzing: pull requests run the Fuzz workflow for 2 minutes per target")
+            notes.add(
+                "needs fuzzing: pull requests run the Fuzz workflow with an adaptive per-target budget"
+            )
         elif label == "needs docs":
             docs_required = True
         elif label == "needs tests":
