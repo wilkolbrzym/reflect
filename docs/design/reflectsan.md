@@ -204,16 +204,17 @@ Components, all proposed unless marked implemented:
   allocation state machine, provenance table, and quarantine slice.
 - Runtime library `reflectsan_rt`, split into a standalone linked C ABI
   target (`runtime/reflectsan_rt.h`, `runtime/reflectsan_rt.cpp`) built when
-  `REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS` is enabled: ABI/schema
-  identifiers, mode helpers and compatibility, compiled defaults, strict
-  option parsing, site key/id helpers, the sorted 25-site manifest, and the
-  deterministic shadow, allocation state, provenance, and quarantine state
-  with fixed-capacity C structs and diagnostic outputs are exported with C
-  linkage without module imports or a `reflect` link dependency. The C ABI
-  also exposes fixed-capacity report state/renderers, replay metadata and
-  artifact writing, pure deterministic witness validators, and single-thread
-  witness hook state/entry points for text range, parser, on-demand, SIMD
-  block, stream, patch, builder, UTF-8, and escape decode witnesses. The
+  `REFLECTSAN_ENABLE` or `REFLECTSAN_WITNESS` is enabled: ABI version 2 and
+  schema identifiers, mode helpers and compatibility, compiled defaults,
+  strict option parsing, site key/id helpers, the sorted 25-site manifest,
+  and the deterministic shadow, allocation state, provenance, and quarantine
+  state with fixed-capacity C structs and diagnostic outputs are exported
+  with C linkage without module imports or a `reflect` link dependency. The
+  C ABI also exposes fixed-capacity report state (32 retained entries) and
+  renderers, replay metadata and artifact writing, pure deterministic witness
+  validators, and single-thread witness hook state/entry points for text
+  range, parser, on-demand, SIMD block, stream, patch, builder, UTF-8, and
+  escape decode witnesses. The
   library is compiled without ReflectSan instrumentation and without AVX2-only
   requirements.
 - Reflect-aware hooks, partially implemented behind `REFLECTSAN_WITNESS=ON`:
@@ -536,8 +537,9 @@ follow-up work.
 - `fuzz`: `full` plus deterministic artifact emission: on a fatal violation
   the runtime writes the raw input, option line, and report JSON to the
   configured artifact directory, then aborts with the same status as `full`.
-  No random naming or timestamps are used; the file name is the SHA-256 of
-  the input plus options plus schema version.
+  No random naming or timestamps are used; the artifact directory name is the
+  SHA-256 of length-prefixed schema, tool version, ABI version, mode,
+  canonical options, and input bytes.
 - `ci`: `full` plus deterministic option normalization (`seed` is rejected
   in every mode; ordering is fixed), an aggregated JSON summary at process
   exit, and exit status 2 for any recorded violation.
@@ -652,12 +654,16 @@ A fatal violation in `fuzz` mode or via the CLI writes:
 - `command.txt`: replay command line with the same options.
 
 The implemented `write_replay_artifact` emits these four files deterministically
-and is called by the fatal handler in `fuzz` mode before aborting.
+and is called by the fatal handler in `fuzz` mode before aborting. Files are
+staged in a temporary sibling directory and published by rename only after all
+four writes succeed; failures remove the staging directory and leave no partial
+artifact directory.
 
-The artifact name is derived from the content hash, so identical violations
-deduplicate deterministically. Corpus promotion is manual: reduced inputs and
-their expected first error are checked into tests or the fuzz seed list only
-after review.
+The artifact directory name is derived from the replay hash over
+length-prefixed schema, tool version, ABI version, mode, canonical options,
+and input bytes, so identical violations deduplicate deterministically.
+Corpus promotion is manual: reduced inputs and their expected first error are
+checked into tests or the fuzz seed list only after review.
 
 ## 10. Implemented status
 
@@ -720,17 +726,18 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   `help`. The tool builds only with `REFLECT_BUILD_TOOLS=ON`.
 - Standalone C ABI runtime library `reflectsan_rt`
   (`runtime/reflectsan_rt.h`, `runtime/reflectsan_rt.cpp`): C linkage exports
-  for ABI/tool/report/replay identifiers, mode names/parsing/compatibility,
-  compiled defaults, strict `key=value` option defaults/parsing with fixed
-  capacity structs, FNV-1a site key/id helpers, the sorted 25-site manifest
-  with validation and lookup, and a caller-owned fixed-capacity shadow state
-  with allocation, free/quarantine, scope/frame exit, access, generation, and
-  provenance operations plus fixed diagnostic outputs. It also exposes
-  fixed-capacity report state with dedup/cap/sequence accounting and
-  `reflectsan.report.v1` fixed/streaming renderers, plus canonical replay
-  options, replay command text, length-prefixed SHA-256, `reflectsan.replay.v1`
-  metadata fixed/streaming renderers, deterministic replay artifact writing
-  via fixed artifact and error structs, pure witness validators returning
+  for ABI version 2, tool, report, and replay identifiers, mode
+  names/parsing/compatibility, compiled defaults, strict `key=value` option
+  defaults/parsing with fixed capacity structs, FNV-1a site key/id helpers,
+  the sorted 25-site manifest with validation and lookup, and a caller-owned
+  fixed-capacity shadow state with allocation, free/quarantine, scope/frame
+  exit, access, generation, and provenance operations plus fixed diagnostic
+  outputs. It also exposes fixed-capacity report state (32 retained entries)
+  with dedup/cap/sequence accounting and `reflectsan.report.v1`
+  fixed/streaming renderers, plus canonical replay options, replay command
+  text, length-prefixed SHA-256, `reflectsan.replay.v1` metadata
+  fixed/streaming renderers, deterministic replay artifact writing via fixed
+  artifact and error structs, pure witness validators returning
   fixed diagnostics, and single-thread witness hook state/entry points that
   resolve site locations and record diagnostics through the fixed report
   state. The target builds only with
