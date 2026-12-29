@@ -23,6 +23,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/KnownBits.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -273,10 +274,11 @@ bool instruction_writes_memory(const llvm::Instruction& instruction) {
 
 // Proves that `use_value` holds the same value as `guard_operand` at
 // `guard_point`. Equal SSA values match directly. For non-volatile,
-// non-atomic loads from the same pointer, there must be no instruction that
-// may write memory between the guard load and the use along a straight-line
-// single-successor chain. Any unsupported shape or a chain longer than 16
-// blocks returns false (unknown).
+// non-atomic loads from the same pointer, the result types must match exactly
+// and there must be no instruction that may write memory between the guard
+// load and the use along a straight-line single-successor chain. Any
+// unsupported shape, mismatched type, or chain longer than 16 blocks returns
+// false (unknown).
 bool value_matches_at_use(llvm::Value* guard_operand,
                           llvm::Value* use_value,
                           llvm::Instruction* guard_point,
@@ -289,6 +291,9 @@ bool value_matches_at_use(llvm::Value* guard_operand,
   const auto* use_load = llvm::dyn_cast<llvm::LoadInst>(use_value);
   if (guard_load == nullptr || use_load == nullptr || !guard_load->isSimple() ||
       !use_load->isSimple()) {
+    return false;
+  }
+  if (guard_load->getType() != use_load->getType()) {
     return false;
   }
   if (guard_load->getPointerOperand() != use_load->getPointerOperand()) {
@@ -433,10 +438,14 @@ bool comparison_implies_not_equal(llvm::ICmpInst* compare, llvm::Value* value,
     return false;
   }
   const auto* constant = llvm::dyn_cast<llvm::ConstantInt>(other);
-  if (constant == nullptr) {
+  if (constant == nullptr || !value->getType()->isIntegerTy()) {
     return false;
   }
+  const unsigned int width = value->getType()->getIntegerBitWidth();
   const llvm::APInt& constant_value = constant->getValue();
+  if (bad.getBitWidth() != width || constant_value.getBitWidth() != width) {
+    return false;
+  }
   llvm::CmpInst::Predicate predicate = compare->getPredicate();
   if (swapped) {
     predicate = llvm::CmpInst::getSwappedPredicate(predicate);
@@ -1551,9 +1560,14 @@ class ReflectSanPass : public llvm::PassInfoMixin<ReflectSanPass> {
     }
     const std::string manifest = render_manifest(sites);
     // Embed the canonical manifest in the module for deterministic audit.
+    // Reference the internal constant from llvm.used so optimization and code
+    // generation retain it at every optimization level.
     llvm::LLVMContext& context = module.getContext();
     if (llvm::GlobalVariable* existing =
             module.getNamedGlobal("__reflectsan_plugin_manifest")) {
+      llvm::removeFromUsedLists(module, [existing](llvm::Constant* constant) {
+        return constant->stripPointerCasts() == existing;
+      });
       existing->eraseFromParent();
     }
     llvm::Constant* initializer = llvm::ConstantDataArray::getString(
@@ -1564,6 +1578,8 @@ class ReflectSanPass : public llvm::PassInfoMixin<ReflectSanPass> {
         "__reflectsan_plugin_manifest");
     global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
     global->setAlignment(llvm::Align(1));
+    llvm::GlobalValue* used_globals[] = {global};
+    llvm::appendToUsed(module, used_globals);
     for (candidate& item : candidates) {
       instrument_candidate(module, item);
     }
@@ -1579,6 +1595,8 @@ class ReflectSanPass : public llvm::PassInfoMixin<ReflectSanPass> {
     if (!path.empty()) {
       write_manifest(path, manifest);
     }
+    // Instrumentation adds globals, declarations, blocks, and calls, so no
+    // module analysis remains valid.
     return llvm::PreservedAnalyses::none();
   }
 };
