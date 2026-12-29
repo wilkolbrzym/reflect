@@ -967,12 +967,19 @@ struct runtime_state {
   }
 
   violation_action record(std::uint32_t site_id, const core::diagnostic& error,
-                          const core::site_location& location = {}) {
+                          const core::site_location& location = {}) noexcept {
     violation_seen = true;
     ++violations_seen;
     const core::site_location resolved =
         location.file.empty() ? site_location_for(site_id) : location;
-    report.add(site_id, error, resolved, thread_id);
+    try {
+      report.add(site_id, error, resolved, thread_id);
+    } catch (...) {
+      // Witness hooks are noexcept and must keep reporting violations even
+      // when diagnostic storage cannot be allocated. The report builder
+      // publishes an entry only after all of its fields are staged, so a
+      // failed add leaves existing entries intact.
+    }
     return policy(error.code_id);
   }
 
@@ -1210,8 +1217,13 @@ inline void handle_violation_action(violation_action action,
   const runtime_state& state = active_runtime();
   if (state.options.selected_mode == mode::fuzz &&
       !state.options.artifact_dir.empty()) {
-    static_cast<void>(write_replay_artifact(
-        state.options, state.report, state.replay_input, input_size));
+    try {
+      static_cast<void>(write_replay_artifact(
+          state.options, state.report, state.replay_input, input_size));
+    } catch (...) {
+      // Fatal handling runs on a noexcept path; continue to the streaming
+      // report and configured exit/abort action without heap allocation.
+    }
   }
   static_cast<void>(write_active_report_json(stderr, input_size));
   static_cast<void>(std::fflush(stderr));
