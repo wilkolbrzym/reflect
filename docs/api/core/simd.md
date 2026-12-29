@@ -127,6 +127,10 @@ block_masks classify_block_reference(const char* data) noexcept;
 ```cpp
 std::size_t scan_plain_run(std::string_view text, std::size_t pos) noexcept;
 std::size_t skip_whitespace(std::string_view text, std::size_t pos) noexcept;
+std::uint64_t escape_block_mask(const char* data,
+                                bool escape_non_ascii) noexcept;
+std::size_t scan_escape_run(std::string_view text, std::size_t pos,
+                            bool escape_non_ascii) noexcept;
 ```
 
 - `scan_plain_run`: returns the first index at or after `pos` that is not a
@@ -135,10 +139,31 @@ std::size_t skip_whitespace(std::string_view text, std::size_t pos) noexcept;
   size` or no such byte exists.
 - `skip_whitespace`: returns the first index at or after `pos` that is not one
   of `0x20`, `\t`, `\n`, `\r`; returns `text.size()` when `pos >= size`.
+- `escape_block_mask(data, escape_non_ascii)`: returns a 64-bit mask marking
+  string-escape bytes in exactly 64 readable bytes at `data`. Bit `i` is set
+  when byte `i` is a control byte `< 0x20`, quote `"`, or backslash `\`, plus
+  bytes `>= 0x80` when `escape_non_ascii` is true. All other bits are clear,
+  including bits for bytes `>= 0x80` when `escape_non_ascii` is false. The
+  caller must provide 64 readable bytes; the function reads one 64-byte block
+  and performs no tail masking, so callers handling shorter inputs must mask
+  the result themselves or use `scan_escape_run`.
+- `scan_escape_run(text, pos, escape_non_ascii)`: returns the first index at
+  or after `pos` whose byte is a control byte `< 0x20`, quote `"`, or
+  backslash `\`, or is `>= 0x80` when `escape_non_ascii` is true. Bytes
+  `>= 0x80` pass through unchanged when `escape_non_ascii` is false. The scan
+  reads only bytes in `[pos, text.size())` and never reads past the end of
+  `text`. It returns `text.size()` when `pos >= text.size()`, including empty
+  text and out-of-range `pos`, or when no escape byte exists.
 
-Both functions use the active SIMD scan table. On AArch64 the NEON partition
-provides classification; the plain-run and whitespace tables use the SWAR
-implementation there.
+Both `scan_plain_run` and `skip_whitespace` use the active SIMD scan table. On
+AArch64 the NEON partition provides classification; the plain-run and
+whitespace tables use the SWAR implementation there.
+
+`escape_block_mask` and `scan_escape_run` also use the active dispatch state
+and kernel table. The escape tables map `swar`, `avx512`, `neon`, and other
+non-x86 targets to the SWAR implementation, `sse2` and `sse42` to the SSE2
+implementation, and `avx2` to the AVX2 implementation. There are no AVX-512 or
+NEON escape kernels.
 
 ## UTF-8 validation
 
@@ -213,6 +238,9 @@ and differential checks:
   `scan_plain_run_avx512`
 - `skip_whitespace_swar` / `skip_whitespace_sse2` / `skip_whitespace_avx2` /
   `skip_whitespace_avx512`
+- `escape_block_mask_swar` / `escape_block_mask_sse2` /
+  `escape_block_mask_avx2`
+- `scan_escape_run_swar` / `scan_escape_run_sse2` / `scan_escape_run_avx2`
 
 The `detail` namespace also exports AVX2 lookup constants and table types.
 These names are implementation details of the dispatch table, are exported
@@ -237,8 +265,9 @@ tables) are implementation details and are not a stable public API.
 ## Thread safety
 
 `classify_block`, `classify_blocks`, `classify_tail`, `scan_plain_run`,
-`skip_whitespace`, `parse_u64_digits`, and `parse_i64_fast` are pure with
-respect to inputs, except that dispatch reads process-wide atomic state.
+`skip_whitespace`, `escape_block_mask`, `scan_escape_run`,
+`parse_u64_digits`, and `parse_i64_fast` are pure with respect to inputs,
+except that dispatch reads process-wide atomic state.
 `set_isa_override` and `clear_isa_override` mutate process-wide routing and
 should be used for tests, benchmarks, or serialized setup. `best_isa` and
 `is_isa_supported` query CPU features and are safe to call concurrently
