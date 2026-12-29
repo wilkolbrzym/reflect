@@ -122,6 +122,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, docs, json, reflection, simd, tests:** Tests: Close stability coverage gaps ([#541](https://github.com/wilkolbrzym/reflect/pull/541)).
 - **api, build, ci, docs, json, lexer, parser, simd, tests, tooling:** Build: Add MSVC portability guards and fallbacks ([#543](https://github.com/wilkolbrzym/reflect/pull/543)).
 - **api, build, tests:** Tests: Cover witness fatal and fuzz allocation failures ([#549](https://github.com/wilkolbrzym/reflect/pull/549)).
+- **ci, docs, repo, tooling:** CI: Add deterministic fail-closed automerge pipeline ([#561](https://github.com/wilkolbrzym/reflect/pull/561)).
 
 ### Fixed
 
