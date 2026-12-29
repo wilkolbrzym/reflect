@@ -170,6 +170,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, tests, tooling:** Stage replay artifacts before publishing ([#536](https://github.com/wilkolbrzym/reflect/pull/536)).
 - **api, docs, json, tests:** Clamp stream_document::absolute_offset to the document slice ([#389](https://github.com/wilkolbrzym/reflect/pull/389)).
 - **api, build, docs, json, tests:** Propagate allocation failures in ondemand and padded_string ([#534](https://github.com/wilkolbrzym/reflect/pull/534)).
+- **api, docs, tooling:** Preserve plugin manifest and typed load proofs ([#537](https://github.com/wilkolbrzym/reflect/pull/537)).
 
 ### Security
 
