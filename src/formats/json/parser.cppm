@@ -2514,15 +2514,17 @@ inline engine::result<void> parse_into_document(
     engine::result<engine::document> parsed =
         parse_document(input, options, ws, borrow_source, &storage);
     if (!parsed) {
-      out = engine::document{};
+      // `out` was moved from before parsing and is already a valid empty
+      // document; it retains its previous control block so stale handles are
+      // safely invalidated until `out` is destroyed or reused.
       return std::unexpected<engine::error>{std::move(parsed.error())};
     }
     out = std::move(*parsed);
     return {};
   } catch (...) {
     // Keep the documented failure contract even when setup or parsing throws
-    // (for example std::bad_alloc from adopting a zero-capacity slot).
-    out = engine::document{};
+    // (for example std::bad_alloc from adopting a zero-capacity slot). `out`
+    // is already reset to a valid empty moved-from document.
     throw;
   }
 }

@@ -2111,4 +2111,78 @@ void expect_pointer_parse_failure(
                std::string{"line 1, column 5 (byte 4): eof"});
     }};
 
+
+// @test api.document.move_updates_consumers
+[[maybe_unused]] static const registrar test_api_document_move_consumers{
+    "api.document.move_updates_consumers", [] {
+      document target = parse_dom(
+          R"({"name":"old","age":1,"scores":[1],"address":{"city":"a","zip":1}})");
+      const value stale_target = target.root()["name"];
+
+      value source_name;
+      std::string_view source_slice;
+      value source_scores;
+      reflect::engine::array_view source_elements;
+      {
+        document source = parse_dom(
+            R"({"name":"new","age":2,"scores":[3,4],"address":{"city":"b","zip":7}})");
+        source_name = source.root()["name"];
+        source_slice = source_name.as_string();
+        source_scores = source.root()["scores"];
+        source_elements = source_scores.elements();
+        target = std::move(source);
+      }
+
+      check_eq(target.root()["name"].as_string(), std::string_view{"new"});
+      check_eq(reflect::json::stringify(target),
+               std::string{R"({"name":"new","age":2,"scores":[3,4],"address":{"city":"b","zip":7}})"});
+      check_eq(reflect::json::stringify(source_name), std::string{"\"new\""});
+      check_eq(source_slice, std::string_view{"new"});
+      check(source_elements.size() == std::size_t{2},
+            "source array view follows moved storage");
+      check_eq((*source_elements.begin()).as_int64(), std::int64_t{3});
+      check_eq(reflect::json::stringify(stale_target), std::string{"null"});
+      std::string stale_output = "stale";
+      reflect::json::stringify_to(stale_output, stale_target);
+      check_eq(stale_output, std::string{"null"});
+
+      auto user = reflect::engine::from_document<api_user>(target);
+      check(user.has_value(), "reflection reads moved-to document");
+      if (user) {
+        check_eq(user->name, std::string{"new"});
+        check_eq(user->age, 2);
+        check_eq(user->scores.size(), std::size_t{2});
+        check_eq(user->scores[1], 4);
+        check_eq(user->address.city, std::string{"b"});
+        check_eq(user->address.zip, 7);
+      }
+      auto stale_user = reflect::engine::from_value<api_user>(stale_target);
+      check(!stale_user.has_value(), "reflection rejects stale handle");
+      check_eq(stale_user.error().code, error_code::type_mismatch);
+
+      auto patched = reflect::json::patch::apply_patch(
+          target,
+          std::string_view{
+              R"([{"op":"replace","path":"/name","value":"patched"},{"op":"add","path":"/age","value":9}])"});
+      check(patched.has_value(), "patch applies to moved-to document");
+      if (patched) {
+        check_eq(reflect::json::stringify(*patched),
+                 std::string{R"({"name":"patched","age":9,"scores":[3,4],"address":{"city":"b","zip":7}})"});
+        auto difference = reflect::json::patch::diff(target, *patched);
+        check(difference.has_value(), "diff accepts moved-to document");
+        if (difference) {
+          check_eq(reflect::json::stringify(*difference),
+                   std::string{R"([{"op":"replace","path":"/name","value":"patched"},{"op":"replace","path":"/age","value":9}])"});
+        }
+      }
+
+      reflect::json::builder json_builder;
+      json_builder.value(stale_target);
+      auto built = json_builder.build();
+      check(built.has_value(), "builder converts stale handle as null");
+      if (built) {
+        check_eq(reflect::json::stringify(*built), std::string{"null"});
+      }
+    }};
+
 }  // namespace

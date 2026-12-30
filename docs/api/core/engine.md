@@ -280,14 +280,43 @@ class document {
 - The integral overload excludes `bool` and `char` so `doc[0]` selects the
   positional overload unambiguously. Negative signed values convert to
   `std::size_t` and therefore miss.
-- The document owns node, element, member, and text arenas. Moving transfers
-  ownership; the moved-from document is valid but unspecified and can be
-  reused by move assignment. Document storage uses 32-bit offsets; parser,
-  scanner, and on-demand inputs larger than `uint32_t` byte offsets are
-  rejected with `error_code::custom` and message `"input too large"`.
+- The document owns node, element, member, and text arenas. Move construction
+  transfers ownership to the target; the moved-from document becomes a valid
+  empty document (`node_count() == 0`, `root()` invalid) and can be reused by
+  assignment or `parse_into`. Handles and views obtained before move
+  construction remain valid and follow the transferred storage to the target
+  (including `value`, `array_view`, `object_view`, `member_view`, and
+  string/key slices) while the target is alive.
+- Move assignment transfers ownership from the source: handles and views from
+  the source follow the moved storage to the target. Handles and views that
+  referred to the target's previous contents are invalidated deterministically:
+  `value::valid()` becomes false, `type()` reports `kind::null_value`, checked
+  accessors report `type_mismatch`, unchecked accessors return their null/empty
+  defaults, and `array_view`/`object_view` report `size() == 0` and iterate no
+  elements. Serializing an invalidated value produces `null`. The moved-from
+  document retains no storage pointers and is a valid empty document.
+- Handles and views retain an internal reference to the immutable published
+  storage they refer to. Invalidated handles therefore remain safe to inspect
+  (`value::valid()` is false, accessors return their invalid defaults, views
+  are empty) even after the owning document is moved from, overwritten, or
+  destroyed; they never resurrect old values. Storage and metadata are
+  reclaimed when the last document or handle reference is released, with a
+  small bounded reuse cache for metadata objects so repeated document churn
+  does not grow memory without bound. Retaining a handle does not extend the
+  lifetime of caller-owned borrowed parse input: key and string slices into a
+  `parse_borrowed` input buffer remain valid only while that buffer is alive.
+- `parse_into` and `parse_into_borrowed` reuse `out`'s capacity when no live
+  handle or view retains its previous contents; otherwise they retain that
+  storage for the existing handles (invalidated as above) and parse into fresh
+  storage. In both cases handles obtained after the call refer to the new
+  document.
+- Document storage uses 32-bit offsets; parser, scanner, and on-demand inputs
+  larger than `uint32_t` byte offsets are rejected with `error_code::custom`
+  and message `"input too large"`.
 - `document` is immutable after construction. Concurrent read-only access to
-  the same document is safe; views and key/string slices remain valid while the
-  owning document is alive.
+  the same document is safe; handles and views may be copied or queried
+  concurrently with move assignment, slot reuse, and document destruction and
+  observe either their valid or invalidated state without dangling references.
 
 ### `class value`
 
@@ -350,11 +379,16 @@ class value {
 
 Type checks and parity helpers:
 
-- `valid()` is true for a handle that refers to a stored document node;
-  default-constructed handles and lookups that produce no node (a non-object
-  key lookup, an out-of-range index, or the root of a default document) return
-  false. `failed()` is `!valid()`. A parsed JSON `null` is valid, and a missing
-  key on a parsed object resolves to the stored null node, which is valid.
+- `valid()` is true for a handle that refers to a stored document node and has
+  not been invalidated by move assignment or document slot reuse; handles from
+  a move-constructed document follow its storage to the target. Default
+  constructed handles and lookups that produce no node (a non-object key
+  lookup, an out-of-range index, or the root of a default/moved-from document)
+  return false. `failed()` is `!valid()`. A parsed JSON `null` is valid, and a
+  missing key on a parsed object resolves to the stored null node, which is
+  valid. An invalidated handle behaves like a default handle: `type()` is
+  `kind::null_value`, `is_null()` is true, and unchecked accessors return
+  null/empty/default values.
 - `is_null` through `is_object` test the node kind. `is_integer()` is an
   alias for `is_int64()` and reports `kind::integer`. `is_scalar()` is true for
   null, boolean, number, and string; false for arrays and objects. Default and
@@ -424,7 +458,14 @@ Structure:
   otherwise. A present key whose value is JSON null returns an engaged
   optional holding a valid null view.
 - Key and string views refer into document-owned storage while the document is
-  alive.
+  alive, and follow the storage across document moves. Move assignment and
+  `parse_into`/`parse_into_borrowed` slot reuse invalidate views into the
+  overwritten contents. A `member_view` or view handle keeps its referenced
+  document storage alive while the handle exists, so checking an invalidated
+  view is safe even after the owning document is destroyed. For borrowed
+  parses, raw key and string slices that point into the caller-provided input
+  remain subject to the caller buffer lifetime; retaining the view does not
+  extend the input buffer lifetime.
 
 Iteration views:
 
@@ -469,10 +510,12 @@ class object_view {
 
 - `value::elements()` returns an `array_view` over array elements in ascending
   index order. For arrays, `size()` equals `value::size()`; for non-arrays,
-  strings, and invalid handles, the view is empty (`size() == 0`).
+  strings, and invalid or invalidated handles, the view is empty
+  (`size() == 0`).
 - `value::members()` returns an `object_view` over object members in stored
   order; `value::items()` is an alias. For objects, `size()` equals
-  `value::size()`; for non-objects and invalid handles, the view is empty.
+  `value::size()`; for non-objects and invalid or invalidated handles, the
+  view is empty.
 - `member_view` exposes public `key` and `value` members supporting
   structured bindings (`for (auto [key, val] : root.items())`). Low-level
   documents that retain duplicate object members visit every stored member in
