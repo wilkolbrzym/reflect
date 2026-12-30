@@ -787,6 +787,14 @@
       "scope": "non-core"
     },
     {
+      "prefix": "tools/reflectsan_plugin/",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "non-core"
+    },
+    {
       "exact": "tools/CMakeLists.txt",
       "build": true,
       "suites": [
