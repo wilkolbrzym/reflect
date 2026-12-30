@@ -25,11 +25,6 @@ int main(int argc, char** argv) {
   std::string out;
   std::string err;
   const int status = reflect::sanitize::tool::run_cli(args, piped, out, err);
-  if (!out.empty()) {
-    std::cout.write(out.data(), static_cast<std::streamsize>(out.size()));
-  }
-  if (!err.empty()) {
-    std::cerr.write(err.data(), static_cast<std::streamsize>(err.size()));
-  }
-  return status;
+  return reflect::sanitize::tool::write_cli_output(std::cout, std::cerr, out,
+                                                   err, status);
 }

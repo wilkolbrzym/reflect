@@ -4,6 +4,8 @@
 #include <fstream>
 #include <iostream>
 #include <span>
+#include <sstream>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +36,15 @@ using reflect::sanitize::tool::max_report_file_bytes;
 using reflect::sanitize::tool::render_manifest_json;
 using reflect::sanitize::tool::run_cli;
 using reflect::sanitize::tool::usage_text;
+using reflect::sanitize::tool::write_cli_output;
+
+class failing_streambuf : public std::streambuf {
+ protected:
+  int overflow(int character) override {
+    static_cast<void>(character);
+    return traits_type::eof();
+  }
+};
 
 bool check(bool condition, std::string_view message) {
   if (!condition) {
@@ -370,6 +381,27 @@ int run_cli_checks() {
   bool ok = true;
   std::string out;
   std::string err;
+  {
+    failing_streambuf failing_output;
+    std::ostream failed_out{&failing_output};
+    std::ostringstream captured_err;
+    ok = check(write_cli_output(failed_out, captured_err, "payload",
+                                "warning\n", 0) == 3,
+               "stdout write failure returns three") &&
+         check(captured_err.str() == "warning\n",
+               "stdout failure still writes stderr") &&
+         ok;
+    failing_streambuf failing_error;
+    std::ostream failed_err{&failing_error};
+    std::ostringstream captured_out;
+    ok = check(write_cli_output(captured_out, failed_err, "payload",
+                                "warning\n", 0) == 0,
+               "stderr failure keeps status") &&
+         check(captured_out.str() == "payload",
+               "stderr failure still writes stdout") &&
+         ok;
+  }
+
   int status = run_cli({}, {}, out, err);
   ok = check(status == 3 && out.empty() && err == usage_text,
              "empty command is a usage error") &&
