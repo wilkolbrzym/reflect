@@ -122,9 +122,10 @@ requests labeled `merge when green`. It serializes merges, requires the branch
 to be current and conflict-free with a `CLEAN` merge state, and requires the
 latest `CI gate` check and job to be completed successfully on the exact head
 commit before squash-merging and deleting the branch. Branches behind `main`
-are updated and must pass the full gate again on the new head; docs-only pull
-requests use the same gate. See [../automerge.md](../automerge.md) for the
-contract, queue ordering, retry/backoff rules, and recovery steps.
+are updated with the dedicated `AUTOMERGE_UPDATE_TOKEN` credential and must
+pass the full gate again on the new head; docs-only pull requests use the same
+gate. See [../automerge.md](../automerge.md) for the contract, queue ordering,
+update credential split, retry/backoff rules, and recovery steps.
 
 ### Adaptive test and sanitizer budgets
 
@@ -141,7 +142,7 @@ budget means no build or test job runs.
 | tests, examples, or non-core targeted | 5 | 10 | 10 | 20 | 2 | 30 |
 | core targeted | 10 | 15 | 15 | 30 | 5 | 45 |
 | full selection for core or build | 15 | 15 | 15 | 40 | 5 | 60 |
-| CI or tooling full | 10 | 15 | 15 | 25 | 3 | 30 |
+| CI or tooling full | 10 | 15 | 15 | 40 | 3 | 30 |
 | `priority: high` or `priority: critical` bonus | +5 | +5 | +5 | +10 | +3 | +30 |
 
 The docs-only row above is unlabelled; a docs-only plan carrying
@@ -281,9 +282,9 @@ Calibration rules:
   (docs/design/reflectsan-benchmark.md, revision cfda1b1). The 10-minute floor
   is about 7x the slowest normal full-suite local baseline and bounds targeted
   selections;
-  rows are 15/20/30/40/25 minutes (benchmark-only, targeted, core-targeted,
-  full, CI/tooling full), giving a 60-minute job ceiling for the full row that
-  covers the measured 27.9-minute build, setup, and suite with margin. The
+  rows are 15/20/30/40/40 minutes (benchmark-only, targeted, core-targeted,
+  full, CI/tooling full), giving a 60-minute job ceiling for both full rows
+  that covers the measured 27.9-minute build, setup, and suite with margin. The
   priority bonus adds 10 minutes (full row plus bonus is 50 minutes, below the
   60-minute ceiling; the maximum job timeout ceiling is 80 minutes).
 
