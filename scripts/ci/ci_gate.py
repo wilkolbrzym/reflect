@@ -129,6 +129,36 @@ def _require_str_list(value: object, context: str, allow_empty: bool = False) ->
     return items
 
 
+def _normalize_job_timeout_phases(value: object, context: str) -> list[list[str]]:
+    items = _require_list(value, context)
+    if all(isinstance(item, str) for item in items):
+        phases = [items]
+        nested = False
+    elif all(isinstance(item, list) for item in items):
+        phases = items
+        nested = True
+    else:
+        raise ManifestError(
+            f"{context} must be a list of kinds or a list of kind lists"
+        )
+    normalized: list[list[str]] = []
+    seen: set[str] = set()
+    for index, phase in enumerate(phases):
+        phase_context = f"{context}[{index}]" if nested else context
+        phase_list = _require_str_list(phase, phase_context)
+        if len(set(phase_list)) != len(phase_list):
+            raise ManifestError(f"{phase_context} entries must be unique")
+        repeated = seen.intersection(phase_list)
+        if repeated:
+            raise ManifestError(
+                f"{context} repeats kinds across phases: "
+                + ", ".join(sorted(repeated))
+            )
+        seen.update(phase_list)
+        normalized.append(list(phase_list))
+    return normalized
+
+
 def _validate_label_map(value: object, context: str) -> dict[str, list[str]]:
     mapping = _require_mapping(value, context)
     result: dict[str, list[str]] = {}
@@ -236,12 +266,11 @@ def validate_budget_config(
         raise ManifestError("budgets.job_timeouts must not be empty")
     for job, sources in job_timeouts.items():
         _require_str(job, "budgets.job_timeouts key")
-        source_list = _require_str_list(sources, f"budgets.job_timeouts[{job}]")
-        if len(set(source_list)) != len(source_list):
-            raise ManifestError(
-                f"budgets.job_timeouts[{job}] entries must be unique"
-            )
-        if not set(source_list) <= kind_set:
+        phases = _normalize_job_timeout_phases(
+            sources, f"budgets.job_timeouts[{job}]"
+        )
+        sources_set = {kind for phase in phases for kind in phase}
+        if not sources_set <= kind_set:
             raise ManifestError(
                 f"budgets.job_timeouts[{job}] has unknown kinds"
             )
@@ -945,10 +974,15 @@ def compute_expected_budget(manifest: dict, plan: dict) -> dict:
             budgets[kind] = max(
                 floors[kind], min(ceilings[kind], budgets[kind])
             )
-    job_timeouts = {
-        job: max(budgets[kind] for kind in sources) + setup_minutes
-        for job, sources in config["job_timeouts"].items()
-    }
+    job_timeouts = {}
+    for job, sources in config["job_timeouts"].items():
+        phases = _normalize_job_timeout_phases(
+            sources, f"budgets.job_timeouts[{job}]"
+        )
+        job_timeouts[job] = sum(
+            max(budgets[kind] for kind in phase) + setup_minutes
+            for phase in phases
+        )
     return {
         "scope": scope,
         "selection": selection,

@@ -185,19 +185,26 @@ matrix hints and explicitly do not change test budgets; they are reported in
 
 `select_tests.py` emits `scope`, `selection`, `budget_row`, `budgets` JSON,
 flat `budget_*` keys, `budget_reasons`, `job_timeout_minutes` JSON, and flat
-`job_timeout_*` keys. Job timeout ceilings are the selected test budget plus
-20 minutes for setup, install, configure, and build. The `plan` job writes the
-chosen budgets and reasons to the step summary; the test, sanitize, and arm64
-jobs use the emitted timeouts, including a step-level `timeout` that annotates
-and fails a budget breach. The sanitize job also configures and builds a
-Release ReflectSan witness configuration for each compiler and runs the
-selected suite plus the sanitize suite under `budget_reflectsan`; its job
-timeout ceiling uses `job_timeout_reflectsan`, which bounds
-`job_timeout_sanitize` for every budget row and priority bonus. The fail-closed
-`CI gate` verifies the executed
-scope, selection, budget row, per-kind budgets, and job timeout ceilings
-against the trusted manifest budget model; missing, malformed, stale, or
-mismatched metadata fails the gate.
+`job_timeout_*` keys. Job timeout ceilings are computed per build/test phase:
+each phase contributes its selected test budget (the largest budget when
+multiple kinds share a test run) plus 20 minutes for setup, install,
+configure, and build. Single-phase jobs use that formula directly; the
+sanitize job builds and tests both the ASan+UBSan and ReflectSan
+configurations, so its ceiling is
+`max(budget_asan, budget_ubsan) + budget_reflectsan + 2 * 20` minutes. The
+manifest records phases as a flat kind list for single-phase jobs and a list
+of phase lists for `sanitize`. The `plan` job writes the chosen budgets and
+reasons to the step summary; the test, sanitize, and arm64 jobs use the
+emitted timeouts, including a step-level `timeout` that annotates and fails a
+budget breach. The sanitize job configures and builds a Release ReflectSan
+witness configuration for each compiler and runs the selected suite plus the
+sanitize suite under `budget_reflectsan`; its job timeout ceiling uses
+`job_timeout_sanitize`, which covers both test budgets and both setup/build
+allowances. The opt-in ReflectSan workflow keeps using
+`job_timeout_reflectsan` for its single-phase jobs. The fail-closed `CI gate`
+verifies the executed scope, selection, budget row, per-kind budgets, and job
+timeout ceilings against the trusted manifest budget model; missing,
+malformed, stale, or mismatched metadata fails the gate.
 
 Fuzz and Sanitizer stress consume the same manifest-derived budgets through
 `scripts/ci/workflow_budget.py` and explicit plan contracts recorded under
@@ -273,19 +280,25 @@ Calibration rules:
   the priority bonus adds 30 minutes within the ceiling, and manual dispatches
   keep the 60-minute default and 120-minute maximum.
 - ReflectSan witness builds run in the sanitize matrix under
-  `budget_reflectsan`, with the sanitize job ceiling covering
-  `job_timeout_reflectsan`. The measured full witness Release build took
-  27.9 min on the shared 4 vCPU host, while the existing normal full-suite
-  CTest baselines are 85.7 s locally and 8.9-24.5 s on CI; witness overhead is
-  1.08-2.16x overall and 1.23-2.16x on parse/ondemand workloads
-  (docs/design/reflectsan-benchmark.md, revision cfda1b1). The 10-minute floor
-  is about 7x the slowest normal full-suite local baseline and bounds targeted
-  selections;
-  rows are 15/20/30/40/25 minutes (benchmark-only, targeted, core-targeted,
-  full, CI/tooling full), giving a 60-minute job ceiling for the full row that
-  covers the measured 27.9-minute build, setup, and suite with margin. The
-  priority bonus adds 10 minutes (full row plus bonus is 50 minutes, below the
-  60-minute ceiling; the maximum job timeout ceiling is 80 minutes).
+  `budget_reflectsan`; the sanitize job ceiling uses `job_timeout_sanitize`
+  and sums the sanitizer test budget, the ReflectSan test budget, and a
+  20-minute setup/build allowance for each of the two phases. The measured
+  full witness Release build took 27.9 min on the shared 4 vCPU host, while
+  the existing normal full-suite CTest baselines are 85.7 s locally and
+  8.9-24.5 s on CI; witness overhead is 1.08-2.16x overall and 1.23-2.16x on
+  parse/ondemand workloads (docs/design/reflectsan-benchmark.md, revision
+  cfda1b1). The 10-minute floor is about 7x the slowest normal full-suite
+  local baseline and bounds targeted selections; rows are 15/20/30/40/25
+  minutes (benchmark-only, targeted, core-targeted, full, CI/tooling full).
+  The resulting sanitize ceilings are 60/70/85/95/80 minutes; the full row is
+  15 + 40 + 40 = 95 minutes and the priority bonus raises it to 110 minutes,
+  giving both builds and both test suites independent headroom. Slow GCC
+  runners measured 28.7-38.8 minute sanitizer builds followed by 8.7-10.3
+  minute sanitizer tests before entering the ReflectSan build, so the
+  single-phase ceiling previously used for the sanitize job (45-60 minutes)
+  cancelled jobs inside the second build. The two-phase ceiling keeps the
+  per-step test budgets unchanged and only extends the job hang guard. The
+  maximum PR job timeout ceiling is 110 minutes.
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. Markdown files under `src/`,

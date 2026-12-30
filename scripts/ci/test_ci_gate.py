@@ -369,6 +369,21 @@ def main() -> int:
     bad["budgets"]["setup_minutes"] = -1
     drift_cases.append(("budget setup drift", bad, "integer >= 0"))
     bad = copy.deepcopy(base_manifest)
+    bad["budgets"]["job_timeouts"]["sanitize"] = [["asan"], ["asan"]]
+    drift_cases.append(
+        ("budget timeout phase duplicate", bad, "repeats kinds across phases")
+    )
+    bad = copy.deepcopy(base_manifest)
+    bad["budgets"]["job_timeouts"]["sanitize"] = [["asan", "missing"]]
+    drift_cases.append(
+        ("budget timeout phase kind", bad, "budgets.job_timeouts[sanitize] has unknown kinds")
+    )
+    bad = copy.deepcopy(base_manifest)
+    bad["budgets"]["job_timeouts"]["sanitize"] = [["asan"], "reflectsan"]
+    drift_cases.append(
+        ("budget timeout phase shape", bad, "list of kinds or a list of kind lists")
+    )
+    bad = copy.deepcopy(base_manifest)
     bad["budgets"]["outputs"].remove("budgets")
     drift_cases.append(("budget output drift", bad, "missing required output: budgets"))
     bad = copy.deepcopy(base_manifest)
@@ -751,7 +766,7 @@ def main() -> int:
         == {
             "test": 30,
             "arm64": 30,
-            "sanitize": 35,
+            "sanitize": 85,
             "reflectsan": 50,
             "fuzz": 25,
             "stress": 65,
@@ -766,6 +781,10 @@ def main() -> int:
     high_budget = budget_for_plan(base_manifest, high_plan)
     check(high_budget["budgets"]["normal"] == 15, "priority high adds original bonus")
     check(high_budget["job_timeout_minutes"]["test"] == 35, "priority high timeout")
+    check(
+        high_budget["job_timeout_minutes"]["sanitize"] == 100,
+        f"priority high sanitize timeout: {high_budget['job_timeout_minutes']}",
+    )
     docs_high_plan = plan_for(
         base_manifest, ["docs/usage.md"], DOC_LABELS + ["priority: high"]
     )

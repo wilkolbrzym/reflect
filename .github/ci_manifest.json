@@ -288,8 +288,13 @@
         "normal"
       ],
       "sanitize": [
-        "asan",
-        "ubsan"
+        [
+          "asan",
+          "ubsan"
+        ],
+        [
+          "reflectsan"
+        ]
       ],
       "reflectsan": [
         "reflectsan"
