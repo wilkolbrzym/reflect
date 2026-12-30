@@ -380,7 +380,9 @@ def validate_budget_config(
     return config
 
 
-def validate_automerge_config(manifest: dict) -> dict:
+def validate_automerge_config(
+    manifest: dict, *, require_workflow_contracts: bool = True
+) -> dict:
     context = "automerge"
     raw = manifest.get("automerge")
     config = _require_mapping(raw, context)
@@ -395,13 +397,18 @@ def validate_automerge_config(manifest: dict) -> dict:
         "delete_branch",
         "max_merges_per_run",
         "update_branch",
+        "update_token_env",
         "schedule_minutes",
         "retry",
     }
     unknown = sorted(set(config) - allowed_keys)
     if unknown:
         raise ManifestError(f"{context} has unknown keys: {', '.join(unknown)}")
-    missing = sorted(allowed_keys - set(config))
+    required_keys = allowed_keys
+    if not require_workflow_contracts:
+        # Trusted base revisions may predate the update token extension.
+        required_keys = allowed_keys - {"update_token_env"}
+    missing = sorted(required_keys - set(config))
     if missing:
         raise ManifestError(f"{context} missing keys: {', '.join(missing)}")
 
@@ -427,6 +434,11 @@ def validate_automerge_config(manifest: dict) -> dict:
         raise ManifestError(f"{context}.delete_branch must be true")
     if _require_bool(config.get("update_branch"), f"{context}.update_branch") is not True:
         raise ManifestError(f"{context}.update_branch must be true")
+    if "update_token_env" in config or require_workflow_contracts:
+        if config.get("update_token_env") != "AUTOMERGE_UPDATE_TOKEN":
+            raise ManifestError(
+                f"{context}.update_token_env must be AUTOMERGE_UPDATE_TOKEN"
+            )
     max_merges = _require_int(
         config.get("max_merges_per_run"), f"{context}.max_merges_per_run", 1
     )
@@ -679,7 +691,9 @@ def validate_manifest(data: object, *, require_workflow_contracts: bool = True) 
         seen_tests.add(path)
 
     if "automerge" in manifest:
-        validate_automerge_config(manifest)
+        validate_automerge_config(
+            manifest, require_workflow_contracts=require_workflow_contracts
+        )
     elif require_workflow_contracts:
         raise ManifestError("manifest missing automerge config")
 

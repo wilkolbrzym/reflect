@@ -1351,6 +1351,10 @@ def check_automerge_workflow(root: Path, errors: list[str]) -> None:
     schedule_minutes = config.get("schedule_minutes")
     if config.get("workflow") != "automerge.yml":
         errors.append("automerge manifest workflow must be automerge.yml")
+    if config.get("update_token_env") != "AUTOMERGE_UPDATE_TOKEN":
+        errors.append(
+            "automerge manifest update_token_env must be AUTOMERGE_UPDATE_TOKEN"
+        )
     ci_name_match = re.search(
         r"(?m)^name:\s*(.+?)\s*$", read(root / ".github" / "workflows" / "ci.yml")
     )
@@ -1376,6 +1380,8 @@ def check_automerge_workflow(root: Path, errors: list[str]) -> None:
         "actions: read",
         "checks: read",
         "statuses: read",
+        "GITHUB_TOKEN: ${{ github.token }}",
+        "AUTOMERGE_UPDATE_TOKEN: ${{ secrets.AUTOMERGE_UPDATE_TOKEN }}",
         "--repository",
         "--summary-file",
     )

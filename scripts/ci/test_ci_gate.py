@@ -293,6 +293,54 @@ def main() -> int:
     check(ci_gate.validate_manifest(copy.deepcopy(base_manifest)) == base_manifest, "manifest validates")
     check(ci_gate.manifest_digest(base_manifest) == ci_gate.manifest_digest(copy.deepcopy(base_manifest)), "manifest digest stable")
 
+    legacy_token_manifest = copy.deepcopy(base_manifest)
+    legacy_token_manifest["automerge"].pop("update_token_env")
+    try:
+        ci_gate.validate_manifest(copy.deepcopy(legacy_token_manifest))
+    except ci_gate.ManifestError as problem:
+        check(
+            "automerge missing keys: update_token_env" in str(problem),
+            f"local manifest missing update token env fails strict validation: {problem}",
+        )
+    else:
+        check(False, "local manifest missing update token env must fail strict validation")
+    check(
+        ci_gate.validate_manifest(
+            copy.deepcopy(legacy_token_manifest),
+            require_workflow_contracts=False,
+        )
+        == legacy_token_manifest,
+        "legacy trusted base manifest without update token env validates",
+    )
+    bad_token_manifest = copy.deepcopy(base_manifest)
+    bad_token_manifest["automerge"]["update_token_env"] = "OTHER_UPDATE_TOKEN"
+    try:
+        ci_gate.validate_manifest(
+            copy.deepcopy(bad_token_manifest),
+            require_workflow_contracts=False,
+        )
+    except ci_gate.ManifestError as problem:
+        check(
+            "automerge.update_token_env must be AUTOMERGE_UPDATE_TOKEN" in str(problem),
+            f"malformed legacy update token env fails: {problem}",
+        )
+    else:
+        check(False, "malformed legacy update token env must fail")
+
+    trusted_manifest, trusted_info = ci_gate.load_trusted_manifest(
+        FakeClient(base_manifest=json.dumps(legacy_token_manifest)),
+        BASE_SHA,
+        local_manifest_text=json.dumps(base_manifest),
+    )
+    check(
+        trusted_info.get("source") == "base" and trusted_info.get("bootstrap") is False,
+        f"trusted base manifest metadata: {trusted_info}",
+    )
+    check(
+        "update_token_env" not in trusted_manifest["automerge"],
+        "trusted base manifest remains unchanged",
+    )
+
     old_budget_manifest = copy.deepcopy(base_manifest)
     old_budget_manifest["budgets"]["rows"]["core-targeted"]["normal"] = 30
     merged_budget, budget_source = ci_gate.load_budget_override(
@@ -379,6 +427,20 @@ def main() -> int:
     bad = copy.deepcopy(base_manifest)
     bad["budgets"]["gate_outputs"].append("missing_output")
     drift_cases.append(("budget gate subset drift", bad, "subset of budgets.outputs"))
+    bad = copy.deepcopy(base_manifest)
+    bad["automerge"].pop("update_token_env")
+    drift_cases.append(
+        ("automerge missing update token env", bad, "automerge missing keys: update_token_env")
+    )
+    bad = copy.deepcopy(base_manifest)
+    bad["automerge"]["update_token_env"] = "OTHER_UPDATE_TOKEN"
+    drift_cases.append(
+        (
+            "automerge update token env drift",
+            bad,
+            "automerge.update_token_env must be AUTOMERGE_UPDATE_TOKEN",
+        )
+    )
     bad = copy.deepcopy(base_manifest)
     bad["scope_order"].remove("docs-only")
     drift_cases.append(("budget scope drift", bad, "missing budget scope: docs-only"))
@@ -1515,6 +1577,35 @@ def main() -> int:
         "run_gate legacy base manifest source",
     )
 
+    legacy_token_client = FakeClient(base_manifest=json.dumps(legacy_token_manifest))
+    result = run_gate(
+        legacy_token_client,
+        executed_labels="",
+        executed_run_build="false",
+        local_manifest_text=json.dumps(base_manifest),
+    )
+    check(
+        result["ok"] is True,
+        f"run_gate trusted base manifest without update token env: {result.get('reasons')}",
+    )
+    check(
+        result.get("manifest", {}).get("source") == "base",
+        "run_gate trusted base manifest without update token env source",
+    )
+
+    bad_token_base_client = FakeClient(base_manifest=json.dumps(bad_token_manifest))
+    result = run_gate(
+        bad_token_base_client,
+        executed_labels="",
+        executed_run_build="false",
+        local_manifest_text=json.dumps(base_manifest),
+    )
+    expect_reason(
+        "run_gate malformed base update token env",
+        result,
+        "manifest-invalid:automerge.update_token_env must be AUTOMERGE_UPDATE_TOKEN",
+    )
+
     legacy_bootstrap_client = FakeClient(base_manifest=None)
     result = run_gate(
         legacy_bootstrap_client,
@@ -1526,6 +1617,19 @@ def main() -> int:
         "run_gate legacy local manifest",
         result,
         "manifest-invalid:budgets.workflows must be an object",
+    )
+
+    legacy_token_bootstrap_client = FakeClient(base_manifest=None)
+    result = run_gate(
+        legacy_token_bootstrap_client,
+        executed_labels="",
+        executed_run_build="false",
+        local_manifest_text=json.dumps(legacy_token_manifest),
+    )
+    expect_reason(
+        "run_gate local manifest missing update token env",
+        result,
+        "manifest-invalid:automerge missing keys: update_token_env",
     )
 
     bad_workflows_manifest = copy.deepcopy(base_manifest)

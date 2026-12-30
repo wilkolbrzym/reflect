@@ -33,6 +33,7 @@
     "delete_branch": true,
     "max_merges_per_run": 1,
     "update_branch": true,
+    "update_token_env": "AUTOMERGE_UPDATE_TOKEN",
     "schedule_minutes": 15,
     "retry": {
       "max_attempts": 3,
@@ -249,7 +250,7 @@
         "normal": 10,
         "asan": 15,
         "ubsan": 15,
-        "reflectsan": 25,
+        "reflectsan": 40,
         "fuzz": 3,
         "stress": 30
       }

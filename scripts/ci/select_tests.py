@@ -120,7 +120,7 @@ BUDGET_ROWS = {
         "normal": 10,
         "asan": 15,
         "ubsan": 15,
-        "reflectsan": 25,
+        "reflectsan": 40,
         "fuzz": 3,
         "stress": 30,
     },
