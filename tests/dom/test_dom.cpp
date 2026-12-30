@@ -184,6 +184,21 @@ std::string build_nested_arrays(std::size_t depth) {
       check_zero_padding(destination.data(), 0, "assigned-from source");
       check_zero_padding(assigned.data(), assigned.size(), "assigned target");
 
+      padded_string replacement{
+          std::string_view{"existing-0123456789012345678901234567890123456"}};
+      const char* const replacement_data = replacement.data();
+      padded_string previous = std::move(replacement);
+      replacement = std::move(previous);
+      check_eq(previous.size(), std::size_t{0});
+      check_zero_padding(previous.data(), 0, "replaced moved-from source");
+      padded_string overwritten{
+          std::string_view{"target-01234567890123456789012345678901234567"}};
+      overwritten = std::move(assigned);
+      check_eq(overwritten.view(), std::string_view{moved_source});
+      check_eq(assigned.size(), std::size_t{0});
+      check_zero_padding(assigned.data(), 0, "overwritten moved-from source");
+      (void)replacement_data;
+
       const padded_string from_empty{std::string_view{}};
       check(from_empty.empty(), "explicit empty padded_string is empty");
       check_eq(from_empty.view(), std::string_view{});
