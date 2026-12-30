@@ -75,6 +75,16 @@
     "description": "JSON parser and related components."
   },
   {
+    "name": "format: json",
+    "color": "1d76db",
+    "description": "JSON format suites plus shared engine format-contract tests."
+  },
+  {
+    "name": "format: test-frontend",
+    "color": "5319e7",
+    "description": "In-test second format frontend and shared engine format-contract tests."
+  },
+  {
     "name": "area: lexer",
     "color": "1d76db",
     "description": "Tokenization and input handling."

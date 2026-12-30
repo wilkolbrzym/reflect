@@ -133,6 +133,34 @@
         "conformance"
       ]
     },
+    "format_suites": {
+      "format: json": [
+        "api",
+        "builder",
+        "clean",
+        "dom",
+        "io",
+        "lazy_scan",
+        "lexer",
+        "ondemand",
+        "parser",
+        "patch",
+        "reflection",
+        "scanner",
+        "serializer",
+        "stream",
+        "validate"
+      ],
+      "format: test-frontend": []
+    },
+    "engine_contract_suites": [
+      "format"
+    ],
+    "engine_contract_paths": [
+      "src/engine/format.cppm",
+      "src/engine/reflection.cppm",
+      "src/format/format.cppm"
+    ],
     "suite_labels": {
       "needs benchmark": [
         "perf_dom",
@@ -464,8 +492,22 @@
       "exact": "src/engine/format.cppm",
       "build": true,
       "suites": [
+        "api",
+        "builder",
+        "clean",
+        "dom",
         "format",
-        "reflection"
+        "io",
+        "lazy_scan",
+        "lexer",
+        "ondemand",
+        "parser",
+        "patch",
+        "reflection",
+        "scanner",
+        "serializer",
+        "stream",
+        "validate"
       ],
       "scope": "core"
     },
@@ -473,10 +515,22 @@
       "exact": "src/engine/reflection.cppm",
       "build": true,
       "suites": [
+        "api",
+        "builder",
+        "clean",
+        "dom",
         "format",
+        "io",
+        "lazy_scan",
+        "lexer",
+        "ondemand",
+        "parser",
+        "patch",
         "reflection",
+        "scanner",
         "serializer",
-        "parser"
+        "stream",
+        "validate"
       ],
       "scope": "core"
     },
@@ -492,10 +546,11 @@
       "exact": "src/formats/json/scanner.cppm",
       "build": true,
       "suites": [
-        "scanner",
+        "format",
         "ondemand",
         "parser",
-        "reflection"
+        "reflection",
+        "scanner"
       ],
       "scope": "core"
     },
@@ -503,6 +558,7 @@
       "exact": "src/formats/json/ondemand.cppm",
       "build": true,
       "suites": [
+        "format",
         "ondemand"
       ],
       "scope": "core"
@@ -511,6 +567,7 @@
       "exact": "src/formats/json/lazy_scan.cppm",
       "build": true,
       "suites": [
+        "format",
         "lazy_scan",
         "ondemand",
         "scanner"
@@ -521,6 +578,7 @@
       "exact": "src/formats/json/stream.cppm",
       "build": true,
       "suites": [
+        "format",
         "stream"
       ],
       "scope": "core"
@@ -529,6 +587,7 @@
       "exact": "src/formats/json/validate.cppm",
       "build": true,
       "suites": [
+        "format",
         "validate"
       ],
       "scope": "core"
@@ -537,6 +596,7 @@
       "exact": "src/formats/json/lexer.cppm",
       "build": true,
       "suites": [
+        "format",
         "lexer",
         "parser",
         "reflection"
@@ -547,6 +607,7 @@
       "exact": "src/formats/json/parser.cppm",
       "build": true,
       "suites": [
+        "format",
         "parser",
         "reflection"
       ],
@@ -556,8 +617,9 @@
       "exact": "src/formats/json/serializer.cppm",
       "build": true,
       "suites": [
-        "serializer",
-        "reflection"
+        "format",
+        "reflection",
+        "serializer"
       ],
       "scope": "core"
     },
@@ -565,8 +627,9 @@
       "exact": "src/formats/json/float_format.cppm",
       "build": true,
       "suites": [
-        "serializer",
-        "reflection"
+        "format",
+        "reflection",
+        "serializer"
       ],
       "scope": "core"
     },
@@ -574,8 +637,9 @@
       "exact": "src/formats/json/float_format_tables.cpp",
       "build": true,
       "suites": [
-        "serializer",
-        "reflection"
+        "format",
+        "reflection",
+        "serializer"
       ],
       "scope": "core"
     },
@@ -583,6 +647,7 @@
       "exact": "src/formats/json/reflect.cppm",
       "build": true,
       "suites": [
+        "format",
         "reflection"
       ],
       "scope": "core"
@@ -592,6 +657,7 @@
       "build": true,
       "suites": [
         "clean",
+        "format",
         "parser",
         "scanner",
         "serializer"
@@ -602,7 +668,8 @@
       "exact": "src/formats/json/builder.cppm",
       "build": true,
       "suites": [
-        "builder"
+        "builder",
+        "format"
       ],
       "scope": "core"
     },
@@ -610,6 +677,7 @@
       "exact": "src/formats/json/io.cppm",
       "build": true,
       "suites": [
+        "format",
         "io"
       ],
       "scope": "core"
@@ -618,6 +686,7 @@
       "exact": "src/formats/json/patch.cppm",
       "build": true,
       "suites": [
+        "format",
         "patch"
       ],
       "scope": "core"
@@ -626,7 +695,8 @@
       "exact": "src/formats/json/pointer.cppm",
       "build": true,
       "suites": [
-        "api"
+        "api",
+        "format"
       ],
       "scope": "core"
     },
@@ -635,6 +705,7 @@
       "build": true,
       "suites": [
         "dom",
+        "format",
         "parser",
         "stream",
         "validate"
@@ -645,7 +716,22 @@
       "exact": "src/format/format.cppm",
       "build": true,
       "suites": [
-        "format"
+        "api",
+        "builder",
+        "clean",
+        "dom",
+        "format",
+        "io",
+        "lazy_scan",
+        "lexer",
+        "ondemand",
+        "parser",
+        "patch",
+        "reflection",
+        "scanner",
+        "serializer",
+        "stream",
+        "validate"
       ],
       "scope": "core"
     },
@@ -662,19 +748,20 @@
       "exact": "src/formats/json/json.cppm",
       "build": true,
       "suites": [
-        "scanner",
-        "ondemand",
-        "lazy_scan",
-        "stream",
-        "validate",
-        "parser",
-        "serializer",
-        "reflection",
-        "clean",
         "builder",
+        "clean",
+        "dom",
+        "format",
         "io",
+        "lazy_scan",
+        "ondemand",
+        "parser",
         "patch",
-        "dom"
+        "reflection",
+        "scanner",
+        "serializer",
+        "stream",
+        "validate"
       ],
       "scope": "core"
     },
