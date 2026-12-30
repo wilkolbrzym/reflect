@@ -188,6 +188,22 @@ REFLECT_SERIALIZER_INLINE void fill_spaces(char* destination,
   }
 }
 
+// Returns true when [data, data + size) intersects the retained allocation of
+// `out`, including capacity beyond `out.size()`. Empty outputs can retain the
+// allocation their views came from after clear() or resize().
+inline bool overlaps_string_storage(const std::string& out, const char* data,
+                                    std::size_t size) noexcept {
+  if (size == 0U) {
+    return false;
+  }
+  const auto out_begin = reinterpret_cast<std::uintptr_t>(out.data());
+  const auto data_begin = reinterpret_cast<std::uintptr_t>(data);
+  if (data_begin >= out_begin) {
+    return data_begin - out_begin < out.capacity();
+  }
+  return out_begin - data_begin < size;
+}
+
 // Small stack buffer that batches output into the target std::string. This
 // keeps per-token writes cheap and preserves stringify_to buffer reuse.
 class output_buffer {
@@ -297,20 +313,12 @@ class output_buffer {
   }
 
   // Flushes pending bytes and appends a quoted clean string directly to the
-  // target. Returns false when `data` overlaps the current target storage so
-  // the caller can use the staging path; otherwise the copy is direct.
+  // target. Returns false when `data` overlaps the target's retained storage
+  // so the caller can stage through a temporary buffer; otherwise the copy is
+  // direct.
   bool write_quoted_clean_direct(const char* data, std::size_t size) {
-    if (!target_.empty() && size != 0U) {
-      const auto out_begin =
-          reinterpret_cast<std::uintptr_t>(target_.data());
-      const auto out_end = out_begin + target_.size();
-      const auto data_begin = reinterpret_cast<std::uintptr_t>(data);
-      const bool overlaps =
-          data_begin >= out_begin ? data_begin < out_end
-                                  : out_begin - data_begin < size;
-      if (overlaps) {
-        return false;
-      }
+    if (overlaps_string_storage(target_, data, size)) {
+      return false;
     }
     flush();
     target_.reserve(target_.size() + size + 2U);
@@ -645,7 +653,17 @@ REFLECT_SERIALIZER_NOINLINE void append_escaped_blocks_slow(
 REFLECT_SERIALIZER_INLINE void write_quoted_clean(output_buffer& out,
                                                   const char* data,
                                                   std::size_t size) {
-  if (size >= 512U && out.write_quoted_clean_direct(data, size)) {
+  if (size >= 512U) {
+    if (out.write_quoted_clean_direct(data, size)) {
+      return;
+    }
+    // The direct path rejected input aliasing the target's retained storage.
+    // Copy it before emitting anything so pending flushes cannot invalidate
+    // or overwrite the source bytes.
+    const std::string staged(data, size);
+    out.put('"');
+    out.write_bytes(staged.data(), staged.size());
+    out.put('"');
     return;
   }
   if (size <= output_buffer::kCapacity - 2U) {
@@ -2198,52 +2216,45 @@ consteval bool typed_contains_enum_table() {
 }
 
 template <class T, class SeenList = typed_type_list<>>
-consteval bool typed_contains_string();
+consteval bool typed_contains_alias_view();
 
 template <class Tuple, class SeenList, std::size_t... Index>
-consteval bool descriptor_members_have_string(std::index_sequence<Index...>) {
+consteval bool fixed_elements_have_alias_view(
+    std::index_sequence<Index...>) {
   return (... ||
-          ([]() consteval {
-            using descriptor_type = std::tuple_element_t<Index, Tuple>;
-            using pointer_type = decltype(
-                std::declval<const descriptor_type&>().member);
-            using member_type = typed_bare_t<
-                typename typed_member_pointer_value<pointer_type>::type>;
-            return typed_contains_string<member_type, SeenList>();
-          })());
-}
-
-template <class Tuple, class SeenList, std::size_t... Index>
-consteval bool fixed_elements_have_string(std::index_sequence<Index...>) {
-  return (... ||
-          typed_contains_string<
+          typed_contains_alias_view<
               typed_bare_t<std::tuple_element_t<Index, Tuple>>, SeenList>());
 }
 
+// True when serialization can read a string_view that may point into the
+// output storage: strings, enum table names, reflected descriptor names, or
+// any recursively nested value with the same property.
 template <class T, class SeenList>
-consteval bool typed_contains_string() {
+consteval bool typed_contains_alias_view() {
   using bare = typed_bare_t<T>;
   if constexpr (std::is_same_v<bare, std::string> ||
                 std::is_same_v<bare, std::string_view>) {
     return true;
+  } else if constexpr (std::is_enum_v<bare>) {
+    return typed_has_enum_table<bare>;
   } else if constexpr (typed_type_list_contains<bare, SeenList>::value) {
     return false;
   } else if constexpr (is_typed_optional_v<bare>) {
-    return typed_contains_string<
+    return typed_contains_alias_view<
         typename typed_optional_traits<bare>::value_type, SeenList>();
   } else if constexpr (is_typed_vector_v<bare>) {
-    return typed_contains_string<
+    return typed_contains_alias_view<
         typename typed_vector_traits<bare>::value_type, SeenList>();
   } else if constexpr (is_typed_fixed_sequence_v<bare>) {
-    return fixed_elements_have_string<bare, SeenList>(
+    return fixed_elements_have_alias_view<bare, SeenList>(
         std::make_index_sequence<std::tuple_size_v<bare>>{});
   } else if constexpr (is_typed_map_v<bare>) {
     using key_type = typename typed_map_traits<bare>::key_type;
     if constexpr (!is_typed_string_key_v<key_type>) {
       return false;
     } else {
-      return typed_contains_string<key_type, SeenList>() ||
-             typed_contains_string<
+      return typed_contains_alias_view<key_type, SeenList>() ||
+             typed_contains_alias_view<
                  typename typed_map_traits<bare>::mapped_type, SeenList>();
     }
   } else if constexpr (engine::has_reflect_bases_v<bare>) {
@@ -2251,11 +2262,7 @@ consteval bool typed_contains_string() {
   } else if constexpr (typed_reflectable<bare>) {
     using descriptors_type = std::remove_cvref_t<
         decltype(reflect_fields(std::declval<const bare&>()))>;
-    using next_seen =
-        typename typed_type_list_prepend<bare, SeenList>::type;
-    return descriptor_members_have_string<
-        descriptors_type, next_seen>(
-        std::make_index_sequence<std::tuple_size_v<descriptors_type>>{});
+    return std::tuple_size_v<descriptors_type> != 0U;
   } else {
     return false;
   }
@@ -2269,7 +2276,8 @@ inline constexpr bool typed_contains_enum_table_v =
     typed_contains_enum_table<T>();
 
 template <class T>
-inline constexpr bool typed_contains_string_v = typed_contains_string<T>();
+inline constexpr bool typed_contains_alias_view_v =
+    typed_contains_alias_view<T>();
 
 template <class E>
 std::optional<std::string_view> lookup_enum_name(const E& value) {
@@ -2607,16 +2615,7 @@ inline bool is_default_write_options(const write_options& options) noexcept {
 
 inline bool output_overlaps_view(const std::string& out,
                                  std::string_view view) noexcept {
-  if (out.empty() || view.empty()) {
-    return false;
-  }
-  const auto out_begin = reinterpret_cast<std::uintptr_t>(out.data());
-  const auto out_end = out_begin + out.size();
-  const auto view_begin = reinterpret_cast<std::uintptr_t>(view.data());
-  if (view_begin >= out_begin) {
-    return view_begin < out_end;
-  }
-  return out_begin - view_begin < view.size();
+  return overlaps_string_storage(out, view.data(), view.size());
 }
 
 template <class T>
@@ -2677,13 +2676,24 @@ bool view_aliases_output(const T& input, const std::string& out) noexcept {
       }
       return false;
     }
+  } else if constexpr (std::is_enum_v<bare>) {
+    if constexpr (typed_has_enum_table<bare>) {
+      const auto name = lookup_enum_name(input);
+      return name.has_value() && output_overlaps_view(out, *name);
+    } else {
+      return false;
+    }
   } else if constexpr (typed_reflectable<bare>) {
     const auto& descriptors = reflect_fields(input);
     bool result = false;
     std::apply(
         [&](const auto&... descriptor) {
           auto check = [&](const auto& item) {
-            if (view_aliases_output(input.*(item.member), out)) {
+            if (result) {
+              return;
+            }
+            if (output_overlaps_view(out, std::string_view{item.name}) ||
+                view_aliases_output(input.*(item.member), out)) {
               result = true;
             }
           };
@@ -2890,7 +2900,7 @@ void stringify_to(std::string& out, const T& input,
         detail::validate_enum_tables(input);
       }
       bool aliases = false;
-      if constexpr (detail::typed_contains_string_v<T>) {
+      if constexpr (detail::typed_contains_alias_view_v<T>) {
         aliases = detail::view_aliases_output(input, out);
       }
       if (aliases) {
@@ -2908,7 +2918,7 @@ void stringify_to(std::string& out, const T& input,
         detail::validate_enum_tables(input);
       }
       bool aliases = false;
-      if constexpr (detail::typed_contains_string_v<T>) {
+      if constexpr (detail::typed_contains_alias_view_v<T>) {
         aliases = detail::view_aliases_output(input, out);
       }
       if (aliases) {
