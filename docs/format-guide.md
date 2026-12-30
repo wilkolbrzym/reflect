@@ -331,8 +331,12 @@ Add `tests/<domain>/test_<name>.cpp` under the appropriate domain directory
 CMake discovers `tests/**/test_*.cpp` recursively and registers every
 `// @test` marker as a CTest test with the suite label from the first name
 component. Add the test file to `tests/CMakeLists.txt` and map its path to the
-new label in `scripts/ci/select_tests.py` as described in the checklist. The
-style check requires total test code to stay at least 2x library code.
+new label in `scripts/ci/select_tests.py` as described in the checklist. Add a
+`format: <name>` catalog label and matching `FORMAT_LABEL_TESTS` and
+`.github/ci_manifest.json` `format_suites` entries so format-only changes run
+that format's suites plus the shared engine format-contract tests without
+forcing unrelated format suites. The style check requires total test code to
+stay at least 2x library code.
 
 Also add benchmark coverage under `benchmarks/` using the shared benchmark
 support, and record any new ISA or allocation path in the benchmark matrix.
@@ -359,7 +363,10 @@ Do not claim performance numbers without a reproducible benchmark run.
    is derived from the external standard/convention and which parts (error
    messages, deterministic diff ordering) are format-specific project choices.
 7. Update `scripts/ci/select_tests.py` path mappings and labels if a new test
-   suite or build file is introduced.
+   suite or build file is introduced. Register `format: <name>` in
+   `.github/labels.json`, `FORMAT_LABEL_TESTS`, and `.github/ci_manifest.json`
+   `format_suites`; the conformance check verifies format-label parity and that
+   engine contract paths select every format suite.
 8. Run the style/architecture checks and the new tests:
 
 ```sh

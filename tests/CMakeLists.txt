@@ -451,6 +451,31 @@ set_tests_properties(
     TIMEOUT 120
 )
 
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+  set(reflectsan_max_size_t "18446744073709551615")
+else()
+  set(reflectsan_max_size_t "4294967295")
+endif()
+add_test(
+  NAME cmake.reflectsan_options
+  COMMAND
+    "${CMAKE_COMMAND}"
+    "-DREFLECT_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DTEST_BINARY_ROOT=${CMAKE_BINARY_DIR}/reflectsan-option-tests"
+    "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
+    "-DTEST_C_COMPILER=${CMAKE_C_COMPILER}"
+    "-DTEST_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+    "-DTEST_MAX_SIZE_T=${reflectsan_max_size_t}"
+    -DTEST_CONFIGURED=1
+    -P "${PROJECT_SOURCE_DIR}/tests/cmake/reflectsan_options_test.cmake"
+)
+set_tests_properties(
+  cmake.reflectsan_options
+  PROPERTIES
+    LABELS "unit;build"
+    TIMEOUT 120
+)
+
 add_executable(
   reflect_builder_allocation_probe
   builder/allocation_probe.cpp
@@ -522,6 +547,13 @@ if(TARGET reflectsan_rt)
       LINKER_LANGUAGE CXX
   )
   target_link_libraries(reflectsan_rt_c_tests PRIVATE reflectsan_rt)
+  target_compile_definitions(
+    reflectsan_rt_c_tests
+    PRIVATE
+      REFLECTSAN_TEST_MODE="${REFLECTSAN_MODE}"
+      REFLECTSAN_TEST_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}ULL
+      REFLECTSAN_TEST_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}ULL
+  )
   add_test(NAME sanitize.rt.c_abi COMMAND reflectsan_rt_c_tests)
 
   add_executable(
@@ -533,6 +565,18 @@ if(TARGET reflectsan_rt)
     PRIVATE reflect::reflect reflectsan_rt
   )
   reflect_enable_project_warnings(reflectsan_rt_parity_tests)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+     CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" AND
+     CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_compile_definitions(
+      reflectsan_rt_parity_tests
+      PRIVATE REFLECTSAN_TEST_WRAP_NEW=1
+    )
+    target_link_options(
+      reflectsan_rt_parity_tests
+      PRIVATE "-Wl,--wrap=_Znwm"
+    )
+  endif()
   add_test(NAME sanitize.rt.abi_parity COMMAND reflectsan_rt_parity_tests)
 
   set_tests_properties(

@@ -409,7 +409,9 @@ def validate_budget_config(
     return config
 
 
-def validate_automerge_config(manifest: dict) -> dict:
+def validate_automerge_config(
+    manifest: dict, *, require_workflow_contracts: bool = True
+) -> dict:
     context = "automerge"
     raw = manifest.get("automerge")
     config = _require_mapping(raw, context)
@@ -424,13 +426,18 @@ def validate_automerge_config(manifest: dict) -> dict:
         "delete_branch",
         "max_merges_per_run",
         "update_branch",
+        "update_token_env",
         "schedule_minutes",
         "retry",
     }
     unknown = sorted(set(config) - allowed_keys)
     if unknown:
         raise ManifestError(f"{context} has unknown keys: {', '.join(unknown)}")
-    missing = sorted(allowed_keys - set(config))
+    required_keys = allowed_keys
+    if not require_workflow_contracts:
+        # Trusted base revisions may predate the update token extension.
+        required_keys = allowed_keys - {"update_token_env"}
+    missing = sorted(required_keys - set(config))
     if missing:
         raise ManifestError(f"{context} missing keys: {', '.join(missing)}")
 
@@ -456,6 +463,11 @@ def validate_automerge_config(manifest: dict) -> dict:
         raise ManifestError(f"{context}.delete_branch must be true")
     if _require_bool(config.get("update_branch"), f"{context}.update_branch") is not True:
         raise ManifestError(f"{context}.update_branch must be true")
+    if "update_token_env" in config or require_workflow_contracts:
+        if config.get("update_token_env") != "AUTOMERGE_UPDATE_TOKEN":
+            raise ManifestError(
+                f"{context}.update_token_env must be AUTOMERGE_UPDATE_TOKEN"
+            )
     max_merges = _require_int(
         config.get("max_merges_per_run"), f"{context}.max_merges_per_run", 1
     )
@@ -558,6 +570,20 @@ def validate_manifest(data: object, *, require_workflow_contracts: bool = True) 
     _validate_label_map(labels.get("area_suites"), "labels.area_suites")
     _validate_label_map(labels.get("type_suites"), "labels.type_suites")
     _validate_label_map(labels.get("suite_labels", {}), "labels.suite_labels")
+    if "format_suites" in labels:
+        _validate_label_map(labels.get("format_suites"), "labels.format_suites")
+    if "engine_contract_suites" in labels:
+        _require_str_list(
+            labels.get("engine_contract_suites"),
+            "labels.engine_contract_suites",
+            allow_empty=True,
+        )
+    if "engine_contract_paths" in labels:
+        _require_str_list(
+            labels.get("engine_contract_paths"),
+            "labels.engine_contract_paths",
+            allow_empty=True,
+        )
     _require_str_list(
         labels.get("performance_triggers"),
         "labels.performance_triggers",
@@ -708,7 +734,9 @@ def validate_manifest(data: object, *, require_workflow_contracts: bool = True) 
         seen_tests.add(path)
 
     if "automerge" in manifest:
-        validate_automerge_config(manifest)
+        validate_automerge_config(
+            manifest, require_workflow_contracts=require_workflow_contracts
+        )
     elif require_workflow_contracts:
         raise ManifestError("manifest missing automerge config")
 
@@ -779,10 +807,15 @@ def compute_label_policy(manifest: dict, labels: object) -> dict:
     full_reasons = sorted(present & set(normalize_labels(label_config["full"])))
     suites: set[str] = set()
     suite_labels = label_config.get("suite_labels", {})
+    format_suites = label_config.get("format_suites", {})
+    contract_suites = label_config.get("engine_contract_suites", [])
     for label in sorted(present):
         suites.update(label_config["area_suites"].get(label, []))
         suites.update(label_config["type_suites"].get(label, []))
         suites.update(suite_labels.get(label, []))
+        if label in format_suites:
+            suites.update(format_suites[label])
+            suites.update(contract_suites)
     merge_choices = label_config["merge_choices"]
     merge_labels = sorted(label for label in present if label in merge_choices)
     merge_prefix = label_config["unsupported_merge_prefix"]
@@ -869,6 +902,7 @@ def compute_plan(
             if manifest["labels"]["area_suites"].get(label)
             or manifest["labels"]["type_suites"].get(label)
             or manifest["labels"].get("suite_labels", {}).get(label)
+            or label in manifest["labels"].get("format_suites", {})
         )
         for label in suite_labels:
             reasons.append(f"label-suite:{label}")

@@ -1357,6 +1357,10 @@ def check_automerge_workflow(root: Path, errors: list[str]) -> None:
     schedule_minutes = config.get("schedule_minutes")
     if config.get("workflow") != "automerge.yml":
         errors.append("automerge manifest workflow must be automerge.yml")
+    if config.get("update_token_env") != "AUTOMERGE_UPDATE_TOKEN":
+        errors.append(
+            "automerge manifest update_token_env must be AUTOMERGE_UPDATE_TOKEN"
+        )
     ci_name_match = re.search(
         r"(?m)^name:\s*(.+?)\s*$", read(root / ".github" / "workflows" / "ci.yml")
     )
@@ -1382,6 +1386,8 @@ def check_automerge_workflow(root: Path, errors: list[str]) -> None:
         "actions: read",
         "checks: read",
         "statuses: read",
+        "GITHUB_TOKEN: ${{ github.token }}",
+        "AUTOMERGE_UPDATE_TOKEN: ${{ secrets.AUTOMERGE_UPDATE_TOKEN }}",
         "--repository",
         "--summary-file",
     )
@@ -1984,6 +1990,187 @@ def check_portability(root: Path, errors: list[str]) -> None:
         )
 
 
+def check_format_boundaries(root: Path, errors: list[str]) -> None:
+    """Verify format-scoped labels and format-agnostic engine selection rules."""
+    catalog_path = root / ".github" / "labels.json"
+    manifest_path = root / ".github" / "ci_manifest.json"
+    try:
+        catalog = json.loads(read(catalog_path))
+    except json.JSONDecodeError:
+        return
+    if not isinstance(catalog, list):
+        return
+    catalog_names = {
+        entry.get("name")
+        for entry in catalog
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+    try:
+        manifest = json.loads(read(manifest_path))
+        manifest_labels = manifest["labels"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return
+    format_suites = manifest_labels.get("format_suites")
+    contract_suites = manifest_labels.get("engine_contract_suites")
+    contract_paths = manifest_labels.get("engine_contract_paths")
+    if not isinstance(format_suites, dict) or not format_suites:
+        errors.append("ci manifest labels.format_suites must define format labels")
+        return
+    if not isinstance(contract_suites, list) or not contract_suites:
+        errors.append("ci manifest labels.engine_contract_suites must not be empty")
+        contract_suites = []
+    if not isinstance(contract_paths, list) or not contract_paths:
+        errors.append("ci manifest labels.engine_contract_paths must not be empty")
+        contract_paths = []
+    if "format: json" not in catalog_names:
+        errors.append("labels.json missing format-scoped label: format: json")
+    if "format: json" not in format_suites:
+        errors.append("ci manifest format_suites missing format label: format: json")
+    try:
+        select_tests = load_select_tests()
+    except Exception as problem:
+        errors.append(f"cannot load format selector rules: {problem}")
+        return
+    selector_format_suites = {
+        label: set(suites)
+        for label, suites in select_tests.FORMAT_LABEL_TESTS.items()
+    }
+    manifest_format_suites = {
+        label: set(suites)
+        for label, suites in format_suites.items()
+        if isinstance(suites, list)
+    }
+    if selector_format_suites != manifest_format_suites:
+        errors.append(
+            "ci manifest format_suites drift from selector FORMAT_LABEL_TESTS"
+        )
+    if set(contract_suites) != set(select_tests.FORMAT_CONTRACT_SUITES):
+        errors.append(
+            "ci manifest engine_contract_suites drift from selector "
+            "FORMAT_CONTRACT_SUITES"
+        )
+    if set(contract_paths) != set(select_tests.ENGINE_CONTRACT_PATHS):
+        errors.append(
+            "ci manifest engine_contract_paths drift from selector "
+            "ENGINE_CONTRACT_PATHS"
+        )
+    catalog_format_labels = sorted(
+        name for name in catalog_names if name.startswith(select_tests.FORMAT_PREFIX)
+    )
+    for label in catalog_format_labels:
+        if label not in manifest_format_suites:
+            errors.append(f"format label has no selector mapping: {label}")
+        if label not in selector_format_suites:
+            errors.append(f"format label missing from selector mapping: {label}")
+    for label in sorted(manifest_format_suites):
+        if label not in catalog_names:
+            errors.append(f"format label missing from catalog: {label}")
+        if label not in selector_format_suites:
+            errors.append(f"format label missing from selector mapping: {label}")
+    seen_suites: dict[str, str] = {}
+    for label, suites in sorted(manifest_format_suites.items()):
+        for suite in sorted(suites):
+            if suite in seen_suites:
+                errors.append(
+                    f"format suite {suite} shared by {seen_suites[suite]} and {label}"
+                )
+            else:
+                seen_suites[suite] = label
+    all_format_suites = set(contract_suites)
+    for suites in manifest_format_suites.values():
+        all_format_suites |= suites
+    formats_dir = root / "src" / "formats"
+    if formats_dir.is_dir():
+        for directory in sorted(
+            path for path in formats_dir.iterdir() if path.is_dir()
+        ):
+            label = f"format: {directory.name}"
+            if label not in catalog_names:
+                errors.append(
+                    f"production format directory has no catalog label: {label}"
+                )
+            if label not in manifest_format_suites:
+                errors.append(
+                    f"production format directory has no format_suites mapping: "
+                    f"{label}"
+                )
+    known_suites = {"unit", "examples"}
+    for path in sorted((root / "tests").rglob("test_*.cpp")):
+        for line in read(path).splitlines():
+            if not line.startswith("// @test "):
+                continue
+            name = line[len("// @test ") :].strip()
+            if name:
+                known_suites.add(name.split(".", 1)[0])
+    for suite in sorted(all_format_suites):
+        if suite not in known_suites:
+            errors.append(f"format suite has no CTest label: {suite}")
+    rules = manifest.get("paths", [])
+    if not isinstance(rules, list):
+        return
+    rules_by_exact = {
+        rule.get("exact"): rule
+        for rule in rules
+        if isinstance(rule, dict) and isinstance(rule.get("exact"), str)
+    }
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        target = rule.get("exact") or rule.get("prefix") or ""
+        if not str(target).startswith("src/formats/") or rule.get("full"):
+            continue
+        rule_suites = set(rule.get("suites", []))
+        missing_contract = set(contract_suites) - rule_suites
+        if missing_contract:
+            errors.append(
+                f"format path {target} missing engine contract suites: "
+                + ", ".join(sorted(missing_contract))
+            )
+        unknown_suites = rule_suites - all_format_suites
+        if unknown_suites:
+            errors.append(
+                f"format path {target} has suites outside the format registry: "
+                + ", ".join(sorted(unknown_suites))
+            )
+    for path in sorted(contract_paths):
+        rule = rules_by_exact.get(path)
+        if rule is None:
+            errors.append(f"engine contract path has no manifest rule: {path}")
+        else:
+            missing = all_format_suites - set(rule.get("suites", []))
+            if missing:
+                errors.append(
+                    f"engine contract path {path} missing format suites: "
+                    + ", ".join(sorted(missing))
+                )
+        try:
+            build, raw_labels = select_tests.labels_for_file(path)
+        except Exception as problem:
+            errors.append(f"selector failed for engine contract path {path}: {problem}")
+            continue
+        if not build or select_tests.FULL in raw_labels:
+            errors.append(f"engine contract path must be a targeted build: {path}")
+            continue
+        missing_selector = all_format_suites - set(raw_labels)
+        if missing_selector:
+            errors.append(
+                f"selector engine contract path {path} missing format suites: "
+                + ", ".join(sorted(missing_selector))
+            )
+    contributing = " ".join(read(root / "CONTRIBUTING.md").split())
+    for phrase in ("format: json", "format: test-frontend"):
+        if phrase not in contributing:
+            errors.append(f"CONTRIBUTING.md missing format label policy: {phrase}")
+    development = " ".join(
+        read(root / "docs" / "usage" / "development.md").split()
+    )
+    for phrase in ("format: json", "engine contract"):
+        if phrase not in development:
+            errors.append(
+                f"docs/usage/development.md missing format label policy: {phrase}"
+            )
+
+
 def collect_errors(root: Path = ROOT) -> list[str]:
     errors: list[str] = []
     check_modules(root, errors)
@@ -1993,6 +2180,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_cmake_build_contract(root, errors)
     check_fuzzing(root, errors)
     check_labels(root, errors)
+    check_format_boundaries(root, errors)
     check_determinism(root, errors)
     check_docs(root, errors)
     check_ci_manifest(root, errors)

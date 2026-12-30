@@ -14,7 +14,11 @@
 4. Add module files to the root `CMakeLists.txt`, export the umbrella through
    `src/reflect.cppm`, add tests under `tests/<domain>/` with
    `// @test <format>.*` markers, and add a benchmark registration.
-5. Run `python3 scripts/ci/style_check.py` and the full test suite.
+5. Register a `format: <name>` label in `.github/labels.json`,
+   `scripts/ci/select_tests.py` (`FORMAT_LABEL_TESTS`), and
+   `.github/ci_manifest.json` (`labels.format_suites`); the conformance check
+   fails if a `src/formats/<name>/` directory has no matching label mapping.
+6. Run `python3 scripts/ci/style_check.py` and the full test suite.
 
 [../format-guide.md](../format-guide.md) contains a full worked example and
 boundary rules.
@@ -117,14 +121,27 @@ report `conflict`, and `do not merge` sets `hold_merge` and
 `merge_when_green=false` without skipping CI. Unknown labels are ignored with
 a plan note.
 
+Format-only changes under `src/formats/<name>/` select that format's suites
+plus the shared engine contract tests (`format`), while engine contract
+changes in `src/engine/format.cppm`, `src/engine/reflection.cppm`, and
+`src/format/format.cppm` select every format suite. The `format: json` label
+selects the JSON format suites and engine contract tests;
+`format: test-frontend` selects the in-test second format frontend and shared
+contract tests. Each format-scoped label stays isolated from unrelated format
+suites, combinations union deterministically, and unknown or unsupported
+`format:*` labels are ignored with a plan note. `scripts/ci/test_select_tests.py`
+and `scripts/ci/conformance_check.py` enforce the catalog, manifest, selector
+parity, and engine-boundary contract.
+
 The `Automerge` workflow consumes the same `CI gate` result for eligible pull
 requests labeled `merge when green`. It serializes merges, requires the branch
 to be current and conflict-free with a `CLEAN` merge state, and requires the
 latest `CI gate` check and job to be completed successfully on the exact head
 commit before squash-merging and deleting the branch. Branches behind `main`
-are updated and must pass the full gate again on the new head; docs-only pull
-requests use the same gate. See [../automerge.md](../automerge.md) for the
-contract, queue ordering, retry/backoff rules, and recovery steps.
+are updated with the dedicated `AUTOMERGE_UPDATE_TOKEN` credential and must
+pass the full gate again on the new head; docs-only pull requests use the same
+gate. See [../automerge.md](../automerge.md) for the contract, queue ordering,
+update credential split, retry/backoff rules, and recovery steps.
 
 ### Adaptive test and sanitizer budgets
 
@@ -141,7 +158,7 @@ budget means no build or test job runs.
 | tests, examples, or non-core targeted | 5 | 10 | 10 | 20 | 2 | 30 |
 | core targeted | 10 | 15 | 15 | 30 | 5 | 45 |
 | full selection for core or build | 15 | 15 | 15 | 40 | 5 | 60 |
-| CI or tooling full | 10 | 15 | 15 | 25 | 3 | 30 |
+| CI or tooling full | 10 | 15 | 15 | 40 | 3 | 30 |
 | `priority: high` or `priority: critical` bonus | +5 | +5 | +5 | +10 | +3 | +30 |
 
 The docs-only row above is unlabelled; a docs-only plan carrying
@@ -288,17 +305,17 @@ Calibration rules:
   8.9-24.5 s on CI; witness overhead is 1.08-2.16x overall and 1.23-2.16x on
   parse/ondemand workloads (docs/design/reflectsan-benchmark.md, revision
   cfda1b1). The 10-minute floor is about 7x the slowest normal full-suite
-  local baseline and bounds targeted selections; rows are 15/20/30/40/25
+  local baseline and bounds targeted selections; rows are 15/20/30/40/40
   minutes (benchmark-only, targeted, core-targeted, full, CI/tooling full).
-  The resulting sanitize ceilings are 60/70/85/95/80 minutes; the full row is
-  15 + 40 + 40 = 95 minutes and the priority bonus raises it to 110 minutes,
-  giving both builds and both test suites independent headroom. Slow GCC
-  runners measured 28.7-38.8 minute sanitizer builds followed by 8.7-10.3
-  minute sanitizer tests before entering the ReflectSan build, so the
-  single-phase ceiling previously used for the sanitize job (45-60 minutes)
-  cancelled jobs inside the second build. The two-phase ceiling keeps the
-  per-step test budgets unchanged and only extends the job hang guard. The
-  maximum PR job timeout ceiling is 110 minutes.
+  The resulting sanitize ceilings are 60/70/85/95/95 minutes; both full rows
+  are 15 + 40 + 40 = 95 minutes and the priority bonus raises the ceiling to
+  110 minutes, giving both builds and both test suites independent headroom.
+  Slow GCC runners measured 28.7-38.8 minute sanitizer builds followed by
+  8.7-10.3 minute sanitizer tests before entering the ReflectSan build, so
+  the single-phase ceiling previously used for the sanitize job (45-60
+  minutes) cancelled jobs inside the second build. The two-phase ceiling
+  keeps the per-step test budgets unchanged and only extends the job hang
+  guard. The maximum PR job timeout ceiling is 110 minutes.
 
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. Markdown files under `src/`,

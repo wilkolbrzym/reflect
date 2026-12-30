@@ -420,8 +420,11 @@ regardless of where artifacts are written. `write_replay_artifact` writes
 `<artifact_dir>/<sha256>/`. `meta.json` contains schema
 `reflectsan.replay.v1`, tool version, ABI version, mode, canonical options,
 input size, SHA-256, the first error entry or `null`, and a deterministic
-replay command. No timestamps, hostnames, or absolute paths are included. A
-fatal violation in `fuzz` mode writes the artifact before aborting.
+replay command. No timestamps, hostnames, or absolute paths are included.
+The emitted `command.txt` / `replay_command` invokes `reflectsan replay`,
+which revalidates the recorded options, input file, and report from the
+artifact directory. A fatal violation in `fuzz` mode writes the artifact
+before aborting.
 
 Both writers stage all four files in a temporary sibling directory
 `<artifact_dir>/.<sha256>.tmp/` and publish the completed directory by renaming
@@ -467,6 +470,12 @@ deterministic and emit no timestamps, hostnames, or absolute paths:
   decoding follows RFC 8259: raw UTF-8 and `\uXXXX` escapes (including
   surrogate pairs and the full U+0000..U+10FFFF range) decode to Unicode
   scalar values, and the canonical reprint emits valid UTF-8 bytes.
+- `reflectsan replay --mode <mode> --options <canonical-options> --input <input.bin> --report <report.json>`:
+  validates the recorded mode and canonical options, reads the recorded input
+  and report files, and validates/canonicalizes the report through the same
+  inspector as `inspect`. It exits zero and writes the canonical report to
+  stdout on success, exits two for an invalid report, and exits three for
+  usage, option, or unreadable-input errors.
 - `reflectsan compile [--mode <mode>] [--dry-run] -- <compiler command>`:
   validates the mode, prepends the witness compile definitions, and executes
   the command. `--dry-run` prints the exact shell-quoted command line without

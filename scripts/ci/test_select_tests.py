@@ -332,6 +332,67 @@ def main() -> int:
     expect_labels("src/formats/json/io.cppm", {"io", "perf_typed", "serializer"})
     expect_labels("src/formats/json/json.cppm", {"scanner", "ondemand", "lazy_scan", "stream", "validate", "parser", "serializer", "reflection", "clean", "builder", "io", "patch", "dom_api", "perf_typed"})
 
+    # Format-only changes include the shared engine contract tests and stay
+    # scoped to one format's suites.
+    json_format_suites = set(select_tests.FORMAT_LABEL_TESTS["format: json"])
+    contract_suites = set(select_tests.FORMAT_CONTRACT_SUITES)
+    all_format_suites = set(select_tests.ALL_FORMAT_SUITES)
+    check(
+        all_format_suites == json_format_suites | contract_suites,
+        f"format registry mismatch: {sorted(all_format_suites)}",
+    )
+    for path in sorted((ROOT / "src" / "formats" / "json").glob("*.cppm")):
+        rel = path.relative_to(ROOT).as_posix()
+        build, raw_labels = select_tests.labels_for_file(rel)
+        check(build, f"{rel}: format module must build")
+        check(
+            select_tests.FULL not in raw_labels,
+            f"{rel}: format module must stay targeted",
+        )
+        check(
+            contract_suites <= raw_labels,
+            f"{rel}: missing engine contract suites {sorted(contract_suites - raw_labels)}",
+        )
+        outside = set(raw_labels) - contract_suites - json_format_suites
+        check(
+            not outside,
+            f"{rel}: suites outside JSON format registry {sorted(outside)}",
+        )
+        result = run_selector([rel])
+        out = set(result.get("labels", "").split("|")) if result.get("labels") else set()
+        check("format" in out, f"{rel}: engine contract suite missing from plan")
+        unrelated = out & {"simd", "sanitize", "examples", "conformance"}
+        check(
+            not unrelated,
+            f"{rel}: unexpected unrelated suites {sorted(unrelated)}",
+        )
+
+    # Engine contract changes select every registered format suite without
+    # forcing the full suite.
+    for path in sorted(select_tests.ENGINE_CONTRACT_PATHS):
+        build, raw_labels = select_tests.labels_for_file(path)
+        check(build, f"{path}: engine contract path must build")
+        check(
+            select_tests.FULL not in raw_labels,
+            f"{path}: engine contract path must stay targeted",
+        )
+        check(
+            set(raw_labels) == all_format_suites,
+            f"{path}: engine contract suites {sorted(raw_labels)} "
+            f"!= all format suites {sorted(all_format_suites)}",
+        )
+        result = run_selector([path])
+        check(
+            result.get("labels") != "__all__",
+            f"{path}: engine contract change must not force full suite",
+        )
+        out = set(result.get("labels", "").split("|")) if result.get("labels") else set()
+        missing = all_format_suites - out
+        check(
+            not missing,
+            f"{path}: selector plan misses format suites {sorted(missing)}",
+        )
+
     # examples/ code changes build and run the example tests; benchmarks/
     # changes build but run only style/architecture.
     for path in (
@@ -619,6 +680,130 @@ def main() -> int:
         "label-only type tests",
     )
 
+    # Format-scoped labels select one format's suites plus the shared engine
+    # contract tests without forcing unrelated formats.
+    format_json = expect_label_build(
+        ["docs/usage.md"],
+        ["format: json"],
+        json_format_suites | contract_suites,
+        "label-only format json",
+    )
+    format_json_out = output_labels(format_json)
+    check(
+        contract_suites <= format_json_out,
+        f"format: json missing engine contract tests {sorted(contract_suites - format_json_out)}",
+    )
+    check(
+        json_format_suites <= format_json_out,
+        f"format: json missing JSON suites {sorted(json_format_suites - format_json_out)}",
+    )
+    for unrelated in ("simd", "sanitize", "examples", "conformance"):
+        check(
+            unrelated not in format_json_out,
+            f"format: json unexpectedly selected {unrelated}",
+        )
+    format_frontend = expect_label_build(
+        ["docs/usage.md"],
+        ["format: test-frontend"],
+        contract_suites,
+        "label-only format test-frontend",
+    )
+    check(
+        contract_suites <= output_labels(format_frontend),
+        "format: test-frontend must select engine contract tests",
+    )
+    plan_json = select_tests.compute_label_plan(["format: json"])
+    plan_frontend = select_tests.compute_label_plan(["format: test-frontend"])
+    check(
+        set(plan_json["ctest_labels"]) == json_format_suites | contract_suites,
+        f"format: json raw suites: {sorted(plan_json['ctest_labels'])}",
+    )
+    check(
+        set(plan_frontend["ctest_labels"]) == contract_suites,
+        f"format: test-frontend raw suites: {sorted(plan_frontend['ctest_labels'])}",
+    )
+    check(
+        "parser" not in set(plan_frontend["ctest_labels"]),
+        "format: test-frontend must not add JSON-specific suites",
+    )
+    combined_formats = run_selector(
+        ["docs/usage.md"],
+        label_list=["format: json", "format: test-frontend"],
+    )
+    check(
+        combined_formats == format_json,
+        f"format combination changed plan: {combined_formats} != {format_json}",
+    )
+    combined_area = expect_label_build(
+        ["docs/usage.md"],
+        ["format: json", "area: parser"],
+        json_format_suites | contract_suites | {"lexer", "parser"},
+        "format json plus area parser",
+    )
+    check(
+        "lexer" in output_labels(combined_area),
+        "combined format and area selection missing lexer",
+    )
+    combined_path = expect_label_build(
+        ["src/formats/json/parser.cppm"],
+        ["format: json", "format: test-frontend"],
+        json_format_suites | contract_suites | {"parser", "reflection"},
+        "JSON path plus format labels",
+    )
+    check(
+        output_labels(combined_path) == output_labels(format_json),
+        f"JSON path under format labels widened selection: "
+        f"{combined_path.get('labels')!r} != {format_json.get('labels')!r}",
+    )
+
+    # Unknown and unsupported format labels are ignored deterministically.
+    unknown_format = run_selector(["docs/usage.md"], label_list=["format: yaml"])
+    check(
+        unknown_format["run_build"] == "false",
+        "unknown format label must not build docs-only",
+    )
+    check(
+        unknown_format["labels"] == "",
+        "unknown format label must not select suites",
+    )
+    check(
+        "unknown labels ignored: format: yaml" in unknown_format["label_notes"],
+        f"unknown format label note missing: {unknown_format['label_notes']!r}",
+    )
+    original_catalog = select_tests.CATALOG_PATH
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            catalog_path = Path(directory) / "labels.json"
+            catalog_entries = json.loads(
+                (ROOT / ".github" / "labels.json").read_text(encoding="utf-8")
+            )
+            catalog_entries.append(
+                {
+                    "name": "format: yaml",
+                    "color": "ededed",
+                    "description": "Unsupported format label for selector tests.",
+                }
+            )
+            catalog_path.write_text(json.dumps(catalog_entries), encoding="utf-8")
+            select_tests.CATALOG_PATH = catalog_path
+            unsupported_plan = select_tests.compute_label_plan(["format: yaml"])
+            check(
+                unsupported_plan["ctest_labels"] == set(),
+                f"unsupported format label selected suites: "
+                f"{sorted(unsupported_plan['ctest_labels'])}",
+            )
+            check(
+                not unsupported_plan["full_reasons"],
+                "unsupported format label must not force full suite",
+            )
+            check(
+                "unsupported format label ignored: format: yaml"
+                in unsupported_plan["notes"],
+                f"unsupported format note missing: {unsupported_plan['notes']!r}",
+            )
+    finally:
+        select_tests.CATALOG_PATH = original_catalog
+
     # Performance labels and needs benchmark select performance suites and a hint.
     for label_input, why in (
         (["area: performance"], "area performance"),
@@ -751,6 +936,7 @@ def main() -> int:
     for mapping_name, mapping in (
         ("AREA_LABEL_TESTS", select_tests.AREA_LABEL_TESTS),
         ("TYPE_LABEL_TESTS", select_tests.TYPE_LABEL_TESTS),
+        ("FORMAT_LABEL_TESTS", select_tests.FORMAT_LABEL_TESTS),
     ):
         for label_name, mapped in mapping.items():
             check(
@@ -1061,7 +1247,7 @@ def main() -> int:
             "normal": 10,
             "asan": 15,
             "ubsan": 15,
-            "reflectsan": 25,
+            "reflectsan": 40,
             "fuzz": 3,
             "stress": 30,
         },
@@ -1637,6 +1823,11 @@ def main() -> int:
             "full selection for CI or tooling change" in ci_budget["budget_reasons"],
             f"{ci_path}: ci full reason missing",
         )
+        check(
+            parsed_timeouts(ci_budget)["reflectsan"] == 60,
+            f"{ci_path}: CI/tooling ReflectSan timeout must be 60 minutes: "
+            f"{ci_budget.get('job_timeout_reflectsan')!r}",
+        )
     tooling_full = expect_budget_plan(
         ["scripts/tool.py"],
         ["needs tests"],
@@ -1935,6 +2126,11 @@ def main() -> int:
             select_tests.SPECIAL_LABEL_TESTS,
             manifest["labels"].get("suite_labels", {}),
         ),
+        (
+            "format_suites",
+            select_tests.FORMAT_LABEL_TESTS,
+            manifest["labels"]["format_suites"],
+        ),
     ):
         check(
             set(selector_map) == set(manifest_map),
@@ -1955,6 +2151,20 @@ def main() -> int:
         f"label parity benchmark hints: selector "
         f"{sorted(select_tests.BENCHMARK_HINT_LABELS)} != manifest "
         f"{sorted(manifest['labels']['performance_triggers'])}",
+    )
+    check(
+        set(select_tests.FORMAT_CONTRACT_SUITES)
+        == set(manifest["labels"]["engine_contract_suites"]),
+        f"format contract suites parity: selector "
+        f"{sorted(select_tests.FORMAT_CONTRACT_SUITES)} != manifest "
+        f"{sorted(manifest['labels']['engine_contract_suites'])}",
+    )
+    check(
+        set(select_tests.ENGINE_CONTRACT_PATHS)
+        == set(manifest["labels"]["engine_contract_paths"]),
+        f"engine contract paths parity: selector "
+        f"{sorted(select_tests.ENGINE_CONTRACT_PATHS)} != manifest "
+        f"{sorted(manifest['labels']['engine_contract_paths'])}",
     )
     parity_catalog = auto_label.load_catalog(ROOT / ".github" / "labels.json")
     for path in ("tests/README.md", "examples/README.md"):
@@ -2037,6 +2247,17 @@ def main() -> int:
             "docs fuzzing priority bonus",
         ),
         (["docs/usage.md"], ["area: parser"], "docs label-driven targeted build"),
+        (["docs/usage.md"], ["format: json"], "docs format json label"),
+        (
+            ["docs/usage.md"],
+            ["format: test-frontend"],
+            "docs format test-frontend label",
+        ),
+        (
+            ["docs/usage.md"],
+            ["format: json", "format: test-frontend"],
+            "docs format label combination",
+        ),
         (["docs/usage.md"], ["needs benchmark"], "docs needs benchmark"),
         (["docs/usage.md"], ["area: performance"], "docs area performance"),
         (["docs/usage.md"], ["type: performance"], "docs type performance"),
@@ -2052,6 +2273,11 @@ def main() -> int:
             ["src/engine/format.cppm"],
             [],
             "format module targeted core",
+        ),
+        (
+            ["src/format/format.cppm"],
+            [],
+            "unified format contract all format suites",
         ),
         (["scripts/tool.py"], ["needs fuzzing"], "tooling fuzzing non-build"),
         (["src/formats/json/parser.cppm"], ["do not merge"], "hold merge keeps budget"),

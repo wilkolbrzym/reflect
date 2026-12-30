@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <new>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +27,12 @@ import reflect.sanitize.runtime;
 import reflect.sanitize.shadow;
 
 namespace {
+
+#if defined(REFLECTSAN_TEST_WRAP_NEW)
+constexpr std::size_t parity_fail_none = static_cast<std::size_t>(-1);
+thread_local std::size_t parity_fail_allocation = parity_fail_none;
+thread_local std::size_t parity_allocation_count = 0U;
+#endif
 
 namespace core = reflect::sanitize::core;
 
@@ -2227,7 +2234,86 @@ void test_invalid_enum_and_mode_rejection() {
         "valid mode restored");
 }
 
+void test_witness_allocation_failure() {
+#if defined(REFLECTSAN_TEST_WRAP_NEW)
+  using namespace reflect::sanitize::runtime;
+  runtime_options options = build_default_options();
+  options.continue_mode = true;
+  options.exit_on_error = false;
+  options.report_limit = 16U;
+
+  reset_runtime(options);
+  parity_allocation_count = 0U;
+  parity_fail_allocation = parity_fail_none;
+  check_builder_mark_witness(5U, 2U, site_engine_builder_push);
+  const std::size_t allocation_count = parity_allocation_count;
+  check(allocation_count > 0U, "witness reporting allocates");
+  {
+    const runtime_state& state = active_runtime();
+    check(state.checks_checked == 1U, "baseline witness check counted");
+    check(state.violations_seen == 1U, "baseline witness violation counted");
+    check(state.report.entries().size() == 1U,
+          "baseline witness report entry retained");
+    const std::string rendered = render_active_report_json(0U);
+    check(rendered.find("\"error_count\":1") != std::string::npos,
+          "baseline witness rendered report has entry");
+  }
+
+  for (std::size_t fail_index = 0U; fail_index < allocation_count;
+       ++fail_index) {
+    reset_runtime(options);
+    bool threw = false;
+    parity_allocation_count = 0U;
+    parity_fail_allocation = fail_index;
+    try {
+      check_builder_mark_witness(5U, 2U, site_engine_builder_push);
+    } catch (...) {
+      threw = true;
+    }
+    parity_fail_allocation = parity_fail_none;
+    check(!threw, "witness hook absorbs report allocation failure");
+    const runtime_state& state = active_runtime();
+    check(state.checks_checked == 1U, "witness check counted after failure");
+    check(state.violations_seen == 1U,
+          "witness violation counted after failure");
+    check(state.report.entries().empty(),
+          "failed report entry not retained");
+    const std::string rendered = render_active_report_json(0U);
+    check(rendered.find("\"error_count\":0") != std::string::npos,
+          "failed report entry leaves clean rendered report");
+  }
+
+  reset_runtime(options);
+  check_builder_mark_witness(5U, 2U, site_engine_builder_push);
+  parity_allocation_count = 0U;
+  parity_fail_allocation = 0U;
+  check_builder_mark_witness(5U, 2U, site_engine_builder_text_view);
+  parity_fail_allocation = parity_fail_none;
+  {
+    const runtime_state& state = active_runtime();
+    check(state.report.entries().size() == 1U,
+          "existing report entry retained after failed add");
+    check(state.report.entries().front().site_id ==
+              site_engine_builder_push,
+          "retained report entry is the first violation");
+  }
+  reset_runtime(build_default_options());
+#endif
+}
+
 }  // namespace
+
+#if defined(REFLECTSAN_TEST_WRAP_NEW)
+extern "C" void* __real__Znwm(std::size_t size);
+extern "C" void* __wrap__Znwm(std::size_t size) {
+  const std::size_t index = parity_allocation_count++;
+  if (index == parity_fail_allocation) {
+    parity_fail_allocation = parity_fail_none;
+    throw std::bad_alloc{};
+  }
+  return __real__Znwm(size);
+}
+#endif
 
 int main() {
   test_metadata();
@@ -2240,6 +2326,7 @@ int main() {
   test_replay_metadata_and_hash();
   test_replay_artifact_writer();
   test_witness_parity();
+  test_witness_allocation_failure();
   if (failures != 0) {
     std::fprintf(stderr, "%d ABI parity check(s) failed\n", failures);
     return 1;

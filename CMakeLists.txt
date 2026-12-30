@@ -11,6 +11,15 @@ set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+set(
+  REFLECT_INSTALL_CMAKEDIR
+  "${CMAKE_INSTALL_LIBDIR}/cmake/Reflect"
+  CACHE STRING "Install destination for the Reflect CMake package files"
+)
+
 option(REFLECT_BUILD_TESTS "Build the Reflect test suite" ON)
 option(REFLECT_BUILD_EXAMPLES "Build the Reflect examples" ON)
 option(REFLECT_BUILD_BENCHMARKS "Build the Reflect benchmarks" ON)
@@ -57,16 +66,39 @@ if(NOT REFLECTSAN_PLUGIN MATCHES "^(OFF|clang)$")
   message(FATAL_ERROR "REFLECTSAN_PLUGIN must be OFF or clang")
 endif()
 
+function(reflectsan_validate_size_option option_name value allow_zero)
+  if(NOT "${value}" MATCHES "^(0|[1-9][0-9]*)$")
+    message(
+      FATAL_ERROR
+        "${option_name} must be a decimal integer without leading zeros"
+    )
+  endif()
+  if(NOT allow_zero AND "${value}" STREQUAL "0")
+    message(FATAL_ERROR "${option_name} must be a positive integer")
+  endif()
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(max_value "18446744073709551615")
+  else()
+    set(max_value "4294967295")
+  endif()
+  string(LENGTH "${value}" value_length)
+  string(LENGTH "${max_value}" max_length)
+  if(value_length GREATER max_length OR
+     (value_length EQUAL max_length AND "${value}" STRGREATER "${max_value}"))
+    message(FATAL_ERROR "${option_name} exceeds the size_t range")
+  endif()
+endfunction()
+
 if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
   if(NOT REFLECTSAN_MODE MATCHES "^(fast|full|fuzz|ci)$")
     message(FATAL_ERROR "REFLECTSAN_MODE must be fast, full, fuzz, or ci")
   endif()
-  if(NOT REFLECTSAN_QUARANTINE_BYTES MATCHES "^[0-9]+$")
-    message(FATAL_ERROR "REFLECTSAN_QUARANTINE_BYTES must be decimal digits")
-  endif()
-  if(NOT REFLECTSAN_REPORT_LIMIT MATCHES "^[1-9][0-9]*$")
-    message(FATAL_ERROR "REFLECTSAN_REPORT_LIMIT must be a positive integer")
-  endif()
+  reflectsan_validate_size_option(
+    REFLECTSAN_QUARANTINE_BYTES "${REFLECTSAN_QUARANTINE_BYTES}" TRUE
+  )
+  reflectsan_validate_size_option(
+    REFLECTSAN_REPORT_LIMIT "${REFLECTSAN_REPORT_LIMIT}" FALSE
+  )
 endif()
 
 add_library(reflect)
@@ -170,29 +202,36 @@ endif()
 # warning flags or -Werror as usage requirements.
 function(reflect_enable_project_warnings target)
   if(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /utf-8)
-    if(REFLECT_WARNINGS_AS_ERRORS)
-      target_compile_options(${target} PRIVATE /WX)
-    endif()
-  else()
+    set(reflect_warning_options /W4 /permissive- /Zc:__cplusplus /utf-8)
     target_compile_options(
       ${target}
-      PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
-        -Wconversion
-        -Wsign-conversion
-        -Wshadow
-        -Wold-style-cast
-        -Wnon-virtual-dtor
-        -Woverloaded-virtual
-        -Wformat=2
-        -Wimplicit-fallthrough
-        -Wundef
+      PRIVATE "$<BUILD_INTERFACE:${reflect_warning_options}>"
     )
     if(REFLECT_WARNINGS_AS_ERRORS)
-      target_compile_options(${target} PRIVATE -Werror)
+      target_compile_options(${target} PRIVATE "$<BUILD_INTERFACE:/WX>")
+    endif()
+  else()
+    set(
+      reflect_warning_options
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Wconversion
+      -Wsign-conversion
+      -Wshadow
+      -Wold-style-cast
+      -Wnon-virtual-dtor
+      -Woverloaded-virtual
+      -Wformat=2
+      -Wimplicit-fallthrough
+      -Wundef
+    )
+    target_compile_options(
+      ${target}
+      PRIVATE "$<BUILD_INTERFACE:${reflect_warning_options}>"
+    )
+    if(REFLECT_WARNINGS_AS_ERRORS)
+      target_compile_options(${target} PRIVATE "$<BUILD_INTERFACE:-Werror>")
     endif()
   endif()
 endfunction()
@@ -236,8 +275,8 @@ function(reflect_configure_library target)
       PUBLIC
         REFLECTSAN_ENABLED=1
         REFLECTSAN_DEFAULT_MODE="${REFLECTSAN_MODE}"
-        REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}
-        REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}
+        REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}ULL
+        REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}ULL
     )
   endif()
   if(REFLECTSAN_WITNESS)
@@ -271,18 +310,64 @@ if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
   )
   target_include_directories(
     reflectsan_rt
-    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/runtime>"
+    PUBLIC
+      "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/runtime>"
+      "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
   )
   target_compile_definitions(
     reflectsan_rt
     PRIVATE
       REFLECTSAN_ENABLED=1
       REFLECTSAN_DEFAULT_MODE="${REFLECTSAN_MODE}"
-      REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}
-      REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}
+      REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}ULL
+      REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}ULL
   )
   reflect_enable_project_warnings(reflectsan_rt)
 endif()
+
+install(
+  TARGETS reflect
+  EXPORT ReflectTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  FILE_SET CXX_MODULES DESTINATION ${REFLECT_INSTALL_CMAKEDIR}/modules
+)
+
+if(TARGET reflectsan_rt)
+  install(FILES runtime/reflectsan_rt.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(
+    TARGETS reflectsan_rt
+    EXPORT ReflectTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+endif()
+
+configure_package_config_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ReflectConfig.cmake.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/ReflectConfig.cmake"
+  INSTALL_DESTINATION ${REFLECT_INSTALL_CMAKEDIR}
+)
+write_basic_package_version_file(
+  "${CMAKE_CURRENT_BINARY_DIR}/ReflectConfigVersion.cmake"
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMajorVersion
+)
+install(
+  FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/ReflectConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/ReflectConfigVersion.cmake"
+  DESTINATION ${REFLECT_INSTALL_CMAKEDIR}
+)
+install(
+  EXPORT ReflectTargets
+  FILE ReflectTargets.cmake
+  NAMESPACE reflect::
+  DESTINATION ${REFLECT_INSTALL_CMAKEDIR}
+  CXX_MODULES_DIRECTORY modules
+)
 
 if(REFLECT_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
   enable_testing()
