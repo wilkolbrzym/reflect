@@ -475,6 +475,18 @@ int run_cli_checks() {
   out.clear();
   err.clear();
   const std::string path_text = path.string();
+  std::string nul_path = path_text;
+  nul_path.push_back('\0');
+  nul_path += "junk";
+  const std::vector<std::string_view> inspect_nul{
+      "inspect", std::string_view{nul_path}};
+  status = run_cli(inspect_nul, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan inspect: cannot read report file\n",
+             "inspect rejects path with embedded NUL") &&
+       ok;
+  out.clear();
+  err.clear();
   const std::vector<std::string_view> inspect_file{
       "inspect", path_text};
   status = run_cli(inspect_file, {}, out, err);
@@ -584,6 +596,17 @@ int run_compile_run_checks() {
              "compile requires a command") &&
        ok;
 
+  out.clear();
+  err.clear();
+  std::string nul_command = "g++";
+  nul_command.push_back('\0');
+  const std::vector<std::string_view> compile_nul{
+      "compile", "--", "g++", std::string_view{nul_command}};
+  status = run_cli(compile_nul, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan compile: argument contains NUL byte\n",
+             "compile rejects command argument with embedded NUL") &&
+       ok;
   out.clear();
   err.clear();
   const std::vector<std::string_view> compile_bad_flag{
