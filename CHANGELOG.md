@@ -127,6 +127,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, ci, docs, json, tests, tooling:** Tests: Add deterministic conformance corpus ([#564](https://github.com/wilkolbrzym/reflect/pull/564)).
 - **ci, docs, json, tooling:** Docs: Reconcile repository metadata, labels, and test selection ([#526](https://github.com/wilkolbrzym/reflect/pull/526)).
 - **build, simd:** Build: Add install/export rules and CMake package config ([#402](https://github.com/wilkolbrzym/reflect/pull/402)).
+- **ci, docs, json, repo, tooling:** CI: Add format-scoped test labels and engine boundary rules ([#565](https://github.com/wilkolbrzym/reflect/pull/565)).
 
 ### Fixed
 
