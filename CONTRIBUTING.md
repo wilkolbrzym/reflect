@@ -162,6 +162,7 @@ labels:
 | `type: bug`, `type: feature`, `type: experiment` | The kind of work. |
 | `area: json`, `area: parser`, `area: reflection` | The affected part. |
 | `area: simd`, `area: lexer`, `area: serializer`, `area: diagnostics` | Component areas. |
+| `area: api`, `area: tooling`, `area: repo` | Public interfaces, developer tooling, and repository metadata. |
 | `format: json`, `format: test-frontend` | Format-scoped suites plus engine contract tests. |
 | `needs reflectsan` | Run the opt-in ReflectSan workflow for the pull request. |
 | `skip-changelog` | Omit the pull request from `CHANGELOG.md` and release notes. |

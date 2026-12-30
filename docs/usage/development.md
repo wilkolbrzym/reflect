@@ -433,10 +433,17 @@ Calibration rules:
 `scripts/ci/auto_label.py` deterministically adds missing catalog labels from
 changed paths and preserves existing labels. Markdown files under `src/`,
 `benchmarks/`, `tests/`, and `examples/` receive `area: docs` labels instead of
-source, benchmark, test, or example labels. The `Auto-label pull requests`
-workflow runs in the base branch context and never executes pull request code.
-`scripts/ci/test_auto_label.py` verifies path mappings, Dependabot labels,
-existing-label handling, and fallbacks.
+source, benchmark, test, or example labels. Example sources, expected outputs,
+and CMake helpers under `examples/` also map to `area: docs` and infer
+`type: docs`; `NOTICE` maps to `area: docs` with `type: docs`.
+`src/format/`, `src/sanitize/`, and `runtime/` map to `area: api`, while
+`tools/` maps to `area: tooling`. `.github/ci_manifest.json` and
+`.github/release-policy.json` map to `area: ci` with `type: ci`;
+`.gitignore` and `.gitattributes` map to `area: repo` with `type: chore`. The
+`Auto-label pull requests` workflow runs in the base branch context and never
+executes pull request code. `scripts/ci/test_auto_label.py` verifies path
+mappings, Dependabot labels, existing-label handling, fallbacks, and that every
+tracked path maps to at least one catalog area or type label.
 
 `scripts/ci/style_check.py` enforces no emoji, no tabs/trailing whitespace,
 modules-only library sources, format-agnostic engine/SIMD layers, umbrella

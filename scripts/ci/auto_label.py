@@ -25,6 +25,7 @@ DOC_FILES = {
     "CODE_OF_CONDUCT.md",
     "CONTRIBUTING.md",
     "LICENSE",
+    "NOTICE",
     "README.md",
     "SECURITY.md",
 }
@@ -40,11 +41,15 @@ CI_PREFIXES = (
     "scripts/ci/",
 )
 CI_FILES = {
+    ".github/ci_manifest.json",
     ".github/dependabot.yml",
     ".github/labels.json",
+    ".github/release-policy.json",
 }
 REPO_FILES = {
     ".github/pull_request_template.md",
+    ".gitattributes",
+    ".gitignore",
 }
 
 
@@ -106,6 +111,10 @@ def is_build_path(path: str) -> bool:
     return path in BUILD_FILES or path.startswith(BUILD_PREFIXES)
 
 
+def is_repo_path(path: str) -> bool:
+    return path in REPO_FILES or path.startswith(".github/ISSUE_TEMPLATE/")
+
+
 def labels_for_path(path: str) -> set[str]:
     labels: set[str] = set()
     if path.endswith(".md") and path.startswith(
@@ -130,6 +139,12 @@ def labels_for_path(path: str) -> set[str]:
         labels.add("area: api")
     elif path == "src/reflect.cppm":
         labels.add("area: api")
+    elif path.startswith(("src/format/", "src/sanitize/")):
+        labels.add("area: api")
+    elif path.startswith("runtime/"):
+        labels.add("area: api")
+    elif path.startswith("tools/"):
+        labels.add("area: tooling")
     elif path.startswith("src/simd/"):
         labels.add("area: simd")
     elif path.startswith("tests/"):
@@ -165,14 +180,14 @@ def labels_for_path(path: str) -> set[str]:
             labels.add("area: json")
     elif path.startswith("benchmarks/"):
         labels.add("area: performance")
+    elif path.startswith("examples/"):
+        labels.add("area: docs")
     elif path.startswith("scripts/ci/"):
         labels.add("area: ci")
         labels.add("area: tooling")
-    elif path.startswith("tools/"):
-        labels.add("area: tooling")
     elif path.startswith(".github/workflows/") or path in CI_FILES:
         labels.add("area: ci")
-    elif path in REPO_FILES or path.startswith(".github/ISSUE_TEMPLATE/"):
+    elif is_repo_path(path):
         labels.add("area: repo")
     elif is_build_path(path):
         labels.add("area: build")
@@ -186,7 +201,7 @@ def labels_for_path(path: str) -> set[str]:
 def inferred_type(paths: list[str], existing: set[str]) -> str | None:
     if not paths or any(label.startswith("type:") for label in existing):
         return None
-    if all(is_doc(path) for path in paths):
+    if all(is_doc(path) or path.startswith("examples/") for path in paths):
         return "type: docs"
     if all(path.startswith("tests/") for path in paths):
         return "type: tests"
@@ -196,6 +211,8 @@ def inferred_type(paths: list[str], existing: set[str]) -> str | None:
         return "type: build"
     if all(path.startswith("benchmarks/") for path in paths):
         return "type: performance"
+    if all(is_repo_path(path) for path in paths):
+        return "type: chore"
     return None
 
 
