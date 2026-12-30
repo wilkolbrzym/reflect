@@ -177,6 +177,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, build, docs, json, tests:** Allocate padded_string storage once ([#391](https://github.com/wilkolbrzym/reflect/pull/391)).
 - **ci, tooling:** Handle SIGKILL timeout status in stress workflow ([#392](https://github.com/wilkolbrzym/reflect/pull/392)).
 - **api, docs, tests, tooling:** Assign report sequences per thread ([#393](https://github.com/wilkolbrzym/reflect/pull/393)).
+- **api, build, docs, json, parser, tests:** Preserve and invalidate document handles across moves ([#531](https://github.com/wilkolbrzym/reflect/pull/531)).
 
 ### Security
 
