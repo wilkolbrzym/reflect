@@ -11,6 +11,15 @@ set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+set(
+  REFLECT_INSTALL_CMAKEDIR
+  "${CMAKE_INSTALL_LIBDIR}/cmake/Reflect"
+  CACHE STRING "Install destination for the Reflect CMake package files"
+)
+
 option(REFLECT_BUILD_TESTS "Build the Reflect test suite" ON)
 option(REFLECT_BUILD_EXAMPLES "Build the Reflect examples" ON)
 option(REFLECT_BUILD_BENCHMARKS "Build the Reflect benchmarks" ON)
@@ -170,29 +179,36 @@ endif()
 # warning flags or -Werror as usage requirements.
 function(reflect_enable_project_warnings target)
   if(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /utf-8)
-    if(REFLECT_WARNINGS_AS_ERRORS)
-      target_compile_options(${target} PRIVATE /WX)
-    endif()
-  else()
+    set(reflect_warning_options /W4 /permissive- /Zc:__cplusplus /utf-8)
     target_compile_options(
       ${target}
-      PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
-        -Wconversion
-        -Wsign-conversion
-        -Wshadow
-        -Wold-style-cast
-        -Wnon-virtual-dtor
-        -Woverloaded-virtual
-        -Wformat=2
-        -Wimplicit-fallthrough
-        -Wundef
+      PRIVATE "$<BUILD_INTERFACE:${reflect_warning_options}>"
     )
     if(REFLECT_WARNINGS_AS_ERRORS)
-      target_compile_options(${target} PRIVATE -Werror)
+      target_compile_options(${target} PRIVATE "$<BUILD_INTERFACE:/WX>")
+    endif()
+  else()
+    set(
+      reflect_warning_options
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Wconversion
+      -Wsign-conversion
+      -Wshadow
+      -Wold-style-cast
+      -Wnon-virtual-dtor
+      -Woverloaded-virtual
+      -Wformat=2
+      -Wimplicit-fallthrough
+      -Wundef
+    )
+    target_compile_options(
+      ${target}
+      PRIVATE "$<BUILD_INTERFACE:${reflect_warning_options}>"
+    )
+    if(REFLECT_WARNINGS_AS_ERRORS)
+      target_compile_options(${target} PRIVATE "$<BUILD_INTERFACE:-Werror>")
     endif()
   endif()
 endfunction()
@@ -271,7 +287,9 @@ if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
   )
   target_include_directories(
     reflectsan_rt
-    PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/runtime>"
+    PUBLIC
+      "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/runtime>"
+      "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
   )
   target_compile_definitions(
     reflectsan_rt
@@ -283,6 +301,50 @@ if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
   )
   reflect_enable_project_warnings(reflectsan_rt)
 endif()
+
+install(
+  TARGETS reflect
+  EXPORT ReflectTargets
+  ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  FILE_SET CXX_MODULES DESTINATION ${REFLECT_INSTALL_CMAKEDIR}/modules
+)
+
+if(TARGET reflectsan_rt)
+  install(FILES runtime/reflectsan_rt.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(
+    TARGETS reflectsan_rt
+    EXPORT ReflectTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+endif()
+
+configure_package_config_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ReflectConfig.cmake.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/ReflectConfig.cmake"
+  INSTALL_DESTINATION ${REFLECT_INSTALL_CMAKEDIR}
+)
+write_basic_package_version_file(
+  "${CMAKE_CURRENT_BINARY_DIR}/ReflectConfigVersion.cmake"
+  VERSION ${PROJECT_VERSION}
+  COMPATIBILITY SameMajorVersion
+)
+install(
+  FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/ReflectConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/ReflectConfigVersion.cmake"
+  DESTINATION ${REFLECT_INSTALL_CMAKEDIR}
+)
+install(
+  EXPORT ReflectTargets
+  FILE ReflectTargets.cmake
+  NAMESPACE reflect::
+  DESTINATION ${REFLECT_INSTALL_CMAKEDIR}
+  CXX_MODULES_DIRECTORY modules
+)
 
 if(REFLECT_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
   enable_testing()
