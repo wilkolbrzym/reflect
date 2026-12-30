@@ -142,7 +142,7 @@ budget means no build or test job runs.
 | tests, examples, or non-core targeted | 5 | 10 | 10 | 20 | 2 | 30 |
 | core targeted | 10 | 15 | 15 | 30 | 5 | 45 |
 | full selection for core or build | 15 | 15 | 15 | 40 | 5 | 60 |
-| CI or tooling full | 10 | 15 | 15 | 25 | 3 | 30 |
+| CI or tooling full | 10 | 15 | 15 | 40 | 3 | 30 |
 | `priority: high` or `priority: critical` bonus | +5 | +5 | +5 | +10 | +3 | +30 |
 
 The docs-only row above is unlabelled; a docs-only plan carrying
