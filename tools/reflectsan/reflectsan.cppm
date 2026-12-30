@@ -49,9 +49,11 @@ inline constexpr std::string_view report_schema = "reflectsan.report.v1";
 inline constexpr std::size_t max_report_file_bytes = 64U * 1024U * 1024U;
 inline constexpr std::string_view usage_text =
     "usage: reflectsan inspect <report.json> | reflectsan manifest | "
-    "reflectsan compile [--mode <mode>] [--dry-run] -- <compiler command> | "
-    "reflectsan run [--mode <mode>] [--options <key=value>] [--dry-run] -- "
-    "<binary> [args...] | reflectsan help\n";
+    "reflectsan replay --mode <mode> --options <key=value> --input <path> "
+    "--report <path> | reflectsan compile [--mode <mode>] [--dry-run] -- "
+    "<compiler command> | reflectsan run [--mode <mode>] "
+    "[--options <key=value>] [--dry-run] -- <binary> [args...] | "
+    "reflectsan help\n";
 
 namespace detail {
 
@@ -1330,6 +1332,129 @@ inline int run_run_command(std::span<const std::string_view> args,
   return status;
 }
 
+inline int run_replay_command(std::span<const std::string_view> args,
+                              std::string& out, std::string& err) {
+  const auto fail = [&](std::string_view message) {
+    err += "reflectsan replay: ";
+    err += message;
+    err.push_back('\n');
+    return 3;
+  };
+  std::string mode_text;
+  std::string options_text;
+  std::string input_path;
+  std::string report_path;
+  bool has_mode = false;
+  bool has_options = false;
+  bool has_input = false;
+  bool has_report = false;
+  const auto parse_flag = [&](std::string_view argument,
+                              std::string_view name, bool& seen,
+                              std::string& field, std::string& problem,
+                              std::size_t& index) -> bool {
+    bool matched = argument == name;
+    std::string_view value;
+    if (!matched && argument.size() > name.size() &&
+        argument.starts_with(name) && argument[name.size()] == '=') {
+      matched = true;
+      value = argument.substr(name.size() + 1U);
+    }
+    if (!matched) {
+      return false;
+    }
+    if (seen) {
+      problem = std::string{name.substr(2U)} + " specified more than once";
+      return true;
+    }
+    seen = true;
+    if (argument == name) {
+      if (index + 1U >= args.size()) {
+        problem = std::string{name.substr(2U)} + " requires a value";
+        return true;
+      }
+      field.assign(args[++index]);
+      return true;
+    }
+    if (value.empty()) {
+      problem = std::string{name.substr(2U)} + " requires a value";
+      return true;
+    }
+    field.assign(value);
+    return true;
+  };
+  for (std::size_t index = 1U; index < args.size(); ++index) {
+    const std::string_view argument = args[index];
+    std::string problem;
+    if (parse_flag(argument, "--mode", has_mode, mode_text, problem, index) ||
+        parse_flag(argument, "--options", has_options, options_text, problem,
+                   index) ||
+        parse_flag(argument, "--input", has_input, input_path, problem,
+                   index) ||
+        parse_flag(argument, "--report", has_report, report_path, problem,
+                   index)) {
+      if (!problem.empty()) {
+        return fail(problem);
+      }
+      continue;
+    }
+    return fail(std::string{"unknown argument: "} + std::string{argument});
+  }
+  if (!has_mode) {
+    return fail("missing --mode");
+  }
+  if (!has_options) {
+    return fail("missing --options");
+  }
+  if (!has_input) {
+    return fail("missing --input");
+  }
+  if (!has_report) {
+    return fail("missing --report");
+  }
+  if (!runtime::parse_mode(mode_text).has_value()) {
+    return fail("mode must be fast, full, fuzz, or ci");
+  }
+  std::string normalized_options = options_text;
+  for (char& character : normalized_options) {
+    if (character == ';') {
+      character = ',';
+    }
+  }
+  normalized_options += ",artifact_dir=.";
+  const auto parsed_options =
+      runtime::parse_runtime_options(normalized_options);
+  if (!parsed_options) {
+    std::string problem{runtime::config_error_name(
+        parsed_options.error().code_id)};
+    problem += ": ";
+    problem += parsed_options.error().key;
+    problem += ": ";
+    problem += parsed_options.error().detail;
+    return fail(problem);
+  }
+  if (runtime::mode_name(parsed_options->selected_mode) != mode_text) {
+    return fail("mode does not match --options");
+  }
+  std::string input_bytes;
+  if (!read_file(input_path, input_bytes)) {
+    return fail("cannot read input file");
+  }
+  std::string report_bytes;
+  if (!read_file(report_path, report_bytes)) {
+    return fail("cannot read report file");
+  }
+  static_cast<void>(input_bytes);
+  const auto report = report_validator{}.run(report_bytes);
+  if (!report.has_value()) {
+    err += "reflectsan replay: ";
+    err += report.error().message;
+    err.push_back('\n');
+    return 2;
+  }
+  out += *report;
+  return 0;
+}
+
 }  // namespace detail
 
 // Validates and canonicalizes a reflectsan.report.v1 JSON document.
@@ -1363,6 +1488,9 @@ inline int run_cli(std::span<const std::string_view> args,
   }
   if (args[0] == "run") {
     return detail::run_run_command(args, out, err);
+  }
+  if (args[0] == "replay") {
+    return detail::run_replay_command(args, out, err);
   }
   if (args[0] == "manifest") {
     if (args.size() != 1U) {

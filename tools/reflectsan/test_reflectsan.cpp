@@ -26,6 +26,8 @@ using reflect::sanitize::core::owned_provenance;
 using reflect::sanitize::core::provenance_entry;
 using reflect::sanitize::core::report_entry;
 using reflect::sanitize::core::site_location;
+using reflect::sanitize::runtime::canonical_replay_options;
+using reflect::sanitize::runtime::parse_runtime_options;
 using reflect::sanitize::tool::inspect_error_kind;
 using reflect::sanitize::tool::inspect_report;
 using reflect::sanitize::tool::max_report_file_bytes;
@@ -479,7 +481,85 @@ int run_cli_checks() {
   ok = check(status == 0 && out == canonical && err.empty(),
              "inspect file succeeds") &&
        ok;
+
+  const std::filesystem::path replay_input_path =
+      std::filesystem::temp_directory_path() /
+      "reflectsan_tool_test_input.bin";
+  const std::string replay_payload = "payload";
+  {
+    std::ofstream stream{replay_input_path, std::ios::binary};
+    stream.write(replay_payload.data(),
+                 static_cast<std::streamsize>(replay_payload.size()));
+  }
+  const std::string replay_input_text = replay_input_path.string();
+  const auto full_options = parse_runtime_options("mode=full");
+  ok = check(full_options.has_value(), "replay full options parsed") && ok;
+  const std::string canonical_options =
+      full_options.has_value() ? canonical_replay_options(*full_options)
+                               : std::string{};
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> replay_args{
+      "replay", "--mode", "full", "--options", canonical_options,
+      "--input", replay_input_text, "--report", path_text};
+  status = run_cli(replay_args, {}, out, err);
+  ok = check(status == 0 && out == canonical && err.empty(),
+             "replay succeeds and prints canonical report") &&
+       ok;
+
+  const auto fuzz_options =
+      parse_runtime_options("mode=fuzz artifact_dir=/tmp/reflectsan");
+  ok = check(fuzz_options.has_value(), "replay fuzz options parsed") && ok;
+  const std::string fuzz_canonical =
+      fuzz_options.has_value() ? canonical_replay_options(*fuzz_options)
+                               : std::string{};
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> replay_fuzz{
+      "replay", "--mode", "fuzz", "--options", fuzz_canonical,
+      "--input", replay_input_text, "--report", path_text};
+  status = run_cli(replay_fuzz, {}, out, err);
+  ok = check(status == 0 && out == canonical && err.empty(),
+             "replay accepts canonical fuzz options") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> replay_mismatched_mode{
+      "replay", "--mode", "fast", "--options", canonical_options,
+      "--input", replay_input_text, "--report", path_text};
+  status = run_cli(replay_mismatched_mode, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan replay: mode does not match "
+                        "--options\n",
+             "replay rejects mismatched mode") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> replay_missing_report{
+      "replay", "--mode", "full", "--options", canonical_options,
+      "--input", replay_input_text};
+  status = run_cli(replay_missing_report, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan replay: missing --report\n",
+             "replay requires report path") &&
+       ok;
+
+  out.clear();
+  err.clear();
+  const std::vector<std::string_view> replay_missing_input{
+      "replay", "--mode", "full", "--options", canonical_options,
+      "--input", "/nonexistent/reflectsan-input.bin", "--report",
+      path_text};
+  status = run_cli(replay_missing_input, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan replay: cannot read input file\n",
+             "replay rejects unreadable input") &&
+       ok;
+
   std::error_code ignored;
+  std::filesystem::remove(replay_input_path, ignored);
   std::filesystem::remove(path, ignored);
   if (ok) {
     std::cout << "sanitize.tool.cli: ok\n";

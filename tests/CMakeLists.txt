@@ -451,6 +451,31 @@ set_tests_properties(
     TIMEOUT 120
 )
 
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+  set(reflectsan_max_size_t "18446744073709551615")
+else()
+  set(reflectsan_max_size_t "4294967295")
+endif()
+add_test(
+  NAME cmake.reflectsan_options
+  COMMAND
+    "${CMAKE_COMMAND}"
+    "-DREFLECT_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DTEST_BINARY_ROOT=${CMAKE_BINARY_DIR}/reflectsan-option-tests"
+    "-DTEST_GENERATOR=${CMAKE_GENERATOR}"
+    "-DTEST_C_COMPILER=${CMAKE_C_COMPILER}"
+    "-DTEST_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+    "-DTEST_MAX_SIZE_T=${reflectsan_max_size_t}"
+    -DTEST_CONFIGURED=1
+    -P "${PROJECT_SOURCE_DIR}/tests/cmake/reflectsan_options_test.cmake"
+)
+set_tests_properties(
+  cmake.reflectsan_options
+  PROPERTIES
+    LABELS "unit;build"
+    TIMEOUT 120
+)
+
 add_executable(
   reflect_builder_allocation_probe
   builder/allocation_probe.cpp

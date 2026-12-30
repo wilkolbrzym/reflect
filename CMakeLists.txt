@@ -66,16 +66,39 @@ if(NOT REFLECTSAN_PLUGIN MATCHES "^(OFF|clang)$")
   message(FATAL_ERROR "REFLECTSAN_PLUGIN must be OFF or clang")
 endif()
 
+function(reflectsan_validate_size_option option_name value allow_zero)
+  if(NOT "${value}" MATCHES "^(0|[1-9][0-9]*)$")
+    message(
+      FATAL_ERROR
+        "${option_name} must be a decimal integer without leading zeros"
+    )
+  endif()
+  if(NOT allow_zero AND "${value}" STREQUAL "0")
+    message(FATAL_ERROR "${option_name} must be a positive integer")
+  endif()
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(max_value "18446744073709551615")
+  else()
+    set(max_value "4294967295")
+  endif()
+  string(LENGTH "${value}" value_length)
+  string(LENGTH "${max_value}" max_length)
+  if(value_length GREATER max_length OR
+     (value_length EQUAL max_length AND "${value}" STRGREATER "${max_value}"))
+    message(FATAL_ERROR "${option_name} exceeds the size_t range")
+  endif()
+endfunction()
+
 if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
   if(NOT REFLECTSAN_MODE MATCHES "^(fast|full|fuzz|ci)$")
     message(FATAL_ERROR "REFLECTSAN_MODE must be fast, full, fuzz, or ci")
   endif()
-  if(NOT REFLECTSAN_QUARANTINE_BYTES MATCHES "^[0-9]+$")
-    message(FATAL_ERROR "REFLECTSAN_QUARANTINE_BYTES must be decimal digits")
-  endif()
-  if(NOT REFLECTSAN_REPORT_LIMIT MATCHES "^[1-9][0-9]*$")
-    message(FATAL_ERROR "REFLECTSAN_REPORT_LIMIT must be a positive integer")
-  endif()
+  reflectsan_validate_size_option(
+    REFLECTSAN_QUARANTINE_BYTES "${REFLECTSAN_QUARANTINE_BYTES}" TRUE
+  )
+  reflectsan_validate_size_option(
+    REFLECTSAN_REPORT_LIMIT "${REFLECTSAN_REPORT_LIMIT}" FALSE
+  )
 endif()
 
 add_library(reflect)
@@ -252,8 +275,8 @@ function(reflect_configure_library target)
       PUBLIC
         REFLECTSAN_ENABLED=1
         REFLECTSAN_DEFAULT_MODE="${REFLECTSAN_MODE}"
-        REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}
-        REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}
+        REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}ULL
+        REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}ULL
     )
   endif()
   if(REFLECTSAN_WITNESS)
@@ -296,8 +319,8 @@ if(REFLECTSAN_ENABLE OR REFLECTSAN_WITNESS)
     PRIVATE
       REFLECTSAN_ENABLED=1
       REFLECTSAN_DEFAULT_MODE="${REFLECTSAN_MODE}"
-      REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}
-      REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}
+      REFLECTSAN_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}ULL
+      REFLECTSAN_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}ULL
   )
   reflect_enable_project_warnings(reflectsan_rt)
 endif()
