@@ -15,7 +15,7 @@ set -euo pipefail
 #   --arm-sysroot <dir>     aarch64 sysroot (default: /usr/aarch64-linux-gnu)
 #   --qemu-cpus "<list>"    space-separated CPU models
 #                           (default: qemu64 max Skylake-Server Nehalem)
-#   --benches "<list>"      benchmark targets (default: all four)
+#   --benches "<list>"      benchmark targets (default: all six)
 #   --no-sde                skip Intel SDE
 #   --no-qemu               skip QEMU x86 CPU models
 #   --help                  show this help
@@ -49,7 +49,7 @@ BENCH_NAMES=()
 if [[ -n "${BENCHES:-}" ]]; then
   read -r -a BENCH_NAMES <<< "$BENCHES"
 else
-  BENCH_NAMES=(reflect_bench_parse reflect_bench_ondemand reflect_bench_simd reflect_bench_typed reflect_bench_dom)
+  BENCH_NAMES=(reflect_bench_parse reflect_bench_ondemand reflect_bench_simd reflect_bench_typed reflect_bench_patch reflect_bench_dom)
 fi
 
 while [[ $# -gt 0 ]]; do

@@ -1407,6 +1407,11 @@
       "job": "plan"
     },
     {
+      "path": "scripts/ci/test_benchmark_scripts.py",
+      "workflow": "ci.yml",
+      "job": "plan"
+    },
+    {
       "path": "scripts/ci/test_run_benchmarks.py",
       "workflow": "ci.yml",
       "job": "plan"

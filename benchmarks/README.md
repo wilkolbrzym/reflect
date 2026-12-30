@@ -296,6 +296,10 @@ BENCH_ARGS="--iterations 5" \
   --qemu-cpus "qemu64 max Skylake-Server Nehalem"
 ```
 
+The emulated runner defaults to the six benchmark targets in
+`run_benchmarks.sh`, including `reflect_bench_patch` (its full payload and
+mode matrix); pass `--benches` to select a subset locally.
+
 QEMU x86 TCG supports SSE2/SSE4.2/AVX2 and does not expose AVX-512, so the
 ISA discovery list under QEMU excludes AVX-512 automatically.
 
@@ -342,7 +346,8 @@ natively on the ARM64 runner instead.
   including a direct `--isa avx512` check and the emulated ISA matrix on the
   `records` payload.
 - `x86-qemu-cpu-models`: QEMU user-mode with `qemu64`, `max`, `Skylake-Server`,
-  and `Nehalem` CPU models on the `records` payload.
+  and `Nehalem` CPU models on the `records` payload, plus
+  `reflect_bench_patch` coverage from the emulated runner default target list.
 - `arm64-neon-native`: native ubuntu-24.04-arm runner, GCC 16, neon plus auto,
   on the standard payloads (`records`, `strings`, `numbers`, `nested`).
 - `aggregate`: downloads artifacts and prints a combined Markdown table to the
