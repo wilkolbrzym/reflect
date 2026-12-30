@@ -389,6 +389,16 @@ def main() -> int:
         ("suite label case drift", bad, "labels.suite_labels label must be normalized")
     )
     bad = copy.deepcopy(base_manifest)
+    bad["labels"]["format_suites"]["Format: Json"] = ["parser"]
+    drift_cases.append(
+        ("format label case drift", bad, "labels.format_suites label must be normalized")
+    )
+    bad = copy.deepcopy(base_manifest)
+    bad["labels"]["engine_contract_suites"] = "format"
+    drift_cases.append(
+        ("engine contract suites shape", bad, "labels.engine_contract_suites must be a list")
+    )
+    bad = copy.deepcopy(base_manifest)
     bad["budgets"].pop("workflows")
     drift_cases.append(
         ("missing workflow contracts", bad, "budgets.workflows must be an object")
@@ -614,6 +624,39 @@ def main() -> int:
     )
     check(json_umbrella_plan["run_build"] is True, "json umbrella builds")
     check("lazy_scan" in json_umbrella_plan["suites"], "json umbrella includes lazy_scan")
+
+    format_json_plan = plan_for(
+        base_manifest,
+        ["docs/usage.md"],
+        DOC_LABELS + ["format: json"],
+    )
+    check(format_json_plan["run_build"] is True, "format json label builds")
+    check(format_json_plan["full"] is False, "format json label stays targeted")
+    check(
+        {"format", "parser", "scanner", "style", "architecture"}
+        <= set(format_json_plan["suites"]),
+        f"format json suites: {sorted(format_json_plan['suites'])}",
+    )
+    check(
+        "simd" not in format_json_plan["suites"],
+        "format json label must not force unrelated suites",
+    )
+    format_frontend_plan = plan_for(
+        base_manifest,
+        ["docs/usage.md"],
+        DOC_LABELS + ["format: test-frontend"],
+    )
+    check(format_frontend_plan["run_build"] is True, "format test-frontend builds")
+    check(format_frontend_plan["full"] is False, "format test-frontend targeted")
+    check(
+        {"format", "style", "architecture"}
+        <= set(format_frontend_plan["suites"]),
+        f"format test-frontend suites: {sorted(format_frontend_plan['suites'])}",
+    )
+    check(
+        "parser" not in format_frontend_plan["suites"],
+        "format test-frontend must not force JSON suites",
+    )
 
     benchmark_plan = plan_for(
         base_manifest,

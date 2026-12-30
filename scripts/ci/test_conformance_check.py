@@ -581,6 +581,12 @@ def main() -> int:
         mutate(data)
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
+    def mutate_labels(root, mutate) -> None:
+        path = root / ".github" / "labels.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mutate(data)
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
     expect_error(
         "manifest job name drift",
         lambda root: mutate_manifest(
@@ -723,6 +729,97 @@ def main() -> int:
             ),
         ),
         "ci manifest suite has no CTest label: missing_suite",
+    )
+    expect_error(
+        "format label missing from catalog",
+        lambda root: mutate_labels(
+            root,
+            lambda data: data.remove(
+                next(entry for entry in data if entry["name"] == "format: json")
+            ),
+        ),
+        "labels.json missing format-scoped label: format: json",
+    )
+    expect_error(
+        "unsupported format label in catalog",
+        lambda root: mutate_labels(
+            root,
+            lambda data: data.append(
+                {
+                    "name": "format: yaml",
+                    "color": "ededed",
+                    "description": "Unsupported format label for tests.",
+                }
+            ),
+        ),
+        "format label has no selector mapping: format: yaml",
+    )
+    expect_error(
+        "format label missing from manifest",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["labels"]["format_suites"].pop("format: test-frontend"),
+        ),
+        "ci manifest format_suites drift from selector FORMAT_LABEL_TESTS",
+    )
+    expect_error(
+        "engine contract suites drift",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["labels"].__setitem__(
+                "engine_contract_suites", ["engine"]
+            ),
+        ),
+        "ci manifest engine_contract_suites drift from selector",
+    )
+    expect_error(
+        "engine contract path misses format suites",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: next(
+                rule
+                for rule in data["paths"]
+                if rule.get("exact") == "src/engine/format.cppm"
+            ).__setitem__("suites", ["format", "reflection"]),
+        ),
+        "engine contract path src/engine/format.cppm missing format suites",
+    )
+    expect_error(
+        "format path misses engine contract suites",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: next(
+                rule
+                for rule in data["paths"]
+                if rule.get("exact") == "src/formats/json/parser.cppm"
+            )["suites"].remove("format"),
+        ),
+        "format path src/formats/json/parser.cppm missing engine contract suites: format",
+    )
+    expect_error(
+        "format suite shared across labels",
+        lambda root: mutate_manifest(
+            root,
+            lambda data: data["labels"]["format_suites"].__setitem__(
+                "format: test-frontend", ["parser"]
+            ),
+        ),
+        "format suite parser shared by format: json and format: test-frontend",
+    )
+    expect_error(
+        "production format directory without label",
+        lambda root: (root / "src" / "formats" / "ini").mkdir(),
+        "production format directory has no catalog label: format: ini",
+    )
+    expect_error(
+        "format label policy missing from contributing",
+        lambda root: (root / "CONTRIBUTING.md").write_text(
+            (root / "CONTRIBUTING.md")
+            .read_text(encoding="utf-8")
+            .replace("format: json", "format: unknown"),
+            encoding="utf-8",
+        ),
+        "CONTRIBUTING.md missing format label policy: format: json",
     )
     expect_error(
         "auto-label checks out head",

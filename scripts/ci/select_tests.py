@@ -695,9 +695,55 @@ TEST_LABEL_MAP = {
     "tests/conformance/test_json_corpus.cpp": {"conformance"},
 }
 
+# Format-scoped labels select exactly one format's test suites plus the shared
+# engine format-contract tests. Adding a format extends this registry and the
+# matching catalog and manifest entries; it must not require engine changes.
+FORMAT_PREFIX = "format: "
+FORMAT_CONTRACT_SUITES = frozenset({"format"})
+FORMAT_LABEL_TESTS = {
+    "format: json": frozenset(
+        {
+            "api",
+            "builder",
+            "clean",
+            "dom",
+            "io",
+            "lazy_scan",
+            "lexer",
+            "ondemand",
+            "parser",
+            "patch",
+            "reflection",
+            "scanner",
+            "serializer",
+            "stream",
+            "validate",
+        }
+    ),
+    # The in-test second format frontend shares the engine contract suite and
+    # has no production format-specific suites.
+    "format: test-frontend": frozenset(),
+}
+ALL_FORMAT_SUITES = FORMAT_CONTRACT_SUITES | frozenset(
+    suite
+    for suites in FORMAT_LABEL_TESTS.values()
+    for suite in suites
+)
+ENGINE_CONTRACT_PATHS = frozenset(
+    {
+        "src/engine/format.cppm",
+        "src/engine/reflection.cppm",
+        "src/format/format.cppm",
+    }
+)
 
-def labels_for_file(path: str) -> tuple[bool, set[str]]:
-    """Return (needs_build, labels) for one changed path."""
+
+def format_label_tests(label: str) -> set[str]:
+    """Return the complete test selection for a supported format label."""
+    return set(FORMAT_LABEL_TESTS[label]) | set(FORMAT_CONTRACT_SUITES)
+
+
+def _labels_for_file(path: str) -> tuple[bool, set[str]]:
     if path in FULL_TRIGGERS:
         return True, {FULL}
     if (
@@ -717,10 +763,8 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return False, set()
     if path.startswith("src/engine/engine.cppm"):
         return True, {FULL}
-    if path.startswith("src/engine/format.cppm"):
-        return True, {"format", "reflection"}
-    if path.startswith("src/engine/reflection.cppm"):
-        return True, {"format", "reflection", "serializer", "parser"}
+    if path in ENGINE_CONTRACT_PATHS:
+        return True, set(ALL_FORMAT_SUITES)
     if path.startswith("src/simd/"):
         return True, {"simd"}
     if path.startswith("src/sanitize/") or path.startswith("runtime/"):
@@ -759,8 +803,6 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"api"}
     if path.startswith("src/formats/json/dom.cppm"):
         return True, {"dom", "parser", "stream", "validate"}
-    if path.startswith("src/format/format.cppm"):
-        return True, {"format"}
     if path.startswith("src/formats/json/format.cppm"):
         return True, {"format", "reflection"}
     if path.startswith("src/formats/json/json.cppm"):
@@ -793,6 +835,15 @@ def labels_for_file(path: str) -> tuple[bool, set[str]]:
     if path.startswith("src/"):
         return True, {FULL}
     return False, set()
+
+
+def labels_for_file(path: str) -> tuple[bool, set[str]]:
+    """Return (needs_build, labels) for one changed path."""
+    build, labels = _labels_for_file(path)
+    if build and FULL not in labels and path.startswith("src/formats/"):
+        # Every format-only change also runs the shared engine contract tests.
+        labels = set(labels) | set(FORMAT_CONTRACT_SUITES)
+    return build, labels
 
 
 # Labels that opt into the complete suite. Labels are monotonic: they can add
@@ -947,6 +998,12 @@ def compute_label_plan(labels: list[str]) -> dict[str, object]:
     for label in labels:
         if catalog and label not in catalog:
             unknown.add(label)
+            continue
+        if label.startswith(FORMAT_PREFIX):
+            if label in FORMAT_LABEL_TESTS:
+                ctest_labels |= format_label_tests(label)
+            else:
+                notes.add("unsupported format label ignored: " + label)
             continue
         if label in FULL_LABEL_REASONS:
             full_reasons.add(label)

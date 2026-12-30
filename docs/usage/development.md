@@ -14,7 +14,11 @@
 4. Add module files to the root `CMakeLists.txt`, export the umbrella through
    `src/reflect.cppm`, add tests under `tests/<domain>/` with
    `// @test <format>.*` markers, and add a benchmark registration.
-5. Run `python3 scripts/ci/style_check.py` and the full test suite.
+5. Register a `format: <name>` label in `.github/labels.json`,
+   `scripts/ci/select_tests.py` (`FORMAT_LABEL_TESTS`), and
+   `.github/ci_manifest.json` (`labels.format_suites`); the conformance check
+   fails if a `src/formats/<name>/` directory has no matching label mapping.
+6. Run `python3 scripts/ci/style_check.py` and the full test suite.
 
 [../format-guide.md](../format-guide.md) contains a full worked example and
 boundary rules.
@@ -116,6 +120,18 @@ the `Label guidance` job; conflicting priorities select the highest
 report `conflict`, and `do not merge` sets `hold_merge` and
 `merge_when_green=false` without skipping CI. Unknown labels are ignored with
 a plan note.
+
+Format-only changes under `src/formats/<name>/` select that format's suites
+plus the shared engine contract tests (`format`), while engine contract
+changes in `src/engine/format.cppm`, `src/engine/reflection.cppm`, and
+`src/format/format.cppm` select every format suite. The `format: json` label
+selects the JSON format suites and engine contract tests;
+`format: test-frontend` selects the in-test second format frontend and shared
+contract tests. Each format-scoped label stays isolated from unrelated format
+suites, combinations union deterministically, and unknown or unsupported
+`format:*` labels are ignored with a plan note. `scripts/ci/test_select_tests.py`
+and `scripts/ci/conformance_check.py` enforce the catalog, manifest, selector
+parity, and engine-boundary contract.
 
 The `Automerge` workflow consumes the same `CI gate` result for eligible pull
 requests labeled `merge when green`. It serializes merges, requires the branch

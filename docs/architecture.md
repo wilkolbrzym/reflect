@@ -420,14 +420,15 @@ made.
   `api`, `clean`, `style`, and `architecture`.
 - `scripts/ci/select_tests.py` maps changed paths to labels and expands
   dependencies (for example, SIMD changes select scanner/on-demand/parser
-  tests; format contract changes select format and reflection tests). Pull
-  request labels are fed through `--labels` or `--labels-file` and processed
-  by the same deterministic plan: `area:*` labels add suites, full-suite labels
-  such as `needs tests`, `regression`, `area: build`, and `type: breaking`,
-  `type: build`, `type: revert`, or `type: security` select `__all__`, and
-  labels never remove path-selected coverage. The plan also emits benchmark,
-  fuzzing, docs, CodeQL, conformance, compiler, platform, priority, and merge
-  hints.
+  tests; format contract changes select every format suite plus the engine
+  contract tests). Pull request labels are fed through `--labels` or
+  `--labels-file` and processed by the same deterministic plan: `area:*` labels
+  add suites, `format:*` labels add one format's suites and the shared engine
+  contract tests without forcing unrelated formats, full-suite labels such as
+  `needs tests`, `regression`, `area: build`, and `type: breaking`, `type:
+  build`, `type: revert`, or `type: security` select `__all__`, and labels
+  never remove path-selected coverage. The plan also emits benchmark, fuzzing,
+  docs, CodeQL, conformance, compiler, platform, priority, and merge hints.
 - `scripts/ci/auto_label.py` is a deterministic path-to-label mapper for
   missing catalog labels. The `Auto-label pull requests` workflow runs in the
   base branch context, reads changed file names through the GitHub API, never

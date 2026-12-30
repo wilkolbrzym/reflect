@@ -541,6 +541,20 @@ def validate_manifest(data: object, *, require_workflow_contracts: bool = True) 
     _validate_label_map(labels.get("area_suites"), "labels.area_suites")
     _validate_label_map(labels.get("type_suites"), "labels.type_suites")
     _validate_label_map(labels.get("suite_labels", {}), "labels.suite_labels")
+    if "format_suites" in labels:
+        _validate_label_map(labels.get("format_suites"), "labels.format_suites")
+    if "engine_contract_suites" in labels:
+        _require_str_list(
+            labels.get("engine_contract_suites"),
+            "labels.engine_contract_suites",
+            allow_empty=True,
+        )
+    if "engine_contract_paths" in labels:
+        _require_str_list(
+            labels.get("engine_contract_paths"),
+            "labels.engine_contract_paths",
+            allow_empty=True,
+        )
     _require_str_list(
         labels.get("performance_triggers"),
         "labels.performance_triggers",
@@ -764,10 +778,15 @@ def compute_label_policy(manifest: dict, labels: object) -> dict:
     full_reasons = sorted(present & set(normalize_labels(label_config["full"])))
     suites: set[str] = set()
     suite_labels = label_config.get("suite_labels", {})
+    format_suites = label_config.get("format_suites", {})
+    contract_suites = label_config.get("engine_contract_suites", [])
     for label in sorted(present):
         suites.update(label_config["area_suites"].get(label, []))
         suites.update(label_config["type_suites"].get(label, []))
         suites.update(suite_labels.get(label, []))
+        if label in format_suites:
+            suites.update(format_suites[label])
+            suites.update(contract_suites)
     merge_choices = label_config["merge_choices"]
     merge_labels = sorted(label for label in present if label in merge_choices)
     merge_prefix = label_config["unsupported_merge_prefix"]
@@ -854,6 +873,7 @@ def compute_plan(
             if manifest["labels"]["area_suites"].get(label)
             or manifest["labels"]["type_suites"].get(label)
             or manifest["labels"].get("suite_labels", {}).get(label)
+            or label in manifest["labels"].get("format_suites", {})
         )
         for label in suite_labels:
             reasons.append(f"label-suite:{label}")
