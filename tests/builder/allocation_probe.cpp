@@ -992,10 +992,22 @@ void check_allocation_paths() {
 }  // namespace
 
 void warm_up_engine_storage() {
-  builder b;
-  b.begin_array().integer(1).end_array();
-  auto built = b.build();
-  (void)built;
+  // Keep enough documents alive during warmup to populate the engine's
+  // bounded document metadata pool. Later probes construct and retain
+  // parsed documents alongside fresh builders, so a single warmup entry can
+  // be exhausted and turn a pooled storage acquisition into a one-shot
+  // allocation during a measured window.
+  constexpr std::size_t warm_document_count = 8;
+  std::vector<reflect::engine::document> documents;
+  documents.reserve(warm_document_count);
+  for (std::size_t index = 0; index < warm_document_count; ++index) {
+    builder b;
+    b.begin_array().integer(1).end_array();
+    auto built = b.build();
+    if (built) {
+      documents.push_back(std::move(*built));
+    }
+  }
 }
 
 int main() {

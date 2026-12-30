@@ -217,6 +217,32 @@ int main() {
     }
   }
 
+  {
+    reflect::json::parser::workspace workspace;
+    document target;
+    constexpr std::string_view input{R"({"name":"Alice"})"};
+    for (int warmup = 0; warmup < 4; ++warmup) {
+      auto parsed = reflect::json::parser::parse(input, {}, workspace);
+      check(parsed.has_value(), "move-assignment warmup parse succeeds");
+      if (parsed) {
+        target = std::move(*parsed);
+      }
+    }
+    const std::size_t before = wrapped_malloc_calls;
+    for (int iteration = 0; iteration < 128; ++iteration) {
+      auto parsed = reflect::json::parser::parse(input, {}, workspace);
+      check(parsed.has_value(), "repeated move-assignment parse succeeds");
+      if (!parsed) {
+        break;
+      }
+      target = std::move(*parsed);
+      check(target.root()["name"].as_string() == "Alice",
+            "repeated move-assignment content");
+    }
+    check(wrapped_malloc_calls == before,
+          "repeated move assignment reuses document and control storage");
+  }
+
   if (failures != 0) {
     std::fprintf(stderr, "%d parse_into allocation check(s) failed\n",
                  failures);
