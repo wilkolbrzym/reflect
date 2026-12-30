@@ -12,6 +12,7 @@ module;
 #include <limits>
 #include <map>
 #include <optional>
+#include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1465,6 +1466,24 @@ inline inspect_result inspect_report(std::string_view input) {
 // Deterministic sorted site and proof table for a build.
 inline std::expected<std::string, std::string> render_manifest_json() {
   return detail::render_manifest();
+}
+
+// Writes CLI output to the supplied streams. Reports stdout failure as exit
+// status 3 while leaving stderr failures from changing the returned status.
+inline int write_cli_output(std::ostream& out_stream, std::ostream& err_stream,
+                            std::string_view out, std::string_view err,
+                            int status) {
+  bool stdout_failed = false;
+  if (!out.empty()) {
+    out_stream.write(out.data(), static_cast<std::streamsize>(out.size()));
+    out_stream.flush();
+    stdout_failed = !out_stream;
+  }
+  if (!err.empty()) {
+    err_stream.write(err.data(), static_cast<std::streamsize>(err.size()));
+    err_stream.flush();
+  }
+  return stdout_failed ? 3 : status;
 }
 
 // Dispatches CLI arguments. input_text supplies stdin content for inspect -.
