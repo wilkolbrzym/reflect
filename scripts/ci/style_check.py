@@ -17,7 +17,11 @@ TEXT_SUFFIXES = {
     ".md",
     ".cppm",
     ".cpp",
+    ".h",
     ".hpp",
+    ".c",
+    ".cmake",
+    ".expected",
     ".txt",
     ".yml",
     ".yaml",
@@ -26,6 +30,9 @@ TEXT_SUFFIXES = {
     ".py",
     ".in",
 }
+# Raw JSON corpus fixtures (.input) and tab-delimited manifests (.tsv) carry
+# intentional bytes, tabs, and line endings and are excluded from hygiene
+# checks.
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".zst"}
 
 
@@ -76,6 +83,8 @@ def check_repository(root: Path = ROOT) -> tuple[list[str], str]:
             ".gitignore",
             ".gitattributes",
             ".editorconfig",
+            "LICENSE",
+            "NOTICE",
         }:
             continue
         try:

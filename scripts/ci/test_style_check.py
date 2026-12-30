@@ -22,6 +22,12 @@ def write(root: Path, relative: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def write_bytes(root: Path, relative: str, data: bytes) -> None:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
 def make_fixture(root: Path) -> None:
     write(
         root,
@@ -166,6 +172,52 @@ def main() -> int:
         lambda root: (root / "README.md").write_bytes(b"\xef\xbb\xbfline\n"),
         "UTF-8 BOM found",
     )
+
+    text_hygiene_cases = (
+        ("tests/sanitize/style_probe.c", "C source"),
+        ("runtime/style_probe.h", "C header"),
+        ("cmake/style_probe.cmake", "CMake script"),
+        ("examples/style_probe.expected", "expected output"),
+        ("LICENSE", "license file"),
+        ("NOTICE", "notice file"),
+    )
+    for relative, label in text_hygiene_cases:
+        expect_error(
+            f"emoji in {label}",
+            lambda root, relative=relative: write(
+                root, relative, "mark \U0001F600\n"
+            ),
+            f"emoji found at {relative}:1",
+        )
+        expect_error(
+            f"trailing whitespace in {label}",
+            lambda root, relative=relative: write(
+                root, relative, "line with space \n"
+            ),
+            f"trailing whitespace at {relative}:1",
+        )
+        expect_error(
+            f"tab character in {label}",
+            lambda root, relative=relative: write(
+                root, relative, "line\twith tab\n"
+            ),
+            f"tab character found: {relative}",
+        )
+        expect_error(
+            f"CRLF in {label}",
+            lambda root, relative=relative: write_bytes(
+                root, relative, b"line\r\n"
+            ),
+            f"CRLF line ending found: {relative}",
+        )
+        expect_error(
+            f"UTF-8 BOM in {label}",
+            lambda root, relative=relative: write_bytes(
+                root, relative, b"\xef\xbb\xbfline\n"
+            ),
+            f"UTF-8 BOM found: {relative}",
+        )
+
     expect_error(
         "header",
         lambda root: write(root, "src/include.hpp", "int value = 1;\n"),
