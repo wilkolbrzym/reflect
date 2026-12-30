@@ -182,6 +182,8 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, json, reflection, serializer, tests:** Stage aliasing views and scan reflection names ([#517](https://github.com/wilkolbrzym/reflect/pull/517)).
 - **api, json, tests:** Reset moved-from padded_string storage ([#424](https://github.com/wilkolbrzym/reflect/pull/424)).
 - **api, build, tests, tooling:** Cover witness report allocation failure in ABI parity ([#428](https://github.com/wilkolbrzym/reflect/pull/428)).
+- **docs, tooling:** Implement reflectsan replay subcommand ([#400](https://github.com/wilkolbrzym/reflect/pull/400)).
+- **build, tests, tooling:** Validate ReflectSan decimal size options ([#422](https://github.com/wilkolbrzym/reflect/pull/422)).
 
 ### Security
 
