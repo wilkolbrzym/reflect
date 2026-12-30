@@ -1397,6 +1397,274 @@ auto reflect_fields(const serializer_test_alias_parent&) {
       }
     }};
 
+// @test serializer.typed.stringify_to_cleared_capacity_alias
+[[maybe_unused]] static const registrar
+    test_serializer_typed_cleared_capacity_alias{
+        "serializer.typed.stringify_to_cleared_capacity_alias", [] {
+          {
+            const std::string text(40000, 'a');
+            std::string target = "X" + text;
+            const std::string_view view(target.data() + 1, text.size());
+            const std::string expected =
+                reflect::json::stringify(std::string_view{text});
+            target.clear();
+            reflect::json::stringify_to(target, view);
+            check_eq(target, expected);
+          }
+          {
+            std::string text(40000, 'a');
+            for (std::size_t index = 0; index < text.size(); index += 97U) {
+              text[index] = (index % 2U == 0U) ? '"' : '\\';
+            }
+            std::string target = "X" + text;
+            const std::string_view view(target.data() + 1, text.size());
+            const std::string expected = reflect::json::stringify(view);
+            target.clear();
+            reflect::json::stringify_to(target, view);
+            check_eq(target, expected);
+          }
+          {
+            const std::string text(12000, 's');
+            std::string target = text;
+            target.reserve(text.size() * 2U);
+            const std::string_view view(target.data() + 1000U, 10000U);
+            const std::string expected = reflect::json::stringify(view);
+            target.resize(100U);
+            reflect::json::stringify_to(target, view);
+            check_eq(target, expected);
+          }
+          reflect::json::write_options pretty;
+          pretty.pretty = true;
+          pretty.indent = 2;
+          pretty.trailing_newline = true;
+          for (const bool use_pretty : {false, true}) {
+            const reflect::json::write_options options =
+                use_pretty ? pretty : reflect::json::write_options{};
+            {
+              std::string target = "X" + std::string(12000, 'h');
+              const std::string_view view(target.data() + 1, 12000);
+              const serializer_test_view_holder holder{view, 5};
+              const std::string expected =
+                  reflect::json::stringify(holder, options);
+              target.clear();
+              reflect::json::stringify_to(target, holder, options);
+              check_eq(target, expected);
+            }
+            {
+              std::string target(12000, 'h');
+              target.reserve(24000);
+              const std::string_view view(target.data() + 1000U, 10000U);
+              const serializer_test_view_holder holder{view, 5};
+              const std::string expected =
+                  reflect::json::stringify(holder, options);
+              target.resize(100U);
+              reflect::json::stringify_to(target, holder, options);
+              check_eq(target, expected);
+            }
+          }
+        }};
+
+std::string_view serializer_test_descriptor_name;
+std::string_view serializer_test_descriptor_mode_name;
+std::string_view serializer_test_descriptor_pretty_mode_name;
+
+struct serializer_test_descriptor_item {
+  int value = 7;
+};
+
+auto reflect_fields(const serializer_test_descriptor_item&) {
+  return std::tuple{
+      field{serializer_test_descriptor_name,
+            &serializer_test_descriptor_item::value},
+  };
+}
+
+struct serializer_test_descriptor_child {
+  std::string text;
+};
+
+auto reflect_fields(const serializer_test_descriptor_child&) {
+  return std::tuple{
+      field{serializer_test_descriptor_name,
+            &serializer_test_descriptor_child::text},
+  };
+}
+
+struct serializer_test_descriptor_parent {
+  serializer_test_descriptor_child child;
+};
+
+auto reflect_fields(const serializer_test_descriptor_parent&) {
+  return std::tuple{
+      field{"child", &serializer_test_descriptor_parent::child},
+  };
+}
+
+enum class serializer_test_descriptor_mode { ready };
+
+auto reflect_enum(const serializer_test_descriptor_mode&) {
+  return std::tuple{
+      reflect::engine::enum_entry<serializer_test_descriptor_mode>{
+          serializer_test_descriptor_mode::ready,
+          serializer_test_descriptor_mode_name},
+  };
+}
+
+enum class serializer_test_descriptor_pretty_mode { ready };
+
+auto reflect_enum(const serializer_test_descriptor_pretty_mode&) {
+  return std::tuple{
+      reflect::engine::enum_entry<serializer_test_descriptor_pretty_mode>{
+          serializer_test_descriptor_pretty_mode::ready,
+          serializer_test_descriptor_pretty_mode_name},
+  };
+}
+
+// @test serializer.typed.stringify_to_descriptor_name_alias
+[[maybe_unused]] static const registrar
+    test_serializer_typed_descriptor_name_alias{
+        "serializer.typed.stringify_to_descriptor_name_alias", [] {
+          const auto check_alias =
+              [](std::string target, std::size_t view_offset,
+                 std::size_t view_length,
+                 const reflect::json::write_options& options, bool clear,
+                 bool shrink) {
+                serializer_test_descriptor_name =
+                    std::string_view{target.data() + view_offset,
+                                     view_length};
+                const serializer_test_descriptor_item value{};
+                const std::string expected =
+                    reflect::json::stringify(value, options);
+                if (clear) {
+                  target.clear();
+                } else if (shrink) {
+                  target.resize(100U);
+                }
+                reflect::json::stringify_to(target, value, options);
+                check_eq(target, expected);
+                check_eq(value.value, 7);
+              };
+
+          for (const bool use_pretty : {false, true}) {
+            reflect::json::write_options options;
+            if (use_pretty) {
+              options.pretty = true;
+              options.indent = 4;
+              options.trailing_newline = true;
+            }
+            check_alias("X" + std::string(40000, 'a'), 1, 40000, options,
+                        false, false);
+            check_alias("X" + std::string(12000, 'b'), 1, 12000, options,
+                        true, false);
+            std::string shrunk(12000, 'c');
+            shrunk.reserve(24000);
+            check_alias(std::move(shrunk), 1000, 10000, options, false,
+                        true);
+
+            std::string target = "X" + std::string(12000, 'n');
+            serializer_test_descriptor_name =
+                std::string_view{target.data() + 1, 12000};
+            const serializer_test_descriptor_parent parent{{"payload"}};
+            const std::string expected =
+                reflect::json::stringify(parent, options);
+            target.clear();
+            reflect::json::stringify_to(target, parent, options);
+            check_eq(target, expected);
+            check_eq(parent.child.text, std::string{"payload"});
+          }
+          serializer_test_descriptor_name = {};
+        }};
+
+// @test serializer.typed.stringify_to_enum_name_alias
+[[maybe_unused]] static const registrar
+    test_serializer_typed_enum_name_alias{
+        "serializer.typed.stringify_to_enum_name_alias", [] {
+          {
+            std::string target(12000, 'e');
+            serializer_test_descriptor_mode_name =
+                std::string_view{target.data(), target.size()};
+            const auto mode = serializer_test_descriptor_mode::ready;
+            const std::string expected = reflect::json::stringify(mode);
+            reflect::json::stringify_to(target, mode);
+            check_eq(target, expected);
+          }
+          {
+            reflect::json::write_options pretty;
+            pretty.pretty = true;
+            pretty.indent = 2;
+            pretty.trailing_newline = true;
+            std::string target = "X" + std::string(12000, 'p');
+            serializer_test_descriptor_pretty_mode_name =
+                std::string_view{target.data() + 1, 12000};
+            const auto mode =
+                serializer_test_descriptor_pretty_mode::ready;
+            const std::string expected =
+                reflect::json::stringify(mode, pretty);
+            target.clear();
+            reflect::json::stringify_to(target, mode, pretty);
+            check_eq(target, expected);
+          }
+          serializer_test_descriptor_mode_name = {};
+          serializer_test_descriptor_pretty_mode_name = {};
+        }};
+
+// @test serializer.dom.stringify_to_cleared_borrowed_alias
+[[maybe_unused]] static const registrar
+    test_serializer_dom_cleared_borrowed_alias{
+        "serializer.dom.stringify_to_cleared_borrowed_alias", [] {
+          reflect::json::write_options pretty;
+          pretty.pretty = true;
+          pretty.indent = 2;
+          pretty.sort_keys = true;
+          pretty.trailing_newline = true;
+          const auto check_cleared = [](std::string source,
+                                        const reflect::json::write_options&
+                                            options,
+                                        bool value_overload) {
+            source.reserve(source.size() + 65536U);
+            auto parsed = reflect::json::parser::parse_borrowed(source);
+            if (!parsed) {
+              fail("expected borrowed parse to succeed but got " +
+                   reflect::test::describe(parsed.error()));
+            }
+            const std::string expected =
+                value_overload
+                    ? reflect::json::stringify(parsed->root(), options)
+                    : reflect::json::stringify(*parsed, options);
+            source.clear();
+            if (value_overload) {
+              reflect::json::stringify_to(source, parsed->root(), options);
+            } else {
+              reflect::json::stringify_to(source, *parsed, options);
+            }
+            check_eq(source, expected);
+          };
+
+          const std::string object_source =
+              "{\"a\":\"" + std::string(1000, 'b') + "\"}";
+          check_cleared(object_source, pretty, false);
+          check_cleared(object_source, pretty, true);
+          const std::string string_source =
+              "\"" + std::string(40000, 'q') + "\"";
+          check_cleared(string_source, {}, false);
+          check_cleared(string_source, {}, true);
+
+          std::string source = object_source;
+          source.reserve(source.size() + 65536U);
+          document doc;
+          auto parsed =
+              reflect::json::parser::parse_into_borrowed(doc, source);
+          if (!parsed) {
+            fail("expected borrowed parse into document to succeed but got " +
+                 reflect::test::describe(parsed.error()));
+          }
+          const std::string expected =
+              reflect::json::stringify(doc, pretty);
+          source.clear();
+          reflect::json::stringify_to(source, doc, pretty);
+          check_eq(source, expected);
+        }};
+
 struct serializer_test_tree {
   int value = 0;
   std::vector<serializer_test_tree> children;
