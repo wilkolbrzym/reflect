@@ -890,6 +890,35 @@ def main() -> int:
         high_budget["job_timeout_minutes"]["sanitize"] == 100,
         f"priority high sanitize timeout: {high_budget['job_timeout_minutes']}",
     )
+    full_ci_plan = plan_for(
+        base_manifest,
+        ["scripts/ci/select_tests.py"],
+        BUILD_LABELS,
+    )
+    full_ci_budget = budget_for_plan(base_manifest, full_ci_plan)
+    check(
+        full_ci_budget["budget_row"] == "ci-tooling-full",
+        f"ci full budget row: {full_ci_budget['budget_row']}",
+    )
+    check(
+        full_ci_budget["job_timeout_minutes"]["sanitize"] == 95,
+        f"ci full sanitize timeout: {full_ci_budget['job_timeout_minutes']}",
+    )
+    full_core_high_plan = plan_for(
+        base_manifest,
+        ["src/reflect.cppm"],
+        BUILD_LABELS + ["priority: critical"],
+    )
+    full_core_high_budget = budget_for_plan(base_manifest, full_core_high_plan)
+    check(
+        full_core_high_budget["budget_row"] == "full-core-build",
+        f"full core budget row: {full_core_high_budget['budget_row']}",
+    )
+    check(
+        full_core_high_budget["job_timeout_minutes"]["sanitize"] == 110,
+        f"priority critical full sanitize timeout: "
+        f"{full_core_high_budget['job_timeout_minutes']}",
+    )
     docs_high_plan = plan_for(
         base_manifest, ["docs/usage.md"], DOC_LABELS + ["priority: high"]
     )
