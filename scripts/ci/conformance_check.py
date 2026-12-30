@@ -1524,6 +1524,18 @@ def check_ci(root: Path, errors: list[str]) -> None:
     fuzz = read(root / ".github" / "workflows" / "fuzz.yml")
     if "pull_request:" not in fuzz or "needs fuzzing" not in fuzz:
         errors.append("fuzz workflow must support the needs fuzzing label")
+    seed_tokens = (
+        ("b'{\"a\":1}\\n{\"b\":2}\\n',", "newline framing seed"),
+        ("b'\\x1e{\"a\":1}\\x1e[2,3]',", "record-separator seed"),
+    )
+    for workflow_name, label in (
+        ("fuzz.yml", "fuzz"),
+        ("reflectsan.yml", "reflectsan"),
+    ):
+        workflow = read(root / ".github" / "workflows" / workflow_name)
+        for token, description in seed_tokens:
+            if token not in workflow:
+                errors.append(f"{label} workflow missing {description}")
     auto_label = read(root / ".github" / "workflows" / "auto-label.yml")
     for required in (
         "pull_request_target:",
