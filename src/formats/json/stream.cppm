@@ -6,6 +6,7 @@ module;
 #include <cstring>
 #include <expected>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1072,11 +1073,14 @@ class stream_document {
   // Internal constructor used by document_stream to place a parsed document
   // directly into the yielded optional without an intermediate move.
   stream_document(ondemand::document&& doc, std::size_t index,
-                  std::size_t offset, std::string_view full_source)
+                  std::size_t offset, std::string_view full_source,
+                  std::uint32_t start_line, std::size_t start_line_start)
       : document_(std::move(doc)),
         full_source_(full_source),
         index_(index),
-        offset_(offset) {}
+        offset_(offset),
+        start_line_(start_line),
+        start_line_start_(start_line_start) {}
 
  private:
   friend class document_stream;
@@ -1096,7 +1100,34 @@ class stream_document {
     problem.line = 0;
     problem.column = 0;
     problem.path = detail::path_with_index(index_, problem.path);
-    engine::locate_error(full_source_, problem);
+    const std::size_t source_size = full_source_.size();
+    const std::size_t start =
+        offset_ <= source_size ? offset_ : source_size;
+    const std::size_t limit =
+        problem.offset <= source_size ? problem.offset : source_size;
+    if (limit < start) {
+      engine::locate_error(full_source_, problem);
+    } else {
+      constexpr std::uint32_t line_limit =
+          std::numeric_limits<std::uint32_t>::max();
+      std::uint32_t line = start_line_;
+      std::size_t line_start = start_line_start_;
+      for (std::size_t position = start; position < limit; ++position) {
+        if (full_source_[position] == '\n') {
+          if (line < line_limit) {
+            ++line;
+          }
+          line_start = position + 1U;
+        }
+      }
+      const std::size_t column =
+          limit >= line_start ? limit - line_start + 1U : 1U;
+      constexpr std::size_t column_limit =
+          static_cast<std::size_t>(line_limit);
+      problem.line = line;
+      problem.column = static_cast<std::uint32_t>(
+          column > column_limit ? column_limit : column);
+    }
     return std::unexpected<engine::error>{std::move(problem)};
   }
 
@@ -1118,6 +1149,8 @@ class stream_document {
   std::string_view full_source_;
   std::size_t index_ = 0;
   std::size_t offset_ = 0;
+  std::uint32_t start_line_ = 1;
+  std::size_t start_line_start_ = 0;
 };
 
 // Lazy, move-only, single-pass stream over consecutive JSON values. The
@@ -1226,6 +1259,9 @@ class document_stream {
       done_ = other.done_;
       error_ = std::move(other.error_);
       current_ = std::move(other.current_);
+      line_scan_position_ = other.line_scan_position_;
+      current_line_ = other.current_line_;
+      current_line_start_ = other.current_line_start_;
     }
     return *this;
   }
@@ -1335,12 +1371,36 @@ class document_stream {
     return fail_with(std::move(problem));
   }
 
+  void update_line_position(std::size_t position) noexcept {
+    if (position < line_scan_position_) {
+      line_scan_position_ = 0;
+      current_line_ = 1;
+      current_line_start_ = 0;
+    }
+    const std::size_t limit =
+        position <= input_.size() ? position : input_.size();
+    constexpr std::uint32_t line_limit =
+        std::numeric_limits<std::uint32_t>::max();
+    while (line_scan_position_ < limit) {
+      if (input_[line_scan_position_] == '\n') {
+        if (current_line_ < line_limit) {
+          ++current_line_;
+        }
+        current_line_start_ = line_scan_position_ + 1U;
+      }
+      ++line_scan_position_;
+    }
+  }
+
   next_type yield(engine::result<ondemand::document>&& parsed,
                   detail::boundary range) {
     const std::size_t index = state_.next_index;
+    update_line_position(range.begin);
+    const std::uint32_t start_line = current_line_;
+    const std::size_t start_line_start = current_line_start_;
     detail::commit_frame(state_, options_.format, range.end);
     return next_type{std::in_place, std::in_place, std::move(*parsed), index,
-                     range.begin, input_};
+                     range.begin, input_, start_line, start_line_start};
   }
 
   std::string_view input_;
@@ -1349,6 +1409,9 @@ class document_stream {
   bool done_ = false;
   std::optional<engine::error> error_;
   std::optional<stream_document> current_;
+  std::size_t line_scan_position_ = 0;
+  std::uint32_t current_line_ = 1;
+  std::size_t current_line_start_ = 0;
 };
 
 // Owning counterpart of document_stream. The input lives in move-stable heap
