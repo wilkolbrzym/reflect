@@ -2522,6 +2522,9 @@ class builder {
   void push_member_range(std::uint32_t key_offset, std::uint32_t key_length,
                          std::uint32_t value);
   std::uint32_t make_object_since(std::size_t mark);
+  // Drops member entries appended at or after mark. Marks beyond the current
+  // member count are ignored.
+  void truncate_members(std::size_t mark) noexcept;
 
   struct range_entry {
     std::uint32_t key_offset = 0;
@@ -3429,6 +3432,12 @@ REFLECT_ALWAYS_INLINE void builder::push_member_range(std::uint32_t key_offset,
   entry.key_length = key_length;
   entry.value_index = value;
   doc_.data().members_.push_back(entry);
+}
+
+REFLECT_ALWAYS_INLINE void builder::truncate_members(std::size_t mark) noexcept {
+  if (mark <= doc_.data().members_.size()) {
+    doc_.data().members_.resize(mark);
+  }
 }
 
 REFLECT_ALWAYS_INLINE std::uint32_t builder::make_object_since(std::size_t mark) {
