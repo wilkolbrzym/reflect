@@ -270,6 +270,12 @@ def main() -> int:
     expect_labels("tests/sanitize/test_runtime.cpp", {"sanitize"})
     expect_labels("tests/sanitize/test_witness.cpp", {"sanitize"})
     expect_labels("tools/reflectsan/reflectsan.cpp", {"sanitize"})
+    expect_labels(
+        "tools/reflectsan_plugin/reflectsan_pass.cpp", {"sanitize"}
+    )
+    expect_labels(
+        "tools/reflectsan_plugin/tests/check_plugin.py", {"sanitize"}
+    )
     expect_labels("tools/CMakeLists.txt", {"sanitize"})
     expect_labels("tests/simd/test_simd.cpp", {"simd"})
     expect_labels("tests/simd/test_perf_simd.cpp", {"perf_simd"})
@@ -2361,6 +2367,11 @@ def main() -> int:
         "tools/reflectsan/reflectsan.cpp": "non-core",
         "tools/reflectsan/reflectsan.cppm": "non-core",
         "tools/reflectsan/test_reflectsan.cpp": "non-core",
+        "tools/reflectsan_plugin/CMakeLists.txt": "non-core",
+        "tools/reflectsan_plugin/reflectsan_pass.cpp": "non-core",
+        "tools/reflectsan_plugin/runtime/reflectsan_plugin_rt.cpp": "non-core",
+        "tools/reflectsan_plugin/tests/check_plugin.py": "non-core",
+        "tools/reflectsan_plugin/tests/fixture.cpp": "non-core",
         "tools/CMakeLists.txt": "non-core",
         "tests/sanitize/test_sanitize.cpp": "tests",
         "tests/sanitize/test_report_limits.cpp": "tests",
