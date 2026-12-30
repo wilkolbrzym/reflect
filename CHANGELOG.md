@@ -179,6 +179,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs, tests, tooling:** Assign report sequences per thread ([#393](https://github.com/wilkolbrzym/reflect/pull/393)).
 - **api, build, docs, json, parser, tests:** Preserve and invalidate document handles across moves ([#531](https://github.com/wilkolbrzym/reflect/pull/531)).
 - **api, json, reflection, serializer, tests:** Stage aliasing views and scan reflection names ([#517](https://github.com/wilkolbrzym/reflect/pull/517)).
+- **api, json, tests:** Reset moved-from padded_string storage ([#424](https://github.com/wilkolbrzym/reflect/pull/424)).
 
 ### Security
 
