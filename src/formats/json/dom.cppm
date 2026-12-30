@@ -50,12 +50,14 @@ class padded_string {
   padded_string(padded_string&& other) noexcept
       : storage_(std::move(other.storage_)), size_(other.size_) {
     other.size_ = 0;
+    other.storage_.clear();
   }
   padded_string& operator=(padded_string&& other) noexcept {
     if (this != &other) {
       storage_ = std::move(other.storage_);
       size_ = other.size_;
       other.size_ = 0;
+      other.storage_.clear();
     }
     return *this;
   }
