@@ -533,6 +533,18 @@ if(TARGET reflectsan_rt)
     PRIVATE reflect::reflect reflectsan_rt
   )
   reflect_enable_project_warnings(reflectsan_rt_parity_tests)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+     CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" AND
+     CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_compile_definitions(
+      reflectsan_rt_parity_tests
+      PRIVATE REFLECTSAN_TEST_WRAP_NEW=1
+    )
+    target_link_options(
+      reflectsan_rt_parity_tests
+      PRIVATE "-Wl,--wrap=_Znwm"
+    )
+  endif()
   add_test(NAME sanitize.rt.abi_parity COMMAND reflectsan_rt_parity_tests)
 
   set_tests_properties(
