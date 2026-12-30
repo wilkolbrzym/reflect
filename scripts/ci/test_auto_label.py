@@ -178,6 +178,16 @@ def main() -> int:
         {"area: docs", "area: performance", "type: performance"},
         "benchmark markdown plus code",
     )
+    expect(
+        ["tools/reflectsan_plugin/reflectsan_pass.cpp"],
+        {"area: tooling"},
+        "plugin source",
+    )
+    expect(
+        ["tools/reflectsan_plugin/tests/check_plugin.py"],
+        {"area: tooling"},
+        "plugin self-test script",
+    )
 
     # Mixed changes add their structural areas but do not infer a type.
     expect(
