@@ -658,12 +658,12 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
                 "timeout-minutes: 40",
             ),
             encoding="utf-8",
         ),
-        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
+        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_sanitize)",
     )
     expect_error(
         "ci fuzz guidance fixed budget",
@@ -984,27 +984,27 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
                 "timeout-minutes: 90",
             ),
             encoding="utf-8",
         ),
         "ci.yml job sanitize timeout ceiling mismatch: "
-        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
     )
     expect_error(
-        "reflectsan step timeout ceiling wiring",
+        "sanitize step timeout ceiling wiring",
         lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
                 "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
             ),
             encoding="utf-8",
         ),
         "ci.yml job sanitize timeout ceiling mismatch: "
-        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
     )
     expect_error(
         "reflectsan step budget wiring",
