@@ -547,6 +547,13 @@ if(TARGET reflectsan_rt)
       LINKER_LANGUAGE CXX
   )
   target_link_libraries(reflectsan_rt_c_tests PRIVATE reflectsan_rt)
+  target_compile_definitions(
+    reflectsan_rt_c_tests
+    PRIVATE
+      REFLECTSAN_TEST_MODE="${REFLECTSAN_MODE}"
+      REFLECTSAN_TEST_QUARANTINE_BYTES=${REFLECTSAN_QUARANTINE_BYTES}ULL
+      REFLECTSAN_TEST_REPORT_LIMIT=${REFLECTSAN_REPORT_LIMIT}ULL
+  )
   add_test(NAME sanitize.rt.c_abi COMMAND reflectsan_rt_c_tests)
 
   add_executable(
