@@ -461,13 +461,13 @@ documented and route padded input through `reflect.json.parser`'s
 is the matching scanner entry point. Padded consumers require 64 readable bytes
 after the logical input and mask padding bits out of every decision; plain
 `std::string_view` overloads and `scanner::build` never read past `size()` and
-need no padding. Inside `dom::parser`: `parse` has `padded_string` and
-`padded_string_view` overloads with and without options; `parse_into` has only
-`padded_string_view` (no `padded_string`); `validate` has padded overloads only
-without explicit options; `is_valid` has no explicit-options overload;
-`parse_many`/`validate_many` accept only `std::string_view`; the
-`(input, stream_options)` `parse_many` overload uses `stream_options`
-unchanged, so its `value_options` take precedence over stored parser options.
+need no padding. Inside `dom::parser`, every input form (`std::string_view`, `padded_string`,
+`padded_string_view`) has stored-options and explicit-options overloads for
+`parse`, `parse_into`, `validate`, `is_valid`, `validate_dom`, `parse_many`,
+and `validate_many`; validation and stream padded overloads forward only the
+logical `view()` bytes and never read padding. The `(input, stream_options)`
+`parse_many` overload uses `stream_options` unchanged, so its `value_options`
+take precedence over stored parser options.
 `dom::parser` reuses scratch buffers and is not safe for concurrent calls on
 one instance. The free `reflect::json::parser::parse_borrowed` overloads accept
 plain `std::string_view` inputs, while `dom::parser::parse_borrowed` requires
@@ -476,7 +476,7 @@ plain `std::string_view` inputs, while `dom::parser::parse_borrowed` requires
 Guidance: use `reflect::json::parse` for one-off parses, `parser::parse` for
 reusable workspaces, and `dom::parser` for stored options/padded inputs;
 convert padded input through `.view()` only when calling a non-padded overload
-and keep borrowed buffers alive. Follow-up #596 completes the overload matrix.
+and keep borrowed buffers alive. Follow-up #596 completed the overload matrix.
 
 ### 3.17 Stream error latching, offsets, and paths
 

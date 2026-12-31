@@ -137,7 +137,11 @@ class parser {
   engine::result<void> parse_into(document& out, std::string_view input,
                                   const parse_options& options) const;
   engine::result<void> parse_into(document& out,
+                                  const padded_string& input) const;
+  engine::result<void> parse_into(document& out,
                                   padded_string_view input) const;
+  engine::result<void> parse_into(document& out, const padded_string& input,
+                                  const parse_options& options) const;
   engine::result<void> parse_into(document& out, padded_string_view input,
                                   const parse_options& options) const;
   engine::result<void> parse_into_borrowed(document& out,
@@ -151,27 +155,62 @@ class parser {
                                 const parse_options& options) const;
   engine::result<void> validate(const padded_string& input) const;
   engine::result<void> validate(padded_string_view input) const;
+  engine::result<void> validate(const padded_string& input,
+                                const parse_options& options) const;
+  engine::result<void> validate(padded_string_view input,
+                                const parse_options& options) const;
   bool is_valid(std::string_view input) const;
+  bool is_valid(std::string_view input,
+                const parse_options& options) const;
   bool is_valid(const padded_string& input) const;
   bool is_valid(padded_string_view input) const;
+  bool is_valid(const padded_string& input,
+                const parse_options& options) const;
+  bool is_valid(padded_string_view input,
+                const parse_options& options) const;
 
   engine::result<void> validate_dom(std::string_view input) const;
   engine::result<void> validate_dom(std::string_view input,
                                     const parse_options& options) const;
   engine::result<void> validate_dom(const padded_string& input) const;
   engine::result<void> validate_dom(padded_string_view input) const;
+  engine::result<void> validate_dom(const padded_string& input,
+                                    const parse_options& options) const;
+  engine::result<void> validate_dom(padded_string_view input,
+                                    const parse_options& options) const;
 
   stream::document_stream parse_many(std::string_view input) const;
+  stream::document_stream parse_many(const padded_string& input) const;
+  stream::document_stream parse_many(padded_string_view input) const;
   stream::document_stream parse_many(std::string_view input,
+                                     stream::stream_format format) const;
+  stream::document_stream parse_many(const padded_string& input,
+                                     stream::stream_format format) const;
+  stream::document_stream parse_many(padded_string_view input,
                                      stream::stream_format format) const;
   stream::document_stream parse_many(
       std::string_view input, const stream::stream_options& options) const;
+  stream::document_stream parse_many(
+      const padded_string& input, const stream::stream_options& options) const;
+  stream::document_stream parse_many(
+      padded_string_view input, const stream::stream_options& options) const;
 
   engine::result<std::size_t> validate_many(std::string_view input) const;
-  engine::result<std::size_t> validate_many(std::string_view input,
-                                            stream::stream_format format) const;
+  engine::result<std::size_t> validate_many(
+      const padded_string& input) const;
+  engine::result<std::size_t> validate_many(padded_string_view input) const;
+  engine::result<std::size_t> validate_many(
+      std::string_view input, stream::stream_format format) const;
+  engine::result<std::size_t> validate_many(
+      const padded_string& input, stream::stream_format format) const;
+  engine::result<std::size_t> validate_many(
+      padded_string_view input, stream::stream_format format) const;
   engine::result<std::size_t> validate_many(
       std::string_view input, const stream::stream_options& options) const;
+  engine::result<std::size_t> validate_many(
+      const padded_string& input, const stream::stream_options& options) const;
+  engine::result<std::size_t> validate_many(
+      padded_string_view input, const stream::stream_options& options) const;
 };
 ```
 
@@ -179,12 +218,15 @@ class parser {
 parse scratch buffers. `parse(input)` delegates directly to
 `reflect::json::parser::parse(input, options(), workspace)`, so behavior,
 documents, errors, offsets, and line/column diagnostics are identical to
-`reflect::json::parse`. The explicit-options `parse` and `validate` overloads
-apply the supplied options for that call only and do not modify the stored
-options. `set_options` replaces the stored options for later calls.
-`parse_borrowed` and `parse_into`/`parse_into_borrowed` use the same parser
-front end and diagnostics; only text storage ownership and document capacity
-reuse differ.
+`reflect::json::parse`. Every input form (`std::string_view`, `padded_string`,
+`padded_string_view`) is accepted by `parse`, `parse_into`, `validate`,
+`is_valid`, `validate_dom`, `parse_many`, and `validate_many`. The
+explicit-options `parse`, `parse_into`, `validate`, `is_valid`, and
+`validate_dom` overloads apply the supplied `parse_options` for that call only
+and do not modify the stored options. `set_options` replaces the stored options
+for later calls. `parse_borrowed` and `parse_into`/`parse_into_borrowed` use the
+same parser front end and diagnostics; only text storage ownership and document
+capacity reuse differ.
 
 ### Contracts
 
@@ -228,9 +270,15 @@ reuse differ.
   every input size including zero. Padding contents are arbitrary; the parser
   may consume full 64-byte tail loads and masks padding bits out of every
   token, string decision, diagnostic, and offset. Results are exactly identical
-  to the non-padded parser on the same logical bytes. The `std::string_view`
-  overloads and `reflect::json::scanner::build` never read past `size()` and do
-  not require padding.
+  to the non-padded parser on the same logical bytes. Padding is actually
+  consumed only by these padded parser paths (including borrowed parse, which
+  depends on the readable tail for zero-copy scanning). `validate`, `is_valid`,
+  `validate_dom`, `parse_many`, and `validate_many` also accept
+  `padded_string` and `padded_string_view`, but forward only the logical
+  `view()` bytes to the scanner or stream modules, so they never read past
+  `size()` and ignore padding contents. The `std::string_view` overloads and
+  `reflect::json::scanner::build` never read past `size()` and do not require
+  padding.
 - **Borrowed parse:** `parse_borrowed(padded_string_view)` avoids copying the
   input into the document text arena. Unescaped string bodies, object keys,
   and raw floating-point tokens reference the caller's bytes directly; escaped
@@ -263,32 +311,44 @@ reuse differ.
   explicit `out` slot. `input` must not reference storage owned by `out` (for
   example a string view obtained from `out`'s previous document); copy such
   views into independent storage before parsing into the same slot.
-- **`validate`:** delegates to `reflect::json::validate`, a scanner-based
-  grammar check with the stored options. It validates syntax, escapes, raw
-  UTF-8, depth up to the clamped `hard_max_depth`, duplicate policy, and
-  trailing policy, while number range is syntax-only (for example `1e999`
-  validates). Failures carry the scanner diagnostic.
+- **`validate` and `is_valid`:** `validate` delegates to
+  `reflect::json::validate`, a scanner-based grammar check with the stored
+  options or the explicit per-call `parse_options`. It validates syntax,
+  escapes, raw UTF-8, depth up to the clamped `hard_max_depth`, duplicate
+  policy, and trailing policy, while number range is syntax-only (for example
+  `1e999` validates). Failures carry the scanner diagnostic. Every input form
+  (`std::string_view`, `padded_string`, `padded_string_view`) supports stored
+  and explicit options. `is_valid` is the boolean wrapper over `validate` for
+  every input form and the same stored/explicit options; it is true exactly
+  when the corresponding `validate` call succeeds.
 - **`validate_dom`:** runs the same DOM parser path as `parse` and discards
   the document. Success is exactly equivalent to a successful `parse` for the
   same options, including DOM number range checks and the 1024-container
-  depth cap; failures carry the parse error exactly.
+  depth cap; failures carry the parse error exactly. Every input form supports
+  stored and explicit `parse_options`.
 - **`parse_many`:** returns the existing lazy, move-only, single-pass
-  `stream::document_stream` over consecutive JSON values. The
-  `(input)` and `(input, format)` overloads apply the stored `parse_options`
-  to each value and default to `stream_format::whitespace_delimited`, which
-  covers concatenated JSON texts and NDJSON. Supported framing formats are
+  `stream::document_stream` over consecutive JSON values. The `(input)` and
+  `(input, format)` overloads apply the stored `parse_options` to each value
+  and default to `stream_format::whitespace_delimited`, which covers
+  concatenated JSON texts and NDJSON. Supported framing formats are
   `whitespace_delimited`, `newline_delimited`, `comma_delimited`,
   `comma_delimited_array`, and `json_sequence` (see [stream.md](stream.md)).
   The `(input, stream_options)` overload uses the supplied `stream_options`
   unchanged, so its `value_options` take precedence over the stored parser
-  options. Streams borrow their input; keep it alive and unmoved while the
-  stream and any `stream_document` are in use. Errors are latched and reported
-  through `next()`/`error()`/`failed()` with absolute stream offsets, located
+  options. All three overloads accept `std::string_view`, `padded_string`, and
+  `padded_string_view`; padded forms forward only the logical `view()` bytes.
+  Streams borrow their input; keep it alive and unmoved while the stream and
+  any `stream_document` are in use. Errors are latched and reported through
+  `next()`/`error()`/`failed()` with absolute stream offsets, located
   line/column, and path `/<document-index>...` for a malformed document or
   `/<next-document-index>` for a framing error.
 - **`validate_many`:** delegates to `reflect::json::validate_many` and returns
   the document count, or the first stream error with the same indexing and
-  diagnostics as `parse_many`. Empty or whitespace-only input yields 0.
+  diagnostics as `parse_many`. Every input form (`std::string_view`,
+  `padded_string`, `padded_string_view`) accepts the stored options, an
+  explicit `stream_format`, or explicit `stream_options` (whose `value_options`
+  take precedence over stored parser options). Empty or whitespace-only input
+  yields 0.
 - **Equivalence:** `parser` intentionally adds no duplicate parser or state
   machine. All parsing goes through the existing engine parser/builder and
   stream framing, preserving existing API compatibility.
@@ -346,11 +406,13 @@ heap allocation beyond what the existing parser and document storage require.
   the logical size and mask padding bits out of every decision. The parser
   module exposes matching `parse_padded`, `parse_borrowed_padded`,
   `parse_into_padded`, and `parse_into_borrowed_padded` functions, and the DOM
-  facade's padded overloads route to them. `parse_borrowed` uses the
-  padded-input lifetime contract to avoid copying unescaped source ranges while
-  preserving exact acceptance and diagnostics for both padded and unpadded
-  views. Plain unpadded views keep the bounded paths that never read past
-  `size()`.
+  facade's padded `parse`, `parse_into`, `parse_borrowed`, and
+  `parse_into_borrowed` overloads route to them; validation and stream
+  overloads forward only the logical `view()` bytes to their non-padded
+  modules. `parse_borrowed` uses the padded-input lifetime contract to avoid
+  copying unescaped source ranges while preserving exact acceptance and
+  diagnostics for both padded and unpadded views. Plain unpadded views keep the
+  bounded paths that never read past `size()`.
 
 ## Thread safety
 
