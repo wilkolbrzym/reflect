@@ -1,7 +1,9 @@
 # Cookbook
 
 Task-oriented recipes showing where to start for each feature. Every recipe
-links to a runnable example under `examples/`.
+links to a runnable example under `examples/`. For cross-mode semantics, error
+surfaces, writer option defaults, and follow-up API work, see the
+[API ergonomics review](../api/ergonomics-review.md).
 
 ## Choose an access mode
 
@@ -12,7 +14,7 @@ links to a runnable example under `examples/`.
 | Parse directly into C++ structs or serialize structs | Typed reflection (`reflect::json::parse<T>`, `stringify`) | [typed-reflection.md](typed-reflection.md) |
 | Structural cleanup, canonical output, hashing, schema summary | Clean toolkit (`reflect::json.clean`) | [clean.md](clean.md) |
 | Many JSON documents in one buffer | Streams (`parse_many`) | [stream.md](stream.md) |
-| Validate without retaining a document | Validation (`validate`) | [validate.md](validate.md) |
+| Validate without retaining a document | Validation (`validate` for grammar/bytes, `dom::parser::validate_dom` for DOM acceptance) | [validate.md](validate.md) |
 | Construct JSON programmatically | Fluent builder (`reflect::json::builder`) | [builder.md](builder.md) |
 
 ## Parse, inspect, and serialize
@@ -20,7 +22,8 @@ links to a runnable example under `examples/`.
 Use checked accessors when a missing or mistyped field should be reported
 rather than silently returning a null view. `examples/basic/dom.cpp` shows DOM
 access, checked `get<T>`, missing-key diagnostics, compact output, and sorted
-pretty output.
+pretty output. A DOM object lookup for a missing key returns a stored null node,
+so use `contains`/`find`/checked `get<T>` for presence instead of `is_null()`.
 
 ```cpp
 auto doc = reflect::json::parse(input);

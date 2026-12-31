@@ -11,6 +11,9 @@ existing links and as a module coverage map.
 
 - [API index and shared conventions](api/README.md): error model, policy
   defaults, ownership, lifetimes, thread safety, and the full module map.
+- [API ergonomics review](api/ergonomics-review.md): workflow inventory,
+  checked/optional accessor comparison, error surfaces, writer option defaults,
+  sharp edges, recommended patterns, and follow-up tracking.
 - Core engine:
   - [core/engine.md](api/core/engine.md) - `reflect.engine`
   - [core/reflection.md](api/core/reflection.md) - `reflect.engine.reflection`
@@ -104,6 +107,38 @@ were stale or incomplete and are corrected there:
   and `code` on failure without calling `locate_error`.
   See [json/lexer.md](api/json/lexer.md) and
   [json/scanner.md](api/json/scanner.md).
+- DOM and on-demand handles differ in validity and missing-key semantics:
+  a DOM object lookup for a missing key yields the stored null node
+  (`valid()` true, `is_null()` true) while an on-demand missing lookup yields
+  an invalid handle (`valid()` false, `is_null()` false); DOM
+  `document::size()`/`empty()` report root arity while on-demand
+  `document::size()`/`empty()` report input byte size. Use `contains`/`find`/
+  checked getters for presence and container predicates before arity checks.
+  See [API ergonomics review](api/ergonomics-review.md) and
+  [json/ondemand.md](api/json/ondemand.md).
+
+## Recommended patterns
+
+The [API ergonomics review](api/ergonomics-review.md) records the full
+inventory and recommended patterns. In short:
+
+- Prefer checked access (`json::get<T>`, `json::get_path<T>`, on-demand
+  `get<T>`/`get_path<T>`) over composing unchecked `operator[]`/`as_*`; check
+  `valid()`/`failed()` before reading handles and use `contains`/`find` to test
+  presence rather than `is_null()`.
+- Do not use `document::size()`/`empty()` or `value::size()` portably across
+  DOM and on-demand; use `input()`/`token_count()`/`node_count()` for input
+  presence and `count_elements()` or container predicates for arity.
+- Pass explicit `parse_options`, `builder_options`, or `stream_options` when
+  duplicate policy, depth, UTF-8, or trailing behavior matters. Parsers default
+  to `duplicates = last_wins`; `json::builder` defaults to `reject`.
+- Keep conversion failures in `result` with `try_to_document`/
+  `try_stringify`/`builder::build()`. Documented serializer/reflection
+  exceptions (`std::invalid_argument`, `std::length_error`) remain for the
+  throwing APIs; validate writer options before calling them.
+- Use `get_path<T>` for located pointer diagnostics, `pointer::resolve` or
+  `ondemand::resolve` for uniform zero-location errors, and
+  `stream_document::get_path<T>` for stream-rebased paths.
 
 ## Classification
 

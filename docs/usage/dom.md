@@ -52,18 +52,32 @@ int main() {
 }
 ```
 
-`dom::parser::parse` accepts both `std::string_view` and `padded_string` /
-`padded_string_view`, while `parse_many`, `validate`, and `is_valid` forward
-to the same parser/stream contracts as the top-level APIs. `padded_string` is
-move-only, exposes zero-filled readable padding, and reuses its allocation
-through `assign()` and `reserve()`. See [dom.md](../api/json/dom.md) for the
-full facade contract.
+`dom::parser::parse` accepts `std::string_view`, `padded_string`, and
+`padded_string_view`; the padded overloads route through the parser's padded
+entry points and require 64 readable bytes past the logical input, while the
+`std::string_view` overloads never read past `size()`. `parse_many`, `validate`,
+and `is_valid` forward to the same parser/stream contracts as the top-level
+APIs. `padded_string` is move-only, exposes zero-filled readable padding, and
+reuses its allocation through `assign()` and `reserve()`. See
+[dom.md](../api/json/dom.md) for the full facade contract.
 
 ## DOM value API
 
-`document::root()` returns a `value`. Missing keys and out-of-range indices
-return a null view, so chained lookups are safe. The `reflect::json` aliases
-`document`, `value`, and `parse_options` refer to the engine/format types.
+`document::root()` returns a `value`. DOM handle lookup and validity semantics
+differ from on-demand handles:
+
+- On a valid object, a missing key resolves to the stored null node
+  (`valid()` true, `is_null()` true). Explicit JSON `null` is also a valid null
+  node.
+- A default, failed, or invalidated DOM handle reports
+  `type() == kind::null_value` and `is_null() == true` as well.
+- Out-of-range indices and lookups on non-objects return an invalid handle.
+
+Use `contains(key)`, `find(key)` (which returns `std::nullopt` for a missing
+key), or checked `get<T>`/`get_path<T>` to distinguish an absent key from JSON
+`null`, and check `valid()`/`failed()` before treating a handle as present. Do
+not use `is_null()` as a presence test. The `reflect::json` aliases `document`,
+`value`, and `parse_options` refer to the engine/format types.
 
 `document` provides convenience accessors that delegate to the root:
 `size()`, `empty()`, `type()`, `contains(key)`, `operator[](key)`, and
@@ -87,9 +101,19 @@ positional `operator[](index)`. Integral indexes are supported on both
   `find(key)`.
 - Object member order is preserved; `key_at(i)` and `value[i]` address the
   same position. `size()` is the element/member count or string byte length;
-  scalars have size 0.
+  other scalars have size 0, so `document::empty()` is true for a scalar root
+  (including numbers and booleans) as well as an empty container. Use
+  `is_array()`/`is_object()` before reading arity, and `as_string().size()` or
+  `get_string()->size()` for string byte length.
 - Strings and keys are views into document-owned arena storage; keep the
   `document` alive while using them.
+
+On-demand uses different conventions: `document::size()`/`empty()` report input
+byte size and `value::size()` returns 0 for strings, while `valid()`/`failed()`
+distinguish invalid from null and `is_null()` is false for invalid handles. See
+[ondemand.md](ondemand.md) and the
+[API ergonomics review](../api/ergonomics-review.md) before writing code that
+is generic over both modes.
 
 ## Checked DOM access
 
@@ -132,12 +156,18 @@ int main() {
 `"/" + escaped key`. `find_path` validates RFC 6901 syntax (`""` is root,
 segments must follow `/`, `~0`/`~1` decode, array indexes have no leading
 zeros) and returns the located `value`; `get_path<T>` additionally converts it
-with `engine::from_value<T>`. Both DOM `find_path`/`get_path` and on-demand
+with `engine::from_value<T>`. DOM checked and pointer errors have offset,
+line, and column 0 and a populated path because DOM nodes do not retain token
+offsets; on-demand checked access is located against the input. Both DOM
+`find_path`/`get_path` and on-demand
 `at`/`at_pointer`/`get_path` pre-validate all `~` escapes across the pointer
 before traversal, so malformed escapes report `invalid_pointer` even when an
 earlier segment is missing; leading-slash failures report
 `"pointer must start with '/'"` in both layers. This works on documents,
 standalone `value` views, and on-demand document/value/owning handles.
+`get<std::optional<T>>(key)` treats explicit JSON `null` as `nullopt` but a
+missing key is still `missing_key`; use `contains`/`find` or handle
+`missing_key` when the key may be absent.
 
 For direct scalar/container checks without going through reflection, use the
 DOM parity helpers. They return `result` with `type_mismatch` and an empty path
