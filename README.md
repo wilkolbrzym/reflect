@@ -543,6 +543,10 @@ Clang 23), AVX-512 under Intel SDE, x86 QEMU CPU-model comparisons (`qemu64`,
 - [docs/architecture.md](docs/architecture.md): engine, SIMD, scanner,
   on-demand, clean toolkit, reflection, and format boundaries.
 - [docs/format-guide.md](docs/format-guide.md): how to add a new format.
+- [docs/usage/development.md](docs/usage/development.md#installed-package):
+  installing Reflect and consuming the exported CMake package with
+  `find_package(Reflect CONFIG REQUIRED)`, plus format additions, benchmarks,
+  tests, CI, and cross-compilation.
 - [docs/results.md](docs/results.md) and
   [benchmarks/COMPARISON.md](benchmarks/COMPARISON.md): measured results and
   fair comparison against Glaze and simdjson.
@@ -571,6 +575,10 @@ ctest --preset clang-debug
 
 Release presets are `gcc-release` and `clang-release`. The presets use
 matching `gcc-16`/`g++-16` and `clang-23`/`clang++-23` compilers from `PATH`.
+Installing the library, `find_package(Reflect CONFIG REQUIRED)` consumer
+examples, install prefixes, and exported target usage requirements are
+documented in
+[docs/usage/development.md](docs/usage/development.md#installed-package).
 
 ## Tests and CI
 

@@ -53,6 +53,119 @@ bash scripts/ci/run_external_compare.sh --iterations 100
 Results and methodology are in `benchmarks/COMPARISON.md` and summarized in
 [../results.md](../results.md).
 
+## Installed package
+
+The build installs a CMake configuration package for external projects that
+consume Reflect through `find_package(Reflect CONFIG REQUIRED)`. Build and
+install with GCC 16:
+
+```bash
+cmake -S . -B build/gcc-install -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=gcc-16 \
+  -DCMAKE_CXX_COMPILER=g++-16 \
+  -DREFLECT_BUILD_TESTS=OFF \
+  -DREFLECT_BUILD_EXAMPLES=OFF \
+  -DREFLECT_BUILD_BENCHMARKS=OFF \
+  -DREFLECT_WARNINGS_AS_ERRORS=ON
+cmake --build build/gcc-install --parallel
+cmake --install build/gcc-install --prefix "$HOME/.local/reflect"
+```
+
+Clang 23 uses the same steps with `clang-23` and `clang++-23`:
+
+```bash
+cmake -S . -B build/clang-install -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang-23 \
+  -DCMAKE_CXX_COMPILER=clang++-23 \
+  -DREFLECT_BUILD_TESTS=OFF \
+  -DREFLECT_BUILD_EXAMPLES=OFF \
+  -DREFLECT_BUILD_BENCHMARKS=OFF \
+  -DREFLECT_WARNINGS_AS_ERRORS=ON
+cmake --build build/clang-install --parallel
+cmake --install build/clang-install --prefix "$HOME/.local/reflect"
+```
+
+`CMakeLists.txt` uses `GNUInstallDirs`; `--prefix` overrides
+`CMAKE_INSTALL_PREFIX` for the install step (the default prefix is the
+platform CMake default, usually `/usr/local`). The install tree places the
+`reflect` library under `${CMAKE_INSTALL_LIBDIR}`, the CMake package files and
+module interface units under `${CMAKE_INSTALL_LIBDIR}/cmake/Reflect`, and,
+when ReflectSan is enabled (`-DREFLECTSAN_ENABLE=ON` or
+`-DREFLECTSAN_WITNESS=ON`), `reflectsan_rt.h` under
+`${CMAKE_INSTALL_INCLUDEDIR}` plus the `reflectsan_rt` static library under
+`${CMAKE_INSTALL_LIBDIR}`.
+
+An external project uses the installed package as follows (`main.cpp` uses
+the umbrella module):
+
+```cmake
+cmake_minimum_required(VERSION 4.0)
+project(reflect_consumer LANGUAGES CXX)
+
+find_package(Reflect CONFIG REQUIRED)
+
+add_executable(reflect_consumer main.cpp)
+target_link_libraries(reflect_consumer PRIVATE reflect::reflect)
+```
+
+```cpp
+#include <string>
+import reflect;
+
+int main() {
+  const std::string input = R"({"name":"Alice","age":30})";
+  auto doc = reflect::json::parse(input);
+  return doc && doc->root()["name"].as_string() == "Alice" &&
+                 doc->root()["age"].as_int64() == 30
+             ? 0
+             : 1;
+}
+```
+
+Configure and build the consumer with GCC 16 or Clang 23:
+
+```bash
+cmake -S consumer -B consumer/build-gcc -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=g++-16 \
+  -DCMAKE_PREFIX_PATH="$HOME/.local/reflect"
+cmake --build consumer/build-gcc --parallel
+
+cmake -S consumer -B consumer/build-clang -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=clang++-23 \
+  -DCMAKE_PREFIX_PATH="$HOME/.local/reflect"
+cmake --build consumer/build-clang --parallel
+```
+
+`CMAKE_PREFIX_PATH` points `find_package` at the install prefix; passing
+`-DReflect_DIR=<prefix>/lib/cmake/Reflect` selects the package directory
+directly. The package exports two targets:
+
+- `reflect::reflect` provides the library together with the installed C++26
+  module file set and the public `cxx_std_26` compile feature. Consumers need
+  CMake 4.0 or newer with C++ module scanning and a compiler that supports
+  named modules. Warning flags and `-Werror` from
+  `REFLECT_WARNINGS_AS_ERRORS` stay private to the Reflect build and are not
+  usage requirements. Build-dependent public options are exported: GCC 16
+  builds carry `-fno-builtin-memcpy`, `REFLECT_ENABLE_AVX2_MODULES=ON` carries
+  `-mavx2`, and ReflectSan builds carry the matching `REFLECTSAN_*` compile
+  definitions.
+- `reflect::reflectsan_rt` is installed only when `REFLECTSAN_ENABLE=ON` or
+  `REFLECTSAN_WITNESS=ON`. It is the standalone C ABI static library built as
+  C++17 without modules and without linking `reflect`; linking the target adds
+  the installed include directory that provides `reflectsan_rt.h`. A C
+  consumer project should enable both C and C++ (`project(... LANGUAGES C CXX)`)
+  so CMake selects the C++ linker for the static runtime.
+
+`conformance.cmake.install_package` verifies the installed package in CTest:
+it installs the current build tree into a temporary prefix, configures and
+builds a consumer that imports `reflect` from the installed package, builds
+the C ABI consumer when `reflectsan_rt` is installed, runs both executables,
+and checks that exported warning flags stay private.
+
 ## Tests and CI
 
 ```bash
