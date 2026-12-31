@@ -2790,4 +2790,280 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       check_eq(stale_slice, std::string_view{"initial text"});
     }};
 
+// @test engine.value.checked_integer_and_container_getters
+[[maybe_unused]] static const registrar test_engine_value_checked_getters{
+    "engine.value.checked_integer_and_container_getters", [] {
+      auto expect_failure = [](const auto& result,
+                               reflect::engine::error_code code,
+                               std::string_view message,
+                               std::string_view what) {
+        if (result.has_value()) {
+          reflect::test::fail(std::string{what} + " unexpectedly succeeded");
+          return;
+        }
+        const auto& error = result.error();
+        check_eq(error.code, code);
+        check_eq(error.message, std::string{message});
+        check_eq(error.offset, std::size_t{0});
+        check_eq(error.line, std::uint32_t{0});
+        check_eq(error.column, std::uint32_t{0});
+        check(error.path.empty(), "checked accessor error has empty path");
+      };
+      auto int_doc = [](std::int64_t number) {
+        builder b;
+        return b.finish(b.make_int64(number));
+      };
+      const document small = int_doc(42);
+      check_eq(*small.root().get_int64(), std::int64_t{42});
+      check_eq(*small.root().get_int32(), std::int32_t{42});
+      check_eq(*small.root().get_int16(), std::int16_t{42});
+      check_eq(*small.root().get_int8(), std::int8_t{42});
+      check_eq(*small.root().get_uint64(), std::uint64_t{42});
+      check_eq(*small.root().get_uint32(), std::uint32_t{42});
+      check_eq(*small.root().get_uint16(), std::uint16_t{42});
+      check_eq(*small.root().get_uint8(), std::uint8_t{42});
+
+      const document narrow = int_doc(300);
+      check_eq(*narrow.root().get_uint16(), std::uint16_t{300});
+      check_eq(*narrow.root().get_int16(), std::int16_t{300});
+      expect_failure(narrow.root().get_uint8(),
+                     reflect::engine::error_code::out_of_range,
+                     "integer out of range", "get_uint8 overflow");
+      expect_failure(narrow.root().get_int8(),
+                     reflect::engine::error_code::out_of_range,
+                     "integer out of range", "get_int8 overflow");
+
+      const document negative = int_doc(-7);
+      check_eq(*negative.root().get_int8(), std::int8_t{-7});
+      expect_failure(negative.root().get_uint64(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected unsigned integer", "negative get_uint64");
+      expect_failure(negative.root().get_uint8(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected unsigned integer", "negative get_uint8");
+
+      const document wide = int_doc(std::numeric_limits<std::int64_t>::max());
+      check_eq(*wide.root().get_uint64(),
+               static_cast<std::uint64_t>(
+                   std::numeric_limits<std::int64_t>::max()));
+      expect_failure(wide.root().get_int32(),
+                     reflect::engine::error_code::out_of_range,
+                     "integer out of range", "get_int32 overflow");
+
+      builder double_builder;
+      const document fractional =
+          double_builder.finish(double_builder.make_double(2.5));
+      expect_failure(fractional.root().get_int64(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected integer", "get_int64 on double");
+      expect_failure(fractional.root().get_uint64(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected unsigned integer", "get_uint64 on fraction");
+      expect_failure(fractional.root().get_int8(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected integer", "get_int8 on double");
+
+      builder whole_builder;
+      const document whole =
+          whole_builder.finish(whole_builder.make_double(42.0));
+      expect_failure(whole.root().get_uint64(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected unsigned integer", "get_uint64 on float");
+
+      builder raw_unsigned_builder;
+      const auto raw_unsigned_offset =
+          raw_unsigned_builder.bind_source("18446744073709551615");
+      const document raw_unsigned = raw_unsigned_builder.finish(
+          raw_unsigned_builder.make_double_range(raw_unsigned_offset, 20));
+      check(raw_unsigned.root().is_double(),
+            "large unsigned lexeme is floating storage");
+      check_eq(*raw_unsigned.root().get_uint64(),
+               std::uint64_t{18446744073709551615ULL});
+      expect_failure(raw_unsigned.root().get_uint32(),
+                     reflect::engine::error_code::out_of_range,
+                     "integer out of range", "large unsigned get_uint32");
+      expect_failure(raw_unsigned.root().get_int64(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected integer", "large unsigned get_int64");
+
+      builder raw_big_builder;
+      const auto raw_big_offset =
+          raw_big_builder.bind_source("99999999999999999999");
+      const document raw_big = raw_big_builder.finish(
+          raw_big_builder.make_double_range(raw_big_offset, 20));
+      expect_failure(raw_big.root().get_uint64(),
+                     reflect::engine::error_code::out_of_range,
+                     "integer out of range", "get_uint64 overflow");
+
+      builder raw_negative_builder;
+      const auto raw_negative_offset = raw_negative_builder.bind_source("-1");
+      const document raw_negative = raw_negative_builder.finish(
+          raw_negative_builder.make_double_range(raw_negative_offset, 2));
+      expect_failure(raw_negative.root().get_uint64(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected unsigned integer", "raw negative lexeme");
+
+      builder raw_negative_zero_builder;
+      const auto raw_negative_zero_offset =
+          raw_negative_zero_builder.bind_source("-0");
+      const document raw_negative_zero =
+          raw_negative_zero_builder.finish(
+              raw_negative_zero_builder.make_double_range(
+                  raw_negative_zero_offset, 2));
+      check_eq(*raw_negative_zero.root().get_uint64(), std::uint64_t{0});
+
+      builder raw_fraction_builder;
+      const auto raw_fraction_offset = raw_fraction_builder.bind_source("-0.0");
+      const document raw_fraction = raw_fraction_builder.finish(
+          raw_fraction_builder.make_double_range(raw_fraction_offset, 4));
+      expect_failure(raw_fraction.root().get_uint64(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected unsigned integer", "raw fractional lexeme");
+
+      builder bool_builder;
+      const document boolean = bool_builder.finish(bool_builder.make_bool(true));
+      expect_failure(boolean.root().get_uint64(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected unsigned integer", "get_uint64 on bool");
+      expect_failure(value{}.get_uint64(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected unsigned integer", "get_uint64 on default");
+
+      builder array_builder;
+      const auto array_item = array_builder.make_int64(9);
+      const auto array_index = array_builder.make_array({array_item});
+      const document array_doc = array_builder.finish(array_index);
+      const auto got_array = array_doc.root().get_array();
+      check(got_array.has_value(), "get_array succeeds");
+      if (got_array) {
+        check(got_array->is_array(), "get_array returns array handle");
+        check_eq(got_array->size(), std::size_t{1});
+        check_eq((*got_array)[0].as_int64(), std::int64_t{9});
+      }
+      expect_failure(array_doc.root().get_object(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected object", "get_object on array");
+
+      builder object_builder;
+      const auto object_value = object_builder.make_int64(3);
+      const auto object_index =
+          object_builder.make_object({{"k", object_value}});
+      const document object_doc = object_builder.finish(object_index);
+      const auto got_object = object_doc.root().get_object();
+      check(got_object.has_value(), "get_object succeeds");
+      if (got_object) {
+        check(got_object->is_object(), "get_object returns object handle");
+        check_eq(got_object->size(), std::size_t{1});
+        check_eq((*got_object)["k"].as_int64(), std::int64_t{3});
+      }
+      expect_failure(object_doc.root().get_array(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected array", "get_array on object");
+      expect_failure(value{}.get_array(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected array", "get_array on default");
+      expect_failure(value{}.get_object(),
+                     reflect::engine::error_code::type_mismatch,
+                     "expected object", "get_object on default");
+    }};
+
+// @test engine.document.root_forwarding
+[[maybe_unused]] static const registrar test_engine_document_root_forwarding{
+    "engine.document.root_forwarding", [] {
+      builder int_builder;
+      const document int_doc = int_builder.finish(int_builder.make_int64(-7));
+      check(int_doc.is_int64(), "document is_int64");
+      check(int_doc.is_integer(), "document is_integer alias");
+      check(int_doc.is_number(), "document is_number");
+      check(!int_doc.is_double(), "negative integer is not double");
+      check(!int_doc.is_null(), "integer is not null");
+      check(!int_doc.is_bool(), "integer is not bool");
+      check(!int_doc.is_string(), "integer is not string");
+      check(!int_doc.is_array(), "integer is not array");
+      check(!int_doc.is_object(), "integer is not object");
+      check(int_doc.is_scalar(), "integer is scalar");
+      check(int_doc.number_type().has_value() &&
+                *int_doc.number_type() ==
+                    reflect::engine::number_type::signed_integer,
+            "document number_type");
+      check(int_doc.get_number_type().has_value() &&
+                *int_doc.get_number_type() ==
+                    reflect::engine::number_type::signed_integer,
+            "document get_number_type");
+      check(int_doc.is_number_type(
+                reflect::engine::number_type::signed_integer),
+            "document is_number_type");
+      check(int_doc.is_negative(), "negative document is_negative");
+      check_eq(int_doc.as_int64(), std::int64_t{-7});
+      check_eq(int_doc.as_double(), -7.0);
+      check_eq(int_doc.as_bool(), false);
+      check_eq(int_doc.as_string(), std::string_view{});
+      check_eq(*int_doc.get_int32(), std::int32_t{-7});
+      check_eq(*int_doc.get_int16(), std::int16_t{-7});
+      check_eq(*int_doc.get_int8(), std::int8_t{-7});
+
+      builder double_builder;
+      const document double_doc =
+          double_builder.finish(double_builder.make_double(-0.0));
+      check(double_doc.is_double(), "document is_double");
+      check(double_doc.is_number(), "double document is_number");
+      check(double_doc.is_negative(), "-0.0 document is_negative");
+      check(std::signbit(double_doc.as_double()),
+            "document as_double preserves sign");
+
+      builder bool_builder;
+      const document bool_doc =
+          bool_builder.finish(bool_builder.make_bool(true));
+      check(bool_doc.is_bool(), "document is_bool");
+      check(bool_doc.as_bool(), "document as_bool");
+
+      builder string_builder;
+      const document string_doc =
+          string_builder.finish(string_builder.make_string("abc"));
+      check(string_doc.is_string(), "document is_string");
+      check_eq(string_doc.as_string(), std::string_view{"abc"});
+      check_eq(*string_doc.get_string(), std::string_view{"abc"});
+
+      builder array_builder;
+      const auto array_item = array_builder.make_int64(9);
+      const document array_doc =
+          array_builder.finish(array_builder.make_array({array_item}));
+      check(array_doc.is_array(), "document is_array");
+      check(!array_doc.is_scalar(), "array document is not scalar");
+      const auto document_array = array_doc.get_array();
+      check(document_array.has_value(), "document get_array");
+      if (document_array) {
+        check_eq(document_array->size(), std::size_t{1});
+      }
+
+      builder object_builder;
+      const auto object_value = object_builder.make_int64(300);
+      const document object_doc = object_builder.finish(
+          object_builder.make_object({{"k", object_value}}));
+      check(object_doc.is_object(), "document is_object");
+      const auto document_object = object_doc.get_object();
+      check(document_object.has_value(), "document get_object");
+      if (document_object) {
+        check_eq((*document_object)["k"].as_int64(), std::int64_t{300});
+      }
+      builder narrow_builder;
+      const document narrow_doc =
+          narrow_builder.finish(narrow_builder.make_int64(300));
+      check_eq(*narrow_doc.get_uint16(), std::uint16_t{300});
+      check(!object_doc.get_array().has_value(),
+            "document get_array rejects object");
+
+      const document default_doc;
+      check(default_doc.is_null(), "default document is_null");
+      check(!default_doc.is_number(), "default document is not number");
+      check(!default_doc.number_type().has_value(),
+            "default document has no number_type");
+      check(!default_doc.is_negative(), "default document not negative");
+      check(default_doc.is_scalar(), "default document scalar semantics");
+      check_eq(default_doc.as_bool(), false);
+      check_eq(default_doc.as_int64(), std::int64_t{0});
+      check_eq(default_doc.as_double(), 0.0);
+      check_eq(default_doc.as_string(), std::string_view{});
+    }};
+
 }  // namespace

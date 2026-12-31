@@ -61,9 +61,18 @@ only `signed_integer` or `floating_point` (`unsigned_integer` is reserved for
 API parity). `value::is_scalar()` is true for null/bool/number/string and false
 for arrays/objects (a default/out-of-range handle is null and scalar);
 `is_number_type()` compares classification; `is_negative()` checks the stored
-integer value or floating sign bit. The JSON layer adds free-function parity
-helpers (`get_array`, `get_object`, `get_bool`, `get_int64`, `get_double`,
-`get_string`, `count_elements`) in `reflect.json.reflect`.
+integer value or floating sign bit. `value` and `document` expose checked
+scalar getters (`get_bool`, `get_int64`, `get_int32/16/8`,
+`get_uint64/32/16/8`, `get_double`, `get_string`) and container getters
+(`get_array`, `get_object`) returning `result<value>`; `document` forwards the
+root `is_*`, `number_type`, `is_number_type`, `is_negative`, and `as_*`
+accessors. Generic `get<T>()`/`get_path<T>()` and `count_elements` stay in
+`reflect.json.reflect` because `reflect.engine` does not import
+`reflect.engine.reflection`. The JSON layer also re-exports free-function
+parity helpers (`get_array`, `get_object`, `get_bool`, `get_int64`,
+`get_double`, `get_string`, `count_elements`) delegating to these members.
+DOM nodes do not retain per-node source lexeme slices, so there is no `raw()`
+equivalent; use `as_string()`/`get_string()` and the serializer.
 
 Checked access is layered above the DOM using `engine::from_value<T>` (and
 `from_document<T>` for roots). Conversion errors carry codes (`type_mismatch`,

@@ -247,10 +247,39 @@ class document {
              !std::same_as<std::remove_cv_t<I>, char>)
   value operator[](I index) const noexcept;
 
+  bool is_null() const noexcept;
+  bool is_bool() const noexcept;
+  bool is_int64() const noexcept;
+  bool is_integer() const noexcept;
+  bool is_double() const noexcept;
+  bool is_number() const noexcept;
+  bool is_string() const noexcept;
+  bool is_array() const noexcept;
+  bool is_object() const noexcept;
+  bool is_scalar() const noexcept;
+  std::optional<number_type> number_type() const noexcept;
+  std::optional<number_type> get_number_type() const noexcept;
+  bool is_number_type(number_type expected) const noexcept;
+  bool is_negative() const noexcept;
+
+  bool as_bool() const noexcept;
+  std::int64_t as_int64() const noexcept;
+  double as_double() const noexcept;
+  std::string_view as_string() const noexcept;
+
   result<bool> get_bool() const;
   result<std::int64_t> get_int64() const;
+  result<std::int32_t> get_int32() const;
+  result<std::int16_t> get_int16() const;
+  result<std::int8_t> get_int8() const;
+  result<std::uint64_t> get_uint64() const;
+  result<std::uint32_t> get_uint32() const;
+  result<std::uint16_t> get_uint16() const;
+  result<std::uint8_t> get_uint8() const;
   result<double> get_double() const;
   result<std::string_view> get_string() const;
+  result<value> get_array() const;
+  result<value> get_object() const;
   std::string_view key_at(std::size_t index) const noexcept;
   std::optional<value> find(std::string_view key) const noexcept;
   array_view elements() const noexcept;
@@ -267,9 +296,14 @@ class document {
 - `operator[](key)` looks up a root object member; `operator[](index)` selects
   an array element or an object member by position. Missing keys, wrong kinds,
   and out-of-range indices return a null view.
-- `get_bool()`, `get_int64()`, `get_double()`, and `get_string()` forward to
-  the root value and follow the checked scalar accessor contract below. An
-  empty document root is null and fails with `type_mismatch`.
+- Predicates and unchecked reads (`is_null` through `is_scalar`, `number_type`,
+  `get_number_type`, `is_number_type`, `is_negative`, and `as_bool` through
+  `as_string`) forward to the root value and follow the `value` contracts below.
+- Checked getters (`get_bool`, `get_int64`, `get_int32/16/8`,
+  `get_uint64/32/16/8`, `get_double`, `get_string`, `get_array`, and
+  `get_object`) forward to the root value and follow the checked accessor
+  contract below. An empty document root is null and fails with
+  `type_mismatch`.
 - Character-array `operator[]` treats `key[N]` as an `N-1` byte key (excluding
   the terminating NUL), matching the on-demand API. It avoids constructing a
   `std::string_view` and uses fixed-size key comparisons, so short string
@@ -353,8 +387,17 @@ class value {
 
   result<bool> get_bool() const;
   result<std::int64_t> get_int64() const;
+  result<std::int32_t> get_int32() const;
+  result<std::int16_t> get_int16() const;
+  result<std::int8_t> get_int8() const;
+  result<std::uint64_t> get_uint64() const;
+  result<std::uint32_t> get_uint32() const;
+  result<std::uint16_t> get_uint16() const;
+  result<std::uint8_t> get_uint8() const;
   result<double> get_double() const;
   result<std::string_view> get_string() const;
+  result<value> get_array() const;
+  result<value> get_object() const;
 
   std::size_t size() const noexcept;
   bool empty() const noexcept;
@@ -410,19 +453,37 @@ Unchecked conversions:
 - `as_string()` returns a view into document text storage, or an empty view for
   other kinds.
 
-Checked scalar accessors:
+Checked accessors:
 
-- `get_bool()`, `get_int64()`, `get_double()`, and `get_string()` return
-  `result<T>` with exact kind checks and no implicit coercion.
+- `get_bool()`, `get_int64()`, `get_double()`, `get_string()`, signed narrow
+  getters `get_int32/16/8`, unsigned getters `get_uint64/32/16/8`, and
+  container getters `get_array`/`get_object` return `result<T>` with exact kind
+  checks and no implicit coercion. Container getters return the checked
+  `engine::value` handle.
 - Kind mismatches return `type_mismatch` with an empty path and messages
-  `expected boolean`, `expected integer`, `expected number`, and
-  `expected string`. Null values, default-constructed handles, failed lookups,
+  `expected boolean`, `expected integer`, `expected unsigned integer`,
+  `expected number`, `expected string`, `expected array`, and
+  `expected object`. Null values, default-constructed handles, failed lookups,
   and out-of-range handles classify as null and therefore return
   `type_mismatch`.
 - `get_int64()` requires `kind::integer`. A floating node remains
   `type_mismatch` even when its value is integral (`1.0`) or represents an
   integer lexeme stored as double. Integer `-0` is stored as 0 and returned as
   `0`.
+- `get_int32/16/8` first require `get_int64()` success, then range-check the
+  value and return `out_of_range` with message `integer out of range` on
+  narrow overflow. They propagate `get_int64()` failures unchanged.
+- `get_uint64()` accepts non-negative `kind::integer` values and, for parsed or
+  builder raw-range floating nodes, unsigned integer lexemes such as values in
+  `(int64_t max, uint64_t max]` that the DOM stores as `kind::floating`.
+  Negative integers other than the lexical `-0` (which yields 0) and fractional
+  or exponent lexemes return `type_mismatch` with message
+  `expected unsigned integer`; integer lexemes above `uint64_t` and narrow
+  unsigned overflows return `out_of_range` with message `integer out of range`.
+  Floating storage without a raw integer lexeme (for example
+  `builder::make_double(42.0)`) is `type_mismatch`.
+- `get_uint32/16/8` first require `get_uint64()` success, then range-check the
+  value with the same `out_of_range` contract.
 - `get_double()` accepts `kind::integer` or `kind::floating`. Integer storage
   converts to double; floating storage is returned directly (including
   `-0.0`, preserving its sign bit). Non-finite low-level values stored through
@@ -432,11 +493,32 @@ Checked scalar accessors:
   the view remains valid while the owning document is alive. Parsed escape
   sequences are already decoded in document storage, and the empty string
   returns a valid empty view.
+- `get_array()` and `get_object()` check the node kind and return the same
+  handle as `result<value>`; non-matching values return `type_mismatch` with
+  `expected array` or `expected object`.
 - All failures have offset 0, line 0, column 0, and an empty path. No message
   or path heuristics are applied.
-- `reflect::json::get_bool`, `get_int64`, `get_double`, and `get_string` are
-  source-compatible wrappers that delegate to these accessors; see
+- `reflect::json::get_bool`, `get_int64`, `get_double`, `get_string`,
+  `get_array`, and `get_object` are source-compatible wrappers that delegate to
+  these accessors; see
   [json/reflect.md](../json/reflect.md#dom-parity-helpers).
+
+Layering and source slices:
+
+- `reflect.engine` does not import `reflect.engine.reflection`, so generic
+  `value::get<T>()`, `get_path<T>()`, typed conversion, and `count_elements`
+  remain free functions in `reflect.json.reflect`. The `engine::value` and
+  `engine::document` members above cover reflection-independent scalar and
+  container checks so callers that only import `reflect.engine` can validate
+  kinds and numeric ranges without a JSON dependency.
+- DOM nodes store decoded scalar values and arena string/key views, not
+  per-node source lexeme offsets, so there is no `raw()`/`raw_json()`/
+  `get_raw_json_string()` equivalent on `engine::value` or `engine::document`.
+  Use `as_string()`/`get_string()` for string content,
+  `as_double()`/`get_double()` for numeric values, and the JSON serializer for
+  text output. Raw float ranges created by the parser or builder keep their
+  token bytes for lazy decoding, which is what allows `get_uint64()` to accept
+  unsigned lexemes stored as floating nodes.
 
 Structure:
 

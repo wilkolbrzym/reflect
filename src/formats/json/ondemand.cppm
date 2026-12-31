@@ -2977,6 +2977,7 @@ class owning_document {
   std::string_view input() const noexcept { return storage_; }
   std::size_t size() const noexcept { return storage_.size(); }
   bool empty() const noexcept { return storage_.empty(); }
+  bool valid() const noexcept { return document_.valid(); }
   value root() const noexcept { return document_.root(); }
   void rewind() const noexcept {}
   value operator[](std::string_view key) const noexcept {
@@ -3014,11 +3015,20 @@ class owning_document {
     return document_.contains(key);
   }
   std::optional<value> find_field(std::string_view key) const noexcept {
-    return document_.root().find_field(key);
+    return document_.find_field(key);
   }
   std::optional<value> find_field_unordered(
       std::string_view key) const noexcept {
-    return document_.root().find_field(key);
+    return document_.find_field_unordered(key);
+  }
+  template <std::size_t N>
+  std::optional<value> find_field(const char (&key)[N]) const noexcept {
+    return document_.find_field(key);
+  }
+  template <std::size_t N>
+  std::optional<value> find_field_unordered(
+      const char (&key)[N]) const noexcept {
+    return document_.find_field_unordered(key);
   }
   object_lookup lookup() const noexcept;
   engine::kind type() const noexcept { return document_.type(); }
@@ -3051,6 +3061,13 @@ class owning_document {
   const char* current_location() const noexcept {
     return document_.current_location();
   }
+  engine::format::duplicate_keys duplicate_policy() const noexcept {
+    return document_.duplicate_policy();
+  }
+  const scanner::structural_index& index() const noexcept {
+    return document_.index();
+  }
+  std::size_t token_count() const noexcept { return document_.token_count(); }
   engine::result<std::string_view> get_string() const {
     return document_.get_string();
   }

@@ -181,7 +181,12 @@ values from low-level builder documents with `number_out_of_range`;
 `type_mismatch`); `get_string` returns a `string_view` into live document
 storage; `count_elements` returns array/object arity and 0 for scalars including
 strings. Each checked getter has both `engine::value` and `engine::document`
-overloads. Typically these compose with `find_path`/`get_path<T>` or checked
+overloads and the same methods are available directly on those types:
+`get_int32/16/8` and `get_uint64/32/16/8` range-check narrow and unsigned
+integers (`out_of_range`, `integer out of range`), and `get_array`/`get_object`
+return the checked handle. `document` also forwards the root predicates
+(`is_*`, `number_type`, `is_number_type`, `is_negative`) and unchecked
+`as_*` reads. Typically these compose with `find_path`/`get_path<T>` or checked
 `get<T>`.
 
 ## JSON policy
