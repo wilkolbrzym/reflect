@@ -150,14 +150,17 @@ message `write_options::indent exceeds maximum supported value`; the DOM
 `stringify_to` validates options before clearing `out`, `io::write_file` and
 `builder::str` propagate the exception, and `clean::pretty` returns
 `out_of_range` with message `indent exceeds maximum supported value` at zero
-location before parsing. See
-[reflection](core/reflection.md) and [serializer](json/serializer.md).
+location before parsing. `reflect::json::validate_write_options` exposes the
+same option check as `result<void>` before throwing serializers or file
+writes; see [serializer](json/serializer.md).
 
 `error` carries a byte `offset`, human-readable `message`, `error_code code`,
 optional 1-based `line`/`column`, and pointer-like `path`. Path segments use
 `~0` for `~` and `~1` for `/`. Parser, scanner, on-demand, stream, and clean
 parse/serialization errors locate positions with `locate_error` when source
-input is available; clean `pretty` option-validation errors have `offset == 0`,
+input is available; `engine::error::has_location()` reports whether `line` is
+non-zero (`line == 0` is the unlocated sentinel, while `offset == 0` can be a
+real location). Clean `pretty` option-validation errors have `offset == 0`,
 `line == 0`, and `column == 0`, and errors produced from DOM nodes that do not
 retain offsets have the same zero location with a populated `path`. `format_error(input,
 error)` renders a diagnostic with a caret line; `format_error(error)` renders
@@ -177,7 +180,7 @@ classifies the input-syntax and structure codes exactly; see
 | `builder_options::max_depth` | `512` | Counts open containers; clamped to `hard_max_depth`. `0` permits a scalar root only. |
 | `write_options` | compact | `pretty=false`, `indent=2`, `sort_keys=false`, `escape_non_ascii=false`, `trailing_newline=false`; `pretty=true` requires `indent <= max_pretty_indent` (65536), otherwise throws `std::invalid_argument`. |
 | `pretty_options` | `indent=2`, `sort_keys=false`, `trailing_newline=false` | Lexeme-preserving reformat; `indent <= max_pretty_indent` (65536), otherwise returns `out_of_range` at zero location. |
-| `canonical_options` | `duplicates=last_wins`, `ascii_only=false` | Deterministic re-encoding; not RFC 8785 JCS. |
+| `canonical_options` | `duplicates=last_wins`, `ascii_only=false` | Deterministic re-encoding; not RFC 8785 JCS. A future breaking rename to `escape_non_ascii` is planned; migrate `.ascii_only = true` to `.escape_non_ascii = true`. |
 | `prune_options` | all removals `true` | `remove_nulls`, `remove_empty_arrays`, `remove_empty_objects`. |
 | `merge_options` | `policy=prefer_right`, `concat_arrays=false` | Conflicts return `conflict` on `reject`. |
 | `stream_options` | `whitespace_delimited`, default `value_options` | Framing mode and per-document parse options. |
