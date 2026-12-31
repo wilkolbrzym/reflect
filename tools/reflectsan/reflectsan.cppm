@@ -1014,6 +1014,12 @@ struct subcommand_arguments {
 inline bool parse_subcommand_arguments(
     std::span<const std::string_view> args, bool allow_options,
     subcommand_arguments& parsed, std::string& error) {
+  for (std::size_t check = 1U; check < args.size(); ++check) {
+    if (args[check].find('\0') != std::string_view::npos) {
+      error = "argument contains NUL byte";
+      return false;
+    }
+  }
   std::size_t index = 1U;
   bool command_separator = false;
   while (index < args.size()) {
@@ -1534,7 +1540,8 @@ inline int run_cli(std::span<const std::string_view> args,
     std::string content;
     if (args[1] == "-") {
       content.assign(input_text);
-    } else if (!detail::read_file(args[1], content)) {
+    } else if (args[1].find('\0') != std::string_view::npos ||
+               !detail::read_file(args[1], content)) {
       err += "reflectsan inspect: cannot read report file\n";
       return 3;
     }
