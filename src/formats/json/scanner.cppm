@@ -172,6 +172,13 @@ class structural_index {
   static engine::result<structural_index> build(
       std::string_view input,
       const engine::format::parse_options& options = {});
+  // Parse and validate input whose backing buffer has at least 64 readable
+  // bytes after input.size(). Padding contents are masked out and never affect
+  // tokens, errors, or offsets; inputs without readable padding must use
+  // build().
+  static engine::result<structural_index> build_padded(
+      std::string_view input,
+      const engine::format::parse_options& options = {});
 
   const std::vector<token>& tokens() const noexcept { return tokens_; }
   const token& at(std::size_t index) const noexcept { return tokens_[index]; }
@@ -179,6 +186,10 @@ class structural_index {
   bool empty() const noexcept { return tokens_.empty(); }
 
  private:
+  static engine::result<structural_index> build_impl(
+      std::string_view input,
+      const engine::format::parse_options& options, bool padded);
+
   std::vector<token> tokens_;
 };
 
@@ -506,7 +517,7 @@ struct structural_lookup {
 inline constexpr structural_lookup kStructuralLookup{};
 
 inline bool tokenize(std::string_view input, std::vector<raw_token>& out,
-                     engine::error& error) {
+                     engine::error& error, bool padded = false) {
   const std::size_t size = input.size();
   const char* const data = input.data();
   out.clear();
@@ -533,22 +544,25 @@ inline bool tokenize(std::string_view input, std::vector<raw_token>& out,
 
   while (pos < size) {
     const std::size_t block_len = (size - pos) < 64 ? (size - pos) : 64;
-    const simd::block_masks masks =
-        block_len == 64 ? simd::classify_block(data + pos)
-                        : simd::classify_tail(data + pos, block_len);
-    const std::uint64_t ws = masks.whitespace;
-    const std::uint64_t structural = masks.structural;
-    const std::uint64_t quote = masks.quote;
-    const std::uint64_t backslash = masks.backslash;
-    const std::uint64_t control = masks.control;
-    const std::uint64_t non_ascii = masks.non_ascii;
+    const std::uint64_t valid = valid_mask(block_len);
+    const simd::block_masks raw_masks =
+        (block_len == 64 || padded)
+            ? simd::classify_block(data + pos)
+            : simd::classify_tail(data + pos, block_len);
+    // Padded tail loads may classify bytes beyond block_len; only logical
+    // bytes participate in token bounds and diagnostics.
+    const std::uint64_t ws = raw_masks.whitespace & valid;
+    const std::uint64_t structural = raw_masks.structural & valid;
+    const std::uint64_t quote = raw_masks.quote & valid;
+    const std::uint64_t backslash = raw_masks.backslash & valid;
+    const std::uint64_t control = raw_masks.control & valid;
+    const std::uint64_t non_ascii = raw_masks.non_ascii & valid;
     const std::uint64_t string_special = backslash | control | non_ascii;
     // Backslash is an ordinary scalar byte outside strings; including it
     // here would split a scalar into an empty token at the backslash and
     // loop forever.
     const std::uint64_t delimiters =
         ws | structural | quote | control | non_ascii;
-    const std::uint64_t valid = valid_mask(block_len);
     std::size_t i = 0;
 
     if (in_scalar) {
@@ -1719,9 +1733,10 @@ class stage1_indexer {
   stage1_indexer(const char* data, std::size_t size,
                  std::vector<std::uint32_t>& events,
                  std::vector<std::uint32_t>& closes,
-                 bool validate_utf8 = true) noexcept
+                 bool validate_utf8 = true, bool padded = false) noexcept
       : data_(data),
         size_(size),
+        padded_(padded),
         events_storage_(&events),
         closes_storage_(&closes),
         validate_utf8_(validate_utf8) {
@@ -1770,8 +1785,12 @@ class stage1_indexer {
     }
     if (pos < size_) {
       const std::size_t tail = size_ - pos;
+      // With padded input the final short block is classified directly from
+      // readable padding; valid_mask(tail) excludes padding bits from every
+      // event, escape, and diagnostic decision in process_block.
       const simd::block_masks masks =
-          simd::classify_tail(data_ + pos, tail);
+          padded_ ? simd::classify_block(data_ + pos)
+                  : simd::classify_tail(data_ + pos, tail);
       if (validate_utf8_) {
         utf8_checker_.check_tail(data_ + pos, tail);
         if (utf8_checker_.has_error()) {
@@ -1842,19 +1861,22 @@ class stage1_indexer {
     if constexpr (Full) {
       valid = ~std::uint64_t{0};
     }
+    // Mask every classifier output to the logical block window before witness
+    // validation or event accounting. Padded tail loads classify bytes past
+    // the input size; those bits must never be observed as events or leaks.
+    const std::uint64_t ws = masks.whitespace & valid;
+    const std::uint64_t structural = masks.structural & valid;
+    const std::uint64_t quote = masks.quote & valid;
+    const std::uint64_t backslash = masks.backslash & valid;
+    const std::uint64_t control = masks.control & valid;
+    const std::uint64_t non_ascii = masks.non_ascii & valid;
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
     reflect::sanitize::runtime::check_simd_block_witness(
         reflect::sanitize::core::simd_block_witness{
             size_, pos, static_cast<std::size_t>(popcount64(valid)), valid,
-            masks.structural},
+            structural},
         reflect::sanitize::runtime::site_scanner_simd_block);
 #endif
-    const std::uint64_t ws = masks.whitespace;
-    const std::uint64_t structural = masks.structural;
-    const std::uint64_t quote = masks.quote;
-    const std::uint64_t backslash = masks.backslash;
-    const std::uint64_t control = masks.control;
-    const std::uint64_t non_ascii = masks.non_ascii;
 
     const std::uint64_t escaped =
         escaped_char_mask(backslash, next_is_escaped_);
@@ -1960,6 +1982,7 @@ class stage1_indexer {
 
   const char* data_;
   std::size_t size_;
+  bool padded_ = false;
   std::vector<std::uint32_t>* events_storage_;
   std::vector<std::uint32_t>* closes_storage_;
   std::uint32_t* events_;
@@ -2227,7 +2250,7 @@ class fast_stage2 {
 
 REFLECT_NOINLINE inline bool run_fast_scan(
     std::string_view input, const engine::format::parse_options& options,
-    std::vector<token>& tape) {
+    std::vector<token>& tape, bool padded = false) {
   static thread_local std::vector<std::uint32_t> event_storage;
   static thread_local std::vector<std::uint32_t> close_storage;
   const std::size_t event_hint = input.size() / 2 + 256;
@@ -2239,7 +2262,7 @@ REFLECT_NOINLINE inline bool run_fast_scan(
     close_storage.resize(close_hint);
   }
   stage1_indexer stage1{input.data(), input.size(), event_storage,
-                        close_storage, options.validate_utf8};
+                        close_storage, options.validate_utf8, padded};
   if (!stage1.run()) {
     constexpr std::size_t kRetainLimitFail = std::size_t{1} << 20;
     if (event_storage.capacity() > kRetainLimitFail) {
@@ -2311,8 +2334,9 @@ inline bool validate_string(std::string_view raw_body,
   return validate_string(raw_body, content_offset, error, true);
 }
 
-inline engine::result<structural_index> structural_index::build(
-    std::string_view input, const engine::format::parse_options& options) {
+inline engine::result<structural_index> structural_index::build_impl(
+    std::string_view input, const engine::format::parse_options& options,
+    bool padded) {
   if (input.size() > std::numeric_limits<std::uint32_t>::max()) {
     engine::error too_large{0, "input too large", engine::error_code::custom};
     engine::locate_error(input, too_large);
@@ -2365,7 +2389,7 @@ inline engine::result<structural_index> structural_index::build(
   } else if (input.size() <= detail::kMaxFastInput &&
              !options.allow_trailing &&
              options.duplicates != engine::format::duplicate_keys::reject) {
-    if (detail::run_fast_scan(input, effective, tape)) {
+    if (detail::run_fast_scan(input, effective, tape, padded)) {
       structural_index result;
       result.tokens_ = std::move(tape);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
@@ -2382,7 +2406,7 @@ inline engine::result<structural_index> structural_index::build(
     engine::locate_error(input, error);
     return std::unexpected<engine::error>{std::move(error)};
   };
-  if (!detail::tokenize(input, raw, error)) {
+  if (!detail::tokenize(input, raw, error, padded)) {
     if (!options.allow_trailing || raw.empty()) {
       return finalize();
     }
@@ -2421,9 +2445,24 @@ inline engine::result<structural_index> structural_index::build(
   return result;
 }
 
+inline engine::result<structural_index> structural_index::build(
+    std::string_view input, const engine::format::parse_options& options) {
+  return build_impl(input, options, false);
+}
+
+inline engine::result<structural_index> structural_index::build_padded(
+    std::string_view input, const engine::format::parse_options& options) {
+  return build_impl(input, options, true);
+}
+
 inline engine::result<structural_index> build(
     std::string_view input, const engine::format::parse_options& options = {}) {
   return structural_index::build(input, options);
+}
+
+inline engine::result<structural_index> build_padded(
+    std::string_view input, const engine::format::parse_options& options = {}) {
+  return structural_index::build_padded(input, options);
 }
 
 // Alias kept for benchmark call sites that only need the structural tape.

@@ -86,13 +86,16 @@ The aliases `reflect::json::padded_string` and
 - `padded_string_view` is a borrowed pointer and size with no ownership.
   Constructing it from a live `padded_string` is safe for the lifetime of that
   buffer; constructing from a temporary `padded_string` is rejected at compile
-  time. For `borrow(data, size)` the caller guarantees that
-  `data[0 .. size + padding_bytes - 1]` are readable; a plain
-  `std::string_view` does not in general provide that guarantee. Passing a
-  null pointer yields an empty view regardless of `size`.
+  time. For `borrow(data, size)` the caller guarantees that at least
+  `padding_bytes` (64) readable bytes follow the logical content:
+  `data[size .. size + padding_bytes - 1]`. A plain `std::string_view` does not
+  in general provide that guarantee. Passing a null pointer yields an empty
+  view regardless of `size`.
 - Padding bytes of a borrowed view are only guaranteed readable, not
-  zero-valued; consumers must only rely on readability. The built-in padded
-  types always provide zeros.
+  zero-valued. Padded consumers may load full 64-byte windows over the logical
+  end and mask out every bit at or beyond `size()`; padding bytes never
+  participate in parsing, validation, diagnostics, token bounds, or offsets.
+  The built-in padded types always provide zero padding.
 - Allocation and overflow failures from `padded_string` constructors,
   `copy`, `take`, `assign`, and `reserve` may propagate `std::bad_alloc` or
   `std::length_error`; a throwing `assign` leaves the previous value intact as
@@ -215,11 +218,19 @@ reuse differ.
   pointer paths use `/` segments with `~0`/`~1` escaping. Inputs larger than
   32-bit offset capacity fail with `error_code::custom` and message
   `"input too large"` exactly as the existing DOM parser.
-- **Padded inputs:** `parse` overloads accepting `padded_string` or
-  `padded_string_view` forward their logical `view()` bytes to the same parser
-  path. They perform no padding-dependent validation and produce the same
-  result as `parse(view())`; callers are not required to pad inputs for the
-  `std::string_view` overloads.
+- **Padded inputs:** `parse`, `parse_borrowed`, `parse_into`, and
+  `parse_into_borrowed` overloads accepting `padded_string` or
+  `padded_string_view` route their logical `view()` bytes through
+  `reflect.json.parser`'s padded entry points (`parse_padded`,
+  `parse_borrowed_padded`, `parse_into_padded`, and
+  `parse_into_borrowed_padded`). They require the padded buffer precondition:
+  at least `64` readable bytes immediately after the logical content, for
+  every input size including zero. Padding contents are arbitrary; the parser
+  may consume full 64-byte tail loads and masks padding bits out of every
+  token, string decision, diagnostic, and offset. Results are exactly identical
+  to the non-padded parser on the same logical bytes. The `std::string_view`
+  overloads and `reflect::json::scanner::build` never read past `size()` and do
+  not require padding.
 - **Borrowed parse:** `parse_borrowed(padded_string_view)` avoids copying the
   input into the document text arena. Unescaped string bodies, object keys,
   and raw floating-point tokens reference the caller's bytes directly; escaped
@@ -325,12 +336,18 @@ heap allocation beyond what the existing parser and document storage require.
 - `reflect.json.validate` remains the authoritative scanner validation API.
 - `reflect::json::parse`, `parse_many`, `validate`, and `validate_many`
   keep their existing signatures and behavior; this module is additive.
-- Padded input is an optional API contract. The engine scanners continue to
-  accept bounded unpadded views and the DOM parser keeps its fixed-width tail
-  masking. `parse_borrowed` uses the padded-input lifetime contract to avoid
-  copying unescaped source ranges while preserving exact acceptance and
-  diagnostics for both padded and unpadded views; it does not introduce a
-  separate tail-load scanner path.
+- Padded input is an explicit API contract. The engine scanners expose both
+  bounded unpadded entry points (`reflect::json::scanner::build`) with
+  fixed-width tail masking and padded entry points
+  (`reflect::json::scanner::build_padded`) that require 64 readable bytes past
+  the logical size and mask padding bits out of every decision. The parser
+  module exposes matching `parse_padded`, `parse_borrowed_padded`,
+  `parse_into_padded`, and `parse_into_borrowed_padded` functions, and the DOM
+  facade's padded overloads route to them. `parse_borrowed` uses the
+  padded-input lifetime contract to avoid copying unescaped source ranges while
+  preserving exact acceptance and diagnostics for both padded and unpadded
+  views. Plain unpadded views keep the bounded paths that never read past
+  `size()`.
 
 ## Thread safety
 
