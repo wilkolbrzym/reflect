@@ -738,7 +738,7 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
     for wiring in (
         "fromJSON(needs.plan.outputs.job_timeout_test)",
         "fromJSON(needs.plan.outputs.job_timeout_arm64)",
-        "fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
+        "fromJSON(needs.plan.outputs.job_timeout_sanitize)",
         "needs.plan.outputs.budget_reflectsan",
         "timeout --signal=TERM --kill-after=10",
     ):
@@ -754,6 +754,7 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
             ("priority_order", budgets["priority_order"], list(select_tests.PRIORITY_ORDER)),
             ("priority_bonus", budgets["priority_bonus"], select_tests.PRIORITY_BUDGET_BONUS),
             ("setup_minutes", budgets["setup_minutes"], select_tests.JOB_SETUP_MINUTES),
+            ("job_timeouts", budgets["job_timeouts"], select_tests.JOB_TIMEOUT_PHASES),
         ]
         for name, manifest_value, selector_value in expected_parity:
             if manifest_value != selector_value:
@@ -776,7 +777,7 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
         expected_timeouts = {
             "test": ["normal"],
             "arm64": ["normal"],
-            "sanitize": ["asan", "ubsan"],
+            "sanitize": [["asan", "ubsan"], ["reflectsan"]],
             "reflectsan": ["reflectsan"],
             "fuzz": ["fuzz"],
             "stress": ["stress"],
@@ -1114,11 +1115,6 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
                 f"timeout-minutes: ${{{{ fromJSON("
                 f"needs.plan.outputs.job_timeout_{job}) }}}}"
             )
-            if job == "sanitize":
-                timeout_line = (
-                    "timeout-minutes: ${{ "
-                    "fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}"
-                )
             if timeout_line not in block:
                 errors.append(
                     f"ci.yml job {job} timeout ceiling mismatch: {timeout_line}"
@@ -1129,9 +1125,16 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
             )
             if output_line not in plan_block:
                 errors.append(f"ci.yml plan job missing output: {output_line}")
-            expected_refs = {f"budget_{source}" for source in sources}
-            if job == "sanitize":
-                expected_refs.add("budget_reflectsan")
+            phases = (
+                [sources]
+                if sources and all(isinstance(item, str) for item in sources)
+                else sources
+            )
+            expected_refs = {
+                f"budget_{source}"
+                for phase in phases
+                for source in phase
+            }
             actual_refs = budget_env_references(block, kinds)
             if actual_refs != expected_refs:
                 errors.append(
@@ -1146,7 +1149,10 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
                     errors.append(
                         f"ci.yml job {job} step timeout wiring missing: {token}"
                     )
-            if len(sources) > 1 and '-gt "${budget_minutes}"' not in block:
+            if (
+                max(len(phase) for phase in phases) > 1
+                and '-gt "${budget_minutes}"' not in block
+            ):
                 errors.append(
                     f"ci.yml job {job} step timeout must use the largest budget"
                 )
@@ -1524,6 +1530,18 @@ def check_ci(root: Path, errors: list[str]) -> None:
     fuzz = read(root / ".github" / "workflows" / "fuzz.yml")
     if "pull_request:" not in fuzz or "needs fuzzing" not in fuzz:
         errors.append("fuzz workflow must support the needs fuzzing label")
+    seed_tokens = (
+        ("b'{\"a\":1}\\n{\"b\":2}\\n',", "newline framing seed"),
+        ("b'\\x1e{\"a\":1}\\x1e[2,3]',", "record-separator seed"),
+    )
+    for workflow_name, label in (
+        ("fuzz.yml", "fuzz"),
+        ("reflectsan.yml", "reflectsan"),
+    ):
+        workflow = read(root / ".github" / "workflows" / workflow_name)
+        for token, description in seed_tokens:
+            if token not in workflow:
+                errors.append(f"{label} workflow missing {description}")
     auto_label = read(root / ".github" / "workflows" / "auto-label.yml")
     for required in (
         "pull_request_target:",

@@ -134,6 +134,17 @@ PRIORITY_BUDGET_BONUS = {
     "stress": 30,
 }
 JOB_SETUP_MINUTES = 20
+# Each build/test phase receives its test budget plus one setup/build
+# allowance. The sanitize job builds and tests both sanitizer and ReflectSan
+# configurations, so its ceiling sums both phases and both allowances.
+JOB_TIMEOUT_PHASES = {
+    "test": ["normal"],
+    "arm64": ["normal"],
+    "sanitize": [["asan", "ubsan"], ["reflectsan"]],
+    "reflectsan": ["reflectsan"],
+    "fuzz": ["fuzz"],
+    "stress": ["stress"],
+}
 
 # Files whose change requires the complete suite.
 FULL_TRIGGERS = {
@@ -320,14 +331,17 @@ def compute_budgets(
             "platform hints do not change budgets: " + ",".join(platforms)
         )
 
-    job_timeouts = {
-        "test": budgets["normal"] + JOB_SETUP_MINUTES,
-        "arm64": budgets["normal"] + JOB_SETUP_MINUTES,
-        "sanitize": max(budgets["asan"], budgets["ubsan"]) + JOB_SETUP_MINUTES,
-        "reflectsan": budgets["reflectsan"] + JOB_SETUP_MINUTES,
-        "fuzz": budgets["fuzz"] + JOB_SETUP_MINUTES,
-        "stress": budgets["stress"] + JOB_SETUP_MINUTES,
-    }
+    job_timeouts = {}
+    for job, sources in JOB_TIMEOUT_PHASES.items():
+        phases = (
+            [sources]
+            if sources and all(isinstance(item, str) for item in sources)
+            else sources
+        )
+        job_timeouts[job] = sum(
+            max(budgets[kind] for kind in phase) + JOB_SETUP_MINUTES
+            for phase in phases
+        )
     return {
         "scope": scope,
         "selection": selection,
@@ -769,7 +783,11 @@ def _labels_for_file(path: str) -> tuple[bool, set[str]]:
         return True, {"simd"}
     if path.startswith("src/sanitize/") or path.startswith("runtime/"):
         return True, {"sanitize"}
-    if path.startswith("tools/reflectsan/") or path == "tools/CMakeLists.txt":
+    if (
+        path.startswith("tools/reflectsan/")
+        or path.startswith("tools/reflectsan_plugin/")
+        or path == "tools/CMakeLists.txt"
+    ):
         return True, {"sanitize"}
     if path.startswith("src/formats/json/scanner.cppm"):
         return True, {"scanner", "ondemand", "parser", "reflection"}

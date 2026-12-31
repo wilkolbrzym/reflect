@@ -12,6 +12,7 @@ module;
 #include <limits>
 #include <map>
 #include <optional>
+#include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1013,6 +1014,12 @@ struct subcommand_arguments {
 inline bool parse_subcommand_arguments(
     std::span<const std::string_view> args, bool allow_options,
     subcommand_arguments& parsed, std::string& error) {
+  for (std::size_t check = 1U; check < args.size(); ++check) {
+    if (args[check].find('\0') != std::string_view::npos) {
+      error = "argument contains NUL byte";
+      return false;
+    }
+  }
   std::size_t index = 1U;
   bool command_separator = false;
   while (index < args.size()) {
@@ -1467,6 +1474,24 @@ inline std::expected<std::string, std::string> render_manifest_json() {
   return detail::render_manifest();
 }
 
+// Writes CLI output to the supplied streams. Reports stdout failure as exit
+// status 3 while leaving stderr failures from changing the returned status.
+inline int write_cli_output(std::ostream& out_stream, std::ostream& err_stream,
+                            std::string_view out, std::string_view err,
+                            int status) {
+  bool stdout_failed = false;
+  if (!out.empty()) {
+    out_stream.write(out.data(), static_cast<std::streamsize>(out.size()));
+    out_stream.flush();
+    stdout_failed = !out_stream;
+  }
+  if (!err.empty()) {
+    err_stream.write(err.data(), static_cast<std::streamsize>(err.size()));
+    err_stream.flush();
+  }
+  return stdout_failed ? 3 : status;
+}
+
 // Dispatches CLI arguments. input_text supplies stdin content for inspect -.
 inline int run_cli(std::span<const std::string_view> args,
                    std::string_view input_text, std::string& out,
@@ -1515,7 +1540,8 @@ inline int run_cli(std::span<const std::string_view> args,
     std::string content;
     if (args[1] == "-") {
       content.assign(input_text);
-    } else if (!detail::read_file(args[1], content)) {
+    } else if (args[1].find('\0') != std::string_view::npos ||
+               !detail::read_file(args[1], content)) {
       err += "reflectsan inspect: cannot read report file\n";
       return 3;
     }

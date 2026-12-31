@@ -357,7 +357,7 @@ jobs:
     needs: [plan, style]
     if: needs.plan.outputs.run_build == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}
+    timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}
     strategy:
       fail-fast: false
       matrix:
@@ -494,8 +494,9 @@ jobs:
           exit "${status}"
 
       # ReflectSan runs inside the sanitize matrix so the fail-closed gate
-      # keeps its trusted base-manifest job set; the job ceiling uses the
-      # ReflectSan timeout, which bounds the sanitizer budget in every row.
+      # keeps its trusted base-manifest job set. The sanitize job ceiling sums
+      # the sanitizer and ReflectSan test budgets plus one setup/build
+      # allowance for each configuration.
       - name: Configure ReflectSan
         shell: bash
         run: |

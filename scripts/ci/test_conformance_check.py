@@ -658,12 +658,12 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
                 "timeout-minutes: 40",
             ),
             encoding="utf-8",
         ),
-        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
+        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_sanitize)",
     )
     expect_error(
         "ci fuzz guidance fixed budget",
@@ -881,6 +881,58 @@ def main() -> int:
         "stress.yml workflow budget wiring missing: fromJSON(needs.plan.outputs.job_timeout_stress",
     )
     expect_error(
+        "fuzz newline framing seed escaping",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "b'{\"a\":1}\\n{\"b\":2}\\n',",
+                "b'{\"a\":1}\\\\n{\"b\":2}\\\\n',",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz workflow missing newline framing seed",
+    )
+    expect_error(
+        "fuzz record separator seed escaping",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "b'\\x1e{\"a\":1}\\x1e[2,3]',",
+                "b'\\\\x1e{\"a\":1}\\\\x1e[2,3]',",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz workflow missing record-separator seed",
+    )
+    expect_error(
+        "reflectsan newline framing seed escaping",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "b'{\"a\":1}\\n{\"b\":2}\\n',",
+                "b'{\"a\":1}\\\\n{\"b\":2}\\\\n',",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan workflow missing newline framing seed",
+    )
+    expect_error(
+        "reflectsan record separator seed escaping",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "b'\\x1e{\"a\":1}\\x1e[2,3]',",
+                "b'\\\\x1e{\"a\":1}\\\\x1e[2,3]',",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan workflow missing record-separator seed",
+    )
+    expect_error(
         "stress dispatch only",
         lambda root: (root / ".github" / "workflows" / "stress.yml").write_text(
             (root / ".github" / "workflows" / "stress.yml").read_text(encoding="utf-8")
@@ -932,27 +984,27 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
                 "timeout-minutes: 90",
             ),
             encoding="utf-8",
         ),
         "ci.yml job sanitize timeout ceiling mismatch: "
-        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
     )
     expect_error(
-        "reflectsan step timeout ceiling wiring",
+        "sanitize step timeout ceiling wiring",
         lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
                 "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
             ),
             encoding="utf-8",
         ),
         "ci.yml job sanitize timeout ceiling mismatch: "
-        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
     )
     expect_error(
         "reflectsan step budget wiring",

@@ -4,6 +4,8 @@
 #include <fstream>
 #include <iostream>
 #include <span>
+#include <sstream>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +36,15 @@ using reflect::sanitize::tool::max_report_file_bytes;
 using reflect::sanitize::tool::render_manifest_json;
 using reflect::sanitize::tool::run_cli;
 using reflect::sanitize::tool::usage_text;
+using reflect::sanitize::tool::write_cli_output;
+
+class failing_streambuf : public std::streambuf {
+ protected:
+  int overflow(int character) override {
+    static_cast<void>(character);
+    return traits_type::eof();
+  }
+};
 
 bool check(bool condition, std::string_view message) {
   if (!condition) {
@@ -370,6 +381,27 @@ int run_cli_checks() {
   bool ok = true;
   std::string out;
   std::string err;
+  {
+    failing_streambuf failing_output;
+    std::ostream failed_out{&failing_output};
+    std::ostringstream captured_err;
+    ok = check(write_cli_output(failed_out, captured_err, "payload",
+                                "warning\n", 0) == 3,
+               "stdout write failure returns three") &&
+         check(captured_err.str() == "warning\n",
+               "stdout failure still writes stderr") &&
+         ok;
+    failing_streambuf failing_error;
+    std::ostream failed_err{&failing_error};
+    std::ostringstream captured_out;
+    ok = check(write_cli_output(captured_out, failed_err, "payload",
+                                "warning\n", 0) == 0,
+               "stderr failure keeps status") &&
+         check(captured_out.str() == "payload",
+               "stderr failure still writes stdout") &&
+         ok;
+  }
+
   int status = run_cli({}, {}, out, err);
   ok = check(status == 3 && out.empty() && err == usage_text,
              "empty command is a usage error") &&
@@ -475,6 +507,18 @@ int run_cli_checks() {
   out.clear();
   err.clear();
   const std::string path_text = path.string();
+  std::string nul_path = path_text;
+  nul_path.push_back('\0');
+  nul_path += "junk";
+  const std::vector<std::string_view> inspect_nul{
+      "inspect", std::string_view{nul_path}};
+  status = run_cli(inspect_nul, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan inspect: cannot read report file\n",
+             "inspect rejects path with embedded NUL") &&
+       ok;
+  out.clear();
+  err.clear();
   const std::vector<std::string_view> inspect_file{
       "inspect", path_text};
   status = run_cli(inspect_file, {}, out, err);
@@ -584,6 +628,17 @@ int run_compile_run_checks() {
              "compile requires a command") &&
        ok;
 
+  out.clear();
+  err.clear();
+  std::string nul_command = "g++";
+  nul_command.push_back('\0');
+  const std::vector<std::string_view> compile_nul{
+      "compile", "--", "g++", std::string_view{nul_command}};
+  status = run_cli(compile_nul, {}, out, err);
+  ok = check(status == 3 && out.empty() &&
+                 err == "reflectsan compile: argument contains NUL byte\n",
+             "compile rejects command argument with embedded NUL") &&
+       ok;
   out.clear();
   err.clear();
   const std::vector<std::string_view> compile_bad_flag{

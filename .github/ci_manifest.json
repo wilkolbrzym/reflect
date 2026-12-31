@@ -317,8 +317,13 @@
         "normal"
       ],
       "sanitize": [
-        "asan",
-        "ubsan"
+        [
+          "asan",
+          "ubsan"
+        ],
+        [
+          "reflectsan"
+        ]
       ],
       "reflectsan": [
         "reflectsan"
@@ -775,6 +780,14 @@
     },
     {
       "prefix": "tools/reflectsan/",
+      "build": true,
+      "suites": [
+        "sanitize"
+      ],
+      "scope": "non-core"
+    },
+    {
+      "prefix": "tools/reflectsan_plugin/",
       "build": true,
       "suites": [
         "sanitize"

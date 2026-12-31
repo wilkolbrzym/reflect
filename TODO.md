@@ -21,8 +21,6 @@ measurements are recorded in [CHANGELOG.md](CHANGELOG.md),
   [#201](https://github.com/wilkolbrzym/reflect/issues/201),
   [#223](https://github.com/wilkolbrzym/reflect/issues/223),
   [#89](https://github.com/wilkolbrzym/reflect/issues/89).
-- Lexer number, whitespace, and UTF-8 scan hot paths:
-  [#252](https://github.com/wilkolbrzym/reflect/issues/252).
 - Nested DOM object member staging and orphaned member writes:
   [#122](https://github.com/wilkolbrzym/reflect/issues/122).
 - Typed DOM `parse<T>` key matching and direct value construction:
@@ -43,8 +41,6 @@ measurements are recorded in [CHANGELOG.md](CHANGELOG.md),
   [#498](https://github.com/wilkolbrzym/reflect/issues/498).
 - Lifetime, aliasing, move, and exception-safety audit across public APIs:
   [#521](https://github.com/wilkolbrzym/reflect/issues/521).
-- Deterministic JSON conformance corpus:
-  [#494](https://github.com/wilkolbrzym/reflect/issues/494).
 
 ## API, compile time, and tests
 
@@ -54,9 +50,6 @@ measurements are recorded in [CHANGELOG.md](CHANGELOG.md),
   [#497](https://github.com/wilkolbrzym/reflect/issues/497).
 - Compile-time include and import overhead:
   [#500](https://github.com/wilkolbrzym/reflect/issues/500).
-- Selector, CI manifest, and new test mapping parity:
-  [#441](https://github.com/wilkolbrzym/reflect/issues/441),
-  [#484](https://github.com/wilkolbrzym/reflect/issues/484).
 
 ## CI and documentation
 
