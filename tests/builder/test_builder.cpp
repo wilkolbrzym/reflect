@@ -3394,4 +3394,125 @@ void expect_builder_error(const builder& input, error_code code,
       check(!bad.has_value());
     }};
 
+// @test builder.value.first_wins_skips_discarded_payload_validation
+[[maybe_unused]] static const registrar
+    test_builder_first_wins_discarded_payload_validation{
+        "builder.value.first_wins_skips_discarded_payload_validation", [] {
+          builder_options first_options;
+          first_options.duplicates = duplicate_keys::first_wins;
+          first_options.max_depth = 1;
+
+          builder scalar(first_options);
+          scalar.begin_object()
+              .key("a")
+              .integer(1)
+              .key("a")
+              .number(std::numeric_limits<double>::quiet_NaN())
+              .key("b")
+              .number(2.0)
+              .end_object();
+          reflect::test::check(
+              scalar.ok(), "first_wins drops discarded non-finite scalar");
+          const document scalar_doc = build_ok(scalar);
+          check_eq(reflect::json::stringify(scalar_doc),
+                   std::string{R"({"a":1,"b":2})"});
+
+          builder generic(first_options);
+          generic.begin_object()
+              .key("a")
+              .integer(1)
+              .key("a")
+              .value(std::vector<int>{2})
+              .key("b")
+              .integer(3)
+              .end_object();
+          reflect::test::check(
+              generic.ok(), "first_wins drops discarded composite payload");
+          const document generic_doc = build_ok(generic);
+          check_eq(reflect::json::stringify(generic_doc),
+                   std::string{R"({"a":1,"b":3})"});
+
+          engine::builder raw;
+          const auto one = raw.make_int64(1);
+          std::uint32_t array_elements[1] = {raw.make_int64(2)};
+          const auto array = raw.make_array_from(array_elements, 1);
+          const document embedded =
+              raw.finish(raw.make_object({{"a", one}, {"a", array}}));
+
+          builder embedded_first(first_options);
+          embedded_first.begin_object()
+              .key("a")
+              .integer(7)
+              .key("a")
+              .value(embedded)
+              .end_object();
+          reflect::test::check(
+              embedded_first.ok(),
+              "first_wins drops discarded embedded document payload");
+          const document embedded_first_doc = build_ok(embedded_first);
+          check_eq(reflect::json::stringify(embedded_first_doc),
+                   std::string{R"({"a":7})"});
+
+          engine::builder nan_raw;
+          const document nan_document =
+              nan_raw.finish(
+                  nan_raw.make_double(std::numeric_limits<double>::quiet_NaN()));
+          builder nan_first(first_options);
+          nan_first.begin_object()
+              .key("a")
+              .integer(7)
+              .key("a")
+              .value(nan_document)
+              .end_object();
+          reflect::test::check(
+              nan_first.ok(),
+              "first_wins drops discarded non-finite embedded value");
+          const document nan_first_doc = build_ok(nan_first);
+          check_eq(reflect::json::stringify(nan_first_doc),
+                   std::string{R"({"a":7})"});
+
+          builder_options last_options = first_options;
+          last_options.duplicates = duplicate_keys::last_wins;
+          builder scalar_last(last_options);
+          scalar_last.begin_object()
+              .key("a")
+              .integer(1)
+              .key("a")
+              .number(std::numeric_limits<double>::quiet_NaN())
+              .end_object();
+          expect_builder_error(
+              scalar_last, error_code::number_out_of_range,
+              "number() requires a finite double value");
+
+          builder generic_last(last_options);
+          generic_last.begin_object()
+              .key("a")
+              .integer(1)
+              .key("a")
+              .value(std::vector<int>{2})
+              .end_object();
+          expect_builder_error(generic_last, error_code::max_depth,
+                               "maximum nesting depth exceeded");
+
+          builder embedded_last(last_options);
+          embedded_last.begin_object()
+              .key("a")
+              .integer(7)
+              .key("a")
+              .value(embedded)
+              .end_object();
+          expect_builder_error(embedded_last, error_code::max_depth,
+                               "maximum nesting depth exceeded");
+
+          builder nan_last(last_options);
+          nan_last.begin_object()
+              .key("a")
+              .integer(7)
+              .key("a")
+              .value(nan_document)
+              .end_object();
+          expect_builder_error(nan_last, error_code::number_out_of_range,
+                               "value contains a non-finite number");
+        }};
+
 }  // namespace
