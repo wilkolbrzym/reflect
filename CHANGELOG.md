@@ -131,6 +131,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs:** Docs: Reconcile move lifetime, references, and benchmark snapshot ([#568](https://github.com/wilkolbrzym/reflect/pull/568)).
 - **docs:** Docs: Refresh ReflectSan implementation status ([#584](https://github.com/wilkolbrzym/reflect/pull/584)).
 - **build, docs, tests:** Build: Document and test installed package consumers ([#577](https://github.com/wilkolbrzym/reflect/pull/577)).
+- **build, ci, docs, performance, tooling:** Build: Bump Jsonifier to v1.1.0 ([#576](https://github.com/wilkolbrzym/reflect/pull/576)).
 
 ### Fixed
 
