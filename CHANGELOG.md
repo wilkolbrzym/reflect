@@ -137,6 +137,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, tests:** Performance: Trim redundant handle checks in DOM key lookup ([#590](https://github.com/wilkolbrzym/reflect/pull/590)).
 - **api, docs:** Docs: Document DOM and builder allocation contract ([#602](https://github.com/wilkolbrzym/reflect/pull/602)).
 - **api, docs:** Docs: Add API ergonomics review and recommended patterns ([#598](https://github.com/wilkolbrzym/reflect/pull/598)).
+- **api, build, json, simd:** Chore: Trim unused standard includes from modules ([#607](https://github.com/wilkolbrzym/reflect/pull/607)).
 
 ### Fixed
 
