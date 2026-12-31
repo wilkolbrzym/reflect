@@ -220,7 +220,11 @@ value.
   `indent exceeds maximum supported value` at offset 0, line 0, and column 0
   before reading input. The DOM serializer's `stringify_to` validates options
   before clearing `out`, and callers such as `json::io::write_file` and
-  `json::builder::str` propagate the serializer exception. Documented
+  `json::builder::str` propagate the serializer exception. Use
+  `reflect::json::validate_write_options` to check `write_options` before a
+  throwing serializer or file write, and `engine::error::has_location()` to
+  distinguish located diagnostics from the `line == 0` unlocated sentinel.
+  Documented
   reflection exceptions: serializing an enum value that is not listed in its
   `reflect_enum` table through `engine::to_document`
   / `reflect::json::stringify` throws `std::invalid_argument`; a reflected

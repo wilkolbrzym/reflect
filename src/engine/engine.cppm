@@ -189,6 +189,11 @@ struct error {
         line(line_value),
         column(column_value),
         path(std::move(path_value)) {}
+
+  // True when line/column were located. line == 0 is the unlocated sentinel;
+  // offset == 0 may be a real location at byte 0, so callers must not use
+  // offset alone to distinguish located and unlocated diagnostics.
+  bool has_location() const noexcept { return line != 0; }
 };
 
 // Next 1-based line number for error locations. Saturates at the maximum
