@@ -128,6 +128,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, docs, json, tooling:** Docs: Reconcile repository metadata, labels, and test selection ([#526](https://github.com/wilkolbrzym/reflect/pull/526)).
 - **build, simd:** Build: Add install/export rules and CMake package config ([#402](https://github.com/wilkolbrzym/reflect/pull/402)).
 - **ci, docs, json, repo, tooling:** CI: Add format-scoped test labels and engine boundary rules ([#565](https://github.com/wilkolbrzym/reflect/pull/565)).
+- **docs:** Docs: Reconcile move lifetime, references, and benchmark snapshot ([#568](https://github.com/wilkolbrzym/reflect/pull/568)).
 
 ### Fixed
 
@@ -187,6 +188,12 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, tests, tooling:** Validate ReflectSan decimal size options ([#422](https://github.com/wilkolbrzym/reflect/pull/422)).
 - **api, build, ci, tests, tooling:** Derive C ABI test defaults from build config ([#420](https://github.com/wilkolbrzym/reflect/pull/420)).
 - **ci, docs, tooling:** Use dedicated token for automerge branch updates ([#563](https://github.com/wilkolbrzym/reflect/pull/563)).
+- **ci, tests, tooling:** Use real delimiters in fuzz corpus seeds ([#399](https://github.com/wilkolbrzym/reflect/pull/399)).
+- **build, ci, tooling:** Classify ReflectSan plugin paths as sanitize builds ([#418](https://github.com/wilkolbrzym/reflect/pull/418)).
+- **docs, tooling:** Report stdout write failures from reflectsan CLI ([#407](https://github.com/wilkolbrzym/reflect/pull/407)).
+- **ci, docs, tests, tooling:** Include both sanitize phases in job timeout ceiling ([#566](https://github.com/wilkolbrzym/reflect/pull/566)).
+- **api, json, tests:** Locate document errors from cached line state ([#415](https://github.com/wilkolbrzym/reflect/pull/415)).
+- **api, tooling:** Reject embedded NUL bytes in CLI paths and arguments ([#419](https://github.com/wilkolbrzym/reflect/pull/419)).
 
 ### Security
 
