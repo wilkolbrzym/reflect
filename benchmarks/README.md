@@ -10,7 +10,7 @@ prevent dead-code elimination. Iterations are warmed up, optionally pinned with
 
 The project makes no unmeasured performance claim. A fair head-to-head
 comparison against pinned Glaze `v9.1.0`, simdjson `v5.5.0`, yyjson `0.13.0`,
-nlohmann/json `v3.12.0`, RapidJSON `v1.1.0`, and Jsonifier `v1.0.2` (same
+nlohmann/json `v3.12.0`, RapidJSON `v1.1.0`, and Jsonifier `v1.1.0` (same
 payloads, compiler, flags, rounds, warmup, and identical checksums) is documented
 in [COMPARISON.md](COMPARISON.md) for three-library details and
 [EXTERNAL.md](EXTERNAL.md) for the full seven-library AVX2 coverage across all
@@ -71,14 +71,14 @@ indexing, and key lookup (including `wide_objects`) for Reflect `ondemand`,
 simdjson `ondemand::parser`, and Glaze `lazy_json`, alongside typed rows for
 Reflect, simdjson, Glaze, and Jsonifier.
 
-Jsonifier `v1.0.2` is typed/reflection-only in this harness:
+Jsonifier `v1.1.0` rows in this harness use the typed reflection API:
 `typed_records`, `typed_stringify`, and `typed_stringify_to` compare
 `jsonifier::core<record>` with the Reflect typed paths on `records`, and
-`ondemand_validate` compares `validateJson` on all 18 payloads. Its generic
-`raw_json_data` container corrupts memory on several valid payloads and uses
-`unordered_map` objects, and its minify/prettify APIs fail or crash on
-`deep_nesting`; generic DOM, checksum, DOM stringify, on-demand, streaming, and
-clean rows are therefore documented as N/A rather than emulated unfairly.
+`ondemand_validate` compares `validateJson` on all 18 payloads. Jsonifier
+`v1.1.0` also provides a lazy `jsonifier::generic` interface, but it is not an
+owning DOM and this harness does not add generic DOM, checksum, DOM stringify,
+on-demand indexing/traversal, streaming, or clean rows for it; those remain
+N/A rather than emulated unfairly.
 
 A separate adaptation of the Glaze `v9.1.0` benchmark suite (`generic`,
 `lazy`, `skip_ws`, `utf8`, `string_write`, `float_write`, and
