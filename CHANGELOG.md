@@ -135,6 +135,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, json, parser, performance, simd, tests:** Performance: Consume padded tail padding in parser and scanner loads ([#585](https://github.com/wilkolbrzym/reflect/pull/585)).
 - **docs, json, reflection, tests:** Performance: Hash colliding reflected field names in typed dispatch ([#587](https://github.com/wilkolbrzym/reflect/pull/587)).
 - **api, tests:** Performance: Trim redundant handle checks in DOM key lookup ([#590](https://github.com/wilkolbrzym/reflect/pull/590)).
+- **api, docs:** Docs: Document DOM and builder allocation contract ([#602](https://github.com/wilkolbrzym/reflect/pull/602)).
 
 ### Fixed
 
