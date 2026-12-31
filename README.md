@@ -490,20 +490,26 @@ functional and relative ISA checks, not as a native performance claim.
 A reproducible head-to-head benchmark against pinned Glaze `v9.1.0` and
 simdjson `v5.5.0` uses identical payloads, compiler, flags
 (`-O3 -DNDEBUG -march=native`), iteration count, and a checksum scheme verified
-to produce identical results across all three libraries. The latest documented
-snapshot (`benchmarks/COMPARISON.md`, 2026-12-23, AMD EPYC 7763, GCC 16.0.1
-Release, 10 iterations, median, 262,144-byte target payloads) reports:
+to produce identical results across all three libraries. The three-library
+snapshot in `benchmarks/COMPARISON.md` (tree commit `111d4fc`, 2026-12-23,
+AMD EPYC 7763 (Zen 3), 4 vCPU, 16 GB RAM, AVX2 native, GCC 16.0.1 and Clang
+23.1.8, Release `-O3 -DNDEBUG -march=native`, 10 iterations x 3 rounds, median
+wall MiB/s, 262,144-byte target payloads; GCC / Clang) reports:
 
 | Operation (`records`) | Reflect | Glaze | simdjson |
 | --- | ---: | ---: | ---: |
-| Generic DOM parse | 503.0 MiB/s | 75.6 MiB/s | 556.7 MiB/s |
-| DOM parse + full checksum | 281.7 MiB/s | 96.9 MiB/s | 348.3 MiB/s |
-| On-demand parse | 604.3 MiB/s | 421.4 MiB/s | 1419.5 MiB/s |
-| On-demand key lookup | 214.2 MiB/s | 207.2 MiB/s | 600.7 MiB/s |
-| Typed `records` parse (DOM) | 704.3 MiB/s | 570.6 MiB/s | 518.2 MiB/s |
-| Typed `records` parse (on-demand) | 710.4 MiB/s | 570.6 MiB/s | 518.2 MiB/s |
-| DOM stringify | 184.0 MiB/s | 238.6 MiB/s | n/a |
-| Typed stringify | 270.4 MiB/s | 461.9 MiB/s | n/a |
+| Generic DOM parse | 556.49 / 530.40 | 127.37 / 119.21 | 796.34 / 948.14 |
+| DOM parse + full checksum | 275.62 / 200.12 | 98.43 / 93.88 | 346.70 / 274.66 |
+| On-demand parse | 620.53 / 632.39 | 408.78 / 459.02 | 1397.19 / 1840.06 |
+| On-demand key lookup | 211.51 / 248.63 | 239.57 / 265.44 | 596.23 / 716.54 |
+| Typed `records` parse (DOM) | 599.62 / 361.39 | 564.53 / 513.15 | n/a |
+| Typed `records` parse (on-demand) | 448.60 / 343.08 | 564.53 / 513.15 | 515.92 / 539.14 |
+| DOM stringify | 189.18 / 219.70 | 237.57 / 247.71 | n/a |
+| Typed stringify | 272.42 / 227.65 | 454.48 / 377.67 | n/a |
+
+Glaze reports a single typed API row, and simdjson provides on-demand typed
+extraction only. This 2026-12-23 snapshot is separate from the newer
+2026-12-24 `1df15d5` performance snapshot above.
 
 Full methodology, all payload shapes (`records`, `strings`, `numbers`,
 `nested`), every mode, and reproduction instructions are in

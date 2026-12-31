@@ -187,9 +187,13 @@ reuse differ.
 
 - **Syntax and DOM model:** strict RFC 8259, identical to
   [parser.md](parser.md): no comments, trailing commas, single quotes,
-  unquoted keys, or NaN/Infinity literals. Documents own all storage; values
-  and string views refer to that document and are invalid once it is
-  destroyed or moved from.
+  unquoted keys, or NaN/Infinity literals. Documents own all storage; handles
+  and views follow storage across document moves, and move assignment or slot
+  reuse invalidates handles and views into overwritten contents as described
+  in [core/engine.md](../core/engine.md). Invalidated handles and views
+  remain safe to inspect while they exist (reading them reports their invalid
+  defaults); raw key and string slices into a `parse_borrowed` input remain
+  subject to the caller-provided buffer lifetime.
 - **Options and defaults:** `parse_options` defaults are `max_depth = 512`,
   `allow_trailing = false`, `validate_utf8 = true`, and
   `duplicates = duplicate_keys::last_wins`.
@@ -290,7 +294,12 @@ not reallocate them; failures clear sizes without poisoning later calls.
 storage. Destroying a document returns its blocks to the engine's bounded
 process-wide allocation pool, which reuses them for subsequent parses
 (including repeated calls on one `parser`). Earlier documents are unaffected by
-later parses and remain valid until moved from or destroyed. `parse_into`
+later parses and remain valid until overwritten or destroyed. Handles and
+views follow storage across document moves and are invalidated
+deterministically when move assignment or slot reuse overwrites their
+contents, as described in [core/engine.md](../core/engine.md); invalidated
+handles and views remain safe to inspect, and borrowed-input slices remain
+subject to the input buffer lifetime. `parse_into`
 additionally reuses the caller-provided document's existing structural and
 text capacity across parses, avoiding allocations for same-shaped workloads;
 the returned document still owns its storage.
