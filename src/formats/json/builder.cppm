@@ -842,13 +842,13 @@ inline builder& builder::number(double input) {
     if (!ensure_value_slot()) {
       return *this;
     }
+    if (skip_current_object_value()) {
+      reset_current_key();
+      return *this;
+    }
     if (!std::isfinite(input)) {
       latch(engine::error_code::number_out_of_range,
             "number() requires a finite double value");
-      return *this;
-    }
-    if (skip_current_object_value()) {
-      reset_current_key();
       return *this;
     }
     attach_root_or_top(out().make_double(input));
@@ -891,6 +891,10 @@ inline builder& builder::value(const engine::value& input) {
   }
   try {
     if (!ensure_value_slot()) {
+      return *this;
+    }
+    if (skip_current_object_value()) {
+      reset_current_key();
       return *this;
     }
     std::uint32_t node = 0;
@@ -1197,6 +1201,10 @@ builder& builder::value(const T& input) {
   } else {
     try {
       if (!ensure_value_slot()) {
+        return *this;
+      }
+      if (skip_current_object_value()) {
+        reset_current_key();
         return *this;
       }
     } catch (const std::bad_alloc&) {

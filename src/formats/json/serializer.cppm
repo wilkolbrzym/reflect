@@ -2944,16 +2944,25 @@ void stringify_to(std::string& out, const T& input,
 template <class T>
 engine::result<std::string> try_stringify(
     const T& input, const write_options& options = {}) {
-  if (options.pretty && options.indent > max_pretty_indent) {
-    return std::unexpected<engine::error>{engine::error{
-        0, "write_options::indent exceeds maximum supported value",
-        engine::error_code::out_of_range, 0, 0, {}}};
-  }
-  engine::result<engine::document> doc = engine::try_to_document(input);
-  if (!doc) {
-    return std::unexpected<engine::error>{std::move(doc.error())};
-  }
+  const auto invalid_indent = []() {
+    return engine::result<std::string>{
+        std::unexpect,
+        engine::error{0,
+                      "write_options::indent exceeds maximum supported value",
+                      engine::error_code::out_of_range, 0, 0, {}}};
+  };
+  const bool bad_indent =
+      options.pretty && options.indent > max_pretty_indent;
   if constexpr (detail::typed_supported_v<T>) {
+    // The direct typed paths validate write_options before conversion, matching
+    // stringify<T>. Types outside the flat path consult conversion first.
+    if (bad_indent) {
+      return invalid_indent();
+    }
+    engine::result<engine::document> doc = engine::try_to_document(input);
+    if (!doc) {
+      return std::unexpected<engine::error>{std::move(doc.error())};
+    }
     if (detail::is_default_write_options(options)) {
       std::string out;
       detail::write_typed_into(out, input);
@@ -2964,8 +2973,17 @@ engine::result<std::string> try_stringify(
       detail::write_typed_pretty_into(out, input, options);
       return out;
     }
+    return reflect::json::stringify(*doc, options);
+  } else {
+    engine::result<engine::document> doc = engine::try_to_document(input);
+    if (!doc) {
+      return std::unexpected<engine::error>{std::move(doc.error())};
+    }
+    if (bad_indent) {
+      return invalid_indent();
+    }
+    return reflect::json::stringify(*doc, options);
   }
-  return reflect::json::stringify(*doc, options);
 }
 
 }  // namespace reflect::json

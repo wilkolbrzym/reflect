@@ -1217,6 +1217,51 @@ void expect_borrowed_parity(const std::string& input,
       check(slot.empty(), "failed parse_into_borrowed resets document");
     }};
 
+// @test dom.borrowed.literal_key_lookup
+[[maybe_unused]] static const registrar test_dom_borrowed_literal_key_lookup{
+    "dom.borrowed.literal_key_lookup", [] {
+      parser facade;
+      padded_string buffer;
+      buffer.assign(
+          "{\"\":0,\"a\":1,\"ab\":2,\"abc\":3,\"abcd\":4,\"abcde\":5,"
+          "\"abcdef\":6,\"abcdefg\":7,\"abcdefgh\":8,\"abcdefghi\":9,"
+          "\"abcdefghijklmnop\":16,\"a\\u0000b\":31,"
+          "\"\\u0076alue\":32,\"text\":\"borrowed\"}");
+      auto parsed = facade.parse_borrowed(padded_string_view{buffer});
+      if (!parsed) {
+        fail("borrowed literal lookup parse failed: " +
+             reflect::test::describe(parsed.error()));
+      }
+      document doc = std::move(*parsed);
+      const auto root = doc.root();
+      check_eq(root[""].as_int64(), std::int64_t{0});
+      check_eq(root["a"].as_int64(), std::int64_t{1});
+      check_eq(root["ab"].as_int64(), std::int64_t{2});
+      check_eq(root["abc"].as_int64(), std::int64_t{3});
+      check_eq(root["abcd"].as_int64(), std::int64_t{4});
+      check_eq(root["abcde"].as_int64(), std::int64_t{5});
+      check_eq(root["abcdef"].as_int64(), std::int64_t{6});
+      check_eq(root["abcdefg"].as_int64(), std::int64_t{7});
+      check_eq(root["abcdefgh"].as_int64(), std::int64_t{8});
+      check_eq(root["abcdefghi"].as_int64(), std::int64_t{9});
+      check_eq(root["abcdefghijklmnop"].as_int64(), std::int64_t{16});
+      check_eq(root["a\0b"].as_int64(), std::int64_t{31});
+      check_eq(root[std::string_view{"a\0b", 3}].as_int64(),
+               std::int64_t{31});
+      check_eq(root["value"].as_int64(), std::int64_t{32});
+      check_eq(root[std::string_view{"value"}].as_int64(),
+               std::int64_t{32});
+      check_eq(root["text"].as_string(), "borrowed");
+      check(view_within_buffer(root["text"].as_string(), buffer),
+            "borrowed string keeps caller storage");
+      check_eq(root[std::string_view{"abcdefghijklmnop"}].as_int64(),
+               std::int64_t{16});
+      check(root["missing"].valid(), "missing key returns stored null");
+      check(root["missing"].is_null(), "missing key is null");
+      check(!root[std::string_view{"missing"}].is_int64(),
+            "missing runtime key is not integer");
+    }};
+
 // @test dom.borrowed.reuse_and_workspace
 [[maybe_unused]] static const registrar test_dom_borrowed_reuse_and_workspace{
     "dom.borrowed.reuse_and_workspace", [] {
