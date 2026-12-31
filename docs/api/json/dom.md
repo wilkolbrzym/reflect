@@ -313,7 +313,10 @@ handles and views remain safe to inspect, and borrowed-input slices remain
 subject to the input buffer lifetime. `parse_into`
 additionally reuses the caller-provided document's existing structural and
 text capacity across parses, avoiding allocations for same-shaped workloads;
-the returned document still owns its storage.
+the returned document still owns its storage. The full allocator contract,
+pool bounds, capacity-growth policy, failure semantics, and the rationale for
+deferring public allocator customization are in
+[design/allocator-contract.md](../../design/allocator-contract.md).
 
 `parse_borrowed` does not copy the whole input into the document text arena:
 only structural tables and decoded/escaped segments are allocated, and

@@ -39,7 +39,11 @@ roadmap records what exists and what comes next.
       (`engine::base<Base>` descriptors): experimental, merged opt-in API;
       includes virtual/non-virtual diamonds, base-only derived types,
       duplicate-name diagnostics, and DOM/on-demand/builder parity.
-- [ ] Allocator customization for large documents.
+- [x] Allocator contract for large documents: documented fixed bounded pooled
+      allocator, deterministic capacity reuse, allocation-failure behavior,
+      and why public customization is deferred
+      ([#493](https://github.com/wilkolbrzym/reflect/issues/493),
+      [design/allocator-contract.md](design/allocator-contract.md)).
 - [x] Zero-copy string views for unescaped input in DOM storage: borrowed DOM
       parses (`reflect.json.dom::parser::parse_borrowed` and
       `parse_into_borrowed`) expose unescaped strings, keys, and raw floating
@@ -120,7 +124,10 @@ roadmap records what exists and what comes next.
 ## Phase 5: advanced experiments
 
 - [ ] Evaluate P2996 compiler reflection as a GCC backend.
-- [ ] Evaluate allocator customization and further zero-copy input strategies.
+- [x] Evaluate allocator customization and further zero-copy input
+      strategies: fixed bounded pool contract documented, borrowed DOM parse
+      paths implemented, and allocator customization deferred pending measured
+      need.
 - [x] Add fuzzing for scanners, parsers, and format frontends (four Clang
       libFuzzer targets under `tests/fuzz/`).
 - [x] Publish reproducible benchmark methodology and comparisons

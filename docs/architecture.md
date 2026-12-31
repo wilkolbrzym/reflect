@@ -103,6 +103,12 @@ patch, pointer, dom, and format adapter modules.
 - `value` is a small view into its document
 - `builder` appends nodes bottom-up and returns node indices
 - `document` is move-only and owns its storage
+- node, element, member, and text arenas allocate through the fixed bounded
+  process-wide `detail::pooled_allocator`; no public allocator customization
+  is exposed. Capacity shaping is deterministic through `builder::reserve`,
+  `adopt`, `parse_into*`, borrowed parses, and `stringify_to`; the complete
+  contract, pool limits, failure behavior, and future extension constraints
+  are in [design/allocator-contract.md](design/allocator-contract.md)
 
 `value` accessors return the zero/empty value on a type mismatch. Missing keys
 and out-of-range indices return the null view. Object members can be read by
@@ -511,6 +517,5 @@ layout-compatible; consumers must rebuild. Class-specific notes are in
   beyond the in-test toy format?
 - Which parts of P2996 should become the GCC backend?
 - Should strings become zero-copy views into an owned input buffer?
-- What is the right allocator strategy for very large documents?
 - How should fuzzing corpora and benchmark baselines be versioned and
   refreshed as the comparison suite evolves?
