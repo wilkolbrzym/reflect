@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <functional>
 #include <stdexcept>
@@ -8,6 +9,11 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 import reflect;
 import reflect.test.harness;
@@ -1211,6 +1217,51 @@ void expect_borrowed_parity(const std::string& input,
       check(slot.empty(), "failed parse_into_borrowed resets document");
     }};
 
+// @test dom.borrowed.literal_key_lookup
+[[maybe_unused]] static const registrar test_dom_borrowed_literal_key_lookup{
+    "dom.borrowed.literal_key_lookup", [] {
+      parser facade;
+      padded_string buffer;
+      buffer.assign(
+          "{\"\":0,\"a\":1,\"ab\":2,\"abc\":3,\"abcd\":4,\"abcde\":5,"
+          "\"abcdef\":6,\"abcdefg\":7,\"abcdefgh\":8,\"abcdefghi\":9,"
+          "\"abcdefghijklmnop\":16,\"a\\u0000b\":31,"
+          "\"\\u0076alue\":32,\"text\":\"borrowed\"}");
+      auto parsed = facade.parse_borrowed(padded_string_view{buffer});
+      if (!parsed) {
+        fail("borrowed literal lookup parse failed: " +
+             reflect::test::describe(parsed.error()));
+      }
+      document doc = std::move(*parsed);
+      const auto root = doc.root();
+      check_eq(root[""].as_int64(), std::int64_t{0});
+      check_eq(root["a"].as_int64(), std::int64_t{1});
+      check_eq(root["ab"].as_int64(), std::int64_t{2});
+      check_eq(root["abc"].as_int64(), std::int64_t{3});
+      check_eq(root["abcd"].as_int64(), std::int64_t{4});
+      check_eq(root["abcde"].as_int64(), std::int64_t{5});
+      check_eq(root["abcdef"].as_int64(), std::int64_t{6});
+      check_eq(root["abcdefg"].as_int64(), std::int64_t{7});
+      check_eq(root["abcdefgh"].as_int64(), std::int64_t{8});
+      check_eq(root["abcdefghi"].as_int64(), std::int64_t{9});
+      check_eq(root["abcdefghijklmnop"].as_int64(), std::int64_t{16});
+      check_eq(root["a\0b"].as_int64(), std::int64_t{31});
+      check_eq(root[std::string_view{"a\0b", 3}].as_int64(),
+               std::int64_t{31});
+      check_eq(root["value"].as_int64(), std::int64_t{32});
+      check_eq(root[std::string_view{"value"}].as_int64(),
+               std::int64_t{32});
+      check_eq(root["text"].as_string(), "borrowed");
+      check(view_within_buffer(root["text"].as_string(), buffer),
+            "borrowed string keeps caller storage");
+      check_eq(root[std::string_view{"abcdefghijklmnop"}].as_int64(),
+               std::int64_t{16});
+      check(root["missing"].valid(), "missing key returns stored null");
+      check(root["missing"].is_null(), "missing key is null");
+      check(!root[std::string_view{"missing"}].is_int64(),
+            "missing runtime key is not integer");
+    }};
+
 // @test dom.borrowed.reuse_and_workspace
 [[maybe_unused]] static const registrar test_dom_borrowed_reuse_and_workspace{
     "dom.borrowed.reuse_and_workspace", [] {
@@ -1383,6 +1434,378 @@ void expect_borrowed_parity(const std::string& input,
       }
       check_eq(out.root().size(), std::size_t{3});
       check_eq(out.root()[2].as_int64(), std::int64_t{3});
+    }};
+
+#if defined(__unix__) || defined(__APPLE__)
+// Places payload at the end of a readable page followed by a PROT_NONE page
+// so any read past input.size() faults.
+class guarded_payload {
+ public:
+  explicit guarded_payload(std::string_view payload) {
+    const long raw_page = ::sysconf(_SC_PAGESIZE);
+    if (raw_page <= 0) {
+      return;
+    }
+    page_size_ = static_cast<std::size_t>(raw_page);
+    if (payload.size() > page_size_) {
+      return;
+    }
+    void* mapping = ::mmap(nullptr, page_size_ * 2, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mapping == MAP_FAILED) {
+      return;
+    }
+    mapping_ = mapping;
+    char* base = static_cast<char*>(mapping_);
+    if (::mprotect(base + page_size_, page_size_, PROT_NONE) != 0) {
+      close_mapping();
+      return;
+    }
+    char* const destination = base + page_size_ - payload.size();
+    data_ = destination;
+    size_ = payload.size();
+    if (!payload.empty()) {
+      std::memcpy(destination, payload.data(), payload.size());
+    }
+  }
+  ~guarded_payload() { close_mapping(); }
+  guarded_payload(const guarded_payload&) = delete;
+  guarded_payload& operator=(const guarded_payload&) = delete;
+
+  bool valid() const noexcept { return mapping_ != nullptr; }
+  std::string_view view() const noexcept {
+    return {data_, data_ == nullptr ? std::size_t{0} : size_};
+  }
+  void set_size(std::size_t size) noexcept { size_ = size; }
+
+ private:
+  void close_mapping() noexcept {
+    if (mapping_ != nullptr) {
+      ::munmap(mapping_, page_size_ * 2);
+      mapping_ = nullptr;
+    }
+  }
+
+  void* mapping_ = nullptr;
+  std::size_t page_size_ = 0;
+  const char* data_ = nullptr;
+  std::size_t size_ = 0;
+};
+#endif
+
+// @test dom.padded.tail_boundary_parity
+[[maybe_unused]] static const registrar test_dom_padded_tail_boundary_parity{
+    "dom.padded.tail_boundary_parity", [] {
+      parser facade;
+      for (std::size_t length = 0; length <= 130; ++length) {
+        std::string input = "{\"k\":\"";
+        input.append(length, 'a');
+        input += "\",\"n\":123}";
+        auto baseline = reflect::json::parse(input);
+        const padded_string padded{std::string_view{input}};
+        const padded_string_view view{padded};
+        auto via_padded = facade.parse(padded);
+        auto via_view = facade.parse(view);
+        auto via_borrowed = facade.parse_borrowed(view);
+        document slot;
+        auto via_into = facade.parse_into(slot, view);
+        if (!baseline || !via_padded || !via_view || !via_borrowed ||
+            !via_into) {
+          fail("padded tail parse failed at length " +
+               std::to_string(length));
+        }
+        expect_documents_equal(*via_padded, *baseline, "padded tail");
+        expect_documents_equal(*via_view, *baseline, "view tail");
+        expect_documents_equal(*via_borrowed, *baseline, "borrowed tail");
+        expect_documents_equal(slot, *baseline, "into tail");
+      }
+
+      // Padding bytes are only required to be readable, not zero. Fill them
+      // with quote, backslash, control, and non-ASCII bytes and verify every
+      // padded path masks them out identically.
+      for (std::size_t length = 0; length <= 96; ++length) {
+        std::string input = "\"";
+        input.append(length, 'b');
+        input += "\"";
+        auto baseline = reflect::json::parse(input);
+        std::vector<char> storage(input.size() +
+                                  padded_string::padding_bytes);
+        if (!input.empty()) {
+          std::memcpy(storage.data(), input.data(), input.size());
+        }
+        const unsigned char junk[] = {'"', '\\', 0x01, 0x1F,
+                                      0x80, 0xC3, '}', ','};
+        for (std::size_t i = input.size(); i < storage.size(); ++i) {
+          storage[i] = static_cast<char>(junk[i % sizeof(junk)]);
+        }
+        const padded_string_view view =
+            padded_string_view::borrow(storage.data(), input.size());
+        auto actual = facade.parse(view);
+        auto borrowed = facade.parse_borrowed(view);
+        if (!baseline || !actual || !borrowed) {
+          fail("garbage-padded parse failed at length " +
+               std::to_string(length));
+        }
+        expect_documents_equal(*actual, *baseline, "garbage padding parse");
+        expect_documents_equal(*borrowed, *baseline,
+                               "garbage padding borrowed");
+      }
+
+      // Error offsets and messages near 32/64-byte block boundaries.
+      for (std::size_t length = 0; length <= 130; ++length) {
+        const std::string variants[] = {
+            "\"" + std::string(length, 'a'),
+            "[\"" + std::string(length, 'a') + "\"\x01]",
+            "[\"" + std::string(length, 'a') + "\"\xC3]",
+            "[" + std::string(length, ' ') + "]",
+        };
+        for (const std::string& input : variants) {
+          auto baseline = reflect::json::parse(input);
+          const padded_string padded{std::string_view{input}};
+          auto actual = facade.parse(padded_string_view{padded});
+          auto borrowed = facade.parse_borrowed(padded_string_view{padded});
+          if (baseline.has_value() != actual.has_value() ||
+              baseline.has_value() != borrowed.has_value()) {
+            fail("padded error success mismatch at length " +
+                 std::to_string(length));
+          }
+          if (baseline) {
+            expect_documents_equal(*actual, *baseline, "error parity ok");
+          } else {
+            expect_errors_equal(actual.error(), baseline.error(),
+                                "padded error parity");
+            expect_errors_equal(borrowed.error(), baseline.error(),
+                                "padded borrowed error parity");
+          }
+        }
+      }
+
+#if defined(__unix__) || defined(__APPLE__)
+      // Unpadded parse paths must never read past input.size().
+      const std::string guarded_input =
+          "{\"k\":\"plain unpadded tail\",\"n\":[1,2,3]}";
+      guarded_payload guarded{std::string_view{guarded_input}};
+      if (guarded.valid()) {
+        guarded.set_size(guarded_input.size());
+        auto baseline = reflect::json::parse(guarded_input);
+        auto actual = reflect::json::parse(guarded.view());
+        auto facade_doc = facade.parse(guarded.view());
+        if (!baseline || !actual || !facade_doc) {
+          fail("guarded unpadded parse failed");
+        }
+        expect_documents_equal(*actual, *baseline, "guarded unpadded parse");
+        expect_documents_equal(*facade_doc, *baseline,
+                               "guarded facade unpadded parse");
+      }
+#endif
+    }};
+
+// @test dom.padded.edge_cases
+[[maybe_unused]] static const registrar test_dom_padded_edge_cases{
+    "dom.padded.edge_cases", [] {
+      parser facade;
+      const auto garbage_storage = [](std::string_view input,
+                                      unsigned seed) {
+        static constexpr unsigned char junk[] = {
+            '"',  '\\', 0x01, 0x1F, 0x80, 0xC3, '}',  ',',
+            '[',  ']',  '{',  ':',  '0',  't',  'r',  'u',
+            'e',  'n',  0xFF, 0xC0, 0x00, 0x7F, 0x0B, 0x06};
+        std::string storage(input.size() + padded_string::padding_bytes,
+                            '\0');
+        if (!input.empty()) {
+          std::memcpy(storage.data(), input.data(), input.size());
+        }
+        for (std::size_t i = input.size(); i < storage.size(); ++i) {
+          storage[i] = static_cast<char>(
+              junk[(i + static_cast<std::size_t>(seed) * 5U) %
+                   (sizeof(junk) / sizeof(junk[0]))]);
+        }
+        return storage;
+      };
+
+      const auto check_paths = [&](const std::string& input,
+                                   const parse_options& options,
+                                   std::string_view what) {
+        auto baseline = reflect::json::parse(input, options);
+        const padded_string padded{std::string_view{input}};
+        const padded_string_view owned_view{padded};
+        const std::string storage = garbage_storage(input, 1);
+        const padded_string_view junk_view =
+            padded_string_view::borrow(storage.data(), input.size());
+
+        auto check_doc = [&](const auto& actual, std::string_view path) {
+          if (baseline.has_value() != actual.has_value()) {
+            fail(std::string{what} + " " + std::string{path} +
+                 ": success mismatch for " + quote(input));
+          }
+          if (baseline) {
+            expect_documents_equal(*actual, *baseline,
+                                   std::string{what} + " " +
+                                       std::string{path});
+          } else {
+            expect_errors_equal(actual.error(), baseline.error(),
+                                std::string{what} + " " +
+                                    std::string{path});
+          }
+        };
+
+        check_doc(facade.parse(padded, options), "parse(padded)");
+        check_doc(facade.parse(owned_view, options), "parse(owned_view)");
+        check_doc(facade.parse(junk_view, options), "parse(junk_view)");
+        check_doc(facade.parse_borrowed(junk_view, options),
+                  "parse_borrowed(junk_view)");
+        check_doc(reflect::json::parser::parse_padded(junk_view.view(),
+                                                      options),
+                  "parser::parse_padded");
+        check_doc(reflect::json::parser::parse_borrowed_padded(
+                      junk_view.view(), options),
+                  "parser::parse_borrowed_padded");
+
+        document slot;
+        auto into = facade.parse_into(slot, junk_view, options);
+        if (baseline.has_value() != into.has_value()) {
+          fail(std::string{what} + " parse_into: success mismatch for " +
+               quote(input));
+        }
+        if (baseline) {
+          expect_documents_equal(slot, *baseline,
+                                 std::string{what} + " parse_into");
+        } else {
+          expect_errors_equal(into.error(), baseline.error(),
+                              std::string{what} + " parse_into");
+          check(slot.empty(), "failed padded parse_into resets document");
+        }
+
+        document borrowed_slot;
+        auto into_borrowed =
+            facade.parse_into_borrowed(borrowed_slot, junk_view, options);
+        if (baseline.has_value() != into_borrowed.has_value()) {
+          fail(std::string{what} +
+               " parse_into_borrowed: success mismatch for " +
+               quote(input));
+        }
+        if (baseline) {
+          expect_documents_equal(borrowed_slot, *baseline,
+                                 std::string{what} +
+                                     " parse_into_borrowed");
+        } else {
+          expect_errors_equal(into_borrowed.error(), baseline.error(),
+                              std::string{what} + " parse_into_borrowed");
+          check(borrowed_slot.empty(),
+                "failed padded parse_into_borrowed resets document");
+        }
+
+        document direct_slot;
+        auto direct_into = reflect::json::parser::parse_into_padded(
+            direct_slot, junk_view.view(), options);
+        if (baseline.has_value() != direct_into.has_value()) {
+          fail(std::string{what} +
+               " parser::parse_into_padded: success mismatch for " +
+               quote(input));
+        }
+        if (baseline) {
+          expect_documents_equal(direct_slot, *baseline,
+                                 std::string{what} +
+                                     " parser::parse_into_padded");
+        } else {
+          expect_errors_equal(direct_into.error(), baseline.error(),
+                              std::string{what} +
+                                  " parser::parse_into_padded");
+        }
+
+        document direct_borrowed_slot;
+        auto direct_into_borrowed =
+            reflect::json::parser::parse_into_borrowed_padded(
+                direct_borrowed_slot, junk_view.view(), options);
+        if (baseline.has_value() != direct_into_borrowed.has_value()) {
+          fail(std::string{what} +
+               " parser::parse_into_borrowed_padded: success mismatch for " +
+               quote(input));
+        }
+        if (baseline) {
+          expect_documents_equal(direct_borrowed_slot, *baseline,
+                                 std::string{what} +
+                                     " parser::parse_into_borrowed_padded");
+        } else {
+          expect_errors_equal(direct_into_borrowed.error(),
+                              baseline.error(),
+                              std::string{what} +
+                                  " parser::parse_into_borrowed_padded");
+        }
+      };
+
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      parse_options reject;
+      reject.duplicates = reflect::engine::format::duplicate_keys::reject;
+      parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      parse_options lenient_utf8;
+      lenient_utf8.validate_utf8 = false;
+      parse_options shallow;
+      shallow.max_depth = 3;
+      parse_options deep;
+      deep.max_depth = 4096;
+      const parse_options variants[] = {parse_options{}, trailing, reject,
+                                        first_wins, lenient_utf8, shallow};
+
+      const std::vector<std::string> inputs = {
+          "",
+          " ",
+          " \t\r\n ",
+          "null",
+          "true",
+          "{}",
+          "[]",
+          "{\"k\":\"v\"}",
+          "\"\\u0041\\n\\t\\\"\"",
+          "{\"a\":[1,true,null],\"b\":{\"c\":\"x\\ny\"}}",
+          "{\"a\":1,\"a\":2}",
+          "{\"\\u0061\":1,\"a\":2}",
+          "{} trailing",
+          "{} x",
+          "[1,]",
+          "{\"a\":1,}",
+          "{\"a\":}",
+          "{\"a\" 1}",
+          "01",
+          "1.",
+          "1e",
+          "1e999",
+          "-",
+          "\"unterminated",
+          "\"abc\\",
+          "\"bad escape \\q\"",
+          "\"\\uD800\"",
+          std::string("\"a\0b\"", 5),
+          std::string("null\0", 5),
+          std::string("{\"a\":1}\0", 8),
+      };
+      std::string invalid_utf8{"\""};
+      invalid_utf8.append(70, 'a');
+      invalid_utf8.push_back(static_cast<char>(0xC3));
+      invalid_utf8.push_back('"');
+      // Include boundary-length variants as separate inputs.
+      std::vector<std::string> all_inputs = inputs;
+      all_inputs.push_back(invalid_utf8);
+      all_inputs.push_back(build_nested_arrays(200));
+      all_inputs.push_back(build_large_records(64));
+      for (const std::size_t length : {31U, 32U, 33U, 63U, 64U, 65U}) {
+        all_inputs.push_back("\"" + std::string(length, 'e') + "\"");
+        all_inputs.push_back("[\"" + std::string(length, 'e') + "\"\x01]");
+      }
+
+      for (const std::string& input : all_inputs) {
+        for (const parse_options& options : variants) {
+          check_paths(input, options, "edge");
+        }
+      }
+
+      // Deep nesting under the raised depth cap and just over it.
+      check_paths(build_nested_arrays(1024), deep, "deep 1024");
+      check_paths(build_nested_arrays(1025), deep, "deep 1025");
+      check_paths(build_nested_arrays(513), parse_options{}, "deep 513");
     }};
 
 }  // namespace

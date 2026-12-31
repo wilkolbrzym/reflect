@@ -3240,6 +3240,23 @@ const chain_t<Level>& chain_level(const chain_t<7>& object) {
       check_eq(third.base_value, 31);
       check_eq(third.own_value, 32);
 
+      // Empty live names use the linear fallback and still match the empty key.
+      inherited_dynamic_base_name = "";
+      inherited_dynamic_derived_name = "own";
+      const dyn_inh_derived_t empty_dom =
+          document_extract_ok<dyn_inh_derived_t>(R"({"own":42,"":41})");
+      check_eq(empty_dom.base_value, 41);
+      check_eq(empty_dom.own_value, 42);
+      const dyn_inh_derived_t empty_od =
+          ondemand_parse_ok<dyn_inh_derived_t>(R"({"own":52,"":51})");
+      check_eq(empty_od.base_value, 51);
+      check_eq(empty_od.own_value, 52);
+      const auto empty_missing =
+          document_extract_error<dyn_inh_derived_t>(R"({"own":42})");
+      check_eq(empty_missing.code, reflect::engine::error_code::missing_field);
+      check_eq(empty_missing.message, std::string{"missing field ''"});
+      check_eq(empty_missing.path, std::string{"/"});
+
       // Runtime duplicate names still report duplicate_key before conversion.
       inherited_dynamic_base_name = "same_key";
       inherited_dynamic_derived_name = "same_key";

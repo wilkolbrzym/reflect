@@ -44,6 +44,41 @@ engine::result<void> parse_into_borrowed(
     const engine::format::parse_options& options, workspace& ws);
 engine::result<void> parse_into_borrowed(engine::document& out,
                                          std::string_view input);
+
+engine::result<engine::document> parse_padded(
+    std::string_view padded_input,
+    const engine::format::parse_options& options);
+engine::result<engine::document> parse_padded(
+    std::string_view padded_input,
+    const engine::format::parse_options& options, workspace& ws);
+engine::result<engine::document> parse_padded(std::string_view padded_input);
+
+engine::result<engine::document> parse_borrowed_padded(
+    std::string_view padded_input,
+    const engine::format::parse_options& options);
+engine::result<engine::document> parse_borrowed_padded(
+    std::string_view padded_input,
+    const engine::format::parse_options& options, workspace& ws);
+engine::result<engine::document> parse_borrowed_padded(
+    std::string_view padded_input);
+
+engine::result<void> parse_into_padded(
+    engine::document& out, std::string_view padded_input,
+    const engine::format::parse_options& options);
+engine::result<void> parse_into_padded(
+    engine::document& out, std::string_view padded_input,
+    const engine::format::parse_options& options, workspace& ws);
+engine::result<void> parse_into_padded(engine::document& out,
+                                       std::string_view padded_input);
+
+engine::result<void> parse_into_borrowed_padded(
+    engine::document& out, std::string_view padded_input,
+    const engine::format::parse_options& options);
+engine::result<void> parse_into_borrowed_padded(
+    engine::document& out, std::string_view padded_input,
+    const engine::format::parse_options& options, workspace& ws);
+engine::result<void> parse_into_borrowed_padded(
+    engine::document& out, std::string_view padded_input);
 ```
 
 `parse(input)` uses default `parse_options`. The options overload applies all
@@ -72,6 +107,20 @@ that referred to the previous contents of `out`; those handles remain safe to
 inspect as invalidated handles while they exist, and handles obtained after the
 call refer to the new document. `input` must not reference storage owned by
 `out`; copy such views before reusing their slot.
+
+The `*_padded` entry points have an exact buffer precondition: for every input
+size, including zero, the caller must provide at least `64` readable bytes
+starting at `padded_input.data() + padded_input.size()`. Those 64 bytes may
+contain any byte values and are not part of the document; padded tail loads
+read them and mask every padding bit out of tokens, validation, diagnostics,
+and offsets. With the precondition satisfied, each padded entry point returns
+exactly the same document or error as its non-padded counterpart on the same
+logical `padded_input` bytes, including error offset, code, message, line,
+column, and path. `parse_padded` produces an owning document;
+`parse_borrowed_padded` follows the borrowed lifetime contract above;
+`parse_into_padded` and `parse_into_borrowed_padded` follow the slot-reuse and
+failure-reset behavior above. The non-padded entry points never read past
+`input.size()` and require no padding.
 
 ## Behavior contract
 
@@ -147,7 +196,9 @@ call refer to the new document. `input` must not reference storage owned by
   document is destroyed, but raw key and string slices into a `parse_borrowed`
   input remain valid only while the caller-provided input buffer is alive.
 - `parse` without a workspace uses only local state and a local
-  `engine::builder`; concurrent calls are safe. Calls sharing a `workspace` are
+  `engine::builder`; concurrent calls are safe. The padded entry points only
+  add the caller-buffer readability precondition above; they do not change
+  thread-safety or lifetime rules. Calls sharing a `workspace` are
   not synchronized and require external synchronization. The returned document
   is immutable and safe for concurrent read-only access.
 - Allocation failures can propagate as `std::bad_alloc`; malformed input does

@@ -747,20 +747,26 @@ REFLECT_ALWAYS_INLINE std::uint32_t hash_key_bytes(
 
 // Cached per-type field lookup metadata. Built once per descriptor tuple on
 // first typed extraction, then reused by both the direct reader and the tape
-// reader. Structs with up to 64 fields get a direct first-character
-// dispatch; collisions fall back to a linear scan with identical
-// first-match semantics.
+// reader. Structs with up to 64 fields get a first-character dispatch; names
+// sharing a first byte use a deterministic hash table instead of a linear
+// scan. Collision metadata copies names once and checks them exactly per
+// object so dynamic reflect_fields hooks keep the linear fallback when live
+// names differ from the cached snapshot.
 struct field_metadata {
   static constexpr std::uint8_t no_field = 0xFF;
-  // Dispatch hint only. Descriptor names are intentionally not cached: a
-  // reflect_fields hook may return descriptors whose string_views refer to
-  // caller-owned runtime storage that changes between calls. We cache each
-  // name's (length, first byte) shape and verify the live shape snapshot per
-  // object; lookup_field also verifies the live candidate bytes and falls back
-  // to a full linear scan whenever the live shape or candidate differs.
+  static constexpr std::size_t max_fields = 64;
+  static constexpr std::size_t hash_table_size = 128;
+  static constexpr std::size_t hash_table_mask = hash_table_size - 1;
   std::array<std::int8_t, 256> unique_first{};
-  std::array<std::uint64_t, 64> name_shapes{};
+  std::int8_t first_empty = -1;
+  std::array<std::uint64_t, max_fields> name_shapes{};
+  std::array<std::uint32_t, max_fields> name_offsets{};
+  std::array<std::uint32_t, max_fields> name_lengths{};
+  std::string names_bytes;
+  std::array<std::uint8_t, hash_table_size> hash_slots{};
   std::size_t count = 0;
+  bool has_collisions = false;
+  bool usable = false;
 };
 
 inline std::uint64_t field_name_shape(std::string_view name) noexcept {
@@ -771,27 +777,75 @@ inline std::uint64_t field_name_shape(std::string_view name) noexcept {
   return (static_cast<std::uint64_t>(name.size()) << 8U) | first;
 }
 
+inline std::uint64_t field_name_hash(std::string_view name) noexcept {
+  std::uint64_t hash =
+      14695981039346656037ULL ^ static_cast<std::uint64_t>(name.size());
+  for (const char c : name) {
+    hash ^= static_cast<unsigned char>(c);
+    hash *= 1099511628211ULL;
+  }
+  hash ^= hash >> 33U;
+  hash *= 0xff51afd7ed558ccdULL;
+  hash ^= hash >> 33U;
+  return hash;
+}
+
 template <class Tuple, std::size_t... Index>
 field_metadata build_field_metadata(const Tuple& descriptors,
                                     std::index_sequence<Index...>) {
   field_metadata meta;
   meta.unique_first.fill(-1);
+  meta.hash_slots.fill(field_metadata::no_field);
   meta.count = sizeof...(Index);
-  const std::array<std::string_view, sizeof...(Index)> names{
-      std::get<Index>(descriptors).name...};
-  for (std::size_t i = 0; i < meta.count; ++i) {
-    meta.name_shapes[i] = field_name_shape(names[i]);
-    if (names[i].empty()) {
-      continue;
+  constexpr std::size_t count = sizeof...(Index);
+  if constexpr (count <= field_metadata::max_fields) {
+    const std::array<std::string_view, count> names{
+        std::get<Index>(descriptors).name...};
+    meta.usable = true;
+    for (std::size_t i = 0; i < count; ++i) {
+      const std::string_view name = names[i];
+      meta.name_shapes[i] = field_name_shape(name);
+      if (name.empty()) {
+        if (meta.first_empty < 0) {
+          meta.first_empty = static_cast<std::int8_t>(i);
+        }
+        continue;
+      }
+      const unsigned char first =
+          static_cast<unsigned char>(name.front());
+      const std::int8_t slot = meta.unique_first[first];
+      if (slot == -1) {
+        meta.unique_first[first] = static_cast<std::int8_t>(i);
+      } else if (slot >= 0) {
+        meta.unique_first[first] = -2;
+        meta.has_collisions = true;
+      }
     }
-    const unsigned char first =
-        static_cast<unsigned char>(names[i].front());
-    const std::int8_t slot = meta.unique_first[first];
-    if (slot == -1) {
-      meta.unique_first[first] = static_cast<std::int8_t>(i);
-    } else if (slot >= 0) {
-      meta.unique_first[first] = -2;
+    if (meta.has_collisions) {
+      std::size_t total_bytes = 0;
+      for (const std::string_view name : names) {
+        total_bytes += name.size();
+      }
+      meta.names_bytes.reserve(total_bytes);
+      for (std::size_t i = 0; i < count; ++i) {
+        const std::string_view name = names[i];
+        meta.name_offsets[i] =
+            static_cast<std::uint32_t>(meta.names_bytes.size());
+        meta.name_lengths[i] = static_cast<std::uint32_t>(name.size());
+        if (!name.empty()) {
+          meta.names_bytes.append(name.data(), name.size());
+        }
+        std::size_t slot = static_cast<std::size_t>(
+                               field_name_hash(name)) &
+                           field_metadata::hash_table_mask;
+        while (meta.hash_slots[slot] != field_metadata::no_field) {
+          slot = (slot + 1U) & field_metadata::hash_table_mask;
+        }
+        meta.hash_slots[slot] = static_cast<std::uint8_t>(i);
+      }
     }
+  } else {
+    meta.names_bytes.clear();
   }
   return meta;
 }
@@ -820,11 +874,25 @@ template <std::size_t Count>
 inline bool field_names_match_metadata(
     const field_metadata& meta,
     const std::array<std::string_view, Count>& names) noexcept {
-  if (meta.count != Count) {
+  if (!meta.usable || meta.count != Count) {
     return false;
   }
   for (std::size_t i = 0; i < Count; ++i) {
     if (field_name_shape(names[i]) != meta.name_shapes[i]) {
+      return false;
+    }
+  }
+  if (!meta.has_collisions) {
+    return true;
+  }
+  for (std::size_t i = 0; i < Count; ++i) {
+    const std::uint32_t length = meta.name_lengths[i];
+    if (names[i].size() != length) {
+      return false;
+    }
+    if (length != 0 &&
+        !bytes_equal(names[i].data(),
+                     meta.names_bytes.data() + meta.name_offsets[i], length)) {
       return false;
     }
   }
@@ -844,6 +912,10 @@ inline std::uint8_t lookup_field(
     return field_metadata::no_field;
   } else {
     if (key.empty()) {
+      if (names_match && meta.first_empty >= 0 &&
+          static_cast<std::size_t>(meta.first_empty) < Count) {
+        return static_cast<std::uint8_t>(meta.first_empty);
+      }
       for (std::size_t i = 0; i < Count; ++i) {
         if (names[i].empty()) {
           return static_cast<std::uint8_t>(i);
@@ -851,20 +923,42 @@ inline std::uint8_t lookup_field(
       }
       return field_metadata::no_field;
     }
-    const std::int8_t hint =
-        meta.unique_first[static_cast<unsigned char>(key.front())];
-    if (names_match && hint != -2) {
-      if (hint < 0 || static_cast<std::size_t>(hint) >= Count) {
+    if (names_match) {
+      const std::int8_t hint =
+          meta.unique_first[static_cast<unsigned char>(key.front())];
+      if (hint != -2) {
+        if (hint < 0 || static_cast<std::size_t>(hint) >= Count) {
+          return field_metadata::no_field;
+        }
+        const std::size_t index = static_cast<std::size_t>(hint);
+        const std::string_view name = names[index];
+        if (name.size() == key.size() && !name.empty() &&
+            name.front() == key.front() &&
+            bytes_equal(name.data(), key.data(), key.size())) {
+          return static_cast<std::uint8_t>(index);
+        }
         return field_metadata::no_field;
       }
-      const std::size_t index = static_cast<std::size_t>(hint);
-      const std::string_view name = names[index];
-      if (name.size() == key.size() && !name.empty() &&
-          name.front() == key.front() &&
-          bytes_equal(name.data(), key.data(), key.size())) {
-        return static_cast<std::uint8_t>(index);
+      if (meta.has_collisions) {
+        std::size_t slot = static_cast<std::size_t>(
+                               field_name_hash(key)) &
+                           field_metadata::hash_table_mask;
+        for (;;) {
+          const std::uint8_t index = meta.hash_slots[slot];
+          if (index == field_metadata::no_field) {
+            return field_metadata::no_field;
+          }
+          if (static_cast<std::size_t>(index) < Count) {
+            const std::string_view name = names[index];
+            if (name.size() == key.size() && !name.empty() &&
+                name.front() == key.front() &&
+                bytes_equal(name.data(), key.data(), key.size())) {
+              return index;
+            }
+          }
+          slot = (slot + 1U) & field_metadata::hash_table_mask;
+        }
       }
-      return field_metadata::no_field;
     }
     for (std::size_t i = 0; i < Count; ++i) {
       const std::string_view name = names[i];

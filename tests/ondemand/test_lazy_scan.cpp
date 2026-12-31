@@ -20,9 +20,11 @@ import reflect.test.harness;
 using reflect::engine::error;
 using reflect::engine::format::duplicate_keys;
 using reflect::engine::format::parse_options;
+using reflect::json::lazy::cursor;
 using reflect::json::lazy::cursor_status;
 using reflect::json::lazy::event;
 using reflect::json::lazy::lazy_document;
+using reflect::json::lazy::view;
 using reflect::json::scanner::structural_index;
 using reflect::json::scanner::token;
 using reflect::json::scanner::token_kind;
@@ -702,6 +704,117 @@ void expect_lazy_parity(std::string_view input, const parse_options& options,
       check(cursor.next(item) == cursor_status::error, "error at oops");
       check(cursor.fell_back(), "error used canonical fallback");
     }};
+
+// @test lazy_scan.move_invalidates_views_and_cursors
+[[maybe_unused]] static const registrar
+    test_lazy_scan_move_invalidates_views_and_cursors{
+        "lazy_scan.move_invalidates_views_and_cursors", [] {
+          const std::string first_input =
+              "{\"pad\":\"" + std::string(80, 'p') +
+              "\",\"target\":\"old\"}";
+          auto first = lazy_document::scan(first_input);
+          if (!first) {
+            fail("first lazy scan failed");
+          }
+          auto first_root = first->root();
+          if (!first_root) {
+            fail("first root failed");
+          }
+          auto target = (*first_root).find_field("target");
+          if (!target || !target->has_value()) {
+            fail("first target lookup failed");
+          }
+          view old_root = *first_root;
+          view old_target = **target;
+          check_eq(old_root.source(), std::string_view{first_input});
+          check_eq(old_target.as_string(), std::string_view{"old"});
+          event walked{};
+          cursor old_walker{*first};
+          check(old_walker.next(walked) == cursor_status::event,
+                "first walker must emit root event");
+
+          const std::string second_input = "{\"a\":1}";
+          auto second = lazy_document::scan(second_input);
+          if (!second) {
+            fail("second lazy scan failed");
+          }
+          auto second_root = second->root();
+          if (!second_root) {
+            fail("second root failed");
+          }
+          view second_view = *second_root;
+          cursor second_walker{*second};
+          check(second_walker.next(walked) == cursor_status::event,
+                "second walker must emit root event");
+
+          *first = std::move(*second);
+          check(!old_root.valid(),
+                "move assignment must invalidate overwritten target views");
+          check(!old_target.valid(),
+                "move assignment must invalidate nested target views");
+          check(old_root.source().empty(),
+                "invalidated view source must be empty");
+          check(old_root.current_location() == nullptr,
+                "invalidated view location must be null");
+          check(old_root.kind() == token_kind::null_value,
+                "invalidated view kind must be null");
+          check(old_root.raw().empty() && old_target.raw_string().empty(),
+                "invalidated view raw accessors must be empty");
+          check(old_target.as_string().empty(),
+                "invalidated view string accessor must be empty");
+          auto stale_get = old_target.get_string();
+          check(!stale_get.has_value(),
+                "invalidated view checked getter must fail");
+          auto stale_count = old_root.count_elements();
+          check(stale_count && *stale_count == 0,
+                "invalidated view count must be zero");
+          auto stale_field = old_root.find_field("target");
+          check(stale_field && !stale_field->has_value(),
+                "invalidated view lookup must be empty");
+          check(old_walker.next(walked) == cursor_status::end,
+                "move assignment must invalidate target cursors");
+          check(!second_view.valid(),
+                "move assignment must invalidate source views");
+          check(second_walker.next(walked) == cursor_status::end,
+                "move assignment must invalidate source cursors");
+
+          auto new_root = first->root();
+          if (!new_root) {
+            fail("destination root after move assignment failed");
+          }
+          auto a = (*new_root).find_field("a");
+          if (!a || !a->has_value() || (*a)->as_int64() != 1) {
+            fail("destination content after move assignment is wrong");
+          }
+
+          const std::string third_input = "{\"v\":\"third\"}";
+          auto third = lazy_document::scan(third_input);
+          if (!third) {
+            fail("third lazy scan failed");
+          }
+          auto third_root = third->root();
+          if (!third_root) {
+            fail("third root failed");
+          }
+          view third_view = *third_root;
+          cursor third_walker{*third};
+          check(third_walker.next(walked) == cursor_status::event,
+                "third walker must emit root event");
+          lazy_document moved{std::move(*third)};
+          check(!third_view.valid(),
+                "move construction must invalidate source views");
+          check(third_walker.next(walked) == cursor_status::end,
+                "move construction must invalidate source cursors");
+          auto moved_root = moved.root();
+          if (!moved_root) {
+            fail("moved document root failed");
+          }
+          auto v = (*moved_root).find_field("v");
+          if (!v || !v->has_value() ||
+              (*v)->as_string() != std::string_view{"third"}) {
+            fail("moved document content is wrong");
+          }
+        }};
 
 // @test lazy_scan.duplicate_keys_semantics
 [[maybe_unused]] static const registrar test_lazy_scan_duplicate_keys_semantics{

@@ -81,8 +81,13 @@ auto reflect_enum(const Mode&) {
   process.
 - Descriptor `name` string_views are used during conversion; they may refer to
   runtime storage, but must remain valid for the duration of each conversion
-  call. Cached per-descriptor metadata stores only name length/first-byte shapes
-  and verifies live bytes during lookup.
+  call. Cached per-descriptor metadata stores each name's length and first byte;
+  when two names share a first byte it also stores a one-time copy of the
+  declared names and a deterministic open-addressing hash table so collisions
+  resolve without a linear member walk. Lookup still compares live name bytes,
+  and hooks whose live names differ from the cached snapshot fall back to a
+  linear scan, preserving exact results and duplicate/missing-field diagnostics
+  for caller-owned runtime storage that changes between calls.
 
 Compile-time validation of `reflect_bases` and `reflect_fields` rejects
 malformed tuple results, non-base descriptors, cyclic base hierarchies, and

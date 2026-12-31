@@ -275,18 +275,20 @@ class parser {
     return reflect::json::parser::parse(input, options, workspace_);
   }
   engine::result<document> parse(const padded_string& input) const {
-    return parse(input.view());
+    return parse(padded_string_view{input});
   }
   engine::result<document> parse(padded_string_view input) const {
-    return parse(input.view());
+    return reflect::json::parser::parse_padded(input.view(), options_,
+                                               workspace_);
   }
   engine::result<document> parse(const padded_string& input,
                                  const parse_options& options) const {
-    return parse(input.view(), options);
+    return parse(padded_string_view{input}, options);
   }
   engine::result<document> parse(padded_string_view input,
                                  const parse_options& options) const {
-    return parse(input.view(), options);
+    return reflect::json::parser::parse_padded(input.view(), options,
+                                               workspace_);
   }
 
   // Zero-copy parse from a caller-owned padded buffer. Unescaped strings,
@@ -298,13 +300,13 @@ class parser {
   // padded_string_view rejects temporaries, so accidental dangling buffers
   // are caught at compile time.
   engine::result<document> parse_borrowed(padded_string_view input) const {
-    return reflect::json::parser::parse_borrowed(input.view(), options_,
-                                                 workspace_);
+    return reflect::json::parser::parse_borrowed_padded(
+        input.view(), options_, workspace_);
   }
   engine::result<document> parse_borrowed(
       padded_string_view input, const parse_options& options) const {
-    return reflect::json::parser::parse_borrowed(input.view(), options,
-                                                 workspace_);
+    return reflect::json::parser::parse_borrowed_padded(input.view(), options,
+                                                        workspace_);
   }
 
   // Parse into an existing document slot, reusing its node, element, member,
@@ -321,25 +323,27 @@ class parser {
   }
   engine::result<void> parse_into(document& out,
                                   padded_string_view input) const {
-    return parse_into(out, input.view());
+    return reflect::json::parser::parse_into_padded(out, input.view(),
+                                                    options_, workspace_);
   }
   engine::result<void> parse_into(document& out, padded_string_view input,
                                   const parse_options& options) const {
-    return parse_into(out, input.view(), options);
+    return reflect::json::parser::parse_into_padded(out, input.view(), options,
+                                                    workspace_);
   }
   // Borrowed variant of parse_into(): `out` references the caller's buffer
   // under the same lifetime contract as parse_borrowed() while reusing `out`'s
   // structural capacity. On failure `out` is reset to an empty document.
   engine::result<void> parse_into_borrowed(document& out,
                                            padded_string_view input) const {
-    return reflect::json::parser::parse_into_borrowed(out, input.view(),
-                                                      options_, workspace_);
+    return reflect::json::parser::parse_into_borrowed_padded(
+        out, input.view(), options_, workspace_);
   }
   engine::result<void> parse_into_borrowed(
       document& out, padded_string_view input,
       const parse_options& options) const {
-    return reflect::json::parser::parse_into_borrowed(out, input.view(),
-                                                      options, workspace_);
+    return reflect::json::parser::parse_into_borrowed_padded(
+        out, input.view(), options, workspace_);
   }
 
   // Scanner-based validation with the stored options. Semantics match

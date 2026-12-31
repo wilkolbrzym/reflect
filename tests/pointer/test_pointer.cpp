@@ -1039,6 +1039,70 @@ void expect_resolve_int(const document& doc, std::string_view pointer,
       }
     }};
 
+// @test api.pointer.set_isolates_selected_branch
+[[maybe_unused]] static const registrar test_pointer_set_branch_isolation{
+    "api.pointer.set_isolates_selected_branch", [] {
+      const document values = parse_ok(R"json({"n9":9})json");
+      const value n9 = values.root()["n9"];
+
+      const document nested = parse_ok(
+          R"json({"a":{"x":1,"y":2},"b":{"x":3,"y":4}})json");
+      auto object_set = set(nested, "/a/x", n9);
+      check(object_set.has_value(), "nested object set succeeds");
+      if (object_set) {
+        expect_int(resolve(*object_set, "/a/x").value_or(value{}), 9,
+                   "selected nested object member updated");
+        expect_int(resolve(*object_set, "/a/y").value_or(value{}), 2,
+                   "selected nested object sibling retained");
+        expect_int(resolve(*object_set, "/b/x").value_or(value{}), 3,
+                   "other branch key position retained");
+        expect_int(resolve(*object_set, "/b/y").value_or(value{}), 4,
+                   "other branch member retained");
+        expect_int(resolve(nested, "/a/x").value_or(value{}), 1,
+                   "source nested object unchanged");
+      }
+
+      const document arrays = parse_ok(
+          R"json({"a":[1,2],"b":[3,4]})json");
+      auto array_set = set(arrays, "/a/0", n9);
+      check(array_set.has_value(), "nested array set succeeds");
+      if (array_set) {
+        expect_int(resolve(*array_set, "/a/0").value_or(value{}), 9,
+                   "selected nested array element updated");
+        expect_int(resolve(*array_set, "/a/1").value_or(value{}), 2,
+                   "selected nested array sibling retained");
+        expect_int(resolve(*array_set, "/b/0").value_or(value{}), 3,
+                   "other branch array index retained");
+        expect_int(resolve(*array_set, "/b/1").value_or(value{}), 4,
+                   "other branch array element retained");
+      }
+
+      const document mixed = parse_ok(
+          R"json({"left":{"items":[{"k":1},{"k":2}]},)json"
+          R"json("right":{"items":[{"k":3},{"k":4}]}})json");
+      auto mixed_set = set(mixed, "/left/items/0/k", n9);
+      check(mixed_set.has_value(), "deep mixed set succeeds");
+      if (mixed_set) {
+        expect_int(resolve(*mixed_set, "/left/items/0/k").value_or(value{}),
+                   9, "selected deep member updated");
+        expect_int(resolve(*mixed_set, "/left/items/1/k").value_or(value{}),
+                   2, "selected array sibling retained");
+        expect_int(resolve(*mixed_set, "/right/items/0/k").value_or(value{}),
+                   3, "other deep branch retained");
+        expect_int(resolve(*mixed_set, "/right/items/1/k").value_or(value{}),
+                   4, "other deep array element retained");
+      }
+
+      auto token_set = set(nested, token_sequence{"a", "x"}, n9);
+      check(token_set.has_value(), "token sequence branch set succeeds");
+      if (token_set) {
+        expect_int(resolve(*token_set, "/a/x").value_or(value{}), 9,
+                   "token sequence selected member updated");
+        expect_int(resolve(*token_set, "/b/x").value_or(value{}), 3,
+                   "token sequence other branch retained");
+      }
+    }};
+
 // @test api.pointer.shared_walker_parity
 [[maybe_unused]] static const registrar test_pointer_shared_walker_parity{
     "api.pointer.shared_walker_parity", [] {
