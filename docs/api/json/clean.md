@@ -59,6 +59,12 @@ struct digest {
 `indent exceeds maximum supported value` at offset 0, line 0, and column 0.
 This validation runs before input parsing.
 
+`canonical_options::ascii_only` is the canonical cleanup spelling for the
+same output choice as `write_options::escape_non_ascii`. A future breaking
+rename of `ascii_only` to `escape_non_ascii` is planned; when it happens,
+migrate `.ascii_only = true` to `.escape_non_ascii = true`. The field is not
+renamed in the current API.
+
 ## Functions
 
 ```cpp

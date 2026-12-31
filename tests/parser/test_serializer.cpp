@@ -4720,4 +4720,83 @@ auto reflect_fields(const serializer_typed_indent_payload&) {
           check_eq(ignored_out, "[1,2]\n");
         }};
 
+// @test serializer.validate_write_options
+[[maybe_unused]] static const registrar test_serializer_validate_write_options{
+    "serializer.validate_write_options", [] {
+      using reflect::json::write_options;
+      const auto expect_valid = [](const write_options& options,
+                                   const char* what) {
+        const auto validation =
+            reflect::json::validate_write_options(options);
+        check(validation.has_value(), what);
+      };
+      expect_valid(write_options{}, "default options are valid");
+      write_options compact_huge;
+      compact_huge.indent = std::numeric_limits<std::size_t>::max();
+      expect_valid(compact_huge, "indent is ignored when pretty is false");
+      write_options max_pretty;
+      max_pretty.pretty = true;
+      max_pretty.indent = reflect::json::max_pretty_indent;
+      expect_valid(max_pretty, "max pretty indent is valid");
+      write_options zero_pretty;
+      zero_pretty.pretty = true;
+      zero_pretty.indent = 0;
+      expect_valid(zero_pretty, "zero pretty indent is valid");
+
+      const std::size_t rejected_indents[] = {
+          reflect::json::max_pretty_indent + 1U,
+          std::numeric_limits<std::size_t>::max(),
+      };
+      for (const std::size_t indent : rejected_indents) {
+        write_options options;
+        options.pretty = true;
+        options.indent = indent;
+        const auto validation =
+            reflect::json::validate_write_options(options);
+        check(!validation.has_value(),
+              "oversized pretty indent is rejected");
+        if (validation) {
+          continue;
+        }
+        const auto& expected = validation.error();
+        check_eq(expected.code, reflect::engine::error_code::out_of_range);
+        check_eq(
+            expected.message,
+            std::string{"write_options::indent exceeds maximum supported value"});
+        check_eq(expected.offset, std::size_t{0});
+        check_eq(expected.line, std::uint32_t{0});
+        check_eq(expected.column, std::uint32_t{0});
+        check(expected.path.empty(), "validation error has empty path");
+        check(!expected.has_location(), "validation error is unlocated");
+
+        const auto fallible = reflect::json::try_stringify(
+            std::string_view{"x"}, options);
+        check(!fallible.has_value(),
+              "try_stringify rejects oversized pretty indent");
+        if (!fallible) {
+          check_eq(fallible.error().code, expected.code);
+          check_eq(fallible.error().message, expected.message);
+          check_eq(fallible.error().offset, expected.offset);
+          check_eq(fallible.error().line, expected.line);
+          check_eq(fallible.error().column, expected.column);
+          check_eq(fallible.error().path, expected.path);
+        }
+
+        reflect::json::clean::pretty_options clean_options;
+        clean_options.indent = indent;
+        const auto cleaned =
+            reflect::json::clean::pretty("[1]", clean_options);
+        check(!cleaned.has_value(),
+              "clean::pretty rejects oversized indent");
+        if (!cleaned) {
+          check_eq(cleaned.error().code, expected.code);
+          check_eq(cleaned.error().offset, std::size_t{0});
+          check_eq(cleaned.error().line, std::uint32_t{0});
+          check_eq(cleaned.error().column, std::uint32_t{0});
+          check_eq(cleaned.error().message,
+                   std::string{"indent exceeds maximum supported value"});
+        }
+      }
+    }};
+
 }  // namespace

@@ -119,6 +119,8 @@ struct error {
   error(std::size_t offset, std::string message, error_code code,
         std::uint32_t line = 0, std::uint32_t column = 0,
         std::string path = {});
+
+  bool has_location() const noexcept;
 };
 ```
 
@@ -129,6 +131,10 @@ struct error {
   Columns count bytes, not Unicode code points; only `\n` starts a new line.
 - `path`: pointer-like path with `~0` for `~` and `~1` for `/`, for example
   `/address/zip` or `/scores/1`.
+- `has_location()` returns `line != 0`. `line == 0` is the unlocated sentinel;
+  `offset == 0` can be a real location at byte 0 or an unlocated fallback, so
+  callers that need to distinguish the two must check `has_location()` rather
+  than `offset`.
 
 ### `locate_error`
 
