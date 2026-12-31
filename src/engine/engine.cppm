@@ -1724,8 +1724,8 @@ class document {
     std::uint32_t root_ = 0;
     storage* pool_next = nullptr;
 
-    const char* resolve_text_pointer(std::uint32_t offset,
-                                     std::uint32_t length) const noexcept {
+    REFLECT_ALWAYS_INLINE const char* resolve_text_pointer(
+        std::uint32_t offset, std::uint32_t length) const noexcept {
       if (length == 0) {
         return nullptr;
       }
@@ -1743,8 +1743,8 @@ class document {
       return text_.data() + offset;
     }
 
-    std::string_view resolve_text(std::uint32_t offset,
-                                  std::uint32_t length) const noexcept {
+    REFLECT_ALWAYS_INLINE std::string_view resolve_text(
+        std::uint32_t offset, std::uint32_t length) const noexcept {
       const char* const pointer = resolve_text_pointer(offset, length);
       return pointer == nullptr ? std::string_view{}
                                 : std::string_view{pointer, length};
@@ -1820,8 +1820,26 @@ class document {
   static storage* acquire_storage();
   static void release_storage(storage* entry) noexcept;
   static control* acquire_control();
-  static void retain_control_ref(control* entry) noexcept;
-  static void release_control_ref(control* entry) noexcept;
+  REFLECT_ALWAYS_INLINE static void retain_control_ref(control* entry) noexcept;
+  REFLECT_ALWAYS_INLINE static void release_control_ref(control* entry) noexcept;
+  REFLECT_NOINLINE static void release_control_ref_slow(control* entry) noexcept {
+    entry->valid.store(false, std::memory_order_release);
+    storage* const data = entry->data;
+    entry->data = nullptr;
+    entry->refs.store(0, std::memory_order_relaxed);
+    release_storage(data);
+    metadata_pool_state& pool = metadata_pool();
+    lock_metadata_pool(pool);
+    if (pool.control_count < metadata_pool_limit) {
+      entry->pool_next = pool.control_free;
+      pool.control_free = entry;
+      ++pool.control_count;
+      unlock_metadata_pool(pool);
+      return;
+    }
+    unlock_metadata_pool(pool);
+    delete entry;
+  }
 
   void publish_control();
   void release_state() noexcept;
@@ -1940,35 +1958,22 @@ inline document::control* document::acquire_control() {
   return fresh;
 }
 
-inline void document::retain_control_ref(control* entry) noexcept {
+REFLECT_ALWAYS_INLINE void document::retain_control_ref(
+    control* entry) noexcept {
   if (entry != nullptr) {
     entry->refs.fetch_add(1, std::memory_order_relaxed);
   }
 }
 
-inline void document::release_control_ref(control* entry) noexcept {
+REFLECT_ALWAYS_INLINE void document::release_control_ref(
+    control* entry) noexcept {
   if (entry == nullptr) {
     return;
   }
   if (entry->refs.fetch_sub(1, std::memory_order_acq_rel) != 1U) {
     return;
   }
-  entry->valid.store(false, std::memory_order_release);
-  storage* const data = entry->data;
-  entry->data = nullptr;
-  entry->refs.store(0, std::memory_order_relaxed);
-  release_storage(data);
-  metadata_pool_state& pool = metadata_pool();
-  lock_metadata_pool(pool);
-  if (pool.control_count < metadata_pool_limit) {
-    entry->pool_next = pool.control_free;
-    pool.control_free = entry;
-    ++pool.control_count;
-    unlock_metadata_pool(pool);
-    return;
-  }
-  unlock_metadata_pool(pool);
-  delete entry;
+  release_control_ref_slow(entry);
 }
 
 inline void document::publish_control() {
@@ -2051,18 +2056,18 @@ inline void document::sanitize_dom(std::uint32_t site_id) const {
 class value {
  public:
   value() noexcept = default;
-  value(const value& other) noexcept
+  REFLECT_ALWAYS_INLINE value(const value& other) noexcept
       : control_(other.control_), node_(other.node_) {
     if (control_ != nullptr) {
       document::retain_control_ref(control_);
     }
   }
-  value(value&& other) noexcept
+  REFLECT_ALWAYS_INLINE value(value&& other) noexcept
       : control_(other.control_), node_(other.node_) {
     other.control_ = nullptr;
     other.node_ = nullptr;
   }
-  value& operator=(const value& other) noexcept {
+  REFLECT_ALWAYS_INLINE value& operator=(const value& other) noexcept {
     if (this != &other) {
       if (control_ != nullptr) {
         document::release_control_ref(control_);
@@ -2075,7 +2080,7 @@ class value {
     }
     return *this;
   }
-  value& operator=(value&& other) noexcept {
+  REFLECT_ALWAYS_INLINE value& operator=(value&& other) noexcept {
     if (this != &other) {
       if (control_ != nullptr) {
         document::release_control_ref(control_);
@@ -2087,7 +2092,7 @@ class value {
     }
     return *this;
   }
-  ~value() {
+  REFLECT_ALWAYS_INLINE ~value() {
     if (control_ != nullptr) {
       document::release_control_ref(control_);
     }
@@ -2604,7 +2609,7 @@ REFLECT_ALWAYS_INLINE std::string_view value::key_view(
   return string_view_for(member.key_offset, member.key_length);
 }
 
-inline const document::member* value::find_member(
+REFLECT_ALWAYS_INLINE const document::member* value::find_member(
     std::string_view key) const noexcept {
   const auto* node = raw();
   if (node == nullptr || node->type != kind::object) {
@@ -2869,7 +2874,7 @@ inline bool value::contains(std::string_view key) const noexcept {
   return find_member(key) != nullptr;
 }
 
-inline value value::operator[](std::string_view key) const noexcept {
+REFLECT_ALWAYS_INLINE value value::operator[](std::string_view key) const noexcept {
   if (const auto* member = find_member(key)) {
     const document::storage* const data = control_->data;
     const std::size_t node_total = data->nodes_.size();
