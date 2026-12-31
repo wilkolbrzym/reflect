@@ -128,6 +128,13 @@ Not implemented in this slice, or intentionally different from the proposal:
   zero-copy; borrowed DOM parses expose unescaped strings, keys, and raw
   floating-point tokens as views into the caller's padded buffer). DOM lookup
   is linear, not an O(1) object index.
+- Allocator customization from P4 is not part of the current API. Engine DOM
+  storage and builder output use the fixed bounded process-wide
+  `detail::pooled_allocator`; callers shape large documents with deterministic
+  capacity hints and reuse (`builder::reserve`, `adopt`, `parse_into`/
+  `parse_into_borrowed`, borrowed parses, and `stringify_to`) rather than a
+  custom allocator. Guarantees, limits, rationale, and future extension
+  constraints are in [allocator-contract.md](allocator-contract.md).
 - Reflection field policies (`field_policy`, `type_options`, `reflect_options`),
   unknown-field rejection, missing-key defaults, automatic P2996 reflection,
   and integral/enum map keys remain unimplemented. `unknown_field` is reserved
@@ -406,6 +413,10 @@ engine::result<engine::value> find_path(const engine::value&,
   and unmodified while the document lives); escaped text is still decoded into
   document-owned storage. Object lookup is linear; the proposed O(1) object
   index was not implemented.
+- Document and builder allocation is not customizable: node, element, member,
+  and text arenas use the fixed bounded process-wide pool, while capacity reuse
+  is controlled through `builder::reserve`, `adopt`, `parse_into*`, and
+  borrowed parses. See [allocator-contract.md](allocator-contract.md).
 - Checked `get<T>`/`get_path<T>`/`find_path` are JSON-layer free functions that
   convert through `engine::from_value<T>`; parity helpers
   (`get_array`/`get_object`/`get_bool`/`get_int64`/`get_double`/`get_string`/
@@ -673,5 +684,7 @@ including where Reflect leads or trails each library by operation and payload.
    compile-time `string_view` member rejection.
 4. P3: AVX2/AVX-512BW/NEON targets behind `with_best_isa` with benchmark gates, `verify()`,
    policy extraction and a second format module to prove extensibility.
-5. P4: optional P2996 automatic reflection (GCC), allocator customization, fuzzing,
-   canonical output, large-document benchmarks.
+5. P4: optional P2996 automatic reflection (GCC), allocator customization
+   (deferred; fixed pooled allocator contract documented in
+   [allocator-contract.md](allocator-contract.md)), fuzzing, canonical output,
+   large-document benchmarks.
