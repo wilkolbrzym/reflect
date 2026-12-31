@@ -5,7 +5,9 @@ Module: `reflect.json.builder` (`import reflect.json.builder;`). Namespace:
 
 Fluent JSON construction. Values are emitted directly into `engine::builder`
 document storage while open-container frames and temporary entry, element, and
-key-byte buffers track pending state.
+key-byte buffers track pending state. The underlying DOM storage allocation
+contract, pool limits, and failure semantics are documented in
+[design/allocator-contract.md](../../design/allocator-contract.md).
 
 Structural/scalar misuse and conversion failures in `value<T>` or embedded DOM
 values latch a sticky error. The builder emits directly into `engine::builder`

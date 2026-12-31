@@ -38,6 +38,10 @@ without notice. This page indexes the project documentation.
   I/O, and format boundaries.
 - [design/api-design.md](design/api-design.md): original public API design
   proposal and implementation reconciliation notes.
+- [design/allocator-contract.md](design/allocator-contract.md): DOM and builder
+  allocation contract, fixed bounded pooled allocator guarantees and limits,
+  allocation-failure behavior, rationale for deferring public customization,
+  and future extension constraints.
 - [design/engine-simd-design.md](design/engine-simd-design.md): original SIMD
   and engine architecture design proposal.
 - [design/reflectsan.md](design/reflectsan.md): ReflectSan fused sanitizer
