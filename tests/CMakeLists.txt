@@ -153,6 +153,11 @@ set_tests_properties(
 message(STATUS "Registered ${reflect_test_count} focused Reflect tests with CTest")
 
 function(reflect_add_cmake_config_check name mode)
+  if(TARGET reflectsan_rt)
+    set(reflect_expect_reflectsan ON)
+  else()
+    set(reflect_expect_reflectsan OFF)
+  endif()
   add_test(
     NAME "${name}"
     COMMAND
@@ -165,6 +170,13 @@ function(reflect_add_cmake_config_check name mode)
       "-DC_COMPILER=${CMAKE_C_COMPILER}"
       "-DCXX_COMPILER_ID=${CMAKE_CXX_COMPILER_ID}"
       "-DCXX_COMPILER_VERSION=${CMAKE_CXX_COMPILER_VERSION}"
+      "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+      "-DINSTALL_CONFIG=$<CONFIG>"
+      "-DPARENT_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
+      "-DPARENT_C_FLAGS=${CMAKE_C_FLAGS}"
+      "-DPARENT_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
+      "-DPARENT_EXE_LINKER_FLAGS=${CMAKE_EXE_LINKER_FLAGS}"
+      "-DEXPECT_REFLECTSAN=${reflect_expect_reflectsan}"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/conformance/check_cmake_config.cmake"
   )
   set_tests_properties(
@@ -185,6 +197,13 @@ endif()
 reflect_add_cmake_config_check(
   conformance.cmake.reflectsan_runtime_cxx17
   reflectsan
+)
+# The installed package must configure and run module and C ABI consumers.
+reflect_add_cmake_config_check(conformance.cmake.install_package install)
+set_tests_properties(
+  conformance.cmake.install_package
+  PROPERTIES
+    TIMEOUT 300
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

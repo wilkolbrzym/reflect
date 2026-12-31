@@ -31,7 +31,7 @@ that points to the pages below.
 | [io.md](io.md) | Binary-safe text and JSON file helpers |
 | [simd.md](simd.md) | ISA dispatch, overrides, block masks, scans, number parsing |
 | [cookbook.md](cookbook.md) | Task-oriented recipes mapped to runnable examples |
-| [development.md](development.md) | Format additions, benchmarks, tests, CI, cross-compilation |
+| [development.md](development.md) | Installed package usage, format additions, benchmarks, tests, CI, cross-compilation |
 
 ## Runnable examples
 
