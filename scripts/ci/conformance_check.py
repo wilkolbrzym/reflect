@@ -13,6 +13,7 @@ import importlib.util
 import json
 import re
 import sys
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1555,6 +1556,109 @@ def check_ci(root: Path, errors: list[str]) -> None:
         errors.append("auto-label.yml must not check out pull request head code")
 
 
+GCC_INSTALL_STEP_RE = re.compile(
+    r"(?ms)^      - name: Install GCC 16\s*$\n(.*?)"
+    r"(?=^      - |^  [A-Za-z0-9_-]+:\s*$|\Z)"
+)
+GCC_INSTALL_RUN_RE = re.compile(r"(?ms)^        run: \|\n(.*)")
+
+
+def check_gcc16_install(root: Path, errors: list[str]) -> None:
+    """Require retried PPA/apt setup and exact compiler verification for GCC 16."""
+    ci = read(root / ".github" / "workflows" / "ci.yml")
+    steps = [match.group(1) for match in GCC_INSTALL_STEP_RE.finditer(ci)]
+    if len(steps) < 3:
+        errors.append(
+            "ci.yml must define hardened Install GCC 16 steps in the test, "
+            "sanitize, and arm64 jobs"
+        )
+    required = (
+        (
+            "PPA source update with failure handling",
+            "sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test || return 1",
+        ),
+        (
+            "apt-get update error handling",
+            "sudo apt-get update --error-on=any",
+        ),
+        (
+            "exact apt candidate lookup",
+            'policy="$(apt-cache policy "${package}")"',
+        ),
+        (
+            "exact apt package entry guard",
+            'if [[ "${policy}" != "${package}:"$\'\\n\'* ]]; then',
+        ),
+        ("regex fallback refusal", "refusing regex fallback"),
+        (
+            "candidate policy parsing",
+            "awk '/^  Candidate:/ {print $2; exit}'",
+        ),
+        (
+            "apt candidate availability guard",
+            'if [[ -z "${candidate}" || "${candidate}" == "(none)" ]]; then',
+        ),
+        (
+            "exact compiler package installation",
+            "sudo apt-get install -y --no-install-recommends gcc-16 g++-16",
+        ),
+        (
+            "gcc-16 post-install verification",
+            "if ! command -v gcc-16 >/dev/null; then",
+        ),
+        (
+            "g++-16 post-install verification",
+            "if ! command -v g++-16 >/dev/null; then",
+        ),
+        ("bounded retry loop", "for attempt in 1 2 3; do"),
+        ("retry wrapper", "if install_gcc16; then"),
+        ("success exit", "exit 0"),
+        ("final failure message", "ERROR: could not install GCC 16."),
+        ("final failure exit", "exit 1"),
+    )
+    scripts: list[str] = []
+    for index, step in enumerate(steps, 1):
+        for label, token in required:
+            if token not in step:
+                errors.append(
+                    f"ci.yml Install GCC 16 step {index} missing {label}: {token}"
+                )
+        function = step.find("install_gcc16() {")
+        ppa = step.find("sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test")
+        update = step.find("sudo apt-get update --error-on=any")
+        install = step.find(
+            "sudo apt-get install -y --no-install-recommends gcc-16 g++-16"
+        )
+        loop = step.find("for attempt in 1 2 3; do")
+        invoke = step.find("if install_gcc16; then")
+        done = step.find("done", loop) if loop != -1 else -1
+        if (
+            function == -1
+            or ppa == -1
+            or update == -1
+            or install == -1
+            or loop == -1
+            or invoke == -1
+            or done == -1
+            or not (function < ppa < update < install < loop < invoke < done)
+        ):
+            errors.append(
+                f"ci.yml Install GCC 16 step {index} must run PPA add, "
+                "apt-get update, and install inside the three-attempt retry loop"
+            )
+        run_match = GCC_INSTALL_RUN_RE.search(step)
+        if run_match is None:
+            errors.append(
+                f"ci.yml Install GCC 16 step {index} missing install script"
+            )
+        else:
+            scripts.append(textwrap.dedent(run_match.group(1)).strip())
+    if len(scripts) == len(steps) and len(set(scripts)) > 1:
+        errors.append(
+            "ci.yml Install GCC 16 steps must use identical install scripts"
+        )
+
+
 def check_pr_policy(root: Path, errors: list[str]) -> None:
     """Keep the PR guard comment aligned with documented exemptions."""
     guard = read(root / ".github" / "workflows" / "pr-guard.yml")
@@ -2207,6 +2311,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_benchmark_workflow_paths(root, errors)
     check_portability(root, errors)
     check_ci(root, errors)
+    check_gcc16_install(root, errors)
     check_pr_policy(root, errors)
     return errors
 
