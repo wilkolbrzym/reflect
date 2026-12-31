@@ -132,6 +132,9 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs:** Docs: Refresh ReflectSan implementation status ([#584](https://github.com/wilkolbrzym/reflect/pull/584)).
 - **build, docs, tests:** Build: Document and test installed package consumers ([#577](https://github.com/wilkolbrzym/reflect/pull/577)).
 - **build, ci, docs, performance, tooling:** Build: Bump Jsonifier to v1.1.0 ([#576](https://github.com/wilkolbrzym/reflect/pull/576)).
+- **docs, json, parser, performance, simd, tests:** Performance: Consume padded tail padding in parser and scanner loads ([#585](https://github.com/wilkolbrzym/reflect/pull/585)).
+- **docs, json, reflection, tests:** Performance: Hash colliding reflected field names in typed dispatch ([#587](https://github.com/wilkolbrzym/reflect/pull/587)).
+- **api, tests:** Performance: Trim redundant handle checks in DOM key lookup ([#590](https://github.com/wilkolbrzym/reflect/pull/590)).
 
 ### Fixed
 
@@ -199,6 +202,8 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, tooling:** Reject embedded NUL bytes in CLI paths and arguments ([#419](https://github.com/wilkolbrzym/reflect/pull/419)).
 - **ci, tooling:** Verify GCC 16 installs before and after apt ([#567](https://github.com/wilkolbrzym/reflect/pull/567)).
 - **docs, json, tests:** Preserve and invalidate document handles across moves ([#569](https://github.com/wilkolbrzym/reflect/pull/569)).
+- **api, docs, json, tests:** Invalidate lazy scan views and cursors on document moves ([#586](https://github.com/wilkolbrzym/reflect/pull/586)).
+- **api, json, tests:** Isolate pointer set replacement to selected branch ([#588](https://github.com/wilkolbrzym/reflect/pull/588)).
 
 ### Security
 
