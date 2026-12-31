@@ -278,6 +278,7 @@ class cursor {
     error_.path.swap(other.error_.path);
     std::swap(has_error_, other.has_error_);
     std::swap(fell_back_, other.fell_back_);
+    std::swap(generation_, other.generation_);
   }
 
   const std::vector<event>* tape_events() const noexcept;
@@ -307,6 +308,7 @@ class cursor {
   void adopt_container_scan(const cursor& child);
 
   const lazy_document* doc_ = nullptr;
+  std::uint64_t generation_ = 0;
   const char* data_ = nullptr;
   std::size_t size_ = 0;
   std::size_t max_depth_ = 0;
@@ -404,7 +406,9 @@ class lazy_document {
         events_(std::move(other.events_)),
         closes_(std::move(other.closes_)),
         eager_events_(std::move(other.eager_events_)),
-        decoded_cache_(std::move(other.decoded_cache_)) {
+        decoded_cache_(std::move(other.decoded_cache_)),
+        generation_(other.generation_) {
+    ++other.generation_;
     other.invalidate_view_cache();
   }
   lazy_document& operator=(lazy_document&& other) noexcept {
@@ -419,6 +423,8 @@ class lazy_document {
       closes_ = std::move(other.closes_);
       eager_events_ = std::move(other.eager_events_);
       decoded_cache_ = std::move(other.decoded_cache_);
+      ++generation_;
+      ++other.generation_;
       other.invalidate_view_cache();
     }
     return *this;
@@ -544,6 +550,10 @@ class lazy_document {
   mutable std::atomic_flag view_cache_lock_ = ATOMIC_FLAG_INIT;
   mutable std::array<detail::child_cache_slot, kViewCacheSlots> view_cache_;
   mutable std::uint32_t view_cache_next_ = 0;
+  // Incremented by move construction/assignment so views and cursors created
+  // for the previous contents fail their generation check instead of reading
+  // replaced or moved-out tape storage.
+  std::uint64_t generation_ = 1;
 };
 
 inline engine::result<lazy_document> lazy_document::scan(
@@ -611,6 +621,7 @@ inline const std::vector<event>* cursor::tape_events() const noexcept {
 
 inline cursor::cursor(const lazy_document& document) noexcept
     : doc_(&document),
+      generation_(document.generation_),
       data_(document.input_.data()),
       size_(document.input_.size()),
       max_depth_(document.max_depth_),
@@ -643,6 +654,7 @@ inline cursor cursor::resume(const lazy_document& document, const event& opener,
                              detail::view_resume state) {
   cursor out;
   out.doc_ = &document;
+  out.generation_ = document.generation_;
   out.data_ = document.input_.data();
   out.size_ = document.input_.size();
   out.max_depth_ = document.max_depth_;
@@ -895,6 +907,9 @@ inline cursor_status cursor::next(event& out) {
   if (has_error_) {
     return cursor_status::error;
   }
+  if (generation_ != doc_->generation_) {
+    return cursor_status::end;
+  }
   return emit(out);
 }
 
@@ -951,20 +966,24 @@ class view {
  public:
   view() noexcept = default;
 
-  bool valid() const noexcept { return doc_ != nullptr; }
+  bool valid() const noexcept {
+    return doc_ != nullptr && generation_ == doc_->generation_;
+  }
   std::string_view source() const noexcept {
-    return doc_ == nullptr ? std::string_view{} : doc_->input();
+    return valid() ? doc_->input() : std::string_view{};
   }
   std::uint32_t offset() const noexcept {
     return valid() ? event_.begin : 0U;
   }
   const char* current_location() const noexcept {
-    return doc_ == nullptr ? nullptr : doc_->input().data() + event_.begin;
+    return valid() ? doc_->input().data() + event_.begin : nullptr;
   }
   std::size_t current_depth() const noexcept {
     return valid() ? static_cast<std::size_t>(event_.depth) : 0U;
   }
-  scanner::token_kind kind() const noexcept { return event_.kind; }
+  scanner::token_kind kind() const noexcept {
+    return valid() ? event_.kind : scanner::token_kind::null_value;
+  }
   engine::kind type() const noexcept;
   bool is_null() const noexcept;
   bool is_bool() const noexcept;
@@ -1058,6 +1077,7 @@ class view {
                          const cursor& after) noexcept {
     view out;
     out.doc_ = &doc;
+    out.generation_ = doc.generation_;
     out.event_ = item;
     if (detail::event_is_container(item)) {
       out.after_ = after.capture_resume();
@@ -1106,6 +1126,7 @@ class view {
   const lazy_document* doc_ = nullptr;
   event event_{};
   detail::view_resume after_{};
+  std::uint64_t generation_ = 0;
 };
 
 inline engine::result<view> lazy_document::root() const noexcept {
@@ -1127,6 +1148,7 @@ inline engine::result<view> lazy_document::root() const noexcept {
     }
     view out;
     out.doc_ = this;
+    out.generation_ = generation_;
     out.event_ = item;
     if (detail::event_is_container(item)) {
       out.after_ = walker.capture_resume();
@@ -1624,6 +1646,7 @@ inline view view::slot_child(const lazy_document& doc,
                              const detail::child_entry& entry) {
   view out;
   out.doc_ = &doc;
+  out.generation_ = doc.generation_;
   out.event_ = entry.value;
   if (detail::event_is_container(entry.value) &&
       entry.after_index < slot.container_afters.size()) {
@@ -1633,7 +1656,7 @@ inline view view::slot_child(const lazy_document& doc,
 }
 
 inline bool view::has_cache_slot() const noexcept {
-  if (doc_ == nullptr) {
+  if (!valid()) {
     return false;
   }
   const detail::spin_guard guard{doc_->view_cache_lock_};
@@ -1647,7 +1670,7 @@ inline bool view::has_cache_slot() const noexcept {
 
 inline bool view::populate_child_cache(const event& value_event,
                                        cursor& walker) const {
-  if (doc_ == nullptr || !detail::event_is_container(value_event)) {
+  if (!valid() || !detail::event_is_container(value_event)) {
     return false;
   }
   const detail::spin_guard guard{doc_->view_cache_lock_};

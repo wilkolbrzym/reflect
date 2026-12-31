@@ -48,8 +48,8 @@ enum class cursor_status : std::uint8_t {
 class lazy_document {
  public:
   lazy_document() = default;
-  lazy_document(lazy_document&&) noexcept = default;
-  lazy_document& operator=(lazy_document&&) noexcept = default;
+  lazy_document(lazy_document&&) noexcept;
+  lazy_document& operator=(lazy_document&&) noexcept;
 
   static engine::result<lazy_document> scan(
       std::string_view input,
@@ -83,6 +83,14 @@ class lazy_document {
 - `validate()` drains a cursor over the complete input and returns the
   canonical scanner error on failure.
 - `walk()` returns an independent cursor over the document.
+- Move construction transfers the tape, input view, options, and decoded cache
+  to the destination. Move assignment overwrites the destination the same way.
+  Both operations invalidate every `view` and `cursor` previously created for
+  the moved-from document (and, for move assignment, for the overwritten
+  destination): `view::valid()` becomes false, its source/location/raw/string
+  accessors behave like a default view, and `cursor::next()` returns
+  `cursor_status::end`. Views and cursors are not rebound to the destination;
+  acquire new handles from the moved-to document.
 
 ## `cursor`
 
