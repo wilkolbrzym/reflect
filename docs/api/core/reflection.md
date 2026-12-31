@@ -121,7 +121,8 @@ inline constexpr bool has_duplicate_field_names_v;
   the type are unique. When `reflect_fields`/`reflect_bases` are
   `constexpr`-evaluable and `T` is default-constructible, uniqueness is
   inspected at compile time; otherwise the trait reports true (no guarantee is
-  possible) and runtime duplicate checks apply where available.
+  possible) and runtime duplicate checks apply where available. Compile-time
+  support and uniqueness results are cached per type for the translation unit.
 - `has_duplicate_field_names_v`: `!field_names_unique_v`.
 
 Duplicate field name behavior:
