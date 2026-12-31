@@ -204,6 +204,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, json, tests:** Preserve and invalidate document handles across moves ([#569](https://github.com/wilkolbrzym/reflect/pull/569)).
 - **api, docs, json, tests:** Invalidate lazy scan views and cursors on document moves ([#586](https://github.com/wilkolbrzym/reflect/pull/586)).
 - **api, json, tests:** Isolate pointer set replacement to selected branch ([#588](https://github.com/wilkolbrzym/reflect/pull/588)).
+- **docs, json, serializer, tests:** Align discarded duplicate and try_stringify error paths ([#591](https://github.com/wilkolbrzym/reflect/pull/591)).
 
 ### Security
 
