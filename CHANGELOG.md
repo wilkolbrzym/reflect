@@ -136,6 +136,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **docs, json, reflection, tests:** Performance: Hash colliding reflected field names in typed dispatch ([#587](https://github.com/wilkolbrzym/reflect/pull/587)).
 - **api, tests:** Performance: Trim redundant handle checks in DOM key lookup ([#590](https://github.com/wilkolbrzym/reflect/pull/590)).
 - **api, docs:** Docs: Document DOM and builder allocation contract ([#602](https://github.com/wilkolbrzym/reflect/pull/602)).
+- **api, docs:** Docs: Add API ergonomics review and recommended patterns ([#598](https://github.com/wilkolbrzym/reflect/pull/598)).
 
 ### Fixed
 
