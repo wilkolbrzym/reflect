@@ -1,7 +1,6 @@
 module;
 
 #include <cstddef>
-#include <cstdint>
 #include <cstring>
 #include <expected>
 #include <functional>

@@ -28,7 +28,6 @@ module;
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <expected>
 #include <optional>
 #include <string>
