@@ -459,6 +459,9 @@ documented modes.
 
 ## CLI tool
 
+A failure to write command output to stdout returns exit code 3; stderr write
+failures do not change the returned status.
+
 `REFLECT_BUILD_TOOLS=ON` builds the opt-in `reflectsan` executable from
 `tools/reflectsan`; normal builds do not build or link it. Subcommands are
 deterministic and emit no timestamps, hostnames, or absolute paths:

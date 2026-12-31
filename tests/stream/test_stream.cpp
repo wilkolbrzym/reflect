@@ -3211,6 +3211,49 @@ void check_clean_sources(std::string_view input, stream_format format,
   check(stream.at_end() && !stream.failed(), what, location);
 }
 
+// @test stream.document.error_location_scaling
+[[maybe_unused]] static const registrar
+    test_stream_document_error_location_scaling{
+        "stream.document.error_location_scaling", [] {
+          constexpr std::size_t count = 65536U;
+          std::string input;
+          input.reserve(count * 3U + 2U);
+          input.push_back('[');
+          for (std::size_t index = 0; index < count; ++index) {
+            input.push_back('\n');
+            input.push_back('0');
+            if (index + 1U < count) {
+              input.push_back(',');
+            }
+          }
+          input.push_back(']');
+          document_stream stream = parse_many(
+              input, stream_format::comma_delimited_array);
+          std::size_t seen = 0;
+          for (const stream_document& item : stream) {
+            const auto keyed = item.get<int>("a");
+            check(!keyed.has_value(), "large stream keyed access fails");
+            if (!keyed) {
+              check_eq(keyed.error().code, error_code::type_mismatch);
+              check_eq(keyed.error().line,
+                       static_cast<std::uint32_t>(seen + 2U));
+              check_eq(keyed.error().column, std::uint32_t{1});
+              check_eq(keyed.error().path,
+                       "/" + std::to_string(seen) + "/a");
+            }
+            const auto pointer = item.get_path<int>("/a/0");
+            check(!pointer.has_value(), "large stream pointer access fails");
+            if (!pointer) {
+              check_eq(pointer.error().line,
+                       static_cast<std::uint32_t>(seen + 2U));
+              check_eq(pointer.error().column, std::uint32_t{1});
+            }
+            ++seen;
+          }
+          check_eq(seen, count);
+          check(!stream.failed(), "large stream ends cleanly");
+        }};
+
 }  // namespace
 
 // @test stream.small_record.framings

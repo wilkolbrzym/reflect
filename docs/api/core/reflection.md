@@ -207,8 +207,12 @@ result<T> from_value(const value& input);
   `number_out_of_range` and message `number out of range`. Serializing a
   non-finite floating value stores `null` on `to_document` rather than failing.
 - `std::string`, `std::string_view`. Reading a string_view returns a view into
-  the live document; the view is invalid after the document is destroyed or
-  moved away. `to_document` copies the characters.
+  the document's storage; the view follows that storage across document moves.
+  It becomes invalid when the owning document is destroyed or when move
+  assignment or `parse_into`/`parse_into_borrowed` slot reuse overwrites that
+  storage, as documented in [engine](engine.md#document-and-value). For
+  borrowed parses, raw slices into the caller-provided input remain valid only
+  while that input buffer is alive. `to_document` copies the characters.
 - `std::optional<T>`. `null` maps to `std::nullopt`; a present value converts
   to `T`. A missing reflected field of optional type is also left as
   `std::nullopt`.

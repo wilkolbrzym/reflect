@@ -721,9 +721,10 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   Normal builds compile hooks out.
 - Sorted static site manifest export (`site_descriptor`, `site_manifest()`,
   `site_manifest_valid()`, 25 sites) and the opt-in `tools/reflectsan` CLI with
-  deterministic `inspect` schema validation/canonicalization, `manifest`
-  output, and witness `compile`/`run` wrappers with explicit `--dry-run` and
-  `help`. The tool builds only with `REFLECT_BUILD_TOOLS=ON`.
+  deterministic `inspect` schema validation/canonicalization (including stdin
+  through `inspect -`), `replay` artifact validation, `manifest` output, witness
+  `compile`/`run` wrappers with explicit `--dry-run`, and `help`. The tool
+  builds only with `REFLECT_BUILD_TOOLS=ON`.
 - Standalone C ABI runtime library `reflectsan_rt`
   (`runtime/reflectsan_rt.h`, `runtime/reflectsan_rt.cpp`): C linkage exports
   for ABI version 2, tool, report, and replay identifiers, mode
@@ -751,10 +752,12 @@ Implemented in `src/sanitize/core.cppm`, `src/sanitize/runtime.cppm`,
   `reflect.sanitize.core`, and `reflect.sanitize.shadow`.
 
 Tests live in `tests/sanitize/test_sanitize.cpp`,
-`tests/sanitize/test_runtime.cpp`, `tests/sanitize/test_shadow.cpp`,
-`tests/sanitize/test_witness.cpp`, `tests/sanitize/reflectsan_rt_c_test.c`,
-and `tests/sanitize/reflectsan_rt_parity.cpp` plus the tool tests under
-`tools/reflectsan`; they cover validators, ordering, ranges, schema bytes,
+`tests/sanitize/test_report_limits.cpp`, `tests/sanitize/test_runtime.cpp`,
+`tests/sanitize/test_shadow.cpp`, `tests/sanitize/test_witness.cpp`,
+`tests/sanitize/reflectsan_rt_c_test.c`,
+`tests/sanitize/reflectsan_rt_parity.cpp`, `tests/sanitize/artifact_probe.cpp`,
+and the allocation/replay probes under `tests/sanitize`, plus the tool tests
+under `tools/reflectsan`; they cover validators, ordering, ranges, schema bytes,
 fixed/stream writer byte identity, metadata/provenance copies,
 dedup/cap/sequence behavior, option parsing, mode compatibility, policy
 precedence, site identities, manifest ordering, shadow/lifetime/quarantine/
@@ -844,9 +847,9 @@ fatal handlers and a deterministic site manifest; it does not replace ASan or
 UBSan and is not enabled by any default target. `reflectsan compile` still
 does not inject plugin flags.
 
-`reflectsan inspect`, `manifest`, `compile`, `run`, and `help` subcommands are
-implemented in `tools/reflectsan` and build with `REFLECT_BUILD_TOOLS=ON`
-(default `OFF`):
+`reflectsan inspect`, `replay`, `manifest`, `compile`, `run`, and `help`
+subcommands are implemented in `tools/reflectsan` and build with
+`REFLECT_BUILD_TOOLS=ON` (default `OFF`):
 
 - `reflectsan compile [--mode <mode>] [--dry-run] -- <compiler command>`:
   injects the witness compile definitions (`REFLECTSAN_ENABLED`,
@@ -859,8 +862,11 @@ implemented in `tools/reflectsan` and build with `REFLECT_BUILD_TOOLS=ON`
   validates runtime options, sets `REFLECTSAN_OPTIONS` for the child, and
   returns the child exit code (128 plus signal for a terminated child);
   `--dry-run` prints the environment prefix and shell-quoted command.
-- `reflectsan inspect <report.json>`: validates schema and re-prints entries
-  in canonical order.
+- `reflectsan inspect <report.json>` (or `-` for stdin): validates schema and
+  re-prints entries in canonical order.
+- `reflectsan replay --mode <mode> --options <canonical-options> --input <input.bin> --report <report.json>`:
+  validates the recorded mode and options, then canonicalizes the recorded
+  report through the inspector.
 - `reflectsan manifest`: prints the sorted static site and proof table for a
   build.
 - `reflectsan help`: prints the usage line and exits zero.
@@ -938,14 +944,22 @@ name recorded in reports.
 
 ## 13. CI matrix and ground truth
 
-Existing required jobs remain unchanged:
+The required job set is unchanged; the sanitize matrix job keeps ASan+UBSan as
+ground truth and also configures and runs a Release ReflectSan witness build
+for both compilers:
 
 | Job | Status | Purpose |
 | --- | --- | --- |
 | GCC 16 and Clang 23 Debug/Release tests | required | normal behavior, style, architecture, conformance |
-| GCC 16 and Clang 23 ASan+UBSan selected tests | required | independent ground truth for supported classes |
+| GCC 16 and Clang 23 ASan+UBSan selected tests | required | independent ASan+UBSan ground truth; also runs ReflectSan witness tests under `budget_reflectsan` |
 | Four Clang libFuzzer targets with ASan+UBSan | required on labels/manual | corpus and crash evidence |
 | Clang 23 and GCC 16 sanitizer stress loops | required manual workflow | long-running ASan+UBSan ground truth |
+
+The sanitize matrix job builds the witness configuration with
+`REFLECTSAN_ENABLE=ON`, `REFLECTSAN_WITNESS=ON`, and `REFLECTSAN_MODE=full` for
+each compiler, then runs the selected suite plus the sanitize suite under
+`budget_reflectsan`; this adds no job keys to the fail-closed gate contract and
+never replaces the ASan+UBSan run.
 
 Implemented opt-in workflow additions, separate from the required rows above:
 
@@ -967,8 +981,7 @@ Still proposed, all optional and separate from the rows above:
   class supported by both must be reported by both; Reflect-only fixtures
   must be documented and stable across repeated runs.
 
-Optional local workflow-equivalent command examples (the required PR workflow
-remains unchanged):
+Optional local workflow-equivalent command examples:
 
 ```sh
 # GCC 16 witness build and sanitize tests
@@ -1077,11 +1090,12 @@ Status: Phase 0 is complete. Phase 1 has an opt-in Clang 23 pass prototype
 slice for scalar integer division/remainder, signed overflow, and shift
 exponent checks with deterministic proof rules, site manifest, and
 self-tests; the full check inventory remains open.
-Phase 2's opt-in witness hooks, replay artifacts, and CLI and part of Phase 4
-(witness-overhead measurements and the benchmark protocol) are implemented as
-opt-in slices; the full Phase 1 check inventory and automatic hook insertion,
-Phase 3 plugin/fuzz integration (including the GCC plugin), and the full
-Phase 4 ASan/UBSan comparison matrix remain open.
+Phase 2's opt-in witness hooks, replay artifacts, and CLI (`inspect`, `replay`,
+`compile`, `run`, `manifest`, `help`), the sanitize matrix witness run, and part
+of Phase 4 (witness-overhead measurements and the benchmark protocol) are
+implemented as opt-in slices; the full Phase 1 check inventory and automatic
+hook insertion, Phase 3 plugin/fuzz integration (including the GCC plugin), and
+the full Phase 4 ASan/UBSan comparison matrix remain open.
 
 Phase 0 (this change): design specification, threat model, deterministic
 guarantee contract, prototype witness validators, deterministic report
@@ -1180,9 +1194,18 @@ required.
 - `src/formats/json/stream.cppm`: framing and rebased document offsets.
 - `src/sanitize/core.cppm`: std-only implemented prototype validators,
   diagnostic code catalog, and deterministic JSON report writer.
+- `src/sanitize/runtime.cppm`, `src/sanitize/runtime_impl.cpp`: runtime options,
+  mode/policy state, site manifest, replay artifacts, and witness hook entry
+  points.
+- `src/sanitize/shadow.cppm`: deterministic shadow, allocation, provenance,
+  and quarantine state machine.
 - `src/sanitize/sanitize.cppm`: engine-kind `check_dom` wrapper and re-export
   layer over `reflect.sanitize.core`.
+- `runtime/reflectsan_rt.h`, `runtime/reflectsan_rt.cpp`: standalone C ABI
+  runtime library.
 - `tests/sanitize/test_sanitize.cpp`: prototype tests.
+- `tools/reflectsan/reflectsan.cppm`: `inspect`, `replay`, `manifest`,
+  `compile`, `run`, and `help` CLI implementation.
 - `tools/reflectsan_plugin/reflectsan_pass.cpp`: optional Clang 23
   new-pass-manager prototype for scalar integer division/remainder, signed
   overflow, and shift exponent checks, deterministic proof rules, site
@@ -1195,4 +1218,7 @@ required.
   style and conformance gates.
 - `.github/workflows/ci.yml`, `.github/workflows/fuzz.yml`,
   `.github/workflows/stress.yml`: current sanitizer, fuzz, and stress ground
-  truth.
+  truth, including the sanitize matrix ReflectSan witness run.
+- `.github/workflows/reflectsan.yml`: opt-in ReflectSan full/fuzz/witness jobs.
+- `docs/design/reflectsan-benchmark.md`: committed benchmark protocol and
+  witness-only overhead measurements.

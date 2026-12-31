@@ -168,6 +168,8 @@ def labels_for_path(path: str) -> set[str]:
     elif path.startswith("scripts/ci/"):
         labels.add("area: ci")
         labels.add("area: tooling")
+    elif path.startswith("tools/"):
+        labels.add("area: tooling")
     elif path.startswith(".github/workflows/") or path in CI_FILES:
         labels.add("area: ci")
     elif path in REPO_FILES or path.startswith(".github/ISSUE_TEMPLATE/"):

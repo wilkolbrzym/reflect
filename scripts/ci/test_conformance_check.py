@@ -6,9 +6,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -658,12 +660,12 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
                 "timeout-minutes: 40",
             ),
             encoding="utf-8",
         ),
-        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
+        "ci.yml missing adaptive timeout wiring: fromJSON(needs.plan.outputs.job_timeout_sanitize)",
     )
     expect_error(
         "ci fuzz guidance fixed budget",
@@ -881,6 +883,58 @@ def main() -> int:
         "stress.yml workflow budget wiring missing: fromJSON(needs.plan.outputs.job_timeout_stress",
     )
     expect_error(
+        "fuzz newline framing seed escaping",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "b'{\"a\":1}\\n{\"b\":2}\\n',",
+                "b'{\"a\":1}\\\\n{\"b\":2}\\\\n',",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz workflow missing newline framing seed",
+    )
+    expect_error(
+        "fuzz record separator seed escaping",
+        lambda root: (root / ".github" / "workflows" / "fuzz.yml").write_text(
+            (root / ".github" / "workflows" / "fuzz.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "b'\\x1e{\"a\":1}\\x1e[2,3]',",
+                "b'\\\\x1e{\"a\":1}\\\\x1e[2,3]',",
+            ),
+            encoding="utf-8",
+        ),
+        "fuzz workflow missing record-separator seed",
+    )
+    expect_error(
+        "reflectsan newline framing seed escaping",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "b'{\"a\":1}\\n{\"b\":2}\\n',",
+                "b'{\"a\":1}\\\\n{\"b\":2}\\\\n',",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan workflow missing newline framing seed",
+    )
+    expect_error(
+        "reflectsan record separator seed escaping",
+        lambda root: (root / ".github" / "workflows" / "reflectsan.yml").write_text(
+            (root / ".github" / "workflows" / "reflectsan.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "b'\\x1e{\"a\":1}\\x1e[2,3]',",
+                "b'\\\\x1e{\"a\":1}\\\\x1e[2,3]',",
+            ),
+            encoding="utf-8",
+        ),
+        "reflectsan workflow missing record-separator seed",
+    )
+    expect_error(
         "stress dispatch only",
         lambda root: (root / ".github" / "workflows" / "stress.yml").write_text(
             (root / ".github" / "workflows" / "stress.yml").read_text(encoding="utf-8")
@@ -932,27 +986,27 @@ def main() -> int:
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
                 "timeout-minutes: 90",
             ),
             encoding="utf-8",
         ),
         "ci.yml job sanitize timeout ceiling mismatch: "
-        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
     )
     expect_error(
-        "reflectsan step timeout ceiling wiring",
+        "sanitize step timeout ceiling wiring",
         lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
             (root / ".github" / "workflows" / "ci.yml")
             .read_text(encoding="utf-8")
             .replace(
-                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
                 "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
+                "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
             ),
             encoding="utf-8",
         ),
         "ci.yml job sanitize timeout ceiling mismatch: "
-        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}",
+        "timeout-minutes: ${{ fromJSON(needs.plan.outputs.job_timeout_sanitize) }}",
     )
     expect_error(
         "reflectsan step budget wiring",
@@ -1714,6 +1768,357 @@ def main() -> int:
         ),
         "benchmarks.yml pull_request must not define both paths and paths-ignore",
     )
+
+    expect_error(
+        "GCC 16 post-install verification missing",
+        lambda root: (root / ".github" / "workflows" / "ci.yml").write_text(
+            (root / ".github" / "workflows" / "ci.yml")
+            .read_text(encoding="utf-8")
+            .replace(
+                "if ! command -v g++-16 >/dev/null; then",
+                "if false; then",
+            ),
+            encoding="utf-8",
+        ),
+        "ci.yml Install GCC 16 step 1 missing "
+        "g++-16 post-install verification",
+    )
+
+    def expect_gcc_guard_error(
+        label: str, old: str, new: str, expected: str
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflows = root / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            source = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+                encoding="utf-8"
+            )
+            check(old in source, f"{label}: mutation target must exist")
+            (workflows / "ci.yml").write_text(
+                source.replace(old, new), encoding="utf-8"
+            )
+            errors: list[str] = []
+            conformance_check.check_gcc16_install(root, errors)
+            check(
+                any(expected in error for error in errors),
+                f"{label}: expected substring {expected!r}, got {errors!r}",
+            )
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        workflows = root / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+        errors = []
+        conformance_check.check_gcc16_install(root, errors)
+        check(
+            any(
+                "must define hardened Install GCC 16 steps" in error
+                for error in errors
+            ),
+            f"GCC 16 install step count guard: got {errors!r}",
+        )
+
+    expect_gcc_guard_error(
+        "GCC 16 update error handling removed",
+        "sudo apt-get update --error-on=any",
+        "sudo apt-get update",
+        "missing apt-get update error handling",
+    )
+    expect_gcc_guard_error(
+        "GCC 16 exact apt package guard removed",
+        'if [[ "${policy}" != "${package}:"$\'\\n\'* ]]; then',
+        "if false; then",
+        "missing exact apt package entry guard",
+    )
+    expect_gcc_guard_error(
+        "GCC 16 candidate availability guard removed",
+        'if [[ -z "${candidate}" || "${candidate}" == "(none)" ]]; then',
+        "if false; then",
+        "missing apt candidate availability guard",
+    )
+    expect_gcc_guard_error(
+        "GCC 16 install falls back to C++ package only",
+        "sudo apt-get install -y --no-install-recommends gcc-16 g++-16",
+        "sudo apt-get install -y --no-install-recommends g++-16",
+        "missing exact compiler package installation",
+    )
+    expect_gcc_guard_error(
+        "GCC 16 C compiler verification removed",
+        "if ! command -v gcc-16 >/dev/null; then",
+        "if false; then",
+        "missing gcc-16 post-install verification",
+    )
+    expect_gcc_guard_error(
+        "GCC 16 retry loop unbounded",
+        "for attempt in 1 2 3; do",
+        "for attempt in 1 2 3 4; do",
+        "missing bounded retry loop",
+    )
+    expect_gcc_guard_error(
+        "GCC 16 PPA add failure handling removed",
+        "sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test || return 1",
+        "sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test",
+        "missing PPA source update with failure handling",
+    )
+    expect_gcc_guard_error(
+        "GCC 16 PPA add outside retry function",
+        "          install_gcc16() {\n"
+        "            sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test || return 1\n",
+        "          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test || return 1\n"
+        "          install_gcc16() {\n",
+        "must run PPA add, apt-get update, and install inside the "
+        "three-attempt retry loop",
+    )
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        workflows = root / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        source = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+            encoding="utf-8"
+        )
+        check(
+            "sleep 15" in source,
+            "GCC 16 script equality mutation target must exist",
+        )
+        (workflows / "ci.yml").write_text(
+            source.replace("sleep 15", "sleep 10", 1), encoding="utf-8"
+        )
+        errors = []
+        conformance_check.check_gcc16_install(root, errors)
+        check(
+            any("identical install scripts" in error for error in errors),
+            f"GCC 16 install script equality guard: got {errors!r}",
+        )
+
+    ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
+    gcc_scripts: list[str] = []
+    for step_match in conformance_check.GCC_INSTALL_STEP_RE.finditer(ci_text):
+        run_match = re.search(
+            r"(?ms)^        run: \|\n(.*)", step_match.group(1)
+        )
+        if run_match is not None:
+            gcc_scripts.append(textwrap.dedent(run_match.group(1)))
+    check(
+        len(gcc_scripts) == 3,
+        f"expected three GCC 16 install scripts, got {len(gcc_scripts)}",
+    )
+
+    bash = shutil.which("bash")
+    awk = shutil.which("awk")
+    chmod = shutil.which("chmod")
+    check(bash is not None, "bash is required for GCC 16 install self-test")
+    check(awk is not None, "awk is required for GCC 16 install self-test")
+    check(chmod is not None, "chmod is required for GCC 16 install self-test")
+
+    apt_get_stub = """#!/bin/sh
+printf 'apt-get %s\\n' "$*" >> "$LOG"
+if [ "$1" = update ]; then
+  exit "${UPDATE_STATUS:-0}"
+fi
+if [ "$1" = install ]; then
+  case "${MAKE_BINARIES:-both}" in
+    both)
+      printf '#!/bin/sh\\nexit 0\\n' > "$BIN/gcc-16"
+      printf '#!/bin/sh\\nexit 0\\n' > "$BIN/g++-16"
+      @CHMOD@ +x "$BIN/gcc-16" "$BIN/g++-16"
+      ;;
+    cc)
+      printf '#!/bin/sh\\nexit 0\\n' > "$BIN/gcc-16"
+      @CHMOD@ +x "$BIN/gcc-16"
+      ;;
+    cxx)
+      printf '#!/bin/sh\\nexit 0\\n' > "$BIN/g++-16"
+      @CHMOD@ +x "$BIN/g++-16"
+      ;;
+  esac
+  exit 0
+fi
+exit 0
+"""
+    apt_cache_stub = """#!/bin/sh
+case "${CACHE_MODE:-exact}" in
+  exact)
+    printf '%s:\\n  Installed: (none)\\n  Candidate: 16-1\\n' "$2"
+    ;;
+  unrelated)
+    printf 'clang-16-doc:\\n  Installed: (none)\\n  Candidate: 1.0\\n'
+    ;;
+  none)
+    printf '%s:\\n  Installed: (none)\\n  Candidate: (none)\\n' "$2"
+    ;;
+  missing-cxx)
+    if [ "$2" = "g++-16" ]; then
+      printf '%s:\\n  Installed: (none)\\n  Candidate: (none)\\n' "$2"
+    else
+      printf '%s:\\n  Installed: (none)\\n  Candidate: 16-1\\n' "$2"
+    fi
+    ;;
+esac
+exit 0
+"""
+
+    def write_stub(path: Path, text: str) -> None:
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+
+    def run_gcc_install(
+        script: str,
+        *,
+        cache_mode: str = "exact",
+        binaries: str = "both",
+        update_status: int = 0,
+        ppa_status: int = 0,
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            bindir = base / "bin"
+            bindir.mkdir()
+            write_stub(bindir / "sudo", '#!/bin/sh\nexec "$@"\n')
+            write_stub(
+                bindir / "add-apt-repository",
+                '#!/bin/sh\nprintf \'add-apt-repository %s\\n\' "$*" >> "$LOG"\n'
+                'exit "${PPA_STATUS:-0}"\n',
+            )
+            write_stub(bindir / "sleep", "#!/bin/sh\nexit 0\n")
+            write_stub(
+                bindir / "apt-get",
+                apt_get_stub.replace("@CHMOD@", chmod or "chmod"),
+            )
+            write_stub(bindir / "apt-cache", apt_cache_stub)
+            os.symlink(awk, bindir / "awk")
+            log = base / "apt.log"
+            env = {
+                "PATH": str(bindir),
+                "HOME": str(base),
+                "LOG": str(log),
+                "BIN": str(bindir),
+                "CACHE_MODE": cache_mode,
+                "MAKE_BINARIES": binaries,
+                "UPDATE_STATUS": str(update_status),
+                "PPA_STATUS": str(ppa_status),
+            }
+            proc = subprocess.run(
+                [bash, "-eo", "pipefail", "-c", script],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            return (
+                proc,
+                log.read_text(encoding="utf-8") if log.exists() else "",
+            )
+
+    if gcc_scripts and bash and awk and chmod:
+        for index, script in enumerate(gcc_scripts, 1):
+            proc, log = run_gcc_install(script)
+            check(
+                proc.returncode == 0
+                and log.startswith(
+                    "add-apt-repository -y ppa:ubuntu-toolchain-r/test\n"
+                )
+                and "apt-get install -y --no-install-recommends gcc-16 g++-16"
+                in log,
+                f"GCC 16 install script {index} happy path: "
+                f"rc={proc.returncode} stderr={proc.stderr!r} log={log!r}",
+            )
+
+        script = gcc_scripts[0]
+        proc, log = run_gcc_install(script, ppa_status=1)
+        check(
+            proc.returncode != 0
+            and log.count("add-apt-repository -y ppa:ubuntu-toolchain-r/test")
+            == 3
+            and "apt-get update" not in log
+            and "apt-get install" not in log
+            and "retrying (3/3)" in proc.stdout
+            and "ERROR: could not install GCC 16." in proc.stderr,
+            "GCC 16 install must retry failed PPA add three times: "
+            f"rc={proc.returncode} stdout={proc.stdout!r} "
+            f"stderr={proc.stderr!r} log={log!r}",
+        )
+
+        proc, log = run_gcc_install(
+            script, cache_mode="unrelated", binaries="none"
+        )
+        check(
+            proc.returncode != 0
+            and "refusing regex fallback" in proc.stderr
+            and "retrying (3/3)" in proc.stdout
+            and "apt-get install" not in log,
+            "GCC 16 install must reject unrelated regex fallback "
+            f"candidates: rc={proc.returncode} stdout={proc.stdout!r} "
+            f"stderr={proc.stderr!r} log={log!r}",
+        )
+
+        proc, log = run_gcc_install(
+            script, cache_mode="none", binaries="none"
+        )
+        check(
+            proc.returncode != 0
+            and "no apt install candidate for gcc-16" in proc.stderr
+            and "apt-get install" not in log,
+            "GCC 16 install must reject missing GCC candidate: "
+            f"rc={proc.returncode} stderr={proc.stderr!r} log={log!r}",
+        )
+
+        proc, log = run_gcc_install(
+            script, cache_mode="missing-cxx", binaries="both"
+        )
+        check(
+            proc.returncode != 0
+            and "no apt install candidate for g++-16" in proc.stderr
+            and "retrying (3/3)" in proc.stdout
+            and "apt-get install" not in log,
+            "GCC 16 install must reject missing G++ candidate: "
+            f"rc={proc.returncode} stderr={proc.stderr!r} log={log!r}",
+        )
+
+        proc, log = run_gcc_install(script, binaries="none")
+        check(
+            proc.returncode != 0
+            and "gcc-16 is unavailable after installation." in proc.stderr
+            and "retrying (3/3)" in proc.stdout
+            and log.count("apt-get install") == 3,
+            "GCC 16 install must fail when apt install succeeds without "
+            f"compilers: rc={proc.returncode} stdout={proc.stdout!r} "
+            f"stderr={proc.stderr!r} log={log!r}",
+        )
+
+        proc, log = run_gcc_install(script, binaries="cxx")
+        check(
+            proc.returncode != 0
+            and "gcc-16 is unavailable after installation." in proc.stderr
+            and log.count("apt-get install") == 3,
+            "GCC 16 install must verify gcc-16 after installation: "
+            f"rc={proc.returncode} stderr={proc.stderr!r} log={log!r}",
+        )
+
+        proc, log = run_gcc_install(script, binaries="cc")
+        check(
+            proc.returncode != 0
+            and "g++-16 is unavailable after installation." in proc.stderr
+            and log.count("apt-get install") == 3,
+            "GCC 16 install must verify g++-16 after installation: "
+            f"rc={proc.returncode} stderr={proc.stderr!r} log={log!r}",
+        )
+
+        proc, log = run_gcc_install(script, update_status=1)
+        check(
+            proc.returncode != 0
+            and log.count("apt-get update --error-on=any") == 3
+            and log.count("add-apt-repository -y ppa:ubuntu-toolchain-r/test")
+            == 3
+            and "apt-get install" not in log
+            and "retrying (3/3)" in proc.stdout,
+            "GCC 16 install must retry failed apt-get update three times: "
+            f"rc={proc.returncode} stdout={proc.stdout!r} log={log!r}",
+        )
 
     if failures:
         for failure in failures:

@@ -13,6 +13,7 @@ import importlib.util
 import json
 import re
 import sys
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -738,7 +739,7 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
     for wiring in (
         "fromJSON(needs.plan.outputs.job_timeout_test)",
         "fromJSON(needs.plan.outputs.job_timeout_arm64)",
-        "fromJSON(needs.plan.outputs.job_timeout_reflectsan)",
+        "fromJSON(needs.plan.outputs.job_timeout_sanitize)",
         "needs.plan.outputs.budget_reflectsan",
         "timeout --signal=TERM --kill-after=10",
     ):
@@ -754,6 +755,7 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
             ("priority_order", budgets["priority_order"], list(select_tests.PRIORITY_ORDER)),
             ("priority_bonus", budgets["priority_bonus"], select_tests.PRIORITY_BUDGET_BONUS),
             ("setup_minutes", budgets["setup_minutes"], select_tests.JOB_SETUP_MINUTES),
+            ("job_timeouts", budgets["job_timeouts"], select_tests.JOB_TIMEOUT_PHASES),
         ]
         for name, manifest_value, selector_value in expected_parity:
             if manifest_value != selector_value:
@@ -776,7 +778,7 @@ def check_ci_manifest(root: Path, errors: list[str]) -> None:
         expected_timeouts = {
             "test": ["normal"],
             "arm64": ["normal"],
-            "sanitize": ["asan", "ubsan"],
+            "sanitize": [["asan", "ubsan"], ["reflectsan"]],
             "reflectsan": ["reflectsan"],
             "fuzz": ["fuzz"],
             "stress": ["stress"],
@@ -1114,11 +1116,6 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
                 f"timeout-minutes: ${{{{ fromJSON("
                 f"needs.plan.outputs.job_timeout_{job}) }}}}"
             )
-            if job == "sanitize":
-                timeout_line = (
-                    "timeout-minutes: ${{ "
-                    "fromJSON(needs.plan.outputs.job_timeout_reflectsan) }}"
-                )
             if timeout_line not in block:
                 errors.append(
                     f"ci.yml job {job} timeout ceiling mismatch: {timeout_line}"
@@ -1129,9 +1126,16 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
             )
             if output_line not in plan_block:
                 errors.append(f"ci.yml plan job missing output: {output_line}")
-            expected_refs = {f"budget_{source}" for source in sources}
-            if job == "sanitize":
-                expected_refs.add("budget_reflectsan")
+            phases = (
+                [sources]
+                if sources and all(isinstance(item, str) for item in sources)
+                else sources
+            )
+            expected_refs = {
+                f"budget_{source}"
+                for phase in phases
+                for source in phase
+            }
             actual_refs = budget_env_references(block, kinds)
             if actual_refs != expected_refs:
                 errors.append(
@@ -1146,7 +1150,10 @@ def check_workflow_budgets(root: Path, errors: list[str]) -> None:
                     errors.append(
                         f"ci.yml job {job} step timeout wiring missing: {token}"
                     )
-            if len(sources) > 1 and '-gt "${budget_minutes}"' not in block:
+            if (
+                max(len(phase) for phase in phases) > 1
+                and '-gt "${budget_minutes}"' not in block
+            ):
                 errors.append(
                     f"ci.yml job {job} step timeout must use the largest budget"
                 )
@@ -1524,6 +1531,18 @@ def check_ci(root: Path, errors: list[str]) -> None:
     fuzz = read(root / ".github" / "workflows" / "fuzz.yml")
     if "pull_request:" not in fuzz or "needs fuzzing" not in fuzz:
         errors.append("fuzz workflow must support the needs fuzzing label")
+    seed_tokens = (
+        ("b'{\"a\":1}\\n{\"b\":2}\\n',", "newline framing seed"),
+        ("b'\\x1e{\"a\":1}\\x1e[2,3]',", "record-separator seed"),
+    )
+    for workflow_name, label in (
+        ("fuzz.yml", "fuzz"),
+        ("reflectsan.yml", "reflectsan"),
+    ):
+        workflow = read(root / ".github" / "workflows" / workflow_name)
+        for token, description in seed_tokens:
+            if token not in workflow:
+                errors.append(f"{label} workflow missing {description}")
     auto_label = read(root / ".github" / "workflows" / "auto-label.yml")
     for required in (
         "pull_request_target:",
@@ -1535,6 +1554,109 @@ def check_ci(root: Path, errors: list[str]) -> None:
             errors.append(f"auto-label.yml missing required item: {required}")
     if "pull_request.head" in auto_label:
         errors.append("auto-label.yml must not check out pull request head code")
+
+
+GCC_INSTALL_STEP_RE = re.compile(
+    r"(?ms)^      - name: Install GCC 16\s*$\n(.*?)"
+    r"(?=^      - |^  [A-Za-z0-9_-]+:\s*$|\Z)"
+)
+GCC_INSTALL_RUN_RE = re.compile(r"(?ms)^        run: \|\n(.*)")
+
+
+def check_gcc16_install(root: Path, errors: list[str]) -> None:
+    """Require retried PPA/apt setup and exact compiler verification for GCC 16."""
+    ci = read(root / ".github" / "workflows" / "ci.yml")
+    steps = [match.group(1) for match in GCC_INSTALL_STEP_RE.finditer(ci)]
+    if len(steps) < 3:
+        errors.append(
+            "ci.yml must define hardened Install GCC 16 steps in the test, "
+            "sanitize, and arm64 jobs"
+        )
+    required = (
+        (
+            "PPA source update with failure handling",
+            "sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test || return 1",
+        ),
+        (
+            "apt-get update error handling",
+            "sudo apt-get update --error-on=any",
+        ),
+        (
+            "exact apt candidate lookup",
+            'policy="$(apt-cache policy "${package}")"',
+        ),
+        (
+            "exact apt package entry guard",
+            'if [[ "${policy}" != "${package}:"$\'\\n\'* ]]; then',
+        ),
+        ("regex fallback refusal", "refusing regex fallback"),
+        (
+            "candidate policy parsing",
+            "awk '/^  Candidate:/ {print $2; exit}'",
+        ),
+        (
+            "apt candidate availability guard",
+            'if [[ -z "${candidate}" || "${candidate}" == "(none)" ]]; then',
+        ),
+        (
+            "exact compiler package installation",
+            "sudo apt-get install -y --no-install-recommends gcc-16 g++-16",
+        ),
+        (
+            "gcc-16 post-install verification",
+            "if ! command -v gcc-16 >/dev/null; then",
+        ),
+        (
+            "g++-16 post-install verification",
+            "if ! command -v g++-16 >/dev/null; then",
+        ),
+        ("bounded retry loop", "for attempt in 1 2 3; do"),
+        ("retry wrapper", "if install_gcc16; then"),
+        ("success exit", "exit 0"),
+        ("final failure message", "ERROR: could not install GCC 16."),
+        ("final failure exit", "exit 1"),
+    )
+    scripts: list[str] = []
+    for index, step in enumerate(steps, 1):
+        for label, token in required:
+            if token not in step:
+                errors.append(
+                    f"ci.yml Install GCC 16 step {index} missing {label}: {token}"
+                )
+        function = step.find("install_gcc16() {")
+        ppa = step.find("sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test")
+        update = step.find("sudo apt-get update --error-on=any")
+        install = step.find(
+            "sudo apt-get install -y --no-install-recommends gcc-16 g++-16"
+        )
+        loop = step.find("for attempt in 1 2 3; do")
+        invoke = step.find("if install_gcc16; then")
+        done = step.find("done", loop) if loop != -1 else -1
+        if (
+            function == -1
+            or ppa == -1
+            or update == -1
+            or install == -1
+            or loop == -1
+            or invoke == -1
+            or done == -1
+            or not (function < ppa < update < install < loop < invoke < done)
+        ):
+            errors.append(
+                f"ci.yml Install GCC 16 step {index} must run PPA add, "
+                "apt-get update, and install inside the three-attempt retry loop"
+            )
+        run_match = GCC_INSTALL_RUN_RE.search(step)
+        if run_match is None:
+            errors.append(
+                f"ci.yml Install GCC 16 step {index} missing install script"
+            )
+        else:
+            scripts.append(textwrap.dedent(run_match.group(1)).strip())
+    if len(scripts) == len(steps) and len(set(scripts)) > 1:
+        errors.append(
+            "ci.yml Install GCC 16 steps must use identical install scripts"
+        )
 
 
 def check_pr_policy(root: Path, errors: list[str]) -> None:
@@ -2189,6 +2311,7 @@ def collect_errors(root: Path = ROOT) -> list[str]:
     check_benchmark_workflow_paths(root, errors)
     check_portability(root, errors)
     check_ci(root, errors)
+    check_gcc16_install(root, errors)
     check_pr_policy(root, errors)
     return errors
 
