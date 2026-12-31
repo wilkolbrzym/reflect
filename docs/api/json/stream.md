@@ -98,6 +98,14 @@ class stream_document {
   the nested path/pointer has no leading `/`).
 - String views in results refer into the full stream input and stay valid while
   the stream input and this document are alive.
+- `stream_document` is move-only and embeds `ondemand::document`. Move
+  construction transfers the document and its shared tape control to the
+  target; handles obtained from `document()`/`root()` before the move follow
+  the transferred storage to the target, and the moved-from `stream_document`
+  becomes invalid. Move assignment transfers source handles to the target and
+  deterministically invalidates handles that referred to the overwritten
+  target document (reachable handles report their invalid/empty defaults and
+  `object_lookup` reports `type_mismatch`/`expected object`).
 
 ## `class document_stream`
 
@@ -278,7 +286,9 @@ Stream classes embed on-demand document state, so they follow the project
 and are not binary-layout-stable:
 
 - `stream_document` embeds `ondemand::document`, so a layout change to
-  `ondemand::document` changes `stream_document`.
+  `ondemand::document` (including its shared tape-control metadata) changes
+  `stream_document`; handles obtained from a stream document retain that
+  shared control like other on-demand handles.
 - `document_stream` stores `std::optional<stream_document>`, and
   `owning_document_stream` embeds `document_stream`; both inherit those layout
   changes transitively.
