@@ -5813,4 +5813,412 @@ std::string od_repeat_inner_message(int depth, std::string_view leaf) {
       }
     }};
 
+
+// @test ondemand.audit.document_move_handle_lifetime
+[[maybe_unused]] static const registrar test_ondemand_document_move_handles{
+    "ondemand.audit.document_move_handle_lifetime", [] {
+      const std::string input =
+          "{\"x\":1,\"name\":\"a-long-name-value-for-handle-lifetime-"
+          "0123456789\",\"esc\":\"line\\nnext\",\"arr\":[10,20,30],"
+          "\"obj\":{\"k\":\"v\",\"n\":2}}";
+      const std::string_view long_name =
+          "a-long-name-value-for-handle-lifetime-0123456789";
+      const auto expect_invalid_value = [](const value& handle) {
+        check(!handle.valid(), "invalidated value is not valid");
+        check(handle.failed(), "invalidated value failed");
+        check(handle.type() == kind::null_value,
+              "invalidated value type is null");
+        check(!handle.is_null(), "invalidated value is not null");
+        check_eq(handle.offset(), std::size_t{0});
+        check(handle.source().empty(), "invalidated value source empty");
+        check(handle.current_location() == nullptr,
+              "invalidated value location null");
+        check(handle.raw().empty(), "invalidated value raw empty");
+        check(handle.raw_string().empty(),
+              "invalidated value raw string empty");
+        check_eq(handle.as_int64(), std::int64_t{0});
+        check_eq(handle.as_double(), 0.0);
+        check(handle.as_string().empty(),
+              "invalidated value string empty");
+        check_eq(handle.as_bool(), false);
+        check_eq(handle.size(), std::size_t{0});
+        check(handle.empty(), "invalidated value empty");
+        check_eq(handle.current_depth(), std::size_t{0});
+        check(!handle.find("x").has_value(),
+              "invalidated value find fails");
+        check(!handle["x"].valid(), "invalidated value subscript invalid");
+        const auto string_result = handle.get_string();
+        check(!string_result.has_value(),
+              "invalidated value get_string fails");
+        const auto int_result = handle.get_int64();
+        check(!int_result.has_value(),
+              "invalidated value get_int64 fails");
+      };
+
+      // Move construction: handles follow the transferred tape.
+      {
+        document source = parse_doc(input);
+        const value root = source.root();
+        const value x = root["x"];
+        const value name = root["name"];
+        const value esc_value = root["esc"];
+        const value array_value = root["arr"];
+        const value object_value = root["obj"];
+        auto array = array_value.elements();
+        auto members = object_value.members();
+        const raw_json_string raw_escaped =
+            *esc_value.get_raw_json_string();
+        object_lookup lookup = root.lookup();
+        check_eq(root.current_depth(), std::size_t{0});
+        check_eq(x.current_depth(), std::size_t{1});
+        check_eq(object_value.current_depth(), std::size_t{1});
+        check_eq(*lookup.find_field("x")->get_int64(), std::int64_t{1});
+
+        document moved = std::move(source);
+        check(!source.valid(), "move-constructed source invalid");
+        check_eq(source.token_count(), std::size_t{0});
+        check(!source.root().valid(), "moved-from root invalid");
+        check(!source.root()["x"].valid(), "moved-from lookup invalid");
+
+        check(moved.valid(), "move-constructed target valid");
+        check_eq(moved.token_count(), std::size_t{18});
+        check(root.valid(), "root handle follows move");
+        check(x.valid(), "child handle follows move");
+        check_eq(x.as_int64(), std::int64_t{1});
+        value copied = x;
+        value moved_handle = std::move(copied);
+        check(copied.valid(), "moved-from value handle remains usable");
+        check_eq(copied.as_int64(), std::int64_t{1});
+        check_eq(moved_handle.as_int64(), std::int64_t{1});
+        check_eq(x.current_depth(), std::size_t{1});
+        const auto found = root.find("x");
+        check(found.has_value(), "root find works after move");
+        if (found) {
+          check_eq(found->as_int64(), std::int64_t{1});
+        }
+        check(name.valid(), "name handle follows move");
+        check_eq(name.as_string(), long_name);
+        check_eq(esc_value.as_string(), std::string_view{"line\nnext"});
+        check(raw_escaped.valid(), "raw handle follows move");
+        check(raw_escaped.is_escaped(), "raw handle still escaped");
+        check_eq(raw_escaped.raw(), std::string_view{"line\\nnext"});
+        check_eq(raw_escaped.value(), std::string_view{"line\nnext"});
+        check_eq(array.size(), std::size_t{3});
+        check_eq(array.at(2).as_int64(), std::int64_t{30});
+        std::int64_t array_sum = 0;
+        for (const value item : array) {
+          array_sum += item.as_int64();
+        }
+        check_eq(array_sum, std::int64_t{60});
+        check_eq(members.size(), std::size_t{2});
+        bool saw_k = false;
+        for (const auto member : members) {
+          if (member.key == "k") {
+            check_eq(member.value.as_string(), std::string_view{"v"});
+            saw_k = true;
+          }
+        }
+        check(saw_k, "object view follows move");
+        const auto name_again = lookup.find_field("name");
+        check(name_again.has_value(), "lookup cursor follows move");
+        if (name_again) {
+          check_eq(name_again->as_string(), long_name);
+        }
+        const auto object_again = lookup.find_field("obj");
+        check(object_again.has_value(), "lookup finds object after move");
+        if (object_again) {
+          check_eq(object_again->current_depth(), std::size_t{1});
+          check_eq((*object_again)["n"].as_int64(), std::int64_t{2});
+        }
+      }
+
+      // Moved-from destruction: handles stay valid while the destination is
+      // alive, then become safely inspectable invalid handles.
+      {
+        document destination;
+        value root;
+        value number;
+        value text;
+        value escaped_value;
+        raw_json_string raw;
+        auto array = root["arr"].elements();
+        object_lookup lookup;
+        {
+          document source = parse_doc(input);
+          root = source.root();
+          number = root["x"];
+          text = root["name"];
+          escaped_value = root["esc"];
+          raw = *escaped_value.get_raw_json_string();
+          array = root["arr"].elements();
+          lookup = root.lookup();
+          destination = std::move(source);
+        }
+        check(destination.valid(), "destination holds moved tape");
+        check(number.valid(), "handle survives moved-from destruction");
+        check_eq(number.as_int64(), std::int64_t{1});
+        check_eq(text.as_string(), long_name);
+        check_eq(escaped_value.as_string(), std::string_view{"line\nnext"});
+        check(raw.valid(), "raw handle survives moved-from destruction");
+        check_eq(raw.value(), std::string_view{"line\nnext"});
+        check_eq(array.size(), std::size_t{3});
+        check_eq(array.at(1).as_int64(), std::int64_t{20});
+        const auto found = lookup.find_field("x");
+        check(found.has_value(), "lookup survives moved-from destruction");
+        if (found) {
+          check_eq(found->as_int64(), std::int64_t{1});
+        }
+      }
+      // The handles above are destroyed with their scope; check explicit
+      // outliving handles through move assignment and target destruction.
+      {
+        value stale_root;
+        value stale_number;
+        value stale_text;
+        raw_json_string stale_raw;
+        auto stale_array = stale_root["arr"].elements();
+        object_lookup stale_lookup;
+        {
+          document target = parse_doc(
+              R"({"t":10,"arr":[9],"str":"target","obj":{"k":1}})");
+          document source = parse_doc(input);
+          value source_root = source.root();
+          value source_number = source_root["x"];
+          value source_text = source_root["name"];
+          auto source_array = source_root["arr"].elements();
+          object_lookup source_lookup = source_root.lookup();
+
+          const value target_root = target.root();
+          const value target_t = target_root["t"];
+          const raw_json_string target_raw =
+              *target_root["str"].get_raw_json_string();
+          auto target_array = target_root["arr"].elements();
+          auto target_members = target_root["obj"].members();
+          object_lookup target_lookup = target_root.lookup();
+          auto target_array_iter = target_array.begin();
+          auto target_member_iter = target_members.begin();
+
+          target = std::move(source);
+          check(!source.valid(), "move-assigned source invalid");
+          check(!source.root().valid(), "move-assigned source root invalid");
+          check(target.valid(), "move-assigned target valid");
+
+          // Source handles follow moved storage.
+          check(source_root.valid(), "source root follows move assignment");
+          check(source_number.valid(), "source number follows move assignment");
+          check_eq(source_number.as_int64(), std::int64_t{1});
+          check_eq(source_text.as_string(), long_name);
+          check_eq(source_array.size(), std::size_t{3});
+          check_eq(source_array.at(0).as_int64(), std::int64_t{10});
+          const auto source_found = source_lookup.find_field("x");
+          check(source_found.has_value(), "source lookup follows assignment");
+          if (source_found) {
+            check_eq(source_found->as_int64(), std::int64_t{1});
+          }
+          check_eq(target.root()["name"].as_string(), long_name);
+          check_eq(target.root()["x"].as_int64(), std::int64_t{1});
+
+          // Target handles are deterministically invalidated.
+          expect_invalid_value(target_root);
+          expect_invalid_value(target_t);
+          expect_invalid_value(target_array.at(0));
+          check(!target_raw.valid(), "target raw string invalidated");
+          check(!target_raw.is_escaped(), "target raw escaped invalidated");
+          check(target_raw.raw().empty(), "target raw string raw empty");
+          check(target_raw.value().empty(), "target raw string value empty");
+          check_eq(target_array.size(), std::size_t{0});
+          check(target_array.empty(), "target array view invalidated empty");
+          check(target_array.begin() == target_array.end(),
+                "target array view invalidated range empty");
+          check_eq(target_members.size(), std::size_t{0});
+          check(target_members.empty(),
+                "target object view invalidated empty");
+          check(target_members.begin() == target_members.end(),
+                "target object view invalidated range empty");
+          const auto stale_member = *target_member_iter;
+          check(stale_member.key.empty(),
+                "stale object iterator key empty");
+          check(!stale_member.value.valid(),
+                "stale object iterator value invalid");
+          ++target_member_iter;
+          check(!target_lookup.valid(), "target lookup invalidated");
+          check(!target_lookup.is_object(),
+                "target lookup invalidated not object");
+          check_eq(target_lookup.size(), std::size_t{0});
+          check_eq(target_lookup.position(), std::size_t{0});
+          check(target_lookup.at_end(), "target lookup invalidated at end");
+          const auto stale_miss = target_lookup.find_field("t");
+          check(!stale_miss.has_value(), "invalidated lookup misses");
+          if (!stale_miss) {
+            check_eq(stale_miss.error().code, error_code::type_mismatch);
+            check_eq(stale_miss.error().message,
+                     std::string{"expected object"});
+            check_eq(stale_miss.error().offset, std::size_t{0});
+            check(stale_miss.error().path.empty(),
+                  "invalidated lookup error path empty");
+          }
+          const value dereferenced = *target_array_iter;
+          check(!dereferenced.valid(),
+                "stale target array iterator dereference invalid");
+          ++target_array_iter;
+          check(true, "stale target array iterator increment safe");
+          target_lookup.rewind();
+          check_eq(target_lookup.position(), std::size_t{0});
+
+          // Self move assignment preserves the destination and its handles.
+          document* const self = &target;
+          target = std::move(*self);
+          check(target.valid(), "self move assignment keeps target valid");
+          check_eq(target.root()["x"].as_int64(), std::int64_t{1});
+          check(source_number.valid(), "self move keeps source handles valid");
+          check_eq(source_number.as_int64(), std::int64_t{1});
+
+          stale_root = source_root;
+          stale_number = source_number;
+          stale_text = source_text;
+          stale_raw = *source_text.get_raw_json_string();
+          stale_array = source_root["arr"].elements();
+          stale_lookup = source_root.lookup();
+        }
+        check(!stale_root.valid(), "handle invalid after owner destruction");
+        expect_invalid_value(stale_number);
+        expect_invalid_value(stale_text);
+        check(!stale_raw.valid(), "raw handle invalid after owner destruction");
+        check_eq(stale_array.size(), std::size_t{0});
+        check(!stale_lookup.valid(),
+              "lookup handle invalid after owner destruction");
+        const auto dead_miss = stale_lookup.find_field("x");
+        check(!dead_miss.has_value(), "lookup after owner destruction fails");
+        if (!dead_miss) {
+          check_eq(dead_miss.error().code, error_code::type_mismatch);
+          check_eq(dead_miss.error().message, std::string{"expected object"});
+        }
+      }
+
+      // Owning document move construction and assignment rebind the input and
+      // update handle owners to the destination storage.
+      {
+        const std::string long_input =
+            "{\"id\":123,\"name\":\"a-long-owning-document-with-enough-bytes-"
+            "to-avoid-short-string-optimization\",\"arr\":[1,2],"
+            "\"obj\":{\"k\":\"v\"},\"esc\":\"a\\nb\"}";
+        const std::string_view long_owned_name =
+            "a-long-owning-document-with-enough-bytes-"
+            "to-avoid-short-string-optimization";
+        auto owned_result =
+            reflect::json::ondemand::parse_owning(std::string{long_input});
+        check(owned_result.has_value(), "owning parse for handle moves");
+        if (!owned_result) {
+          return;
+        }
+        owning_document owned = std::move(*owned_result);
+        const value owned_root = owned.root();
+        const value owned_name = owned_root["name"];
+        const value owned_array_value = owned_root["arr"];
+        const value owned_esc_value = owned_root["esc"];
+        auto owned_array = owned_array_value.elements();
+        auto owned_members = owned_root.members();
+        const raw_json_string owned_escaped =
+            *owned_esc_value.get_raw_json_string();
+        object_lookup owned_lookup = owned_root.lookup();
+        const auto owned_id = owned_lookup.find_field("id");
+        check(owned_id.has_value(), "owning lookup finds id");
+        if (owned_id) {
+          check_eq(*owned_id->get_int64(), std::int64_t{123});
+        }
+
+        owning_document moved_owned = std::move(owned);
+        check(!owned.root().valid(), "moved-from owning root invalid");
+        check(moved_owned.root().valid(), "moved owning root valid");
+        check(owned_root.valid(), "owning root handle follows move");
+        check_eq(owned_name.as_string(), long_owned_name);
+        check(owned_name.as_string().data() >= moved_owned.input().data() &&
+                  owned_name.as_string().data() <
+                      moved_owned.input().data() + moved_owned.input().size(),
+              "moved owning name points into destination storage");
+        check_eq(owned_array.size(), std::size_t{2});
+        check_eq(owned_array.at(1).as_int64(), std::int64_t{2});
+        check_eq(owned_members.size(), std::size_t{5});
+        check(owned_escaped.valid(), "owning raw handle follows move");
+        check_eq(owned_escaped.value(), std::string_view{"a\nb"});
+        check(owned_lookup.valid(), "owning lookup follows move");
+        const auto owned_name_result = owned_lookup.find_field("name");
+        check(owned_name_result.has_value(), "owning lookup finds name");
+        if (owned_name_result) {
+          check_eq(owned_name_result->as_string(), long_owned_name);
+        }
+
+        auto other = reflect::json::ondemand::parse_owning(
+            std::string{R"({"other":7,"arr":[5],"name":"other"})"});
+        check(other.has_value(), "second owning parse");
+        if (other) {
+          owning_document assigned = std::move(*other);
+          const value other_root = assigned.root();
+          const value other_number = other_root["other"];
+          const raw_json_string other_raw =
+              *other_root["name"].get_raw_json_string();
+          auto other_array = other_root["arr"].elements();
+          object_lookup other_lookup = other_root.lookup();
+          const auto other_found = other_lookup.find_field("other");
+          check(other_found.has_value(), "second owning lookup finds other");
+          if (other_found) {
+            check_eq(*other_found->get_int64(), std::int64_t{7});
+          }
+
+          assigned = std::move(moved_owned);
+          check(!moved_owned.root().valid(),
+                "move-assigned owning source invalid");
+          check(assigned.root().valid(), "move-assigned owning target valid");
+          check_eq(assigned.root()["id"].as_int64(), std::int64_t{123});
+          check(owned_root.valid(), "owning root follows move assignment");
+          check_eq(owned_name.as_string(), long_owned_name);
+          check(owned_name.as_string().data() >= assigned.input().data() &&
+                    owned_name.as_string().data() <
+                        assigned.input().data() + assigned.input().size(),
+                "assigned owning name points into destination storage");
+          check_eq(owned_array.at(1).as_int64(), std::int64_t{2});
+          check(owned_lookup.valid(), "owning lookup follows assignment");
+          owned_lookup.rewind();
+          const auto reassigned_id = owned_lookup.find_field("id");
+          check(reassigned_id.has_value(),
+                "owning lookup finds id after assignment");
+          if (reassigned_id) {
+            check_eq(*reassigned_id->get_int64(), std::int64_t{123});
+          }
+          expect_invalid_value(other_root);
+          expect_invalid_value(other_number);
+          check(!other_raw.valid(), "overwritten owning raw invalidated");
+          check_eq(other_array.size(), std::size_t{0});
+          check(!other_lookup.valid(), "overwritten owning lookup invalidated");
+        }
+
+        // Short string input may relocate inline storage on move; handles
+        // recompute views from the rebound destination input.
+        auto short_parsed = reflect::json::ondemand::parse_owning(
+            std::string{R"({"a":"xy","b":[1,2]})"});
+        check(short_parsed.has_value(), "short owning parse");
+        if (short_parsed) {
+          owning_document short_owned = std::move(*short_parsed);
+          const value short_a = short_owned.root()["a"];
+          const value short_b = short_owned.root()["b"];
+          const raw_json_string short_raw =
+              *short_a.get_raw_json_string();
+          auto short_array = short_b.elements();
+          owning_document short_moved = std::move(short_owned);
+          check(short_a.valid(), "short string handle follows move");
+          check_eq(short_a.as_string(), std::string_view{"xy"});
+          check(short_a.as_string().data() >= short_moved.input().data() &&
+                    short_a.as_string().data() <
+                        short_moved.input().data() +
+                            short_moved.input().size(),
+                "short moved string view points into destination");
+          check(short_raw.valid(), "short raw handle follows move");
+          check_eq(short_raw.raw(), std::string_view{"xy"});
+          check_eq(short_raw.value(), std::string_view{"xy"});
+          check_eq(short_array.size(), std::size_t{2});
+          check_eq(short_array.at(1).as_int64(), std::int64_t{2});
+        }
+      }
+    }};
+
 }  // namespace

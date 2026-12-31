@@ -80,6 +80,124 @@ engine::result<T> read_token(const document* doc, std::uint32_t token_index);
 struct value_access;
 inline engine::result<value> resolve_pointer(const value& root,
                                              std::string_view pointer);
+
+// Shared tape control metadata referenced by every handle. The control is
+// retained by the live document and by each value/view/cursor handle, so
+// stale handles remain safe to inspect after a document is moved from,
+// overwritten, or destroyed. The owner pointer is updated by document moves
+// and cleared before the owning document releases its control reference;
+// handles therefore follow moved storage and become deterministically invalid
+// when their storage is overwritten or destroyed.
+struct tape_control {
+  std::atomic<std::uint32_t> refs{1};
+  const document* owner = nullptr;
+  tape_control* pool_next = nullptr;
+};
+
+inline constexpr std::size_t tape_control_pool_limit = 32;
+
+struct tape_control_pool_state {
+  std::atomic_flag lock = ATOMIC_FLAG_INIT;
+  tape_control* head = nullptr;
+  std::size_t count = 0;
+};
+
+inline tape_control_pool_state& tape_control_pool() noexcept {
+  static tape_control_pool_state state;
+  return state;
+}
+
+inline void lock_tape_control_pool(tape_control_pool_state& pool) noexcept {
+  while (pool.lock.test_and_set(std::memory_order_acquire)) {
+  }
+}
+
+inline void unlock_tape_control_pool(tape_control_pool_state& pool) noexcept {
+  pool.lock.clear(std::memory_order_release);
+}
+
+inline tape_control* acquire_tape_control() {
+  tape_control_pool_state& pool = tape_control_pool();
+  lock_tape_control_pool(pool);
+  tape_control* entry = pool.head;
+  if (entry != nullptr) {
+    pool.head = entry->pool_next;
+    --pool.count;
+  }
+  unlock_tape_control_pool(pool);
+  if (entry == nullptr) {
+    return new tape_control();
+  }
+  entry->pool_next = nullptr;
+  entry->refs.store(1U, std::memory_order_relaxed);
+  entry->owner = nullptr;
+  return entry;
+}
+
+inline void retain_tape_control(tape_control* entry) noexcept {
+  if (entry != nullptr) {
+    entry->refs.fetch_add(1U, std::memory_order_relaxed);
+  }
+}
+
+inline void release_tape_control(tape_control* entry) noexcept {
+  if (entry == nullptr) {
+    return;
+  }
+  if (entry->refs.fetch_sub(1U, std::memory_order_acq_rel) != 1U) {
+    return;
+  }
+  entry->owner = nullptr;
+  tape_control_pool_state& pool = tape_control_pool();
+  lock_tape_control_pool(pool);
+  if (pool.count < tape_control_pool_limit) {
+    entry->pool_next = pool.head;
+    pool.head = entry;
+    ++pool.count;
+    unlock_tape_control_pool(pool);
+    return;
+  }
+  unlock_tape_control_pool(pool);
+  delete entry;
+}
+
+inline const document* tape_control_owner(const tape_control* entry) noexcept {
+  return entry == nullptr ? nullptr : entry->owner;
+}
+
+// Copyable handle reference to a shared tape control. Copy and move retain the
+// control so a moved-from value/view handle remains usable just like the
+// previously trivially copyable handle types.
+struct tape_ref {
+  tape_control* control_ = nullptr;
+
+  tape_ref() noexcept = default;
+  explicit tape_ref(tape_control* control) noexcept : control_(control) {
+    retain_tape_control(control_);
+  }
+  tape_ref(const tape_ref& other) noexcept : control_(other.control_) {
+    retain_tape_control(control_);
+  }
+  tape_ref(tape_ref&& other) noexcept : control_(other.control_) {
+    retain_tape_control(control_);
+  }
+  tape_ref& operator=(const tape_ref& other) noexcept {
+    if (this != &other && control_ != other.control_) {
+      release_tape_control(control_);
+      control_ = other.control_;
+      retain_tape_control(control_);
+    }
+    return *this;
+  }
+  tape_ref& operator=(tape_ref&& other) noexcept {
+    return *this = static_cast<const tape_ref&>(other);
+  }
+  ~tape_ref() { release_tape_control(control_); }
+
+  const document* doc() const noexcept {
+    return tape_control_owner(control_);
+  }
+};
 }
 
 namespace detail {
@@ -1720,6 +1838,7 @@ class document {
   document(document&& other) noexcept
       : input_(other.input_),
         index_(std::move(other.index_)),
+        control_(other.control_),
         decoded_cache_(std::move(other.decoded_cache_)),
         decoded_table_(std::move(other.decoded_table_)),
         duplicate_policy_(other.duplicate_policy_),
@@ -1729,11 +1848,16 @@ class document {
         position_cache_(std::move(other.position_cache_)),
         location_cache_(std::move(other.location_cache_)) {
     refresh_token_view();
+    if (control_ != nullptr) {
+      control_->owner = this;
+    }
+    other.control_ = nullptr;
     other.tokens_ = nullptr;
     other.token_count_ = 0;
   }
   document& operator=(document&& other) noexcept {
     if (this != &other) {
+      invalidate_control();
       input_ = other.input_;
       index_ = std::move(other.index_);
       decoded_cache_ = std::move(other.decoded_cache_);
@@ -1744,12 +1868,18 @@ class document {
       lookup_cache_next_ = other.lookup_cache_next_;
       position_cache_ = std::move(other.position_cache_);
       location_cache_ = std::move(other.location_cache_);
+      control_ = other.control_;
+      other.control_ = nullptr;
       refresh_token_view();
+      if (control_ != nullptr) {
+        control_->owner = this;
+      }
       other.tokens_ = nullptr;
       other.token_count_ = 0;
     }
     return *this;
   }
+  ~document();
   document(const document&) = delete;
   document& operator=(const document&) = delete;
 
@@ -1872,8 +2002,17 @@ class document {
   friend class raw_json_string;
   friend class array_view;
   friend class object_view;
+  friend class object_lookup;
   friend class owning_document;
   friend struct detail::value_access;
+
+  void invalidate_control() noexcept {
+    if (control_ != nullptr) {
+      control_->owner = nullptr;
+      detail::release_tape_control(control_);
+      control_ = nullptr;
+    }
+  }
 
   void refresh_token_view() noexcept {
     const std::vector<scanner::token>& tokens = index_.tokens();
@@ -2102,6 +2241,7 @@ class document {
 
   std::string_view input_;
   scanner::structural_index index_;
+  detail::tape_control* control_ = nullptr;
   const scanner::token* tokens_ = nullptr;
   std::size_t token_count_ = 0;
   struct decoded_entry {
@@ -2140,10 +2280,13 @@ class document {
   mutable engine::error_location_cache location_cache_;
 };
 
+inline document::~document() { invalidate_control(); }
+
 // Raw string token handle with both raw (still escaped) and decoded views.
-// Born from value::get_raw_json_string(). The handle borrows the live
-// document exactly like value; decoded views remain valid until the document
-// is destroyed or moved. Raw views point into the caller-owned input.
+// Born from value::get_raw_json_string(). The handle retains the shared tape
+// control exactly like value, follows moved document storage, and reports
+// invalid/empty views after its storage is overwritten or destroyed. Raw
+// views point into the caller-owned input.
 class raw_json_string {
  public:
   raw_json_string() noexcept = default;
@@ -2169,9 +2312,9 @@ class raw_json_string {
   friend class document;
   raw_json_string(const document* doc,
                   const scanner::token* token) noexcept
-      : doc_(doc), token_(token) {}
+      : ref_(doc == nullptr ? nullptr : doc->control_), token_(token) {}
 
-  const document* doc_ = nullptr;
+  detail::tape_ref ref_;
   const scanner::token* token_ = nullptr;
 };
 
@@ -2179,10 +2322,11 @@ class value {
  public:
   value() noexcept = default;
   value(const document* doc, std::uint32_t token_index) noexcept
-      : doc_(doc),
+      : ref_(doc == nullptr ? nullptr : doc->control_),
         token_(doc == nullptr ? nullptr : doc->token_at(token_index)) {}
   value(const document* doc, const scanner::token* token) noexcept
-      : doc_(doc), token_(token) {}
+      : ref_(doc == nullptr ? nullptr : doc->control_),
+        token_(doc == nullptr ? nullptr : token) {}
 
   bool valid() const noexcept { return token() != nullptr; }
   bool failed() const noexcept { return !valid(); }
@@ -2356,7 +2500,7 @@ class value {
   value find_key_scan(const char* key_data, std::size_t key_size) const
       noexcept;
 
-  const document* doc_ = nullptr;
+  detail::tape_ref ref_;
   const scanner::token* token_ = nullptr;
 };
 
@@ -2366,14 +2510,19 @@ namespace detail {
 // typed extraction loops to avoid repeated bounds checks and value wrapping.
 struct value_access {
   static const document* doc_of(const value& input) noexcept {
-    return input.doc_;
+    return input.ref_.doc();
+  }
+
+  static detail::tape_control* control_of(const document& doc) noexcept {
+    return doc.control_;
   }
 
   static std::uint32_t index_of(const value& input) noexcept {
-    if (input.doc_ == nullptr || input.token_ == nullptr) {
+    const document* const doc = input.ref_.doc();
+    if (doc == nullptr || input.token_ == nullptr) {
       return 0;
     }
-    const scanner::token* const base = input.doc_->tokens_;
+    const scanner::token* const base = doc->tokens_;
     return static_cast<std::uint32_t>(input.token_ - base);
   }
 
@@ -2423,8 +2572,9 @@ struct value_access {
   }
 
   static void locate_error(const value& input, engine::error& out) noexcept {
-    if (input.doc_ != nullptr) {
-      input.doc_->locate_error(out);
+    const document* const doc = input.ref_.doc();
+    if (doc != nullptr) {
+      doc->locate_error(out);
     } else {
       engine::locate_error(std::string_view{}, out);
     }
@@ -2496,8 +2646,8 @@ class array_view {
     value operator*() const noexcept;
     iterator& operator++() noexcept;
     bool operator==(const iterator& other) const noexcept {
-      return doc_ == other.doc_ && current_ == other.current_ &&
-             end_ == other.end_;
+      return ref_.control_ == other.ref_.control_ &&
+             current_ == other.current_ && end_ == other.end_;
     }
     bool operator!=(const iterator& other) const noexcept {
       return !(*this == other);
@@ -2505,22 +2655,33 @@ class array_view {
 
    private:
     friend class array_view;
-    iterator(const document* doc, const scanner::token* current,
+    iterator(detail::tape_control* control,
+             const scanner::token* current,
              const scanner::token* end) noexcept
-        : doc_(doc), current_(current), end_(end) {}
-    const document* doc_ = nullptr;
+        : ref_(control), current_(current), end_(end) {}
+    detail::tape_ref ref_;
     const scanner::token* current_ = nullptr;
     const scanner::token* end_ = nullptr;
   };
 
   array_view() noexcept = default;
   iterator begin() const noexcept {
-    return iterator(doc_, first_, end_);
+    if (ref_.doc() == nullptr) {
+      return iterator{};
+    }
+    return iterator(ref_.control_, first_, end_);
   }
-  iterator end() const noexcept { return iterator(doc_, end_, end_); }
-  std::size_t size() const noexcept { return count_; }
-  std::size_t count_elements() const noexcept { return count_; }
-  bool empty() const noexcept { return count_ == 0; }
+  iterator end() const noexcept {
+    if (ref_.doc() == nullptr) {
+      return iterator{};
+    }
+    return iterator(ref_.control_, end_, end_);
+  }
+  std::size_t size() const noexcept {
+    return ref_.doc() == nullptr ? 0 : static_cast<std::size_t>(count_);
+  }
+  std::size_t count_elements() const noexcept { return size(); }
+  bool empty() const noexcept { return size() == 0; }
   // Positional access by element index. Resolves through the owning
   // document's bounded positional cache, so repeated at() calls and rewinds
   // reuse cached child token positions instead of rescanning from the start.
@@ -2537,12 +2698,12 @@ class array_view {
   array_view(const document* doc, const scanner::token* array_token,
              const scanner::token* first, const scanner::token* end,
              std::uint32_t count) noexcept
-      : doc_(doc),
+      : ref_(doc == nullptr ? nullptr : doc->control_),
         array_token_(array_token),
         first_(first),
         end_(end),
         count_(count) {}
-  const document* doc_ = nullptr;
+  detail::tape_ref ref_;
   const scanner::token* array_token_ = nullptr;
   const scanner::token* first_ = nullptr;
   const scanner::token* end_ = nullptr;
@@ -2558,7 +2719,8 @@ class object_view {
     member_view operator*() const noexcept;
     iterator& operator++() noexcept;
     bool operator==(const iterator& other) const noexcept {
-      return doc_ == other.doc_ && key_ == other.key_ && end_ == other.end_;
+      return ref_.control_ == other.ref_.control_ &&
+             key_ == other.key_ && end_ == other.end_;
     }
     bool operator!=(const iterator& other) const noexcept {
       return !(*this == other);
@@ -2566,29 +2728,43 @@ class object_view {
 
    private:
     friend class object_view;
-    iterator(const document* doc, const scanner::token* key,
+    iterator(detail::tape_control* control,
+             const scanner::token* key,
              const scanner::token* end) noexcept
-        : doc_(doc), key_(key), end_(end) {}
-    const document* doc_ = nullptr;
+        : ref_(control), key_(key), end_(end) {}
+    detail::tape_ref ref_;
     const scanner::token* key_ = nullptr;
     const scanner::token* end_ = nullptr;
   };
 
   object_view() noexcept = default;
   iterator begin() const noexcept {
-    return iterator(doc_, first_, end_);
+    if (ref_.doc() == nullptr) {
+      return iterator{};
+    }
+    return iterator(ref_.control_, first_, end_);
   }
-  iterator end() const noexcept { return iterator(doc_, end_, end_); }
-  std::size_t size() const noexcept { return count_; }
-  std::size_t count_elements() const noexcept { return count_; }
-  bool empty() const noexcept { return count_ == 0; }
+  iterator end() const noexcept {
+    if (ref_.doc() == nullptr) {
+      return iterator{};
+    }
+    return iterator(ref_.control_, end_, end_);
+  }
+  std::size_t size() const noexcept {
+    return ref_.doc() == nullptr ? 0 : static_cast<std::size_t>(count_);
+  }
+  std::size_t count_elements() const noexcept { return size(); }
+  bool empty() const noexcept { return size() == 0; }
 
  private:
   friend class value;
   object_view(const document* doc, const scanner::token* first,
               const scanner::token* end, std::uint32_t count) noexcept
-      : doc_(doc), first_(first), end_(end), count_(count) {}
-  const document* doc_ = nullptr;
+      : ref_(doc == nullptr ? nullptr : doc->control_),
+        first_(first),
+        end_(end),
+        count_(count) {}
+  detail::tape_ref ref_;
   const scanner::token* first_ = nullptr;
   const scanner::token* end_ = nullptr;
   std::uint32_t count_ = 0;
@@ -2608,17 +2784,30 @@ class object_lookup {
   object_lookup() noexcept = default;
   explicit object_lookup(const value& object) noexcept;
 
-  bool valid() const noexcept { return object_valid_; }
-  bool is_object() const noexcept { return object_valid_; }
-  std::size_t size() const noexcept { return count_; }
-  std::size_t count_elements() const noexcept { return count_; }
-  bool empty() const noexcept { return count_ == 0; }
+  bool valid() const noexcept {
+    return ref_.doc() != nullptr && object_valid_;
+  }
+  bool is_object() const noexcept { return valid(); }
+  std::size_t size() const noexcept {
+    return valid() ? static_cast<std::size_t>(count_) : 0;
+  }
+  std::size_t count_elements() const noexcept { return size(); }
+  bool empty() const noexcept { return size() == 0; }
   // Member index of the next unread member; equals size() at end.
-  std::size_t position() const noexcept { return position_; }
-  bool at_end() const noexcept { return position_ >= count_; }
+  std::size_t position() const noexcept {
+    return ref_.doc() == nullptr ? 0 : static_cast<std::size_t>(position_);
+  }
+  bool at_end() const noexcept {
+    return ref_.doc() == nullptr || position_ >= count_;
+  }
 
   // Rewind to the first member.
   void rewind() noexcept {
+    if (ref_.doc() == nullptr) {
+      cursor_ = nullptr;
+      position_ = 0;
+      return;
+    }
     cursor_ = first_;
     position_ = 0;
   }
@@ -2661,13 +2850,12 @@ class object_lookup {
                                         std::size_t key_size,
                                         bool unordered) noexcept;
 
-  const document* doc_ = nullptr;
+  detail::tape_ref ref_;
   const scanner::token* object_ = nullptr;
   const scanner::token* base_ = nullptr;
   const scanner::token* first_ = nullptr;
   const scanner::token* cursor_ = nullptr;
   const scanner::token* end_ = nullptr;
-  const char* input_data_ = nullptr;
   std::uint32_t count_ = 0;
   std::uint32_t position_ = 0;
   bool object_valid_ = false;
@@ -2842,29 +3030,29 @@ class owning_document {
 // raw_json_string definitions
 
 inline bool raw_json_string::valid() const noexcept {
-  return doc_ != nullptr && token_ != nullptr && token_is_string(*token_);
+  return ref_.doc() != nullptr && token_ != nullptr && token_is_string(*token_);
 }
 
 inline bool raw_json_string::is_escaped() const noexcept {
-  return doc_ != nullptr && token_ != nullptr &&
+  return ref_.doc() != nullptr && token_ != nullptr &&
          token_->kind == scanner::token_kind::string_escaped;
 }
 
 inline std::string_view raw_json_string::raw() const noexcept {
-  if (doc_ == nullptr || token_ == nullptr || !token_is_string(*token_)) {
+  if (ref_.doc() == nullptr || token_ == nullptr || !token_is_string(*token_)) {
     return {};
   }
   return std::string_view{
-      doc_->input_.data() + token_->begin + 1,
+      ref_.doc()->input_.data() + token_->begin + 1,
       static_cast<std::size_t>(token_->end - token_->begin - 2)};
 }
 
 inline std::string_view raw_json_string::value() const noexcept {
-  if (doc_ == nullptr || token_ == nullptr || !token_is_string(*token_)) {
+  if (ref_.doc() == nullptr || token_ == nullptr || !token_is_string(*token_)) {
     return {};
   }
   std::string_view decoded;
-  if (!doc_->try_string_content(*token_, decoded)) {
+  if (!ref_.doc()->try_string_content(*token_, decoded)) {
     return {};
   }
   return decoded;
@@ -2881,7 +3069,9 @@ inline std::size_t raw_json_string::size() const noexcept {
 // ---------------------------------------------------------------------------
 // value definitions
 
-inline const scanner::token* value::token() const noexcept { return token_; }
+inline const scanner::token* value::token() const noexcept {
+  return ref_.doc() == nullptr ? nullptr : token_;
+}
 
 inline std::size_t value::offset() const noexcept {
   const scanner::token* item = token();
@@ -2889,15 +3079,15 @@ inline std::size_t value::offset() const noexcept {
 }
 
 inline std::string_view value::source() const noexcept {
-  return doc_ == nullptr ? std::string_view{} : doc_->input_;
+  return ref_.doc() == nullptr ? std::string_view{} : ref_.doc()->input_;
 }
 
 inline const char* value::current_location() const noexcept {
   const scanner::token* item = token();
-  if (item == nullptr || doc_ == nullptr) {
+  if (item == nullptr || ref_.doc() == nullptr) {
     return nullptr;
   }
-  return doc_->input_.data() + item->begin;
+  return ref_.doc()->input_.data() + item->begin;
 }
 
 inline engine::kind value::type() const noexcept {
@@ -2914,7 +3104,7 @@ inline engine::kind value::type() const noexcept {
     case scanner::token_kind::true_value:
       return engine::kind::boolean;
     case scanner::token_kind::number: {
-      const std::string_view text = doc_->slice(*item);
+      const std::string_view text = ref_.doc()->slice(*item);
       std::int64_t parsed = 0;
       if (!detail::parse_i64_ascii_short(text.data(), text.size(), parsed)) {
         return engine::kind::floating;
@@ -2983,7 +3173,7 @@ value::number_type() const noexcept {
   if (item == nullptr || item->kind != scanner::token_kind::number) {
     return std::nullopt;
   }
-  return detail::classify_number_lexeme(doc_->slice(*item));
+  return detail::classify_number_lexeme(ref_.doc()->slice(*item));
 }
 
 inline bool value::is_integer() const noexcept {
@@ -2997,10 +3187,10 @@ inline bool value::is_integer() const noexcept {
 inline bool value::is_negative() const noexcept {
   const scanner::token* item = token();
   if (item == nullptr || item->kind != scanner::token_kind::number ||
-      item->begin >= item->end || doc_ == nullptr) {
+      item->begin >= item->end || ref_.doc() == nullptr) {
     return false;
   }
-  return doc_->input_[item->begin] == '-';
+  return ref_.doc()->input_[item->begin] == '-';
 }
 
 inline bool value::is_number_type(
@@ -3012,24 +3202,24 @@ inline bool value::is_number_type(
 
 inline std::size_t value::current_depth() const noexcept {
   const scanner::token* item = token();
-  if (item == nullptr || doc_ == nullptr) {
+  if (item == nullptr || ref_.doc() == nullptr) {
     return 0;
   }
-  const scanner::token* const base = doc_->tokens_;
+  const scanner::token* const base = ref_.doc()->tokens_;
   const std::size_t pointer_offset =
       static_cast<std::size_t>(item - base);
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   reflect::sanitize::runtime::check_ondemand_token_pointer_witness(
-      doc_->token_count_, pointer_offset,
+      ref_.doc()->token_count_, pointer_offset,
       reflect::sanitize::runtime::site_ondemand_token_pointer);
 #endif
   const std::uint32_t self_index =
       static_cast<std::uint32_t>(pointer_offset);
-  if (self_index >= doc_->token_count_) {
+  if (self_index >= ref_.doc()->token_count_) {
     return 0;
   }
   const std::uint32_t token_total =
-      static_cast<std::uint32_t>(doc_->token_count_);
+      static_cast<std::uint32_t>(ref_.doc()->token_count_);
   const scanner::token* const tokens = base;
   std::size_t depth = 0;
   std::uint32_t position = 0;
@@ -3051,7 +3241,7 @@ inline std::size_t value::current_depth() const noexcept {
   }
 #if defined(REFLECTSAN_WITNESS) && REFLECTSAN_WITNESS
   reflect::sanitize::runtime::check_ondemand_depth_walk_witness(
-      doc_->token_count_, static_cast<std::size_t>(self_index), depth,
+      ref_.doc()->token_count_, static_cast<std::size_t>(self_index), depth,
       reflect::sanitize::runtime::site_ondemand_depth_walk);
 #endif
   return depth;
@@ -3067,7 +3257,7 @@ inline std::int64_t value::as_int64() const noexcept {
   if (item == nullptr || item->kind != scanner::token_kind::number) {
     return 0;
   }
-  const std::string_view text = doc_->slice(*item);
+  const std::string_view text = ref_.doc()->slice(*item);
   std::int64_t parsed = 0;
   if (!detail::parse_i64_ascii_short(text.data(), text.size(), parsed)) {
     return 0;
@@ -3080,16 +3270,16 @@ inline double value::as_double() const noexcept {
   if (item == nullptr || item->kind != scanner::token_kind::number) {
     return 0.0;
   }
-  return detail::parse_double_lexeme(doc_->slice(*item));
+  return detail::parse_double_lexeme(ref_.doc()->slice(*item));
 }
 
 inline std::string_view value::as_string() const noexcept {
   const scanner::token* item = token();
-  if (item == nullptr || doc_ == nullptr || !token_is_string(*item)) {
+  if (item == nullptr || ref_.doc() == nullptr || !token_is_string(*item)) {
     return {};
   }
   std::string_view decoded;
-  if (!doc_->try_string_content(*item, decoded)) {
+  if (!ref_.doc()->try_string_content(*item, decoded)) {
     return {};
   }
   return decoded;
@@ -3101,11 +3291,11 @@ inline object_view value::as_object() const noexcept { return members(); }
 
 inline engine::result<std::string_view> value::get_string() const {
   const scanner::token* item = token();
-  if (item == nullptr || doc_ == nullptr || !token_is_string(*item)) {
+  if (item == nullptr || ref_.doc() == nullptr || !token_is_string(*item)) {
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected string");
   }
-  return doc_->string_content(*item);
+  return ref_.doc()->string_content(*item);
 }
 
 inline engine::result<std::int64_t> value::get_int64() const {
@@ -3114,7 +3304,7 @@ inline engine::result<std::int64_t> value::get_int64() const {
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected integer");
   }
-  const std::string_view text = doc_->slice(*item);
+  const std::string_view text = ref_.doc()->slice(*item);
   std::int64_t parsed = 0;
   if (detail::parse_i64_ascii_short(text.data(), text.size(), parsed)) {
     return parsed;
@@ -3146,7 +3336,7 @@ inline engine::result<std::uint64_t> value::get_uint64() const {
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected unsigned integer");
   }
-  const std::string_view text = doc_->slice(*item);
+  const std::string_view text = ref_.doc()->slice(*item);
   if (text.empty()) {
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected unsigned integer");
@@ -3211,7 +3401,7 @@ inline engine::result<raw_json_string> value::get_raw_json_string() const {
     return detail::fail_on(*this, engine::error_code::type_mismatch,
                            "expected string");
   }
-  return raw_json_string(doc_, token_);
+  return raw_json_string(ref_.doc(), token_);
 }
 
 inline engine::result<array_view> value::get_array() const noexcept {
@@ -3237,7 +3427,7 @@ inline std::string_view value::raw() const noexcept {
   if (item == nullptr) {
     return {};
   }
-  return doc_->slice(*item);
+  return ref_.doc()->slice(*item);
 }
 
 inline std::string_view value::raw_string() const noexcept {
@@ -3246,7 +3436,7 @@ inline std::string_view value::raw_string() const noexcept {
     return {};
   }
   return std::string_view{
-      doc_->input_.data() + item->begin + 1,
+      ref_.doc()->input_.data() + item->begin + 1,
       static_cast<std::size_t>(item->end - item->begin - 2)};
 }
 
@@ -3291,16 +3481,16 @@ REFLECT_ALWAYS_INLINE value value::find_key_scan(
     const char* key_data, std::size_t key_size) const noexcept {
   const scanner::token* item = token();
   if (item == nullptr || item->kind != scanner::token_kind::object ||
-      doc_ == nullptr) {
+      ref_.doc() == nullptr) {
     return {};
   }
   const std::uint32_t token_total =
-      static_cast<std::uint32_t>(doc_->token_count_);
+      static_cast<std::uint32_t>(ref_.doc()->token_count_);
   const std::uint32_t end = item->subtree_end;
   if (token_total == 0 || end > token_total) {
     return {};
   }
-  const scanner::token* const tokens = doc_->tokens_;
+  const scanner::token* const tokens = ref_.doc()->tokens_;
   if (tokens == nullptr || item < tokens) {
     return {};
   }
@@ -3310,16 +3500,16 @@ REFLECT_ALWAYS_INLINE value value::find_key_scan(
   }
   if (item->count >= document::lookup_cache_min_members) {
     value cached;
-    if (doc_->lookup_cached(*item,
+    if (ref_.doc()->lookup_cached(*item,
                             static_cast<std::uint32_t>(item - tokens),
                             key_data, key_size, cached)) {
       return cached;
     }
   }
   const scanner::token* cursor = item + 1;
-  const bool first_wins = doc_->duplicate_policy_ ==
+  const bool first_wins = ref_.doc()->duplicate_policy_ ==
                           engine::format::duplicate_keys::first_wins;
-  const char* const input_data = doc_->input_.data();
+  const char* const input_data = ref_.doc()->input_.data();
   const char key_first = key_size == 0 ? '\0' : key_data[0];
   detail::fixed_key_words<FixedSize> expected_words;
   if constexpr (FixedSize != 0 && FixedSize <= 16) {
@@ -3357,7 +3547,7 @@ REFLECT_ALWAYS_INLINE value value::find_key_scan(
              (stored[0] == key_first &&
               detail::bytes_equal(stored, key_data, key_size)));
       }
-    } else if (doc_->try_string_content(key_token, decoded)) {
+    } else if (ref_.doc()->try_string_content(key_token, decoded)) {
       if constexpr (FixedSize != 0) {
         if (decoded.size() == FixedSize) {
           if constexpr (FixedSize <= 16) {
@@ -3383,9 +3573,9 @@ REFLECT_ALWAYS_INLINE value value::find_key_scan(
     }
     if (matches) {
       if (first_wins) {
-        return value(doc_, cursor + 1);
+        return value(ref_.doc(), cursor + 1);
       }
-      matched = value(doc_, cursor + 1);
+      matched = value(ref_.doc(), cursor + 1);
     }
     if (value_token.subtree_end != 0) {
       const std::uint32_t next = value_token.subtree_end;
@@ -3412,12 +3602,12 @@ inline value value::at(std::size_t element_index) const noexcept {
 inline value value::operator[](std::size_t element_index) const noexcept {
   const scanner::token* item = token();
   if (item == nullptr || item->kind != scanner::token_kind::array ||
-      element_index >= item->count || doc_ == nullptr) {
+      element_index >= item->count || ref_.doc() == nullptr) {
     return {};
   }
-  const scanner::token* const tokens = doc_->tokens_;
+  const scanner::token* const tokens = ref_.doc()->tokens_;
   const std::uint32_t token_total =
-      static_cast<std::uint32_t>(doc_->token_count_);
+      static_cast<std::uint32_t>(ref_.doc()->token_count_);
   const std::uint32_t end = item->subtree_end;
   if (tokens == nullptr || item < tokens || end > token_total) {
     return {};
@@ -3425,13 +3615,13 @@ inline value value::operator[](std::size_t element_index) const noexcept {
   const std::uint32_t self_index =
       static_cast<std::uint32_t>(item - tokens);
   std::uint32_t child_index = 0;
-  if (!doc_->locate_child_cached(*item, self_index, element_index, false,
+  if (!ref_.doc()->locate_child_cached(*item, self_index, element_index, false,
                                  child_index) &&
-      !doc_->locate_child_direct(*item, self_index, element_index, false,
+      !ref_.doc()->locate_child_direct(*item, self_index, element_index, false,
                                  child_index)) {
     return {};
   }
-  return value(doc_, tokens + child_index);
+  return value(ref_.doc(), tokens + child_index);
 }
 
 inline bool value::contains(std::string_view key) const noexcept {
@@ -3544,28 +3734,28 @@ inline std::string_view value::key_at(
     std::size_t member_index) const noexcept {
   const scanner::token* item = token();
   if (item == nullptr || item->kind != scanner::token_kind::object ||
-      member_index >= item->count || doc_ == nullptr) {
+      member_index >= item->count || ref_.doc() == nullptr) {
     return {};
   }
-  const scanner::token* const base = doc_->tokens_;
+  const scanner::token* const base = ref_.doc()->tokens_;
   if (base == nullptr || item < base) {
     return {};
   }
   const std::uint32_t self_index =
       static_cast<std::uint32_t>(item - base);
   std::uint32_t key_index = 0;
-  if (!doc_->locate_child_cached(*item, self_index, member_index, true,
+  if (!ref_.doc()->locate_child_cached(*item, self_index, member_index, true,
                                  key_index) &&
-      !doc_->locate_child_direct(*item, self_index, member_index, true,
+      !ref_.doc()->locate_child_direct(*item, self_index, member_index, true,
                                  key_index)) {
     return {};
   }
-  const scanner::token* key_token = doc_->token_at(key_index);
+  const scanner::token* key_token = ref_.doc()->token_at(key_index);
   if (key_token == nullptr) {
     return {};
   }
   std::string_view decoded;
-  if (!doc_->try_string_content(*key_token, decoded)) {
+  if (!ref_.doc()->try_string_content(*key_token, decoded)) {
     return {};
   }
   return decoded;
@@ -3576,8 +3766,8 @@ inline array_view value::elements() const noexcept {
   if (item == nullptr || item->kind != scanner::token_kind::array) {
     return array_view{};
   }
-  const scanner::token* const base = doc_->tokens_;
-  return array_view(doc_, item, item + 1, base + item->subtree_end,
+  const scanner::token* const base = ref_.doc()->tokens_;
+  return array_view(ref_.doc(), item, item + 1, base + item->subtree_end,
                     item->count);
 }
 
@@ -3586,18 +3776,18 @@ inline object_view value::members() const noexcept {
   if (item == nullptr || item->kind != scanner::token_kind::object) {
     return object_view{};
   }
-  const scanner::token* const base = doc_->tokens_;
-  return object_view(doc_, item + 1, base + item->subtree_end, item->count);
+  const scanner::token* const base = ref_.doc()->tokens_;
+  return object_view(ref_.doc(), item + 1, base + item->subtree_end, item->count);
 }
 
 inline object_view value::items() const noexcept { return members(); }
 
 inline value array_view::at(std::size_t element_index) const noexcept {
-  if (doc_ == nullptr || array_token_ == nullptr ||
+  if (ref_.doc() == nullptr || array_token_ == nullptr ||
       element_index >= count_) {
     return {};
   }
-  const scanner::token* const base = doc_->tokens_;
+  const scanner::token* const base = ref_.doc()->tokens_;
   if (base == nullptr || array_token_ < base) {
     return {};
   }
@@ -3605,33 +3795,33 @@ inline value array_view::at(std::size_t element_index) const noexcept {
       static_cast<std::uint32_t>(array_token_ - base);
   std::uint32_t child_index = 0;
   bool found = array_token_ == base &&
-               doc_->locate_root_child_cached_fast(element_index,
+               ref_.doc()->locate_root_child_cached_fast(element_index,
                                                    child_index);
   if (!found) {
-    found = doc_->locate_child_cached(*array_token_, self_index, element_index,
+    found = ref_.doc()->locate_child_cached(*array_token_, self_index, element_index,
                                       false, child_index);
   }
   if (!found) {
-    found = doc_->locate_child_direct(*array_token_, self_index, element_index,
+    found = ref_.doc()->locate_child_direct(*array_token_, self_index, element_index,
                                       false, child_index);
   }
   if (!found) {
     return {};
   }
-  return value(doc_, base + child_index);
+  return value(ref_.doc(), base + child_index);
 }
 
 inline value array_view::iterator::operator*() const noexcept {
-  if (doc_ == nullptr || current_ == nullptr) {
+  if (ref_.doc() == nullptr || current_ == nullptr) {
     return {};
   }
-  return value(doc_, current_);
+  return value(ref_.doc(), current_);
 }
 
 inline array_view::iterator& array_view::iterator::operator++() noexcept {
-  if (doc_ != nullptr && current_ != nullptr && current_ < end_) {
+  if (ref_.doc() != nullptr && current_ != nullptr && current_ < end_) {
     if (current_->subtree_end != 0) {
-      const scanner::token* const base = doc_->tokens_;
+      const scanner::token* const base = ref_.doc()->tokens_;
       const scanner::token* const next = base + current_->subtree_end;
       current_ = (next > current_ && next <= end_) ? next : end_;
     } else {
@@ -3642,26 +3832,26 @@ inline array_view::iterator& array_view::iterator::operator++() noexcept {
 }
 
 inline member_view object_view::iterator::operator*() const noexcept {
-  if (doc_ == nullptr || key_ == nullptr) {
+  if (ref_.doc() == nullptr || key_ == nullptr) {
     return member_view{std::string_view{}, value{}};
   }
   const scanner::token& key_token = *key_;
   std::string_view decoded;
-  if (!doc_->try_string_content(key_token, decoded)) {
+  if (!ref_.doc()->try_string_content(key_token, decoded)) {
     return member_view{std::string_view{}, value{}};
   }
-  return member_view{decoded, value(doc_, key_ + 1)};
+  return member_view{decoded, value(ref_.doc(), key_ + 1)};
 }
 
 inline object_view::iterator& object_view::iterator::operator++() noexcept {
-  if (doc_ != nullptr && key_ != nullptr && key_ < end_) {
+  if (ref_.doc() != nullptr && key_ != nullptr && key_ < end_) {
     if (key_ + 1 >= end_) {
       key_ = end_;
       return *this;
     }
     const scanner::token& value_token = key_[1];
     if (value_token.subtree_end != 0) {
-      const scanner::token* const base = doc_->tokens_;
+      const scanner::token* const base = ref_.doc()->tokens_;
       const scanner::token* const next = base + value_token.subtree_end;
       key_ = (next > key_ && next <= end_) ? next : end_;
     } else {
@@ -3676,12 +3866,12 @@ inline object_view::iterator& object_view::iterator::operator++() noexcept {
 // object_lookup definitions
 
 inline object_lookup::object_lookup(const value& object) noexcept {
-  doc_ = detail::value_access::doc_of(object);
-  if (doc_ == nullptr) {
+  const document* const doc = detail::value_access::doc_of(object);
+  if (doc == nullptr) {
     return;
   }
-  const scanner::token* const base = detail::value_access::token_data(*doc_);
-  const std::uint32_t total = detail::value_access::token_size_of(*doc_);
+  const scanner::token* const base = detail::value_access::token_data(*doc);
+  const std::uint32_t total = detail::value_access::token_size_of(*doc);
   if (base == nullptr || !object.valid()) {
     return;
   }
@@ -3689,6 +3879,7 @@ inline object_lookup::object_lookup(const value& object) noexcept {
   if (index >= total) {
     return;
   }
+  ref_ = detail::tape_ref(detail::value_access::control_of(*doc));
   object_ = base + index;
   if (object_->kind != scanner::token_kind::object) {
     return;
@@ -3698,7 +3889,6 @@ inline object_lookup::object_lookup(const value& object) noexcept {
     return;
   }
   base_ = base;
-  input_data_ = detail::value_access::input_data(*doc_);
   first_ = base + index + 1U;
   end_ = base + end_index;
   cursor_ = first_;
@@ -3711,13 +3901,17 @@ template <std::size_t FixedSize>
 inline bool object_lookup::key_matches(const scanner::token& key_token,
                                        const char* key_data,
                                        std::size_t key_size) const noexcept {
+  const document* const doc = ref_.doc();
+  if (doc == nullptr) {
+    return false;
+  }
   if (key_token.kind == scanner::token_kind::string) {
     if (key_token.end < key_token.begin + 2U) {
       return false;
     }
     const std::size_t length =
         static_cast<std::size_t>(key_token.end - key_token.begin - 2U);
-    const char* const stored = input_data_ + key_token.begin + 1U;
+    const char* const stored = doc->input_.data() + key_token.begin + 1U;
     if constexpr (FixedSize != 0) {
       return length == FixedSize &&
              detail::bytes_equal_fixed<FixedSize>(stored, key_data);
@@ -3734,7 +3928,7 @@ inline bool object_lookup::key_matches(const scanner::token& key_token,
   }
   if (key_token.kind == scanner::token_kind::string_escaped) {
     std::string_view decoded;
-    if (!detail::value_access::try_content_of(*doc_, key_token, decoded)) {
+    if (!detail::value_access::try_content_of(*doc, key_token, decoded)) {
       return false;
     }
     if constexpr (FixedSize != 0) {
@@ -3755,6 +3949,11 @@ inline bool object_lookup::key_matches(const scanner::token& key_token,
 }
 
 REFLECT_ALWAYS_INLINE void object_lookup::advance() noexcept {
+  if (ref_.doc() == nullptr) {
+    cursor_ = nullptr;
+    position_ = count_;
+    return;
+  }
   if (cursor_ == nullptr || cursor_ >= end_ || cursor_ + 1 >= end_) {
     cursor_ = end_;
     position_ = count_;
@@ -3799,9 +3998,11 @@ inline engine::result<value> object_lookup::find_field_impl(
   // uses "missing key" when the full "missing key '<key>'" diagnostic cannot
   // be allocated.
   try {
-    if (!object_valid_) {
+    const document* const doc = ref_.doc();
+    if (doc == nullptr || !object_valid_) {
+      value invalid_handle = doc == nullptr ? value{} : value(doc, object_);
       return detail::fail_on(
-          value(doc_, object_), engine::error_code::type_mismatch,
+          invalid_handle, engine::error_code::type_mismatch,
           detail::allocation_free_message("expected object"));
     }
     const scanner::token* const resume = cursor_;
@@ -3814,7 +4015,7 @@ inline engine::result<value> object_lookup::find_field_impl(
       const scanner::token* const matched = cursor_;
       if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
         advance();
-        return value(doc_, matched + 1);
+        return value(doc, matched + 1);
       }
       advance();
     }
@@ -3826,7 +4027,7 @@ inline engine::result<value> object_lookup::find_field_impl(
           const scanner::token* const matched = cursor_;
           if (key_matches<FixedSize>(matched[0], key_data, key_size)) {
             advance();
-            return value(doc_, matched + 1);
+            return value(doc, matched + 1);
           }
           advance();
         }
@@ -3839,12 +4040,13 @@ inline engine::result<value> object_lookup::find_field_impl(
       message.append(key_data, key_size);
     }
     message.push_back('\'');
-    return detail::fail_on(value(doc_, object_),
+    return detail::fail_on(value(doc, object_),
                            engine::error_code::missing_key,
                            std::move(message));
   } catch (const std::bad_alloc&) {
-    value at(doc_, object_);
-    const bool valid_object = object_valid_;
+    const document* const doc = ref_.doc();
+    value at = doc == nullptr ? value{} : value(doc, object_);
+    const bool valid_object = doc != nullptr && object_valid_;
     engine::error fallback{
         at.offset(),
         detail::allocation_free_message(valid_object ? "missing key"
@@ -4440,6 +4642,8 @@ inline engine::result<document> document::parse(
   doc.refresh_token_view();
   doc.duplicate_policy_ = options.duplicates;
   doc.validate_utf8_ = options.validate_utf8;
+  doc.control_ = detail::acquire_tape_control();
+  doc.control_->owner = &doc;
   return doc;
 }
 

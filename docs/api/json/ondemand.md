@@ -84,8 +84,9 @@ per-document decoded cache. Unescaped strings and keys remain zero-copy.
   `document::get_string()`, `owning_document::get_string()`, typed
   `get<T>()`, `get(key)`, `get_path<T>()`, `to()`, `document::get*()`, and
   `parse<T>()` — propagate `std::bad_alloc` when decoding or allocating their
-  result fails. They never report success with an empty or truncated decoded
-  value, and a failed decode leaves the decoded cache unchanged.
+  result fails (including tape-control metadata allocation during parse).
+  They never report success with an empty or truncated decoded value, and a
+  failed decode leaves the decoded cache unchanged.
 - Noexcept string accessors (`value::as_string()`,
   `raw_json_string::value()`/`unescape()`, `value::key_at()`) never throw. If
   decoding an escaped string fails to allocate they return an empty view;
@@ -115,6 +116,7 @@ class document {
   document() = default;
   document(document&&) noexcept;
   document& operator=(document&&) noexcept;
+  ~document();
   document(const document&) = delete;
   document& operator=(const document&) = delete;
 
@@ -211,6 +213,35 @@ Document semantics:
 - `document()` is invalid (`valid() == false`, `token_count() == 0`); `root()`
   returns an invalid value. `document::parse` returns a valid document for any
   successfully validated JSON text (including `null`).
+- Move construction transfers the storage and shared tape control to the
+  target; the moved-from document becomes invalid/empty (`valid() == false`,
+  `token_count() == 0`, `root()` invalid) and may be reused by move assignment.
+  Handles and views obtained before the move (`value`, `raw_json_string`,
+  `array_view`, `object_view`, their iterators, and `object_lookup`) follow the
+  transferred storage to the target and stay valid while the target is alive.
+- Move assignment transfers storage and control from the source: source
+  handles follow the moved storage to the target, while handles that referred
+  to the target's previous contents are invalidated deterministically. An
+  invalidated handle behaves like an invalid/default handle:
+  `value::valid()` and `value::failed()` report false/true, `type()` reports
+  `kind::null_value`, `is_null()` remains false, `offset()` is 0, `source()`
+  and `raw()` are empty, `current_location()` is `nullptr`, `size()` is 0,
+  `empty()` is true, and unchecked accessors return their null/empty/default
+  values; checked getters return `type_mismatch` with offset 0. An invalidated
+  `raw_json_string` reports invalid and empty views; an invalidated
+  `array_view`/`object_view` reports `size() == 0`, `empty() == true`, and
+  empty `begin() == end()` ranges; an invalidated iterator dereferences to an
+  invalid value or empty member view; an invalidated `object_lookup` reports
+  invalid, size 0, position 0, `at_end() == true`, and `find_field*` returns
+  `type_mismatch`/`expected object` with offset 0. Self move assignment leaves
+  the document and its handles unchanged.
+- Handles retain an internal reference to the shared tape control metadata.
+  Invalidated or stale handles remain safe to inspect after the owning
+  document is moved from, overwritten, or destroyed; they never resurrect old
+  values. The control is released when the last document or handle reference
+  is destroyed. Retaining a handle does not extend the lifetime of
+  caller-owned borrowed input: raw and unescaped string views still require
+  the input buffer to remain alive.
 - `input()` is the borrowed view; `size()`/`empty()` report its byte size.
   `rebind_input(new_input)` replaces the borrowed view after backing storage
   moves; offsets in the tape are preserved, so the new input must have the same
@@ -348,13 +379,14 @@ class value {
 
 Value semantics:
 
-- Invalid handles: `valid()` false, `failed()` true, `type()` reports
+- Invalid handles (including handles invalidated by document move assignment
+  or owner destruction): `valid()` false, `failed()` true, `type()` reports
   `kind::null_value` for historical compatibility, `is_null()` false,
   `is_scalar()` false, `raw()`/`as_string()` empty, `offset()` 0,
   `source()` empty, `current_location()` `nullptr`, `size()` 0, `empty()`
-  true, subscripts stay invalid. Checked getters return `type_mismatch`
-  (`expected ...`) with offset 0 (or the source input if available) and located
-  line/column.
+  true, `current_depth()` 0, subscripts stay invalid. Checked getters return
+  `type_mismatch` (`expected ...`) with offset 0 (or the source input if
+  available) and located line/column.
 - Explicit JSON `null`: `is_null()` true and `is_scalar()` true.
 - `offset()` is the token start byte in the document source; `source()` is
   the full input view; `current_location()` points to `source().data() +
@@ -475,9 +507,12 @@ class raw_json_string {
 - Obtained from `get_raw_json_string()` on a string value; default handle is
   invalid. `empty()`/`size()` refer to decoded content. `raw()` points into the
   caller input; `value()` points into input for unescaped strings or into the
-  document's decoded cache for escaped strings. Both remain valid while the
-  document and input are alive. `value()` returns empty without throwing if
-  an escaped string cannot be decoded due to allocation failure.
+  document's decoded cache for escaped strings. Handles follow moved document
+  storage and become invalid/empty deterministically when their storage is
+  overwritten or the owning document is destroyed; previously obtained
+  `std::string_view` values still require the document and input to remain
+  alive. `value()` returns empty without throwing if an escaped string cannot
+  be decoded due to allocation failure.
 
 ## Views
 
@@ -530,8 +565,12 @@ class object_view {
 - `array_view` iterates elements as `value` copies; `object_view` iterates
   members as `member_view` (supports structured bindings:
   `for (auto [key, val] : root.items())`).
-- Views are copyable, non-owning, and refer to a live document. Iterating a
-  document with duplicate members visits them in source order.
+- Views are copyable and retain the shared tape-control reference rather than
+  a raw document address. They follow moved document storage (including across
+  `owning_document` moves) while the target is alive; views invalidated by
+  move assignment or owner destruction report size 0, empty ranges
+  (`begin() == end()`), and invalid dereference results. Iterating a document
+  with duplicate members visits them in source order.
 
 ## `class object_lookup`
 
@@ -569,8 +608,13 @@ Semantics:
 
 - Constructed from a `value` object (or via `value::lookup()`,
   `document::lookup()`, `owning_document::lookup()`). Copies are independent
-  cursors over the same immutable document; moving the owning document
-  invalidates existing cursor handles as it does other borrowed handles.
+  cursors over the same immutable document and retain the shared tape control.
+  Moving the owning document transfers storage and the cursor follows to the
+  new owner; overwriting the destination's previous document or destroying the
+  owner invalidates the cursor deterministically (`valid()` false, `size()` 0,
+  `position()` 0, `at_end()` true, `find_field*` returns
+  `type_mismatch`/`expected object` with offset 0), matching other borrowed
+  handles.
 - The cursor starts before member index `0`; `size()` is the object member
   count (`0` for a non-object or invalid handle), `position()` is the member
   index of the next unread member in `[0, size()]`, and `at_end()` is
@@ -719,10 +763,13 @@ class owning_document {
 - `input()`, `size()`, and `empty()` refer to the owned input string. All other
   methods mirror `document` root accessors and checked getters.
 - `owning_document` is created by `parse_owning` (or default constructed).
-  Moves transfer ownership and rebind the internal document to the moved
-  string. String and view handles borrow internal storage; reacquire them after
-  moving the owning document (the internal string move may relocate short
-  inline storage).
+  Moves transfer ownership, rebind the internal document to the moved string,
+  and update handle owners to the destination document. Handles obtained
+  before a move follow the destination document and input, including short
+  string inline-storage relocation; overwritten target handles are invalidated
+  deterministically as for `document`. Previously returned `std::string_view`
+  values are not rewritten and must be reacquired after moving the owning
+  document because the internal string move may relocate inline storage.
 
 ## Checked scalar accessor error contract
 
@@ -808,27 +855,34 @@ same value categories as engine reflection:
 
 ## Ownership, lifetime, reuse, and threading
 
-- `document` borrows `input` and owns its tape. Keep the input alive and
-  unmoved for the document's lifetime; call `rebind_input` only after
-  relocating storage with identical layout. Values, views, keys, and decoded
-  string views remain valid while the document is alive.
+- `document` borrows `input` and owns its tape plus shared tape-control
+  metadata. Keep the input alive and unmoved for the document's lifetime; call
+  `rebind_input` only after relocating storage with identical layout. Values,
+  views, keys, and decoded string views remain valid while the document is
+  alive; handles follow moved document storage and safely become invalid after
+  the storage is overwritten or the document is destroyed.
 - Unescaped strings and keys are zero-copy views into the input. Escaped
   strings are decoded once into a per-document cache of uniquely owned entries
-  kept at stable addresses and indexed by an open-addressing table; views
-  remain valid until the document is destroyed.
+  kept at stable addresses and indexed by an open-addressing table; handles
+  follow moved storage, and views remain valid until their storage is
+  overwritten or the document is destroyed.
 - `owning_document` owns its input string; default-constructed owning
   documents are invalid/empty.
-- `document` and `owning_document` are move-only; default move/copy rules
-  apply to `value` (copyable handle) and views (copyable). A moved-from
-  `document` is invalid until rebound/assigned.
+- `document` and `owning_document` are move-only; `value`, `raw_json_string`,
+  `array_view`, `object_view`, their iterators, and `object_lookup` are
+  copyable handles that retain the shared tape control. A moved-from
+  `document` is invalid until rebound/assigned. Document move construction and
+  assignment preserve source handles on the transferred storage and
+  deterministically invalidate handles of overwritten target storage as
+  described under `class document`.
 - Concurrent read-only access to the same immutable document is safe. Lazy
   per-document cache population (escaped-string decoding, object key lookup,
   and positional indexing) is synchronized internally, so a shared `const`
   document may be read from multiple threads without pre-warming or external
-  locking. Views returned from the document remain valid as documented while
-  the document and input are alive. Moving or destroying a document, or
-  mutating/rebinding its input, requires exclusive access. Independent
-  documents and parses are thread-safe.
+  locking. Handles may be copied or inspected concurrently for read-only
+  access; moving or destroying a document, or mutating/rebinding its input,
+  requires exclusive access as before. Independent documents and parses are
+  thread-safe.
 - `parse<T>` and `get<T>` have no shared mutable state apart from thread-safe
   function-local enum/metadata caches and the synchronized per-document caches
   described above.
@@ -842,17 +896,21 @@ details of the exact source, compiler, standard library, and build
 configuration. They may change between releases and are not part of any
 compatibility freeze:
 
-- `document` owns the structural tape and mutable lookup/position caches;
-  changing cache capacity or synchronization strategy changes its layout.
-  The positional-cache update (PR #311) changed its inline cache from 8 to 16
-  seqlock-published atomic slots and removed `position_cache_next_`.
+- `document` owns the structural tape, shared tape-control metadata, and
+  mutable lookup/position caches; changing cache capacity, synchronization
+  strategy, or control metadata changes its layout. The positional-cache
+  update (PR #311) changed its inline cache from 8 to 16 seqlock-published
+  atomic slots and removed `position_cache_next_`; the shared move-control
+  update added a private control pointer and non-trivial move/destruction
+  responsibilities.
 - `owning_document` embeds `document`, so it inherits every `document` layout
   change.
-- `array_view` holds pointers into the document and its tape; adding internal
-  positional-cache state such as the private `array_token_` member changes its
-  layout.
-- `value`, `raw_json_string`, and `object_lookup` are handle/cursor types whose
-  layouts are likewise not ABI-stable.
+- `array_view` holds a shared-control handle reference and pointers into the
+  document and its tape; adding internal positional-cache state such as the
+  private `array_token_` member changes its layout.
+- `value`, `raw_json_string`, `array_view`, `object_view`, their iterators,
+  and `object_lookup` are handle/cursor types whose layouts (including shared
+  control reference state) are likewise not ABI-stable.
 
 Consumers must rebuild all module interface units (BMIs) and object files that
 use these types whenever Reflect, the compiler, the standard library, or the

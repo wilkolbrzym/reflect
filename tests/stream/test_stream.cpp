@@ -21,6 +21,9 @@ using reflect::engine::error_code;
 using reflect::engine::format::parse_options;
 using reflect::engine::kind;
 using reflect::json::ondemand::field;
+using reflect::json::ondemand::object_lookup;
+using reflect::json::ondemand::raw_json_string;
+using reflect::json::ondemand::value;
 using reflect::json::stream::document_stream;
 using reflect::json::stream::owning_document_stream;
 using reflect::json::stream::parse_many;
@@ -4120,4 +4123,172 @@ void check_clean_sources(std::string_view input, stream_format format,
                      "unexpected newline inside newline_delimited document",
                      "swar doubled backslash lf boundary");
       }
+    }};
+
+// @test stream.lifetime.handle_moves
+[[maybe_unused]] static const registrar test_stream_lifetime_handle_moves{
+    "stream.lifetime.handle_moves", [] {
+      const std::string input =
+          "{\"a\":1,\"arr\":[10,20],\"name\":\"first\"}\n"
+          "{\"b\":2,\"arr\":[30],\"name\":\"second\"}\n";
+      document_stream stream =
+          parse_many(input, stream_format::newline_delimited);
+      value root_handle;
+      value arr_handle;
+      value name_handle;
+      raw_json_string raw_name;
+      object_lookup lookup_handle;
+      {
+        auto first = stream.next();
+        check(first.has_value() && first->has_value(),
+              "stream handle move first parsed");
+        if (!first || !first->has_value()) {
+          return;
+        }
+        stream_document source = std::move(**first);
+        root_handle = source.root();
+        arr_handle = root_handle["arr"];
+        name_handle = root_handle["name"];
+        raw_name = *name_handle.get_raw_json_string();
+        lookup_handle = root_handle.lookup();
+        check(source.valid(), "stream handle move source valid");
+        check_eq(source.source(),
+                 std::string_view{"{\"a\":1,\"arr\":[10,20],\"name\":\"first\"}"});
+
+        stream_document moved = std::move(source);
+        check(!source.valid(), "moved-from stream document invalid");
+        check(!source.root().valid(), "moved-from stream root invalid");
+        check(moved.valid(), "move-constructed stream document valid");
+        check_eq(moved.source(),
+                 std::string_view{"{\"a\":1,\"arr\":[10,20],\"name\":\"first\"}"});
+        check(root_handle.valid(), "stream root follows move construction");
+        check_eq(root_handle["a"].as_int64(), std::int64_t{1});
+        check_eq(root_handle.current_depth(), std::size_t{0});
+        check(arr_handle.valid(), "stream array value follows move");
+        auto array = arr_handle.elements();
+        check_eq(array.size(), std::size_t{2});
+        check_eq(array.at(1).as_int64(), std::int64_t{20});
+        check(name_handle.valid(), "stream name follows move");
+        check_eq(name_handle.as_string(), std::string_view{"first"});
+        check(raw_name.valid(), "stream raw handle follows move");
+        check_eq(raw_name.raw(), std::string_view{"first"});
+        check(lookup_handle.valid(), "stream lookup follows move");
+        const auto found = lookup_handle.find_field("a");
+        check(found.has_value(), "stream lookup finds key after move");
+        if (found) {
+          check_eq(*found->get_int64(), std::int64_t{1});
+        }
+      }
+      check(!root_handle.valid(),
+            "stream root invalid after destination destruction");
+      check(!arr_handle.valid(),
+            "stream array invalid after destination destruction");
+      check(!name_handle.valid(),
+            "stream name invalid after destination destruction");
+      check(!raw_name.valid(),
+            "stream raw invalid after destination destruction");
+      check(!lookup_handle.valid(),
+            "stream lookup invalid after destination destruction");
+      const auto dead_miss = lookup_handle.find_field("a");
+      check(!dead_miss.has_value(),
+            "stream lookup after destruction fails");
+      if (!dead_miss) {
+        check_eq(dead_miss.error().code, error_code::type_mismatch);
+        check_eq(dead_miss.error().message, std::string{"expected object"});
+      }
+
+      auto second = stream.next();
+      check(second.has_value() && second->has_value(),
+            "stream handle move second parsed");
+      if (!second || !second->has_value()) {
+        return;
+      }
+      stream_document source = std::move(**second);
+      const value source_root = source.root();
+      const value source_arr_value = source_root["arr"];
+      const value source_name = source_root["name"];
+      auto source_array = source_arr_value.elements();
+      const raw_json_string source_raw =
+          *source_name.get_raw_json_string();
+      object_lookup source_lookup = source_root.lookup();
+      const auto source_found = source_lookup.find_field("b");
+      check(source_found.has_value(), "stream lookup finds b before move");
+      if (source_found) {
+        check_eq(*source_found->get_int64(), std::int64_t{2});
+      }
+
+      document_stream target_stream =
+          parse_many("{\"t\":9,\"arr\":[9],\"name\":\"target\"}");
+      auto target_next = target_stream.next();
+      check(target_next.has_value() && target_next->has_value(),
+            "stream handle move target parsed");
+      if (!target_next || !target_next->has_value()) {
+        return;
+      }
+      stream_document target = std::move(**target_next);
+      const value target_root = target.root();
+      const value target_t = target_root["t"];
+      const raw_json_string target_raw =
+          *target_root["name"].get_raw_json_string();
+      auto target_array = target_root["arr"].elements();
+      object_lookup target_lookup = target_root.lookup();
+      const auto target_found = target_lookup.find_field("t");
+      check(target_found.has_value(), "target stream lookup finds t");
+      if (target_found) {
+        check_eq(*target_found->get_int64(), std::int64_t{9});
+      }
+
+      target = std::move(source);
+      check(!source.valid(), "move-assigned stream source invalid");
+      check(!source.root().valid(), "move-assigned stream source root invalid");
+      check(target.valid(), "move-assigned stream target valid");
+      check_eq(target.source(),
+               std::string_view{"{\"b\":2,\"arr\":[30],\"name\":\"second\"}"});
+      check(source_root.valid(), "stream handles follow move assignment");
+      check_eq(source_root["b"].as_int64(), std::int64_t{2});
+      check_eq(source_array.size(), std::size_t{1});
+      check_eq(source_array.at(0).as_int64(), std::int64_t{30});
+      check_eq(source_name.as_string(), std::string_view{"second"});
+      check(source_raw.valid(), "stream raw follows move assignment");
+      check_eq(source_raw.raw(), std::string_view{"second"});
+      check(source_lookup.valid(), "stream lookup follows move assignment");
+      source_lookup.rewind();
+      const auto found_b = source_lookup.find_field("b");
+      check(found_b.has_value(), "stream lookup after assignment finds b");
+      if (found_b) {
+        check_eq(*found_b->get_int64(), std::int64_t{2});
+      }
+
+      check(!target_root.valid(), "overwritten stream root invalidated");
+      check(!target_t.valid(), "overwritten stream value invalidated");
+      check_eq(target_t.as_int64(), std::int64_t{0});
+      check(!target_raw.valid(), "overwritten stream raw invalidated");
+      check(target_raw.raw().empty(),
+            "overwritten stream raw view empty");
+      check_eq(target_array.size(), std::size_t{0});
+      check(!target_lookup.valid(), "overwritten stream lookup invalidated");
+      const auto stale = target_lookup.find_field("t");
+      check(!stale.has_value(), "invalidated stream lookup misses");
+      if (!stale) {
+        check_eq(stale.error().code, error_code::type_mismatch);
+        check_eq(stale.error().message, std::string{"expected object"});
+        check_eq(stale.error().offset, std::size_t{0});
+      }
+
+      owning_document_stream owning = parse_many_owning(
+          std::string{"{\"x\":1}\n{\"y\":2}"});
+      auto first_owned = owning.next();
+      check(first_owned.has_value() && first_owned->has_value(),
+            "owning stream handle first parsed");
+      if (!first_owned || !first_owned->has_value()) {
+        return;
+      }
+      stream_document owned_doc = std::move(**first_owned);
+      const value owned_root = owned_doc.root();
+      owning_document_stream owning_moved = std::move(owning);
+      check_eq(owned_root["x"].as_int64(), std::int64_t{1});
+      owning_document_stream owning_assigned;
+      owning_assigned = std::move(owning_moved);
+      check_eq(owned_root["x"].as_int64(), std::int64_t{1});
+      check_eq(owned_doc.get<int>("x").value_or(0), 1);
     }};
