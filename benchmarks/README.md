@@ -93,6 +93,14 @@ GCC/Clang result tables.
 ## Executables
 
 - `reflect_bench_parse`: DOM `reflect::json::parse` and `stringify`.
+- `reflect_bench_dom`: facade DOM `parse` (`baseline_parse`, `facade_parse`,
+  `facade_padded_parse`), `parse_borrowed`, reusable `parse_into`, and
+  `parse_many` modes with checksum and stringify parity checks.
+- `reflect_bench_scanner`: `reflect::json::scanner::build` versus
+  `scanner::build_padded` (`scanner_build`/`scanner_build_padded` rows), with
+  checksum parity against zero-padded and non-zero garbage-padded buffers.
+  `small` covers boundary payloads from 31 to 129 bytes, `large` covers the
+  standard payload plan, and `all` runs both.
 - `reflect_bench_ondemand`: `reflect::json::ondemand::parse`, lazy record
   traversal/extraction, and `to<T>()` typed extraction.
 - `reflect_bench_typed`: compile-time reflected `parse<std::vector<T>>` and
@@ -177,9 +185,10 @@ Common CLI options:
 - `--tier <standard|large|hard|all>`: select payload/size plan (default
   `standard`).
 - `--payload <name|all>`: payload shape.
-- `--mode <name>`: benchmark-specific mode (for example `parse`, `stringify`,
-  `both`, `traverse`, `typed`, `classify`, `clean`, `validate`,
-  `validate_many`, `stream`, `patch`, `apply_patch`, `diff`, `deep`, `all`).
+- `--mode <name>`: benchmark-specific mode (for example `parse`, `borrowed`,
+  `reuse`, `small`, `large`, `stringify`, `both`, `traverse`, `typed`,
+  `classify`, `clean`, `validate`, `validate_many`, `stream`, `patch`,
+  `apply_patch`, `diff`, `deep`, `all`).
 - `--no-pin`: disable thread CPU pinning.
 
 Each JSON line includes the benchmark name, label (from

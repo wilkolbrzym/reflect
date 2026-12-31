@@ -1,12 +1,18 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <source_location>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 import reflect.engine;
 import reflect.engine.format;
@@ -20,6 +26,7 @@ using reflect::engine::error_code;
 using reflect::engine::format::duplicate_keys;
 using reflect::engine::format::parse_options;
 using reflect::json::scanner::build;
+using reflect::json::scanner::build_padded;
 using reflect::json::scanner::decode_string;
 using reflect::json::scanner::max_depth;
 using reflect::json::scanner::scan_only;
@@ -87,6 +94,95 @@ std::string_view scanned_slice(std::string_view input,
   return input.substr(item.begin, item.end - item.begin);
 }
 
+constexpr std::size_t kScannerPaddingBytes = 64;
+constexpr unsigned kScannerPaddingVariants = 12;
+
+std::string padded_storage(std::string_view input, unsigned variant) {
+  static constexpr unsigned char junk[] = {
+      '"',  '\\', 0x01, 0x1F, 0x80, 0xC3, '}',  ',',
+      '[',  ']',  '{',  ':',  '0',  't',  'r',  'u',
+      'e',  'n',  0xFF, 0xC0, 0x00, 0x7F, 0x0B, 0x06};
+  static constexpr unsigned char fills[] = {'"', '\\', 0x01, 0xFF};
+  std::string storage(input.size() + kScannerPaddingBytes, '\0');
+  if (!input.empty()) {
+    std::memcpy(storage.data(), input.data(), input.size());
+  }
+  for (std::size_t i = 0; i < kScannerPaddingBytes; ++i) {
+    const unsigned char value =
+        variant < 8
+            ? junk[(i + static_cast<std::size_t>(variant) * 5U) %
+                   (sizeof(junk) / sizeof(junk[0]))]
+            : fills[(variant - 8U) % (sizeof(fills) / sizeof(fills[0]))];
+    storage[input.size() + i] = static_cast<char>(value);
+  }
+  return storage;
+}
+
+std::string padded_fill_storage(std::string_view input, unsigned char fill) {
+  std::string storage(input.size() + kScannerPaddingBytes, '\0');
+  if (!input.empty()) {
+    std::memcpy(storage.data(), input.data(), input.size());
+  }
+  for (std::size_t i = 0; i < kScannerPaddingBytes; ++i) {
+    storage[input.size() + i] = static_cast<char>(fill);
+  }
+  return storage;
+}
+
+template <class A, class B>
+void expect_scanner_outcome_equal(const A& baseline, const B& actual,
+                                  std::string_view what,
+                                  std::source_location location =
+                                      std::source_location::current()) {
+  if (baseline.has_value() != actual.has_value()) {
+    fail(std::string{what} + ": success mismatch", location);
+  }
+  if (!baseline) {
+    const error& expected = baseline.error();
+    const error& got = actual.error();
+    check_eq(got.offset, expected.offset, location);
+    check_eq(static_cast<int>(got.code), static_cast<int>(expected.code),
+             location);
+    check_eq(got.message, expected.message, location);
+    check_eq(got.line, expected.line, location);
+    check_eq(got.column, expected.column, location);
+    check_eq(got.path, expected.path, location);
+    return;
+  }
+  check_eq(actual->size(), baseline->size(), location);
+  if (actual->size() != baseline->size()) {
+    return;
+  }
+  for (std::size_t i = 0; i < baseline->size(); ++i) {
+    const auto& expected = baseline->at(i);
+    const auto& got = actual->at(i);
+    check_eq(got.begin, expected.begin, location);
+    check_eq(got.end, expected.end, location);
+    check_eq(got.subtree_end, expected.subtree_end, location);
+    check_eq(got.count, expected.count, location);
+    check_eq(static_cast<int>(got.kind), static_cast<int>(expected.kind),
+             location);
+  }
+}
+
+void expect_padded_parity(std::string_view input, const parse_options& options,
+                          std::string_view what,
+                          std::source_location location =
+                              std::source_location::current()) {
+  const auto baseline = build(input, options);
+  for (unsigned variant = 0; variant < kScannerPaddingVariants; ++variant) {
+    const std::string storage = padded_storage(input, variant);
+    const std::string_view view{storage.data(), input.size()};
+    const auto actual = build_padded(view, options);
+    std::string context = std::string{what} + " length=" +
+                          std::to_string(input.size()) + " variant=" +
+                          std::to_string(variant);
+    if (input.size() <= 64) {
+      context += " input=" + quote(input);
+    }
+    expect_scanner_outcome_equal(baseline, actual, context, location);
+  }
+}
 
 // @test scanner.empty_and_whitespace
 [[maybe_unused]] static const registrar test_scanner_empty_and_whitespace{
@@ -3345,6 +3441,504 @@ std::vector<std::string> differential_corpus() {
             verify_tape(input, parse_ok(input));
           }
         }};
+
+// @test scanner.padded.boundary_parity
+[[maybe_unused]] static const registrar test_scanner_padded_boundary_parity{
+    "scanner.padded.boundary_parity", [] {
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      parse_options first_wins;
+      first_wins.duplicates = duplicate_keys::first_wins;
+      parse_options lenient_utf8;
+      lenient_utf8.validate_utf8 = false;
+      parse_options shallow;
+      shallow.max_depth = 4;
+      const parse_options variants[] = {parse_options{}, trailing, reject,
+                                        first_wins, lenient_utf8, shallow};
+
+      // Strings and whitespace-filled arrays cover every tail length from
+      // empty through two full SIMD blocks, including 32/64-byte boundaries.
+      for (std::size_t length = 0; length <= 130; ++length) {
+        const std::string string_doc = "\"" + std::string(length, 'a') + "\"";
+        const std::string space_array =
+            "[" + std::string(length, ' ') + "]";
+        for (const parse_options& options : variants) {
+          expect_padded_parity(string_doc, options, "string boundary");
+          expect_padded_parity(space_array, options, "space array boundary");
+        }
+      }
+
+      // Exact block-boundary sizes with leading and trailing whitespace,
+      // escaped strings, numbers, and nested containers.
+      for (const std::size_t target : {31U, 32U, 33U, 63U, 64U, 65U,
+                                       95U, 96U, 97U, 127U, 128U, 129U}) {
+        const std::string escaped_base = R"("\u0041\n\t\"\\\/")";
+        check(target > escaped_base.size(), "boundary target fits base");
+        const std::string leading =
+            std::string(target - escaped_base.size(), ' ') + escaped_base;
+        const std::string object_base = R"({"a":[1,true,null],"b":"x\n"})";
+        check(target > object_base.size(), "boundary target fits object");
+        const std::string trailing_doc =
+            object_base + std::string(target - object_base.size(), ' ');
+        for (const parse_options& options : variants) {
+          expect_padded_parity(leading, options, "leading boundary");
+          expect_padded_parity(trailing_doc, options, "trailing boundary");
+          if (target >= object_base.size() + 3) {
+            const std::string array_object =
+                std::string(1, ' ') + "[" + object_base + "]" +
+                std::string(target - object_base.size() - 3, ' ');
+            expect_padded_parity(array_object, options, "nested boundary");
+          }
+        }
+      }
+
+      // Deep nesting around the default depth limit and a shallow limit.
+      for (const std::size_t depth : {1U, 3U, 4U, 5U, 31U, 32U, 33U,
+                                      63U, 64U, 65U, 511U, 512U, 513U,
+                                      520U}) {
+        std::string nested(depth, '[');
+        nested += "1";
+        nested.append(depth, ']');
+        expect_padded_parity(nested, parse_options{}, "deep default");
+        expect_padded_parity(nested, shallow, "deep shallow");
+      }
+
+      // Large padded payloads exercise multiple full blocks plus a short tail.
+      std::string large = "[";
+      for (std::size_t i = 0; i < 256; ++i) {
+        if (i != 0) {
+          large.push_back(',');
+        }
+        large += "{\"id\":";
+        large += std::to_string(i);
+        large += ",\"text\":\"line\\n\\u00e9\\\"";
+        large += std::string(i % 17, 'x');
+        large += "\",\"ok\":";
+        large += (i % 2 == 0) ? "true" : "false";
+        large += ",\"values\":[1,-2.5e3,null]}";
+      }
+      large.push_back(']');
+      const std::string long_string = "\"" + std::string(4096, 'z') + "\"";
+      expect_padded_parity(large, parse_options{}, "large records");
+      expect_padded_parity(large, trailing, "large records trailing");
+      expect_padded_parity(large, reject, "large records reject");
+      expect_padded_parity(long_string, parse_options{}, "large string");
+      expect_padded_parity(long_string, lenient_utf8, "large string lenient");
+
+      // The static member entry point accepts the same padded contract.
+      const std::string doc = "{\"a\":\"tail\"}";
+      const std::string storage = padded_storage(doc, 3);
+      const std::string_view view{storage.data(), doc.size()};
+      auto via_static = structural_index::build_padded(view);
+      auto via_free = build_padded(view);
+      expect_scanner_outcome_equal(build(doc), via_static, "static padded");
+      expect_scanner_outcome_equal(build(doc), via_free, "free padded");
+    }};
+
+// @test scanner.padded.error_parity
+[[maybe_unused]] static const registrar test_scanner_padded_error_parity{
+    "scanner.padded.error_parity", [] {
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      parse_options first_wins;
+      first_wins.duplicates = duplicate_keys::first_wins;
+      parse_options lenient_utf8;
+      lenient_utf8.validate_utf8 = false;
+      parse_options shallow;
+      shallow.max_depth = 2;
+      const parse_options variants[] = {parse_options{}, trailing, reject,
+                                        first_wins, lenient_utf8, shallow};
+
+      // Truncated and malformed inputs whose error lands around the block
+      // boundaries; padding must never change the error offset, code, or text.
+      for (std::size_t length = 0; length <= 130; ++length) {
+        const std::string prefix = "\"" + std::string(length, 'a');
+        const std::string bad_utf8 = prefix + "\xC3\"";
+        const std::string nul_in_string =
+            prefix + std::string(1, '\0') + "\"";
+        const std::string inputs[] = {
+            prefix,
+            prefix + "\\",
+            prefix + "\\q\"",
+            prefix + "\x01\"",
+            bad_utf8,
+            nul_in_string,
+        };
+        for (const std::string& input : inputs) {
+          expect_padded_parity(input, parse_options{}, "string error");
+        }
+        expect_padded_parity(bad_utf8, lenient_utf8, "lenient utf8");
+      }
+
+      // Structural, literal, number, escape, UTF-8, NUL, and duplicate errors.
+      const std::string invalid_cases[] = {
+          "",
+          " ",
+          " \t\r\n ",
+          "[",
+          "{",
+          "[1,2",
+          "{\"a\":}",
+          "{\"a\":1,}",
+          "[1,]",
+          "{\"a\" 1}",
+          "{} trailing",
+          "{} x",
+          "tru",
+          "nul",
+          "fals",
+          "01",
+          "-01",
+          "1.",
+          "1e",
+          "1e+",
+          "-",
+          "+1",
+          ".5",
+          std::string("null\0", 5),
+          std::string("null\0x", 6),
+          std::string("\"a\"\0", 4),
+          std::string("\0", 1),
+          "\"\\uD800\"",
+          "\"\\uDC00\"",
+          "\"\\u12\"",
+          "\"\\q\"",
+          "\"abc\\",
+          "\"abc",
+          "{\"a\":1,\"a\":2}",
+          "{\"\\u0061\":1,\"a\":2}",
+          "   [1, 2, 3] trailing",
+      };
+      for (const std::string& input : invalid_cases) {
+        for (const parse_options& options : variants) {
+          expect_padded_parity(input, options, "structural error");
+        }
+      }
+
+      // Deep nesting errors at the logical end, not in the padding.
+      for (const std::size_t depth : {3U, 4U, 513U, 520U}) {
+        std::string nested(depth, '[');
+        nested += "0";
+        nested.append(depth, ']');
+        expect_padded_parity(nested, parse_options{}, "depth default");
+        expect_padded_parity(nested, shallow, "depth shallow");
+      }
+    }};
+
+// @test scanner.padded.block_mask_parity
+[[maybe_unused]] static const registrar test_scanner_padded_block_mask_parity{
+    "scanner.padded.block_mask_parity", [] {
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      parse_options first_wins;
+      first_wins.duplicates = duplicate_keys::first_wins;
+      parse_options lenient_utf8;
+      lenient_utf8.validate_utf8 = false;
+      parse_options shallow;
+      shallow.max_depth = 2;
+      const parse_options variants[] = {
+          parse_options{}, trailing, reject, first_wins, lenient_utf8, shallow};
+      const unsigned char fills[] = {
+          static_cast<unsigned char>('"'),
+          static_cast<unsigned char>('\\'),
+          static_cast<unsigned char>('{'),
+          static_cast<unsigned char>('}'),
+          static_cast<unsigned char>('['),
+          static_cast<unsigned char>(']'),
+          static_cast<unsigned char>(','),
+          static_cast<unsigned char>(':'),
+          0x01U,
+          0x00U,
+          0xFFU,
+      };
+      const auto expect_solid = [&](std::string_view input,
+                                    const parse_options& options,
+                                    const char* label) {
+        const auto baseline = build(input, options);
+        for (const unsigned char fill : fills) {
+          const std::string storage = padded_fill_storage(input, fill);
+          const std::string_view view{storage.data(), input.size()};
+          const auto actual = build_padded(view, options);
+          const std::string context =
+              std::string{label} + " size=" + std::to_string(input.size()) +
+              " fill=" + std::to_string(static_cast<unsigned>(fill));
+          expect_scanner_outcome_equal(baseline, actual, context);
+        }
+      };
+
+      // Exact 129-byte documents place a one-byte final block at offset 128.
+      const std::string nul(1, '\0');
+      const std::vector<std::string> exact_129 = {
+          std::string(128, ' ') + "1",
+          std::string(127, ' ') + "[]",
+          std::string(127, ' ') + "{}",
+          "\"" + std::string(127, 'a') + "\"",
+          "\"" + std::string(125, 'a') + "\\n\"",
+          std::string(127, ' ') + "\"\\",
+          std::string(128, ' ') + "\"",
+          std::string(128, ' ') + "]",
+          std::string(128, ' ') + "x",
+          std::string(128, ' ') + nul,
+          std::string(127, ' ') + "\"" + nul,
+          std::string(126, ' ') + "\"" + nul + "\"",
+          std::string(125, ' ') + "\"\\q\"",
+          std::string(126, ' ') + "\"\x01\"",
+          std::string(126, ' ') + "\"\xC3\"",
+          std::string(116, ' ') + "{\"a\":1,\"a\":2}",
+      };
+      for (const std::string& input : exact_129) {
+        check(input.size() == std::size_t{129},
+              "exact 129-byte document");
+        for (const parse_options& options : variants) {
+          expect_solid(input, options, "exact 129");
+        }
+      }
+
+      // Every logical tail length after two full blocks, including 32-byte
+      // and 64-byte boundaries.
+      for (std::size_t tail = 1; tail <= 63; ++tail) {
+        const std::size_t size = 128 + tail;
+        const std::vector<std::string> inputs = {
+            std::string(size - 1, ' ') + "1",
+            "\"" + std::string(size - 2, 'a') + "\"",
+            std::string(size - 1, ' ') + "]",
+            std::string(size - 2, ' ') + "\"\\",
+            std::string(size - 3, ' ') + "\"" + nul + "\"",
+        };
+        for (const std::string& input : inputs) {
+          check(input.size() == size, "tail-boundary document size");
+          for (const unsigned char fill : fills) {
+            const std::string storage = padded_fill_storage(input, fill);
+            const std::string_view view{storage.data(), input.size()};
+            const auto baseline = build(input);
+            const auto actual = build_padded(view);
+            const std::string context =
+                "tail=" + std::to_string(tail) + " size=" +
+                std::to_string(size) + " fill=" +
+                std::to_string(static_cast<unsigned>(fill));
+            expect_scanner_outcome_equal(baseline, actual, context);
+          }
+        }
+      }
+
+      // Block boundaries around 32/64-byte tails and exact multiples.
+      for (const std::size_t size : {32U, 33U, 63U, 64U, 65U, 95U, 96U,
+                                     97U, 127U, 128U, 129U, 130U, 160U,
+                                     161U, 191U, 192U, 193U, 224U, 225U,
+                                     255U, 256U, 257U}) {
+        const std::vector<std::string> inputs = {
+            std::string(size - 1, ' ') + "1",
+            "\"" + std::string(size - 2, 'a') + "\"",
+            "\"" + std::string(size - 4, 'a') + "\\n\"",
+            std::string(size - 1, ' ') + "]",
+            std::string(size - 3, ' ') + "\"" + nul + "\"",
+            std::string(size - 13, ' ') + "{\"a\":1,\"a\":2}",
+        };
+        for (const std::string& input : inputs) {
+          check(input.size() == size, "boundary document size");
+          for (const parse_options& options : variants) {
+            expect_solid(input, options, "block boundary");
+          }
+        }
+      }
+    }};
+
+// @test scanner.padded.ignored_padding_decisions
+[[maybe_unused]] static const registrar test_scanner_padded_ignored_padding{
+    "scanner.padded.ignored_padding_decisions", [] {
+      // A quote in the padding must not terminate a truncated string.
+      const std::string truncated = "\"" + std::string(63, 'a');
+      for (unsigned variant = 0; variant < kScannerPaddingVariants; ++variant) {
+        const std::string storage = padded_storage(truncated, variant);
+        const std::string_view view{storage.data(), truncated.size()};
+        auto parsed = build_padded(view);
+        check(!parsed.has_value(),
+              "quote padding must not terminate string");
+        if (parsed) {
+          continue;
+        }
+        check_eq(parsed.error().offset, std::size_t{0});
+        check_eq(parsed.error().message, std::string{"unterminated string"});
+        check_eq(static_cast<int>(parsed.error().code),
+                 static_cast<int>(error_code::invalid_string));
+        check_eq(parsed.error().line, std::uint32_t{1});
+        check_eq(parsed.error().column, std::uint32_t{1});
+      }
+
+      // A backslash/quote in the padding must not complete a truncated escape.
+      const std::string truncated_escape = "\"abc\\";
+      for (unsigned variant = 0; variant < kScannerPaddingVariants; ++variant) {
+        const std::string storage =
+            padded_storage(truncated_escape, variant);
+        const std::string_view view{storage.data(), truncated_escape.size()};
+        auto baseline = build(truncated_escape);
+        auto actual = build_padded(view);
+        expect_scanner_outcome_equal(baseline, actual, "truncated escape");
+        check(!actual.has_value(),
+              "padding must not complete truncated escape");
+      }
+
+      // Padding that looks like trailing data or extra depth must be ignored.
+      const std::string scalar = "null";
+      for (unsigned variant = 0; variant < kScannerPaddingVariants; ++variant) {
+        const std::string storage = padded_storage(scalar, variant);
+        const std::string_view view{storage.data(), scalar.size()};
+        auto parsed = build_padded(view);
+        if (!parsed) {
+          fail("padding triggered trailing data or syntax error");
+        }
+        check_eq(parsed->size(), std::size_t{1});
+        check_eq(parsed->at(0).begin, std::uint32_t{0});
+        check_eq(parsed->at(0).end, std::uint32_t{4});
+      }
+
+      // Padding control bytes and invalid UTF-8 must not fail a valid string,
+      // and valid bytes at the logical tail keep exact token bounds.
+      const std::string string_doc = "\"" + std::string(62, 'q') + "\"";
+      for (unsigned variant = 0; variant < kScannerPaddingVariants; ++variant) {
+        const std::string storage = padded_storage(string_doc, variant);
+        const std::string_view view{storage.data(), string_doc.size()};
+        auto parsed = build_padded(view);
+        if (!parsed) {
+          fail("control/UTF-8 padding affected valid string");
+        }
+        check_eq(parsed->size(), std::size_t{1});
+        check_eq(parsed->at(0).begin, std::uint32_t{0});
+        check_eq(parsed->at(0).end,
+                 static_cast<std::uint32_t>(string_doc.size()));
+        check_eq(static_cast<int>(parsed->at(0).kind),
+                 static_cast<int>(token_kind::string));
+      }
+
+      // Raw NUL padding outside the logical size is ignored; NUL inside the
+      // logical input remains an error matching build().
+      const std::string nul_input = std::string("null\0", 5);
+      expect_padded_parity(nul_input, parse_options{}, "nul input");
+      const std::string nul_view_storage = padded_storage("null", 0);
+      const std::string_view nul_view{nul_view_storage.data(), 4};
+      auto nul_parsed = build_padded(nul_view);
+      if (!nul_parsed) {
+        fail("null padding after scalar failed");
+      }
+      check_eq(nul_parsed->size(), std::size_t{1});
+    }};
+
+#if defined(__unix__) || defined(__APPLE__)
+// Places payload at the end of a readable page followed by a PROT_NONE page
+// so any read past input.size() faults.
+class guarded_payload {
+ public:
+  explicit guarded_payload(std::string_view payload) {
+    const long raw_page = ::sysconf(_SC_PAGESIZE);
+    if (raw_page <= 0) {
+      return;
+    }
+    page_size_ = static_cast<std::size_t>(raw_page);
+    if (payload.size() > page_size_) {
+      return;
+    }
+    void* mapping = ::mmap(nullptr, page_size_ * 2, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mapping == MAP_FAILED) {
+      return;
+    }
+    mapping_ = mapping;
+    char* base = static_cast<char*>(mapping_);
+    if (::mprotect(base + page_size_, page_size_, PROT_NONE) != 0) {
+      close_mapping();
+      return;
+    }
+    char* const destination = base + page_size_ - payload.size();
+    data_ = destination;
+    size_ = payload.size();
+    if (!payload.empty()) {
+      std::memcpy(destination, payload.data(), payload.size());
+    }
+  }
+  ~guarded_payload() { close_mapping(); }
+  guarded_payload(const guarded_payload&) = delete;
+  guarded_payload& operator=(const guarded_payload&) = delete;
+
+  bool valid() const noexcept { return mapping_ != nullptr; }
+  std::string_view view() const noexcept {
+    return {data_, data_ == nullptr ? std::size_t{0} : size_};
+  }
+
+ private:
+  void close_mapping() noexcept {
+    if (mapping_ != nullptr) {
+      ::munmap(mapping_, page_size_ * 2);
+      mapping_ = nullptr;
+    }
+  }
+
+  void* mapping_ = nullptr;
+  std::size_t page_size_ = 0;
+  const char* data_ = nullptr;
+  std::size_t size_ = 0;
+};
+#endif
+
+// @test scanner.padded.guard_page_unpadded_safety
+[[maybe_unused]] static const registrar test_scanner_padded_guard_page{
+    "scanner.padded.guard_page_unpadded_safety", [] {
+#if defined(__unix__) || defined(__APPLE__)
+      std::vector<std::string> inputs;
+      inputs.emplace_back("");
+      inputs.emplace_back(" ");
+      inputs.emplace_back("null");
+      inputs.emplace_back("{\"k\":[1,2,3],\"s\":\"x\\n\"}");
+      for (const std::size_t length : {30U, 31U, 32U, 33U, 62U, 63U,
+                                       64U, 65U, 126U, 127U, 128U}) {
+        inputs.push_back("\"" + std::string(length, 'g') + "\"");
+        inputs.push_back("\"" + std::string(length, 't'));
+        inputs.push_back("[" + std::string(length, ' ') + "]");
+      }
+      inputs.push_back("\"abc\\");
+      inputs.push_back("\"bad\\q\"");
+      inputs.push_back("\"ctl\x01\"");
+      inputs.push_back("\"utf\xC3\"");
+      inputs.push_back(std::string(520, '[') + "1" + std::string(520, ']'));
+      inputs.push_back("{\"a\":1} trailing");
+      inputs.push_back("01");
+      inputs.push_back(std::string("\"a\0b\"", 5));
+
+      parse_options trailing;
+      trailing.allow_trailing = true;
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      parse_options first_wins;
+      first_wins.duplicates = duplicate_keys::first_wins;
+      parse_options lenient_utf8;
+      lenient_utf8.validate_utf8 = false;
+      const parse_options variants[] = {parse_options{}, trailing, reject,
+                                        first_wins, lenient_utf8};
+
+      for (const std::string& input : inputs) {
+        guarded_payload guarded{std::string_view{input}};
+        if (!guarded.valid()) {
+          continue;
+        }
+        // Unpadded build/scan_only must never touch the PROT_NONE page.
+        for (const parse_options& options : variants) {
+          auto baseline = build(input, options);
+          auto actual = build(guarded.view(), options);
+          expect_scanner_outcome_equal(baseline, actual,
+                                       "guarded unpadded build");
+        }
+        auto baseline_default = build(input);
+        auto scan = scan_only(guarded.view());
+        expect_scanner_outcome_equal(baseline_default, scan,
+                                     "guarded scan_only");
+      }
+#endif
+    }};
 
 }  // namespace
 

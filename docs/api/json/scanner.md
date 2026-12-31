@@ -60,6 +60,9 @@ class structural_index {
   static engine::result<structural_index> build(
       std::string_view input,
       const engine::format::parse_options& options = {});
+  static engine::result<structural_index> build_padded(
+      std::string_view input,
+      const engine::format::parse_options& options = {});
 
   const std::vector<token>& tokens() const noexcept;
   const token& at(std::size_t index) const noexcept;
@@ -71,6 +74,15 @@ class structural_index {
 - `build` validates one complete JSON text and returns its tape. It never reads
   past `input.size()` and requires no padding. The result owns the token
   vector; the input is not retained.
+- `build_padded` validates the same JSON text but requires at least `64`
+  readable bytes immediately after `input.size()` (at
+  `input.data() + input.size()`). The padding contents may be any bytes and are
+  ignored: full 64-byte tail loads may read them, but padding bits never
+  participate in tokens, escapes, string/UTF-8/control validation, token
+  bounds, nesting, duplicate checks, or diagnostics. With that precondition
+  the result is identical to `build` on the same logical bytes, including token
+  spans and error offset, message, code, line, column, and path. Inputs whose
+  backing buffer does not provide the 64 readable bytes must use `build`.
 - `at(index)` indexes `tokens()` without a bounds check; callers must keep
   `index < size()`. `empty()` means no tokens (for example a default-constructed
   index).
@@ -84,12 +96,18 @@ engine::result<structural_index> build(
     std::string_view input,
     const engine::format::parse_options& options = {});
 
+engine::result<structural_index> build_padded(
+    std::string_view input,
+    const engine::format::parse_options& options = {});
+
 engine::result<structural_index> scan_only(std::string_view input);
 ```
 
 - `build` forwards to `structural_index::build`.
+- `build_padded` forwards to `structural_index::build_padded` and has the same
+  64-readable-byte padding precondition and identical observable results.
 - `scan_only` is a compatibility alias for `build(input)` with default
-  options.
+  options; it never reads past `input.size()`.
 
 ## String helpers
 
@@ -126,6 +144,10 @@ bool validate_string(std::string_view raw_body, std::size_t content_offset,
 
 ## Validation contract
 
+`structural_index::build` and `structural_index::build_padded` validate the
+same contract; `build_padded` masks the 64 readable padding bytes out of every
+decision and reports identical tokens and diagnostics:
+
 `structural_index::build` validates:
 
 - Strict RFC 8259 structure, separators, literals, and number grammar
@@ -155,6 +177,13 @@ The scanner uses a fast SIMD/stage-2 path when possible (disabled for
 `allow_trailing` and duplicate `reject`, and for very large inputs) and falls
 back to the legacy tokenizer so errors keep exact offsets, messages, and error
 precedence. The observable contract is identical.
+
+`build` and `scan_only` use bounded tail classification and never read beyond
+`input.size()`. `build_padded` uses full 64-byte window loads for the final
+block and masks bits at or beyond the logical size before emitting events or
+reporting errors. A truncated string, escape, literal, or UTF-8 sequence at the
+logical end therefore fails exactly as in `build`, even when the padding bytes
+look like quotes, backslashes, controls, or continuation bytes.
 
 ## Thread safety
 

@@ -304,11 +304,12 @@ class parser {
  public:
   parser(std::string_view input,
          const engine::format::parse_options& options, workspace& ws,
-         bool borrow_source, engine::document* reuse)
+         bool borrow_source, bool padded_input, engine::document* reuse)
       : input_{input},
         cursor_{input},
         options_{options},
         borrowed_source_{borrow_source},
+        padded_input_{padded_input},
         scratch_(ws.scratch_buffer()),
         key_arena_(ws.key_buffer()),
         pending_(ws.pending_members()),
@@ -497,13 +498,20 @@ class parser {
     const std::size_t fast_start = index;
     while (index < limit) {
       bool special = false;
-      if (index + 8 <= limit) {
-        const std::uint64_t mask = plain_word_mask(bytes + index, check_utf8);
+      if (index + 8 <= limit || padded_input_) {
+        const std::size_t remaining = limit - index;
+        std::uint64_t mask = plain_word_mask(bytes + index, check_utf8);
+        if (remaining < 8U) {
+          mask &= (std::uint64_t{1} << (remaining * 8U)) - 1U;
+        }
         if (mask != 0) {
           index +=
               static_cast<std::size_t>(std::countr_zero(mask)) >> 3U;
           special = true;
         } else {
+          if (remaining <= 8U) {
+            return false;
+          }
           index += 8;
           if (index - fast_start >= 64U) {
             index = reflect::simd::scan_plain_run(input_, index);
@@ -1148,6 +1156,7 @@ class parser {
   std::size_t pos_ = 0;
   std::uint32_t source_base_ = 0;
   bool borrowed_source_ = false;
+  bool padded_input_ = false;
   std::string& scratch_;
   std::string& key_arena_;
   std::vector<pending_member>& pending_;
@@ -1165,12 +1174,14 @@ class fast_parser {
   static constexpr std::size_t fast_depth_limit = 128;
   fast_parser(std::string_view input,
               const engine::format::parse_options& options, workspace& ws,
-              bool borrow_source, engine::document* reuse)
+              bool borrow_source, bool padded_input,
+              engine::document* reuse)
       : input_{input},
         options_{options},
         data_{input.data()},
         size_{input.size()},
         borrowed_source_{borrow_source},
+        padded_input_{padded_input},
         scratch_(ws.scratch_buffer()),
         key_arena_(ws.key_buffer()),
         pending_(ws.pending_members()),
@@ -1380,9 +1391,12 @@ class fast_parser {
     const std::size_t size = size_;
     std::size_t plain_run = 0;
 #if defined(__SSE2__)
-    while (index + 16U <= size) {
-      const std::uint32_t bits =
-          string_event_bits_16(data + index, check_utf8);
+    while (index < size && (padded_input_ || index + 16U <= size)) {
+      const std::size_t remaining = size - index;
+      std::uint32_t bits = string_event_bits_16(data + index, check_utf8);
+      if (remaining < 16U) {
+        bits &= (std::uint32_t{1} << remaining) - 1U;
+      }
       if (bits != 0U) {
         const std::size_t event_pos =
             index + static_cast<std::size_t>(std::countr_zero(bits));
@@ -1396,6 +1410,9 @@ class fast_parser {
         }
         plain_run = 0;
         continue;
+      }
+      if (remaining <= 16U) {
+        return false;
       }
       index += 16U;
       plain_run += 16U;
@@ -1418,8 +1435,12 @@ class fast_parser {
       }
     }
 #endif
-    while (index + 8U <= size) {
-      const std::uint64_t mask = plain_word_mask(data + index, check_utf8);
+    while (index < size && (padded_input_ || index + 8U <= size)) {
+      const std::size_t remaining = size - index;
+      std::uint64_t mask = plain_word_mask(data + index, check_utf8);
+      if (remaining < 8U) {
+        mask &= (std::uint64_t{1} << (remaining * 8U)) - 1U;
+      }
       if (mask != 0) {
         const std::size_t event_pos =
             index + (static_cast<std::size_t>(std::countr_zero(mask)) >> 3U);
@@ -1433,6 +1454,9 @@ class fast_parser {
         }
         plain_run = 0;
         continue;
+      }
+      if (remaining <= 8U) {
+        return false;
       }
       index += 8U;
       plain_run += 8U;
@@ -1489,9 +1513,12 @@ class fast_parser {
     const bool check_utf8 = options_.validate_utf8;
     const std::size_t index = quote_pos + 1U;
 #if defined(__SSE2__)
-    if (index + 16U <= size_) {
-      const std::uint32_t bits =
-          string_event_bits_16(data_ + index, check_utf8);
+    if (index < size_ && (padded_input_ || index + 16U <= size_)) {
+      const std::size_t remaining = size_ - index;
+      std::uint32_t bits = string_event_bits_16(data_ + index, check_utf8);
+      if (remaining < 16U) {
+        bits &= (std::uint32_t{1} << remaining) - 1U;
+      }
       if (bits != 0U) {
         const std::size_t event_pos =
             index + static_cast<std::size_t>(std::countr_zero(bits));
@@ -1510,13 +1537,20 @@ class fast_parser {
         if (byte < 0x20U) {
           return false;
         }
+        return scan_string_end_slow(index, stop, escaped);
       }
-      return scan_string_end_slow(bits == 0U ? index + 16U : index, stop,
-                                  escaped);
+      if (remaining <= 16U) {
+        return false;
+      }
+      return scan_string_end_slow(index + 16U, stop, escaped);
     }
 #else
-    if (index + 8U <= size_) {
-      const std::uint64_t mask = plain_word_mask(data_ + index, check_utf8);
+    if (index < size_ && (padded_input_ || index + 8U <= size_)) {
+      const std::size_t remaining = size_ - index;
+      std::uint64_t mask = plain_word_mask(data_ + index, check_utf8);
+      if (remaining < 8U) {
+        mask &= (std::uint64_t{1} << (remaining * 8U)) - 1U;
+      }
       if (mask != 0) {
         const std::size_t event_pos =
             index + (static_cast<std::size_t>(std::countr_zero(mask)) >> 3U);
@@ -1535,9 +1569,12 @@ class fast_parser {
         if (byte < 0x20U) {
           return false;
         }
-      } else {
-        return scan_string_end_slow(index + 8U, stop, escaped);
+        return scan_string_end_slow(index, stop, escaped);
       }
+      if (remaining <= 8U) {
+        return false;
+      }
+      return scan_string_end_slow(index + 8U, stop, escaped);
     }
 #endif
     return scan_string_end_slow(index, stop, escaped);
@@ -2170,6 +2207,7 @@ class fast_parser {
   std::uint32_t root_ = 0;
   std::uint32_t source_base_ = 0;
   bool borrowed_source_ = false;
+  bool padded_input_ = false;
   std::string& scratch_;
   std::string& key_arena_;
   std::vector<pending_member>& pending_;
@@ -2469,7 +2507,7 @@ REFLECT_NOINLINE inline bool diagnose_fast_failure(
 inline engine::result<engine::document> parse_document(
     std::string_view input,
     const engine::format::parse_options& options, workspace& ws,
-    bool borrow_source, engine::document* reuse) {
+    bool borrow_source, bool padded_input, engine::document* reuse) {
   if (input.size() <= std::numeric_limits<std::uint32_t>::max() &&
       is_whitespace_only(input)) {
     engine::error error;
@@ -2482,7 +2520,7 @@ inline engine::result<engine::document> parse_document(
   ws.reset();
   if (options.duplicates != engine::format::duplicate_keys::reject) {
     REFLECT_PARSER_INDETERMINATE fast_parser state{
-        input, options, ws, borrow_source, reuse};
+        input, options, ws, borrow_source, padded_input, reuse};
     if (state.run()) {
       return state.finish();
     }
@@ -2501,18 +2539,19 @@ inline engine::result<engine::document> parse_document(
     }
   }
   REFLECT_PARSER_INDETERMINATE parser state{
-      input, options, ws, borrow_source, reuse};
+      input, options, ws, borrow_source, padded_input, reuse};
   return state.run();
 }
 
 inline engine::result<void> parse_into_document(
     engine::document& out, std::string_view input,
     const engine::format::parse_options& options, workspace& ws,
-    bool borrow_source) {
+    bool borrow_source, bool padded_input) {
   engine::document storage = std::move(out);
   try {
     engine::result<engine::document> parsed =
-        parse_document(input, options, ws, borrow_source, &storage);
+        parse_document(input, options, ws, borrow_source, padded_input,
+                       &storage);
     if (!parsed) {
       // `out` was moved from before parsing and is already a valid empty
       // document; it retains its previous control block so stale handles are
@@ -2535,14 +2574,14 @@ export namespace reflect::json::parser {
 engine::result<engine::document> parse(
     std::string_view input, const engine::format::parse_options& options,
     workspace& ws) {
-  return detail::parse_document(input, options, ws, false, nullptr);
+  return detail::parse_document(input, options, ws, false, false, nullptr);
 }
 
 engine::result<engine::document> parse(
     std::string_view input,
     const engine::format::parse_options& options) {
   workspace ws;
-  return detail::parse_document(input, options, ws, false, nullptr);
+  return detail::parse_document(input, options, ws, false, false, nullptr);
 }
 
 engine::result<engine::document> parse(std::string_view input) {
@@ -2557,14 +2596,14 @@ engine::result<engine::document> parse(std::string_view input) {
 engine::result<engine::document> parse_borrowed(
     std::string_view input, const engine::format::parse_options& options,
     workspace& ws) {
-  return detail::parse_document(input, options, ws, true, nullptr);
+  return detail::parse_document(input, options, ws, true, false, nullptr);
 }
 
 engine::result<engine::document> parse_borrowed(
     std::string_view input,
     const engine::format::parse_options& options) {
   workspace ws;
-  return detail::parse_document(input, options, ws, true, nullptr);
+  return detail::parse_document(input, options, ws, true, false, nullptr);
 }
 
 engine::result<engine::document> parse_borrowed(std::string_view input) {
@@ -2577,14 +2616,14 @@ engine::result<engine::document> parse_borrowed(std::string_view input) {
 engine::result<void> parse_into(
     engine::document& out, std::string_view input,
     const engine::format::parse_options& options, workspace& ws) {
-  return detail::parse_into_document(out, input, options, ws, false);
+  return detail::parse_into_document(out, input, options, ws, false, false);
 }
 
 engine::result<void> parse_into(
     engine::document& out, std::string_view input,
     const engine::format::parse_options& options) {
   workspace ws;
-  return detail::parse_into_document(out, input, options, ws, false);
+  return detail::parse_into_document(out, input, options, ws, false, false);
 }
 
 engine::result<void> parse_into(engine::document& out,
@@ -2595,19 +2634,96 @@ engine::result<void> parse_into(engine::document& out,
 engine::result<void> parse_into_borrowed(
     engine::document& out, std::string_view input,
     const engine::format::parse_options& options, workspace& ws) {
-  return detail::parse_into_document(out, input, options, ws, true);
+  return detail::parse_into_document(out, input, options, ws, true, false);
 }
 
 engine::result<void> parse_into_borrowed(
     engine::document& out, std::string_view input,
     const engine::format::parse_options& options) {
   workspace ws;
-  return detail::parse_into_document(out, input, options, ws, true);
+  return detail::parse_into_document(out, input, options, ws, true, false);
 }
 
 engine::result<void> parse_into_borrowed(engine::document& out,
                                          std::string_view input) {
   return parse_into_borrowed(out, input, engine::format::parse_options{});
+}
+
+// Padded-input entry points. The caller guarantees that `input` has at least
+// 64 readable bytes immediately after input.size(); padding contents are
+// masked out and never affect validation, diagnostics, or results. Inputs
+// without that guarantee must use the std::string_view overloads above, which
+// never read past input.size().
+engine::result<engine::document> parse_padded(
+    std::string_view input, const engine::format::parse_options& options,
+    workspace& ws) {
+  return detail::parse_document(input, options, ws, false, true, nullptr);
+}
+
+engine::result<engine::document> parse_padded(
+    std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_document(input, options, ws, false, true, nullptr);
+}
+
+engine::result<engine::document> parse_padded(std::string_view input) {
+  return parse_padded(input, engine::format::parse_options{});
+}
+
+engine::result<engine::document> parse_borrowed_padded(
+    std::string_view input, const engine::format::parse_options& options,
+    workspace& ws) {
+  return detail::parse_document(input, options, ws, true, true, nullptr);
+}
+
+engine::result<engine::document> parse_borrowed_padded(
+    std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_document(input, options, ws, true, true, nullptr);
+}
+
+engine::result<engine::document> parse_borrowed_padded(
+    std::string_view input) {
+  return parse_borrowed_padded(input, engine::format::parse_options{});
+}
+
+engine::result<void> parse_into_padded(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws) {
+  return detail::parse_into_document(out, input, options, ws, false, true);
+}
+
+engine::result<void> parse_into_padded(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_into_document(out, input, options, ws, false, true);
+}
+
+engine::result<void> parse_into_padded(engine::document& out,
+                                       std::string_view input) {
+  return parse_into_padded(out, input, engine::format::parse_options{});
+}
+
+engine::result<void> parse_into_borrowed_padded(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options, workspace& ws) {
+  return detail::parse_into_document(out, input, options, ws, true, true);
+}
+
+engine::result<void> parse_into_borrowed_padded(
+    engine::document& out, std::string_view input,
+    const engine::format::parse_options& options) {
+  workspace ws;
+  return detail::parse_into_document(out, input, options, ws, true, true);
+}
+
+engine::result<void> parse_into_borrowed_padded(engine::document& out,
+                                                std::string_view input) {
+  return parse_into_borrowed_padded(out, input,
+                                    engine::format::parse_options{});
 }
 
 }  // namespace reflect::json::parser
