@@ -155,6 +155,99 @@ auto reflect_bases(const perf_inherited_t&) {
   return std::tuple{reflect::engine::base<perf_inherited_base_t>{}};
 }
 
+struct perf_wide_collision_t {
+  int f0 = 0;
+  int f1 = 0;
+  int f2 = 0;
+  int f3 = 0;
+  int f4 = 0;
+  int f5 = 0;
+  int f6 = 0;
+  int f7 = 0;
+  int f8 = 0;
+  int f9 = 0;
+  int f10 = 0;
+  int f11 = 0;
+  int f12 = 0;
+  int f13 = 0;
+  int f14 = 0;
+  int f15 = 0;
+};
+
+auto reflect_fields(const perf_wide_collision_t&) {
+  return std::tuple{
+      reflect::engine::field{"a0", &perf_wide_collision_t::f0},
+      reflect::engine::field{"a1", &perf_wide_collision_t::f1},
+      reflect::engine::field{"a2", &perf_wide_collision_t::f2},
+      reflect::engine::field{"a3", &perf_wide_collision_t::f3},
+      reflect::engine::field{"a4", &perf_wide_collision_t::f4},
+      reflect::engine::field{"a5", &perf_wide_collision_t::f5},
+      reflect::engine::field{"a6", &perf_wide_collision_t::f6},
+      reflect::engine::field{"a7", &perf_wide_collision_t::f7},
+      reflect::engine::field{"a8", &perf_wide_collision_t::f8},
+      reflect::engine::field{"a9", &perf_wide_collision_t::f9},
+      reflect::engine::field{"a10", &perf_wide_collision_t::f10},
+      reflect::engine::field{"a11", &perf_wide_collision_t::f11},
+      reflect::engine::field{"a12", &perf_wide_collision_t::f12},
+      reflect::engine::field{"a13", &perf_wide_collision_t::f13},
+      reflect::engine::field{"a14", &perf_wide_collision_t::f14},
+      reflect::engine::field{"a15", &perf_wide_collision_t::f15},
+  };
+}
+
+struct perf_empty_collision_t {
+  int empty = 0;
+  int aa = 0;
+  int ab = 0;
+};
+
+auto reflect_fields(const perf_empty_collision_t&) {
+  return std::tuple{
+      reflect::engine::field{"", &perf_empty_collision_t::empty},
+      reflect::engine::field{"aa", &perf_empty_collision_t::aa},
+      reflect::engine::field{"ab", &perf_empty_collision_t::ab},
+  };
+}
+
+std::string perf_dynamic_name = "alpha";
+
+struct perf_dynamic_name_t {
+  std::string key_storage;
+  int value = 0;
+
+  perf_dynamic_name_t() : key_storage(perf_dynamic_name) {}
+};
+
+auto reflect_fields(const perf_dynamic_name_t& input) {
+  return std::tuple{
+      reflect::engine::field{std::string_view{input.key_storage},
+                               &perf_dynamic_name_t::value},
+  };
+}
+
+std::string perf_dynamic_collision_a = "aa";
+std::string perf_dynamic_collision_b = "ab";
+
+struct perf_dynamic_collision_t {
+  std::string name_a;
+  std::string name_b;
+  int first = 0;
+  int second = 0;
+
+  perf_dynamic_collision_t()
+      : name_a(perf_dynamic_collision_a),
+        name_b(perf_dynamic_collision_b) {}
+};
+
+auto reflect_fields(const perf_dynamic_collision_t& input) {
+  return std::tuple{
+      reflect::engine::field{std::string_view{input.name_a},
+                               &perf_dynamic_collision_t::first},
+      reflect::engine::field{std::string_view{input.name_b},
+                               &perf_dynamic_collision_t::second},
+  };
+}
+
 struct error_fingerprint {
   std::size_t offset = 0;
   error_code code = error_code::syntax;
@@ -195,6 +288,387 @@ void check_person_equal(const perf_person_t& left,
   check_eq(left.address.city, right.address.city);
   check_eq(left.address.zip, right.address.zip);
 }
+
+// @test perf_typed.wide_collision_metadata
+[[maybe_unused]] static const registrar test_perf_typed_wide_collision_metadata{
+    "perf_typed.wide_collision_metadata", [] {
+      std::string input = "{";
+      std::string expected = "{";
+      for (int i = 15; i >= 0; --i) {
+        if (i != 15) {
+          input.push_back(',');
+        }
+        if (i == 1) {
+          input += "\"a\\u0031\":";  // decodes to a1
+        } else {
+          input += "\"a" + std::to_string(i) + "\":";
+        }
+        input += std::to_string(i);
+      }
+      input.push_back('}');
+      for (int i = 0; i < 16; ++i) {
+        if (i != 0) {
+          expected.push_back(',');
+        }
+        expected += "\"a" + std::to_string(i) + "\":";
+        expected += std::to_string(i);
+      }
+      expected.push_back('}');
+
+      auto dom = reflect::json::parse<perf_wide_collision_t>(input);
+      auto od = reflect::json::ondemand::parse<perf_wide_collision_t>(input);
+      auto dom_doc = reflect::json::parse(input);
+      auto od_doc = reflect::json::ondemand::parse(input);
+      check(dom.has_value(), "wide collision DOM parse");
+      check(od.has_value(), "wide collision on-demand parse");
+      check(dom_doc.has_value(), "wide collision DOM document");
+      check(od_doc.has_value(), "wide collision on-demand document");
+      if (!dom || !od || !dom_doc || !od_doc) {
+        return;
+      }
+      check_eq(reflect::json::stringify(*dom), expected);
+      check_eq(reflect::json::stringify(*od), expected);
+      check_eq((*dom).f0, 0);
+      check_eq((*dom).f1, 1);
+      check_eq((*dom).f7, 7);
+      check_eq((*dom).f15, 15);
+      check_eq((*od).f0, 0);
+      check_eq((*od).f1, 1);
+      check_eq((*od).f7, 7);
+      check_eq((*od).f15, 15);
+      auto from_doc = reflect::engine::from_document<perf_wide_collision_t>(
+          *dom_doc);
+      auto from_val = reflect::engine::from_value<perf_wide_collision_t>(
+          dom_doc->root());
+      auto from_od = od_doc->root().template get<perf_wide_collision_t>();
+      check(from_doc.has_value(), "wide collision from_document");
+      check(from_val.has_value(), "wide collision from_value");
+      check(from_od.has_value(), "wide collision tape get");
+      if (from_doc) {
+        check_eq(reflect::json::stringify(*from_doc), expected);
+      }
+      if (from_val) {
+        check_eq(reflect::json::stringify(*from_val), expected);
+      }
+      if (from_od) {
+        check_eq(reflect::json::stringify(*from_od), expected);
+      }
+
+      const std::string duplicate = input.substr(0, input.size() - 1) +
+                                    ",\"a7\":117}";
+      auto dup_dom = reflect::json::parse<perf_wide_collision_t>(duplicate);
+      auto dup_od =
+          reflect::json::ondemand::parse<perf_wide_collision_t>(duplicate);
+      check(dup_dom.has_value() && dup_dom->f7 == 117,
+            "wide duplicate last wins DOM");
+      check(dup_od.has_value() && dup_od->f7 == 117,
+            "wide duplicate last wins on-demand");
+      parse_options first;
+      first.duplicates = duplicate_keys::first_wins;
+      auto first_dom =
+          reflect::json::parse<perf_wide_collision_t>(duplicate, first);
+      auto first_od =
+          reflect::json::ondemand::parse<perf_wide_collision_t>(duplicate,
+                                                                first);
+      check(first_dom.has_value() && first_dom->f7 == 7,
+            "wide duplicate first wins DOM");
+      check(first_od.has_value() && first_od->f7 == 7,
+            "wide duplicate first wins on-demand");
+      parse_options reject;
+      reject.duplicates = duplicate_keys::reject;
+      auto reject_dom =
+          reflect::json::parse<perf_wide_collision_t>(duplicate, reject);
+      auto reject_od =
+          reflect::json::ondemand::parse<perf_wide_collision_t>(duplicate,
+                                                                reject);
+      auto reject_dom_doc = reflect::json::parse(duplicate, reject);
+      auto reject_od_doc = reflect::json::ondemand::parse(duplicate, reject);
+      check(!reject_dom.has_value() && !reject_od.has_value(),
+            "wide duplicate reject fails");
+      check(!reject_dom_doc.has_value() && !reject_od_doc.has_value(),
+            "wide duplicate reject document fails");
+      if (!reject_dom && reject_dom_doc) {
+        expect_same_error(fingerprint(reject_dom.error()),
+                          fingerprint(reject_dom_doc.error()), duplicate);
+      }
+      if (!reject_od && reject_od_doc) {
+        expect_same_error(fingerprint(reject_od.error()),
+                          fingerprint(reject_od_doc.error()), duplicate);
+      }
+      if (!reject_dom && !reject_od) {
+        check_eq(reject_od.error().code, reject_dom.error().code);
+        check_eq(reject_od.error().message, reject_dom.error().message);
+        check_eq(reject_od.error().path, reject_dom.error().path);
+      }
+
+      const std::string missing_input = [] {
+        std::string text = "{";
+        for (int i = 1; i < 16; ++i) {
+          if (i != 1) {
+            text.push_back(',');
+          }
+          text += "\"a" + std::to_string(i) + "\":" + std::to_string(i);
+        }
+        text.push_back('}');
+        return text;
+      }();
+      auto missing_dom =
+          reflect::json::parse<perf_wide_collision_t>(missing_input);
+      auto missing_od =
+          reflect::json::ondemand::parse<perf_wide_collision_t>(
+              missing_input);
+      auto missing_dom_doc = reflect::json::parse(missing_input);
+      auto missing_od_doc = reflect::json::ondemand::parse(missing_input);
+      check(!missing_dom.has_value(), "wide missing field DOM fails");
+      check(!missing_od.has_value(), "wide missing field on-demand fails");
+      if (missing_dom_doc && missing_od_doc) {
+        auto legacy_dom =
+            reflect::engine::from_document<perf_wide_collision_t>(
+                *missing_dom_doc);
+        auto legacy_od =
+            missing_od_doc->root().template get<perf_wide_collision_t>();
+        check(!legacy_dom.has_value(), "wide missing field legacy DOM fails");
+        check(!legacy_od.has_value(),
+              "wide missing field legacy on-demand fails");
+        if (!missing_dom && !legacy_dom) {
+          expect_same_error(fingerprint(missing_dom.error()),
+                            fingerprint(legacy_dom.error()), missing_input);
+        }
+        if (!missing_od && !legacy_od) {
+          expect_same_error(fingerprint(missing_od.error()),
+                            fingerprint(legacy_od.error()), missing_input);
+        }
+      }
+      if (!missing_dom && !missing_od) {
+        check_eq(missing_dom.error().code, error_code::missing_field);
+        check_eq(missing_dom.error().message,
+                 std::string{"missing field 'a0'"});
+        check_eq(missing_dom.error().path, std::string{"/a0"});
+        check_eq(missing_od.error().code, missing_dom.error().code);
+        check_eq(missing_od.error().message, missing_dom.error().message);
+        check_eq(missing_od.error().path, missing_dom.error().path);
+      }
+
+      const std::string wrong_type = [] {
+        std::string text = "{";
+        for (int i = 0; i < 16; ++i) {
+          if (i != 0) {
+            text.push_back(',');
+          }
+          text += "\"a" + std::to_string(i) + "\":";
+          if (i == 9) {
+            text += "\"bad\"";
+          } else {
+            text += std::to_string(i);
+          }
+        }
+        text.push_back('}');
+        return text;
+      }();
+      auto bad_dom =
+          reflect::json::parse<perf_wide_collision_t>(wrong_type);
+      auto bad_od =
+          reflect::json::ondemand::parse<perf_wide_collision_t>(wrong_type);
+      auto bad_dom_doc = reflect::json::parse(wrong_type);
+      auto bad_od_doc = reflect::json::ondemand::parse(wrong_type);
+      check(!bad_dom.has_value(), "wide wrong type DOM fails");
+      check(!bad_od.has_value(), "wide wrong type on-demand fails");
+      if (bad_dom_doc && bad_od_doc) {
+        auto legacy_dom =
+            reflect::engine::from_document<perf_wide_collision_t>(
+                *bad_dom_doc);
+        auto legacy_od =
+            bad_od_doc->root().template get<perf_wide_collision_t>();
+        if (!bad_dom && !legacy_dom) {
+          expect_same_error(fingerprint(bad_dom.error()),
+                            fingerprint(legacy_dom.error()), wrong_type);
+        }
+        if (!bad_od && !legacy_od) {
+          expect_same_error(fingerprint(bad_od.error()),
+                            fingerprint(legacy_od.error()), wrong_type);
+        }
+      }
+      if (!bad_dom && !bad_od) {
+        check_eq(bad_dom.error().code, error_code::type_mismatch);
+        check_eq(bad_dom.error().message,
+                 std::string{"field 'a9': expected integer"});
+        check_eq(bad_dom.error().path, std::string{"/a9"});
+        check_eq(bad_od.error().code, bad_dom.error().code);
+        check_eq(bad_od.error().message, bad_dom.error().message);
+        check_eq(bad_od.error().path, bad_dom.error().path);
+      }
+    }};
+
+// @test perf_typed.empty_and_dynamic_metadata
+[[maybe_unused]] static const registrar
+    test_perf_typed_empty_and_dynamic_metadata{
+        "perf_typed.empty_and_dynamic_metadata", [] {
+          const std::string empty_input =
+              R"({"ab":3,"":1,"aa":2,"a\u0061":22})";
+          auto empty_dom =
+              reflect::json::parse<perf_empty_collision_t>(empty_input);
+          auto empty_od =
+              reflect::json::ondemand::parse<perf_empty_collision_t>(
+                  empty_input);
+          auto empty_dom_doc = reflect::json::parse(empty_input);
+          auto empty_od_doc = reflect::json::ondemand::parse(empty_input);
+          check(empty_dom.has_value(), "empty name DOM parse");
+          check(empty_od.has_value(), "empty name on-demand parse");
+          if (empty_dom) {
+            check_eq(empty_dom->empty, 1);
+            check_eq(empty_dom->aa, 22);
+            check_eq(empty_dom->ab, 3);
+          }
+          if (empty_od) {
+            check_eq(empty_od->empty, 1);
+            check_eq(empty_od->aa, 22);
+            check_eq(empty_od->ab, 3);
+          }
+          if (empty_dom_doc && empty_od_doc) {
+            auto legacy_dom =
+                reflect::engine::from_document<perf_empty_collision_t>(
+                    *empty_dom_doc);
+            auto legacy_od =
+                empty_od_doc->root().template get<perf_empty_collision_t>();
+            check(legacy_dom.has_value(), "empty name legacy DOM");
+            check(legacy_od.has_value(), "empty name legacy on-demand");
+          }
+          parse_options first;
+          first.duplicates = duplicate_keys::first_wins;
+          auto first_dom =
+              reflect::json::parse<perf_empty_collision_t>(empty_input,
+                                                           first);
+          auto first_od =
+              reflect::json::ondemand::parse<perf_empty_collision_t>(
+                  empty_input, first);
+          check(first_dom.has_value() && first_dom->aa == 2,
+                "empty name duplicate first wins DOM");
+          check(first_od.has_value() && first_od->aa == 2,
+                "empty name duplicate first wins on-demand");
+          parse_options reject;
+          reject.duplicates = duplicate_keys::reject;
+          auto reject_dom =
+              reflect::json::parse<perf_empty_collision_t>(empty_input,
+                                                           reject);
+          auto reject_od =
+              reflect::json::ondemand::parse<perf_empty_collision_t>(
+                  empty_input, reject);
+          check(!reject_dom.has_value() && !reject_od.has_value(),
+                "empty name duplicate reject fails");
+          const std::string missing_empty = R"({"aa":2,"ab":3})";
+          auto missing_dom =
+              reflect::json::parse<perf_empty_collision_t>(missing_empty);
+          auto missing_od =
+              reflect::json::ondemand::parse<perf_empty_collision_t>(
+                  missing_empty);
+          check(!missing_dom.has_value() && !missing_od.has_value(),
+                "missing empty name fails");
+          if (!missing_dom && !missing_od) {
+            check_eq(missing_dom.error().code, error_code::missing_field);
+            check_eq(missing_dom.error().message,
+                     std::string{"missing field ''"});
+            check_eq(missing_dom.error().path, std::string{"/"});
+            check_eq(missing_od.error().code, missing_dom.error().code);
+            check_eq(missing_od.error().message, missing_dom.error().message);
+            check_eq(missing_od.error().path, missing_dom.error().path);
+          }
+
+          perf_dynamic_name = "alpha";
+          auto alpha_dom =
+              reflect::json::parse<perf_dynamic_name_t>(R"({"alpha":1})");
+          auto alpha_od =
+              reflect::json::ondemand::parse<perf_dynamic_name_t>(
+                  R"({"alpha":1})");
+          check(alpha_dom.has_value() && alpha_dom->value == 1,
+                "dynamic alpha DOM");
+          check(alpha_od.has_value() && alpha_od->value == 1,
+                "dynamic alpha on-demand");
+          perf_dynamic_name = "beta";
+          auto beta_dom =
+              reflect::json::parse<perf_dynamic_name_t>(R"({"beta":2})");
+          auto beta_od =
+              reflect::json::ondemand::parse<perf_dynamic_name_t>(
+                  R"({"beta":2})");
+          check(beta_dom.has_value() && beta_dom->value == 2,
+                "dynamic beta DOM");
+          check(beta_od.has_value() && beta_od->value == 2,
+                "dynamic beta on-demand");
+          perf_dynamic_name = "";
+          auto empty_name_dom =
+              reflect::json::parse<perf_dynamic_name_t>(R"({"":3})");
+          auto empty_name_od =
+              reflect::json::ondemand::parse<perf_dynamic_name_t>(
+                  R"({"":3})");
+          auto empty_name_doc = reflect::json::parse(R"({"":4})");
+          auto empty_name_od_doc = reflect::json::ondemand::parse(
+              R"({"":5})");
+          check(empty_name_dom.has_value() && empty_name_dom->value == 3,
+                "dynamic empty name DOM");
+          check(empty_name_od.has_value() && empty_name_od->value == 3,
+                "dynamic empty name on-demand");
+          if (empty_name_doc) {
+            auto legacy =
+                reflect::engine::from_document<perf_dynamic_name_t>(
+                    *empty_name_doc);
+            check(legacy.has_value() && legacy->value == 4,
+                  "dynamic empty name legacy DOM");
+          }
+          if (empty_name_od_doc) {
+            auto legacy =
+                empty_name_od_doc->root()
+                    .template get<perf_dynamic_name_t>();
+            check(legacy.has_value() && legacy->value == 5,
+                  "dynamic empty name legacy tape");
+          }
+          perf_dynamic_name = "alpha";
+
+          perf_dynamic_collision_a = "aa";
+          perf_dynamic_collision_b = "ab";
+          auto collision_dom =
+              reflect::json::parse<perf_dynamic_collision_t>(
+                  R"({"aa":1,"ab":2})");
+          auto collision_od =
+              reflect::json::ondemand::parse<perf_dynamic_collision_t>(
+                  R"({"aa":1,"ab":2})");
+          check(collision_dom.has_value() && collision_dom->first == 1 &&
+                    collision_dom->second == 2,
+                "dynamic collision DOM");
+          check(collision_od.has_value() && collision_od->first == 1 &&
+                    collision_od->second == 2,
+                "dynamic collision on-demand");
+          perf_dynamic_collision_a = "ac";
+          perf_dynamic_collision_b = "ad";
+          auto changed_dom =
+              reflect::json::parse<perf_dynamic_collision_t>(
+                  R"({"ad":4,"ac":3})");
+          auto changed_od =
+              reflect::json::ondemand::parse<perf_dynamic_collision_t>(
+                  R"({"ad":4,"ac":3})");
+          check(changed_dom.has_value() && changed_dom->first == 3 &&
+                    changed_dom->second == 4,
+                "dynamic collision changed DOM");
+          check(changed_od.has_value() && changed_od->first == 3 &&
+                    changed_od->second == 4,
+                "dynamic collision changed on-demand");
+          perf_dynamic_collision_a = "ac";
+          perf_dynamic_collision_b = "";
+          auto changed_empty_dom =
+              reflect::json::parse<perf_dynamic_collision_t>(
+                  R"({"":5,"ac":6})");
+          auto changed_empty_od =
+              reflect::json::ondemand::parse<perf_dynamic_collision_t>(
+                  R"({"":5,"ac":6})");
+          check(changed_empty_dom.has_value() &&
+                    changed_empty_dom->first == 6 &&
+                    changed_empty_dom->second == 5,
+                "dynamic collision empty name DOM");
+          check(changed_empty_od.has_value() &&
+                    changed_empty_od->first == 6 &&
+                    changed_empty_od->second == 5,
+                "dynamic collision empty name on-demand");
+          perf_dynamic_collision_a = "aa";
+          perf_dynamic_collision_b = "ab";
+        }};
 
 // @test perf_typed.single_pass_keys
 [[maybe_unused]] static const registrar test_perf_typed_single_pass_keys{
