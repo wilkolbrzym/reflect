@@ -1723,23 +1723,30 @@ class document {
     std::uint32_t root_ = 0;
     storage* pool_next = nullptr;
 
-    std::string_view resolve_text(std::uint32_t offset,
-                                  std::uint32_t length) const noexcept {
+    const char* resolve_text_pointer(std::uint32_t offset,
+                                     std::uint32_t length) const noexcept {
       if (length == 0) {
-        return {};
+        return nullptr;
       }
       if (text_external_ && (offset & external_offset_flag) != 0) {
         const std::uint32_t relative = offset & ~external_offset_flag;
         if (relative > borrowed_source_.size() ||
             length > borrowed_source_.size() - relative) {
-          return {};
+          return nullptr;
         }
-        return std::string_view{borrowed_source_.data() + relative, length};
+        return borrowed_source_.data() + relative;
       }
       if (offset > text_.size() || length > text_.size() - offset) {
-        return {};
+        return nullptr;
       }
-      return std::string_view{text_.data() + offset, length};
+      return text_.data() + offset;
+    }
+
+    std::string_view resolve_text(std::uint32_t offset,
+                                  std::uint32_t length) const noexcept {
+      const char* const pointer = resolve_text_pointer(offset, length);
+      return pointer == nullptr ? std::string_view{}
+                                : std::string_view{pointer, length};
     }
 
     std::uint32_t witness_offset(std::uint32_t offset) const noexcept {
@@ -2189,6 +2196,18 @@ class value {
     }
   }
 
+  // Callers already observed the control's valid state and checked the node
+  // belongs to its immutable storage. Skips the duplicate acquire load and
+  // index bounds check while retaining the handle reference.
+  REFLECT_ALWAYS_INLINE static value from_live(
+      document::control* control, const document::node* node) noexcept {
+    value out;
+    out.control_ = control;
+    out.node_ = node;
+    document::retain_control_ref(control);
+    return out;
+  }
+
   REFLECT_ALWAYS_INLINE bool alive() const noexcept {
     return control_ != nullptr && node_ != nullptr &&
            control_->valid.load(std::memory_order_acquire);
@@ -2613,13 +2632,13 @@ inline const document::member* value::find_member(
     if (member.key_length != key_size) {
       continue;
     }
-    const std::string_view stored =
-        data->resolve_text(member.key_offset, member.key_length);
-    if (stored.size() != key_size) {
+    const char* const stored =
+        data->resolve_text_pointer(member.key_offset, member.key_length);
+    if (stored == nullptr) {
       continue;
     }
     if (stored[0] == first &&
-        detail::key_bytes_equal(stored.data(), key.data(), key_size)) {
+        detail::key_bytes_equal(stored, key.data(), key_size)) {
       return &member;
     }
   }
@@ -2633,10 +2652,13 @@ REFLECT_ALWAYS_INLINE value value::find_key_fixed(
   if (node == nullptr || node->type != kind::object) {
     return {};
   }
-  const document::storage* const data = control_->data;
+  document::control* const ctrl = control_;
+  const document::storage* const data = ctrl->data;
   const std::size_t total = data->members_.size();
   const std::size_t base = node->data.range.offset;
   const auto count = node->data.range.length;
+  const document::node* const nodes = data->nodes_.data();
+  const std::size_t node_total = data->nodes_.size();
   if (count != 0 && base <= total &&
       static_cast<std::size_t>(count) <= total - base) {
     const auto* const entries = data->members_.data() + base;
@@ -2646,22 +2668,30 @@ REFLECT_ALWAYS_INLINE value value::find_key_fixed(
         continue;
       }
       if constexpr (FixedSize == 0) {
-        return value{control_, member.value_index};
+        if (member.value_index < node_total) {
+          return from_live(ctrl, nodes + member.value_index);
+        }
+        return {};
       } else {
-        const std::string_view stored =
-            data->resolve_text(member.key_offset, member.key_length);
-        if (stored.size() != FixedSize) {
+        const char* const stored =
+            data->resolve_text_pointer(member.key_offset, member.key_length);
+        if (stored == nullptr) {
           continue;
         }
-        if (detail::key_bytes_equal_fixed<FixedSize>(
-                stored.data(), key_data)) {
-          return value{control_, member.value_index};
+        if (detail::key_bytes_equal_fixed<FixedSize>(stored, key_data)) {
+          if (member.value_index < node_total) {
+            return from_live(ctrl, nodes + member.value_index);
+          }
+          return {};
         }
       }
     }
   }
   // Valid object handles resolve missing keys to the stored null node.
-  return value{control_, std::uint32_t{0}};
+  if (node_total != 0) {
+    return from_live(ctrl, nodes);
+  }
+  return {};
 }
 
 inline bool value::valid() const noexcept {
@@ -2840,7 +2870,12 @@ inline bool value::contains(std::string_view key) const noexcept {
 
 inline value value::operator[](std::string_view key) const noexcept {
   if (const auto* member = find_member(key)) {
-    return value{control_, member->value_index};
+    const document::storage* const data = control_->data;
+    const std::size_t node_total = data->nodes_.size();
+    if (static_cast<std::size_t>(member->value_index) < node_total) {
+      return from_live(control_, data->nodes_.data() + member->value_index);
+    }
+    return {};
   }
   const auto* node = raw();
   if (node == nullptr || node->type != kind::object) {
@@ -2922,10 +2957,12 @@ inline value document::root() const noexcept {
     return {};
   }
   const storage* const current = active_control_->data;
-  if (current == nullptr || current->nodes_.empty()) {
+  if (current == nullptr ||
+      static_cast<std::size_t>(current->root_) >= current->nodes_.size()) {
     return {};
   }
-  return value{active_control_, current->root_};
+  return value::from_live(active_control_,
+                          current->nodes_.data() + current->root_);
 }
 
 inline std::size_t document::node_count() const noexcept {
