@@ -8,6 +8,11 @@ and workload benchmarks. The three-library tables in [COMPARISON.md](COMPARISON.
 remain valid for their recorded run; this file records the current tree after the
 final scanner optimizations.
 
+> Note: the measured tables below were recorded with Jsonifier `v1.0.2`. The
+> pinned dependency in `scripts/ci/run_external_compare.sh` is now `v1.1.0`;
+> the numbers and v1.0.2 limitation notes are retained as that measurement
+> snapshot.
+
 ## Host, toolchains, dependencies, and flags
 
 - Host: AMD EPYC 7763 (Zen 3), 4 vCPU, 16 GB RAM, Linux 6.8.0-1073-azure x86_64, AVX2 native, no native AVX-512

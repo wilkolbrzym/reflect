@@ -1374,7 +1374,7 @@ int main(int argc, char** argv) {
 #ifdef REFLECT_BENCH_JSONIFIER
     std::printf(
         "Reflect vs Glaze v9.1.0 vs simdjson v5.5.0 vs yyjson 0.13.0 vs "
-        "nlohmann/json v3.12.0 vs RapidJSON v1.1.0 vs Jsonifier v1.0.2\n");
+        "nlohmann/json v3.12.0 vs RapidJSON v1.1.0 vs Jsonifier v1.1.0\n");
 #else
     std::printf(
         "Reflect vs Glaze v9.1.0 vs simdjson v5.5.0 vs yyjson 0.13.0 vs "
@@ -1451,6 +1451,23 @@ int main(int argc, char** argv) {
                    static_cast<unsigned long long>(found->second));
       all_ok = false;
     }
+  };
+
+  const auto add_semantic_row = [&](const std::string& library,
+                                    const std::string& mode,
+                                    const std::string& payload,
+                                    std::size_t bytes,
+                                    const bench_cmp::outcome& result,
+                                    std::optional<std::uint64_t> semantic) {
+    if (!semantic) {
+      std::fprintf(stderr,
+                   "SEMANTIC CHECKSUM FAILED: %s / %s / %s / %s / %zu\n",
+                   library.c_str(), current_tier.c_str(), mode.c_str(),
+                   payload.c_str(), bytes);
+      all_ok = false;
+      return;
+    }
+    add_row(library, mode, payload, bytes, result, semantic);
   };
 
   for (const bench::run_case& run : plan) {
@@ -1870,10 +1887,9 @@ int main(int argc, char** argv) {
                         bench_cmp::rapidjson_root_size(document)};
                   }));
 #endif
-      // Jsonifier is a compile-time typed reflection library. Its nominal
-      // generic container, raw_json_data, is documented as arbitrary JSON but
-      // v1.0.2 corrupts memory on several valid payloads and its object model
-      // is unordered_map; generic DOM modes are therefore N/A.
+      // Jsonifier rows in this harness use the typed reflection API. The
+      // harness has no owning order-preserving generic DOM path for Jsonifier,
+      // so generic DOM modes are N/A.
 
       // DOM parse plus recursive checksum over every key and value.
       add_row("reflect DOM", "dom_parse_checksum", payload_name, bytes,
@@ -2265,63 +2281,102 @@ int main(int argc, char** argv) {
         }
 #endif
 
-        add_row("reflect typed", "typed_stringify", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  const std::string out =
-                      reflect::json::stringify(*reflect_rows);
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(out)};
-                }));
-        add_row("glaze typed", "typed_stringify", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  auto out = glz::write_json(*glaze_rows);
-                  if (!out) {
-                    return std::optional<std::uint64_t>{};
-                  }
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(*out)};
-                }));
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            const std::string out =
+                reflect::json::stringify(*reflect_rows);
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(out)};
+          });
+          const std::string sample =
+              reflect::json::stringify(*reflect_rows);
+          add_semantic_row("reflect typed", "typed_stringify", payload_name,
+                           bytes, result,
+                           bench_cmp::semantic_hash_json(sample));
+        }
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            auto out = glz::write_json(*glaze_rows);
+            if (!out) {
+              return std::optional<std::uint64_t>{};
+            }
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(*out)};
+          });
+          auto sample = glz::write_json(*glaze_rows);
+          std::optional<std::uint64_t> semantic;
+          if (sample) {
+            semantic = bench_cmp::semantic_hash_json(*sample);
+          }
+          add_semantic_row("glaze typed", "typed_stringify", payload_name,
+                           bytes, result, semantic);
+        }
 #ifdef REFLECT_BENCH_JSONIFIER
-        add_row("jsonifier typed", "typed_stringify", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  std::string out;
-                  if (!jsonifier_parser.serializeJson(jsonifier_rows, out)) {
-                    return std::optional<std::uint64_t>{};
-                  }
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(out)};
-                }));
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            std::string out;
+            if (!jsonifier_parser.serializeJson(jsonifier_rows, out)) {
+              return std::optional<std::uint64_t>{};
+            }
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(out)};
+          });
+          std::string sample;
+          std::optional<std::uint64_t> semantic;
+          if (jsonifier_parser.serializeJson(jsonifier_rows, sample)) {
+            semantic = bench_cmp::semantic_hash_json(sample);
+          }
+          add_semantic_row("jsonifier typed", "typed_stringify", payload_name,
+                           bytes, result, semantic);
+        }
 #endif
 
         std::string reflect_typed_out;
         std::string glaze_typed_out;
-        add_row("reflect typed", "typed_stringify_to", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  reflect::json::stringify_to(reflect_typed_out, *reflect_rows);
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(reflect_typed_out)};
-                }));
-        add_row("glaze typed", "typed_stringify_to", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  const auto error =
-                      glz::write_json(*glaze_rows, glaze_typed_out);
-                  if (error) {
-                    return std::optional<std::uint64_t>{};
-                  }
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(glaze_typed_out)};
-                }));
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            reflect::json::stringify_to(reflect_typed_out, *reflect_rows);
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(reflect_typed_out)};
+          });
+          add_semantic_row(
+              "reflect typed", "typed_stringify_to", payload_name, bytes,
+              result,
+              result.ok ? bench_cmp::semantic_hash_json(reflect_typed_out)
+                        : std::nullopt);
+        }
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            const auto error =
+                glz::write_json(*glaze_rows, glaze_typed_out);
+            if (error) {
+              return std::optional<std::uint64_t>{};
+            }
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(glaze_typed_out)};
+          });
+          add_semantic_row(
+              "glaze typed", "typed_stringify_to", payload_name, bytes, result,
+              result.ok ? bench_cmp::semantic_hash_json(glaze_typed_out)
+                        : std::nullopt);
+        }
 #ifdef REFLECT_BENCH_JSONIFIER
         std::string jsonifier_typed_out;
-        add_row("jsonifier typed", "typed_stringify_to", payload_name, bytes,
-                bench_cmp::measure(opts, bytes, [&]() {
-                  if (!jsonifier_parser.serializeJson(jsonifier_rows,
-                                                       jsonifier_typed_out)) {
-                    return std::optional<std::uint64_t>{};
-                  }
-                  return std::optional<std::uint64_t>{
-                      bench_cmp::hash_output(jsonifier_typed_out)};
-                }));
+        {
+          const auto result = bench_cmp::measure(opts, bytes, [&]() {
+            if (!jsonifier_parser.serializeJson(jsonifier_rows,
+                                                 jsonifier_typed_out)) {
+              return std::optional<std::uint64_t>{};
+            }
+            return std::optional<std::uint64_t>{
+                bench_cmp::hash_output(jsonifier_typed_out)};
+          });
+          add_semantic_row(
+              "jsonifier typed", "typed_stringify_to", payload_name, bytes,
+              result,
+              result.ok ? bench_cmp::semantic_hash_json(jsonifier_typed_out)
+                        : std::nullopt);
+        }
 #endif
       }
 
@@ -2554,9 +2609,8 @@ int main(int argc, char** argv) {
                              semantic);
         }
 #endif
-        // Standalone string transforms are not part of this comparison:
-        // Jsonifier v1.0.2 minifyJson/prettifyJson fail or crash on
-        // deep_nesting (48 levels), so no equivalent-safe row is possible.
+        // Standalone string transforms are covered by the Reflect-only clean
+        // benchmark; this cross-library harness does not add a Jsonifier row.
       }
     bench::gc_release_memory();
   }

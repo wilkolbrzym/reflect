@@ -51,7 +51,7 @@ GLAZE_TAG="${GLAZE_TAG:-v9.1.0}"
 YYJSON_TAG="${YYJSON_TAG:-0.13.0}"
 NLOHMANN_TAG="${NLOHMANN_TAG:-v3.12.0}"
 RAPIDJSON_TAG="${RAPIDJSON_TAG:-v1.1.0}"
-JSONIFIER_TAG="${JSONIFIER_TAG:-v1.0.2}"
+JSONIFIER_TAG="${JSONIFIER_TAG:-v1.1.0}"
 
 mkdir -p "$DEPS_DIR"
 if [[ ! -f "$DEPS_DIR/simdjson/singleheader/simdjson.h" ]]; then
