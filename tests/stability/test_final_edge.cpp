@@ -4651,6 +4651,103 @@ void check_edge_container_equal(const final_edge_container& left,
       }
     }};
 
+
+enum class final_audit_enum : int { listed = 1 };
+
+[[maybe_unused]] auto reflect_enum(const final_audit_enum&) {
+  return std::tuple{reflect::engine::enum_entry<final_audit_enum>{
+      final_audit_enum::listed, "listed"}};
+}
+
+struct final_audit_base {
+  final_audit_enum mode = final_audit_enum::listed;
+};
+
+struct final_audit_derived : final_audit_base {
+  int value = 0;
+};
+
+[[maybe_unused]] auto reflect_fields(const final_audit_base&) {
+  return std::tuple{
+      reflect::engine::field{"mode", &final_audit_base::mode}};
+}
+
+[[maybe_unused]] auto reflect_fields(const final_audit_derived&) {
+  return std::tuple{
+      reflect::engine::field{"value", &final_audit_derived::value}};
+}
+
+[[maybe_unused]] auto reflect_bases(const final_audit_derived&) {
+  return std::tuple{reflect::engine::base<final_audit_base>{}};
+}
+
+// @test final.api.try_stringify.error_precedence
+[[maybe_unused]] static const registrar test_final_try_stringify_errors{
+    "final.api.try_stringify.error_precedence", [] {
+      write_options bad_options;
+      bad_options.pretty = true;
+      bad_options.indent = reflect::json::max_pretty_indent + 1U;
+
+      final_audit_derived bad_derived;
+      bad_derived.mode = static_cast<final_audit_enum>(9);
+      bool derived_threw = false;
+      try {
+        (void)reflect::json::stringify(bad_derived, bad_options);
+      } catch (const std::invalid_argument& problem) {
+        derived_threw = std::string_view{problem.what()} ==
+                        "enum value is not listed in reflect_enum";
+      }
+      check(derived_threw,
+            "stringify DOM path reports conversion error before options");
+      auto derived_error =
+          reflect::json::try_stringify(bad_derived, bad_options);
+      check(!derived_error.has_value(),
+            "try_stringify DOM path reports conversion error");
+      if (!derived_error) {
+        check_eq(derived_error.error().code, error_code::type_mismatch);
+        check_eq(derived_error.error().message,
+                 std::string{"field 'mode': enum value is not listed in "
+                             "reflect_enum"});
+      }
+
+      final_audit_derived valid_derived;
+      valid_derived.value = 3;
+      check_eq(reflect::json::stringify(valid_derived),
+               std::string{R"({"mode":"listed","value":3})"});
+      auto derived_indent =
+          reflect::json::try_stringify(valid_derived, bad_options);
+      check(!derived_indent.has_value(),
+            "try_stringify rejects oversized indentation");
+      if (!derived_indent) {
+        check_eq(derived_indent.error().code, error_code::out_of_range);
+        check_eq(derived_indent.error().message,
+                 std::string{"write_options::indent exceeds maximum "
+                             "supported value"});
+      }
+
+      const auto bad_scalar = static_cast<final_audit_enum>(9);
+      bool scalar_threw = false;
+      try {
+        (void)reflect::json::stringify(bad_scalar, bad_options);
+      } catch (const std::invalid_argument& problem) {
+        scalar_threw = std::string_view{problem.what()} ==
+                       "write_options::indent exceeds maximum supported "
+                       "value";
+      }
+      check(scalar_threw,
+            "typed stringify validates options before enum conversion");
+      auto scalar_error =
+          reflect::json::try_stringify(bad_scalar, bad_options);
+      check(!scalar_error.has_value(),
+            "typed try_stringify returns option error");
+      if (!scalar_error) {
+        check_eq(scalar_error.error().code, error_code::out_of_range);
+        check_eq(scalar_error.error().message,
+                 std::string{"write_options::indent exceeds maximum "
+                             "supported value"});
+      }
+    }};
+
 // __APPEND7__
 
 

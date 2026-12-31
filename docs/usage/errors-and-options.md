@@ -93,6 +93,50 @@ and column values. The cached source buffer must stay immutable while the
 cache is active; call `cache.reset()` after mutating it in place, including
 same-size mutations.
 
+### Cross-mode semantics and recommended error handling
+
+- `line == 0` means "not located"; `offset == 0` is ambiguous because byte 0
+  is also a real offset. Do not infer "no location" from `offset == 0`; check
+  `line`/`column` or use `path` and `code` for DOM conversion and pointer
+  errors. `format_error(input, error)` can draw a caret at byte 0 for an
+  unlocated error.
+- DOM and on-demand handle semantics differ: a DOM object lookup for a missing
+  key yields the stored null node (`valid()` true, `is_null()` true), and
+  default/invalid DOM handles also have `type() == kind::null_value` and
+  `is_null()` true. On-demand missing-key and invalid handles have `valid()`
+  false and `is_null()` false, while explicit JSON `null` has `is_null()` true.
+  Use `contains`/`find`/checked getters for presence and check `valid()` before
+  reading handles.
+- `document::size()`/`empty()` for DOM are root arity/emptiness (a scalar root
+  has size 0 and is empty); on-demand `document::size()`/`empty()` are input
+  byte size/emptiness and `count_elements()` is root arity. DOM
+  `value::size()` returns string byte length while on-demand `value::size()`
+  returns 0 for strings. Use input views, container predicates, and
+  `as_string().size()` instead of relying on `size()`/`empty()` across modes.
+- `get<std::optional<T>>(key)` maps explicit `null` to `nullopt` but a missing
+  key is still `missing_key`; reflected optional fields may be absent or null,
+  while missing required fields are `missing_field`.
+- Number range depends on the layer: scanner/`validate`/`clean::minify`/
+  `clean::pretty` accept grammar-only overflow spellings such as `1e999`;
+  DOM parse rejects overflow and nonzero underflow with `number_out_of_range`;
+  on-demand parse accepts the lexical range and rejects overflow in checked
+  `get_double`/typed conversion; `clean::canonical` rejects overflow and
+  normalizes underflow to 0. Use `dom::parser::validate_dom` when acceptance
+  must match DOM `parse`.
+- Writer and conversion errors are split between `result` and exceptions:
+  `stringify`/`stringify_to` and `builder::str` throw `std::invalid_argument`
+  for `write_options` pretty indent over `max_pretty_indent` (65536), while
+  `clean::pretty` returns `out_of_range` at zero location. `to_document` and
+  `stringify<T>` throw for unlisted `reflect_enum` values and reflection depth
+  overflow; `try_to_document`/`try_stringify` return documented `result`
+  errors instead (`type_mismatch`, `max_depth`, `out_of_range`). `std::bad_alloc`
+  can still propagate from APIs that do not convert allocation failures.
+- Prefer `try_to_document`, `try_stringify`, checked getters, and
+  `json::builder::build()` when failures must remain values; keep documented
+  exceptions at API boundaries. See the
+  [API ergonomics review](../api/ergonomics-review.md) for the complete matrix
+  and follow-ups.
+
 ## Parse options and duplicate policies
 
 `reflect::json::parse_options` is an alias for

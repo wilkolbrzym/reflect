@@ -286,13 +286,15 @@ class document {
 - The integral overload excludes `bool` and `char` so `doc[0]` selects the
   positional overload unambiguously. Negative signed values convert to
   `std::size_t` and therefore miss.
-- The document owns node, element, member, and text arenas. Move construction
-  transfers ownership to the target; the moved-from document becomes a valid
-  empty document (`node_count() == 0`, `root()` invalid) and can be reused by
-  assignment or `parse_into`. Handles and views obtained before move
-  construction remain valid and follow the transferred storage to the target
-  (including `value`, `array_view`, `object_view`, `member_view`, and
-  string/key slices) while the target is alive.
+- The document owns node, element, member, and text arenas; they allocate
+  through the fixed bounded process-wide pool described in
+  [design/allocator-contract.md](../../design/allocator-contract.md). Move
+  construction transfers ownership to the target; the moved-from document
+  becomes a valid empty document (`node_count() == 0`, `root()` invalid) and
+  can be reused by assignment or `parse_into`. Handles and views obtained
+  before move construction remain valid and follow the transferred storage to
+  the target (including `value`, `array_view`, `object_view`, `member_view`,
+  and string/key slices) while the target is alive.
 - Move assignment transfers ownership from the source: handles and views from
   the source follow the moved storage to the target. Handles and views that
   referred to the target's previous contents are invalidated deterministically:
@@ -608,6 +610,9 @@ class builder {
   applicable) rather than by the append call itself; callers must keep every
   store within `std::numeric_limits<std::uint32_t>::max()`. Allocation
   failures from underlying storage growth can propagate as `std::bad_alloc`.
+  See [design/allocator-contract.md](../../design/allocator-contract.md) for
+  the allocation contract, pool limits, failure behavior, and capacity reuse
+  rules.
 - `reserve` only grows capacity for non-zero capacities larger than current
   capacity.
 - `finish(root_index)` validates the final store sizes and moves the document

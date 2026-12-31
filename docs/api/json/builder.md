@@ -5,7 +5,9 @@ Module: `reflect.json.builder` (`import reflect.json.builder;`). Namespace:
 
 Fluent JSON construction. Values are emitted directly into `engine::builder`
 document storage while open-container frames and temporary entry, element, and
-key-byte buffers track pending state.
+key-byte buffers track pending state. The underlying DOM storage allocation
+contract, pool limits, and failure semantics are documented in
+[design/allocator-contract.md](../../design/allocator-contract.md).
 
 Structural/scalar misuse and conversion failures in `value<T>` or embedded DOM
 values latch a sticky error. The builder emits directly into `engine::builder`
@@ -30,8 +32,9 @@ struct builder_options {
 
 - `duplicates`: default is `reject` (unlike `parse_options`, whose default is
   `last_wins`). `first_wins` keeps the first value and drops later duplicate
-  values; `last_wins` replaces the earlier value in place while preserving the
-  key's original insertion position.
+  values; discarded scalar values and `value()` payloads are dropped without
+  conversion or validation. `last_wins` replaces the earlier value in place
+  while preserving the key's original insertion position.
 - `max_depth`: counts open containers. `0` permits a scalar root only; `1`
   permits one top-level container whose children must be scalars (except
   optional/scalar wrappers that do not introduce a container); values are

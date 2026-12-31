@@ -1,7 +1,6 @@
 module;
 
 #include <cstdint>
-#include <expected>
 #include <span>
 
 export module reflect.sanitize;

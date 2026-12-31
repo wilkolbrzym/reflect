@@ -1,7 +1,5 @@
 module;
 
-#include <cstdint>
-
 module reflect.json.float_format;
 
 namespace reflect::json::detail::float_format {

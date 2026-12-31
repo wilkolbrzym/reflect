@@ -30,8 +30,6 @@ measurements are recorded in [CHANGELOG.md](CHANGELOG.md),
   [#263](https://github.com/wilkolbrzym/reflect/issues/263).
 - Canonical clean string decode and escape normalization:
   [#319](https://github.com/wilkolbrzym/reflect/issues/319).
-- Arena growth, reserve heuristics, and allocator customization for large
-  documents: [#493](https://github.com/wilkolbrzym/reflect/issues/493).
 
 ## Correctness and stability
 
