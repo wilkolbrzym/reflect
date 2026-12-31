@@ -138,6 +138,8 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **api, docs:** Docs: Document DOM and builder allocation contract ([#602](https://github.com/wilkolbrzym/reflect/pull/602)).
 - **api, docs:** Docs: Add API ergonomics review and recommended patterns ([#598](https://github.com/wilkolbrzym/reflect/pull/598)).
 - **api, build, json, simd:** Chore: Trim unused standard includes from modules ([#607](https://github.com/wilkolbrzym/reflect/pull/607)).
+- **ci, tests, tooling:** CI: Cover C, header, and CMake files in style check ([#570](https://github.com/wilkolbrzym/reflect/pull/570)).
+- **build, docs, json, reflection, tests:** Performance: Reduce compile-time metadata evaluation ([#610](https://github.com/wilkolbrzym/reflect/pull/610)).
 
 ### Fixed
 
