@@ -180,9 +180,6 @@ if command -v python3 >/dev/null 2>&1 && [[ -f "$BENCH_COMPARE" ]]; then
     --title "Emulated benchmark results" \
     --output "$OUT_DIR/summary.md" > /dev/null
   cat "$OUT_DIR/summary.md"
-  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-    cat "$OUT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
-  fi
 fi
 
 if [[ "$FAILURES" -ne 0 && "${ALLOW_FAILURES:-0}" != "1" ]]; then

@@ -101,6 +101,9 @@ jobs:
       - name: Test external compare script
         run: python3 scripts/ci/test_run_external_compare.py
 
+      - name: Test benchmark runner scripts
+        run: python3 scripts/ci/test_run_benchmarks.py
+
       - name: Test workflow budget validator
         run: python3 scripts/ci/test_workflow_budget.py
 
