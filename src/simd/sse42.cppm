@@ -15,7 +15,6 @@ module;
 #endif
 
 #include <cstddef>
-#include <cstdint>
 
 export module reflect.simd:sse42;
 
