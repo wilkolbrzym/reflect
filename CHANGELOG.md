@@ -129,6 +129,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **build, simd:** Build: Add install/export rules and CMake package config ([#402](https://github.com/wilkolbrzym/reflect/pull/402)).
 - **ci, docs, json, repo, tooling:** CI: Add format-scoped test labels and engine boundary rules ([#565](https://github.com/wilkolbrzym/reflect/pull/565)).
 - **docs:** Docs: Reconcile move lifetime, references, and benchmark snapshot ([#568](https://github.com/wilkolbrzym/reflect/pull/568)).
+- **docs:** Docs: Refresh ReflectSan implementation status ([#584](https://github.com/wilkolbrzym/reflect/pull/584)).
 
 ### Fixed
 
