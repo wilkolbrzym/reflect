@@ -418,6 +418,7 @@ struct emit_frame {
   std::size_t depth = 0;
   std::size_t next = 0;
   bool array = false;
+  bool on_path = false;
   std::string_view key;
   std::vector<std::uint32_t> elements;
   std::vector<engine::builder::object_entry> members;
@@ -425,12 +426,13 @@ struct emit_frame {
 
 inline void begin_emit_frame(std::vector<emit_frame>& stack,
                              engine::value source, std::size_t depth,
-                             std::string_view key) {
+                             std::string_view key, bool on_path = false) {
   emit_frame frame;
   frame.source = source;
   frame.depth = depth;
   frame.key = key;
   frame.array = source.is_array();
+  frame.on_path = on_path;
   const std::size_t count = source.size();
   if (frame.array) {
     frame.elements.reserve(count);
@@ -504,17 +506,17 @@ inline std::uint32_t emit_with_replacement(
     return emit_copy(out, replacement);
   }
   std::vector<emit_frame> stack;
-  begin_emit_frame(stack, root, 0, {});
+  begin_emit_frame(stack, root, 0, {}, true);
   std::uint32_t result = 0;
   while (!stack.empty()) {
     emit_frame& frame = stack.back();
     const std::size_t count = frame.source.size();
     if (frame.next < count) {
       const std::size_t index = frame.next++;
-      const bool target =
-          frame.depth + 1 == steps.size() &&
+      const bool selected =
+          frame.on_path && frame.depth < steps.size() &&
           steps[frame.depth].index == index;
-      if (target) {
+      if (selected && frame.depth + 1 == steps.size()) {
         const std::string_view key =
             frame.array ? std::string_view{} : frame.source.key_at(index);
         const std::uint32_t id = emit_copy(out, replacement);
@@ -529,14 +531,14 @@ inline std::uint32_t emit_with_replacement(
       engine::value child = frame.source[index];
       if (frame.array) {
         if (child.is_array() || child.is_object()) {
-          begin_emit_frame(stack, child, frame.depth + 1, {});
+          begin_emit_frame(stack, child, frame.depth + 1, {}, selected);
         } else {
           frame.elements.push_back(emit_scalar(out, child));
         }
       } else {
         const std::string_view key = frame.source.key_at(index);
         if (child.is_array() || child.is_object()) {
-          begin_emit_frame(stack, child, frame.depth + 1, key);
+          begin_emit_frame(stack, child, frame.depth + 1, key, selected);
         } else {
           frame.members.push_back(
               engine::builder::object_entry{key, emit_scalar(out, child)});
