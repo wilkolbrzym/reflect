@@ -363,6 +363,10 @@ consteval bool reflection_supported() {
 }
 
 template <class T>
+inline constexpr bool reflection_supported_v =
+    reflection_supported<bare_t<T>>();
+
+template <class T>
 consteval std::string_view unsupported_type_message() {
   return __PRETTY_FUNCTION__;
 }
@@ -721,6 +725,52 @@ inline constexpr inherited_layout_counts inherited_layout_counts_v =
 template <class T, class... Ancestors>
 constexpr void collect_inheritance_field_names(
     const T& object, std::vector<std::string_view>& names,
+    std::vector<std::string_view>& visited);
+
+template <class Tuple, std::size_t... Index>
+constexpr void append_field_names(const Tuple& fields,
+                                  std::vector<std::string_view>& names,
+                                  std::index_sequence<Index...>) {
+  (names.push_back(std::get<Index>(fields).name), ...);
+}
+
+template <class Derived, class... Ancestors, class Descriptor>
+constexpr void collect_inheritance_base_name(
+    const Derived& object, const Descriptor& descriptor,
+    std::vector<std::string_view>& names,
+    std::vector<std::string_view>& visited) {
+  if constexpr (base_descriptor_type<Descriptor>) {
+    using base_type = bare_t<base_type_t<Descriptor>>;
+    const std::string_view tag = inheritance_type_key<base_type>();
+    if (reflection_type_seen(visited, tag)) {
+      return;
+    }
+    visited.push_back(tag);
+    const base_type& base_ref = static_cast<const base_type&>(object);
+    collect_inheritance_field_names<base_type, Ancestors...,
+                                    bare_t<Derived>>(base_ref, names, visited);
+  } else {
+    static_cast<void>(object);
+    static_cast<void>(descriptor);
+    static_cast<void>(names);
+    static_cast<void>(visited);
+  }
+}
+
+template <class Derived, class... Ancestors, class Bases, std::size_t... Index>
+constexpr void collect_inheritance_base_names(
+    const Derived& object, const Bases& bases,
+    std::vector<std::string_view>& names,
+    std::vector<std::string_view>& visited,
+    std::index_sequence<Index...>) {
+  (collect_inheritance_base_name<Derived, Ancestors...>(
+       object, std::get<Index>(bases), names, visited),
+   ...);
+}
+
+template <class T, class... Ancestors>
+constexpr void collect_inheritance_field_names(
+    const T& object, std::vector<std::string_view>& names,
     std::vector<std::string_view>& visited) {
   using bare = bare_t<T>;
   if constexpr ((std::is_same_v<bare, bare_t<Ancestors>> || ...)) {
@@ -734,37 +784,18 @@ constexpr void collect_inheritance_field_names(
           decltype(reflect_bases(std::declval<const bare&>()))>;
       if constexpr (tuple_like_type<bases_type>) {
         const bases_type& bases = reflect_bases(std::as_const(object));
-        std::apply(
-            [&](const auto&... descriptor) {
-              auto visit = [&]<class Descriptor>(const Descriptor&) {
-                if constexpr (base_descriptor_type<Descriptor>) {
-                  using base_type = bare_t<base_type_t<Descriptor>>;
-                  const std::string_view tag =
-                      inheritance_type_key<base_type>();
-                  if (reflection_type_seen(visited, tag)) {
-                    return;
-                  }
-                  visited.push_back(tag);
-                  const base_type& base_ref =
-                      static_cast<const base_type&>(object);
-                  collect_inheritance_field_names<base_type, Ancestors..., bare>(
-                      base_ref, names, visited);
-                }
-              };
-              (visit(descriptor), ...);
-            },
-            bases);
+        collect_inheritance_base_names<bare, Ancestors...>(
+            object, bases, names, visited,
+            std::make_index_sequence<std::tuple_size_v<bases_type>>{});
       }
     }
     if constexpr (reflectable<bare>) {
       const auto& fields = reflect_fields(std::as_const(object));
       using fields_type = std::remove_cvref_t<decltype(fields)>;
       if constexpr (tuple_like_type<fields_type>) {
-        std::apply(
-            [&names](const auto&... descriptor) {
-              (names.push_back(descriptor.name), ...);
-            },
-            fields);
+        append_field_names(
+            fields, names,
+            std::make_index_sequence<std::tuple_size_v<fields_type>>{});
       }
     }
   }
@@ -1094,7 +1125,7 @@ build_stats measure_node(const T& input, std::size_t depth) {
       for_each_own_field(input, [&stats, depth](std::string_view name,
                                                 const auto& item) {
         using member_type = bare_t<decltype(item)>;
-        static_assert(reflection_supported<member_type>(),
+        static_assert(reflection_supported_v<member_type>,
                       unsupported_field_message<bare, member_type>());
         build_stats child = measure_node(item, depth + 1);
         child.text_bytes += name.size();
@@ -1105,7 +1136,7 @@ build_stats measure_node(const T& input, std::size_t depth) {
       for_each_field(input, [&stats, depth](std::string_view name,
                                             const auto& item) {
         using member_type = bare_t<decltype(item)>;
-        static_assert(reflection_supported<member_type>(),
+        static_assert(reflection_supported_v<member_type>,
                       unsupported_field_message<bare, member_type>());
         build_stats child = measure_node(item, depth + 1);
         child.text_bytes += name.size();
@@ -1286,7 +1317,7 @@ std::uint32_t build_node(builder& out, const T& input,
           using descriptor_type =
               std::remove_cvref_t<decltype(descriptor)>;
           using member_type = field_member_t<bare, descriptor_type>;
-          static_assert(reflection_supported<member_type>(),
+          static_assert(reflection_supported_v<member_type>,
                         unsupported_field_message<bare, member_type>());
           values[Index] = build_node(out, input.*(descriptor.member),
                                      depth + 1);
@@ -1304,7 +1335,7 @@ std::uint32_t build_node(builder& out, const T& input,
       for_each_field(input, [&out, &entries, depth](
                                 std::string_view name, const auto& item) {
         using member_type = bare_t<decltype(item)>;
-        static_assert(reflection_supported<member_type>(),
+        static_assert(reflection_supported_v<member_type>,
                       unsupported_field_message<bare, member_type>());
         entries.push_back(builder::object_entry{
             name, build_node(out, item, depth + 1)});
@@ -1474,7 +1505,7 @@ bool validate_serializable_node(const T& input, std::size_t depth,
           const auto& descriptor = std::get<Index>(descriptors);
           using descriptor_type = std::remove_cvref_t<decltype(descriptor)>;
           using member_type = field_member_t<bare, descriptor_type>;
-          static_assert(reflection_supported<member_type>(),
+          static_assert(reflection_supported_v<member_type>,
                         unsupported_field_message<bare, member_type>());
           if (!validate_serializable_node(input.*(descriptor.member),
                                           depth + 1, problem)) {
@@ -1491,7 +1522,7 @@ bool validate_serializable_node(const T& input, std::size_t depth,
           return;
         }
         using member_type = bare_t<decltype(item)>;
-        static_assert(reflection_supported<member_type>(),
+        static_assert(reflection_supported_v<member_type>,
                       unsupported_field_message<bare, member_type>());
         if (!validate_serializable_node(item, depth + 1, problem)) {
           prefix_serialization_field_error(problem, name);
@@ -2290,7 +2321,7 @@ result<T> read_object_fields_legacy(const value& input, std::size_t depth) {
           }
           using member_type =
               std::remove_cvref_t<decltype(out.*(item.member))>;
-          static_assert(reflection_supported<member_type>(),
+          static_assert(reflection_supported_v<member_type>,
                         unsupported_field_message<T, member_type>());
           if constexpr (field_names_need_runtime_check_v<T>) {
             for (const std::string_view existing : seen_names) {
@@ -2575,7 +2606,7 @@ void collect_inherited_slots(
   (void)for_each_field_while(
       out, [&](std::string_view name, auto& member) -> bool {
         using member_type = std::remove_cvref_t<decltype(member)>;
-        static_assert(reflection_supported<member_type>(),
+        static_assert(reflection_supported_v<member_type>,
                       unsupported_field_message<bare_t<T>, member_type>());
         inherited_field_slot& slot = slots[slot_count];
         ++slot_count;
