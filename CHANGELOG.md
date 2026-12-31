@@ -130,6 +130,7 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, docs, json, repo, tooling:** CI: Add format-scoped test labels and engine boundary rules ([#565](https://github.com/wilkolbrzym/reflect/pull/565)).
 - **docs:** Docs: Reconcile move lifetime, references, and benchmark snapshot ([#568](https://github.com/wilkolbrzym/reflect/pull/568)).
 - **docs:** Docs: Refresh ReflectSan implementation status ([#584](https://github.com/wilkolbrzym/reflect/pull/584)).
+- **build, docs, tests:** Build: Document and test installed package consumers ([#577](https://github.com/wilkolbrzym/reflect/pull/577)).
 
 ### Fixed
 
@@ -195,6 +196,8 @@ All notable changes to Reflect are recorded here. Dates are UTC.
 - **ci, docs, tests, tooling:** Include both sanitize phases in job timeout ceiling ([#566](https://github.com/wilkolbrzym/reflect/pull/566)).
 - **api, json, tests:** Locate document errors from cached line state ([#415](https://github.com/wilkolbrzym/reflect/pull/415)).
 - **api, tooling:** Reject embedded NUL bytes in CLI paths and arguments ([#419](https://github.com/wilkolbrzym/reflect/pull/419)).
+- **ci, tooling:** Verify GCC 16 installs before and after apt ([#567](https://github.com/wilkolbrzym/reflect/pull/567)).
+- **docs, json, tests:** Preserve and invalidate document handles across moves ([#569](https://github.com/wilkolbrzym/reflect/pull/569)).
 
 ### Security
 
