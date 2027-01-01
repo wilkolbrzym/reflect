@@ -317,19 +317,11 @@ engine::result<T> get(const engine::document& doc, std::string_view key) {
 // number_out_of_range for non-finite values. string_view and value handles
 // stay valid while the underlying document is alive.
 inline engine::result<engine::value> get_array(const engine::value& input) {
-  if (!input.is_array()) {
-    return detail::pointer_failure(engine::error_code::type_mismatch,
-                                   "expected array", {});
-  }
-  return input;
+  return input.get_array();
 }
 
 inline engine::result<engine::value> get_object(const engine::value& input) {
-  if (!input.is_object()) {
-    return detail::pointer_failure(engine::error_code::type_mismatch,
-                                   "expected object", {});
-  }
-  return input;
+  return input.get_object();
 }
 
 inline engine::result<bool> get_bool(const engine::value& input) {
@@ -349,11 +341,11 @@ inline engine::result<std::string_view> get_string(const engine::value& input) {
 }
 
 inline engine::result<engine::value> get_array(const engine::document& doc) {
-  return get_array(doc.root());
+  return doc.get_array();
 }
 
 inline engine::result<engine::value> get_object(const engine::document& doc) {
-  return get_object(doc.root());
+  return doc.get_object();
 }
 
 inline engine::result<bool> get_bool(const engine::document& doc) {

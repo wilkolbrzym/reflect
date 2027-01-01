@@ -90,7 +90,13 @@ serialization works from values and normalizes numbers/strings, while
 
 `reflect::json::get_array`, `get_object`, `get_bool`, `get_int64`, `get_double`,
 `get_string`, and `count_elements` provide checked DOM access mirroring the
-on-demand names; failures return `type_mismatch` with an empty path. On-demand
+on-demand names and delegate to the `engine::value`/`engine::document` member
+getters (which also provide `get_int32/16/8`, `get_uint64/32/16/8`, and root
+`is_*`/`as_*` forwarding on `document`); failures return `type_mismatch` with
+an empty path. Generic `get<T>()`/`get_path<T>()` remain free functions in this
+module because `reflect.engine` does not import `reflect.engine.reflection`.
+DOM nodes do not retain per-node source lexeme slices, so there is no `raw`
+equivalent in the DOM layer; on-demand
 `document`/`value`/`owning_document` expose `number_type` (with
 `unsigned_integer` for `2^63..2^64-1`), `is_scalar`, `is_integer`,
 `is_negative`, `count_elements`, `current_depth`, `current_location`, scalar
@@ -98,8 +104,11 @@ getters (`get_int8/16/32/64`, `get_uint8/16/32/64`, `get_bool`, `get_double`,
 `get_string`), `find_field`/`find_field_unordered` aliases, and
 `to_debug_string`; `document`, `value`, and `owning_document` also expose
 `get_raw_json_string`, `get_array`, and `get_object` (plus `document`'s root
-container/raw accessors mirroring `root()`). `raw_string()` returns bytes
-between quotes with escapes intact; `raw()` returns the full token slice.
+container/raw accessors mirroring `root()`). `owning_document` forwards
+`valid()`, `token_count()`, `duplicate_policy()`, `index()`, and the
+character-array `find_field`/`find_field_unordered` overloads. `raw_string()`
+returns bytes between quotes with escapes intact; `raw()` returns the full
+token slice.
 
 ## Patch, streams, validation, builder, and I/O
 
