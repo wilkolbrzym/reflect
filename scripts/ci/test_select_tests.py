@@ -341,10 +341,12 @@ def main() -> int:
     # Format-only changes include the shared engine contract tests and stay
     # scoped to one format's suites.
     json_format_suites = set(select_tests.FORMAT_LABEL_TESTS["format: json"])
+    beve_format_suites = set(select_tests.FORMAT_LABEL_TESTS["format: beve"])
     contract_suites = set(select_tests.FORMAT_CONTRACT_SUITES)
     all_format_suites = set(select_tests.ALL_FORMAT_SUITES)
     check(
-        all_format_suites == json_format_suites | contract_suites,
+        all_format_suites
+        == json_format_suites | beve_format_suites | contract_suites,
         f"format registry mismatch: {sorted(all_format_suites)}",
     )
     for path in sorted((ROOT / "src" / "formats" / "json").glob("*.cppm")):

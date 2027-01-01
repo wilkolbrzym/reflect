@@ -353,8 +353,8 @@ static_assert(
       }
 
       const std::string u64_fit =
-          bytes({0x71U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
-                 0x80U});
+          bytes({0x71U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
+                 0x7FU});
       result<document> fit = parse_beve(u64_fit);
       check(fit.has_value(), "u64 int64 max parses");
       if (fit) {
@@ -463,15 +463,15 @@ static_assert(
       check(!rejected.has_value(), "reject rejects duplicates");
       if (!rejected) {
         check_eq(rejected.error().code, error_code::duplicate_key);
-        check_eq(rejected.error().offset, std::size_t{27});
+        check_eq(rejected.error().offset, std::size_t{13});
         check_eq(rejected.error().message, std::string{"duplicate object key"});
         check_eq(rejected.error().line, std::uint32_t{1});
-        check_eq(rejected.error().column, std::uint32_t{28});
+        check_eq(rejected.error().column, std::uint32_t{14});
       }
 
       // Duplicate nested keys report the inner key offset.
-      std::string nested = bytes({0x03U, 0x08U, 0x04U, 'o'});
-      nested += bytes({0x03U, 0x10U, 0x04U, 'k', 0x08U, 0x04U, 'k', 0x18U});
+      std::string nested = bytes({0x03U, 0x04U, 0x04U, 'o'});
+      nested += bytes({0x03U, 0x08U, 0x04U, 'k', 0x08U, 0x04U, 'k', 0x18U});
       result<document> nested_reject = parse_beve(nested, reject_options);
       check(!nested_reject.has_value(), "nested duplicate rejected");
       if (!nested_reject) {
@@ -529,8 +529,7 @@ static_assert(
 
       parse_options scalar_depth;
       scalar_depth.max_depth = 1;
-      result<document> scalar =
-          parse_beve(bytes({0x18U, 0x00U}), scalar_depth);
+      result<document> scalar = parse_beve(bytes({0x18U}), scalar_depth);
       check(scalar.has_value(), "scalar root accepted at max_depth 1");
 
       std::string nested_1024;
@@ -616,7 +615,7 @@ static_assert(
       check(key_raw.has_value(), "raw key accepted with validate_utf8=false");
 
       const std::string bad_string_array =
-          bytes({0x3CU, 0x08U, 0x08U, 0xFFU});
+          bytes({0x3CU, 0x04U, 0x04U, 0xFFU});
       result<document> array_rejected = parse_beve(bad_string_array);
       check(!array_rejected.has_value(),
             "invalid UTF-8 in string typed array rejected");
@@ -871,7 +870,7 @@ static_assert(
       parse_options utf8_off;
       utf8_off.validate_utf8 = false;
       check(reflect::format::is_valid<reflect::beve::tag>(
-                bytes({0x02U, 0x08U, 0xFFU}), utf8_off),
+                bytes({0x02U, 0x04U, 0xFFU}), utf8_off),
             "validate forwards validate_utf8");
 
       result<typed_record> typed = reflect::format::parse_typed<
@@ -898,7 +897,7 @@ static_assert(
       const document long_doc =
           reflect::engine::to_document(long_string);
       const std::string long_bytes = canonical_bytes(long_doc);
-      check_eq(long_bytes.size(), std::size_t{2 + 2 + 64});
+      check_eq(long_bytes.size(), std::size_t{1 + 2 + 64});
       check_eq(long_bytes.substr(0, 4), bytes({0x02U, 0x01U, 0x01U, 'a'}));
       result<document> long_round = parse_beve(long_bytes);
       check(long_round.has_value(), "64-byte string roundtrip parses");
@@ -910,9 +909,9 @@ static_assert(
       const document bigger_doc =
           reflect::engine::to_document(bigger_string);
       const std::string bigger_bytes = canonical_bytes(bigger_doc);
-      check_eq(bigger_bytes.size(), std::size_t{2 + 4 + 16384});
+      check_eq(bigger_bytes.size(), std::size_t{1 + 4 + 16384});
       check_eq(bigger_bytes.substr(0, 6),
-               bytes({0x02U, 0x02U, 0x00U, 0x01U, 'b', 'b'}));
+               bytes({0x02U, 0x02U, 0x00U, 0x01U, 0x00U, 'b'}));
       result<document> bigger_round = parse_beve(bigger_bytes);
       check(bigger_round.has_value(), "large string roundtrip parses");
 
