@@ -662,4 +662,94 @@ std::string reference_canonical_string(std::string_view body,
       }
     }};
 
+// @test clean.canonical.perf_large_output
+[[maybe_unused]] static const registrar test_canonical_perf_large_output{
+    "clean.canonical.perf_large_output", [] {
+      std::string mixed;
+      for (int i = 0; i < 2000; ++i) {
+        mixed += "chunk-";
+        mixed += std::to_string(i);
+        mixed += "-\\\"q\\\"-\\\\-\\/-\\n-\\t-\\u20ac-\xc3\xa9-";
+      }
+      const std::string document = raw_string_document(mixed);
+      const std::string expected = reference_canonical_string(mixed, false);
+      check(expected.size() > 32768, "expected output spans buffer chunks");
+      const std::string output = clean_ok(canonical(document), "mixed");
+      check_eq(output, expected);
+      check_eq(clean_ok(canonical(output), "mixed idempotent"), expected);
+      auto parsed = reflect::json::parse(output);
+      check(parsed.has_value(), "large output parses");
+      if (parsed) {
+        check_eq(parsed->root().as_string(), reference_decode(mixed));
+      }
+      canonical_options ascii_options;
+      ascii_options.ascii_only = true;
+      const std::string expected_ascii =
+          reference_canonical_string(mixed, true);
+      check(expected_ascii.size() > 65536,
+            "ascii expected output spans buffer chunks");
+      const std::string ascii =
+          clean_ok(canonical(document, ascii_options), "mixed ascii");
+      check_eq(ascii, expected_ascii);
+      check_eq(clean_ok(canonical(ascii, ascii_options), "ascii idempotent"),
+               expected_ascii);
+
+      const std::string plain(40000, 'p');
+      const std::string plain_document = raw_string_document(plain);
+      check_eq(clean_ok(canonical(plain_document), "plain large"),
+               plain_document);
+      check_eq(clean_ok(canonical(plain_document, ascii_options),
+                        "plain large ascii"),
+               plain_document);
+    }};
+
+// @test clean.canonical.perf_buffer_rollback
+[[maybe_unused]] static const registrar test_canonical_perf_buffer_rollback{
+    "clean.canonical.perf_buffer_rollback", [] {
+      using reflect::json::clean::detail::canonical_buffer;
+      {
+        canonical_buffer buffer;
+        buffer.append("abc", 3);
+        buffer.push_back('d');
+        check_eq(buffer.size(), std::size_t{4});
+        std::string large(20000, 'L');
+        buffer.append(large.data(), large.size());
+        buffer.push_back('x');
+        check_eq(buffer.size(), std::size_t{20005});
+        buffer.resize(20004);
+        const std::string finished = buffer.finish();
+        check_eq(finished, std::string{"abcd"} + large);
+      }
+      {
+        canonical_buffer buffer;
+        std::string first(10000, 'a');
+        std::string second(8000, 'b');
+        buffer.append(first.data(), first.size());
+        buffer.append(second.data(), second.size());
+        check_eq(buffer.size(), std::size_t{18000});
+        buffer.resize(12000);
+        check_eq(buffer.size(), std::size_t{12000});
+        const std::string finished = buffer.finish();
+        check_eq(finished, first + std::string(2000, 'b'));
+      }
+      {
+        canonical_buffer buffer;
+        std::string first(10000, 'a');
+        std::string second(8000, 'b');
+        buffer.append(first.data(), first.size());
+        buffer.append(second.data(), second.size());
+        buffer.resize(5000);
+        check_eq(buffer.size(), std::size_t{5000});
+        const std::string finished = buffer.finish();
+        check_eq(finished, std::string(5000, 'a'));
+      }
+      {
+        canonical_buffer buffer;
+        buffer.append("", 0);
+        buffer.push_back('z');
+        check_eq(buffer.size(), std::size_t{1});
+        check_eq(buffer.finish(), std::string{"z"});
+      }
+    }};
+
 }  // namespace
