@@ -2120,6 +2120,107 @@ exit 0
             f"rc={proc.returncode} stdout={proc.stdout!r} log={log!r}",
         )
 
+    expect_error(
+        "random_device in module interface unit",
+        lambda root: (root / "src" / "engine" / "engine.cppm").write_text(
+            (root / "src" / "engine" / "engine.cppm").read_text(encoding="utf-8")
+            + "\nvoid seed() { std::random_device device; }\n",
+            encoding="utf-8",
+        ),
+        "nondeterministic entropy/time API 'random_device' in src/engine/engine.cppm",
+    )
+    expect_error(
+        "random_device in src C++ implementation unit",
+        lambda root: (root / "src" / "impl.cpp").write_text(
+            "#include <random>\n"
+            "int draw() { std::random_device device; return device(); }\n",
+            encoding="utf-8",
+        ),
+        "nondeterministic entropy/time API 'random_device' in src/impl.cpp",
+    )
+    expect_error(
+        "std::rand in runtime C++ implementation unit",
+        lambda root: (root / "runtime" / "rt.cpp").write_text(
+            "#include <cstdlib>\n"
+            "int pick() { return std::rand(); }\n",
+            encoding="utf-8",
+        ),
+        "nondeterministic entropy/time API 'std::rand' in runtime/rt.cpp",
+    )
+    expect_error(
+        "steady_clock in tools C++ implementation unit",
+        lambda root: (root / "tools" / "reflectsan" / "clock_impl.cpp").write_text(
+            "#include <chrono>\n"
+            "long long stamp() {\n"
+            "  return std::chrono::steady_clock::now().time_since_epoch().count();\n"
+            "}\n",
+            encoding="utf-8",
+        ),
+        "nondeterministic entropy/time API 'steady_clock' in "
+        "tools/reflectsan/clock_impl.cpp",
+    )
+    expect_error(
+        "heuristic-style function in src C++ implementation unit",
+        lambda root: (root / "src" / "guess_impl.cpp").write_text(
+            "int guess_answer(int value) { return value; }\n",
+            encoding="utf-8",
+        ),
+        "heuristic-style function 'guess_answer(' in src/guess_impl.cpp",
+    )
+    expect_error(
+        "comment marker inside string does not hide later token",
+        lambda root: (root / "src" / "url_impl.cpp").write_text(
+            'const char* url = "https://example.com/path"; '
+            "int pick() { return std::rand(); }\n",
+            encoding="utf-8",
+        ),
+        "nondeterministic entropy/time API 'std::rand' in src/url_impl.cpp",
+    )
+    expect_error(
+        "comment marker inside character literal does not hide later token",
+        lambda root: (root / "src" / "char_impl.cpp").write_text(
+            "char slash = '//'; "
+            "long long tick() { return std::system_clock::now().time_since_epoch().count(); }\n",
+            encoding="utf-8",
+        ),
+        "nondeterministic entropy/time API 'system_clock' in src/char_impl.cpp",
+    )
+    expect_ok(
+        "comments and URL string in clean C++ implementation unit",
+        lambda root: (root / "src" / "clean_impl.cpp").write_text(
+            "/*\n"
+            "std::random_device device;\n"
+            "int heuristic_value();\n"
+            "*/\n"
+            "// std::rand and guess_answer(\n"
+            'const char* url = "https://example.com/path";\n'
+            "char slash = '/';\n"
+            "int answer() { return 42; }\n",
+            encoding="utf-8",
+        ),
+    )
+    code = conformance_check.code_text(
+        'const char* url = "https://example.com/path"; std::random_device device;'
+    )
+    check(
+        "random_device" in code,
+        "code_text must keep tokens after // inside a string literal",
+    )
+    code = conformance_check.code_text(
+        "char slash = '//'; std::rand();"
+    )
+    check(
+        "std::rand" in code,
+        "code_text must keep tokens after // inside a character literal",
+    )
+    code = conformance_check.code_text(
+        "/* random_device */ // srand\nint answer;"
+    )
+    check(
+        "random_device" not in code and "srand" not in code,
+        "code_text must strip line and block comments",
+    )
+
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")

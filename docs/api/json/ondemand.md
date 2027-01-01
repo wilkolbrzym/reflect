@@ -235,13 +235,14 @@ Document semantics:
   invalid, size 0, position 0, `at_end() == true`, and `find_field*` returns
   `type_mismatch`/`expected object` with offset 0. Self move assignment leaves
   the document and its handles unchanged.
-- Handles retain an internal reference to the shared tape control metadata.
+- Handles carry a generation-tagged reference to shared tape-control metadata.
   Invalidated or stale handles remain safe to inspect after the owning
   document is moved from, overwritten, or destroyed; they never resurrect old
-  values. The control is released when the last document or handle reference
-  is destroyed. Retaining a handle does not extend the lifetime of
-  caller-owned borrowed input: raw and unescaped string views still require
-  the input buffer to remain alive.
+  values, including after the control slot is reused by a later document.
+  Destroying the document returns its control slot to the bounded pool, and
+  retaining a handle does not extend the lifetime of caller-owned borrowed
+  input: raw and unescaped string views still require the input buffer to
+  remain alive.
 - `input()` is the borrowed view; `size()`/`empty()` report its byte size.
   `rebind_input(new_input)` replaces the borrowed view after backing storage
   moves; offsets in the tape are preserved, so the new input must have the same
@@ -882,7 +883,7 @@ same value categories as engine reflection:
   documents are invalid/empty.
 - `document` and `owning_document` are move-only; `value`, `raw_json_string`,
   `array_view`, `object_view`, their iterators, and `object_lookup` are
-  copyable handles that retain the shared tape control. A moved-from
+  copyable handles that refer to the shared tape-control slot. A moved-from
   `document` is invalid until rebound/assigned. Document move construction and
   assignment preserve source handles on the transferred storage and
   deterministically invalidate handles of overwritten target storage as
@@ -913,8 +914,9 @@ compatibility freeze:
   strategy, or control metadata changes its layout. The positional-cache
   update (PR #311) changed its inline cache from 8 to 16 seqlock-published
   atomic slots and removed `position_cache_next_`; the shared move-control
-  update added a private control pointer and non-trivial move/destruction
-  responsibilities.
+  update added private control state and non-trivial move/destruction
+  responsibilities; the handle-lifetime optimization replaced the retained
+  control pointer with a packed slot-index/generation identifier.
 - `owning_document` embeds `document`, so it inherits every `document` layout
   change.
 - `array_view` holds a shared-control handle reference and pointers into the

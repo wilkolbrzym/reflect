@@ -3,10 +3,12 @@
 #include <cstdint>
 #include <initializer_list>
 #include <new>
+#include <optional>
 #include <source_location>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1869,6 +1871,230 @@ static void check_equal_msg(const A& actual, const B& expected,
       }
       expect_same_error(shallow_count.error(), shallow_canonical.error(),
                         deep);
+    }};
+
+// @test lazy_scan.accessor_contract
+[[maybe_unused]] static const registrar test_lazy_scan_accessor_contract{
+    "lazy_scan.accessor_contract", [] {
+      using reflect::json::lazy::view;
+
+      static_assert(noexcept(std::declval<const view&>().find_field(
+          std::string_view{})));
+      static_assert(noexcept(std::declval<const view&>().find_field_unordered(
+          std::string_view{})));
+      static_assert(noexcept(std::declval<const view&>().at_index(0U)));
+      static_assert(noexcept(std::declval<const view&>().count_elements()));
+      static_assert(noexcept(std::declval<const view&>().as_string()));
+      static_assert(noexcept(std::declval<const lazy_document&>().root()));
+      static_assert(std::is_same_v<
+                    decltype(std::declval<const view&>().find_field(
+                        std::string_view{})),
+                    reflect::engine::result<std::optional<view>>>);
+      static_assert(std::is_same_v<
+                    decltype(std::declval<const view&>().find_field_unordered(
+                        std::string_view{})),
+                    reflect::engine::result<std::optional<view>>>);
+      static_assert(std::is_same_v<
+                    decltype(std::declval<const view&>().at_index(0U)),
+                    reflect::engine::result<std::optional<view>>>);
+      static_assert(std::is_same_v<
+                    decltype(std::declval<const view&>().count_elements()),
+                    reflect::engine::result<std::size_t>>);
+      static_assert(std::is_same_v<
+                    decltype(std::declval<const lazy_document&>().root()),
+                    reflect::engine::result<view>>);
+
+      const std::string object_input =
+          R"({"name":"Ada","count":7,"flag":true,"nothing":null,"list":[1,2]})";
+      auto object_doc = lazy_document::scan(object_input);
+      if (!object_doc) {
+        fail("accessor contract object scan failed");
+        return;
+      }
+      auto object_root = object_doc->root();
+      if (!object_root || !object_root->is_object()) {
+        fail("accessor contract root must be an object");
+        return;
+      }
+      auto missing = object_root->find_field("missing");
+      check(missing.has_value() && !missing->has_value(),
+            "missing field must return a nullopt result");
+      auto missing_unordered = object_root->find_field_unordered("missing");
+      check(missing_unordered.has_value() && !missing_unordered->has_value(),
+            "missing unordered field must return a nullopt result");
+      auto wrong_index = object_root->at_index(0);
+      check(wrong_index.has_value() && !wrong_index->has_value(),
+            "at_index on an object must return a nullopt result");
+      auto name = object_root->find_field("name");
+      if (!name || !name->has_value()) {
+        fail("name lookup failed");
+        return;
+      }
+      auto wrong_field = (*name)->find_field("name");
+      check(wrong_field.has_value() && !wrong_field->has_value(),
+            "find_field on a scalar must return a nullopt result");
+      check_eq((*name)->as_string(), std::string_view{"Ada"});
+      auto name_string = (*name)->get_string();
+      check(name_string && *name_string == std::string_view{"Ada"},
+            "string get_string mismatch");
+
+      const std::string array_input = "[10,20]";
+      auto array_doc = lazy_document::scan(array_input);
+      if (!array_doc) {
+        fail("accessor contract array scan failed");
+        return;
+      }
+      auto array_root = array_doc->root();
+      if (!array_root || !array_root->is_array()) {
+        fail("accessor contract root must be an array");
+        return;
+      }
+      auto wrong_field_on_array = array_root->find_field("name");
+      check(wrong_field_on_array.has_value() &&
+                !wrong_field_on_array->has_value(),
+            "find_field on an array must return a nullopt result");
+      auto missing_index = array_root->at_index(5);
+      check(missing_index.has_value() && !missing_index->has_value(),
+            "missing index must return a nullopt result");
+      auto first = array_root->at_index(0);
+      if (!first || !first->has_value()) {
+        fail("first array index failed");
+        return;
+      }
+      check_eq((*first)->as_int64(), std::int64_t{10});
+      check((*first)->as_string().empty(),
+            "as_string must return empty for a non-string");
+      auto number_string = (*first)->get_string();
+      check(!number_string.has_value() &&
+                number_string.error().code ==
+                    reflect::engine::error_code::type_mismatch &&
+                number_string.error().message == "expected string",
+            "get_string type mismatch");
+
+      auto string_int = (*name)->get_int64();
+      check(!string_int.has_value() &&
+                string_int.error().code ==
+                    reflect::engine::error_code::type_mismatch &&
+                string_int.error().message == "expected integer",
+            "get_int64 type mismatch");
+      auto string_unsigned = (*name)->get_uint64();
+      check(!string_unsigned.has_value() &&
+                string_unsigned.error().code ==
+                    reflect::engine::error_code::type_mismatch &&
+                string_unsigned.error().message == "expected unsigned integer",
+            "get_uint64 type mismatch");
+      auto string_double = (*name)->get_double();
+      check(!string_double.has_value() &&
+                string_double.error().code ==
+                    reflect::engine::error_code::type_mismatch &&
+                string_double.error().message == "expected number",
+            "get_double type mismatch");
+      auto string_bool = (*name)->get_bool();
+      check(!string_bool.has_value() &&
+                string_bool.error().code ==
+                    reflect::engine::error_code::type_mismatch &&
+                string_bool.error().message == "expected boolean",
+            "get_bool type mismatch");
+
+      // Malformed input reached during lookup or indexing returns the exact
+      // canonical scanner error.
+      const std::string_view malformed_object = R"({"a":1,"b":})";
+      auto canonical_object = reflect::json::scanner::build(malformed_object);
+      check(!canonical_object.has_value(),
+            "malformed object must fail canonical scan");
+      auto malformed_object_doc = lazy_document::scan(malformed_object);
+      check(malformed_object_doc.has_value(),
+            "malformed object must scan lazily");
+      if (malformed_object_doc) {
+        auto malformed_root = malformed_object_doc->root();
+        if (!malformed_root) {
+          fail("malformed object root failed");
+        } else {
+          auto bad_field = malformed_root->find_field("b");
+          check(!bad_field.has_value(),
+                "malformed field lookup must fail");
+          if (!bad_field && !canonical_object) {
+            expect_same_error(bad_field.error(), canonical_object.error(),
+                              malformed_object);
+          }
+        }
+      }
+
+      const std::string_view malformed_array = "[1,]";
+      auto canonical_array = reflect::json::scanner::build(malformed_array);
+      check(!canonical_array.has_value(),
+            "malformed array must fail canonical scan");
+      auto malformed_array_doc = lazy_document::scan(malformed_array);
+      check(malformed_array_doc.has_value(),
+            "malformed array must scan lazily");
+      if (malformed_array_doc) {
+        auto malformed_root = malformed_array_doc->root();
+        if (!malformed_root) {
+          fail("malformed array root failed");
+        } else {
+          auto bad_index = malformed_root->at_index(1);
+          check(!bad_index.has_value(),
+                "malformed array index must fail");
+          if (!bad_index && !canonical_array) {
+            expect_same_error(bad_index.error(), canonical_array.error(),
+                              malformed_array);
+          }
+        }
+      }
+
+      const std::string_view malformed_root_input = R"("\q")";
+      auto canonical_bad_root =
+          reflect::json::scanner::build(malformed_root_input);
+      check(!canonical_bad_root.has_value(),
+            "malformed root must fail canonical scan");
+      auto bad_root_doc = lazy_document::scan(malformed_root_input);
+      if (!bad_root_doc) {
+        expect_same_error(bad_root_doc.error(), canonical_bad_root.error(),
+                          malformed_root_input);
+      } else {
+        auto bad_root = bad_root_doc->root();
+        check(!bad_root.has_value(), "malformed root must fail");
+        if (!bad_root && !canonical_bad_root) {
+          expect_same_error(bad_root.error(), canonical_bad_root.error(),
+                            malformed_root_input);
+        }
+      }
+
+      // root() consumes the root event from an independent cursor on each
+      // call. Moving the document invalidates views created for the source.
+      auto repeated_root = object_doc->root();
+      check(repeated_root && repeated_root->is_object(),
+            "repeated root access must succeed");
+      const std::string_view moved_input = R"({"k":"v"})";
+      auto moved_doc = lazy_document::scan(moved_input);
+      if (!moved_doc) {
+        fail("moved contract scan failed");
+        return;
+      }
+      auto moved_root = moved_doc->root();
+      if (!moved_root) {
+        fail("moved contract root failed");
+        return;
+      }
+      view stale_root = *moved_root;
+      check(stale_root.valid(), "root view must start valid");
+      lazy_document destination{std::move(*moved_doc)};
+      check(!stale_root.valid(), "move must invalidate the source root view");
+      check(stale_root.as_string().empty(),
+            "invalidated view as_string must be empty");
+      auto stale_string = stale_root.get_string();
+      check(!stale_string.has_value() &&
+                stale_string.error().code ==
+                    reflect::engine::error_code::type_mismatch,
+            "invalidated view get_string must report type mismatch");
+      auto destination_root = destination.root();
+      if (!destination_root) {
+        fail("destination root failed");
+        return;
+      }
+      auto k = destination_root->find_field("k");
+      check(k && k->has_value() && (*k)->as_string() == std::string_view{"v"},
+            "destination root content mismatch");
     }};
 
 // @test lazy_scan.view_iteration_and_concurrency
