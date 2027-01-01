@@ -31,6 +31,10 @@ module;
 #include <utility>
 #include <vector>
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
 // GCC 16 in C++26 mode zero-initializes automatic storage by default
 // (P2795R5). The parser state objects and the returned document initialize
@@ -172,23 +176,31 @@ inline std::uint64_t plain_word_mask(const char* bytes,
 }
 
 #if defined(__SSE2__)
-// Bit 7 is not used here: the 16-bit result marks the first quote, backslash,
-// control, or (when validating UTF-8) non-ASCII byte in one 16-byte block.
-// Bits are exact, and the first set bit identifies the first special byte.
+// Returns one bit per byte marking each quote, backslash, control
+// (< 0x20), or (when validating UTF-8) non-ASCII byte in a 16-byte window.
+// Bits are exact and the lowest set bit identifies the first event byte.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-WTU-local-entity-exposure"
+#endif
 REFLECT_ALWAYS_INLINE std::uint32_t string_event_bits_16(
     const char* bytes, bool validate_utf8) noexcept {
-  const std::uint64_t low = plain_word_mask(bytes, validate_utf8);
-  if (low != 0) {
-    return std::uint32_t{1} <<
-           (static_cast<std::uint32_t>(std::countr_zero(low)) >> 3U);
+  const __m128i chunk =
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes));
+  const __m128i quote = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('"'));
+  const __m128i backslash = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('\\'));
+  const __m128i control = _mm_cmpeq_epi8(
+      _mm_subs_epu8(chunk, _mm_set1_epi8(0x1F)), _mm_setzero_si128());
+  std::uint32_t bits = static_cast<std::uint32_t>(_mm_movemask_epi8(
+      _mm_or_si128(_mm_or_si128(control, quote), backslash)));
+  if (validate_utf8) {
+    bits |= static_cast<std::uint32_t>(_mm_movemask_epi8(chunk));
   }
-  const std::uint64_t high = plain_word_mask(bytes + 8U, validate_utf8);
-  if (high != 0) {
-    return std::uint32_t{1}
-           << (8U + (static_cast<std::uint32_t>(std::countr_zero(high)) >> 3U));
-  }
-  return 0U;
+  return bits;
 }
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 #endif
 
 using pending_member = engine::builder::range_entry;
@@ -1820,7 +1832,6 @@ class fast_parser {
     const std::size_t offset = static_cast<std::size_t>(start - data_);
     const std::size_t length = static_cast<std::size_t>(stop - start);
     pos_ = static_cast<std::size_t>(stop - data_);
-    ensure_source_bound();
     out = builder_.make_double_range(
         static_cast<std::uint32_t>(source_base_ + offset),
         static_cast<std::uint32_t>(length));
