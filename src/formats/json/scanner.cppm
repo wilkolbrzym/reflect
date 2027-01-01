@@ -197,18 +197,48 @@ namespace detail {
 
 inline bool is_digit(char c) noexcept { return c >= '0' && c <= '9'; }
 
+struct hex_table_type {
+  std::int8_t values[256];
+};
+
+inline constexpr hex_table_type hex_table = []() {
+  hex_table_type table{};
+  for (int i = 0; i < 256; ++i) {
+    table.values[i] = -1;
+  }
+  for (int i = 0; i < 10; ++i) {
+    table.values[static_cast<std::size_t>('0' + i)] =
+        static_cast<std::int8_t>(i);
+  }
+  for (int i = 0; i < 6; ++i) {
+    table.values[static_cast<std::size_t>('a' + i)] =
+        static_cast<std::int8_t>(10 + i);
+    table.values[static_cast<std::size_t>('A' + i)] =
+        static_cast<std::int8_t>(10 + i);
+  }
+  return table;
+}();
+
 inline int hex_value(unsigned char c) noexcept {
-  if (c >= '0' && c <= '9') {
-    return static_cast<int>(c - '0');
-  }
-  if (c >= 'a' && c <= 'f') {
-    return static_cast<int>(c - 'a' + 10U);
-  }
-  if (c >= 'A' && c <= 'F') {
-    return static_cast<int>(c - 'A' + 10U);
-  }
-  return -1;
+  return hex_table.values[c];
 }
+
+struct simple_escape_table_type {
+  std::uint8_t values[256];
+};
+
+inline constexpr simple_escape_table_type simple_escape_table = []() {
+  simple_escape_table_type table{};
+  table.values[static_cast<std::size_t>('"')] = 1;
+  table.values[static_cast<std::size_t>('\\')] = 1;
+  table.values[static_cast<std::size_t>('/')] = 1;
+  table.values[static_cast<std::size_t>('b')] = 1;
+  table.values[static_cast<std::size_t>('f')] = 1;
+  table.values[static_cast<std::size_t>('n')] = 1;
+  table.values[static_cast<std::size_t>('r')] = 1;
+  table.values[static_cast<std::size_t>('t')] = 1;
+  return table;
+}();
 
 // Strict UTF-8 decoder. Returns false on overlong, surrogate, truncated, or
 // out-of-range sequences.
@@ -1446,8 +1476,11 @@ REFLECT_NOINLINE inline bool validate_string_body_fast(
   while (i < size) {
     REFLECT_SCANNER_NO_VECTORIZE
     while (i + 8 <= size) {
-      const std::uint64_t special =
-          string_special_high_bits(load_u64_fast(data + i));
+      const std::uint64_t word = load_u64_fast(data + i);
+      std::uint64_t special = string_special_high_bits(word);
+      if (!validate_utf8) {
+        special &= ~(word & 0x8080808080808080ULL);
+      }
       if (special != 0) {
         i += static_cast<std::size_t>(std::countr_zero(special)) / 8;
         break;
@@ -1501,19 +1534,11 @@ REFLECT_NOINLINE inline bool validate_string_body_fast(
         }
         continue;
       }
-      switch (escaped) {
-        case '"':
-        case '\\':
-        case '/':
-        case 'b':
-        case 'f':
-        case 'n':
-        case 'r':
-        case 't':
-          continue;
-        default:
-          return false;
+      if (simple_escape_table.values[
+              static_cast<unsigned char>(escaped)] == 0U) {
+        return false;
       }
+      continue;
     }
     if (c < 0x20U) {
       return false;

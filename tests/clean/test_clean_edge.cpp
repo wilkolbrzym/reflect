@@ -1607,4 +1607,100 @@ std::string hex64(std::uint64_t value) {
                clean_ok(shape(expected), "byte order shape of shape repeat"));
     }};
 
+// @test clean.edge.canonical.vectorized_escapes
+[[maybe_unused]] static const registrar test_clean_edge_canonical_vectorized{
+    "clean.edge.canonical.vectorized_escapes", [] {
+      const std::string input =
+          "\"plain-ascii-0123456789-\\\"quoted\\\"-\\\\-slash-\\n-\\t-"
+          "caf\xC3\xA9-\xE2\x82\xAC-\xE4\xB8\xAD-\xF0\x9F\x98\x80-"
+          "\\u20ac-\\/end\"";
+      const std::string expected =
+          "\"plain-ascii-0123456789-\\\"quoted\\\"-\\\\-slash-\\n-\\t-"
+          "caf\xC3\xA9-\xE2\x82\xAC-\xE4\xB8\xAD-\xF0\x9F\x98\x80-"
+          "\xE2\x82\xAC-/end\"";
+      check_eq(clean_ok(canonical(input), "long mixed utf8"), expected);
+      reflect::json::clean::canonical_options ascii;
+      ascii.ascii_only = true;
+      const std::string expected_ascii =
+          "\"plain-ascii-0123456789-\\\"quoted\\\"-\\\\-slash-\\n-\\t-"
+          "caf\\u00e9-\\u20ac-\\u4e2d-\\ud83d\\ude00-\\u20ac-/end\"";
+      check_eq(clean_ok(canonical(input, ascii), "long mixed ascii"),
+               expected_ascii);
+      check_eq(clean_ok(canonical(input), "long mixed repeat"), expected);
+      check_eq(clean_ok(canonical(R"("\u00E9\u20AC\u4E2D\u6587\uD83D\uDE00")"),
+                        "uppercase escapes"),
+               std::string{"\"\xc3\xa9\xe2\x82\xac\xe4\xb8\xad\xe6\x96\x87"
+                           "\xf0\x9f\x98\x80\""});
+      check_eq(clean_ok(canonical(
+                            R"("\u00E9\u20AC\u4E2D\u6587\uD83D\uDE00")",
+                            ascii),
+                        "uppercase escapes ascii"),
+               std::string{"\"\\u00e9\\u20ac\\u4e2d\\u6587"
+                           "\\ud83d\\ude00\""});
+      check_eq(clean_ok(canonical("{\"k-\\u006b-ey-123456789\":1}"),
+                        "long escaped key"),
+               std::string{"{\"k-k-ey-123456789\":1}"});
+      check_eq(clean_ok(canonical(R"({"alpha-key-123456789":"\u000a"})"),
+                        "long escaped value"),
+               std::string{"{\"alpha-key-123456789\":\"\\n\"}"});
+      std::string numbers_input = "[";
+      std::string numbers_expected = "[";
+      for (int i = 0; i < 128; ++i) {
+        if (i != 0) {
+          numbers_input.push_back(',');
+          numbers_expected.push_back(',');
+        }
+        numbers_input += "1e4";
+        numbers_expected += "10000";
+      }
+      numbers_input.push_back(']');
+      numbers_expected.push_back(']');
+      check_eq(clean_ok(canonical(numbers_input), "expanding numbers"),
+               numbers_expected);
+      std::string emoji_input = "\"";
+      std::string emoji_expected = "\"";
+      for (int i = 0; i < 32; ++i) {
+        emoji_input += "\xF0\x9F\x98\x80";
+        emoji_expected += "\\ud83d\\ude00";
+      }
+      emoji_input.push_back('"');
+      emoji_expected.push_back('"');
+      check_eq(clean_ok(canonical(emoji_input, ascii), "expanding ascii"),
+               emoji_expected);
+    }};
+
+// @test clean.edge.canonical.vectorized_errors
+[[maybe_unused]] static const registrar test_clean_edge_canonical_vec_errors{
+    "clean.edge.canonical.vectorized_errors", [] {
+      const std::string prefix(32, 'a');
+      expect_failure_message(
+          canonical("\"" + prefix + "\\u12zz\""), 37,
+          error_code::invalid_escape, "invalid hex digit in \\u escape",
+          "long bad hex");
+      expect_failure_message(
+          canonical("\"" + prefix + "\\ud800\""), 33,
+          error_code::invalid_escape,
+          "missing low surrogate in \\u escape", "long lone surrogate");
+      expect_failure_message(
+          canonical("\"" + prefix + "\\q\""), 33,
+          error_code::invalid_escape, "invalid escape sequence",
+          "long invalid escape");
+      expect_failure_message(
+          canonical("\"" + prefix + "\x01\""), 33,
+          error_code::invalid_string,
+          "invalid control character in string", "long control byte");
+      expect_failure(canonical("\"" + prefix + "\xff\""), 33,
+                     error_code::invalid_utf8, "long invalid utf8");
+      expect_failure_message(canonical(R"({"a":1e999,"a":1})"), 5,
+                             error_code::number_out_of_range,
+                             "number out of range",
+                             "discarded duplicate range");
+      expect_failure_message(canonical(R"({"b":1e999,"a":1})"), 5,
+                             error_code::number_out_of_range,
+                             "number out of range", "sorted range order");
+      expect_failure_message(canonical(R"({"a":1,"b":1e999})"), 11,
+                             error_code::number_out_of_range,
+                             "number out of range", "object range order");
+    }};
+
 }  // namespace

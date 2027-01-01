@@ -142,13 +142,33 @@ inline constexpr char hex_digits[] = "0123456789abcdef";
 struct byte_less {
   using is_transparent = void;
 
-  static int compare(std::string_view left, std::string_view right) noexcept {
+  REFLECT_ALWAYS_INLINE static int compare(std::string_view left,
+                                           std::string_view right) noexcept {
     const std::size_t common =
         left.size() < right.size() ? left.size() : right.size();
     if (common != 0) {
-      const int result = std::memcmp(left.data(), right.data(), common);
-      if (result != 0) {
-        return result < 0 ? -1 : 1;
+      const unsigned char first_left =
+          static_cast<unsigned char>(left[0]);
+      const unsigned char first_right =
+          static_cast<unsigned char>(right[0]);
+      if (first_left != first_right) {
+        return first_left < first_right ? -1 : 1;
+      }
+      if (common <= 16U) {
+        for (std::size_t i = 1; i < common; ++i) {
+          const unsigned char byte_left =
+              static_cast<unsigned char>(left[i]);
+          const unsigned char byte_right =
+              static_cast<unsigned char>(right[i]);
+          if (byte_left != byte_right) {
+            return byte_left < byte_right ? -1 : 1;
+          }
+        }
+      } else {
+        const int result = std::memcmp(left.data(), right.data(), common);
+        if (result != 0) {
+          return result < 0 ? -1 : 1;
+        }
       }
     }
     if (left.size() == right.size()) {
@@ -162,8 +182,9 @@ struct byte_less {
   }
 };
 
-inline void append_unicode_escape(std::string& out, std::uint32_t unit) {
-  out += "\\u";
+template <class Output>
+inline void append_unicode_escape(Output& out, std::uint32_t unit) {
+  out.append("\\u", 2U);
   out.push_back(hex_digits[static_cast<std::size_t>((unit >> 12U) & 0x0FU)]);
   out.push_back(hex_digits[static_cast<std::size_t>((unit >> 8U) & 0x0FU)]);
   out.push_back(hex_digits[static_cast<std::size_t>((unit >> 4U) & 0x0FU)]);
@@ -229,6 +250,87 @@ inline std::uint32_t decode_utf8(std::string_view text, std::size_t pos,
   return 0;
 }
 
+REFLECT_ALWAYS_INLINE void canonical_copy_bytes(char* destination,
+                                                const char* source,
+                                                std::size_t length) noexcept {
+  if (length >= 8U) {
+    if (length <= 16U) {
+      std::memcpy(destination, source, 8U);
+      if (length != 8U) {
+        std::memcpy(destination + length - 8U, source + length - 8U, 8U);
+      }
+      return;
+    }
+    std::memcpy(destination, source, length);
+    return;
+  }
+  switch (length) {
+    case 0:
+      return;
+    case 1:
+      destination[0] = source[0];
+      return;
+    case 2:
+      std::memcpy(destination, source, 2U);
+      return;
+    case 3:
+      std::memcpy(destination, source, 2U);
+      destination[2] = source[2];
+      return;
+    case 4:
+      std::memcpy(destination, source, 4U);
+      return;
+    case 5:
+      std::memcpy(destination, source, 4U);
+      destination[4] = source[4];
+      return;
+    case 6:
+      std::memcpy(destination, source, 4U);
+      std::memcpy(destination + 4U, source + 4U, 2U);
+      return;
+    default:
+      std::memcpy(destination, source, 4U);
+      std::memcpy(destination + 3U, source + 3U, 4U);
+      return;
+  }
+}
+
+class canonical_output {
+ public:
+  canonical_output(char* begin, char* end) noexcept
+      : begin_(begin), cursor_(begin), end_(end) {}
+
+  REFLECT_ALWAYS_INLINE void push_back(char value) noexcept {
+    *cursor_++ = value;
+  }
+
+  REFLECT_ALWAYS_INLINE void append(const char* data,
+                                    std::size_t length) noexcept {
+    if (length != 0U) {
+      canonical_copy_bytes(cursor_, data, length);
+      cursor_ += length;
+    }
+  }
+
+  void append(std::string_view text) noexcept {
+    append(text.data(), text.size());
+  }
+
+  char* mark() const noexcept { return cursor_; }
+  void reset(char* position) noexcept { cursor_ = position; }
+  std::size_t size() const noexcept {
+    return static_cast<std::size_t>(cursor_ - begin_);
+  }
+  std::size_t capacity() const noexcept {
+    return static_cast<std::size_t>(end_ - begin_);
+  }
+
+ private:
+  char* begin_;
+  char* cursor_;
+  char* end_;
+};
+
 inline bool canonical_plain_byte(unsigned char byte,
                                  bool ascii_only) noexcept {
   if (byte < 0x20U || byte == 0x22U || byte == 0x5CU) {
@@ -237,59 +339,203 @@ inline bool canonical_plain_byte(unsigned char byte,
   return !ascii_only || byte < 0x80U;
 }
 
-inline void append_canonical_string(std::string& out, std::string_view text,
+// Returns the high bit of each lane that needs scalar handling: control
+// (< 0x20), backslash, optionally quote, and optionally non-ASCII bytes. The
+// lowest set bit is exact; borrow may set later bits after it.
+inline std::uint64_t canonical_special_high_bits(
+    std::uint64_t word, bool quote_special, bool non_ascii_special) noexcept {
+  constexpr std::uint64_t kHigh = 0x8080808080808080ULL;
+  constexpr std::uint64_t kOnes = 0x0101010101010101ULL;
+  constexpr std::uint64_t kSpaces = 0x2020202020202020ULL;
+  constexpr std::uint64_t kQuoteBytes = 0x2222222222222222ULL;
+  constexpr std::uint64_t kBackslashBytes = 0x5C5C5C5C5C5C5C5CULL;
+  const std::uint64_t control = (word - kSpaces) & ~word & kHigh;
+  const std::uint64_t slashed = word ^ kBackslashBytes;
+  const std::uint64_t backslash =
+      (slashed - kOnes) & ~slashed & kHigh;
+  std::uint64_t special = control | backslash;
+  if (quote_special) {
+    const std::uint64_t quoted = word ^ kQuoteBytes;
+    special |= (quoted - kOnes) & ~quoted & kHigh;
+  }
+  if (non_ascii_special) {
+    special |= word & kHigh;
+  }
+  return special;
+}
+
+template <class Output>
+REFLECT_ALWAYS_INLINE void append_utf8_codepoint(Output& out,
+                                                 std::uint32_t codepoint) {
+  if (codepoint <= 0x7FU) {
+    out.push_back(static_cast<char>(codepoint));
+  } else if (codepoint <= 0x7FFU) {
+    out.push_back(static_cast<char>(0xC0U | (codepoint >> 6U)));
+    out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+  } else if (codepoint <= 0xFFFFU) {
+    out.push_back(static_cast<char>(0xE0U | (codepoint >> 12U)));
+    out.push_back(
+        static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+  } else {
+    out.push_back(static_cast<char>(0xF0U | (codepoint >> 18U)));
+    out.push_back(
+        static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3FU)));
+    out.push_back(
+        static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+  }
+}
+
+struct canonical_hex_table_type {
+  std::int8_t values[256];
+};
+
+inline constexpr canonical_hex_table_type canonical_hex_table = []() {
+  canonical_hex_table_type table{};
+  for (int i = 0; i < 256; ++i) {
+    table.values[i] = -1;
+  }
+  for (int i = 0; i < 10; ++i) {
+    table.values[static_cast<std::size_t>('0' + i)] =
+        static_cast<std::int8_t>(i);
+  }
+  for (int i = 0; i < 6; ++i) {
+    table.values[static_cast<std::size_t>('a' + i)] =
+        static_cast<std::int8_t>(10 + i);
+    table.values[static_cast<std::size_t>('A' + i)] =
+        static_cast<std::int8_t>(10 + i);
+  }
+  return table;
+}();
+
+REFLECT_ALWAYS_INLINE bool parse_canonical_hex4(
+    const char* data, std::size_t size, std::size_t& cursor,
+    std::uint32_t& unit) noexcept {
+  if (cursor + 4U > size) {
+    return false;
+  }
+  const int d0 = canonical_hex_table.values[
+      static_cast<unsigned char>(data[cursor])];
+  const int d1 = canonical_hex_table.values[
+      static_cast<unsigned char>(data[cursor + 1U])];
+  const int d2 = canonical_hex_table.values[
+      static_cast<unsigned char>(data[cursor + 2U])];
+  const int d3 = canonical_hex_table.values[
+      static_cast<unsigned char>(data[cursor + 3U])];
+  if ((d0 | d1 | d2 | d3) < 0) {
+    return false;
+  }
+  unit = (static_cast<std::uint32_t>(d0) << 12U) |
+         (static_cast<std::uint32_t>(d1) << 8U) |
+         (static_cast<std::uint32_t>(d2) << 4U) |
+         static_cast<std::uint32_t>(d3);
+  cursor += 4U;
+  return true;
+}
+
+template <class Output>
+inline void append_canonical_escape_byte(Output& out,
+                                         unsigned char byte) {
+  switch (byte) {
+    case 0x22U:
+      out.append("\\\"", 2U);
+      break;
+    case 0x5CU:
+      out.append("\\\\", 2U);
+      break;
+    case 0x08U:
+      out.append("\\b", 2U);
+      break;
+    case 0x0CU:
+      out.append("\\f", 2U);
+      break;
+    case 0x0AU:
+      out.append("\\n", 2U);
+      break;
+    case 0x0DU:
+      out.append("\\r", 2U);
+      break;
+    case 0x09U:
+      out.append("\\t", 2U);
+      break;
+    default:
+      append_unicode_escape(out, byte);
+      break;
+  }
+}
+
+template <class Output>
+REFLECT_ALWAYS_INLINE void append_canonical_codepoint(Output& out,
+                                                      std::uint32_t codepoint,
+                                                      bool ascii_only) {
+  if (codepoint < 0x80U) {
+    if (codepoint < 0x20U || codepoint == 0x22U ||
+        codepoint == 0x5CU) {
+      append_canonical_escape_byte(out,
+                                   static_cast<unsigned char>(codepoint));
+    } else {
+      out.push_back(static_cast<char>(codepoint));
+    }
+    return;
+  }
+  if (!ascii_only) {
+    append_utf8_codepoint(out, codepoint);
+    return;
+  }
+  if (codepoint <= 0xFFFFU) {
+    append_unicode_escape(out, codepoint);
+    return;
+  }
+  const std::uint32_t adjusted = codepoint - 0x10000U;
+  append_unicode_escape(out, 0xD800U + (adjusted >> 10U));
+  append_unicode_escape(out, 0xDC00U + (adjusted & 0x3FFU));
+}
+
+template <class Output>
+inline void append_canonical_string(Output& out, std::string_view text,
                                     bool ascii_only) {
+  const char* const data = text.data();
+  const std::size_t size = text.size();
   out.push_back('"');
   std::size_t pos = 0;
-  while (pos < text.size()) {
-    const std::size_t start = pos;
-    while (pos < text.size() &&
-           canonical_plain_byte(static_cast<unsigned char>(text[pos]),
-                                ascii_only)) {
-      ++pos;
-    }
-    if (pos != start) {
-      out.append(text.data() + start, pos - start);
-    }
-    if (pos == text.size()) {
+  std::size_t run = 0;
+  while (pos < size) {
+    while (pos + 8U <= size) {
+      const std::uint64_t word =
+          reflect::simd::detail::load_u64_le(data + pos);
+      const std::uint64_t special =
+          canonical_special_high_bits(word, true, ascii_only);
+      if (special == 0U) {
+        pos += 8U;
+        continue;
+      }
+      pos += static_cast<std::size_t>(std::countr_zero(special)) / 8U;
       break;
     }
-    const unsigned char byte = static_cast<unsigned char>(text[pos]);
-    if (byte < 0x80U) {
-      switch (byte) {
-        case 0x22U:
-          out += "\\\"";
-          break;
-        case 0x5CU:
-          out += "\\\\";
-          break;
-        case 0x08U:
-          out += "\\b";
-          break;
-        case 0x0CU:
-          out += "\\f";
-          break;
-        case 0x0AU:
-          out += "\\n";
-          break;
-        case 0x0DU:
-          out += "\\r";
-          break;
-        case 0x09U:
-          out += "\\t";
-          break;
-        default:
-          append_unicode_escape(out, byte);
-          break;
-      }
+    if (pos >= size) {
+      break;
+    }
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (canonical_plain_byte(byte, ascii_only)) {
       ++pos;
+      continue;
+    }
+    if (pos > run) {
+      out.append(data + run, pos - run);
+    }
+    if (byte < 0x80U) {
+      append_canonical_escape_byte(out, byte);
+      ++pos;
+      run = pos;
       continue;
     }
     std::size_t length = 0;
     const std::uint32_t codepoint = decode_utf8(text, pos, length);
-    if (codepoint == 0) {
+    if (codepoint == 0U) {
       append_unicode_escape(out, byte);
       ++pos;
+      run = pos;
       continue;
     }
     if (codepoint <= 0xFFFFU) {
@@ -300,10 +546,367 @@ inline void append_canonical_string(std::string& out, std::string_view text,
       append_unicode_escape(out, 0xDC00U + (adjusted & 0x3FFU));
     }
     pos += length;
+    run = pos;
+  }
+  if (run < size) {
+    out.append(data + run, size - run);
   }
   out.push_back('"');
 }
 
+template <class Output>
+REFLECT_ALWAYS_INLINE bool append_canonical_escape_transform(
+    Output& out, const char* data, std::size_t size, std::size_t& pos,
+    std::size_t& run) noexcept {
+  if (data[pos + 1U] == '/') {
+    if (pos > run) {
+      out.append(data + run, pos - run);
+    }
+    out.push_back('/');
+    pos += 2U;
+    run = pos;
+    return true;
+  }
+  std::size_t cursor = pos + 2U;
+  std::uint32_t unit = 0;
+  if (!parse_canonical_hex4(data, size, cursor, unit)) {
+    return false;
+  }
+  std::uint32_t codepoint = unit;
+  if (unit >= 0xD800U && unit <= 0xDBFFU) {
+    if (cursor + 6U > size || data[cursor] != '\\' ||
+        data[cursor + 1U] != 'u') {
+      return false;
+    }
+    cursor += 2U;
+    std::uint32_t low = 0;
+    if (!parse_canonical_hex4(data, size, cursor, low)) {
+      return false;
+    }
+    if (low < 0xDC00U || low > 0xDFFFU) {
+      return false;
+    }
+    codepoint = 0x10000U + ((unit - 0xD800U) << 10U) + (low - 0xDC00U);
+  } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+    return false;
+  }
+  if (pos > run) {
+    out.append(data + run, pos - run);
+  }
+  append_canonical_codepoint(out, codepoint, false);
+  pos = cursor;
+  run = pos;
+  return true;
+}
+
+template <class Output>
+REFLECT_ALWAYS_INLINE bool append_canonical_escaped_utf8_body(
+    Output& out, std::string_view token) noexcept {
+  const char* const data = token.data() + 1;
+  const std::size_t size = token.size() - 2U;
+  constexpr std::uint64_t kHigh = 0x8080808080808080ULL;
+  constexpr std::uint64_t kOnes = 0x0101010101010101ULL;
+  constexpr std::uint64_t kBackslashBytes = 0x5C5C5C5C5C5C5C5CULL;
+  std::size_t pos = 0;
+  std::size_t run = 0;
+  bool opened = false;
+  const auto flush_prefix = [&](std::size_t end) {
+    if (!opened) {
+      out.push_back('"');
+      opened = true;
+    }
+    if (end > run) {
+      out.append(data + run, end - run);
+    }
+    run = end;
+  };
+  while (pos + 9U <= size) {
+    const std::uint64_t word =
+        reflect::simd::detail::load_u64_le(data + pos);
+    const std::uint64_t slashed = word ^ kBackslashBytes;
+    const std::uint64_t backslash =
+        (slashed - kOnes) & ~slashed & kHigh;
+    if (backslash == 0U) {
+      pos += 8U;
+      continue;
+    }
+    pos += static_cast<std::size_t>(std::countr_zero(backslash)) / 8U;
+    const char escaped = data[pos + 1U];
+    if (escaped != '/' && escaped != 'u') {
+      pos += 2U;
+      continue;
+    }
+    flush_prefix(pos);
+    if (!append_canonical_escape_transform(out, data, size, pos, run)) {
+      return false;
+    }
+  }
+  while (pos < size) {
+    if (data[pos] != '\\') {
+      ++pos;
+      continue;
+    }
+    if (pos + 1U >= size) {
+      return false;
+    }
+    const char escaped = data[pos + 1U];
+    if (escaped != '/' && escaped != 'u') {
+      pos += 2U;
+      continue;
+    }
+    flush_prefix(pos);
+    if (!append_canonical_escape_transform(out, data, size, pos, run)) {
+      return false;
+    }
+  }
+  if (!opened) {
+    out.append(token.data(), token.size());
+    return true;
+  }
+  if (run < size) {
+    out.append(data + run, size - run);
+  }
+  out.push_back('"');
+  return true;
+}
+
+template <class Output>
+inline bool append_canonical_escaped_body(Output& out,
+                                          std::string_view body,
+                                          bool ascii_only) noexcept {
+  const char* const data = body.data();
+  const std::size_t size = body.size();
+  out.push_back('"');
+  std::size_t pos = 0;
+  std::size_t run = 0;
+  while (pos < size) {
+    while (pos + 8U <= size) {
+      const std::uint64_t word =
+          reflect::simd::detail::load_u64_le(data + pos);
+      const std::uint64_t special =
+          canonical_special_high_bits(word, true, ascii_only);
+      if (special == 0U) {
+        pos += 8U;
+        continue;
+      }
+      pos += static_cast<std::size_t>(std::countr_zero(special)) / 8U;
+      break;
+    }
+    if (pos >= size) {
+      break;
+    }
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte >= 0x20U && byte != 0x22U && byte != 0x5CU &&
+        (!ascii_only || byte < 0x80U)) {
+      ++pos;
+      continue;
+    }
+    if (byte == 0x5CU) {
+      if (pos + 1U >= size) {
+        return false;
+      }
+      const char escaped = data[pos + 1U];
+      switch (escaped) {
+        case '"':
+        case '\\':
+        case 'b':
+        case 'f':
+        case 'n':
+        case 'r':
+        case 't':
+          pos += 2U;
+          continue;
+        case '/':
+          if (pos > run) {
+            out.append(data + run, pos - run);
+          }
+          out.push_back('/');
+          pos += 2U;
+          run = pos;
+          continue;
+        case 'u': {
+          std::size_t cursor = pos + 2U;
+          std::uint32_t unit = 0;
+          if (!parse_canonical_hex4(data, size, cursor, unit)) {
+            return false;
+          }
+          std::uint32_t codepoint = unit;
+          if (unit >= 0xD800U && unit <= 0xDBFFU) {
+            if (cursor + 6U > size || data[cursor] != '\\' ||
+                data[cursor + 1U] != 'u') {
+              return false;
+            }
+            cursor += 2U;
+            std::uint32_t low = 0;
+            if (!parse_canonical_hex4(data, size, cursor, low)) {
+              return false;
+            }
+            if (low < 0xDC00U || low > 0xDFFFU) {
+              return false;
+            }
+            codepoint = 0x10000U + ((unit - 0xD800U) << 10U) +
+                        (low - 0xDC00U);
+          } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+            return false;
+          }
+          if (pos > run) {
+            out.append(data + run, pos - run);
+          }
+          append_canonical_codepoint(out, codepoint, ascii_only);
+          pos = cursor;
+          run = pos;
+          continue;
+        }
+        default:
+          return false;
+      }
+    }
+    if (byte < 0x20U) {
+      return false;
+    }
+    if (byte == 0x22U) {
+      if (pos > run) {
+        out.append(data + run, pos - run);
+      }
+      out.append("\\\"", 2U);
+      ++pos;
+      run = pos;
+      continue;
+    }
+    std::size_t length = 0;
+    const std::uint32_t codepoint = decode_utf8(body, pos, length);
+    if (codepoint == 0U) {
+      return false;
+    }
+    if (ascii_only) {
+      if (pos > run) {
+        out.append(data + run, pos - run);
+      }
+      append_canonical_codepoint(out, codepoint, true);
+      pos += length;
+      run = pos;
+      continue;
+    }
+    pos += length;
+  }
+  if (run < size) {
+    out.append(data + run, size - run);
+  }
+  out.push_back('"');
+  return true;
+}
+
+inline bool decode_escaped_body(std::string_view body, std::string& out) {
+  const char* const data = body.data();
+  const std::size_t size = body.size();
+  std::size_t pos = 0;
+  std::size_t run = 0;
+  while (pos < size) {
+    while (pos + 8U <= size) {
+      const std::uint64_t word =
+          reflect::simd::detail::load_u64_le(data + pos);
+      const std::uint64_t special =
+          canonical_special_high_bits(word, false, true);
+      if (special == 0U) {
+        pos += 8U;
+        continue;
+      }
+      pos += static_cast<std::size_t>(std::countr_zero(special)) / 8U;
+      break;
+    }
+    if (pos >= size) {
+      break;
+    }
+    const unsigned char byte = static_cast<unsigned char>(data[pos]);
+    if (byte >= 0x20U && byte < 0x80U && byte != 0x5CU) {
+      ++pos;
+      continue;
+    }
+    if (byte == 0x5CU) {
+      if (pos + 1U >= size) {
+        return false;
+      }
+      if (pos > run) {
+        out.append(data + run, pos - run);
+      }
+      const char escaped = data[pos + 1U];
+      switch (escaped) {
+        case '"':
+          out.push_back('"');
+          break;
+        case '\\':
+          out.push_back('\\');
+          break;
+        case '/':
+          out.push_back('/');
+          break;
+        case 'b':
+          out.push_back('\b');
+          break;
+        case 'f':
+          out.push_back('\f');
+          break;
+        case 'n':
+          out.push_back('\n');
+          break;
+        case 'r':
+          out.push_back('\r');
+          break;
+        case 't':
+          out.push_back('\t');
+          break;
+        case 'u': {
+          std::size_t cursor = pos + 2U;
+          std::uint32_t unit = 0;
+          if (!parse_canonical_hex4(data, size, cursor, unit)) {
+            return false;
+          }
+          std::uint32_t codepoint = unit;
+          if (unit >= 0xD800U && unit <= 0xDBFFU) {
+            if (cursor + 6U > size || data[cursor] != '\\' ||
+                data[cursor + 1U] != 'u') {
+              return false;
+            }
+            cursor += 2U;
+            std::uint32_t low = 0;
+            if (!parse_canonical_hex4(data, size, cursor, low)) {
+              return false;
+            }
+            if (low < 0xDC00U || low > 0xDFFFU) {
+              return false;
+            }
+            codepoint = 0x10000U + ((unit - 0xD800U) << 10U) +
+                        (low - 0xDC00U);
+          } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+            return false;
+          }
+          append_utf8_codepoint(out, codepoint);
+          pos = cursor;
+          run = pos;
+          continue;
+        }
+        default:
+          return false;
+      }
+      pos += 2U;
+      run = pos;
+      continue;
+    }
+    if (byte < 0x20U) {
+      return false;
+    }
+    std::size_t length = 0;
+    const std::uint32_t codepoint = decode_utf8(body, pos, length);
+    if (codepoint == 0U) {
+      return false;
+    }
+    pos += length;
+  }
+  if (run < size) {
+    out.append(data + run, size - run);
+  }
+  return true;
+}
 inline bool has_fraction_or_exponent(std::string_view lexeme) noexcept {
   return lexeme.find_first_of(".eE") != std::string_view::npos;
 }
@@ -383,7 +986,8 @@ inline out_of_range_magnitude classify_out_of_range(
 
 // Deterministic number normalization: exact int64 output when possible,
 // otherwise shortest round-trip double with -0 normalized to 0.
-inline bool normalize_number(std::string_view lexeme, std::string& out) {
+template <class Output>
+inline bool normalize_number(std::string_view lexeme, Output& out) {
   if (!has_fraction_or_exponent(lexeme)) {
     const std::size_t size = lexeme.size();
     std::size_t start = 0;
@@ -491,6 +1095,10 @@ inline bool decode_token_string(std::string_view input,
       item.begin + 1,
       static_cast<std::size_t>(item.end - item.begin - 2));
   out.clear();
+  if (decode_escaped_body(body, out)) {
+    return true;
+  }
+  out.clear();
   return scanner::decode_string(body, static_cast<std::size_t>(item.begin) + 1,
                                 out, error);
 }
@@ -553,6 +1161,29 @@ class member_scratch {
   }
 
   void sort_range(std::size_t begin, std::size_t end) {
+    const std::size_t count = end - begin;
+    if (count < 2U) {
+      return;
+    }
+    if (count <= 16U) {
+      for (std::size_t i = begin + 1U; i < end; ++i) {
+        member_entry entry = entries_[i];
+        std::size_t cursor = i;
+        while (cursor > begin) {
+          const member_entry& previous = entries_[cursor - 1U];
+          const int order =
+              byte_less::compare(key_of(previous), key_of(entry));
+          if (order < 0 ||
+              (order == 0 && previous.original <= entry.original)) {
+            break;
+          }
+          entries_[cursor] = previous;
+          --cursor;
+        }
+        entries_[cursor] = entry;
+      }
+      return;
+    }
     std::sort(
         entries_.begin() + static_cast<std::ptrdiff_t>(begin),
         entries_.begin() + static_cast<std::ptrdiff_t>(end),
@@ -576,7 +1207,7 @@ class member_scope {
       : scratch_(scratch), saved_(scratch.mark()) {}
   member_scope(const member_scope&) = delete;
   member_scope& operator=(const member_scope&) = delete;
-  ~member_scope() { scratch_.release(saved_); }
+  REFLECT_ALWAYS_INLINE ~member_scope() { scratch_.release(saved_); }
 
   std::size_t begin() const noexcept { return saved_.entries; }
 
@@ -585,20 +1216,101 @@ class member_scope {
   member_scratch::checkpoint saved_;
 };
 
+REFLECT_NOINLINE REFLECT_COLD_SECTION inline bool number_cannot_overflow(
+    std::string_view lexeme) noexcept {
+  const std::size_t size = lexeme.size();
+  std::size_t i = 0;
+  if (i < size && lexeme[i] == '-') {
+    ++i;
+  }
+  std::size_t integer_digits = 0;
+  std::size_t first_significant = static_cast<std::size_t>(-1);
+  std::size_t digit_position = 0;
+  while (i < size && decimal_digit(lexeme[i])) {
+    if (first_significant == static_cast<std::size_t>(-1) &&
+        lexeme[i] != '0') {
+      first_significant = digit_position;
+    }
+    ++digit_position;
+    ++integer_digits;
+    ++i;
+  }
+  if (i < size && lexeme[i] == '.') {
+    ++i;
+    while (i < size && decimal_digit(lexeme[i])) {
+      if (first_significant == static_cast<std::size_t>(-1) &&
+          lexeme[i] != '0') {
+        first_significant = digit_position;
+      }
+      ++digit_position;
+      ++i;
+    }
+  }
+  if (first_significant == static_cast<std::size_t>(-1)) {
+    return true;
+  }
+  std::int64_t exponent = 0;
+  if (i < size && (lexeme[i] == 'e' || lexeme[i] == 'E')) {
+    ++i;
+    bool negative = false;
+    if (i < size && (lexeme[i] == '+' || lexeme[i] == '-')) {
+      negative = lexeme[i] == '-';
+      ++i;
+    }
+    constexpr std::int64_t cap = 1000000000;
+    while (i < size && decimal_digit(lexeme[i])) {
+      if (exponent < cap) {
+        exponent =
+            exponent * 10 + static_cast<std::int64_t>(lexeme[i] - '0');
+      }
+      ++i;
+    }
+    if (negative) {
+      exponent = -exponent;
+    }
+  }
+  const std::int64_t order =
+      static_cast<std::int64_t>(integer_digits) - 1 -
+      static_cast<std::int64_t>(first_significant) + exponent;
+  return order <= 307;
+}
+
+
 class canonical_writer {
  public:
   canonical_writer(std::string_view input,
                    const scanner::structural_index& index,
                    const canonical_options& options)
-      : input_(input), index_(index), options_(options) {}
+      : input_(input), tokens_(index.tokens().data()), options_(options) {}
 
   engine::result<std::string> run() {
-    out_.reserve(input_.size());
+    const std::size_t input_size = input_.size();
+    const std::size_t capacity = options_.ascii_only
+                                    ? input_size * 4U + 256U
+                                    : input_size * 2U + 256U;
+    std::string out;
     engine::error error;
-    if (!emit(0, error)) {
+    bool failed = false;
+    out.resize_and_overwrite(
+        capacity, [&](char* data, std::size_t size) -> std::size_t {
+          canonical_output buffer(data, data + size);
+          if (!emit_value(0, buffer, error)) {
+            failed = true;
+            return 0;
+          }
+          return buffer.size();
+        });
+    if (failed) {
       return std::unexpected<engine::error>{std::move(error)};
     }
-    return std::move(out_);
+    if (number_error_) {
+      engine::error range_error{
+          number_error_offset_, "number out of range",
+          engine::error_code::number_out_of_range};
+      engine::locate_error(input_, range_error);
+      return std::unexpected<engine::error>{std::move(range_error)};
+    }
+    return out;
   }
 
  private:
@@ -609,148 +1321,368 @@ class canonical_writer {
     return false;
   }
 
-  bool emit_string(const scanner::token& item, std::string& out,
-                   engine::error& error) {
+  void record_number_error(std::size_t offset) noexcept {
+    if (!number_error_ || offset < number_error_offset_) {
+      number_error_ = true;
+      number_error_offset_ = offset;
+    }
+  }
+
+  REFLECT_NOINLINE void validate_subtree_numbers(std::size_t begin) noexcept {
+    const std::size_t end =
+        tokens_[begin].is_container() ? tokens_[begin].subtree_end
+                                      : begin + 1U;
+    for (std::size_t index = begin; index < end; ++index) {
+      const scanner::token& item = tokens_[index];
+      if (item.kind != scanner::token_kind::number) {
+        continue;
+      }
+      const std::string_view lexeme(
+          input_.data() + item.begin,
+          static_cast<std::size_t>(item.end - item.begin));
+      const std::size_t start =
+          !lexeme.empty() && lexeme[0] == '-' ? 1U : 0U;
+      if (lexeme.size() - start <= 18U && start < lexeme.size()) {
+        bool digits = true;
+        for (std::size_t i = start; i < lexeme.size(); ++i) {
+          if (lexeme[i] < '0' || lexeme[i] > '9') {
+            digits = false;
+            break;
+          }
+        }
+        if (digits) {
+          continue;
+        }
+      }
+      if (number_cannot_overflow(lexeme)) {
+        continue;
+      }
+      scratch_.clear();
+      if (!normalize_number(lexeme, scratch_)) {
+        record_number_error(item.begin);
+      }
+    }
+  }
+
+  REFLECT_ALWAYS_INLINE bool emit_string(
+      const scanner::token& item, canonical_output& out,
+      engine::error& error) {
     if (item.kind == scanner::token_kind::string) {
-      const std::string_view body = input_.substr(
-          item.begin + 1,
-          static_cast<std::size_t>(item.end - item.begin - 2));
       if (!options_.ascii_only) {
         out.append(input_.data() + item.begin,
                    static_cast<std::size_t>(item.end - item.begin));
         return true;
       }
+      const std::string_view body(
+          input_.data() + item.begin + 1,
+          static_cast<std::size_t>(item.end - item.begin - 2));
       append_canonical_string(out, body, true);
       return true;
     }
-    if (!decode_token_string(input_, item, scratch_, error)) {
-      return false;
+    const std::string_view token(
+        input_.data() + item.begin,
+        static_cast<std::size_t>(item.end - item.begin));
+    const std::string_view body(token.data() + 1, token.size() - 2U);
+    char* const output_mark = out.mark();
+    const bool ok = options_.ascii_only
+                        ? append_canonical_escaped_body(out, body, true)
+                        : append_canonical_escaped_utf8_body(out, token);
+    if (!ok) {
+      out.reset(output_mark);
+      if (!decode_token_string(input_, item, scratch_, error)) {
+        return false;
+      }
+      append_canonical_string(out, scratch_, options_.ascii_only);
     }
-    append_canonical_string(out, scratch_, options_.ascii_only);
     return true;
   }
 
-  bool emit_number(const scanner::token& item, std::string& out,
-                   engine::error& error) {
-    const std::string_view lexeme = input_.substr(
-        item.begin, static_cast<std::size_t>(item.end - item.begin));
+  REFLECT_ALWAYS_INLINE bool emit_number(
+      const scanner::token& item, canonical_output& out) {
+    const std::string_view lexeme(
+        input_.data() + item.begin,
+        static_cast<std::size_t>(item.end - item.begin));
+    if (lexeme.size() <= 18U) {
+      const std::size_t start =
+          !lexeme.empty() && lexeme[0] == '-' ? 1U : 0U;
+      if (start < lexeme.size()) {
+        bool digits = true;
+        for (std::size_t i = start; i < lexeme.size(); ++i) {
+          if (lexeme[i] < '0' || lexeme[i] > '9') {
+            digits = false;
+            break;
+          }
+        }
+        if (digits &&
+            !(start == 1U && lexeme.size() == 2U && lexeme[1] == '0')) {
+          out.append(lexeme.data(), lexeme.size());
+          return true;
+        }
+      }
+    }
+    char* const mark = out.mark();
     if (!normalize_number(lexeme, out)) {
-      return fail(item.begin, engine::error_code::number_out_of_range,
-                  "number out of range", error);
+      out.reset(mark);
+      record_number_error(item.begin);
     }
     return true;
   }
 
-  bool emit(std::size_t token_index, engine::error& error) {
-    const scanner::token& item = index_.at(token_index);
+  REFLECT_ALWAYS_INLINE bool emit_value(
+      std::size_t token_index, canonical_output& out, engine::error& error) {
+    const scanner::token& item = tokens_[token_index];
     switch (item.kind) {
       case scanner::token_kind::null_value:
-        out_ += "null";
+        out.append("null", 4U);
         return true;
       case scanner::token_kind::true_value:
-        out_ += "true";
+        out.append("true", 4U);
         return true;
       case scanner::token_kind::false_value:
-        out_ += "false";
+        out.append("false", 5U);
         return true;
       case scanner::token_kind::number:
-        return emit_number(item, out_, error);
+        return emit_number(item, out);
       case scanner::token_kind::string:
+        if (!options_.ascii_only) {
+          out.append(input_.data() + item.begin,
+                     static_cast<std::size_t>(item.end - item.begin));
+          return true;
+        }
+        return emit_string(item, out, error);
       case scanner::token_kind::string_escaped:
-        return emit_string(item, out_, error);
-      case scanner::token_kind::array: {
-        out_.push_back('[');
-        std::size_t cursor = token_index + 1;
-        for (std::uint32_t i = 0; i < item.count; ++i) {
-          if (i != 0U) {
-            out_.push_back(',');
-          }
-          if (!emit(cursor, error)) {
-            return false;
-          }
-          const scanner::token& child = index_.at(cursor);
-          cursor = child.is_container() ? child.subtree_end : cursor + 1;
-        }
-        out_.push_back(']');
-        return true;
-      }
-      case scanner::token_kind::object: {
-        member_scope scope{members_};
-        const std::size_t base = scope.begin();
-        std::size_t cursor = token_index + 1;
-        for (std::uint32_t i = 0; i < item.count; ++i) {
-          const scanner::token& key_token = index_.at(cursor);
-          const std::size_t value_index = cursor + 1;
-          member_entry entry;
-          entry.key_index = cursor;
-          entry.value_index = value_index;
-          entry.original = i;
-          entry.raw_key = input_.substr(
-              key_token.begin + 1,
-              static_cast<std::size_t>(key_token.end - key_token.begin - 2));
-          if (key_token.kind == scanner::token_kind::string_escaped) {
-            entry.escaped = true;
-            if (!decode_token_string(input_, key_token, scratch_, error)) {
-              return false;
-            }
-            members_.store_decoded(entry, scratch_);
-          }
-          members_.append(entry);
-          const scanner::token& value_token = index_.at(value_index);
-          cursor = value_token.is_container() ? value_token.subtree_end
-                                              : value_index + 1;
-        }
-        members_.sort_range(base, base + item.count);
-        out_.push_back('{');
-        bool first = true;
-        std::size_t position = 0;
-        while (position < item.count) {
-          std::size_t group_end = position + 1;
-          while (group_end < item.count &&
-                 byte_less::compare(
-                     members_.key_of(members_.at(base + position)),
-                     members_.key_of(members_.at(base + group_end))) == 0) {
-            ++group_end;
-          }
-          const std::size_t selected_index =
-              options_.duplicates ==
-                      engine::format::duplicate_keys::first_wins
-                  ? position
-                  : group_end - 1;
-          const member_entry selected = members_.at(base + selected_index);
-          if (!first) {
-            out_.push_back(',');
-          }
-          first = false;
-          if (!selected.escaped && !options_.ascii_only) {
-            const scanner::token& key_token = index_.at(selected.key_index);
-            out_.append(
-                input_.data() + key_token.begin,
-                static_cast<std::size_t>(key_token.end - key_token.begin));
-          } else {
-            append_canonical_string(out_, members_.key_of(selected),
-                                    options_.ascii_only);
-          }
-          out_.push_back(':');
-          if (!emit(selected.value_index, error)) {
-            return false;
-          }
-          position = group_end;
-        }
-        out_.push_back('}');
-        return true;
-      }
+        return emit_string(item, out, error);
+      case scanner::token_kind::array:
+      case scanner::token_kind::object:
+        return emit_container(token_index, item, out, error);
+      default:
+        break;
     }
     return fail(item.begin, engine::error_code::syntax, "invalid token",
                 error);
   }
 
+  bool emit_container(std::size_t token_index, const scanner::token& item,
+                      canonical_output& out, engine::error& error) {
+    if (item.kind == scanner::token_kind::array) {
+      out.push_back('[');
+      std::size_t cursor = token_index + 1;
+      for (std::uint32_t i = 0; i < item.count; ++i) {
+        if (i != 0U) {
+          out.push_back(',');
+        }
+        if (!emit_value(cursor, out, error)) {
+          return false;
+        }
+        const scanner::token& child = tokens_[cursor];
+        const bool child_container =
+            child.kind == scanner::token_kind::array ||
+            child.kind == scanner::token_kind::object;
+        cursor = child_container ? child.subtree_end : cursor + 1;
+      }
+      out.push_back(']');
+      return true;
+    }
+    constexpr std::size_t kFastMembers = 8U;
+    struct small_member {
+      const char* key_data;
+      std::uint32_t key_length;
+      std::uint32_t value_index;
+      std::uint32_t original;
+      unsigned char first_byte;
+    };
+    const std::size_t count = item.count;
+    bool fast = count != 0 && count <= kFastMembers;
+    small_member small[kFastMembers];
+    if (fast) {
+      std::size_t small_cursor = token_index + 1;
+      for (std::size_t i = 0; i < count; ++i) {
+        const scanner::token& key_token = tokens_[small_cursor];
+        if (key_token.kind == scanner::token_kind::string_escaped) {
+          fast = false;
+          break;
+        }
+        const std::size_t value_index = small_cursor + 1;
+        const std::uint32_t key_length =
+            key_token.end - key_token.begin - 2U;
+        const char* const key_data =
+            input_.data() + key_token.begin + 1;
+        small[i] = small_member{
+            key_data, key_length, static_cast<std::uint32_t>(value_index),
+            static_cast<std::uint32_t>(i),
+            key_length == 0U
+                ? static_cast<unsigned char>(0)
+                : static_cast<unsigned char>(key_data[0])};
+        const scanner::token& value_token = tokens_[value_index];
+        const bool value_container =
+            value_token.kind == scanner::token_kind::array ||
+            value_token.kind == scanner::token_kind::object;
+        small_cursor = value_container ? value_token.subtree_end
+                                       : value_index + 1;
+      }
+    }
+    if (fast) {
+      const auto compare_small = [&](const small_member& left,
+                                     const small_member& right) noexcept {
+        if (left.first_byte != right.first_byte) {
+          return left.first_byte < right.first_byte ? -1 : 1;
+        }
+        return byte_less::compare(
+            std::string_view(left.key_data, left.key_length),
+            std::string_view(right.key_data, right.key_length));
+      };
+      unsigned char order[kFastMembers];
+      for (std::size_t i = 0; i < count; ++i) {
+        order[i] = static_cast<unsigned char>(i);
+      }
+      for (std::size_t i = 1; i < count; ++i) {
+        const unsigned char current = order[i];
+        std::size_t sort_cursor = i;
+        while (sort_cursor > 0) {
+          const unsigned char previous = order[sort_cursor - 1U];
+          const int comparison =
+              compare_small(small[previous], small[current]);
+          if (comparison < 0 ||
+              (comparison == 0 &&
+               small[previous].original <= small[current].original)) {
+            break;
+          }
+          order[sort_cursor] = previous;
+          --sort_cursor;
+        }
+        order[sort_cursor] = current;
+      }
+      out.push_back('{');
+      bool first = true;
+      std::size_t position = 0;
+      while (position < count) {
+        std::size_t group_end = position + 1;
+        const unsigned char selected_slot = order[position];
+        while (group_end < count &&
+               compare_small(small[selected_slot],
+                             small[order[group_end]]) == 0) {
+          ++group_end;
+        }
+        const std::size_t selected_index =
+            options_.duplicates ==
+                    engine::format::duplicate_keys::first_wins
+                ? position
+                : group_end - 1;
+        if (group_end - position > 1U) {
+          for (std::size_t skip = position; skip < group_end; ++skip) {
+            if (skip != selected_index) {
+              validate_subtree_numbers(small[order[skip]].value_index);
+            }
+          }
+        }
+        const small_member& selected = small[order[selected_index]];
+        if (!first) {
+          out.push_back(',');
+        }
+        first = false;
+        if (!options_.ascii_only) {
+          out.append(selected.key_data - 1,
+                     static_cast<std::size_t>(selected.key_length) + 2U);
+        } else {
+          append_canonical_string(
+              out,
+              std::string_view(selected.key_data,
+                               static_cast<std::size_t>(selected.key_length)),
+              true);
+        }
+        out.push_back(':');
+        if (!emit_value(selected.value_index, out, error)) {
+          return false;
+        }
+        position = group_end;
+      }
+      out.push_back('}');
+      return true;
+    }
+    member_scope scope{members_};
+    const std::size_t base = scope.begin();
+    std::size_t cursor = token_index + 1;
+    for (std::uint32_t i = 0; i < item.count; ++i) {
+      const scanner::token& key_token = tokens_[cursor];
+      const std::size_t value_index = cursor + 1;
+      member_entry entry;
+      entry.key_index = cursor;
+      entry.value_index = value_index;
+      entry.original = i;
+      entry.raw_key = input_.substr(
+          key_token.begin + 1,
+          static_cast<std::size_t>(key_token.end - key_token.begin - 2));
+      if (key_token.kind == scanner::token_kind::string_escaped) {
+        entry.escaped = true;
+        if (!decode_token_string(input_, key_token, scratch_, error)) {
+          return false;
+        }
+        members_.store_decoded(entry, scratch_);
+      }
+      members_.append(entry);
+      const scanner::token& value_token = tokens_[value_index];
+      const bool value_container =
+          value_token.kind == scanner::token_kind::array ||
+          value_token.kind == scanner::token_kind::object;
+      cursor = value_container ? value_token.subtree_end : value_index + 1;
+    }
+    members_.sort_range(base, base + item.count);
+    out.push_back('{');
+    bool first = true;
+    std::size_t position = 0;
+    while (position < item.count) {
+      std::size_t group_end = position + 1;
+      while (group_end < item.count &&
+             byte_less::compare(
+                 members_.key_of(members_.at(base + position)),
+                 members_.key_of(members_.at(base + group_end))) == 0) {
+        ++group_end;
+      }
+      const std::size_t selected_index =
+          options_.duplicates ==
+                  engine::format::duplicate_keys::first_wins
+              ? position
+              : group_end - 1;
+      if (group_end - position > 1U) {
+        for (std::size_t skip = position; skip < group_end; ++skip) {
+          if (skip != selected_index) {
+            validate_subtree_numbers(
+                members_.at(base + skip).value_index);
+          }
+        }
+      }
+      const member_entry& selected = members_.at(base + selected_index);
+      const std::size_t value_index = selected.value_index;
+      if (!first) {
+        out.push_back(',');
+      }
+      first = false;
+      if (!selected.escaped && !options_.ascii_only) {
+        const scanner::token& key_token = tokens_[selected.key_index];
+        out.append(
+            input_.data() + key_token.begin,
+            static_cast<std::size_t>(key_token.end - key_token.begin));
+      } else {
+        append_canonical_string(out, members_.key_of(selected),
+                                options_.ascii_only);
+      }
+      out.push_back(':');
+      if (!emit_value(value_index, out, error)) {
+        return false;
+      }
+      position = group_end;
+    }
+    out.push_back('}');
+    return true;
+  }
+
   std::string_view input_;
-  const scanner::structural_index& index_;
+  const scanner::token* tokens_;
   canonical_options options_;
-  std::string out_;
   std::string scratch_;
   member_scratch members_;
+  bool number_error_ = false;
+  std::size_t number_error_offset_ = 0;
 };
 
 inline bool values_equal(const engine::value& left,
@@ -2103,88 +3035,7 @@ inline bool prune_changes(const engine::value& input,
 // 1e308 can fail normalization, so ordinary integers and decimals avoid the
 // from_chars/to_chars round trip. Kept after the writers so canonical and
 // pretty code layout is unchanged.
-REFLECT_NOINLINE REFLECT_COLD_SECTION inline bool number_cannot_overflow(
-    std::string_view lexeme) noexcept {
-  const std::size_t size = lexeme.size();
-  std::size_t i = 0;
-  if (i < size && lexeme[i] == '-') {
-    ++i;
-  }
-  std::size_t integer_digits = 0;
-  std::size_t first_significant = static_cast<std::size_t>(-1);
-  std::size_t digit_position = 0;
-  while (i < size && decimal_digit(lexeme[i])) {
-    if (first_significant == static_cast<std::size_t>(-1) &&
-        lexeme[i] != '0') {
-      first_significant = digit_position;
-    }
-    ++digit_position;
-    ++integer_digits;
-    ++i;
-  }
-  if (i < size && lexeme[i] == '.') {
-    ++i;
-    while (i < size && decimal_digit(lexeme[i])) {
-      if (first_significant == static_cast<std::size_t>(-1) &&
-          lexeme[i] != '0') {
-        first_significant = digit_position;
-      }
-      ++digit_position;
-      ++i;
-    }
-  }
-  if (first_significant == static_cast<std::size_t>(-1)) {
-    return true;
-  }
-  std::int64_t exponent = 0;
-  if (i < size && (lexeme[i] == 'e' || lexeme[i] == 'E')) {
-    ++i;
-    bool negative = false;
-    if (i < size && (lexeme[i] == '+' || lexeme[i] == '-')) {
-      negative = lexeme[i] == '-';
-      ++i;
-    }
-    constexpr std::int64_t cap = 1000000000;
-    while (i < size && decimal_digit(lexeme[i])) {
-      if (exponent < cap) {
-        exponent =
-            exponent * 10 + static_cast<std::int64_t>(lexeme[i] - '0');
-      }
-      ++i;
-    }
-    if (negative) {
-      exponent = -exponent;
-    }
-  }
-  const std::int64_t order =
-      static_cast<std::int64_t>(integer_digits) - 1 -
-      static_cast<std::int64_t>(first_significant) + exponent;
-  return order <= 307;
-}
 
-REFLECT_COLD_SECTION inline bool validate_numbers_fast(std::string_view input,
-                                  const scanner::structural_index& index,
-                                  engine::error& error) {
-  std::string scratch;
-  for (const scanner::token& item : index.tokens()) {
-    if (item.kind != scanner::token_kind::number) {
-      continue;
-    }
-    const std::string_view lexeme = input.substr(
-        item.begin, static_cast<std::size_t>(item.end - item.begin));
-    if (number_cannot_overflow(lexeme)) {
-      continue;
-    }
-    scratch.clear();
-    if (!normalize_number(lexeme, scratch)) {
-      error = engine::error{item.begin, "number out of range",
-                            engine::error_code::number_out_of_range};
-      engine::locate_error(input, error);
-      return false;
-    }
-  }
-  return true;
-}
 
 }  // namespace detail
 
@@ -2238,10 +3089,6 @@ inline engine::result<std::string> canonical(std::string_view input,
       scanner::build(input, parse_options);
   if (!index) {
     return std::unexpected<engine::error>{std::move(index.error())};
-  }
-  engine::error number_error;
-  if (!detail::validate_numbers_fast(input, *index, number_error)) {
-    return std::unexpected<engine::error>{std::move(number_error)};
   }
   detail::canonical_writer writer{input, *index, options};
   return writer.run();
