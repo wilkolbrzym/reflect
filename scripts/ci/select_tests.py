@@ -689,6 +689,7 @@ TEST_LABEL_MAP = {
     "tests/engine/test_reflection.cpp": {"reflection"},
     "tests/engine/test_reflection_inheritance.cpp": {"inheritance"},
     "tests/clean/test_clean.cpp": {"clean"},
+    "tests/clean/test_clean_canonical_perf.cpp": {"clean"},
     "tests/clean/test_clean_edge.cpp": {"clean"},
     "tests/builder/test_builder.cpp": {"builder"},
     "tests/builder/test_io.cpp": {"io"},

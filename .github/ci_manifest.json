@@ -958,6 +958,14 @@
       "scope": "tests"
     },
     {
+      "exact": "tests/clean/test_clean_canonical_perf.cpp",
+      "build": true,
+      "suites": [
+        "clean"
+      ],
+      "scope": "tests"
+    },
+    {
       "exact": "tests/clean/test_clean_edge.cpp",
       "build": true,
       "suites": [
