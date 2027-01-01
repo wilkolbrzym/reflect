@@ -90,7 +90,7 @@ Verified on 2026-12-29 in the current tree:
   GCC 16 and Clang 23 ASan+UBSan selected tests, Clang 23 ThreadSanitizer
   coverage for the on-demand cache regression tests, native ARM64 NEON tests,
   and conformance/style/selector self-tests.
-- Four Clang libFuzzer targets in `tests/fuzz/` are built with
+- Five Clang libFuzzer targets in `tests/fuzz/` are built with
   `REFLECT_BUILD_FUZZERS=ON`; the `Fuzz` workflow uses the manifest-validated
   adaptive `budget_fuzz` for label-triggered runs and keeps a 60-minute manual
   default. The dispatch-only `Sanitizer stress` workflow validates

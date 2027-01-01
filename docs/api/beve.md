@@ -130,6 +130,10 @@ and paths.
 
 `tests/beve/test_beve.cpp` contains deterministic golden-byte, round-trip,
 typed reflection, typed-array, malformed/truncation, option-forwarding, UTF-8,
-duplicate-key, depth, trailing-data, and diagnostics tests. Glaze parity
-benchmarks and fuzz targets are tracked as follow-up work for this
-experimental frontend.
+duplicate-key, depth, trailing-data, diagnostics, and Glaze-produced golden
+vector parity tests. `tests/fuzz/fuzz_beve.cpp` is the Clang libFuzzer target
+covering parsing, option variants, DOM lookup, and serializer round-trips.
+`benchmarks/glaze_suite` includes `beve_parse_medium`, `beve_stringify_medium`,
+and `beve_roundtrip_medium` rows on identical Glaze-produced BEVE bytes with
+equal semantic/output checksums between Glaze v9.1.0 and Reflect. Full Glaze
+BEVE variant-depth benchmarks remain out of scope for this increment.

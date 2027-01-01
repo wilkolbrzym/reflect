@@ -6,6 +6,7 @@
 
 #include "../bench_common.hpp"
 
+#include <glaze/beve.hpp>
 #include <glaze/core/context.hpp>
 #include <glaze/json.hpp>
 #include <glaze/util/parse.hpp>
@@ -384,6 +385,134 @@ bool verify_generic_roundtrip(const std::string& input) {
     return false;
   }
   return verify_generic_write(glaze_value, *reflect_document);
+}
+
+std::uint64_t hash_beve_bytes(std::string_view bytes) {
+  std::uint64_t hash = kHashSeed;
+  hash_bytes(hash, bytes);
+  return hash;
+}
+
+std::uint64_t glaze_beve_parse_hash(std::string_view input) {
+  glz::generic value{};
+  if (glz::read_beve(value, input)) {
+    std::abort();
+  }
+  std::uint64_t hash = kHashSeed;
+  if (!hash_glaze_value(value, hash)) {
+    std::abort();
+  }
+  return hash;
+}
+
+std::uint64_t reflect_beve_parse_hash(std::string_view input) {
+  auto document = reflect::beve::parser::parse(input);
+  if (!document) {
+    std::abort();
+  }
+  std::uint64_t hash = kHashSeed;
+  if (!hash_reflect_value(document->root(), hash)) {
+    std::abort();
+  }
+  return hash;
+}
+
+std::uint64_t glaze_beve_write_hash(const glz::generic& value) {
+  std::string output;
+  if (glz::write_beve(value, output)) {
+    std::abort();
+  }
+  do_not_optimize(output.data());
+  return hash_beve_bytes(output);
+}
+
+std::uint64_t reflect_beve_write_hash(
+    const reflect::engine::document& document) {
+  const std::string output =
+      reflect::beve::serializer::stringify(document);
+  do_not_optimize(output.data());
+  return hash_beve_bytes(output);
+}
+
+std::uint64_t glaze_beve_roundtrip_hash(std::string_view input) {
+  glz::generic value{};
+  if (glz::read_beve(value, input)) {
+    std::abort();
+  }
+  std::string output;
+  if (glz::write_beve(value, output)) {
+    std::abort();
+  }
+  do_not_optimize(output.data());
+  return hash_beve_bytes(output);
+}
+
+std::uint64_t reflect_beve_roundtrip_hash(std::string_view input) {
+  auto document = reflect::beve::parser::parse(input);
+  if (!document) {
+    std::abort();
+  }
+  const std::string output =
+      reflect::beve::serializer::stringify(*document);
+  do_not_optimize(output.data());
+  return hash_beve_bytes(output);
+}
+
+bool verify_beve_parse(std::string_view input) {
+  glz::generic value{};
+  if (glz::read_beve(value, input)) {
+    return false;
+  }
+  auto document = reflect::beve::parser::parse(input);
+  if (!document) {
+    return false;
+  }
+  std::uint64_t glaze_hash = kHashSeed;
+  std::uint64_t reflect_hash = kHashSeed;
+  if (!hash_glaze_value(value, glaze_hash) ||
+      !hash_reflect_value(document->root(), reflect_hash)) {
+    return false;
+  }
+  if (glaze_hash != reflect_hash) {
+    return false;
+  }
+  std::string glaze_output;
+  if (glz::write_beve(value, glaze_output)) {
+    return false;
+  }
+  const std::string reflect_output =
+      reflect::beve::serializer::stringify(*document);
+  return glaze_output == reflect_output;
+}
+
+bool verify_beve_write(const glz::generic& value,
+                       const reflect::engine::document& document) {
+  std::string glaze_output;
+  if (glz::write_beve(value, glaze_output)) {
+    return false;
+  }
+  const std::string reflect_output =
+      reflect::beve::serializer::stringify(document);
+  return glaze_output == reflect_output;
+}
+
+bool verify_beve_roundtrip(std::string_view input) {
+  glz::generic value{};
+  if (glz::read_beve(value, input)) {
+    return false;
+  }
+  std::string glaze_output;
+  if (glz::write_beve(value, glaze_output)) {
+    return false;
+  }
+  auto document = reflect::beve::parser::parse(input);
+  if (!document) {
+    return false;
+  }
+  const std::string reflect_output =
+      reflect::beve::serializer::stringify(*document);
+  return glaze_output == reflect_output &&
+         verify_beve_parse(input);
 }
 
 std::string generate_users_json(std::size_t count) {
@@ -1139,6 +1268,19 @@ int main(int argc, char** argv) {
   reflect::json::document reflect_medium = std::move(*parsed_medium);
   reflect::json::document reflect_large = std::move(*parsed_large);
 
+  std::string beve_medium;
+  if (glz::write_beve(glaze_medium, beve_medium)) {
+    std::fprintf(stderr, "error: Glaze BEVE setup write failed\n");
+    return 1;
+  }
+  auto parsed_beve_medium = reflect::beve::parser::parse(beve_medium);
+  if (!parsed_beve_medium) {
+    std::fprintf(stderr, "error: Reflect BEVE setup parse failed\n");
+    return 1;
+  }
+  reflect::engine::document reflect_beve_medium =
+      std::move(*parsed_beve_medium);
+
   // Lazy benchmark inputs (Glaze lazy_benchmark.cpp).
   const std::string lazy_small =
       R"({"name":"John Doe","age":30,"active":true,"balance":12345.67})";
@@ -1341,6 +1483,32 @@ int main(int argc, char** argv) {
                    [&]() {
                      return verify_generic_roundtrip(generic_medium);
                    }});
+
+  // BEVE parse, write, and roundtrip on Glaze-produced BEVE bytes.
+  cases.push_back({"beve_parse_medium", "beve", beve_medium.size(),
+                   beve_medium.size(),
+                   [&]() { return glaze_beve_parse_hash(beve_medium); },
+                   [&]() { return reflect_beve_parse_hash(beve_medium); },
+                   [&]() { return verify_beve_parse(beve_medium); }});
+  cases.push_back({"beve_stringify_medium", "beve", beve_medium.size(),
+                   beve_medium.size(),
+                   [&]() { return glaze_beve_write_hash(glaze_medium); },
+                   [&]() {
+                     return reflect_beve_write_hash(reflect_beve_medium);
+                   },
+                   [&]() {
+                     return verify_beve_write(glaze_medium,
+                                              reflect_beve_medium);
+                   }});
+  cases.push_back({"beve_roundtrip_medium", "beve", beve_medium.size(),
+                   beve_medium.size(),
+                   [&]() {
+                     return glaze_beve_roundtrip_hash(beve_medium);
+                   },
+                   [&]() {
+                     return reflect_beve_roundtrip_hash(beve_medium);
+                   },
+                   [&]() { return verify_beve_roundtrip(beve_medium); }});
 
   // Lazy / on-demand workloads.
   cases.push_back({"ondemand_field_small", "lazy", lazy_small.size(),

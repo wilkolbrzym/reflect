@@ -148,9 +148,10 @@ SIMD, scanner, on-demand, parser, serializer, reflection, and format tests.
 ## Fuzzing and long-running stress
 
 Fuzz targets live in `tests/fuzz/` and are built with `REFLECT_BUILD_FUZZERS=ON`
-under Clang libFuzzer. The 60-minute `Fuzz` workflow runs all four targets
-(`fuzz_json_dom_clean`, `fuzz_json_ondemand`, `fuzz_json_stream_patch`,
-`fuzz_json_typed_builder`) with ASan+UBSan on all runner cores; `stress.yml`
+under Clang libFuzzer. The 60-minute `Fuzz` workflow runs all five targets
+(`fuzz_beve`, `fuzz_json_dom_clean`, `fuzz_json_ondemand`,
+`fuzz_json_stream_patch`, `fuzz_json_typed_builder`) with ASan+UBSan on all
+runner cores; `stress.yml`
 runs two 60-minute full-suite ASan+UBSan loops (Clang 23 and GCC 16).
 
 ## Repository conformance

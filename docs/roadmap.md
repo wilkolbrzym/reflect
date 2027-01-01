@@ -128,8 +128,8 @@ roadmap records what exists and what comes next.
       strategies: fixed bounded pool contract documented, borrowed DOM parse
       paths implemented, and allocator customization deferred pending measured
       need.
-- [x] Add fuzzing for scanners, parsers, and format frontends (four Clang
-      libFuzzer targets under `tests/fuzz/`).
+- [x] Add fuzzing for scanners, parsers, and format frontends (five Clang
+      libFuzzer targets under `tests/fuzz/`, including BEVE).
 - [x] Publish reproducible benchmark methodology and comparisons
       (`benchmarks/COMPARISON.md`, `docs/results.md`).
 

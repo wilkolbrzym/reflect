@@ -236,6 +236,7 @@ bool valid_marker_name(std::string_view name) {
 [[maybe_unused]] static const registrar test_conformance_fuzz_targets_and_workflows{
     "conformance.fuzz.targets_and_workflows", [] {
       const std::vector<std::string> targets{
+          "fuzz_beve",
           "fuzz_json_dom_clean",
           "fuzz_json_ondemand",
           "fuzz_json_stream_patch",
