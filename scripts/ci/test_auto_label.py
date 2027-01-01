@@ -105,6 +105,27 @@ def main() -> int:
         {"area: docs", "type: docs"},
         "examples markdown",
     )
+    expect(
+        ["examples/basic/dom.cpp"],
+        {"area: docs", "type: docs"},
+        "example source",
+    )
+    expect(
+        ["examples/basic/dom.expected"],
+        {"area: docs", "type: docs"},
+        "example expected output",
+    )
+    expect(
+        ["examples/CMakeLists.txt"],
+        {"area: docs", "type: docs"},
+        "example build file",
+    )
+    expect(
+        ["examples/check_example.cmake"],
+        {"area: docs", "type: docs"},
+        "example check script",
+    )
+    expect(["NOTICE"], {"area: docs", "type: docs"}, "notice file")
 
     # Source mappings.
     expect(["src/formats/json/parser.cppm"], {"area: parser"}, "json parser")
@@ -117,6 +138,42 @@ def main() -> int:
     expect(["src/engine/engine.cppm"], {"area: api"}, "engine core")
     expect(["src/reflect.cppm"], {"area: api"}, "reflect umbrella")
     expect(["src/engine/reflection.cppm"], {"area: reflection"}, "engine reflection")
+    expect(["src/format/format.cppm"], {"area: api"}, "format contract module")
+    expect(["src/sanitize/core.cppm"], {"area: api"}, "sanitize core module")
+    expect(["src/sanitize/runtime_impl.cpp"], {"area: api"}, "sanitize runtime impl")
+    expect(["runtime/reflectsan_rt.h"], {"area: api"}, "reflectsan runtime header")
+    expect(["runtime/reflectsan_rt.cpp"], {"area: api"}, "reflectsan runtime source")
+    expect(
+        ["tools/reflectsan/reflectsan.cpp"],
+        {"area: tooling"},
+        "reflectsan CLI source",
+    )
+    expect(
+        ["tools/reflectsan/reflectsan.cppm"],
+        {"area: tooling"},
+        "reflectsan CLI module",
+    )
+    expect(["tools/CMakeLists.txt"], {"area: tooling"}, "tools CMake file")
+    expect(
+        ["tools/reflectsan_plugin/reflectsan_pass.cpp"],
+        {"area: tooling"},
+        "reflectsan plugin pass",
+    )
+    expect(
+        ["tools/reflectsan_plugin/runtime/reflectsan_plugin_rt.cpp"],
+        {"area: tooling"},
+        "reflectsan plugin runtime",
+    )
+    expect(
+        ["tools/reflectsan_plugin/tests/check_plugin.py"],
+        {"area: tooling"},
+        "reflectsan plugin test script",
+    )
+    expect(
+        ["tools/reflectsan_plugin/tests/fixture.cpp"],
+        {"area: tooling"},
+        "reflectsan plugin fixture",
+    )
 
     # Test mappings also carry area: tests.
     expect(
@@ -158,10 +215,22 @@ def main() -> int:
     )
     expect([".github/dependabot.yml"], {"area: ci", "type: ci"}, "dependabot config")
     expect(
+        [".github/ci_manifest.json"],
+        {"area: ci", "type: ci"},
+        "CI manifest",
+    )
+    expect(
+        [".github/release-policy.json"],
+        {"area: ci", "type: ci"},
+        "release policy",
+    )
+    expect(
         [".github/pull_request_template.md"],
         {"area: repo", "type: docs"},
         "pull request template",
     )
+    expect([".gitignore"], {"area: repo", "type: chore"}, "gitignore")
+    expect([".gitattributes"], {"area: repo", "type: chore"}, "gitattributes")
     expect(["CMakeLists.txt"], {"area: build", "type: build"}, "root CMake")
     expect(
         ["requirements.txt"],
@@ -200,6 +269,47 @@ def main() -> int:
         {"area: docs", "area: ci"},
         "docs plus workflow",
     )
+    expect(
+        ["src/format/format.cppm", "tools/reflectsan/reflectsan.cpp"],
+        {"area: api", "area: tooling"},
+        "format source plus tool",
+    )
+    expect(
+        ["examples/basic/dom.cpp", "examples/README.md"],
+        {"area: docs", "type: docs"},
+        "example source plus markdown",
+    )
+    expect(
+        ["examples/basic/dom.cpp", "src/sanitize/core.cppm"],
+        {"area: api", "area: docs"},
+        "example source plus sanitize source",
+    )
+
+    # Every tracked path has a deterministic mapping to catalog labels so new
+    # trees and files cannot silently fall through the path mapper.
+    tracked = subprocess.check_output(
+        ["git", "-C", str(ROOT), "ls-files", "-z"], text=True
+    ).split("\0")
+    for path in sorted(item for item in tracked if item):
+        raw_labels = auto_label.labels_for_path(path)
+        check(bool(raw_labels), f"tracked path has no auto-label mapping: {path}")
+        check(
+            any(
+                label.startswith(("area:", "type:"))
+                for label in raw_labels
+            ),
+            f"tracked path has no area/type label: {path}",
+        )
+        check(
+            raw_labels <= CATALOG,
+            f"tracked path emits labels outside catalog: {path}: "
+            f"{sorted(raw_labels - CATALOG)}",
+        )
+        emitted = auto_label.compute_labels([path], set(), CATALOG)
+        check(
+            bool(emitted),
+            f"tracked path computes no labels: {path}",
+        )
 
     # Existing labels are preserved and never duplicated or replaced.
     code, labels, _ = run_auto(
