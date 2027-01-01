@@ -285,6 +285,7 @@ def main() -> int:
     expect_labels("tests/parser/test_perf_dom.cpp", {"perf_dom"})
     expect_labels("tests/scanner/test_scanner.cpp", {"scanner"})
     expect_labels("tests/ondemand/test_ondemand.cpp", {"ondemand"})
+    expect_labels("tests/ondemand/test_ondemand_gap.cpp", {"ondemand"})
     expect_labels("tests/clean/test_clean.cpp", {"clean"})
     expect_labels("tests/clean/test_clean_edge.cpp", {"clean"})
     expect_labels("tests/builder/test_builder.cpp", {"builder"})
