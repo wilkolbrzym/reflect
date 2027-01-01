@@ -209,6 +209,7 @@ jobs:
           from pathlib import Path
 
           targets = [
+              "fuzz_beve",
               "fuzz_json_dom_clean",
               "fuzz_json_ondemand",
               "fuzz_json_stream_patch",
@@ -234,11 +235,24 @@ jobs:
               b'[{"op":"add","path":"/a","value":1}]',
               b'[{"op":"replace","path":"/1","value":{"x":[1,2]}}]',
           ]
+          beve_seeds = [
+              b"\x00",
+              b"\x08",
+              b"\x18",
+              b"\x69\x01\x00\x00\x00\x00\x00\x00\x00",
+              b"\x61\x00\x00\x00\x00\x00\x00\xf8\x3f",
+              b"\x02\x08hi",
+              b"\x05\x0c\x00\x18\x02\x04x",
+              b"\x03\x08\x04a\x18\x04b\x00",
+          ]
           for target in targets:
               directory = Path("corpus") / target
               directory.mkdir(parents=True, exist_ok=True)
               for index, data in enumerate(seeds):
                   (directory / f"seed_{index:02d}").write_bytes(data)
+              if target == "fuzz_beve":
+                  for index, data in enumerate(beve_seeds):
+                      (directory / f"seed_beve_{index:02d}").write_bytes(data)
           PY
 
       - name: Run ReflectSan tests and fuzz smoke
@@ -278,7 +292,7 @@ jobs:
           fi
           if [[ "${MODE}" == "fuzz" ]]; then
             echo "Running ReflectSan fuzz mode over the deterministic seed corpus"
-            for target in fuzz_json_dom_clean fuzz_json_ondemand fuzz_json_stream_patch fuzz_json_typed_builder; do
+            for target in fuzz_beve fuzz_json_dom_clean fuzz_json_ondemand fuzz_json_stream_patch fuzz_json_typed_builder; do
               binary="build/reflectsan/tests/fuzz/${target}"
               if [[ ! -x "${binary}" ]]; then
                 echo "::error::missing ReflectSan fuzzer binary: ${binary}" >&2

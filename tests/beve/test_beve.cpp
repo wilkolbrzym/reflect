@@ -1009,6 +1009,46 @@ static_assert(
       }
     }};
 
+// @test beve.compat.glaze_vector
+[[maybe_unused]] static const registrar test_beve_compat_glaze_vector{
+    "beve.compat.glaze_vector", [] {
+      // BEVE bytes produced by Glaze v9.1.0 write_beve on the JSON fixture
+      // {"id":12345,"name":"Ada","active":true,"score":-12.5,
+      //  "tags":["x","y"],"none":null}.
+      const std::string wire = bytes({
+          0x03U, 0x18U, 0x08U, 0x69U, 0x64U, 0x61U, 0x00U, 0x00U, 0x00U,
+          0x00U, 0x80U, 0x1CU, 0xC8U, 0x40U, 0x10U, 0x6EU, 0x61U, 0x6DU,
+          0x65U, 0x02U, 0x0CU, 0x41U, 0x64U, 0x61U, 0x18U, 0x61U, 0x63U,
+          0x74U, 0x69U, 0x76U, 0x65U, 0x18U, 0x14U, 0x73U, 0x63U, 0x6FU,
+          0x72U, 0x65U, 0x61U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+          0x29U, 0xC0U, 0x10U, 0x74U, 0x61U, 0x67U, 0x73U, 0x05U, 0x08U,
+          0x02U, 0x04U, 0x78U, 0x02U, 0x04U, 0x79U, 0x10U, 0x6EU, 0x6FU,
+          0x6EU, 0x65U, 0x00U});
+      result<document> parsed = parse_beve(wire);
+      check(parsed.has_value(), "Glaze-produced BEVE vector parses");
+      if (parsed) {
+        const auto root = parsed->root();
+        check(root.is_object(), "Glaze vector root is object");
+        check_eq(root.size(), std::size_t{6});
+        check_eq(root.key_at(0), std::string_view{"id"});
+        check_eq(root.key_at(1), std::string_view{"name"});
+        check_eq(root.key_at(2), std::string_view{"active"});
+        check_eq(root.key_at(3), std::string_view{"score"});
+        check_eq(root.key_at(4), std::string_view{"tags"});
+        check_eq(root.key_at(5), std::string_view{"none"});
+        check(root["id"].is_double(), "Glaze generic number is f64");
+        check_eq(root["id"].as_double(), 12345.0);
+        check_eq(root["name"].as_string(), std::string_view{"Ada"});
+        check(root["active"].as_bool(), "active true");
+        check_eq(root["score"].as_double(), -12.5);
+        check_eq(root["tags"].size(), std::size_t{2});
+        check_eq(root["tags"][0].as_string(), std::string_view{"x"});
+        check_eq(root["tags"][1].as_string(), std::string_view{"y"});
+        check(root["none"].is_null(), "none null");
+        check_eq(canonical_bytes(*parsed), wire);
+      }
+    }};
+
 // @test beve.determinism.canonical_fixed_point
 [[maybe_unused]] static const registrar test_beve_determinism_canonical_fixed_point{
     "beve.determinism.canonical_fixed_point", [] {
