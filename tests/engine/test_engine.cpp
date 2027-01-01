@@ -2181,6 +2181,59 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
                std::string_view{"abcdefgh"});
     }};
 
+// @test engine.builder.bind_source_external_aliasing
+[[maybe_unused]] static const registrar test_engine_builder_bind_source_external_aliasing{
+    "engine.builder.bind_source_external_aliasing", [] {
+      {
+        builder b;
+        b.reserve(16, 16, 4, 4);
+        const std::uint32_t base = b.append_text("abcdefgh");
+        const std::uint32_t copied =
+            b.bind_source_external(b.text_view(base, 8));
+        check(copied < std::uint32_t{0x80000000U},
+              "builder-arena view falls back to arena offset");
+        b.append_text(std::string(64U, 'x'));
+        const std::uint32_t text_node = b.make_string_range(copied + 2U, 3U);
+        const std::uint32_t number = b.make_int64(1);
+        document doc = b.finish(b.make_array({text_node, number}));
+        check_eq(doc.root().size(), std::size_t{2});
+        check_eq(doc.root()[std::size_t{0}].as_string(),
+                 std::string_view{"cde"});
+      }
+      {
+        std::string first = "alpha-beta";
+        std::string second = "gamma-delta";
+        builder b;
+        const std::uint32_t first_base = b.bind_source_external(first);
+        const std::uint32_t first_node =
+            b.make_string_range(first_base, 5U);
+        const std::uint32_t second_base = b.bind_source_external(second);
+        const std::uint32_t second_node =
+            b.make_string_range(second_base, 5U);
+        document doc = b.finish(b.make_array({first_node, second_node}));
+        check_eq(doc.root().size(), std::size_t{2});
+        check_eq(doc.root()[std::size_t{0}].as_string(),
+                 std::string_view{"alpha"});
+        check_eq(doc.root()[std::size_t{1}].as_string(),
+                 std::string_view{"gamma"});
+      }
+      {
+        std::string source = "same-source";
+        builder b;
+        const std::uint32_t first_base = b.bind_source_external(source);
+        const std::uint32_t second_base = b.bind_source_external(source);
+        check_eq(first_base, second_base);
+        const std::uint32_t first_node = b.make_string_range(first_base, 4U);
+        const std::uint32_t second_node =
+            b.make_string_range(second_base + 5U, 6U);
+        document doc = b.finish(b.make_array({first_node, second_node}));
+        check_eq(doc.root()[std::size_t{0}].as_string(),
+                 std::string_view{"same"});
+        check_eq(doc.root()[std::size_t{1}].as_string(),
+                 std::string_view{"source"});
+      }
+    }};
+
 // @test engine.document.deep_move_clear_reuse_checksum
 [[maybe_unused]] static const registrar test_engine_document_deep_move_clear_reuse_checksum{
     "engine.document.deep_move_clear_reuse_checksum", [] {

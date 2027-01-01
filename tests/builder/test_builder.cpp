@@ -1795,6 +1795,33 @@ void expect_builder_error(const builder& input, error_code code,
                std::string{R"json({"moved":true})json"});
     }};
 
+// @test builder.move.self_assignment
+[[maybe_unused]] static const registrar test_builder_move_self_assignment{
+    "builder.move.self_assignment", [] {
+      builder b;
+      b.begin_object().key("open").begin_array().integer(1);
+      check_eq(b.depth(), std::size_t{2});
+      builder* const alias = &b;
+      b = std::move(*alias);
+      check(b.ok() && !b.failed());
+      check_eq(b.depth(), std::size_t{2});
+      check(!b.empty());
+      b.integer(2).end_array().end_object();
+      check_eq(str_ok(b), std::string{R"json({"open":[1,2]})json"});
+
+      builder failed;
+      failed.begin_object().key("a").end_array();
+      check(failed.failed());
+      builder* const failed_alias = &failed;
+      failed = std::move(*failed_alias);
+      check(failed.failed());
+      expect_builder_error(failed, error_code::type_mismatch,
+                           "end_array() cannot close an object");
+      failed.clear();
+      failed.begin_array().integer(9).end_array();
+      check_eq(str_ok(failed), std::string{"[9]"});
+    }};
+
 // @test builder.object.duplicate_mixed_positions
 [[maybe_unused]] static const registrar test_builder_object_duplicate_mixed_positions{
     "builder.object.duplicate_mixed_positions", [] {

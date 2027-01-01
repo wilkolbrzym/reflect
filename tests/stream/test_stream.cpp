@@ -1723,6 +1723,65 @@ void expect_failure_at(
       }
     }};
 
+// @test stream.owning.document_input_ownership
+[[maybe_unused]] static const registrar test_stream_owning_document_input_ownership{
+    "stream.owning.document_input_ownership", [] {
+      owning_document_stream target =
+          parse_many_owning(std::string{"\"old\" \"tail\""});
+      auto old_next = target.next();
+      check(old_next.has_value() && old_next->has_value(),
+            "owning old target setup");
+      if (!old_next || !old_next->has_value()) {
+        return;
+      }
+      stream_document saved = std::move(**old_next);
+      const value saved_root = saved.root();
+      const std::string_view saved_raw = saved_root.raw();
+      check_eq(saved_raw, std::string_view{"\"old\""});
+
+      owning_document_stream replacement =
+          parse_many_owning(std::string{"\"new\""});
+      target = std::move(replacement);
+      check(saved.valid(), "overwritten target document remains valid");
+      check_eq(saved.source(), std::string_view{"\"old\""});
+      check_eq(saved.get<std::string>().value_or(""), std::string{"old"});
+      auto saved_view = saved.get<std::string_view>();
+      check(saved_view.has_value(), "overwritten target string view");
+      if (saved_view) {
+        check_eq(*saved_view, std::string_view{"old"});
+      }
+      check(saved_root.valid(), "overwritten target root handle valid");
+      check_eq(saved_root.as_string(), std::string_view{"old"});
+      check_eq(saved_raw, std::string_view{"\"old\""});
+      auto next = target.next();
+      check(next.has_value() && next->has_value(), "replacement document");
+      if (next && next->has_value()) {
+        check_eq((*next)->get<std::string>().value_or(""),
+                 std::string{"new"});
+      }
+
+      stream_document survivor;
+      {
+        owning_document_stream scoped =
+            parse_many_owning(std::string{"{\"kept\":\"alive\"}"});
+        auto parsed = scoped.next();
+        check(parsed.has_value() && parsed->has_value(),
+              "owning scoped setup");
+        if (!parsed || !parsed->has_value()) {
+          return;
+        }
+        survivor = std::move(**parsed);
+      }
+      check(survivor.valid(), "document survives owning stream destruction");
+      check_eq(survivor.source(),
+               std::string_view{"{\"kept\":\"alive\"}"});
+      check_eq(survivor.get<std::string>("kept").value_or(""),
+               std::string{"alive"});
+      auto kept_view = survivor.get<std::string_view>("kept");
+      check(kept_view.has_value() && *kept_view == "alive",
+            "survivor string_view remains readable");
+    }};
+
 // @test stream.owning.formats
 [[maybe_unused]] static const registrar test_stream_owning_formats{
     "stream.owning.formats", [] {

@@ -628,16 +628,18 @@ inline bool pool_put_large(pool_state* state, void* pointer,
   return admit;
 }
 
-// True when a non-empty view points into the builder text arena. Appending
-// such a view directly could read a moved buffer once the arena grows, so
-// aliased bytes are staged before the arena is mutated.
+// True when a non-empty view overlaps the builder text arena. Appending or
+// borrowing such a view directly could read a moved or overwritten buffer
+// once the arena grows, so aliased bytes are staged before the arena is
+// mutated or copied into it.
 inline bool aliases_text(std::string_view value, const char* begin,
                          const char* end) noexcept {
-  if (value.empty() || begin == end) {
+  if (value.empty() || begin == end || value.data() == nullptr) {
     return false;
   }
   const std::less<const char*> before;
-  return !before(value.data(), begin) && before(value.data(), end);
+  const char* const value_end = value.data() + value.size();
+  return before(value.data(), end) && before(begin, value_end);
 }
 
 template <class Allocator>
@@ -3645,8 +3647,26 @@ inline std::uint32_t builder::bind_source_external(std::string_view source) {
   if (source.size() >= document::external_offset_flag) {
     return bind_source(source);
   }
-  doc_.data().borrowed_source_ = source;
-  doc_.data().text_external_ = true;
+  document::storage& storage = doc_.data();
+  const char* const text_begin =
+      storage.text_.empty() ? nullptr : storage.text_.data();
+  const char* const text_end =
+      text_begin == nullptr ? nullptr : text_begin + storage.text_.size();
+  if (detail::aliases_text(source, text_begin, text_end)) {
+    // A view into the builder's own text arena cannot stay borrowed: growing
+    // the arena would reallocate and dangle it. Copy it into the arena
+    // instead, preserving the bytes and returning an arena base offset.
+    return bind_source(source);
+  }
+  if (storage.text_external_ &&
+      (storage.borrowed_source_.data() != source.data() ||
+       storage.borrowed_source_.size() != source.size())) {
+    // A document has a single external source. Preserve ranges already bound
+    // to the previous source and copy this new source into the text arena.
+    return bind_source(source);
+  }
+  storage.borrowed_source_ = source;
+  storage.text_external_ = true;
   return document::external_offset_flag;
 }
 
