@@ -671,10 +671,12 @@ TEST_LABEL_MAP = {
     "tests/simd/test_simd_avx512.cpp": {"simd"},
     "tests/scanner/test_scanner.cpp": {"scanner"},
     "tests/ondemand/test_ondemand.cpp": {"ondemand"},
+    "tests/ondemand/test_ondemand_gap.cpp": {"ondemand"},
     "tests/ondemand/test_lazy_scan.cpp": {"lazy_scan"},
     "tests/stream/test_stream.cpp": {"stream"},
     "tests/stream/test_validate.cpp": {"validate"},
     "tests/engine/test_format.cpp": {"format"},
+    "tests/beve/test_beve.cpp": {"beve"},
     "tests/sanitize/test_sanitize.cpp": {"sanitize"},
     "tests/sanitize/test_report_limits.cpp": {"sanitize"},
     "tests/sanitize/test_runtime.cpp": {"sanitize"},
@@ -686,9 +688,11 @@ TEST_LABEL_MAP = {
     "tests/parser/test_parser.cpp": {"parser"},
     "tests/parser/test_serializer.cpp": {"serializer"},
     "tests/parser/test_portable_fallbacks.cpp": {"parser", "serializer"},
+    "tests/parser/test_float_format_parity.cpp": {"parser", "serializer"},
     "tests/engine/test_reflection.cpp": {"reflection"},
     "tests/engine/test_reflection_inheritance.cpp": {"inheritance"},
     "tests/clean/test_clean.cpp": {"clean"},
+    "tests/clean/test_clean_canonical_perf.cpp": {"clean"},
     "tests/clean/test_clean_edge.cpp": {"clean"},
     "tests/builder/test_builder.cpp": {"builder"},
     "tests/builder/test_io.cpp": {"io"},
@@ -737,6 +741,7 @@ FORMAT_LABEL_TESTS = {
     # The in-test second format frontend shares the engine contract suite and
     # has no production format-specific suites.
     "format: test-frontend": frozenset(),
+    "format: beve": frozenset({"beve"}),
 }
 ALL_FORMAT_SUITES = FORMAT_CONTRACT_SUITES | frozenset(
     suite
@@ -789,6 +794,8 @@ def _labels_for_file(path: str) -> tuple[bool, set[str]]:
         or path == "tools/CMakeLists.txt"
     ):
         return True, {"sanitize"}
+    if path.startswith("src/formats/beve/"):
+        return True, {"beve", "format"}
     if path.startswith("src/formats/json/scanner.cppm"):
         return True, {"scanner", "ondemand", "parser", "reflection"}
     if path.startswith("src/formats/json/ondemand.cppm"):

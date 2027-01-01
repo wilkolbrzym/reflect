@@ -448,6 +448,7 @@ def check_cmake_build_contract(root: Path, errors: list[str]) -> None:
 
 def check_fuzzing(root: Path, errors: list[str]) -> None:
     expected = {
+        "fuzz_beve",
         "fuzz_json_dom_clean",
         "fuzz_json_ondemand",
         "fuzz_json_stream_patch",

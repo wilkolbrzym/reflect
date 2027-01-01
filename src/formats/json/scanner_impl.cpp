@@ -11,6 +11,15 @@ module;
 
 module reflect.json.scanner;
 
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 16
+// GCC 16 in C++26 mode zero-initializes automatic storage by default
+// (P2795R5). Every slot read by the tiny parser is written before use, so
+// opt the token scratch array out of the eager zero-fill.
+#define REFLECT_TINY_INDETERMINATE [[indeterminate]]
+#else
+#define REFLECT_TINY_INDETERMINATE
+#endif
+
 namespace reflect::json::scanner::detail {
 
 namespace {
@@ -570,7 +579,7 @@ bool build_tiny_impl(std::string_view input,
                      const engine::format::parse_options& options,
                      std::vector<token>& out,
                      std::size_t& duplicate_offset) noexcept {
-  token tiny_tokens[kTinyInputLimit];
+  REFLECT_TINY_INDETERMINATE token tiny_tokens[kTinyInputLimit];
   tiny_parser<true, CheckDuplicates> parser{input, options, tiny_tokens};
   duplicate_offset = kTinyNoDuplicate;
   if (!parser.run()) {

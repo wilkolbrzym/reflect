@@ -32,7 +32,27 @@ run through one timing/verification harness on identical input bytes.
 | `simple_float_benchmark` float/double scalar parsing | adapted | `reflect::json::parse<T>` vs `glz::read_json` | Measures JSON scalar parsing, not Glaze's internal `from_chars` (Reflect has no public standalone `from_chars`). Inputs are the Glaze `to_chars` strings. |
 | `ordered_map_benchmark` | N/A | none | Reflect has no public ordered map container or hash-index API. |
 | `binary_search_benchmark` | N/A | none | Reflect has no hash-index/branchless lower-bound container API. |
-| `beve_variant_depth`, IP validation, HTTP benchmarks | N/A | none | Non-JSON format, validation, or networking functionality not provided by Reflect. |
+| BEVE document parse/stringify/roundtrip | covered | `reflect::beve::parser::parse`, `reflect::beve::serializer::stringify` | `beve_parse_medium`, `beve_stringify_medium`, and `beve_roundtrip_medium` use identical Glaze-produced BEVE bytes with equal semantic and byte-output checksums. |
+| `beve_variant_depth`, IP validation, HTTP benchmarks | N/A | none | Reflect provides an experimental BEVE document frontend without variant-depth benchmark coverage; validation and networking functionality is not provided. |
+
+The BEVE rows (`beve_parse_medium`, `beve_stringify_medium`,
+`beve_roundtrip_medium`) run on Glaze-produced BEVE bytes (345 bytes) for the
+medium generic payload; both libraries report identical semantic checksums for
+parse and identical byte-output checksums for stringify and roundtrip. The
+result tables below record the pre-BEVE run. The BEVE rows were smoke-verified
+separately with the same harness using GCC 16.0.1, `-fno-builtin-memcpy -O3
+-DNDEBUG -march=native`, AVX2, CPU 0 pinning, 1 warmup, 3 iterations, and 1
+round (`RESULT: all checks passed`, all rows stable and verified):
+
+| Benchmark | Bytes | Glaze MiB/s | Reflect MiB/s | Glaze ns/op | Reflect ns/op | Checksum (both) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `beve_parse_medium` | 345 | 61.87 | 25.42 | 5318.0 | 12943.0 | 9709710481105507069 |
+| `beve_stringify_medium` | 345 | 223.82 | 88.90 | 1470.0 | 3701.0 | 1479826098308600447 |
+| `beve_roundtrip_medium` | 345 | 55.70 | 24.38 | 5907.0 | 13494.0 | 1479826098308600447 |
+
+These smoke numbers are single-round evidence that the paired rows, checksum
+equality, and byte-output verification work; they are not part of the recorded
+20-iteration/3-round result tables below.
 
 ## Methodology
 

@@ -1,4 +1,5 @@
 set(REFLECT_FUZZ_TARGETS
+  fuzz_beve
   fuzz_json_dom_clean
   fuzz_json_ondemand
   fuzz_json_stream_patch

@@ -282,10 +282,13 @@ def main() -> int:
     expect_labels("tests/parser/test_parser.cpp", {"parser"})
     expect_labels("tests/parser/test_lexer.cpp", {"lexer"})
     expect_labels("tests/parser/test_serializer.cpp", {"serializer"})
+    expect_labels("tests/parser/test_float_format_parity.cpp", {"parser", "serializer"})
     expect_labels("tests/parser/test_perf_dom.cpp", {"perf_dom"})
     expect_labels("tests/scanner/test_scanner.cpp", {"scanner"})
     expect_labels("tests/ondemand/test_ondemand.cpp", {"ondemand"})
+    expect_labels("tests/ondemand/test_ondemand_gap.cpp", {"ondemand"})
     expect_labels("tests/clean/test_clean.cpp", {"clean"})
+    expect_labels("tests/clean/test_clean_canonical_perf.cpp", {"clean"})
     expect_labels("tests/clean/test_clean_edge.cpp", {"clean"})
     expect_labels("tests/builder/test_builder.cpp", {"builder"})
     expect_labels("tests/builder/test_io.cpp", {"io"})
@@ -341,10 +344,12 @@ def main() -> int:
     # Format-only changes include the shared engine contract tests and stay
     # scoped to one format's suites.
     json_format_suites = set(select_tests.FORMAT_LABEL_TESTS["format: json"])
+    beve_format_suites = set(select_tests.FORMAT_LABEL_TESTS["format: beve"])
     contract_suites = set(select_tests.FORMAT_CONTRACT_SUITES)
     all_format_suites = set(select_tests.ALL_FORMAT_SUITES)
     check(
-        all_format_suites == json_format_suites | contract_suites,
+        all_format_suites
+        == json_format_suites | beve_format_suites | contract_suites,
         f"format registry mismatch: {sorted(all_format_suites)}",
     )
     for path in sorted((ROOT / "src" / "formats" / "json").glob("*.cppm")):

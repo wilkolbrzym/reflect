@@ -18,12 +18,14 @@ target_sources(
     parser/test_parser.cpp
     parser/test_serializer.cpp
     parser/test_portable_fallbacks.cpp
+    parser/test_float_format_parity.cpp
     engine/test_reflection.cpp
     engine/test_reflection_inheritance.cpp
     architecture/test_architecture.cpp
     conformance/test_conformance.cpp
     conformance/test_json_corpus.cpp
     engine/test_format.cpp
+    beve/test_beve.cpp
     sanitize/test_sanitize.cpp
     sanitize/test_report_limits.cpp
     sanitize/test_runtime.cpp
@@ -33,6 +35,7 @@ target_sources(
     simd/test_simd_avx512.cpp
     scanner/test_scanner.cpp
     ondemand/test_ondemand.cpp
+    ondemand/test_ondemand_gap.cpp
     ondemand/test_lazy_scan.cpp
     stream/test_stream.cpp
     stream/test_validate.cpp
@@ -40,6 +43,7 @@ target_sources(
     api/test_api_modern.cpp
     api/test_format_api.cpp
     clean/test_clean_edge.cpp
+    clean/test_clean_canonical_perf.cpp
     api/test_api_edge.cpp
     stability/test_stability.cpp
     ondemand/test_dom_api.cpp

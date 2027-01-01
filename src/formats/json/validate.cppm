@@ -38,13 +38,19 @@ import reflect.json.stream;
 export namespace reflect::json {
 namespace validate_detail {
 
-// Small documents are dominated by stage-1 scratch setup and event decoding
-// rather than SIMD classification. A compact direct validator handles complete
-// documents up to this size without touching the thread-local event buffers;
-// any uncertain or rejected input falls back to the scanner so diagnostics are
-// unchanged. The direct validator is kept out of line so the single-document
-// fast path preserves its baseline code shape.
-inline constexpr std::size_t kTinyValidateLimit = 512;
+// Small and medium documents are dominated by stage-1 scratch setup and event
+// decoding rather than SIMD classification. A compact direct validator handles
+// complete documents up to this size without touching the thread-local event
+// buffers; any uncertain or rejected input falls back to the scanner so
+// diagnostics are unchanged. The direct validator is kept out of line so the
+// single-document fast path preserves its baseline code shape.
+inline constexpr std::size_t kTinyValidateLimit = std::size_t{1} << 20;
+
+// Bound direct-validator recursion independently of the configured maximum
+// depth. Inputs nested more deeply than this return fallback and are handled
+// by the stage-1/stage-2 and scanner paths, keeping stack usage small for
+// adversarial deeply nested documents while preserving exact diagnostics.
+inline constexpr std::size_t kTinyDirectMaxDepth = 256;
 
 enum class tiny_status : std::uint8_t { fallback, valid, whitespace_only };
 
@@ -529,7 +535,7 @@ class tiny_validator {
   }
 
   bool parse_array(std::size_t depth) noexcept {
-    if (depth > max_depth_) {
+    if (depth > max_depth_ || depth > kTinyDirectMaxDepth) {
       return false;
     }
     ++pos_;
@@ -563,7 +569,7 @@ class tiny_validator {
   }
 
   bool parse_object(std::size_t depth) noexcept {
-    if (depth > max_depth_) {
+    if (depth > max_depth_ || depth > kTinyDirectMaxDepth) {
       return false;
     }
     ++pos_;

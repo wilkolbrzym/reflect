@@ -468,6 +468,7 @@ elseif(CHECK_MODE STREQUAL "fuzz")
   require_token("reflect_fuzz compile flags" "${fuzz_library_command}" "-fsanitize=fuzzer-no-link,address,undefined")
 
   foreach(target IN ITEMS
+      fuzz_beve
       fuzz_json_dom_clean
       fuzz_json_ondemand
       fuzz_json_stream_patch

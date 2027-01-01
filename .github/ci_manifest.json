@@ -151,7 +151,10 @@
         "stream",
         "validate"
       ],
-      "format: test-frontend": []
+      "format: test-frontend": [],
+      "format: beve": [
+        "beve"
+      ]
     },
     "engine_contract_suites": [
       "format"
@@ -498,6 +501,7 @@
       "build": true,
       "suites": [
         "api",
+        "beve",
         "builder",
         "clean",
         "dom",
@@ -521,6 +525,7 @@
       "build": true,
       "suites": [
         "api",
+        "beve",
         "builder",
         "clean",
         "dom",
@@ -544,6 +549,42 @@
       "build": true,
       "suites": [
         "simd"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/beve/parser.cppm",
+      "build": true,
+      "suites": [
+        "beve",
+        "format"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/beve/serializer.cppm",
+      "build": true,
+      "suites": [
+        "beve",
+        "format"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/beve/format.cppm",
+      "build": true,
+      "suites": [
+        "beve",
+        "format"
+      ],
+      "scope": "core"
+    },
+    {
+      "exact": "src/formats/beve/beve.cppm",
+      "build": true,
+      "suites": [
+        "beve",
+        "format"
       ],
       "scope": "core"
     },
@@ -722,6 +763,7 @@
       "build": true,
       "suites": [
         "api",
+        "beve",
         "builder",
         "clean",
         "dom",
@@ -869,6 +911,14 @@
       "scope": "tests"
     },
     {
+      "exact": "tests/ondemand/test_ondemand_gap.cpp",
+      "build": true,
+      "suites": [
+        "ondemand"
+      ],
+      "scope": "tests"
+    },
+    {
       "exact": "tests/ondemand/test_lazy_scan.cpp",
       "build": true,
       "suites": [
@@ -934,6 +984,15 @@
       "scope": "tests"
     },
     {
+      "exact": "tests/parser/test_float_format_parity.cpp",
+      "build": true,
+      "suites": [
+        "parser",
+        "serializer"
+      ],
+      "scope": "tests"
+    },
+    {
       "exact": "tests/engine/test_reflection.cpp",
       "build": true,
       "suites": [
@@ -951,6 +1010,14 @@
     },
     {
       "exact": "tests/clean/test_clean.cpp",
+      "build": true,
+      "suites": [
+        "clean"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/clean/test_clean_canonical_perf.cpp",
       "build": true,
       "suites": [
         "clean"
@@ -1027,6 +1094,14 @@
       "build": true,
       "suites": [
         "api"
+      ],
+      "scope": "tests"
+    },
+    {
+      "exact": "tests/beve/test_beve.cpp",
+      "build": true,
+      "suites": [
+        "beve"
       ],
       "scope": "tests"
     },

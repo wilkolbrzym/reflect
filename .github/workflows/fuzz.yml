@@ -105,6 +105,7 @@ jobs:
       fail-fast: false
       matrix:
         target:
+          - fuzz_beve
           - fuzz_json_dom_clean
           - fuzz_json_ondemand
           - fuzz_json_stream_patch
@@ -185,6 +186,23 @@ jobs:
           ]
           for index, data in enumerate(seeds):
               (target / f"seed_{index:02d}").write_bytes(data)
+          if "${{ matrix.target }}" == "fuzz_beve":
+              beve_seeds = [
+                  b"\x00",
+                  b"\x08",
+                  b"\x18",
+                  b"\x69\x01\x00\x00\x00\x00\x00\x00\x00",
+                  b"\x61\x00\x00\x00\x00\x00\x00\xf8\x3f",
+                  b"\x02\x08hi",
+                  b"\x05\x0c\x00\x18\x02\x04x",
+                  b"\x03\x08\x04a\x18\x04b\x00",
+                  b"\x64\x08\x00\x00\x00\x00\x00\x00\xf8\x3f"
+                  b"\x00\x00\x00\x00\x00\x00\xe0\xbf",
+                  b"\x1c\x14\x16",
+                  b"\x3c\x08\x04a\x08bc",
+              ]
+              for index, data in enumerate(beve_seeds):
+                  (target / f"seed_beve_{index:02d}").write_bytes(data)
           PY
 
       - name: Run fuzzer
