@@ -1,14 +1,42 @@
 # `reflect.json.lazy_scan` API reference
 
-Module: `reflect.json.lazy_scan` (`import reflect.json.lazy_scan;`).
-Namespace: `reflect::json::lazy`. Experimental project API.
+Status: experimental project API. Module: `reflect.json.lazy_scan`
+(`import reflect.json.lazy_scan;`). Namespace: `reflect::json::lazy`.
 
-The lazy scan module keeps only the SIMD stage-1 structural index and validates
-traversal items incrementally. It does not change the behavior of
+`reflect.json.lazy_scan` is an experimental, opt-in module and is not part of
+the stable on-demand API. It keeps only the SIMD stage-1 structural index and
+validates traversal items incrementally. It does not change the behavior of
 `reflect.json.scanner`, `reflect.json.ondemand`, or `reflect.json.validate`.
 Any incremental check that the fast path cannot prove falls back to the
 canonical scanner over the complete input, preserving accepted output and exact
 error diagnostics.
+
+## Chosen experimental accessor contract
+
+The return shapes and allocation-failure behavior chosen for issue
+[#597](https://github.com/wilkolbrzym/reflect/issues/597) are fixed for this
+experimental module:
+
+- `view::find_field`, `view::find_field_unordered`, and `view::at_index`
+  return `engine::result<std::optional<view>>`. A successful result holding
+  `std::nullopt` reports a missing field/index or a non-matching container
+  type; an error result carries the canonical scanner diagnostic.
+- `view::count_elements()` is `noexcept` and returns
+  `engine::result<std::size_t>`.
+- `lazy_document::root()` returns `engine::result<view>` and consumes the root
+  event from a fresh cursor on each call.
+- `view::as_string()` is `noexcept` and returns an empty `std::string_view` for
+  non-strings, decode allocation failure, or a defensive decode failure; it
+  never throws. `view::get_string()` returns
+  `engine::result<std::string_view>` with the checked diagnostics and
+  propagates `std::bad_alloc` on escaped-string decode allocation failure
+  instead of converting it to an empty view or error.
+- Noexcept key lookup and iteration return `error_code::custom` with message
+  `out of memory` on allocation failure; escaped-key decode failures are never
+  compared or delivered as an empty key.
+
+This contract keeps the module experimental; removing that status requires a
+separate compatibility review.
 
 ## `event`
 
@@ -178,6 +206,10 @@ reaches malformed input, the document cursor falls back to the canonical
 scanner and the operation returns that exact `engine::error` (offset, message,
 code, line, column, path). Getters report the same `type_mismatch`,
 `out_of_range`, and `number_out_of_range` diagnostics as on-demand values.
+`as_string()` is the unchecked string accessor aligned with on-demand:
+`noexcept`, returning an empty view for non-strings, decode allocation
+failures, or defensive decode failures. `get_string()` is the checked string
+accessor and propagates `std::bad_alloc` on escaped-string allocation failure.
 
 ```cpp
 class view {
@@ -210,7 +242,7 @@ class view {
   std::string_view raw() const noexcept;
   std::string_view raw_json() const noexcept;
   std::string_view raw_string() const noexcept;
-  std::string_view as_string() const;
+  std::string_view as_string() const noexcept;
   bool as_bool() const noexcept;
   std::int64_t as_int64() const noexcept;
   double as_double() const noexcept;
@@ -250,10 +282,13 @@ class view {
 engine::result<view> lazy_document::root() const noexcept;
 ```
 
-- `root()` consumes the root event; malformed root input returns the canonical
-  scanner error. The returned view must not outlive the document. Allocation
-  failures on the canonical fallback/end-of-input branches return
-  `error_code::custom` with message `out of memory` instead of terminating.
+- `root()` starts a fresh cursor, consumes the root event, and returns a
+  `view` over it; calling `root()` again repeats the read from another fresh
+  cursor. Malformed root input returns the canonical scanner error, including
+  the canonical `unexpected_eof` diagnostic for empty or whitespace-only input.
+  The returned view must not outlive the document. Allocation failures on the
+  canonical fallback/end-of-input branches return `error_code::custom` with
+  message `out of memory` instead of terminating.
 - `find_field` / `find_field_unordered` are order-insensitive aliases like the
   on-demand equivalents. They compare decoded key bytes (unescaped keys
   compare zero-copy; escaped keys decode through the document cache) and honor
@@ -299,16 +334,16 @@ engine::result<view> lazy_document::root() const noexcept;
   filling its child index, and returns its arity (`0` for scalars). It returns
   the canonical scanner error on malformed input.
 - Allocation failures inside the `noexcept` operations (`root()`, `find_field`,
-  `find_field_unordered`, `at_index`, `count_elements`) invalidate any partial
-  child index and return `error_code::custom` with message `out of memory`
-  instead of terminating. Escaped string/key decode allocation failures are
-  never converted into empty string views or empty-key matches: `get_string()`
-  propagates `std::bad_alloc`, `as_string()` propagates `std::bad_alloc`
-  (decode failures are rejected before a view is created and throw
-  `std::runtime_error` defensively), and escaped key lookup/iteration returns
-  an error instead of comparing or invoking callbacks with an empty key.
-  Allocation failures during iteration return the same `out of memory` error
-  before invoking the affected callback.
+  `find_field_unordered`, `at_index`, `count_elements`, `as_string`) follow
+  the chosen contract: `root()`, lookup, indexing, counting, and iteration
+  return `error_code::custom` with message `out of memory` and invalidate any
+  partial child index instead of terminating; `as_string()` returns an empty
+  `std::string_view` without throwing; and `get_string()` propagates
+  `std::bad_alloc` on escaped-string decode allocation failure instead of
+  returning empty or an error. Escaped key lookup/iteration returns an error
+  on decode allocation failure instead of comparing or invoking callbacks
+  with an empty key. Allocation failures during iteration return the same
+  `out of memory` error before invoking the affected callback.
 - `raw()` returns the full token lexeme for scalars and strings; container
   views do not retain a closing offset, so `raw()` is empty for arrays and
   objects. `raw_string()` returns the bytes between quotes with escapes

@@ -1,7 +1,11 @@
 # Lazy stage-1 on-demand scan: feasibility and prototype
 
-Status: experimental prototype (`reflect.json.lazy_scan`). The default
-on-demand and scanner APIs keep their existing eager-validation contract.
+Status: experimental prototype (`reflect.json.lazy_scan`). The accessor
+return shapes and allocation-failure contract for this experimental module
+were fixed by
+[issue #597](https://github.com/wilkolbrzym/reflect/issues/597); see
+[../api/json/lazy_scan.md](../api/json/lazy_scan.md). The default on-demand and
+scanner APIs keep their existing eager-validation contract.
 
 ## Problem
 
@@ -208,8 +212,9 @@ regressed relative to that environment factor.
 
 ## Remaining work
 
-- Refine the public shape of the experimental lazy API exposed through
-  `reflect.json` before stabilizing it.
+- Keep the experimental lazy API exposed through `reflect.json` isolated
+  until a separate compatibility review decides whether to stabilize the #597
+  return shapes and allocation contract.
 - Extend `lazy::view` to the remaining `ondemand::value` surface (JSON
   pointer traversal and typed struct/map/vector extraction) without forcing
   full tape construction.

@@ -16,6 +16,8 @@ Start with the guide index: [usage/README.md](usage/README.md).
   JSON Pointer, parity helpers, JSON policy.
 - [usage/ondemand.md](usage/ondemand.md): lazy on-demand parsing, lifetimes,
   lookups, checked getters, typed extraction.
+- [usage/lazy-scan.md](usage/lazy-scan.md): experimental stage-1 lazy scan,
+  chosen accessor/allocation contract, differences from on-demand.
 - [usage/typed-reflection.md](usage/typed-reflection.md): `reflect_fields`,
   `reflect_enum`, `reflect_bases`, typed parse/stringify.
 - [usage/serialization.md](usage/serialization.md): `write_options`,

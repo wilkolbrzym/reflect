@@ -65,6 +65,13 @@ int main() {
   intact; `get_raw_json_string()` returns a `raw_json_string` handle exposing
   both `raw()` and decoded `value()`.
 
+The separate experimental stage-1 lazy scan module is documented in
+[lazy-scan.md](lazy-scan.md). It is not part of stable on-demand; its return
+shapes differ (`result<std::optional<view>>` lookups/indexing and noexcept
+`result<std::size_t>` counting), while `as_string()` is `noexcept` and returns
+empty on decode allocation failure and `get_string()` propagates
+`std::bad_alloc`, matching stable on-demand string behavior.
+
 ## Options, lookups, and checks
 
 `parse`, `document::parse`, `parse<T>`, and `parse_owning(input, parse_options)`

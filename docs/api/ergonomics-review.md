@@ -48,7 +48,7 @@ Scope reviewed:
 | Unchecked pointer | `pointer::resolve`/`find`/`contains`; `json::find_path` is checked (`result<value>`) | `value::at`/`at_pointer` -> invalid handle; `ondemand::resolve`/`find`/`contains` -> `result`/optional/bool | None |
 | Checked pointer with diagnostics | `json::find_path` and `json::get_path<T>` (zero location, path populated) | `value::get_path<T>` (located); `ondemand::resolve` (zero location, pointer path) | None |
 | Checked scalar | `engine::value`/`document` members `get_bool`/`get_int64`/`get_double`/`get_string`; `json` free parity helpers | Members `get_bool`, `get_string`, `get_double`, `get_raw_json_string`, `get_array`, `get_object`, narrow `get_int8..64`/`get_uint8..64` | Scalar `get_int*`/`get_uint*`/`get_double`/`get_bool`/`get_string` |
-| Unchecked scalar | `as_bool`/`as_int64`/`as_double`/`as_string` (no allocation, views into doc) | Same names; `as_string` is `noexcept` and returns empty on decode allocation failure | Same names; `as_string` can propagate allocation failures |
+| Unchecked scalar | `as_bool`/`as_int64`/`as_double`/`as_string` (no allocation, views into doc) | Same names; `as_string` is `noexcept` and returns empty on decode allocation failure | Same names; `as_string` is `noexcept` and returns empty on decode allocation failure |
 | Container views | `value::elements()`/`members()`/`items()`; `get_array`/`get_object` free helpers | `get_array`/`get_object` checked; `as_array`/`as_object` unchecked; `elements`/`members`/`items` | `for_each_member`/`for_each_element` returning `result<void>`; `count_elements` returning `result<size_t>` |
 | Document state | `document` has no `valid()`; use `root().valid()`, `node_count()`, `size()`, `empty()` | `document::valid()` checks tape tokens; `size()`/`empty()` are input byte size; `count_elements()` is root arity | `lazy_document::scan` result; `stage1_only()`, `walk()`, `validate()` |
 
@@ -94,7 +94,7 @@ Scope reviewed:
 | `patch` | `result<document>` | Textual parse errors are located; semantic operation failures have zero location and operation/target path |
 | `io` | `result<T>` | Filesystem/read failures use `code == custom`, zero location; `parse_file` keeps parser errors; `write_file` propagates serializer option exceptions |
 | `lexer::cursor::scan_string`/`scan_number` | `bool` plus `error&` | Locates line/column; `scanner::decode_string`/`validate_string` fill offset/message/code only and do not call `locate_error` |
-| `lazy` | `result<T>` or `result<optional<view>>` | Canonical scanner error on fallback; `as_string` may propagate allocation failures |
+| `lazy` | `result<T>` or `result<optional<view>>` | Canonical scanner error on fallback; `as_string` is `noexcept` and returns empty on allocation failure; `get_string` propagates `std::bad_alloc` |
 
 `line == 0` is the unlocated sentinel (`locate_error` fills only when
 `line == 0`); `offset == 0` can be a real location at byte 0 or the zero
@@ -364,9 +364,12 @@ handle types. Follow-up #595 adds additive forwarding parity.
   `at`/`at_pointer` return invalid handles.
 - DOM strings and keys are arena views; malformed input never throws;
   allocation failures can propagate as `std::bad_alloc`.
-- `lazy::view::as_string()` can propagate `std::bad_alloc` (and defensively
-  `std::runtime_error` for decode failures); noexcept lazy operations return
-  `custom`/`out of memory` errors on allocation failure.
+- `lazy::view` mirrors on-demand string behavior: `as_string()` is
+  `noexcept` and returns empty on non-string, decode allocation failure, or
+  defensive decode failure; `get_string()` propagates `std::bad_alloc`.
+  Noexcept lazy operations (`find_field*`, `at_index`, `count_elements`,
+  `root()`, iteration) return `custom`/`out of memory` errors on allocation
+  failure.
 - `json::builder` catches allocation and 32-bit storage-limit failures and
   latches stable `out of memory`/`storage limit exceeded` errors; `io` read
   failures become `custom` errors; `try_stringify` and many other APIs still
@@ -375,8 +378,8 @@ handle types. Follow-up #595 adds additive forwarding parity.
 Guidance: use `get_string()`/checked getters when an empty string must be
 distinguished from an allocation failure; use `json::builder::build()` and
 check the sticky error; treat `std::bad_alloc` as possible unless a specific
-API documents conversion to an error. Follow-up #597 covers the experimental
-lazy contract.
+API documents conversion to an error. Issue #597 fixed the experimental lazy
+contract in [json/lazy_scan.md](json/lazy_scan.md).
 
 ### 3.12 Validation surfaces are split
 
@@ -522,17 +525,21 @@ and `code` for semantic failures and use `parse_options` consistently.
 
 `reflect.json.lazy_scan` keeps only the stage-1 index and validates traversal
 items incrementally, falling back to the canonical scanner on an unprovable
-check. It differs from stable on-demand: `view::find_field`/`at_index` return
-`result<optional<view>>`, `count_elements()` returns `result<size_t>`,
-iteration returns `result<void>`, `as_string()` can propagate allocation
-failures, and `lazy_document::root()` consumes the root event. Move
+check. It remains experimental. The #597 chosen contract keeps its return
+shapes: `view::find_field`/`find_field_unordered`/`at_index` return
+`result<optional<view>>`, `count_elements()` is a `noexcept` `result<size_t>`,
+iteration returns `result<void>`, and `lazy_document::root()` returns
+`result<view>` consuming the root event. String allocation behavior matches
+stable on-demand: `as_string()` is `noexcept` and returns empty on decode
+allocation failure; `get_string()` propagates `std::bad_alloc`. Move
 construction/assignment invalidate previously created views and cursors
 (`view::valid()` false, `cursor::next()` returns `end`), and they are not
 rebound to the destination.
 
 Guidance: keep `lazy_scan` isolated from stable on-demand code and reacquire
-handles from the moved-to document after moves. Follow-up #597 covers
-stabilization of its return shapes and allocation contract.
+handles from the moved-to document after moves. Use `get_string()` when an
+allocation failure must be distinguished from an empty string; see
+[json/lazy_scan.md](json/lazy_scan.md) and [usage/lazy-scan.md](../usage/lazy-scan.md).
 
 ## Recommended patterns
 
@@ -573,8 +580,9 @@ stabilization of its return shapes and allocation contract.
 
 ## Follow-ups
 
-The review proposes the following tracked work; none of these changes are
-implemented in this documentation update.
+The review proposed the following tracked work; follow-up status and
+migration notes are updated per row. The original review update changed
+documentation only.
 
 | Issue | Kind | Scope and migration note |
 | --- | --- | --- |
@@ -582,11 +590,11 @@ implemented in this documentation update.
 | [#594](https://github.com/wilkolbrzym/reflect/issues/594) | Additive, later rename | Add `error::has_location()`, a fallible `write_options` validator, and a fallible file-write pattern; plan `canonical_options::ascii_only` -> `escape_non_ascii` rename with `.ascii_only = true` -> `.escape_non_ascii = true` migration. |
 | [#595](https://github.com/wilkolbrzym/reflect/issues/595) | Additive | Add engine-local DOM checked getters/forwarding (`engine::value` narrow/unsigned/container getters, `engine::document` root predicates/`as_*`/`raw`) and `ondemand::owning_document` forwarding (`valid`, `token_count`, `duplicate_policy`, `index`, character-array lookups). Keep `value::get<T>` in `reflect.json` for module layering. |
 | [#596](https://github.com/wilkolbrzym/reflect/issues/596) | Additive | Complete `dom::parser` overload symmetry for padded inputs/options across `parse`, `parse_into`, `validate`, `is_valid`, `parse_many`, and `validate_many`; document padded-entry-point 64-byte readability and masking contracts. |
-| [#597](https://github.com/wilkolbrzym/reflect/issues/597) | Experimental | Decide stable `lazy_scan` return shapes and allocation-failure contract before removing experimental status. |
+| [#597](https://github.com/wilkolbrzym/reflect/issues/597) | Experimental | Decided chosen `lazy_scan` contract: keep `find_field`/`find_field_unordered`/`at_index` as `result<optional<view>>`, `count_elements()` as `noexcept result<size_t>`, and `root()` as `result<view>` consuming the root event; align strings with on-demand (`as_string()` is `noexcept` and returns empty on allocation/decode failure, `get_string()` propagates `std::bad_alloc`). Migration: replace callers catching allocation/decode exceptions from `as_string()` with `get_string()`; module remains experimental. See [json/lazy_scan.md](json/lazy_scan.md) and [usage/lazy-scan.md](../usage/lazy-scan.md). |
 
 ## Verification
 
-This update changes documentation only. Verification consists of:
+The original review update changed documentation only; its verification was:
 
 - Checking every behavior statement against the current source and focused
   tests (`tests/engine/test_engine.cpp`, `tests/ondemand/test_ondemand.cpp`,

@@ -136,7 +136,11 @@ Almost every fallible API returns `reflect::engine::result<T>` (an alias for
 `std::expected<T, reflect::engine::error>`). Malformed input and conversion
 failures are values, never exceptions. Allocation failures can still
 propagate as `std::bad_alloc`, except read allocation failures in
-`reflect.json.io`, which are returned as `custom` errors. Documented
+`reflect.json.io`, which are returned as `custom` errors. The experimental
+`reflect.json.lazy_scan` module documents its chosen string contract in
+[json/lazy_scan.md](json/lazy_scan.md): `as_string()` is `noexcept` and
+returns empty on allocation failure, while `get_string()` propagates
+`std::bad_alloc`. Documented
 reflection conversion exceptions are serializing an enum value absent from its
 `reflect_enum` table (`std::invalid_argument`) and serializing a value nested
 beyond `engine::reflection_max_depth` (4096) (`std::length_error` with
