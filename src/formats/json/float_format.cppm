@@ -315,8 +315,10 @@ inline uint128_value umul192_hi128(std::uint64_t x_hi, std::uint64_t x_lo,
 }
 
 struct decimal64 {
-  std::uint64_t mantissa;
+  std::uint64_t significand;
   std::int32_t exponent;
+  std::uint32_t last_digit;
+  bool has_last_digit;
 };
 
 // Converts a finite nonzero binary64 to its shortest round-trip decimal. The
@@ -379,7 +381,7 @@ inline decimal64 shortest_decimal64(std::uint64_t fraction_bits,
     digit = (fractional + offset) >> 60U;
     has_last_digit = (round_up + round_down) == 0;
   }
-  return {integral * 10ULL + (has_last_digit ? digit : 0ULL), dec_exp};
+  return {integral, dec_exp, static_cast<std::uint32_t>(digit), has_last_digit};
 }
 
 // Converts a finite nonzero binary32 to its shortest round-trip decimal with
@@ -443,7 +445,7 @@ inline decimal64 shortest_decimal32(std::uint32_t fraction_bits,
         fractional + offset) >> 28U;
     has_last_digit = (round_up + round_down) == 0;
   }
-  return {integral * 10ULL + (has_last_digit ? digit : 0ULL), dec_exp};
+  return {integral, dec_exp, static_cast<std::uint32_t>(digit), has_last_digit};
 }
 
 inline constexpr std::uint32_t div10000_sig = 0xD1B71759U;
@@ -708,6 +710,40 @@ REFLECT_FLOAT_ALWAYS_INLINE formatted_decimal format_decimal_digits32(
 #endif
 }
 
+// Writes the significant decimal digits of a nonzero 16-digit significand
+// below 10**16. The full 128-bit field is converted in one BCD pass, and the
+// leading/trailing zero bounds come from the packed nonzero mask.
+template <class Wide>
+REFLECT_FLOAT_ALWAYS_INLINE formatted_decimal format_decimal_digits16(
+    std::uint64_t value, char* buffer) noexcept {
+#if defined(__SSE2__)
+  const std::uint64_t high = value / 100000000ULL;
+  const std::uint32_t low =
+      static_cast<std::uint32_t>(value - high * 100000000ULL);
+  const std::uint32_t middle = static_cast<std::uint32_t>(high);
+  const __m128i bcd = decimal_digits16(middle, low);
+  const std::uint32_t mask = static_cast<std::uint32_t>(_mm_movemask_epi8(
+      _mm_cmpgt_epi8(bcd, _mm_setzero_si128())));
+  const __m128i ascii = _mm_or_si128(bcd, _mm_set1_epi8('0'));
+#if defined(__GNUC__) || defined(__clang__)
+  __builtin_memcpy(buffer + 1, &ascii, sizeof(ascii));
+#else
+  std::memcpy(buffer + 1, &ascii, sizeof(ascii));
+#endif
+  if (mask == 0U) {
+    buffer[1] = '0';
+    return {buffer + 1, 1U, 0U};
+  }
+  const std::uint32_t lead =
+      static_cast<std::uint32_t>(std::countr_zero(mask));
+  const std::uint32_t last =
+      31U - static_cast<std::uint32_t>(std::countl_zero(mask));
+  return {buffer + 1 + lead, last - lead + 1U, 15U - last};
+#else
+  return format_decimal_digits<Wide>(value, buffer);
+#endif
+}
+
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
@@ -899,12 +935,26 @@ inline char* write_double_impl(char* out, double value) noexcept {
 
   char digits[24] = {};
   const formatted_decimal formatted =
-      format_decimal_digits<Wide>(decimal.mantissa, digits);
-  const std::uint32_t trailing = formatted.trailing_zeros;
-  const std::int32_t exponent =
-      decimal.exponent + static_cast<std::int32_t>(trailing);
-  const char* const first = formatted.first;
-  const std::uint32_t length = formatted.length;
+      format_decimal_digits16<Wide>(decimal.significand, digits);
+  const char* first = formatted.first;
+  std::uint32_t length = formatted.length;
+  std::int32_t exponent;
+  if (decimal.has_last_digit && decimal.last_digit != 0U) {
+    exponent = decimal.exponent;
+    if (decimal.significand == 0ULL) {
+      digits[0] = static_cast<char>('0' + decimal.last_digit);
+      first = digits;
+      length = 1U;
+    } else {
+      char* const tail = const_cast<char*>(first) + length +
+                         formatted.trailing_zeros;
+      *tail = static_cast<char>('0' + decimal.last_digit);
+      length = length + formatted.trailing_zeros + 1U;
+    }
+  } else {
+    exponent = decimal.exponent +
+               static_cast<std::int32_t>(formatted.trailing_zeros) + 1;
+  }
   if (use_fixed_format(length, exponent) && exponent >= 0) {
     std::int32_t e2;
     std::uint64_t m2;
@@ -924,8 +974,15 @@ inline char* write_double_impl(char* out, double value) noexcept {
     if (negative) {
       *out++ = '-';
     }
-    const std::uint64_t mantissa =
-        divide_by_pow10<Wide>(decimal.mantissa, trailing);
+    std::uint64_t mantissa;
+    if (decimal.has_last_digit && decimal.last_digit != 0U) {
+      mantissa = decimal.significand == 0ULL
+                     ? decimal.last_digit
+                     : decimal.significand * 10ULL + decimal.last_digit;
+    } else {
+      mantissa = divide_by_pow10<Wide>(decimal.significand,
+                                       formatted.trailing_zeros);
+    }
     const Wide shortest_integer =
         static_cast<Wide>(mantissa) *
         pow10_u64[static_cast<std::uint32_t>(exponent)];
@@ -991,12 +1048,26 @@ inline char* write_float_impl(char* out, float value) noexcept {
   char digits[24] = {};
   const formatted_decimal formatted =
       format_decimal_digits32<Wide>(
-          static_cast<std::uint32_t>(decimal.mantissa), digits);
-  const std::uint32_t trailing = formatted.trailing_zeros;
-  const std::int32_t exponent =
-      decimal.exponent + static_cast<std::int32_t>(trailing);
-  const char* const first = formatted.first;
-  const std::uint32_t length = formatted.length;
+          static_cast<std::uint32_t>(decimal.significand), digits);
+  const char* first = formatted.first;
+  std::uint32_t length = formatted.length;
+  std::int32_t exponent;
+  if (decimal.has_last_digit && decimal.last_digit != 0U) {
+    exponent = decimal.exponent;
+    if (decimal.significand == 0ULL) {
+      digits[0] = static_cast<char>('0' + decimal.last_digit);
+      first = digits;
+      length = 1U;
+    } else {
+      char* const tail = const_cast<char*>(first) + length +
+                         formatted.trailing_zeros;
+      *tail = static_cast<char>('0' + decimal.last_digit);
+      length = length + formatted.trailing_zeros + 1U;
+    }
+  } else {
+    exponent = decimal.exponent +
+               static_cast<std::int32_t>(formatted.trailing_zeros) + 1;
+  }
   if (use_fixed_format(length, exponent) && exponent >= 0) {
     std::int32_t e2;
     std::uint32_t m2;
@@ -1016,8 +1087,15 @@ inline char* write_float_impl(char* out, float value) noexcept {
     if (negative) {
       *out++ = '-';
     }
-    const std::uint64_t mantissa =
-        divide_by_pow10<Wide>(decimal.mantissa, trailing);
+    std::uint64_t mantissa;
+    if (decimal.has_last_digit && decimal.last_digit != 0U) {
+      mantissa = decimal.significand == 0ULL
+                     ? decimal.last_digit
+                     : decimal.significand * 10ULL + decimal.last_digit;
+    } else {
+      mantissa = divide_by_pow10<Wide>(decimal.significand,
+                                       formatted.trailing_zeros);
+    }
     const Wide shortest_integer =
         static_cast<Wide>(mantissa) *
         pow10_u64[static_cast<std::uint32_t>(exponent)];
