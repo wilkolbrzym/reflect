@@ -86,6 +86,41 @@ void expect_documents_equal(const document& actual, const document& expected,
   }
 }
 
+bool same_parse_options(const parse_options& left,
+                        const parse_options& right) {
+  return left.max_depth == right.max_depth &&
+         left.allow_trailing == right.allow_trailing &&
+         left.validate_utf8 == right.validate_utf8 &&
+         left.duplicates == right.duplicates;
+}
+
+void expect_streams_equal(document_stream actual, document_stream expected,
+                          std::string_view what) {
+  std::size_t index = 0;
+  for (;;) {
+    auto next = actual.next();
+    auto want = expected.next();
+    if (next.has_value() != want.has_value()) {
+      fail(std::string{what} + ": stream error mismatch");
+    }
+    if (!next) {
+      expect_errors_equal(next.error(), want.error(), what);
+      return;
+    }
+    if (!*next != !*want) {
+      fail(std::string{what} + ": stream document count mismatch");
+    }
+    if (!*next) {
+      return;
+    }
+    check_eq((*next)->index(), index);
+    check_eq((*want)->index(), index);
+    check_eq((*next)->offset(), (*want)->offset());
+    check_eq((*next)->source(), (*want)->source());
+    ++index;
+  }
+}
+
 void expect_parse_parity(std::string_view input,
                          const parse_options& options, parser& facade,
                          std::string_view what) {
@@ -1806,6 +1841,472 @@ class guarded_payload {
       check_paths(build_nested_arrays(1024), deep, "deep 1024");
       check_paths(build_nested_arrays(1025), deep, "deep 1025");
       check_paths(build_nested_arrays(513), parse_options{}, "deep 513");
+    }};
+
+// @test dom.parser.parse_into_overload_matrix
+[[maybe_unused]] static const registrar
+    test_dom_parser_parse_into_overload_matrix{
+        "dom.parser.parse_into_overload_matrix", [] {
+      parser facade;
+      parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      parse_options reject_duplicates;
+      reject_duplicates.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      parse_options allow_trailing;
+      allow_trailing.allow_trailing = true;
+      parse_options lenient_utf8;
+      lenient_utf8.validate_utf8 = false;
+      parse_options shallow;
+      shallow.max_depth = 1;
+      const parse_options option_variants[] = {
+          parse_options{}, first_wins, reject_duplicates, allow_trailing,
+          lenient_utf8, shallow};
+
+      std::string bad_utf8 = "\"";
+      bad_utf8.push_back(static_cast<char>(0xC3));
+      bad_utf8.push_back('"');
+      const std::vector<std::string> inputs = {
+          "null",
+          "{\"k\":1,\"k\":2}",
+          "{\"a\":[1,true,null],\"b\":\"x\\ny\"}",
+          "{\"a\":1} trailing",
+          "{} trailing",
+          "{\"a\":}",
+          "{\"a\":1,}",
+          "[]",
+          bad_utf8,
+          build_large_records(32),
+      };
+
+      const auto check_matrix = [&](const std::string& input,
+                                    const parse_options& stored,
+                                    const parse_options& effective,
+                                    bool explicit_options,
+                                    std::string_view what) {
+        auto baseline = reflect::json::parse(input, effective);
+        const padded_string padded{std::string_view{input}};
+        const padded_string_view view{padded};
+        facade.set_options(stored);
+
+        auto check_doc = [&](const auto& actual, std::string_view path) {
+          if (actual.has_value() != baseline.has_value()) {
+            fail(std::string{what} + " " + std::string{path} +
+                 ": success mismatch for " + quote(input));
+          }
+          if (baseline) {
+            expect_documents_equal(*actual, *baseline,
+                                   std::string{what} + " " +
+                                       std::string{path});
+          } else {
+            expect_errors_equal(actual.error(), baseline.error(),
+                                std::string{what} + " " +
+                                    std::string{path});
+          }
+        };
+        auto check_slot = [&](const auto& result, const document& slot,
+                              std::string_view path) {
+          if (result.has_value() != baseline.has_value()) {
+            fail(std::string{what} + " " + std::string{path} +
+                 ": success mismatch for " + quote(input));
+          }
+          if (baseline) {
+            expect_documents_equal(slot, *baseline,
+                                   std::string{what} + " " +
+                                       std::string{path});
+          } else {
+            expect_errors_equal(result.error(), baseline.error(),
+                                std::string{what} + " " +
+                                    std::string{path});
+            check(slot.empty(),
+                  std::string{what} + " " + std::string{path} +
+                      ": failed parse_into must reset slot");
+          }
+        };
+        auto run_into = [&](auto&& call, std::string_view path) {
+          document slot;
+          auto result = call(slot);
+          check_slot(result, slot, path);
+        };
+
+        if (explicit_options) {
+          check_doc(facade.parse(input, effective), "parse(string_view)");
+          check_doc(facade.parse(padded, effective), "parse(padded_string)");
+          check_doc(facade.parse(view, effective), "parse(padded_string_view)");
+          run_into(
+              [&](document& slot) {
+                return facade.parse_into(slot, input, effective);
+              },
+              "parse_into(string_view)");
+          run_into(
+              [&](document& slot) {
+                return facade.parse_into(slot, padded, effective);
+              },
+              "parse_into(padded_string)");
+          run_into(
+              [&](document& slot) {
+                return facade.parse_into(slot, view, effective);
+              },
+              "parse_into(padded_string_view)");
+        } else {
+          check_doc(facade.parse(input), "parse(string_view)");
+          check_doc(facade.parse(padded), "parse(padded_string)");
+          check_doc(facade.parse(view), "parse(padded_string_view)");
+          run_into(
+              [&](document& slot) { return facade.parse_into(slot, input); },
+              "parse_into(string_view)");
+          run_into(
+              [&](document& slot) { return facade.parse_into(slot, padded); },
+              "parse_into(padded_string)");
+          run_into(
+              [&](document& slot) { return facade.parse_into(slot, view); },
+              "parse_into(padded_string_view)");
+        }
+        check(same_parse_options(facade.options(), stored),
+              std::string{what} + ": overloads must not mutate stored options");
+      };
+
+      const parse_options defaults{};
+      for (const std::string& input : inputs) {
+        for (const parse_options& options : option_variants) {
+          check_matrix(input, defaults, options, true, "explicit");
+          check_matrix(input, options, options, false, "stored");
+          check_matrix(input, options, defaults, true,
+                       "explicit override");
+        }
+      }
+
+      // Padded string overload reuses the output slot capacity like the
+      // string_view and padded view forms.
+      facade.set_options(parse_options{});
+      const std::string large = build_large_records(64);
+      const padded_string padded_large{std::string_view{large}};
+      document out;
+      auto first = facade.parse_into(out, padded_large);
+      if (!first) {
+        fail("padded_string parse_into failed");
+      }
+      const std::size_t capacity = out.capacity();
+      auto repeat = facade.parse_into(out, padded_large);
+      if (!repeat) {
+        fail("repeated padded_string parse_into failed");
+      }
+      check_eq(out.capacity(), capacity);
+      check_eq(out.root().size(), std::size_t{64});
+    }};
+
+// @test dom.parser.validate_overload_matrix
+[[maybe_unused]] static const registrar
+    test_dom_parser_validate_overload_matrix{
+        "dom.parser.validate_overload_matrix", [] {
+      parser facade;
+      parse_options reject_duplicates;
+      reject_duplicates.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      parse_options allow_trailing;
+      allow_trailing.allow_trailing = true;
+      parse_options lenient_utf8;
+      lenient_utf8.validate_utf8 = false;
+      parse_options shallow;
+      shallow.max_depth = 1;
+      parse_options deep;
+      deep.max_depth = 4096;
+      const parse_options option_variants[] = {
+          parse_options{}, reject_duplicates, first_wins, allow_trailing,
+          lenient_utf8, shallow, deep};
+
+      std::string bad_utf8 = "\"";
+      bad_utf8.push_back(static_cast<char>(0xC3));
+      bad_utf8.push_back('"');
+      const std::vector<std::string> inputs = {
+          "null",
+          "{\"a\":[1,2,3]}",
+          "{\"k\":1,\"k\":2}",
+          "{\"a\":1} trailing",
+          "{} trailing",
+          "{\"a\":}",
+          "{\"a\":1,}",
+          "1e999",
+          "1e-999",
+          "[]",
+          bad_utf8,
+          build_nested_arrays(513),
+          build_nested_arrays(1025),
+      };
+
+      const auto check_matrix = [&](const std::string& input,
+                                    const parse_options& stored,
+                                    const parse_options& effective,
+                                    bool explicit_options,
+                                    std::string_view what) {
+        auto baseline = reflect::json::validate(input, effective);
+        auto dom_baseline = reflect::json::parse(input, effective);
+        const padded_string padded{std::string_view{input}};
+        const padded_string_view view{padded};
+        facade.set_options(stored);
+
+        auto check_void = [&](const auto& actual, std::string_view path) {
+          const std::string label =
+              std::string{what} + " " + std::string{path};
+          if (actual.has_value() != baseline.has_value()) {
+            fail(label + ": validate success mismatch for " + quote(input));
+          }
+          if (!actual) {
+            expect_errors_equal(actual.error(), baseline.error(), label);
+          }
+        };
+        auto check_bool = [&](bool actual, std::string_view path) {
+          if (actual != baseline.has_value()) {
+            fail(std::string{what} + " " + std::string{path} +
+                 ": is_valid mismatch for " + quote(input));
+          }
+        };
+        auto check_dom = [&](const auto& actual, std::string_view path) {
+          const std::string label =
+              std::string{what} + " " + std::string{path};
+          if (actual.has_value() != dom_baseline.has_value()) {
+            fail(label + ": validate_dom success mismatch for " +
+                 quote(input));
+          }
+          if (!actual) {
+            expect_errors_equal(actual.error(), dom_baseline.error(), label);
+          }
+        };
+
+        if (explicit_options) {
+          check_void(facade.validate(input, effective),
+                     "validate(string_view)");
+          check_void(facade.validate(padded, effective),
+                     "validate(padded_string)");
+          check_void(facade.validate(view, effective),
+                     "validate(padded_string_view)");
+          check_bool(facade.is_valid(input, effective),
+                     "is_valid(string_view)");
+          check_bool(facade.is_valid(padded, effective),
+                     "is_valid(padded_string)");
+          check_bool(facade.is_valid(view, effective),
+                     "is_valid(padded_string_view)");
+          check_dom(facade.validate_dom(input, effective),
+                    "validate_dom(string_view)");
+          check_dom(facade.validate_dom(padded, effective),
+                    "validate_dom(padded_string)");
+          check_dom(facade.validate_dom(view, effective),
+                    "validate_dom(padded_string_view)");
+        } else {
+          check_void(facade.validate(input), "validate(string_view)");
+          check_void(facade.validate(padded), "validate(padded_string)");
+          check_void(facade.validate(view), "validate(padded_string_view)");
+          check_bool(facade.is_valid(input), "is_valid(string_view)");
+          check_bool(facade.is_valid(padded), "is_valid(padded_string)");
+          check_bool(facade.is_valid(view), "is_valid(padded_string_view)");
+          check_dom(facade.validate_dom(input), "validate_dom(string_view)");
+          check_dom(facade.validate_dom(padded),
+                    "validate_dom(padded_string)");
+          check_dom(facade.validate_dom(view),
+                    "validate_dom(padded_string_view)");
+        }
+        check(same_parse_options(facade.options(), stored),
+              std::string{what} + ": overloads must not mutate stored options");
+      };
+
+      const parse_options defaults{};
+      for (const std::string& input : inputs) {
+        for (const parse_options& options : option_variants) {
+          check_matrix(input, defaults, options, true, "explicit");
+          check_matrix(input, options, options, false, "stored");
+          check_matrix(input, options, defaults, true,
+                       "explicit override");
+        }
+      }
+
+      // Garbage padding is masked or ignored by validation overloads.
+      const std::string input = "{\"padded\":true}";
+      std::string storage(input.size() + padded_string::padding_bytes, '\0');
+      std::memcpy(storage.data(), input.data(), input.size());
+      for (std::size_t i = input.size(); i < storage.size(); ++i) {
+        storage[i] = static_cast<char>((i % 2 == 0) ? 0xFF : '"');
+      }
+      const padded_string_view junk =
+          padded_string_view::borrow(storage.data(), input.size());
+      auto baseline = reflect::json::validate(input);
+      auto via_junk = facade.validate(junk);
+      if (baseline.has_value() != via_junk.has_value()) {
+        fail("garbage-padded validate success mismatch");
+      }
+      if (!baseline) {
+        expect_errors_equal(via_junk.error(), baseline.error(),
+                            "garbage-padded validate error");
+      }
+      check(facade.is_valid(junk), "garbage-padded is_valid failed");
+      if (!facade.validate_dom(junk)) {
+        fail("garbage-padded validate_dom failed");
+      }
+    }};
+
+// @test dom.parser.many_overload_matrix
+[[maybe_unused]] static const registrar test_dom_parser_many_overload_matrix{
+    "dom.parser.many_overload_matrix", [] {
+      parser facade;
+      parse_options first_wins;
+      first_wins.duplicates =
+          reflect::engine::format::duplicate_keys::first_wins;
+      parse_options reject_duplicates;
+      reject_duplicates.duplicates =
+          reflect::engine::format::duplicate_keys::reject;
+      const parse_options option_variants[] = {
+          parse_options{}, first_wins, reject_duplicates};
+
+      struct stream_case {
+        std::string input;
+        stream_format format;
+      };
+      const std::vector<stream_case> cases = {
+          {"{\"a\":1} [2,3] \"x\" true null -4.5e1",
+           stream_format::whitespace_delimited},
+          {"{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n\n",
+           stream_format::newline_delimited},
+          {" [1, 2, {\"x\":3}] ", stream_format::comma_delimited_array},
+          {"{\"a\":1}\n{\"b\":}\n", stream_format::newline_delimited},
+          {"{\"a\":1}\n{\"a\":1,\"a\":2}\n",
+           stream_format::newline_delimited},
+          {"", stream_format::whitespace_delimited},
+          {"  \n\t ", stream_format::whitespace_delimited},
+      };
+
+      const auto check_matrix = [&](const std::string& input,
+                                    const stream_options& effective,
+                                    const parse_options& stored,
+                                    int mode,
+                                    std::string_view what) {
+        const padded_string padded{std::string_view{input}};
+        const padded_string_view view{padded};
+        facade.set_options(stored);
+
+        auto check_stream = [&](document_stream actual,
+                                std::string_view path) {
+          document_stream baseline =
+              reflect::json::stream::parse_many(input, effective);
+          expect_streams_equal(std::move(actual), std::move(baseline),
+                               std::string{what} + " " +
+                                   std::string{path});
+        };
+        auto check_count = [&](const auto& actual, std::string_view path) {
+          const std::string label =
+              std::string{what} + " " + std::string{path};
+          auto expected = reflect::json::validate_many(input, effective);
+          if (actual.has_value() != expected.has_value()) {
+            fail(label + ": validate_many success mismatch for " +
+                 quote(input));
+          }
+          if (actual) {
+            if (*actual != *expected) {
+              fail(label + ": validate_many count mismatch");
+            }
+          } else {
+            expect_errors_equal(actual.error(), expected.error(), label);
+          }
+        };
+
+        if (mode == 0) {
+          check_stream(facade.parse_many(input), "parse_many(string_view)");
+          check_stream(facade.parse_many(padded),
+                       "parse_many(padded_string)");
+          check_stream(facade.parse_many(view),
+                       "parse_many(padded_string_view)");
+          check_count(facade.validate_many(input),
+                      "validate_many(string_view)");
+          check_count(facade.validate_many(padded),
+                      "validate_many(padded_string)");
+          check_count(facade.validate_many(view),
+                      "validate_many(padded_string_view)");
+        } else if (mode == 1) {
+          check_stream(facade.parse_many(input, effective.format),
+                       "parse_many(string_view, format)");
+          check_stream(facade.parse_many(padded, effective.format),
+                       "parse_many(padded_string, format)");
+          check_stream(facade.parse_many(view, effective.format),
+                       "parse_many(padded_string_view, format)");
+          check_count(facade.validate_many(input, effective.format),
+                      "validate_many(string_view, format)");
+          check_count(facade.validate_many(padded, effective.format),
+                      "validate_many(padded_string, format)");
+          check_count(facade.validate_many(view, effective.format),
+                      "validate_many(padded_string_view, format)");
+        } else {
+          check_stream(facade.parse_many(input, effective),
+                       "parse_many(string_view, options)");
+          check_stream(facade.parse_many(padded, effective),
+                       "parse_many(padded_string, options)");
+          check_stream(facade.parse_many(view, effective),
+                       "parse_many(padded_string_view, options)");
+          check_count(facade.validate_many(input, effective),
+                      "validate_many(string_view, options)");
+          check_count(facade.validate_many(padded, effective),
+                      "validate_many(padded_string, options)");
+          check_count(facade.validate_many(view, effective),
+                      "validate_many(padded_string_view, options)");
+        }
+        check(same_parse_options(facade.options(), stored),
+              std::string{what} + ": overloads must not mutate stored options");
+      };
+
+      for (const stream_case& item : cases) {
+        for (const parse_options& options : option_variants) {
+          stream_options stored_default;
+          stored_default.format = stream_format::whitespace_delimited;
+          stored_default.value_options = options;
+          check_matrix(item.input, stored_default, options, 0,
+                       "stored default format");
+
+          stream_options stored_format;
+          stored_format.format = item.format;
+          stored_format.value_options = options;
+          check_matrix(item.input, stored_format, options, 1,
+                       "stored format");
+        }
+
+        // Explicit stream_options must take precedence over stored parser
+        // options without mutating them.
+        stream_options explicit_permissive;
+        explicit_permissive.format = item.format;
+        explicit_permissive.value_options = parse_options{};
+        check_matrix(item.input, explicit_permissive, reject_duplicates, 2,
+                     "explicit permissive override");
+
+        stream_options explicit_reject;
+        explicit_reject.format = item.format;
+        explicit_reject.value_options = reject_duplicates;
+        check_matrix(item.input, explicit_reject, parse_options{}, 2,
+                     "explicit reject override");
+      }
+
+      // Garbage padding is ignored by stream framing and validation.
+      const std::string input = "{\"padded\":1}\n{\"padded\":2}\n";
+      std::string storage(input.size() + padded_string::padding_bytes, '\0');
+      std::memcpy(storage.data(), input.data(), input.size());
+      for (std::size_t i = input.size(); i < storage.size(); ++i) {
+        storage[i] = static_cast<char>((i % 2 == 0) ? 0xFF : '}');
+      }
+      const padded_string_view junk =
+          padded_string_view::borrow(storage.data(), input.size());
+      stream_options line_options;
+      line_options.format = stream_format::newline_delimited;
+      expect_streams_equal(
+          facade.parse_many(junk, line_options),
+          reflect::json::stream::parse_many(input, line_options),
+          "garbage-padded parse_many");
+      auto junk_count = facade.validate_many(junk, line_options);
+      auto expected_count =
+          reflect::json::validate_many(input, line_options);
+      if (!junk_count || !expected_count) {
+        fail("garbage-padded validate_many failed");
+      }
+      check_eq(*junk_count, *expected_count);
+      check_eq(*junk_count, std::size_t{2});
     }};
 
 }  // namespace
