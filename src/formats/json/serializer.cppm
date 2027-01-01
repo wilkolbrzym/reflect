@@ -1436,8 +1436,8 @@ REFLECT_SERIALIZER_INLINE void append_int64(output_buffer& out,
 }
 
 // Writes a signed unsigned integer in [0, 100000).
-REFLECT_SERIALIZER_INLINE void append_small_integer(output_buffer& out,
-                                                    bool negative,
+template <class Sink>
+REFLECT_SERIALIZER_INLINE void append_small_integer(Sink& out, bool negative,
                                                     std::uint32_t value) {
   char* const start = out.reserve_head(8U);
   char* cursor = start;
@@ -1450,8 +1450,8 @@ REFLECT_SERIALIZER_INLINE void append_small_integer(output_buffer& out,
 
 // Writes a signed fixed decimal with two fractional digits, trimming a
 // trailing fractional zero so the spelling stays shortest.
-REFLECT_SERIALIZER_INLINE void append_hundredths(output_buffer& out,
-                                                 bool negative,
+template <class Sink>
+REFLECT_SERIALIZER_INLINE void append_hundredths(Sink& out, bool negative,
                                                  std::uint32_t hundredths) {
   char* const start = out.reserve_head(16U);
   char* cursor = start;
@@ -1478,8 +1478,8 @@ REFLECT_SERIALIZER_INLINE void append_hundredths(output_buffer& out,
 // and the caller restricts the magnitude below 100000, where the fixed decimal
 // spelling matches the one std::to_chars(general) chooses. Returns false when
 // the general routine is required.
-REFLECT_SERIALIZER_INLINE bool append_double_small(output_buffer& out,
-                                                   double number,
+template <class Sink>
+REFLECT_SERIALIZER_INLINE bool append_double_small(Sink& out, double number,
                                                    double magnitude) {
   const bool negative = std::signbit(number);
   if (magnitude < 0.005) {
@@ -1503,13 +1503,10 @@ REFLECT_SERIALIZER_INLINE bool append_double_small(output_buffer& out,
   return true;
 }
 
-REFLECT_SERIALIZER_INLINE bool append_float_small(output_buffer& out,
-                                                  float number) {
+template <class Sink>
+REFLECT_SERIALIZER_INLINE bool append_float_small(Sink& out, float number,
+                                                  float magnitude) {
   const bool negative = std::signbit(number);
-  const float magnitude = negative ? -number : number;
-  if (!(magnitude < 100000.0F)) {
-    return false;
-  }
   if (magnitude < 0.005F) {
     if (magnitude != 0.0F) {
       return false;
@@ -1530,6 +1527,20 @@ REFLECT_SERIALIZER_INLINE bool append_float_small(output_buffer& out,
   append_hundredths(out, negative, hundredths);
   return true;
 }
+
+// Fixed-capacity sink for formatting a single scalar value without staging
+// through output_buffer. Scalar spellings need at most 32 bytes.
+struct scalar_number_buffer {
+  char* cursor;
+
+  REFLECT_SERIALIZER_INLINE char* reserve_head(std::size_t) noexcept {
+    return cursor;
+  }
+
+  REFLECT_SERIALIZER_INLINE void commit(char* position) noexcept {
+    cursor = position;
+  }
+};
 
 // Out-of-line general conversion keeps each serializer call site compact and
 // gives the shortest formatter a single call site to inline its helpers into.
@@ -1555,16 +1566,57 @@ REFLECT_SERIALIZER_INLINE void append_double(output_buffer& out,
 }
 
 REFLECT_SERIALIZER_INLINE REFLECT_SERIALIZER_FLATTEN void append_float(output_buffer& out, float number) {
-  if (!std::isfinite(number)) {
+  const float magnitude = std::fabs(number);
+  if (magnitude < 100000.0F) {
+    if (append_float_small(out, number, magnitude)) {
+      return;
+    }
+  } else if (!(magnitude < std::numeric_limits<float>::infinity())) {
     out.write_bytes("null", 4U);
-    return;
-  }
-  if (append_float_small(out, number)) {
     return;
   }
   char* const start = out.reserve_head(32U);
   char* const end = write_float_decimal(start, number);
   out.commit(end);
+}
+
+// Direct scalar writers append into the destination string without constructing
+// an output_buffer or typed serializer object for a single value. They emit
+// exactly the same bytes as append_float/append_double.
+REFLECT_SERIALIZER_NOINLINE REFLECT_SERIALIZER_FLATTEN void append_double_direct(
+    std::string& out, double number) {
+  REFLECT_SERIALIZER_UNINITIALIZED char buffer[32];
+  scalar_number_buffer staged{buffer};
+  const double magnitude = std::fabs(number);
+  if (magnitude < 100000.0) {
+    if (append_double_small(staged, number, magnitude)) {
+      out.append(buffer, static_cast<std::size_t>(staged.cursor - buffer));
+      return;
+    }
+  } else if (!(magnitude < std::numeric_limits<double>::infinity())) {
+    out.append("null", 4U);
+    return;
+  }
+  char* const end = write_double_decimal(buffer, number);
+  out.append(buffer, static_cast<std::size_t>(end - buffer));
+}
+
+REFLECT_SERIALIZER_NOINLINE REFLECT_SERIALIZER_FLATTEN void append_float_direct(
+    std::string& out, float number) {
+  REFLECT_SERIALIZER_UNINITIALIZED char buffer[32];
+  scalar_number_buffer staged{buffer};
+  const float magnitude = std::fabs(number);
+  if (magnitude < 100000.0F) {
+    if (append_float_small(staged, number, magnitude)) {
+      out.append(buffer, static_cast<std::size_t>(staged.cursor - buffer));
+      return;
+    }
+  } else if (!(magnitude < std::numeric_limits<float>::infinity())) {
+    out.append("null", 4U);
+    return;
+  }
+  char* const end = write_float_decimal(buffer, number);
+  out.append(buffer, static_cast<std::size_t>(end - buffer));
 }
 
 template <bool Pretty, bool EscapeNonAscii>
@@ -2799,6 +2851,12 @@ REFLECT_SERIALIZER_INLINE void write_typed_into(std::string& out,
       append_int64_direct(out, static_cast<std::int64_t>(input));
       return;
     }
+  } else if constexpr (std::is_same_v<bare, float>) {
+    append_float_direct(out, input);
+    return;
+  } else if constexpr (std::is_same_v<bare, double>) {
+    append_double_direct(out, input);
+    return;
   } else if constexpr (std::is_same_v<bare, std::string> ||
                        std::is_same_v<bare, std::string_view>) {
     const std::string_view text{input};
