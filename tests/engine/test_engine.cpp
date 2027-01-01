@@ -2825,4 +2825,30 @@ std::uint64_t hash_value_tree(const value& node, std::uint64_t hash) {
       check_eq(next.root()["marker"].as_int64(), std::int64_t{9});
     }};
 
+// @test engine.error.has_location
+[[maybe_unused]] static const registrar test_engine_error_has_location{
+    "engine.error.has_location", [] {
+      reflect::engine::error unlocated;
+      check(!unlocated.has_location(), "default error is unlocated");
+      reflect::engine::locate_error(std::string_view{}, unlocated);
+      check(unlocated.has_location(), "located error reports location");
+      check_eq(unlocated.line, std::uint32_t{1});
+      check_eq(unlocated.column, std::uint32_t{1});
+
+      reflect::engine::error located_byte_zero{
+          0, "syntax", reflect::engine::error_code::syntax, 1, 1, {}};
+      check(located_byte_zero.has_location(),
+            "byte-zero located error has location");
+
+      builder b;
+      const document doc = b.finish(b.make_bool(true));
+      const auto mismatch = doc.get_int64();
+      check(!mismatch.has_value(), "bool get_int64 fails");
+      if (!mismatch) {
+        check(!mismatch.error().has_location(),
+              "checked access error is unlocated");
+        check_eq(mismatch.error().offset, std::size_t{0});
+      }
+    }};
+
 }  // namespace

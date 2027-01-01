@@ -190,6 +190,11 @@ struct error {
         line(line_value),
         column(column_value),
         path(std::move(path_value)) {}
+
+  // True when line/column were located. line == 0 is the unlocated sentinel;
+  // offset == 0 may be a real location at byte 0, so callers must not use
+  // offset alone to distinguish located and unlocated diagnostics.
+  bool has_location() const noexcept { return line != 0; }
 };
 
 // Next 1-based line number for error locations. Saturates at the maximum
@@ -2546,6 +2551,9 @@ class builder {
   void push_member_range(std::uint32_t key_offset, std::uint32_t key_length,
                          std::uint32_t value);
   std::uint32_t make_object_since(std::size_t mark);
+  // Drops member entries appended at or after mark. Marks beyond the current
+  // member count are ignored.
+  void truncate_members(std::size_t mark) noexcept;
 
   struct range_entry {
     std::uint32_t key_offset = 0;
@@ -3473,6 +3481,12 @@ REFLECT_ALWAYS_INLINE void builder::push_member_range(std::uint32_t key_offset,
   doc_.data().members_.push_back(entry);
 }
 
+REFLECT_ALWAYS_INLINE void builder::truncate_members(std::size_t mark) noexcept {
+  if (mark <= doc_.data().members_.size()) {
+    doc_.data().members_.resize(mark);
+  }
+}
+
 REFLECT_ALWAYS_INLINE std::uint32_t builder::make_object_since(std::size_t mark) {
   if (mark > detail::max_document_storage ||
       doc_.data().members_.size() > detail::max_document_storage) {
@@ -3499,7 +3513,7 @@ REFLECT_ALWAYS_INLINE std::size_t builder::member_count() const noexcept {
   return doc_.data().members_.size();
 }
 
-inline std::uint32_t builder::make_object_from_ranges(
+REFLECT_ALWAYS_INLINE std::uint32_t builder::make_object_from_ranges(
     const range_entry* entries, std::size_t count) {
   if (entries == nullptr) {
     count = 0;

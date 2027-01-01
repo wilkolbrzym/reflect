@@ -37,12 +37,17 @@ inline constexpr std::size_t max_pretty_indent = 65536U;
 - `escape_non_ascii`: emit non-ASCII code points as lowercase `\uXXXX`
   escapes, with surrogate pairs above `U+FFFF`. Invalid UTF-8 bytes are each
   escaped as `\u00XX` using the byte value. When false, valid non-ASCII UTF-8
-  bytes are passed through raw.
+  bytes are passed through raw. This field is the counterpart of
+  `clean::canonical_options::ascii_only`; a future breaking rename of
+  `ascii_only` to `escape_non_ascii` is planned with migration
+  `.ascii_only = true` -> `.escape_non_ascii = true`, but the field is not
+  renamed in this API.
 - `trailing_newline`: append one `\n` at the end of the output.
 
 ## Functions
 
 ```cpp
+engine::result<void> validate_write_options(const write_options& options);
 std::string stringify(const engine::document& doc,
                       const write_options& options = {});
 std::string stringify(const engine::value& root,
@@ -62,6 +67,20 @@ engine::result<std::string> try_stringify(
     const T& input, const write_options& options = {});
 ```
 
+- `validate_write_options(options)` validates options without serializing.
+  When `pretty` is true and `indent > max_pretty_indent`, it returns
+  `out_of_range` at offset 0, line 0, and column 0 with an empty path and
+  message `write_options::indent exceeds maximum supported value`, matching
+  the error returned by `try_stringify` and the bound enforced by the throwing
+  serializers. All other option values succeed; `indent` is ignored when
+  `pretty` is false. `clean::pretty` validates its separate `pretty_options`
+  with the same code, zero location, and bound, using message
+  `indent exceeds maximum supported value`. Callers that need a fallible
+  file-write path can call `validate_write_options(options)`, then either
+  `try_stringify(value, options)` (for supported typed values) or
+  `stringify(doc_or_value, options)` followed by `io::write_text_file`; the
+  existing `io::write_file` signatures remain unchanged and continue to
+  propagate the serializer exception.
 - `stringify(document)` serializes the root; a default-constructed document
   serializes as `null`.
 - `stringify(value)` serializes the value view; an invalid/default handle

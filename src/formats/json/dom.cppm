@@ -322,9 +322,17 @@ class parser {
     return reflect::json::parser::parse_into(out, input, options, workspace_);
   }
   engine::result<void> parse_into(document& out,
+                                  const padded_string& input) const {
+    return parse_into(out, padded_string_view{input});
+  }
+  engine::result<void> parse_into(document& out,
                                   padded_string_view input) const {
     return reflect::json::parser::parse_into_padded(out, input.view(),
                                                     options_, workspace_);
+  }
+  engine::result<void> parse_into(document& out, const padded_string& input,
+                                  const parse_options& options) const {
+    return parse_into(out, padded_string_view{input}, options);
   }
   engine::result<void> parse_into(document& out, padded_string_view input,
                                   const parse_options& options) const {
@@ -363,14 +371,34 @@ class parser {
   engine::result<void> validate(padded_string_view input) const {
     return validate(input.view());
   }
+  engine::result<void> validate(const padded_string& input,
+                                const parse_options& options) const {
+    return validate(input.view(), options);
+  }
+  engine::result<void> validate(padded_string_view input,
+                                const parse_options& options) const {
+    return validate(input.view(), options);
+  }
   bool is_valid(std::string_view input) const {
     return validate(input).has_value();
+  }
+  bool is_valid(std::string_view input,
+                const parse_options& options) const {
+    return validate(input, options).has_value();
   }
   bool is_valid(const padded_string& input) const {
     return is_valid(input.view());
   }
   bool is_valid(padded_string_view input) const {
     return is_valid(input.view());
+  }
+  bool is_valid(const padded_string& input,
+                const parse_options& options) const {
+    return validate(input, options).has_value();
+  }
+  bool is_valid(padded_string_view input,
+                const parse_options& options) const {
+    return validate(input, options).has_value();
   }
 
   // DOM-acceptance validation: runs the same parser path as parse() and
@@ -395,13 +423,29 @@ class parser {
   engine::result<void> validate_dom(padded_string_view input) const {
     return validate_dom(input.view());
   }
+  engine::result<void> validate_dom(const padded_string& input,
+                                    const parse_options& options) const {
+    return validate_dom(input.view(), options);
+  }
+  engine::result<void> validate_dom(padded_string_view input,
+                                    const parse_options& options) const {
+    return validate_dom(input.view(), options);
+  }
 
   // Lazily frame consecutive JSON values using the existing stream parser,
   // applying the stored parse_options to each document. Formats, framing,
   // per-document diagnostics (path "/<index>..."), and lazy error latching
-  // match reflect::json::parse_many.
+  // match reflect::json::parse_many. Padded overloads forward only the logical
+  // view() bytes to stream framing and never read padding; the padded input
+  // must stay alive and unmoved while the stream is in use.
   stream::document_stream parse_many(std::string_view input) const {
     return parse_many(input, stream::stream_format::whitespace_delimited);
+  }
+  stream::document_stream parse_many(const padded_string& input) const {
+    return parse_many(input.view());
+  }
+  stream::document_stream parse_many(padded_string_view input) const {
+    return parse_many(input.view());
   }
   stream::document_stream parse_many(std::string_view input,
                                      stream::stream_format format) const {
@@ -410,25 +454,64 @@ class parser {
     options.value_options = options_;
     return reflect::json::stream::parse_many(input, options);
   }
+  stream::document_stream parse_many(const padded_string& input,
+                                     stream::stream_format format) const {
+    return parse_many(input.view(), format);
+  }
+  stream::document_stream parse_many(padded_string_view input,
+                                     stream::stream_format format) const {
+    return parse_many(input.view(), format);
+  }
   // Uses the given stream_options unchanged; its value_options take
   // precedence over the parser's stored options.
   stream::document_stream parse_many(
       std::string_view input, const stream::stream_options& options) const {
     return reflect::json::stream::parse_many(input, options);
   }
+  stream::document_stream parse_many(
+      const padded_string& input, const stream::stream_options& options) const {
+    return parse_many(input.view(), options);
+  }
+  stream::document_stream parse_many(
+      padded_string_view input, const stream::stream_options& options) const {
+    return parse_many(input.view(), options);
+  }
 
   // Count and validate all documents in a stream with the stored options.
-  // Semantics and diagnostics match reflect::json::validate_many.
+  // Semantics and diagnostics match reflect::json::validate_many. Padded
+  // overloads forward only the logical view() bytes and never read padding.
   engine::result<std::size_t> validate_many(std::string_view input) const {
     return validate_many(input, stream::stream_format::whitespace_delimited);
+  }
+  engine::result<std::size_t> validate_many(const padded_string& input) const {
+    return validate_many(input.view());
+  }
+  engine::result<std::size_t> validate_many(padded_string_view input) const {
+    return validate_many(input.view());
   }
   engine::result<std::size_t> validate_many(std::string_view input,
                                             stream::stream_format format) const {
     return reflect::json::validate_many(input, format, options_);
   }
   engine::result<std::size_t> validate_many(
+      const padded_string& input, stream::stream_format format) const {
+    return validate_many(input.view(), format);
+  }
+  engine::result<std::size_t> validate_many(
+      padded_string_view input, stream::stream_format format) const {
+    return validate_many(input.view(), format);
+  }
+  engine::result<std::size_t> validate_many(
       std::string_view input, const stream::stream_options& options) const {
     return reflect::json::validate_many(input, options);
+  }
+  engine::result<std::size_t> validate_many(
+      const padded_string& input, const stream::stream_options& options) const {
+    return validate_many(input.view(), options);
+  }
+  engine::result<std::size_t> validate_many(
+      padded_string_view input, const stream::stream_options& options) const {
+    return validate_many(input.view(), options);
   }
 
  private:
