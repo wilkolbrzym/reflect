@@ -693,6 +693,7 @@ class owning_document {
   std::string_view input() const noexcept;
   std::size_t size() const noexcept;
   bool empty() const noexcept;
+  bool valid() const noexcept;
   value root() const noexcept;
   void rewind() const noexcept;
   value operator[](std::string_view key) const noexcept;
@@ -714,6 +715,11 @@ class owning_document {
   std::optional<value> find_field(std::string_view key) const noexcept;
   std::optional<value> find_field_unordered(
       std::string_view key) const noexcept;
+  template <std::size_t N>
+  std::optional<value> find_field(const char (&key)[N]) const noexcept;
+  template <std::size_t N>
+  std::optional<value> find_field_unordered(
+      const char (&key)[N]) const noexcept;
   object_lookup lookup() const noexcept;
   engine::kind type() const noexcept;
   std::string_view raw() const noexcept;
@@ -728,6 +734,9 @@ class owning_document {
   std::size_t count_elements() const noexcept;
   std::size_t current_depth() const noexcept;
   const char* current_location() const noexcept;
+  engine::format::duplicate_keys duplicate_policy() const noexcept;
+  const scanner::structural_index& index() const noexcept;
+  std::size_t token_count() const noexcept;
 
   engine::result<std::string_view> get_string() const;
   engine::result<std::int64_t> get_int64() const;
@@ -761,7 +770,10 @@ class owning_document {
 ```
 
 - `input()`, `size()`, and `empty()` refer to the owned input string. All other
-  methods mirror `document` root accessors and checked getters.
+  methods mirror `document` root accessors and checked getters, including
+  `valid()`, `token_count()`, `duplicate_policy()`, `index()`, and the
+  character-array `find_field`/`find_field_unordered` overloads (which treat
+  `key[N]` as an `N-1` byte key, so `""` is the empty key).
 - `owning_document` is created by `parse_owning` (or default constructed).
   Moves transfer ownership, rebind the internal document to the moved string,
   and update handle owners to the destination document. Handles obtained

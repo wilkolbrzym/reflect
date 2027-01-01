@@ -769,4 +769,126 @@ void expect_failure(const reflect::engine::result<T>& result,
       }
     }};
 
+// @test dom_api.value.checked_integer_getters_parsed
+[[maybe_unused]] static const registrar test_dom_api_checked_getters_parsed{
+    "dom_api.value.checked_integer_getters_parsed", [] {
+      const document doc = parse_ok(
+          R"({"pos":42,"neg":-7,"u63":9223372036854775808,)"
+          R"("umax":18446744073709551615,"big":99999999999999999999,)"
+          R"("frac":3.5,"whole":1.0,"exp":1e2,"negzero":-0,)"
+          R"("negfloat":-0.0,"arr":[1,2],"obj":{"k":3},"s":"hi",)"
+          R"("b":true})");
+      const value root = doc.root();
+      check_eq(*root["pos"].get_int64(), std::int64_t{42});
+      check_eq(*root["pos"].get_int32(), std::int32_t{42});
+      check_eq(*root["pos"].get_int16(), std::int16_t{42});
+      check_eq(*root["pos"].get_int8(), std::int8_t{42});
+      check_eq(*root["pos"].get_uint64(), std::uint64_t{42});
+      check_eq(*root["pos"].get_uint32(), std::uint32_t{42});
+      check_eq(*root["pos"].get_uint16(), std::uint16_t{42});
+      check_eq(*root["pos"].get_uint8(), std::uint8_t{42});
+      check_eq(*root["u63"].get_uint64(),
+               std::uint64_t{9223372036854775808ULL});
+      check_eq(*root["umax"].get_uint64(),
+               std::uint64_t{18446744073709551615ULL});
+      check_eq(*root["negzero"].get_uint64(), std::uint64_t{0});
+      check_eq(*root["negzero"].get_int64(), std::int64_t{0});
+      expect_failure(root["u63"].get_int32(),
+                     error_code::type_mismatch, "expected integer",
+                     "large unsigned get_int32");
+      expect_failure(root["umax"].get_int64(),
+                     error_code::type_mismatch, "expected integer",
+                     "uint64 max get_int64");
+      expect_failure(root["umax"].get_uint32(),
+                     error_code::out_of_range, "integer out of range",
+                     "uint64 max get_uint32");
+      expect_failure(root["big"].get_uint64(),
+                     error_code::out_of_range, "integer out of range",
+                     "uint64 overflow");
+      expect_failure(root["neg"].get_uint64(),
+                     error_code::type_mismatch,
+                     "expected unsigned integer", "negative get_uint64");
+      expect_failure(root["neg"].get_uint8(),
+                     error_code::type_mismatch,
+                     "expected unsigned integer", "negative get_uint8");
+      expect_failure(root["frac"].get_uint64(),
+                     error_code::type_mismatch,
+                     "expected unsigned integer", "fraction get_uint64");
+      expect_failure(root["whole"].get_uint64(),
+                     error_code::type_mismatch,
+                     "expected unsigned integer", "whole float get_uint64");
+      expect_failure(root["exp"].get_uint64(),
+                     error_code::type_mismatch,
+                     "expected unsigned integer", "exponent get_uint64");
+      expect_failure(root["negfloat"].get_uint64(),
+                     error_code::type_mismatch,
+                     "expected unsigned integer",
+                     "negative float get_uint64");
+      expect_failure(root["s"].get_uint64(),
+                     error_code::type_mismatch,
+                     "expected unsigned integer", "string get_uint64");
+
+      const auto array = root["arr"].get_array();
+      check(array.has_value(), "member get_array");
+      if (array) {
+        check_eq(array->size(), std::size_t{2});
+      }
+      const auto object = root["obj"].get_object();
+      check(object.has_value(), "member get_object");
+      if (object) {
+        check_eq((*object)["k"].as_int64(), std::int64_t{3});
+      }
+      expect_failure(root["obj"].get_array(), error_code::type_mismatch,
+                     "expected array", "member get_array on object");
+      expect_failure(root["arr"].get_object(), error_code::type_mismatch,
+                     "expected object", "member get_object on array");
+
+      const auto document_array = doc.get_array();
+      expect_failure(document_array, error_code::type_mismatch,
+                     "expected array", "document get_array on object");
+      const auto document_object = doc.get_object();
+      check(document_object.has_value(), "document get_object");
+      if (document_object) {
+        check_eq(document_object->size(), std::size_t{14});
+      }
+      check(doc.is_object(), "document is_object");
+      check(!doc.is_scalar(), "object document is not scalar");
+      check(doc.is_number_type(
+                reflect::engine::number_type::signed_integer) == false,
+            "object document has no number type");
+      check(!doc.number_type().has_value(),
+            "object document number_type empty");
+      check_eq(doc.as_bool(), false);
+      check_eq(doc.as_int64(), std::int64_t{0});
+      check_eq(doc.as_double(), 0.0);
+      check_eq(doc.as_string(), std::string_view{});
+
+      const document array_doc = parse_ok("[1,2]");
+      check(array_doc.is_array(), "array document is_array");
+      const auto array_root = array_doc.get_array();
+      check(array_root.has_value(), "array document get_array");
+      if (array_root) {
+        check_eq(array_root->size(), std::size_t{2});
+      }
+      const auto array_as_object = array_doc.get_object();
+      expect_failure(array_as_object, error_code::type_mismatch,
+                     "expected object", "array document get_object");
+
+      const document string_doc = parse_ok("\"hi\"");
+      check(string_doc.is_string(), "string document is_string");
+      check_eq(string_doc.as_string(), std::string_view{"hi"});
+      check_eq(string_doc.as_bool(), false);
+      check(string_doc.is_scalar(), "string document is scalar");
+      const document number_doc = parse_ok("18446744073709551615");
+      check(number_doc.is_double(), "large number root is floating storage");
+      check_eq(*number_doc.get_uint64(),
+               std::uint64_t{18446744073709551615ULL});
+      check_eq(number_doc.as_double(),
+               static_cast<double>(18446744073709551615ULL));
+      check(document{}.is_null(), "default document is_null");
+      check_eq(document{}.as_string(), std::string_view{});
+      expect_failure(document{}.get_uint64(), error_code::type_mismatch,
+                     "expected unsigned integer", "default document uint64");
+    }};
+
 }  // namespace
